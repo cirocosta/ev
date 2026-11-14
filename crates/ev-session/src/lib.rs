@@ -1705,6 +1705,7 @@ impl Session {
             .check_implementation()
             .map_err(SessionError::invalid)?;
         input.check_compact().map_err(SessionError::invalid)?;
+        input.check_turn().map_err(SessionError::invalid)?;
         if input.implementation.is_some() {
             return self.implement_plan(client, &input);
         }
@@ -1766,6 +1767,14 @@ impl Session {
         {
             return Err(SessionError::conflict(
                 "this input resumes a turn that is not the paused one",
+            ));
+        }
+        // checked under the lock that ends a turn, so input bound to a turn
+        // is either queued before it ends, and withdrawn by its end, or
+        // refused here: it never waits to start a turn of its own.
+        if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
+            return Err(SessionError::conflict(
+                "the turn this input steers is not running",
             ));
         }
         self.append(

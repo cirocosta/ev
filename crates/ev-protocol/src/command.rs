@@ -74,6 +74,10 @@ pub struct InputCommand {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<Box<str>>,
+    /// The running turn this steering input is for; see
+    /// [`crate::Input::turn`]. A server older than the field refuses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,6 +98,7 @@ impl From<InputCommand> for crate::Input {
             text: value.text,
             mode: value.mode,
             resume: value.resume,
+            turn: value.turn,
             implementation: value.implementation,
             review: value.review,
             attachments: value.attachments,
@@ -109,6 +114,7 @@ impl From<&crate::Input> for InputCommand {
             text: value.text.clone(),
             mode: value.mode.clone(),
             resume: value.resume.clone(),
+            turn: value.turn.clone(),
             implementation: value.implementation.clone(),
             review: value.review.clone(),
             attachments: value.attachments.clone(),

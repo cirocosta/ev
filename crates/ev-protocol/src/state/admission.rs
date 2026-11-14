@@ -146,6 +146,7 @@ impl State {
             .ok_or("missing input")?;
         input.check_implementation()?;
         input.check_compact()?;
+        input.check_turn()?;
         if self.seen.contains_key(&input.id) {
             return Err(format!("duplicate input {}", input.id));
         }

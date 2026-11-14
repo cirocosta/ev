@@ -251,6 +251,7 @@ impl SessionView {
             attachments,
             voice: None,
             resume: None,
+            turn: None,
             implementation: None,
             compact: false,
         };
