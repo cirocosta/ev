@@ -1,0 +1,211 @@
+//! Plain data the handler and the host exchange: time, ids, window
+//! options, cursors, menus, commands, and the text input description.
+//! Coordinates are logical pixels measured from the top-left corner.
+
+use std::ops::{Add, Sub};
+use std::time::Duration;
+
+use crate::keys::Modifiers;
+
+/// Monotonic time in nanoseconds. A newtype so that the scripted host can
+/// fake it and so that it never mixes with wall-clock time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Time(u64);
+
+impl Time {
+    /// Time `nanos` nanoseconds after the host's epoch.
+    pub const fn from_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// Nanoseconds since the host's epoch.
+    pub const fn as_nanos(self) -> u64 {
+        self.0
+    }
+
+    /// The span from `earlier` to `self`, zero if `earlier` is later.
+    pub fn since(self, earlier: Time) -> Duration {
+        Duration::from_nanos(self.0.saturating_sub(earlier.0))
+    }
+}
+
+impl Add<Duration> for Time {
+    type Output = Time;
+
+    fn add(self, span: Duration) -> Time {
+        let nanos = u64::try_from(span.as_nanos()).unwrap_or(u64::MAX);
+        Time(self.0.saturating_add(nanos))
+    }
+}
+
+impl Sub<Time> for Time {
+    type Output = Duration;
+
+    fn sub(self, earlier: Time) -> Duration {
+        self.since(earlier)
+    }
+}
+
+/// Names one window for as long as it is open. Ids are never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WindowId(pub u64);
+
+/// A rectangle in logical pixels, origin at the window's top-left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    /// Distance from the left edge.
+    pub x: f32,
+    /// Distance from the top edge.
+    pub y: f32,
+    /// Extent along x.
+    pub width: f32,
+    /// Extent along y.
+    pub height: f32,
+}
+
+/// How a new window looks and behaves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowOptions {
+    /// Title bar text.
+    pub title: String,
+    /// Content size in logical pixels.
+    pub size: (f32, f32),
+    /// Smallest content size the user can resize to.
+    pub min_size: (f32, f32),
+    /// Whether the user can resize the window.
+    pub resizable: bool,
+    /// Content extends under a transparent title bar, for a custom one.
+    pub transparent_titlebar: bool,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            size: (800.0, 600.0),
+            min_size: (200.0, 120.0),
+            resizable: true,
+            transparent_titlebar: false,
+        }
+    }
+}
+
+/// The system appearance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Appearance {
+    /// Light interface.
+    Light,
+    /// Dark interface.
+    Dark,
+}
+
+/// The pointer's shape over a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Cursor {
+    /// The standard arrow.
+    #[default]
+    Arrow,
+    /// Text insertion.
+    IBeam,
+    /// A link.
+    PointingHand,
+    /// Resize left and right.
+    ResizeHorizontal,
+    /// Resize up and down.
+    ResizeVertical,
+    /// Something that can be grabbed.
+    OpenHand,
+    /// Something being dragged.
+    ClosedHand,
+    /// No cursor.
+    Hidden,
+}
+
+/// What an input method needs between frames: where the caret is, so it
+/// can place its candidate window, and the text around it, so it can
+/// answer substring queries. Offsets count UTF-16 code units from the
+/// start of `text`, because that is what `AppKit` asks in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextInput {
+    /// The caret or selection, in window coordinates.
+    pub rect: Rect,
+    /// The text around the selection.
+    pub text: String,
+    /// The selected range of `text`; empty for a bare caret.
+    pub selection: (usize, usize),
+}
+
+/// A key equivalent for a menu item: the lowercase character and the
+/// modifiers, for example Cmd-Shift-N.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    /// The key's character without modifiers.
+    pub key: char,
+    /// Modifiers that must be down.
+    pub modifiers: Modifiers,
+}
+
+/// One entry of a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuItem {
+    /// A command: choosing it delivers `Command::Menu(command)`.
+    Item {
+        /// Label.
+        title: String,
+        /// The id the handler receives.
+        command: u32,
+        /// A key equivalent, if any. A claimed key never reaches the
+        /// window as a `Key` event.
+        shortcut: Option<Shortcut>,
+    },
+    /// A divider line.
+    Separator,
+}
+
+/// A top-level menu in the menu bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    /// The title in the menu bar.
+    pub title: String,
+    /// Entries, top to bottom.
+    pub items: Vec<MenuItem>,
+}
+
+/// A request that belongs to no window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// A menu item was chosen.
+    Menu(u32),
+    /// A timer from `Host::set_timer` fired.
+    Timer(u64),
+    /// The user reactivated the app with no window open.
+    Reopen,
+    /// The system asks to open these URLs.
+    OpenUrls(Vec<String>),
+    /// The user or the system asked to quit. Call `Host::quit` to agree.
+    QuitRequested,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_arithmetic_saturates() {
+        let t = Time::from_nanos(10);
+        assert_eq!((t + Duration::from_nanos(5)).as_nanos(), 15);
+        assert_eq!(t - Time::from_nanos(4), Duration::from_nanos(6));
+        assert_eq!(t - Time::from_nanos(40), Duration::ZERO);
+        assert_eq!(
+            Time::from_nanos(u64::MAX) + Duration::from_secs(1),
+            Time::from_nanos(u64::MAX)
+        );
+    }
+
+    #[test]
+    fn defaults_are_usable() {
+        let o = WindowOptions::default();
+        assert!(o.resizable && !o.transparent_titlebar);
+        assert_eq!(Cursor::default(), Cursor::Arrow);
+    }
+}
