@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use ev_protocol::{Entry, Item, Transcript, Turn};
+use ev_protocol::{Entry, Item, ToolCallItem, Transcript, Turn};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
@@ -15,26 +15,25 @@ use crate::subagent::Child;
 use crate::tools;
 
 /// source ranges, not rendered rows, define counts and stable first-item keys.
-pub(in crate::session) fn activity_ranges(turn: &Turn) -> Vec<(usize, usize)> {
-    let eligible = |item: &Item| activity_eligible(turn, item);
-    let mut ranges = Vec::new();
-    let mut start = None;
+/// every layout walks them, so they come one at a time.
+pub(in crate::session) fn activity_ranges(turn: &Turn) -> impl Iterator<Item = (usize, usize)> {
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    for (i, item) in turn.items.iter().enumerate() {
-        // later plan updates have no row and do not end a section.
-        if is_plan(item) && Some(i) != plan {
-            continue;
+    let mut items = turn.items.iter().enumerate();
+    std::iter::from_fn(move || {
+        let mut start = None;
+        for (i, item) in items.by_ref() {
+            // later plan updates have no row and do not end a section.
+            if is_plan(item) && Some(i) != plan {
+                continue;
+            }
+            if activity_eligible(turn, item) {
+                start.get_or_insert(i);
+            } else if let Some(first) = start {
+                return Some((first, i));
+            }
         }
-        if eligible(item) {
-            start.get_or_insert(i);
-        } else if let Some(first) = start.take() {
-            ranges.push((first, i));
-        }
-    }
-    if let Some(first) = start {
-        ranges.push((first, turn.items.len()));
-    }
-    ranges
+        start.map(|first| (first, turn.items.len()))
+    })
 }
 
 fn activity_eligible(turn: &Turn, item: &Item) -> bool {
@@ -63,10 +62,22 @@ pub(in crate::session) fn activity_summary<'a>(
     turn: &'a Turn,
     context: ActivityContext<'_>,
     views: &ToolCache,
-) -> ActivitySummary<'a> {
+) -> ActivitySummary<Vec<&'a ToolCallItem>> {
+    summarize(turn, context, views, Vec::new(), Vec::push)
+}
+
+/// walks the items a section shows, handing each call to `add`: a header
+/// collects them, a layout only hashes what the header says of them.
+fn summarize<'a, Calls>(
+    turn: &'a Turn,
+    context: ActivityContext<'_>,
+    views: &ToolCache,
+    mut calls: Calls,
+    add: impl Fn(&mut Calls, &'a ToolCallItem),
+) -> ActivitySummary<Calls> {
     let start = context.key.item;
     let end = activity_end(turn, start);
-    let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
+    let (mut thinking, mut failed, mut live) = (0, 0, false);
     let mut last = None;
     for (index, item) in turn.items[start..end].iter().enumerate() {
         let index = start + index;
@@ -79,7 +90,7 @@ pub(in crate::session) fn activity_summary<'a>(
                 live |= !ended;
             }
             Item::Tool(tool) if !is_plan(item) => {
-                calls.push(tool);
+                add(&mut calls, tool);
                 last = Some(Key {
                     item: index,
                     ..context.key
@@ -135,8 +146,9 @@ pub(in crate::session) fn activity_group(turn: &Turn, context: ActivityContext<'
         >= 2
 }
 
-pub(in crate::session) struct ActivitySummary<'a> {
-    pub calls: Vec<&'a ev_protocol::ToolCallItem>,
+/// What a section's header shows; `Calls` is what its calls were gathered into.
+pub(in crate::session) struct ActivitySummary<Calls> {
+    pub calls: Calls,
     /// The key of the call whose preview the group header repeats.
     pub last: Option<Key>,
     pub thinking: usize,
@@ -147,9 +159,10 @@ pub(in crate::session) struct ActivitySummary<'a> {
 pub(super) fn activity_shape(turn: &Turn, context: ActivityContext<'_>, views: &ToolCache) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
-    let summary = activity_summary(turn, context, views);
+    let calls = crate::cards::GroupShape::default();
+    let summary = summarize(turn, context, views, calls, crate::cards::GroupShape::add);
     (summary.thinking, summary.failed, summary.live).hash(&mut hash);
-    crate::cards::group_summary_shape(&summary.calls).hash(&mut hash);
+    summary.calls.hash(&mut hash);
     context
         .folds
         .activities
