@@ -1,0 +1,424 @@
+//! Scheduling: what the pool prepares and in which order, stale and
+//! superseded work, the inline budget, placeholders, revisions and resizes.
+
+#[path = "surface_support/mod.rs"]
+mod common;
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::*;
+use ev_draw::geom::{Rect, Scale};
+use ev_ui::surface::{Anchor, Prepare, PrepareCx, Prepared, Surface};
+
+const MID: u64 = 200;
+
+fn at_middle(rig: &mut Rig, list: &TestList) -> (ev_ui::surface::Pool, TestSurface) {
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(list));
+    surface.scroll_to(Anchor::Row {
+        id: MID,
+        offset: 0.0,
+    });
+    (pool, surface)
+}
+
+#[test]
+fn rows_are_prepared_nearest_first_alternating_outward() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let in_view = layout.rows_in_view.len();
+    assert!(in_view > 10 && layout.placeholders as usize == in_view);
+    pool.run_pending(usize::MAX);
+    let order = rig.prepare.prepared();
+
+    // rows in view first, top to bottom
+    let first: Vec<u64> = (MID..MID + in_view as u64).collect();
+    assert_eq!(order[..in_view], first[..]);
+    // then alternating, the direction of travel (down) first
+    let bottom = MID + in_view as u64 - 1;
+    let rest = &order[in_view..in_view + 8];
+    assert_eq!(
+        rest,
+        [
+            bottom + 1,
+            MID - 1,
+            bottom + 2,
+            MID - 2,
+            bottom + 3,
+            MID - 3,
+            bottom + 4,
+            MID - 4
+        ]
+    );
+    // the reach is several view heights, not the whole list
+    assert!(order.len() < 400, "{} rows prepared", order.len());
+    assert!(order.len() > 3 * in_view);
+}
+
+#[test]
+fn the_reach_is_larger_in_the_direction_of_travel() {
+    let mut rig = Rig::new();
+    let list = rows(2000);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    surface.scroll_to(Anchor::Row {
+        id: 1000,
+        offset: 0.0,
+    });
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    pool.run_pending(usize::MAX);
+    let ids = rig.prepare.prepared();
+    let (above, below) = (
+        ids.iter().filter(|&&i| i < 1000).count(),
+        ids.iter().filter(|&&i| i >= 1000).count(),
+    );
+    // moving down from the first position: more rows below than above
+    assert!(below > above, "above {above}, below {below}");
+}
+
+#[test]
+fn a_result_for_an_older_revision_is_discarded_and_counted() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    pool.run_pending(usize::MAX); // results wait in the queue
+    let (next, changes) = grow(&list, usize::try_from(MID).unwrap() - 1, 5);
+    surface.set_rows(next, &changes);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!(surface.stats().stale_results, 1);
+    assert_eq!(
+        surface.stats().prepares_pool,
+        rig.prepare.prepared().len() as u64 - 1
+    );
+    // the new revision is prepared and shown
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let log = rig.prepare.log.lock().unwrap().clone();
+    assert!(log.iter().any(|&(id, rev, _)| id == MID && rev == 1));
+}
+
+#[test]
+fn queued_jobs_for_superseded_revisions_and_for_rows_that_left_the_reach_are_dropped() {
+    let mut rig = Rig::new();
+    let list = rows(2000);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let queued = pool.queued();
+    assert!(queued > 50);
+    // a new revision of a row in view supersedes its job
+    let (next, changes) = grow(&list, usize::try_from(MID).unwrap() - 1, 5);
+    surface.set_rows(next, &changes);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!(surface.stats().jobs_dropped, 1);
+    assert_eq!(pool.queued(), queued, "replaced by the new revision's job");
+    // a far jump drops the jobs of the old reach
+    surface.scroll_to(Anchor::Row {
+        id: 1500,
+        offset: 0.0,
+    });
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert!(
+        surface.stats().jobs_dropped > queued as u64 - 5,
+        "{:?}",
+        surface.stats()
+    );
+    pool.run_pending(usize::MAX);
+    let log = rig.prepare.log.lock().unwrap().clone();
+    assert!(
+        log.iter().all(|&(id, rev, _)| !(rev == 0 && id == MID)),
+        "the superseded job never ran"
+    );
+    assert!(
+        log.iter().all(|&(id, _, _)| id > 1000),
+        "the old reach never ran"
+    );
+}
+
+/// Records which keys run at once and fails when one runs twice.
+struct Probe {
+    inner: TextPrepare,
+    running: Mutex<HashSet<(u64, u32, u32)>>,
+    duplicate: AtomicBool,
+    runs: AtomicUsize,
+}
+
+impl Prepare for Probe {
+    type Row = R;
+
+    fn estimate(&self, row: &R, width: f32) -> f32 {
+        self.inner.estimate(row, width)
+    }
+
+    fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {
+        let key = (row.id, row.rev, cx.width.to_bits());
+        if !self.running.lock().unwrap().insert(key) {
+            self.duplicate.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_micros(150));
+        let prepared = self.inner.prepare(row, cx);
+        self.running.lock().unwrap().remove(&key);
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        prepared
+    }
+}
+
+#[test]
+fn no_key_runs_twice_at_once_under_rapid_revision_bumps() {
+    let rig = Rig::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wake = {
+        let woken = Arc::clone(&woken);
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let pool = rig.thread_pool(4, wake);
+    let probe = Arc::new(Probe {
+        inner: TextPrepare::new(),
+        running: Mutex::new(HashSet::new()),
+        duplicate: AtomicBool::new(false),
+        runs: AtomicUsize::new(0),
+    });
+    let mut surface: Surface<TestList, Probe> = Surface::new(Arc::clone(&probe), &pool);
+    let mut list = rows(300);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row {
+        id: 100,
+        offset: 0.0,
+    });
+    let started = Instant::now();
+    let mut frames = 0u64;
+    while started.elapsed() < Duration::from_millis(1200) {
+        // bump a few rows in view and around it, every frame
+        let mut changes = Vec::new();
+        let mut rows_vec = (*list.0).clone();
+        for k in 0..6usize {
+            let at = 95 + (usize::try_from(frames).unwrap() * 7 + k * 5) % 30;
+            let old = &rows_vec[at];
+            rows_vec[at] = R(Arc::new(TestRow {
+                id: old.id,
+                rev: old.rev + 1,
+                depth: old.depth,
+                words: old.words,
+            }));
+            changes.push(ev_ui::surface::Change {
+                old: at..at + 1,
+                new: at..at + 1,
+            });
+        }
+        changes.sort_by_key(|c| c.old.start);
+        changes.dedup();
+        list = TestList(Arc::new(rows_vec));
+        surface.set_rows(list.clone(), &changes);
+        surface.layout(VIEW, Scale(2.0), Duration::from_micros(300));
+        frames += 1;
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    assert!(
+        !probe.duplicate.load(Ordering::SeqCst),
+        "a key ran twice at once"
+    );
+    assert!(probe.runs.load(Ordering::SeqCst) > 50, "work ran");
+    // quiet down: everything in view ends up ready, with no more frames asked
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let layout = surface.layout(VIEW, Scale(2.0), Duration::from_millis(1));
+        if !layout.needs_frame {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the surface never settled");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!probe.duplicate.load(Ordering::SeqCst));
+    assert!(
+        woken.load(Ordering::SeqCst) > 0,
+        "results woke the UI thread"
+    );
+    drop(surface);
+    drop(pool);
+}
+
+#[test]
+fn the_inline_budget_is_respected_with_an_injected_clock() {
+    let prepare = TextPrepare {
+        step: Duration::from_millis(1),
+        ..TextPrepare::new()
+    };
+    let mut rig = Rig::with(prepare);
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    let layout = rig.frame(&mut surface, VIEW, Duration::from_micros(2500));
+    // checked before each prepare: at 0, 1 and 2 ms it runs, at 3 ms it stops
+    assert_eq!(surface.stats().prepares_inline, 3);
+    assert_eq!(layout.placeholders as usize, layout.rows_in_view.len() - 3);
+    assert!(layout.needs_frame);
+    // a zero budget prepares nothing inline; a large one prepares the view
+    let list2 = rows(400);
+    let mut other = rig.surface(&pool);
+    other.set_rows(list2.clone(), &everything(&list2));
+    other.scroll_to(Anchor::Row {
+        id: MID,
+        offset: 0.0,
+    });
+    let layout = rig.frame(&mut other, VIEW, Duration::ZERO);
+    assert_eq!(other.stats().prepares_inline, 0);
+    assert_eq!(layout.placeholders as usize, layout.rows_in_view.len());
+    let layout = rig.frame(&mut other, VIEW, Duration::from_secs(10));
+    assert_eq!(layout.placeholders, 0);
+    assert!(!layout.needs_frame);
+}
+
+#[test]
+fn placeholders_appear_exactly_for_unprepared_rows() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!(layout.placeholders as usize, layout.rows_in_view.len());
+    assert_eq!(
+        rig.frame.mid_instances().len(),
+        layout.placeholders as usize
+    );
+    assert_eq!(rig.frame.slots().len(), layout.rows_in_view.len());
+    assert_eq!(rig.frame.back().len(), 0);
+    // the pool prepares them; the next frame draws chunks and no placeholder
+    pool.run_pending(usize::MAX);
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!((layout.placeholders, layout.needs_frame), (0, false));
+    assert_eq!(rig.frame.mid_instances().len(), 0);
+    assert_eq!(rig.frame.back().len(), layout.rows_in_view.len());
+}
+
+#[test]
+fn a_new_revision_keeps_the_old_chunk_and_height_until_it_arrives() {
+    let mut rig = Rig::new();
+    let list = rows(60);
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row { id: 1, offset: 0.0 });
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let next_top = surface.row_top(6).unwrap();
+    let (grown, changes) = grow(&list, 4, 40);
+    surface.set_rows(grown.clone(), &changes);
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!(layout.placeholders, 0, "the old chunk is still drawn");
+    assert!(layout.needs_frame);
+    assert_eq!(surface.row_top(6).unwrap(), next_top, "at the old height");
+    pool.run_pending(usize::MAX);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let grown_top = surface.row_top(6).unwrap();
+    assert!(grown_top > next_top + 20.0, "the new height");
+    // inline within budget swaps in the same frame
+    let (again, changes) = grow(&grown, 4, 40);
+    surface.set_rows(again, &changes);
+    let layout = rig.frame(&mut surface, VIEW, BIG);
+    assert!(!layout.needs_frame);
+    assert!(surface.row_top(6).unwrap() > grown_top + 20.0);
+}
+
+#[test]
+fn a_resize_flood_leaves_at_most_one_generation_of_jobs() {
+    let mut rig = Rig::new();
+    let list = rows(2000);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let generation = pool.queued();
+    assert!(generation > 100);
+    for i in 1..=120u8 {
+        let view = Rect {
+            w: 400.0 + f32::from(i),
+            ..VIEW
+        };
+        rig.frame(&mut surface, view, Duration::ZERO);
+        assert!(
+            pool.queued() <= generation + 2,
+            "frame {i}: {} queued, one generation is {generation}",
+            pool.queued()
+        );
+    }
+    assert!(surface.stats().jobs_dropped >= 119 * (generation as u64 - 5));
+    // only the newest width ever runs
+    pool.run_pending(usize::MAX);
+    let widths: HashSet<u32> = rig
+        .prepare
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.2)
+        .collect();
+    assert_eq!(widths, HashSet::from([520.0f32.to_bits()]));
+}
+
+#[test]
+fn a_resize_shows_old_chunks_and_prepares_the_view_first() {
+    let mut rig = Rig::new();
+    let list = rows(2000);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    let first = settle(&mut rig, &mut surface, &pool, VIEW);
+    let prepared_before = rig.prepare.prepared().len();
+    let view = Rect { w: 300.0, ..VIEW };
+    // no budget: nothing is ready at the new width, yet nothing is blank
+    let layout = rig.frame(&mut surface, view, Duration::ZERO);
+    assert_eq!(layout.placeholders, 0);
+    assert!(layout.needs_frame);
+    assert_ne!(rig.frame.back().len(), 0);
+    assert!(layout.content_height > 0.0 && first.content_height > 0.0);
+    // inline within budget re-prepares the rows in view
+    let layout = rig.frame(&mut surface, view, Duration::from_secs(10));
+    assert!(!layout.needs_frame);
+    assert!(surface.stats().prepares_inline >= layout.rows_in_view.len() as u64);
+    // rows far from the view were not touched
+    pool.run_pending(usize::MAX);
+    let log = rig.prepare.log.lock().unwrap().clone();
+    let at_new_width: Vec<u64> = log[prepared_before..].iter().map(|e| e.0).collect();
+    assert!(
+        at_new_width
+            .iter()
+            .all(|&id| (MID - 60..MID + 160).contains(&id))
+    );
+    assert!(at_new_width.len() < 400);
+}
+
+#[test]
+fn real_threads_prepare_a_cold_scroll_without_blocking_the_ui_thread() {
+    let mut rig = Rig::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wake = {
+        let woken = Arc::clone(&woken);
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let pool = rig.thread_pool(4, wake);
+    let mut surface = rig.surface(&pool);
+    let list = rows(5000);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row { id: 1, offset: 0.0 });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut cold_frames = 0;
+    for _ in 0..40 {
+        surface.scroll_by(1500.0);
+        let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+        cold_frames += u32::from(layout.placeholders > 0);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(cold_frames > 0, "a zero budget shows placeholders at first");
+    loop {
+        let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+        if layout.placeholders == 0 && !layout.needs_frame {
+            break;
+        }
+        assert!(Instant::now() < deadline, "workers never finished");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(surface.stats().prepares_pool > 0);
+    assert_eq!(surface.stats().prepares_inline, 0);
+    assert!(woken.load(Ordering::SeqCst) > 0);
+}

@@ -1,0 +1,170 @@
+//! Retention, arena release, and hit testing.
+
+#[path = "surface_support/mod.rs"]
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use ev_draw::geom::Point;
+use ev_ui::surface::Anchor;
+
+fn jump(rig: &mut Rig, surface: &mut TestSurface, pool: &ev_ui::surface::Pool, id: u64) {
+    surface.scroll_to(Anchor::Row { id, offset: 0.0 });
+    settle(rig, surface, pool, VIEW);
+}
+
+#[test]
+fn chunks_beyond_the_retention_window_are_dropped_and_rebuilt() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let list = rows(30_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    // walk down the list a screen of reach at a time
+    for id in (1..=6000u64).step_by(100) {
+        jump(&mut rig, &mut surface, &pool, id);
+    }
+    let retained = surface.stats().chunks_retained;
+    assert!(retained > 100, "{retained} chunks retained while walking");
+    for _ in 0..200 {
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    let walked = surface.stats().chunks_retained;
+    // ten view heights each side of 600 px rows of about 40 px, and the reach
+    assert!(walked < 1300, "retained {walked} of 6000 prepared rows");
+    assert!(walked > 100);
+
+    // a far jump: the old chunks go in small steps, not at once
+    surface.scroll_to(Anchor::Row {
+        id: 25_000,
+        offset: 0.0,
+    });
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let mut previous = surface.stats().chunks_retained;
+    let mut biggest_drop = 0;
+    for _ in 0..300 {
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+        let now = surface.stats().chunks_retained;
+        biggest_drop = biggest_drop.max(previous.saturating_sub(now));
+        previous = now;
+    }
+    // each frame visits 16 index chunks of at most 256 rows
+    assert!(
+        biggest_drop <= 16 * 256,
+        "dropped {biggest_drop} in one frame"
+    );
+    let after = surface.stats().chunks_retained;
+    assert!(after < 1300, "retained {after} after the jump");
+    assert!(
+        surface.stats().bytes_retained > 0 && after > 50,
+        "the new neighborhood is prepared"
+    );
+
+    // going back rebuilds what was dropped
+    let before = rig.prepare.prepared().len();
+    jump(&mut rig, &mut surface, &pool, 100);
+    assert!(rig.prepare.prepared().len() > before + 20);
+    assert_eq!(surface.row_top(100), Some(0.0));
+}
+
+#[test]
+fn arena_ranges_are_released_with_the_chunks() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let list = rows(20_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    for id in (1..=4000u64).step_by(200) {
+        jump(&mut rig, &mut surface, &pool, id);
+    }
+    surface.scroll_to(Anchor::Row {
+        id: 18_000,
+        offset: 0.0,
+    });
+    for _ in 0..400 {
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    // frames complete through the renderer: no range waits for the GPU
+    for _ in 0..3 {
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    let arena = rig.arena.stats();
+    assert_eq!(arena.pending, 0);
+    assert_eq!(arena.live * 32, surface.stats().bytes_retained);
+    // dropping the surface releases everything
+    drop(surface);
+    let mut blank = ev_draw::frame::Frame::new();
+    blank.begin(
+        ev_draw::geom::Size::new(1.0, 1.0),
+        ev_draw::geom::Scale(1.0),
+        ev_draw::color::Rgba::TRANSPARENT,
+    );
+    for _ in 0..3 {
+        ev_draw::render::Renderer::render(
+            &mut rig.renderer,
+            &blank,
+            &ev_draw::color::Palette::default(),
+        );
+    }
+    let arena = rig.arena.stats();
+    assert_eq!((arena.live, arena.pending), (0, 0));
+}
+
+#[test]
+fn hits_resolve_through_rows_scrolling_and_folds() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let list = TestList(std::sync::Arc::new(
+        (1..=200u64)
+            .map(|id| row(id, u8::from(id % 10 != 1)))
+            .collect(),
+    ));
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row { id: 1, offset: 0.0 });
+    settle(&mut rig, &mut surface, &pool, VIEW);
+
+    let top = surface.row_top(3).unwrap();
+    let hit = surface.hit(Point::new(30.0, top + 4.0)).unwrap();
+    assert_eq!((hit.index, hit.id, hit.hit), (2, 3, Some(3)));
+    assert!((hit.local.y - 4.0).abs() < 0.01 && (hit.local.x - 30.0).abs() < 0.01);
+    assert!(surface.hit(Point::new(30.0, -1.0)).is_none());
+    assert!(surface.hit(Point::new(401.0, 10.0)).is_none());
+
+    // scrolling moves what is under the point
+    surface.scroll_by(300.0);
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let under = surface.hit(Point::new(5.0, 5.0)).unwrap();
+    let top = surface.row_top(under.id).unwrap();
+    assert!(top <= 5.0 && 5.0 < top + 100.0);
+    assert!((under.local.y - (5.0 - top)).abs() < 0.01);
+    assert_eq!(under.hit, Some(under.id));
+
+    // folding hides the rows: the point lands on the next visible row
+    surface.scroll_to(Anchor::Row { id: 1, offset: 0.0 });
+    surface.set_folded(1, true);
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let first = surface.hit(Point::new(5.0, 5.0)).unwrap();
+    assert_eq!(first.id, 1);
+    let below = surface
+        .hit(Point::new(5.0, surface.row_top(11).unwrap() + 1.0))
+        .unwrap();
+    assert_eq!((below.id, below.index), (11, 10));
+    assert_eq!(
+        surface.row_top(2),
+        surface.row_top(11),
+        "hidden rows take no room"
+    );
+
+    // a placeholder answers with its row and no hit id
+    surface.scroll_to(Anchor::Row {
+        id: 150,
+        offset: 0.0,
+    });
+    rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let blank = surface.hit(Point::new(5.0, 5.0)).unwrap();
+    assert_eq!((blank.id, blank.hit), (150, None));
+}
