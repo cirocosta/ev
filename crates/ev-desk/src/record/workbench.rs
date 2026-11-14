@@ -1,0 +1,369 @@
+//! `view-workbench/workbench.json`: tabs, columns, per-session folds and
+//! scroll anchors, and unsent drafts.
+//!
+//! Format, in the old viewer's envelope so that both can read the file:
+//!
+//! ```json
+//! {"version":1,"content":{
+//!   "state":{
+//!     "workbench":{"columns":[{"id":1,"tabs":[["mac","0123"]],
+//!                              "active":["mac","0123"],"width":640.0}],
+//!                  "focused":["mac","0123"],"next_id":2,"groups":[]},
+//!     "surfaces":[],
+//!     "sessions":{"v":2,"items":{"mac/0123":{
+//!        "anchor":{"row":123456789,"offset":12.5},"tail":false,
+//!        "folds":{"expanded":[7],"collapsed":[9]}}}}},
+//!   "drafts":{"mac/0123":{"Inline":"unsent text"}}}}
+//! ```
+//!
+//! - `version` is the envelope's, 1, and stays 1 so the old viewer still
+//!   opens the file. Any other value is [`Loaded::Unusable`]: the caller
+//!   must not overwrite it without [`set_aside`].
+//! - A tab is untagged, as the old viewer wrote it: a session is
+//!   `["machine","id"]`; `{"owner":KEY,"id":"..."}` is a terminal;
+//!   `{"owner":KEY}` is a file; `{"changes":KEY}` is a changes tab. A shape
+//!   this version does not know is kept as [`Tab::Other`].
+//! - `surfaces` is the old viewer's per-session state, which keys folds
+//!   and the scroll position by index into its own rows. Indices mean
+//!   nothing to this viewer, so it never reads them; it keeps the value
+//!   as it found it (so the old viewer still has its state) and writes
+//!   `[]` when there is none, because the old viewer requires the field.
+//! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
+//!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
+//!   or another `v` reads as empty and is preserved until the first change.
+//! - A file larger than [`LIMIT`] is not written.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use super::atomic;
+
+/// The envelope version.
+pub const VERSION: u32 = 1;
+
+/// The version of the `sessions` part.
+pub const SESSIONS_VERSION: u64 = 2;
+
+/// The largest file written, as in the old viewer.
+pub const LIMIT: usize = 4 * 1024 * 1024;
+
+/// A session as the files name it: machine and id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SessionKey(pub String, pub String);
+
+impl SessionKey {
+    /// The key of the `sessions` map: `machine/id`.
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.0, self.1)
+    }
+}
+
+/// What a tab shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Tab {
+    /// A session's conversation.
+    Session(SessionKey),
+    /// A server-owned shell, restored by its exact identity.
+    Terminal {
+        /// The session the shell belongs to.
+        owner: SessionKey,
+        /// The shell's id.
+        id: String,
+    },
+    /// A file of a session's workspace.
+    File {
+        /// The session whose workspace holds it.
+        owner: SessionKey,
+    },
+    /// What a session changed.
+    Changes {
+        /// The session.
+        changes: SessionKey,
+    },
+    /// A tab of a kind this version does not know, kept as it was.
+    Other(Value),
+}
+
+/// One column of tabs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    /// The column's id, unique and nonzero.
+    pub id: u64,
+    /// Its tabs, left to right.
+    pub tabs: Vec<Tab>,
+    /// The tab that shows.
+    pub active: Option<Tab>,
+    /// The column's width in points.
+    pub width: f32,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A session's context dock: a preview it references without a tab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    /// The session.
+    pub owner: SessionKey,
+    /// The previewed file, if any.
+    #[serde(default)]
+    pub dock: Option<SessionKey>,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The arrangement of tabs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workbench {
+    /// The columns, left to right.
+    pub columns: Vec<Column>,
+    /// The tab with the keyboard focus.
+    pub focused: Option<Tab>,
+    /// The id the next column takes.
+    pub next_id: u64,
+    /// The context docks.
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Where a session's feed was scrolled to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Anchor {
+    /// The id of the row at the top edge.
+    pub row: u64,
+    /// How far the row's top is above the edge, in points.
+    pub offset: f32,
+}
+
+/// What the reader opened or folded, by row id. A row in neither set has
+/// its default fold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folds {
+    /// Rows shown open although they default to closed.
+    pub expanded: BTreeSet<u64>,
+    /// Rows shown closed although they default to open.
+    pub collapsed: BTreeSet<u64>,
+}
+
+/// The local state of one session.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionState {
+    /// The scroll position, none when it follows the tail.
+    pub anchor: Option<Anchor>,
+    /// Whether the feed follows the newest row.
+    pub tail: bool,
+    /// The folds.
+    pub folds: Folds,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The `sessions` part, versioned.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sessions {
+    /// The state of each session, by [`SessionKey::name`].
+    items: BTreeMap<String, SessionState>,
+    /// A `sessions` value of a version this one does not read.
+    foreign: Option<Value>,
+}
+
+impl Sessions {
+    /// The state of a session.
+    pub fn get(&self, key: &SessionKey) -> Option<&SessionState> {
+        self.items.get(&key.name())
+    }
+
+    /// The state of a session, to change. The first change drops a
+    /// foreign-version value this version could not read.
+    pub fn entry(&mut self, key: &SessionKey) -> &mut SessionState {
+        self.foreign = None;
+        self.items.entry(key.name()).or_default()
+    }
+
+    /// Forgets a session.
+    pub fn remove(&mut self, key: &SessionKey) {
+        self.items.remove(&key.name());
+    }
+
+    /// How many sessions have state.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether no session has state.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl Serialize for Sessions {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        if let (Some(foreign), true) = (&self.foreign, self.items.is_empty()) {
+            return foreign.serialize(out);
+        }
+        serde_json::json!({"v": SESSIONS_VERSION, "items": self.items}).serialize(out)
+    }
+}
+
+impl<'de> Deserialize<'de> for Sessions {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(input)?;
+        let known = value
+            .get("v")
+            .and_then(Value::as_u64)
+            .filter(|v| *v == SESSIONS_VERSION)
+            .and_then(|_| value.get("items"))
+            .and_then(|items| serde_json::from_value(items.clone()).ok());
+        Ok(match known {
+            Some(items) => Self {
+                items,
+                foreign: None,
+            },
+            None => Self {
+                items: BTreeMap::new(),
+                foreign: Some(value),
+            },
+        })
+    }
+}
+
+/// What the viewer keeps of its window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    /// Tabs and columns.
+    #[serde(default)]
+    pub workbench: Workbench,
+    /// The old viewer's per-session state: kept, never read.
+    #[serde(default = "empty_array")]
+    pub surfaces: Value,
+    /// Folds and scroll anchors by row id.
+    #[serde(default)]
+    pub sessions: Sessions,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn empty_array() -> Value {
+    Value::Array(Vec::new())
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            workbench: Workbench::default(),
+            surfaces: empty_array(),
+            sessions: Sessions::default(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// An unsent message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Draft {
+    /// The text itself.
+    Inline(String),
+    /// A recovery file the old viewer wrote for a large draft.
+    Recovery(PathBuf),
+}
+
+/// State and drafts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Content {
+    /// The window's state.
+    pub state: State,
+    /// Unsent drafts, by [`SessionKey::name`].
+    #[serde(default)]
+    pub drafts: BTreeMap<String, Draft>,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The whole file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkbenchFile {
+    /// The envelope version, [`VERSION`].
+    pub version: u32,
+    /// What it holds.
+    pub content: Content,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for WorkbenchFile {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            content: Content::default(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// What reading the file found.
+#[derive(Debug, PartialEq)]
+pub enum Loaded {
+    /// There is no file: start empty.
+    Empty,
+    /// The file read.
+    Ready(Box<WorkbenchFile>),
+    /// The file exists but this version cannot use it, for the reason
+    /// given. Start empty in memory, and [`set_aside`] before writing.
+    Unusable(String),
+}
+
+impl WorkbenchFile {
+    /// Reads the file at `path`.
+    pub fn load(path: &Path) -> Loaded {
+        let Some(bytes) = atomic::read(path) else {
+            // unreadable files were logged by `read`; only absence is clean.
+            return if path.exists() {
+                Loaded::Unusable("unreadable".into())
+            } else {
+                Loaded::Empty
+            };
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(file) if file.version == VERSION => Loaded::Ready(Box::new(file)),
+            Ok(file) => Loaded::Unusable(format!("unsupported workbench version {}", file.version)),
+            Err(error) => Loaded::Unusable(error.to_string()),
+        }
+    }
+
+    /// The bytes to record, or `Err` when they exceed [`LIMIT`].
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        if bytes.len() > LIMIT {
+            return Err(io::Error::other(
+                "workbench exceeds 4 MiB; reduce local state",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Renames an unusable file to `<name>.unusable` (replacing an older one),
+/// so that a write does not destroy what a newer or damaged version left.
+pub fn set_aside(path: &Path) -> io::Result<()> {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".unusable");
+    std::fs::rename(path, aside)
+}
+
+#[cfg(test)]
+mod tests;
