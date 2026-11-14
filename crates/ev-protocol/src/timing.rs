@@ -57,7 +57,7 @@ pub const METRICS: &[Metric] = {
             "requests",
             Histogram,
             Nanoseconds,
-            "Time to answer each HTTP request, by route: from the server receiving the request head to the response head being ready to write.",
+            "Time to answer each HTTP request, as a histogram per route: from the server receiving the request head to the response head being ready to write.",
         ),
         metric(
             "other_ns",
@@ -116,8 +116,10 @@ pub const METRICS: &[Metric] = {
     ]
 };
 
-/// `name`, if [`METRICS`] declares it. Called in a const block, so an
-/// undeclared name fails every build that serializes the response.
+/// `name`, if [`METRICS`] declares it. Called in a const block inside a
+/// generic `serialize`, so an undeclared name fails once that is
+/// instantiated, as in this crate's tests and the server's build, but
+/// not a bare `cargo check` of this crate.
 const fn declared(name: &'static str) -> &'static str {
     let mut at = 0;
     while at < METRICS.len() {
