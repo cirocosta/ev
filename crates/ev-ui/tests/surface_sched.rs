@@ -272,6 +272,84 @@ fn a_surface_keeps_the_workers_running_after_the_pool_handle_is_dropped() {
 }
 
 #[test]
+fn a_warmed_surface_shows_its_rows_prepared_on_the_first_layout() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    let size = ev_draw::geom::Size::new(VIEW.w, VIEW.h);
+    surface.warm(size, Scale(2.0));
+    // nothing is drawn or prepared inline; the pool has the jobs
+    assert_eq!(surface.stats().prepares_inline, 0);
+    let queued = pool.queued();
+    assert!(queued > 20, "{queued} jobs");
+    // asking again changes nothing: no second walk, no duplicate jobs
+    surface.warm(size, Scale(2.0));
+    assert_eq!(pool.queued(), queued);
+    pool.run_pending(usize::MAX);
+    surface.warm(size, Scale(2.0));
+    assert!(surface.stats().prepares_pool > 20);
+    // the surface comes to the front: no placeholder, no inline prepare
+    let layout = rig.frame(&mut surface, VIEW, Duration::from_secs(10));
+    assert_eq!(layout.placeholders, 0);
+    assert!(layout.rows_in_view.len() > 10);
+    assert_eq!(surface.stats().prepares_inline, 0);
+    assert!(!layout.needs_frame);
+}
+
+#[test]
+fn warm_jobs_run_after_the_jobs_of_a_surface_that_is_shown() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut hidden) = at_middle(&mut rig, &list);
+    hidden.warm(ev_draw::geom::Size::new(VIEW.w, VIEW.h), Scale(2.0));
+    let mut shown = rig.surface(&pool);
+    shown.set_rows(list.clone(), &everything(&list));
+    shown.scroll_to(Anchor::Row {
+        id: 20,
+        offset: 0.0,
+    });
+    let layout = rig.frame(&mut shown, VIEW, Duration::ZERO);
+    let in_view = layout.rows_in_view.len();
+    // the shown surface was queued second, and its rows in view still
+    // run first
+    pool.run_pending(in_view);
+    assert_eq!(
+        rig.prepare.prepared(),
+        (20..20 + in_view as u64).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn showing_a_warm_surface_moves_its_queued_rows_to_the_front() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    surface.warm(ev_draw::geom::Size::new(VIEW.w, VIEW.h), Scale(2.0));
+    let mut other = rig.surface(&pool);
+    other.set_rows(list.clone(), &everything(&list));
+    other.scroll_to(Anchor::Row {
+        id: 20,
+        offset: 0.0,
+    });
+    let queued_before = pool.queued();
+    // shown: the rows in view are queued again at the front, the rest of
+    // the reach follows the other surface's
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    let in_view = layout.rows_in_view.len();
+    rig.frame(&mut other, VIEW, Duration::ZERO);
+    assert!(pool.queued() > queued_before);
+    pool.run_pending(2 * in_view);
+    let ran = rig.prepare.prepared();
+    // every row of both views ran before any row outside a view
+    for id in MID..MID + in_view as u64 {
+        assert!(ran.contains(&id), "row {id} of the shown surface");
+    }
+    for id in 20..20 + in_view as u64 {
+        assert!(ran.contains(&id), "row {id} of the other surface");
+    }
+}
+
+#[test]
 fn the_inline_budget_is_respected_with_an_injected_clock() {
     let prepare = TextPrepare {
         step: Duration::from_millis(1),

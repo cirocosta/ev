@@ -119,6 +119,8 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) view: View,
     pub(super) last: SurfaceLayout,
     pub(super) dirty: bool,
+    /// The jobs around the view are out of date: `warm` plans them again.
+    pub(super) warm_dirty: bool,
     pub(super) stats: SurfaceStats,
     pub(super) reach: Reach,
     pub(super) sweep: Sweep,
@@ -168,6 +170,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 placeholders: 0,
             },
             dirty: true,
+            warm_dirty: true,
             stats: SurfaceStats::default(),
             reach: Reach {
                 above: 3.0,
@@ -203,7 +206,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.reach.above = above;
         self.reach.below = below;
         self.reach.retain = retain;
+        self.touch();
+    }
+
+    /// Marks what the last layout and the planned jobs saw as out of date.
+    pub(super) fn touch(&mut self) {
         self.dirty = true;
+        self.warm_dirty = true;
     }
 
     /// The counters as of the last `layout`.
@@ -280,7 +289,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.rows = Some(rows);
         self.sweep.restart();
         self.fix_anchor(before, changes, scroll_before);
-        self.dirty = true;
+        self.touch();
     }
 
     fn apply_change(&mut self, rows: &L, change: &Change, removed: &mut Vec<Removed<Entry>>) {

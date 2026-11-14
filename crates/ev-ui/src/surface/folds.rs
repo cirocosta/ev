@@ -36,7 +36,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index
             .add_cover(at + 1..end, if folded { 1 } else { -1 });
         self.hand_over_to_fold(scroll_before);
-        self.dirty = true;
+        self.touch();
     }
 
     /// True when the row is folded, whether or not it is in the list.

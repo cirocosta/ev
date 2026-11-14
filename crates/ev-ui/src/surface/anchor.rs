@@ -27,7 +27,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Moves the anchor.
     pub fn scroll_to(&mut self, anchor: Anchor) {
         self.anchor = anchor;
-        self.dirty = true;
+        self.touch();
     }
 
     /// Scrolls by a wheel or trackpad delta in logical pixels. Moving up
@@ -142,7 +142,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         } else {
             self.anchor_at(y)
         };
-        self.dirty = true;
+        self.touch();
     }
 
     /// Repairs the anchor after a snapshot: when its row is gone the

@@ -17,10 +17,11 @@ use std::time::Duration;
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::frame::{Frame, Slot};
-use ev_draw::geom::{Point, Rect, Scale};
+use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_draw::instance::Instance;
 
 use super::index::Cursor;
+use super::schedule::WARM_PRIO;
 use super::state::{Held, JobKey, Surface};
 use super::{Prepare, PrepareCx, Row, RowList, SurfaceHit, SurfaceLayout};
 
@@ -44,13 +45,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         if viewport != self.viewport || scale != self.scale {
             self.viewport = viewport;
             self.scale = scale;
-            self.dirty = true;
+            self.touch();
         }
         let epoch = self.atlas_epoch();
         if epoch != self.epoch {
             // chunks of the old epoch draw no glyphs: look at every row again
             self.epoch = epoch;
-            self.dirty = true;
+            self.touch();
         }
         self.absorb();
         self.sweep_step();
@@ -72,7 +73,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.prev_scroll = scroll;
         }
         let (visible, placeholders, unready) = self.survey();
-        self.schedule();
+        self.schedule(0);
+        self.warm_dirty = false;
         self.plan_sweep();
         #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
         let layout = SurfaceLayout {
@@ -89,13 +91,44 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         layout
     }
 
+    /// Prepares the rows around the anchor for a viewport of `size` at
+    /// `scale` without drawing: for a surface that is not shown (a tab in
+    /// the background), so that showing it finds its chunks ready. The
+    /// jobs run after every job of a surface that is shown. Call it
+    /// whenever the surface might be stale; it costs O(1) when nothing
+    /// changed since the last call, and otherwise the walk of a layout
+    /// plus the installs of the results that arrived. The size and scale
+    /// should be those the surface will be laid out with: a chunk is for
+    /// one width and scale.
+    pub fn warm(&mut self, size: Size, scale: Scale) {
+        let viewport = Rect::new(self.viewport.x, self.viewport.y, size.w, size.h);
+        if viewport != self.viewport || scale != self.scale {
+            self.viewport = viewport;
+            self.scale = scale;
+            self.touch();
+        }
+        let epoch = self.atlas_epoch();
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            self.touch();
+        }
+        self.absorb();
+        if !self.warm_dirty {
+            return;
+        }
+        let scroll = self.settle();
+        self.pick_view(scroll);
+        self.schedule(WARM_PRIO);
+        self.warm_dirty = false;
+    }
+
     /// Installs the results the pool finished. A result is good only for
     /// the row's current revision and the current width and scale.
     fn absorb(&mut self) {
         let mut done = std::mem::take(&mut self.done);
         self.exchange.results.take(&mut done);
         if !done.is_empty() {
-            self.dirty = true;
+            self.touch();
         }
         let (width, scale) = self.keys();
         for result in done.drain(..) {
@@ -132,7 +165,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             Self::forget(&mut self.stats, &old);
             self.spent.push(old);
         }
-        self.dirty = true;
+        self.touch();
     }
 
     /// Finds the rows in view for `scroll`.
