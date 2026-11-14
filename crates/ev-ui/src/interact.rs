@@ -34,6 +34,8 @@ use crate::id::Id;
 use crate::input::{Drag, DropState, Input, Response};
 use crate::node::{Table, flag};
 use crate::state::{ScrollState, StateStore};
+use crate::style::Role;
+use crate::text_field::FieldOverlay;
 
 #[derive(Copy, Clone, PartialEq)]
 enum Edge {
@@ -93,6 +95,13 @@ pub(crate) struct Interaction {
     edges: Vec<(Id, Edge)>,
     /// Where pointer buttons went down since the last frame.
     downs: Vec<Point>,
+    /// What the text fields of the frame being built ask the painter to
+    /// draw above and below their text (selection, caret), and the
+    /// rectangles those refer to.
+    pub overlays: Vec<FieldOverlay>,
+    pub overlay_rects: Vec<Rect>,
+    /// The focused text field takes Tab as text, not as a focus step.
+    pub tabs_in: Option<Id>,
 }
 
 fn point((x, y): (f32, f32)) -> Point {
@@ -124,6 +133,9 @@ impl Interaction {
             last_click: None,
             edges: Vec::new(),
             downs: Vec::new(),
+            overlays: Vec::new(),
+            overlay_rects: Vec::new(),
+            tabs_in: None,
         }
     }
 
@@ -324,6 +336,9 @@ impl Interaction {
         let focused = self.focus.and_then(|id| table.find(id));
         let modal = table.modal_root();
         match k.key {
+            Key::Tab if plain && self.focus.is_some() && self.focus == self.tabs_in => {
+                return Routed::ToApp { target: self.focus };
+            }
             Key::Tab if plain => {
                 let next = table.focus_step(self.focus, !k.modifiers.shift());
                 if next.is_none() {
@@ -333,8 +348,12 @@ impl Interaction {
                     self.focus = next;
                 }
             }
+            // a text field takes Enter and Space itself
             Key::Enter | Key::Space
-                if plain && focused.is_some_and(|i| table.has(i, flag::HIT)) =>
+                if plain
+                    && focused.is_some_and(|i| {
+                        table.has(i, flag::HIT) && table.decl[i].role != Role::TextField
+                    }) =>
             {
                 if let (true, Some(id)) = (down && !k.repeat, self.focus) {
                     self.edges.push((id, Edge::Click));
@@ -433,7 +452,16 @@ impl Interaction {
         if let Some(at) = input.pointer {
             self.retarget(table, at);
         }
-        before.pressed != self.pressed || before.focus != self.focus
+        // a text field that wrapped its lines for another width than the
+        // layout gave it needs one more frame to wrap them again
+        let rewrap = self.overlays.iter().any(|o| {
+            o.wraps
+                && table.find(o.viewport).is_some_and(|i| {
+                    o.wrapped_to
+                        .is_none_or(|w| (w - table.size[i][0]).abs() > 0.01)
+                })
+        });
+        before.pressed != self.pressed || before.focus != self.focus || rewrap
     }
 
     /// Cancels the press, as when the window loses key focus.

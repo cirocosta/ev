@@ -46,6 +46,17 @@ struct Open {
     scope: Id,
 }
 
+/// The host's clipboard as the build can see it. The host is not
+/// reachable while a frame is built: the driver fills `text` when a paste
+/// shortcut arrives, and writes `pending` after the frame.
+#[derive(Default)]
+pub(crate) struct Clipboard {
+    /// The clipboard's text as of the newest paste shortcut or copy.
+    pub text: Option<String>,
+    /// Text a widget asked to put on the clipboard.
+    pub pending: Option<String>,
+}
+
 pub(crate) struct Core {
     /// The frame being built.
     pub table: Table,
@@ -74,6 +85,11 @@ pub(crate) struct Core {
     pub cursor: Option<Cursor>,
     /// The input method description a node published this frame.
     pub text_input: Option<(Id, TextInput)>,
+    /// A node says its published input method description is the same as
+    /// the one before.
+    pub text_input_keep: Option<Id>,
+    /// The clipboard, as far as `Ui` can reach it (see `text_field`).
+    pub clipboard: Clipboard,
     pub window: WindowId,
     /// What the frame before did, for an application that shows counters.
     pub stats: FrameStats,
@@ -111,6 +127,8 @@ impl Core {
             wake_at: None,
             cursor: None,
             text_input: None,
+            text_input_keep: None,
+            clipboard: Clipboard::default(),
             window: WindowId(0),
             stats: FrameStats::default(),
             latency: LatencyRing::new(),
@@ -139,6 +157,10 @@ impl Core {
         self.wake_at = None;
         self.cursor = None;
         self.text_input = None;
+        self.text_input_keep = None;
+        self.inter.overlays.clear();
+        self.inter.overlay_rects.clear();
+        self.inter.tabs_in = None;
         self.window = window;
         self.duplicate_ids = 0;
         self.nodes_cached = 0;

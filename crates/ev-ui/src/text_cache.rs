@@ -46,6 +46,9 @@ struct Entry {
     /// The width the lines were broken for; NaN when they are not.
     key: f32,
     rev: u64,
+    /// For an entry whose shaped text and lines come from the owner (a
+    /// text field's paragraphs): the owner's number for them.
+    external: Option<u64>,
 }
 
 /// What a label needs from its entry to take part in layout.
@@ -204,6 +207,59 @@ impl TextCache {
         }
     }
 
+    /// The entry of a text whose glyphs and lines the owner made, such as
+    /// a paragraph of a text field: nothing is shaped or wrapped here. The
+    /// entry takes the new parts, and a new revision, only when
+    /// `generation` differs from the one it holds. The text never wraps
+    /// again in layout.
+    pub fn external(
+        &mut self,
+        id: Id,
+        hint: Option<u32>,
+        shaped: &Arc<Shaped>,
+        lines: &Arc<Lines>,
+        generation: u64,
+    ) -> TextSizes {
+        let hinted = hint.filter(|&h| {
+            self.entries
+                .get(h as usize)
+                .is_some_and(|e| e.live && e.id == id)
+        });
+        let slot = match hinted {
+            Some(slot) => slot,
+            None => match self.map.get(&id) {
+                Some(&slot) => slot,
+                None => self.insert(id),
+            },
+        };
+        let epoch = self.epoch;
+        let rev = if self.entries[slot as usize].external == Some(generation) {
+            None
+        } else {
+            Some(self.stamp())
+        };
+        let e = &mut self.entries[slot as usize];
+        e.seen = epoch;
+        if let Some(rev) = rev {
+            e.external = Some(generation);
+            e.text.clear();
+            e.wrap = false;
+            e.shaped = Arc::clone(shaped);
+            e.lines = Arc::clone(lines);
+            e.natural = shaped.width();
+            e.min_content = e.natural;
+            e.key = f32::NAN;
+            e.rev = rev;
+        }
+        TextSizes {
+            slot,
+            natural: e.natural,
+            min_content: e.natural,
+            height: e.lines.size.h,
+            rev: e.rev,
+        }
+    }
+
     fn insert(&mut self, id: Id) -> u32 {
         let fresh = Entry {
             id,
@@ -227,6 +283,7 @@ impl TextCache {
             min_content: 0.0,
             key: f32::NAN,
             rev: 0,
+            external: None,
         };
         let slot = if let Some(slot) = self.free.pop() {
             self.entries[slot as usize] = fresh;

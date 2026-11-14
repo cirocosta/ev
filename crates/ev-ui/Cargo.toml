@@ -16,6 +16,7 @@ ev-draw.workspace = true
 ev-gauge = { workspace = true, optional = true }
 ev-host.workspace = true
 rustc-hash = "2.1"
+unicode-segmentation.workspace = true
 
 # the Metal presenter names only these types
 [target.'cfg(target_os = "macos")'.dependencies]

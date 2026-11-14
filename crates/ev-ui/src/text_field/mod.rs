@@ -1,0 +1,1013 @@
+//! The editable text field: [`Ui::text_field`] over a retained
+//! [`TextFieldState`].
+//!
+//! The application owns the state (a composer draft outlives its tab being
+//! hidden) and calls `text_field` every frame. The call handles the events
+//! of the frame that target the field, in order, edits the state, and
+//! declares the field's nodes.
+//!
+//! # Structure
+//!
+//! A field is a node with `Role::TextField` (padding, fill, border), with
+//! one clipping, scrolling viewport inside it. The viewport holds the
+//! paragraphs that are in view, each a label whose glyphs and lines the
+//! field made itself (see `view`), between two spacers that stand for the
+//! paragraphs out of view. So the toolkit paints the glyphs in the
+//! viewport's retained chunk, and scrolling moves that chunk's slot.
+//!
+//! The selection is `mid` rectangles under the text and the caret is an
+//! `over` rectangle, both in the viewport's coordinates: moving the caret
+//! or changing the selection shapes nothing and rebuilds no chunk. The
+//! field records them in the interaction state during the build and the
+//! painter draws them (`Painter::fields`).
+//!
+//! # Events
+//!
+//! Only `Event::Text` inserts text: a key the input method consumed never
+//! arrives as a `Key`, and a `Key` that does arrive is a command (see
+//! `keys`). A key the field handles is consumed, and removed from
+//! `Input::keys` of the frame; the rest goes on to the application. Enter
+//! and Space do not click a focused field, and Tab moves focus unless the
+//! field wants tabs.
+//!
+//! # Layout
+//!
+//! The wrap width is the viewport's width on the frame on screen. The
+//! first frame, and a frame after the width changed, wrap for the old
+//! width, and the painter asks for one more frame to wrap for the new
+//! one (`Interaction::refresh`). The height is declared from the lines,
+//! between `min_lines` and `max_lines`, so a field that grows needs no
+//! extra frame. The field takes the width of its parent.
+//!
+//! # Input method
+//!
+//! While focused, the field describes itself to the host after each frame
+//! that changed it (`TextInput`: the caret rectangle in window
+//! coordinates, the text around the selection, the selection in UTF-16
+//! units). A steady frame builds nothing for it. A caret move builds one
+//! `TextInput` and the host takes it by value; that is the one allocation
+//! of such a frame.
+//!
+//! Limits: left-to-right text; a single paragraph of tens of kilobytes is
+//! shaped whole on each keystroke (see `view`); the inside of a
+//! composition may select inside a grapheme cluster, as the input method
+//! asks.
+
+mod buffer;
+mod edit;
+mod ime;
+mod keys;
+mod view;
+
+use std::ops::Range;
+use std::time::Duration;
+
+use ev_draw::color::Paint;
+use ev_draw::geom::{Point, Rect};
+use ev_draw::text::{Affinity, Shaper, TextStyle};
+use ev_host::{Button, Cursor, Event, KeyEvent, KeyState, PointerKind, ScrollUnit, Time};
+
+use crate::core::Spec;
+use crate::id::Id;
+use crate::input::{KeyPress, Response};
+use crate::node::{Label, NONE, flag};
+use crate::style::{Direction, Edges, Role, Sizing, Style};
+use crate::theme::{Theme, slot};
+use crate::ui::Ui;
+
+use buffer::Buffer;
+use edit::History;
+pub(crate) use view::FieldOverlay;
+use view::Layout;
+
+/// How long the caret is on, and off.
+const BLINK: Duration = Duration::from_millis(500);
+/// The room after the text of a single-line field, for the caret.
+const CARET_ROOM: f32 = 2.0;
+
+const VIEWPORT: Id = Id::new("v");
+const TOP: Id = Id::new("top");
+const BOTTOM: Id = Id::new("bottom");
+const PARA: Id = Id::new("p");
+const PLACEHOLDER: Id = Id::new("ph");
+
+/// What submits a field.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Submit {
+    /// Enter submits; Shift-Enter and Alt-Enter insert a newline.
+    #[default]
+    Enter,
+    /// Cmd-Enter submits; Enter inserts a newline.
+    CmdEnter,
+    /// Nothing submits; Enter inserts a newline.
+    Never,
+}
+
+/// How a field looks and what its keys do.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextFieldStyle {
+    /// The text.
+    pub text: TextStyle,
+    /// The placeholder, shown while the field is empty.
+    pub placeholder: TextStyle,
+    /// The fewest lines the field shows.
+    pub min_lines: u32,
+    /// The most lines: the field grows with its content between `min_lines`
+    /// and this, then scrolls.
+    pub max_lines: u32,
+    /// Space between the border and the text.
+    pub padding: Edges,
+    /// Background.
+    pub fill: Option<Paint>,
+    /// Border width and paint, drawn inside the edge.
+    pub border: Option<(f32, Paint)>,
+    /// Corner radius.
+    pub radius: f32,
+    /// What selected text is drawn on.
+    pub selection: Paint,
+    /// The caret.
+    pub caret: Paint,
+    /// One line that scrolls sideways; newlines are turned into spaces.
+    pub single_line: bool,
+    /// What submits the field.
+    pub submit: Submit,
+    /// Tab inserts a tab instead of moving focus.
+    pub wants_tabs: bool,
+}
+
+impl TextFieldStyle {
+    /// A field that looks like the theme's: body text, a dim placeholder,
+    /// the accent for the selection, a border, one to eight lines.
+    pub fn from_theme(theme: &Theme) -> Self {
+        let selection = match theme.accent {
+            Paint::Indexed { index, .. } => Paint::Indexed { index, alpha: 90 },
+            other @ Paint::Literal(_) => other,
+        };
+        Self {
+            text: theme.body,
+            placeholder: TextStyle {
+                paint: Paint::indexed(slot::TEXT_DIM),
+                ..theme.body
+            },
+            min_lines: 1,
+            max_lines: 8,
+            padding: Edges::xy(theme.padding, theme.padding * 0.75),
+            fill: Some(theme.surface),
+            border: Some((1.0, theme.border)),
+            radius: theme.radius,
+            selection,
+            caret: theme.body.paint,
+            single_line: false,
+            submit: Submit::Enter,
+            wants_tabs: false,
+        }
+    }
+
+    /// The same, for one line.
+    #[must_use]
+    pub fn single_line(self) -> Self {
+        Self {
+            single_line: true,
+            min_lines: 1,
+            max_lines: 1,
+            ..self
+        }
+    }
+}
+
+/// What `text_field` reports for a frame.
+#[derive(Copy, Clone, Debug, PartialEq)]
+// independent facts about one frame, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TextFieldResponse {
+    /// The node's response: hover, press, rectangle.
+    pub response: Response,
+    /// The content changed during this frame's events.
+    pub changed: bool,
+    /// The submit key was pressed.
+    pub submitted: bool,
+    /// The field holds keyboard focus.
+    pub focused: bool,
+    /// Escape was pressed.
+    pub escaped: bool,
+}
+
+/// How a press started a drag, and so what its extension snaps to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Snap {
+    Char,
+    Word,
+    Line,
+}
+
+#[derive(Clone, Debug)]
+struct Drag {
+    snap: Snap,
+    /// The characters, word or paragraph the press selected.
+    origin: Range<usize>,
+}
+
+/// What an input method was told last, for the next frame to compare.
+#[derive(Clone, Debug, PartialEq)]
+struct Published {
+    rect: Rect,
+    base: usize,
+    end: usize,
+    anchor: usize,
+    head: usize,
+    revision: u64,
+    /// The frame it was published in.
+    frame: u64,
+}
+
+/// The retained state of one field: text, selection, composition, undo
+/// history, scroll offset and layout. The application owns it and passes
+/// it to [`Ui::text_field`] every frame.
+#[derive(Default)]
+pub struct TextFieldState {
+    buf: Buffer,
+    history: History,
+    revision: u64,
+    affinity: Affinity,
+    preferred_x: Option<f32>,
+    scroll: f32,
+    layout: Layout,
+    /// The caret moved or the text changed: scroll to show it.
+    reveal: bool,
+    /// When the caret last moved or the text last changed: the blink
+    /// restarts solid from here.
+    epoch: Time,
+    /// The time of the frame last built.
+    clock: Time,
+    focused: bool,
+    drag: Option<Drag>,
+    /// When the last frame scrolled for a drag past the edge.
+    edge_at: Option<Time>,
+    composition: Option<ime::Origin>,
+    published: Option<Published>,
+    /// Newlines were turned into spaces up to this revision.
+    clean_at: u64,
+    work: view::Work,
+    scratch: Vec<Rect>,
+}
+
+impl TextFieldState {
+    /// An empty field state.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The text, marked text of an input method included.
+    pub fn text(&self) -> &str {
+        &self.buf.text
+    }
+
+    /// Replaces the text and forgets the undo history. The caret goes to
+    /// the end.
+    pub fn set_text(&mut self, text: &str) {
+        self.buf.text.clear();
+        self.buf.text.push_str(text);
+        self.buf.comp = None;
+        self.composition = None;
+        self.buf.anchor = self.buf.len();
+        self.buf.head = self.buf.len();
+        self.history.clear();
+        self.affinity = Affinity::Downstream;
+        self.bump(self.clock);
+    }
+
+    /// The selection as (anchor, head) byte offsets; the head is the end
+    /// that moves, so it may come first.
+    pub fn selection(&self) -> (usize, usize) {
+        (self.buf.anchor, self.buf.head)
+    }
+
+    /// Selects from `anchor` to `head`. An offset inside a grapheme
+    /// cluster moves to the start of the cluster, and one past the end to
+    /// the end.
+    pub fn select(&mut self, anchor: usize, head: usize) {
+        self.buf.anchor = anchor;
+        self.buf.head = head;
+        self.buf.snap_selection();
+        self.affinity = Affinity::Downstream;
+        self.preferred_x = None;
+        self.history.broken = true;
+        self.reveal = true;
+        self.epoch = self.clock;
+    }
+
+    /// The selected text.
+    pub fn selected_text(&self) -> &str {
+        self.buf.slice(self.buf.range())
+    }
+
+    /// Replaces the selection with `text`, as typing does.
+    pub fn insert(&mut self, text: &str) {
+        let range = self.buf.range();
+        let text = edit::clean(text, false);
+        self.replace(range, &text, edit::Kind::Typing, self.clock);
+    }
+
+    /// Whether the text is empty.
+    pub fn is_empty(&self) -> bool {
+        self.buf.text.is_empty()
+    }
+
+    /// Empties the field and forgets the undo history.
+    pub fn clear(&mut self) {
+        self.set_text("");
+    }
+
+    /// A number that rises on every change of the content, the marked
+    /// text of an input method included.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The marked text of an input method, as byte offsets in `text`.
+    pub fn composition(&self) -> Option<(usize, usize)> {
+        self.buf.comp.as_ref().map(|c| (c.start, c.end))
+    }
+
+    /// How far the content is scrolled, in pixels: down for a field of
+    /// several lines, to the left for a single line.
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll
+    }
+
+    /// How many steps the undo history holds.
+    pub fn undo_steps(&self) -> usize {
+        self.history.steps()
+    }
+}
+
+/// What the handlers of one frame need.
+struct Cx<'a> {
+    shaper: &'a dyn Shaper,
+    style: &'a TextFieldStyle,
+    /// The width to wrap to; `None` when not known or not wrapping.
+    width: Option<f32>,
+    now: Time,
+    /// The height of the viewport, for paging.
+    page: f32,
+    /// The clipboard's text.
+    clipboard: Option<&'a str>,
+}
+
+/// What the handlers of one frame report.
+#[derive(Default)]
+struct Out {
+    submitted: bool,
+    escaped: bool,
+    copy: Option<String>,
+}
+
+/// Whether `key` is the paste shortcut, which the driver answers by
+/// reading the clipboard before the frame is built.
+pub(crate) fn is_paste(key: &KeyEvent) -> bool {
+    key.state == KeyState::Down
+        && keys::resolve(
+            key,
+            keys::Rules {
+                submit: Submit::Never,
+                single_line: false,
+                wants_tabs: false,
+            },
+        ) == Some(keys::Cmd::Paste)
+}
+
+impl Ui<'_> {
+    /// The text of the system clipboard as of the newest paste shortcut
+    /// (or copy) the driver saw, since the host cannot be reached while a
+    /// frame is built.
+    pub fn clipboard_get(&self) -> Option<&str> {
+        self.core.clipboard.text.as_deref()
+    }
+
+    /// Puts `text` on the system clipboard. The driver hands it to the
+    /// host at the end of the frame.
+    pub fn clipboard_set(&mut self, text: &str) {
+        self.core.clipboard.text = Some(text.to_owned());
+        self.core.clipboard.pending = Some(text.to_owned());
+    }
+
+    /// An editable text field, a single line or several. See the module
+    /// documentation for what it handles. `placeholder` is shown while
+    /// the field is empty, and is the node's label.
+    // the steps of one frame of a field, in order
+    #[allow(clippy::too_many_lines)]
+    pub fn text_field(
+        &mut self,
+        id: Id,
+        state: &mut TextFieldState,
+        placeholder: &str,
+        style: &TextFieldStyle,
+    ) -> TextFieldResponse {
+        let full = self.core.scoped(id);
+        let viewport = Id::within(full, VIEWPORT);
+        let now = self.core.input.time;
+        state.clock = now;
+        let rect = self.core.prev.rect_of(viewport);
+        let single = style.single_line;
+        let focused = self.core.inter.focus == Some(full);
+        let lh = if style.text.line_height > 0.0 {
+            style.text.line_height
+        } else {
+            style.text.size * 1.2
+        };
+        let wrap_to = if single {
+            None
+        } else {
+            rect.map(|r| r.w.max(0.0))
+        };
+
+        // focus in and out
+        if focused && !state.focused {
+            state.epoch = now;
+        }
+        if !focused && state.focused {
+            state.end_composition(now);
+            state.drag = None;
+        }
+        state.focused = focused;
+
+        // the frame's events
+        let revision = state.revision;
+        let page = rect.map_or(lh, |r| r.h);
+        let mut out = Out::default();
+        let events = std::mem::take(&mut self.core.events);
+        let rules = keys::Rules {
+            submit: style.submit,
+            single_line: single,
+            wants_tabs: style.wants_tabs,
+        };
+        for e in &events {
+            let mine = e.target == Some(full);
+            let cx = Cx {
+                shaper: self.shaper,
+                style,
+                width: wrap_to,
+                now,
+                page,
+                clipboard: self.core.clipboard.text.as_deref(),
+            };
+            match &e.event {
+                Event::Key(k) if k.state == KeyState::Down && focused && mine => {
+                    // Escape in a modal is the toolkit's too: both see it
+                    let fresh = !e.consumed();
+                    if (fresh || k.key == ev_host::Key::Escape)
+                        && let Some(cmd) = keys::resolve(k, rules)
+                    {
+                        state.run(cmd, &cx, &mut out);
+                        e.consume();
+                        if fresh {
+                            unpress(&mut self.core.input.keys, k);
+                        }
+                    }
+                }
+                Event::Text(t, _) if focused && mine && !e.consumed() => {
+                    state.text_event(t, &cx);
+                    e.consume();
+                }
+                Event::Pointer(p) => state.pointer(p, mine, rect, &cx),
+                Event::Scroll(s) if e.target == Some(viewport) && !e.consumed() => {
+                    let line = self.core.theme.scroll_line;
+                    if state.wheel(s, line, rect, &cx) {
+                        e.consume();
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.core.events = events;
+        if let Some(text) = out.copy.take() {
+            self.clipboard_set(&text);
+        }
+
+        let cx = Cx {
+            shaper: self.shaper,
+            style,
+            width: wrap_to,
+            now,
+            page,
+            clipboard: None,
+        };
+        if single {
+            state.flatten();
+        }
+        state.ensure_layout(&cx);
+
+        // a drag past the edge scrolls, and keeps asking for frames
+        let pointer = self.core.input.pointer;
+        if state.edge_scroll(pointer, rect, &cx) {
+            self.core.request = true;
+        }
+
+        // size
+        let content = state.layout.height().max(lh);
+        let min_h = lines_of(style.min_lines.max(1)) * lh;
+        let max_h = (lines_of(style.max_lines.max(style.min_lines).max(1)) * lh).max(min_h);
+        let height = if single {
+            lh
+        } else {
+            content.clamp(min_h, max_h)
+        };
+        let extent = if single {
+            state
+                .layout
+                .paras()
+                .first()
+                .map_or(0.0, |p| p.shaped.width())
+                + CARET_ROOM
+        } else {
+            content
+        };
+        let room = if single {
+            rect.map_or(f32::INFINITY, |r| r.w)
+        } else {
+            height
+        };
+        if state.reveal {
+            state.reveal(room, single);
+        }
+        state.scroll = state.scroll.clamp(0.0, (extent - room).max(0.0));
+
+        self.declare(id, state, placeholder, style, height, lh);
+
+        // what the painter and the input method need
+        let changed = state.revision != revision;
+        self.overlay(state, style, viewport, wrap_to, focused, lh);
+        if focused {
+            if style.wants_tabs {
+                self.core.inter.tabs_in = Some(full);
+            }
+            let frames = self.core.stats.frames;
+            if let Some(vp) = rect {
+                let caret = state.caret_rect();
+                let at = Rect::new(
+                    vp.x + caret.x - if single { state.scroll } else { 0.0 },
+                    vp.y + caret.y - if single { 0.0 } else { state.scroll },
+                    caret.w,
+                    caret.h,
+                );
+                match state.publish(at, frames) {
+                    ime::Publish::Keep => self.core.text_input_keep = Some(full),
+                    ime::Publish::New(input) => self.core.text_input = Some((full, input)),
+                }
+            }
+        } else {
+            state.published = None;
+        }
+        self.core.texts.shaped += state.work.shaped;
+        self.core.texts.wrapped += state.work.wrapped;
+        state.work = view::Work::default();
+
+        let at = self.core.table.find(full).unwrap_or(0);
+        let response = self.core.response(at);
+        TextFieldResponse {
+            response,
+            changed,
+            submitted: out.submitted,
+            focused,
+            escaped: out.escaped,
+        }
+    }
+
+    /// Declares the field's nodes.
+    // one declaration, top to bottom
+    #[allow(clippy::too_many_arguments)]
+    fn declare(
+        &mut self,
+        id: Id,
+        state: &TextFieldState,
+        placeholder: &str,
+        style: &TextFieldStyle,
+        height: f32,
+        lh: f32,
+    ) {
+        let single = style.single_line;
+        let border = style.border.map_or(0.0, |(w, _)| w);
+        let pad = Edges {
+            left: style.padding.left + border,
+            top: style.padding.top + border,
+            right: style.padding.right + border,
+            bottom: style.padding.bottom + border,
+        };
+        let outer = Style {
+            width: Sizing::GROW,
+            height: Sizing::Fixed(height + pad.top + pad.bottom),
+            direction: Direction::Column,
+            padding: pad,
+            fill: style.fill,
+            radius: style.radius,
+            border: style.border,
+            cursor: Some(Cursor::IBeam),
+            ..Style::default()
+        };
+        self.core.open(&Spec {
+            id,
+            role: Role::TextField,
+            flags: flag::HIT | flag::FOCUS,
+            style: &outer,
+            label: placeholder,
+            anchor: None,
+            modal: false,
+            clip_to: None,
+        });
+        let inner = Style {
+            width: Sizing::GROW,
+            height: Sizing::Fixed(height),
+            direction: if single {
+                Direction::Row
+            } else {
+                Direction::Column
+            },
+            padding: Edges {
+                right: if single { CARET_ROOM } else { 0.0 },
+                ..Edges::default()
+            },
+            clip: true,
+            ..Style::default()
+        };
+        let at = self.core.open(&Spec {
+            id: VIEWPORT,
+            role: Role::None,
+            flags: flag::SCROLL | flag::WHEEL,
+            style: &inner,
+            label: "",
+            anchor: None,
+            modal: false,
+            clip_to: None,
+        });
+        if let Some(s) = self.core.table.scroll_of_mut(at) {
+            s.offset = state.scroll;
+        }
+        let empty = state.buf.text.is_empty() && state.buf.comp.is_none();
+        if empty {
+            if !placeholder.is_empty() {
+                self.label(PLACEHOLDER, placeholder, &style.placeholder, !single);
+            }
+        } else if single {
+            if let Some(p) = state.layout.paras().first() {
+                self.paragraph(0, p);
+            }
+        } else {
+            let from = state.scroll;
+            let visible = state.layout.visible(from, height.max(lh));
+            let paras = state.layout.paras();
+            let top = paras.get(visible.start).map_or(0.0, |p| p.top);
+            let after = paras
+                .get(visible.end.saturating_sub(1))
+                .map_or(0.0, |p| p.top + p.height);
+            self.spacer_of(TOP, top);
+            for k in visible.clone() {
+                self.paragraph(k, &paras[k]);
+            }
+            self.spacer_of(BOTTOM, state.layout.height() - after);
+        }
+        self.core.close();
+        self.core.close();
+    }
+
+    /// A fixed vertical space, when it is more than nothing.
+    fn spacer_of(&mut self, id: Id, height: f32) {
+        if height < 0.5 {
+            return;
+        }
+        let style = Style::default().size(Sizing::Fixed(0.0), Sizing::Fixed(height));
+        self.core.open(&Spec {
+            id,
+            role: Role::None,
+            flags: 0,
+            style: &style,
+            label: "",
+            anchor: None,
+            modal: false,
+            clip_to: None,
+        });
+        self.core.close();
+    }
+
+    /// A label for paragraph `k`, whose glyphs and lines the field made.
+    fn paragraph(&mut self, k: usize, p: &view::Para) {
+        let spec = Spec {
+            id: PARA.with(k as u64),
+            role: Role::None,
+            flags: 0,
+            style: &Style::default(),
+            label: "",
+            anchor: None,
+            modal: false,
+            clip_to: None,
+        };
+        let at = self.core.open(&spec);
+        let c = &mut *self.core;
+        let full = c.table.decl[at].id;
+        let hint = c
+            .prev
+            .decl
+            .get(at)
+            .filter(|d| d.id == full && d.label != NONE)
+            .map(|d| c.prev.labels[d.label as usize].slot);
+        let sizes = c
+            .texts
+            .external(full, hint, &p.shaped, &p.lines, p.generation);
+        let t = &mut c.table;
+        t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);
+        t.hot[at].flags |= flag::TEXT;
+        t.labels.push(Label {
+            node: u32::try_from(at).unwrap_or(NONE),
+            slot: sizes.slot,
+            rev: sizes.rev,
+            w: sizes.natural,
+            min: sizes.min_content,
+            h: sizes.height,
+        });
+        self.core.close();
+    }
+
+    /// Records the selection and the caret for the painter, and asks for
+    /// the frame at which the caret blinks next.
+    fn overlay(
+        &mut self,
+        state: &mut TextFieldState,
+        style: &TextFieldStyle,
+        viewport: Id,
+        wrapped_to: Option<f32>,
+        focused: bool,
+        lh: f32,
+    ) {
+        let single = style.single_line;
+        let height = self.core.prev.rect_of(viewport).map_or(lh, |r| r.h);
+        let range = state.buf.range();
+        let rects = &mut self.core.inter.overlay_rects;
+        let from = u32::try_from(rects.len()).unwrap_or(u32::MAX);
+        if !range.is_empty() {
+            let visible = if single {
+                0..1.min(state.layout.paras().len())
+            } else {
+                state.layout.visible(state.scroll, height.max(lh))
+            };
+            state
+                .layout
+                .selection(range, visible, style.text.size * 0.3, &mut state.scratch);
+            rects.extend_from_slice(&state.scratch);
+        }
+        let to = u32::try_from(rects.len()).unwrap_or(u32::MAX);
+        let mut caret = None;
+        if focused && state.buf.anchor == state.buf.head {
+            let n = self.core.input.time.since(state.epoch).as_nanos() / BLINK.as_nanos();
+            if n.is_multiple_of(2) {
+                let r = state.caret_rect();
+                caret = Some(r);
+            }
+            let next = state.epoch + BLINK * u32::try_from(n + 1).unwrap_or(u32::MAX);
+            let at = &mut self.core.wake_at;
+            *at = Some(at.map_or(next, |t| t.min(next)));
+        }
+        self.core.inter.overlays.push(FieldOverlay {
+            viewport,
+            rects: from..to,
+            caret,
+            selection: style.selection,
+            caret_paint: style.caret,
+            wrapped_to,
+            wraps: !single,
+        });
+    }
+}
+
+/// A line count as a length factor.
+#[allow(clippy::cast_precision_loss)] // line counts are small
+fn lines_of(n: u32) -> f32 {
+    n as f32
+}
+
+/// Takes the key press out of the list of the frame's unconsumed keys.
+fn unpress(keys: &mut Vec<KeyPress>, k: &KeyEvent) {
+    if let Some(i) = keys
+        .iter()
+        .position(|p| p.key == k.key && p.modifiers == k.modifiers && p.repeat == k.repeat)
+    {
+        keys.remove(i);
+    }
+}
+
+impl TextFieldState {
+    /// Brings the layout up to date and counts what it did.
+    fn ensure_layout(&mut self, cx: &Cx) {
+        let w = self.layout.ensure(
+            &self.buf,
+            self.revision,
+            &cx.style.text,
+            cx.width,
+            cx.shaper,
+        );
+        self.work.shaped += w.shaped;
+        self.work.wrapped += w.wrapped;
+    }
+
+    /// The caret rectangle in text coordinates: the head, on its side of
+    /// a soft wrap.
+    fn caret_rect(&self) -> Rect {
+        self.layout.caret(self.buf.head, self.affinity)
+    }
+
+    /// Scrolls the least that shows the caret, in a viewport of `room`
+    /// pixels.
+    fn reveal(&mut self, room: f32, single: bool) {
+        self.reveal = false;
+        let c = self.caret_rect();
+        let (lo, hi) = if single {
+            (c.x, c.x + CARET_ROOM)
+        } else {
+            (c.y, c.y + c.h)
+        };
+        if lo < self.scroll {
+            self.scroll = lo;
+        } else if hi > self.scroll + room {
+            self.scroll = hi - room;
+        }
+    }
+
+    /// A point of the window in text coordinates.
+    fn text_point(&self, at: (f32, f32), viewport: Rect, single: bool) -> Point {
+        if single {
+            Point::new(at.0 - viewport.x + self.scroll, at.1 - viewport.y)
+        } else {
+            Point::new(at.0 - viewport.x, at.1 - viewport.y + self.scroll)
+        }
+    }
+
+    /// A pointer event: a press places the caret or selects, and moves
+    /// and the release of a press that started here extend it.
+    fn pointer(&mut self, p: &ev_host::Pointer, mine: bool, viewport: Option<Rect>, cx: &Cx) {
+        let Some(viewport) = viewport else {
+            return;
+        };
+        let single = cx.style.single_line;
+        let left = matches!(p.button, Some(Button::Left) | None);
+        match p.kind {
+            PointerKind::Down if mine && left => {
+                self.ensure_layout(cx);
+                let at = self.text_point(p.position, viewport, single);
+                let (index, side) = self.layout.index_at(at);
+                let clicks = (p.clicks.max(1) - 1) % 3 + 1;
+                let (anchor, head, snap, origin) = match clicks {
+                    1 if p.modifiers.shift() => {
+                        let anchor = self.buf.anchor;
+                        (anchor, index, Snap::Char, anchor..anchor)
+                    }
+                    1 => (index, index, Snap::Char, index..index),
+                    2 => {
+                        let w = self.buf.word_at(index);
+                        (w.start, w.end, Snap::Word, w)
+                    }
+                    _ => {
+                        let l = self.buf.paragraph_at(index);
+                        (l.start, l.end, Snap::Line, l)
+                    }
+                };
+                let side = if clicks == 1 {
+                    side
+                } else {
+                    Affinity::Downstream
+                };
+                self.set_selection(anchor, head, side, cx.now, false);
+                self.drag = Some(Drag { snap, origin });
+                self.edge_at = None;
+            }
+            PointerKind::Moved | PointerKind::Entered | PointerKind::Up if self.drag.is_some() => {
+                self.ensure_layout(cx);
+                let at = self.text_point(p.position, viewport, single);
+                self.drag_to(at);
+                if p.kind == PointerKind::Up {
+                    self.drag = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Extends the drag to the point `at` of the text.
+    fn drag_to(&mut self, at: Point) {
+        let Some(drag) = self.drag.clone() else {
+            return;
+        };
+        let (index, side) = self.layout.index_at(at);
+        let unit = match drag.snap {
+            Snap::Char => index..index,
+            Snap::Word => self.buf.word_at(index),
+            Snap::Line => self.buf.paragraph_at(index),
+        };
+        let o = drag.origin;
+        let (anchor, head) = if unit.start < o.start {
+            (o.end, unit.start)
+        } else {
+            (o.start, unit.end.max(o.end))
+        };
+        let side = if drag.snap == Snap::Char {
+            side
+        } else {
+            Affinity::Downstream
+        };
+        let before = (self.buf.anchor, self.buf.head);
+        self.set_selection(anchor, head, side, self.clock, false);
+        if before == (self.buf.anchor, self.buf.head) {
+            self.reveal = false;
+        }
+    }
+
+    /// While a drag is held outside the viewport, scrolls toward the
+    /// pointer and extends the selection; returns whether it needs the
+    /// next frame to go on.
+    fn edge_scroll(&mut self, pointer: Option<Point>, viewport: Option<Rect>, cx: &Cx) -> bool {
+        let (Some(_), Some(p), Some(vp)) = (&self.drag, pointer, viewport) else {
+            self.edge_at = None;
+            return false;
+        };
+        let single = cx.style.single_line;
+        let (pos, lo, size) = if single {
+            (p.x, vp.x, vp.w)
+        } else {
+            (p.y, vp.y, vp.h)
+        };
+        let past = if pos < lo {
+            pos - lo
+        } else if pos > lo + size {
+            pos - (lo + size)
+        } else {
+            0.0
+        };
+        if past == 0.0 {
+            self.edge_at = None;
+            return false;
+        }
+        let dt = self
+            .edge_at
+            .map_or(0.0, |t| cx.now.since(t).as_secs_f32().min(0.05));
+        self.edge_at = Some(cx.now);
+        // faster the farther the pointer is, in pixels per second
+        let speed = 200.0 + 20.0 * past.abs();
+        let before = self.scroll;
+        self.scroll += past.signum() * speed.min(3000.0) * dt;
+        // the clamp to the content happens with the frame's size; keep it
+        // from running away meanwhile
+        self.scroll = self.scroll.max(0.0);
+        if (self.scroll - before).abs() > f32::EPSILON || dt == 0.0 {
+            self.ensure_layout(cx);
+            let at = self.text_point((p.x, p.y), vp, single);
+            self.drag_to(at);
+        }
+        true
+    }
+
+    /// A wheel step over the viewport. Returns whether the field scrolled
+    /// by it.
+    fn wheel(&mut self, s: &ev_host::Scroll, line: f32, viewport: Option<Rect>, cx: &Cx) -> bool {
+        let single = cx.style.single_line;
+        let unit = if s.unit == ScrollUnit::Lines {
+            line
+        } else {
+            1.0
+        };
+        let (dx, dy) = s.delta;
+        let along = if single && dx != 0.0 { dx } else { dy };
+        let along = if single && along == 0.0 {
+            dx + dy
+        } else {
+            along
+        };
+        let delta = if along.is_finite() { along * unit } else { 0.0 };
+        self.ensure_layout(cx);
+        let extent = if single {
+            self.layout
+                .paras()
+                .first()
+                .map_or(0.0, |p| p.shaped.width())
+                + CARET_ROOM
+        } else {
+            self.layout.height()
+        };
+        let room = viewport.map_or(0.0, |r| if single { r.w } else { r.h });
+        let max = (extent - room).max(0.0);
+        let next = (self.scroll - delta).clamp(0.0, max);
+        let moved = (next - self.scroll).abs() > 1e-3;
+        self.scroll = next;
+        // a field with nothing to scroll leaves the wheel to its owner
+        max > 0.0 || moved
+    }
+
+    /// Turns newlines into spaces, for a single-line field, once per
+    /// revision.
+    fn flatten(&mut self) {
+        if self.clean_at == self.revision || !self.buf.text.contains('\n') {
+            self.clean_at = self.revision;
+            return;
+        }
+        // a newline and a space are one byte: no offset moves
+        self.buf.text = self.buf.text.replace('\n', " ");
+        self.revision += 1;
+        self.clean_at = self.revision;
+    }
+}
