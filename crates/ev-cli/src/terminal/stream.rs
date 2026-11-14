@@ -279,6 +279,32 @@ mod tests {
         );
     }
 
+    /// A stream that ends inside an event is asked for again after the
+    /// last whole one, which the replay then follows.
+    #[test]
+    fn a_stream_cut_inside_an_event_reconnects_after_the_last_whole_one() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let mut stream = Stream::new(updates);
+        stream.set(client, "a".into(), 1);
+        let (_, mut cut) = accept(&listener);
+        let body = format!("{MESSAGE}{{\"seq\":2,\"type\":");
+        write!(
+            cut,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+        assert_eq!(next(&received), "1 lost");
+        let (path, mut again) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=1");
+        open(&mut again, CLOSE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 2 close");
+    }
+
     /// A stream its server drops is asked for again after its last
     /// event, with the connection's loss and return reported, until the
     /// session closes; the next session is the next one followed.
