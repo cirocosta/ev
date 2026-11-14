@@ -799,6 +799,8 @@ impl Session {
                 &response.stats,
                 response.usage,
             );
+            // the records the request was built from end here.
+            recorded["call"]["record_end"] = json!(record_end);
             let message_seq = match self.record_with_sequence(recorded) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
@@ -1801,9 +1803,17 @@ pub(crate) fn model_call(
     stats: &ev_provider::Stats,
     usage: Usage,
 ) -> Value {
-    json!({"start":started,"duration_ms":clock.elapsed().as_millis(),
+    let mut call = json!({"start":started,"duration_ms":clock.elapsed().as_millis(),
         "first_output_ms":stats.first_output.as_millis(),"retries":stats.retries,
-        "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model})
+        "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model});
+    // an adapter that says nothing of the cache leaves these out: a
+    // reader takes that as unknown, which no zero or false stands for.
+    if let Some(cache) = stats.cache {
+        call["cache_reported"] = json!(cache.reported);
+        call["images_left_out"] = json!(cache.images_left_out);
+        call["cache_breakpoints"] = json!(cache.breakpoints);
+    }
+    call
 }
 pub(crate) fn estimate(provider: &dyn Provider, request: &Request) -> usize {
     request.instructions.len() / 3
