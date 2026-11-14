@@ -27,6 +27,10 @@ ev-gauge.workspace = true
 png = "0.18"
 
 [[example]]
+name = "gallery"
+path = "examples/gallery/main.rs"
+
+[[example]]
 name = "perf"
 required-features = ["perf"]
 

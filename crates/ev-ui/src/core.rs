@@ -6,7 +6,7 @@
 //! them and keeps their capacity, so a steady frame allocates nothing.
 
 use ev_draw::geom::{Point, Rect, Scale, Size};
-use ev_host::{Cursor, Event, KeyState, TextInput, Time, WindowId};
+use ev_host::{Cursor, Event, FrameTime, KeyState, TextInput, Time, WindowId};
 
 use crate::driver::FrameStats;
 use crate::id::{Id, ROOT};
@@ -81,6 +81,10 @@ pub(crate) struct Core {
     pub latency: LatencyRing,
     /// A frame capture the application asked for this frame, by tag.
     pub capture: Option<u64>,
+    /// A window size the application asked for this frame.
+    pub resize: Option<(f32, f32)>,
+    /// The timing of the frame being built.
+    pub frame_time: FrameTime,
     /// Ids that were declared twice under one parent this frame.
     pub duplicate_ids: u32,
     /// Nodes this frame copied from the one before.
@@ -111,6 +115,8 @@ impl Core {
             stats: FrameStats::default(),
             latency: LatencyRing::new(),
             capture: None,
+            resize: None,
+            frame_time: FrameTime::new(Time::default(), Time::default(), 0),
             duplicate_ids: 0,
             nodes_cached: 0,
         }

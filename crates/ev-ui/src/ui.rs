@@ -351,6 +351,25 @@ impl Ui<'_> {
         self.core.latency.summary()
     }
 
+    /// The timing of this frame: when it began, the refresh it aims for,
+    /// the display's interval, and why it comes.
+    pub fn frame_time(&self) -> &ev_host::FrameTime {
+        &self.core.frame_time
+    }
+
+    /// Asks the host to set the window's content size, in logical pixels,
+    /// after this frame; the window reports the size it took as a resize.
+    /// For a resize sweep in a test or a demo.
+    pub fn request_window_size(&mut self, width: f32, height: f32) {
+        self.core.resize = Some((width, height));
+    }
+
+    /// Replaces the palette for this frame and the ones after: a theme
+    /// switch. Paints are palette indices, so no chunk is rebuilt.
+    pub fn set_palette(&mut self, palette: ev_draw::color::Palette) {
+        self.core.theme.palette = palette;
+    }
+
     /// Asks for the pixels of this frame, delivered to `App::captured`
     /// with `tag` after the frame is presented. For screenshots.
     pub fn capture(&mut self, tag: u64) {
