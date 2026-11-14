@@ -1632,6 +1632,26 @@ fn native_turn_repairs_invalid_visual_and_accounts_for_both_model_calls() {
     assert_eq!(end["usage"]["input_tokens"], 6);
     assert_eq!(end["usage"]["output_tokens"], 4);
     assert_eq!(lock(&script.requests).len(), 2);
+    // the reply and its repair each link to the records their request
+    // was built from: every message before their own, and for the repair
+    // also the instruction its requested event adds.
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| !event["message"]["call"].is_null())
+        .collect();
+    let ends: Vec<_> = calls
+        .iter()
+        .map(|recorded| {
+            let before = events.iter().filter(|event| {
+                event["seq"].as_u64() < recorded["seq"].as_u64()
+                    && (text(event, "type") == "message"
+                        || event["diagram_repair"]["status"] == "requested")
+            });
+            let end = recorded["message"]["call"]["record_end"].as_u64();
+            (end, before.count() as u64)
+        })
+        .collect();
+    assert_eq!(ends, [(Some(1), 1), (Some(3), 3)]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

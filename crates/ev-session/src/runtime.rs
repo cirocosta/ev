@@ -483,9 +483,10 @@ impl Session {
     ) -> Request {
         self.request_for(settings, Offer::Tools(tools), None)
     }
-    /// The request of a call that offers no tool.
-    pub(crate) fn request_without_tools(self: &Arc<Self>, settings: &Settings) -> Request {
-        self.request_for(settings, Offer::Nothing, None)
+    /// The request of a call that offers no tool, and the number of
+    /// message records it was built from.
+    pub(crate) fn request_without_tools(self: &Arc<Self>, settings: &Settings) -> (Request, usize) {
+        self.request_snapshot(settings, Offer::Nothing, None)
     }
     /// The request a turn's next provider call sends; `decoded` keeps the
     /// messages decoded for earlier calls of the turn.
