@@ -4,6 +4,7 @@
 //! The same route splits each turn thread's time into `Regime`s; the
 //! model regime covers provider calls and the hosted Claude Code
 //! runtime's run. It also serves each session's subscriber counts.
+//! The server times its requests in its own [`Histogram`]s.
 //!
 //! A record costs two relaxed atomic adds. A sync adds one clock pair
 //! around the fsync. An uncontended lock reads no clock; only a lock that
@@ -25,7 +26,7 @@ const BUCKETS: usize = 24;
 /// (about 4.3 s) and above. Aligned like the perf harness's `Shard`, so
 /// two histograms never share a cache line.
 #[repr(align(128))]
-pub(crate) struct Histogram {
+pub struct Histogram {
     counts: [AtomicU64; BUCKETS],
     sum_ns: AtomicU64,
 }
@@ -33,14 +34,14 @@ pub(crate) struct Histogram {
 impl Histogram {
     // const for the statics; a Default would add nothing
     #[allow(clippy::new_without_default)]
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             counts: [const { AtomicU64::new(0) }; BUCKETS],
             sum_ns: AtomicU64::new(0),
         }
     }
 
-    pub(crate) fn record(&self, elapsed: Duration) {
+    pub fn record(&self, elapsed: Duration) {
         let ns = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
         // ilog2 of 1024 is 10, so bucket 1 starts there
         let bucket = usize::try_from(ns.checked_ilog2().unwrap_or(0).saturating_sub(9))
@@ -55,7 +56,7 @@ impl Histogram {
         self.counts.iter().map(|c| c.load(Relaxed)).sum()
     }
 
-    fn read(&self) -> Wire {
+    pub fn read(&self) -> Wire {
         let counts: Vec<u64> = self.counts.iter().map(|c| c.load(Relaxed)).collect();
         Wire {
             upper_ns: (10..=32).map(|bits| 1_u64 << bits).collect(),
@@ -287,6 +288,7 @@ pub(crate) fn snapshot() -> Timing {
         turn: TOTAL.read(),
         sessions: Vec::new(),
         fanout: total(),
+        requests: Vec::new(),
     }
 }
 

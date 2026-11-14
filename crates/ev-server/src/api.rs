@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -6,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::auth::{Admission, authenticate};
-use crate::routes::{self, Call, Handler, Pending, Reply, done, json_response};
+use crate::routes::{self, Call, Handler, Pending, Reply, Route, done, json_response};
 use crate::{App, error::ServerError};
 
 /// How many blocking handlers run at once. Slow ones, such as an archive
@@ -24,13 +25,25 @@ pub(crate) const LONG_WORKERS: usize = 64;
 const MAX_CLIENT: usize = 256;
 
 pub(crate) async fn handle(app: App, request: Request<Body>) -> Response {
-    match execute(app, request).await {
+    // timed from the request head to the response head: a stream counts
+    // once, when its head is ready.
+    let start = Instant::now();
+    let requests = app.requests;
+    let mut matched = None;
+    let response = match execute(app, request, &mut matched).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
-    }
+    };
+    requests.record(matched, start.elapsed());
+    response
 }
 
-async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
+/// Answers `request`, setting `matched` once a route matches it.
+async fn execute(
+    app: App,
+    request: Request<Body>,
+    matched: &mut Option<&'static Route>,
+) -> Result<Response, ServerError> {
     let admission = if app.trusted {
         Admission::TrustedUnix
     } else {
@@ -42,6 +55,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     };
     let (mut head, body) = request.into_parts();
     let (route, params) = routes::find(&head.method, head.uri.path())?;
+    *matched = Some(route);
     // sessions record the client's name and send it to every follower.
     let client = match head.headers.get("X-Ev-Client") {
         None => String::new(),
@@ -126,7 +140,9 @@ pub(crate) fn machine(call: &Call) -> Reply {
 }
 #[allow(clippy::unnecessary_wraps)] // route handlers share this signature
 pub(crate) fn timing(call: &Call) -> Reply {
-    Ok(json_response(call.app.sessions.timing()))
+    let mut timing = call.app.sessions.timing();
+    timing.requests = call.app.requests.read();
+    Ok(json_response(timing))
 }
 pub(crate) fn machines(call: &Call) -> Reply {
     Ok(json_response(call.app.targets.machines(refresh(call))?))

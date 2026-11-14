@@ -54,6 +54,12 @@ pub const METRICS: &[Metric] = {
             "Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own.",
         ),
         metric(
+            "requests",
+            Histogram,
+            Nanoseconds,
+            "Time to answer each HTTP request, by route: from the server receiving the request head to the response head being ready to write.",
+        ),
+        metric(
             "other_ns",
             Counter,
             Nanoseconds,
@@ -146,6 +152,18 @@ pub struct Timing {
     pub sessions: Vec<SessionTiming>,
     /// Subscriber counts since the server started, all sessions.
     pub fanout: Fanout,
+    /// Request time of each route that has served a request, in the
+    /// route table's order, then `other` for requests no route matched.
+    pub requests: Vec<RequestTiming>,
+}
+/// One route's request times.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestTiming {
+    /// The method and the router's path pattern, such as
+    /// `GET /v1/sessions/{}`, or `other`.
+    pub route: String,
+    pub time: Histogram,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -225,13 +243,15 @@ impl Serialize for Timing {
             turn,
             sessions,
             fanout,
+            requests,
         } = self;
-        let mut out = serializer.serialize_struct("Timing", 5)?;
+        let mut out = serializer.serialize_struct("Timing", 6)?;
         out.serialize_field(const { declared("journal_sync") }, journal_sync)?;
         out.serialize_field(const { declared("lock_wait") }, lock_wait)?;
         out.serialize_field("turn", turn)?;
         out.serialize_field("sessions", sessions)?;
         out.serialize_field("fanout", fanout)?;
+        out.serialize_field(const { declared("requests") }, requests)?;
         out.end()
     }
 }
@@ -287,6 +307,8 @@ mod tests {
         "counts",
         "count",
         "sum_ns",
+        "route",
+        "time",
     ];
 
     /// A response with every field and list filled, each number distinct.
@@ -325,6 +347,10 @@ mod tests {
                 }],
             }],
             fanout: fanout(50),
+            requests: vec![RequestTiming {
+                route: "GET /v1/info".into(),
+                time: histogram(3),
+            }],
         }
     }
 

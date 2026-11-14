@@ -139,6 +139,9 @@ struct Shared {
     /// Admits the work that holds a blocking thread for minutes: preparing
     /// a session's volume, and volume transfers.
     transfers: Arc<tokio::sync::Semaphore>,
+    /// Request time by route. A reference, so a request reads it without
+    /// a count; tests give an app its own.
+    requests: &'static routes::Requests,
 }
 
 /// Runs until Ctrl-C, SIGTERM, shutdown API, or a listener fails.
@@ -480,6 +483,7 @@ fn make_app(
         terminals: Arc::default(),
         handlers: Arc::new(tokio::sync::Semaphore::new(api::BLOCKING_HANDLERS)),
         transfers: Arc::new(tokio::sync::Semaphore::new(api::LONG_WORKERS)),
+        requests: &routes::REQUESTS,
     };
     Ok(App {
         shared: Arc::new(shared),
