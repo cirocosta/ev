@@ -416,13 +416,17 @@ async fn streams_attached_together_ping_apart() {
     );
 }
 
+/// A session's stream pings with the heartbeat every stream shares: its
+/// first ping comes in the second half of the period after it opens,
+/// and the next a period later.
 #[tokio::test(start_paused = true)]
 async fn heartbeats_carry_the_time_each_is_sent() {
     let (_root, app, session) = fixture();
     drop(session);
     let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let opened = tokio::time::Instant::now();
     let mut body = response.into_body();
-    let (mut received, mut pings) = (Vec::new(), Vec::new());
+    let (mut received, mut pings, mut at) = (Vec::new(), Vec::new(), Vec::new());
     while pings.len() < 2 {
         // the paused clock jumps to the next heartbeat.
         let frame = tokio::time::timeout(Duration::from_secs(60), body.frame())
@@ -439,11 +443,16 @@ async fn heartbeats_carry_the_time_each_is_sent() {
             let frame: Value = serde_json::from_slice(&line).unwrap();
             if frame["type"] == "ping" {
                 pings.push(frame["time"].as_str().unwrap().to_owned());
+                at.push(tokio::time::Instant::now());
             }
         }
     }
     assert_ne!(pings[0], pings[1]);
     assert!(pings.iter().all(|time| time.ends_with('Z')), "{pings:?}");
+    // only the heartbeat moves the paused clock.
+    let first = at[0].duration_since(opened);
+    assert!((PING_EVERY / 2..PING_EVERY).contains(&first), "{first:?}");
+    assert_eq!(at[1].duration_since(at[0]), PING_EVERY);
     app.sessions.shutdown().unwrap();
 }
 
