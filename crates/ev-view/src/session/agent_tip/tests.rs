@@ -241,11 +241,22 @@ fn terminal_missing_agent_tip_keeps_delegation_status(cx: &mut TestAppContext) {
                 status: status.into(),
                 ..Default::default()
             }];
-            let tip = view.agent_tip(super::super::Key::top(0, 0), "local", "child", "");
-            assert_eq!(
-                tip.status, expected,
-                "a terminal delegation must not show Starting"
-            );
+            for (sessions, stale) in [
+                (vec![], false),
+                (vec![listed("child", "old")], false),
+                (vec![listed("child", "old")], true),
+            ] {
+                view.set_agent_listings(Rc::new(RefCell::new(vec![listing(
+                    "local", sessions, stale,
+                )])));
+                let tip = view.agent_tip(super::super::Key::top(0, 0), "local", "child", "");
+                assert_eq!(
+                    tip.status, expected,
+                    "a missing child's terminal delegation must override the listing (stale: {stale})"
+                );
+                assert_eq!(tip.tone, if status == "error" { attention::Tone::Failed } else { attention::Tone::Idle });
+                assert!(!tip.stale, "the delegation status is durable, not last known");
+            }
         }
         view.transcript.state.delegations[0].status = "running".into();
         assert_eq!(
