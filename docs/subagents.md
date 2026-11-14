@@ -238,8 +238,10 @@ server's own directory when the call gives none, so the task must say
 how to get the exact revision and how to return results. It keeps the
 parent's permission mode, and its approvals are forwarded to the parent
 like a local child's. A remote server too old to know the `read-only`
-mode refuses the child, so the delegation fails rather than run with
-more access.
+mode refuses to create the child, so the delegation fails rather than
+run with more access. That holds at creation only; see
+[Read-only sessions](tools.md#read-only-sessions) for a server that is
+downgraded later.
 
 While the other server cannot be reached, the delegation's status is
 `unreachable`. The local server retries the launch with a growing delay,

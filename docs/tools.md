@@ -174,8 +174,15 @@ trusted:
 The mode is fixed when the session starts. No command changes it,
 `ev ask --id` and `ev resume` keep it, and a fork is read-only too.
 `subagent` works, and every child is read-only: a task cannot ask for
-more, and a server too old to know the mode refuses the child rather
-than run it with more access.
+more, and a server too old to know the mode refuses to create the child
+rather than run it with more access.
+
+**The mode holds only on a server that knows it.** A server from before
+this mode refuses to create a `read-only` session, but it does not check
+the mode of a journal it loads. If an older `ev serve` runs on a state
+directory that holds read-only sessions, it treats them as `ask`: a call
+with an effect waits for a person, and `memory` writes and
+`session_send` run. Do not downgrade the server on such a directory.
 
 **Read-only is a guardrail on ev's tools, not an OS sandbox.** It stops
 the model's calls; it does not restrict the server account, a process
