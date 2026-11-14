@@ -9,3 +9,4 @@ pub mod cli;
 pub mod instance;
 pub mod log;
 pub mod paths;
+pub mod record;
