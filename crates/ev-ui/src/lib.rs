@@ -27,8 +27,11 @@ mod node;
 mod paint;
 #[cfg(feature = "perf")]
 pub mod perf;
+#[cfg(feature = "perf")]
+pub mod perf_surface;
 mod state;
 mod style;
+pub mod surface;
 mod text_cache;
 mod theme;
 mod ui;
