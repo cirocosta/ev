@@ -917,7 +917,7 @@ fn sends(
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_shell_run() {
-    perf::header("a turn's `shell run` of `true` in a full-access session, to its tool result");
+    perf::header("a turn's `shell run` of `true`, from its approval to its tool result");
     let root = perf::scratch("shell");
     let manager = Manager::open(config(&root)).unwrap();
     let settings = Settings {
@@ -951,25 +951,39 @@ fn bench_server_shell_run() {
         session.record(issued).unwrap();
         call
     };
-    let run = |call: &ToolCall| {
+    let run = |call: &ToolCall, settings: &Settings| {
         session
-            .serial_call(&tools, call, &[], &settings, &cancel)
+            .serial_call(&tools, call, &[], settings, &cancel)
             .unwrap();
     };
     let mut ran = 0;
-    let mut sample = || {
+    let mut sample = |settings: &Settings| {
         let call = call("true", 10_000);
         let timer = Timer::start();
-        run(&call);
+        run(&call, settings);
         let sample = timer.stop();
         ran += 1;
         sample
     };
     // the first 31 runs evict nothing; later ones each evict an ended shell.
-    let samples = perf::repeat(1, 30, Duration::ZERO, &mut sample);
+    let samples = perf::repeat(1, 30, Duration::ZERO, || sample(&settings));
     perf::report("shell.run", "true, under 32 retained", 1, 0, &samples);
-    let samples = perf::repeat(2, 30, Duration::from_secs(2), &mut sample);
+    let budget = Duration::from_secs(2);
+    let samples = perf::repeat(2, 30, budget, || sample(&settings));
     perf::report("shell.run", "true, evicting one", 1, 0, &samples);
+    let ask = Settings {
+        permissions: "ask".into(),
+        ..settings.clone()
+    };
+    let decided = AtomicBool::new(false);
+    let samples = std::thread::scope(|scope| {
+        scope.spawn(|| approve_each(&session, &decided));
+        let samples = perf::repeat(2, 30, budget, || sample(&ask));
+        decided.store(true, Ordering::Release);
+        session.changed.notify_all();
+        samples
+    });
+    perf::report("shell.run", "true, approved in ask mode", 1, 0, &samples);
     // every run recorded its start and its exit before its result.
     let owner = lock(&session.inner);
     let shells = &owner.state.view.shell_processes;
@@ -979,7 +993,7 @@ fn bench_server_shell_run() {
     // threads while a shell runs, and once it was stopped.
     let rest = perf::process::memory().1.cast_signed();
     let call = call("sleep 30", 0);
-    run(&call);
+    run(&call, &settings);
     let running = perf::process::memory().1.cast_signed() - rest;
     let id = format!("sh{}", ran + 1);
     let stop = ToolCall {
@@ -990,11 +1004,34 @@ fn bench_server_shell_run() {
     session
         .record(json!({"role":"assistant","tool_calls":[stop]}))
         .unwrap();
-    run(&stop);
+    run(&stop, &settings);
     let left = perf::process::memory().1.cast_signed() - rest;
     println!("   threads: {running} while one shell runs, {left} after it stopped");
     drop(tools);
     drop(session);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Approve each approval `session` waits for, as a person's client does,
+/// until `done`.
+fn approve_each(session: &Session, done: &AtomicBool) {
+    let mut last = String::new();
+    let mut owner = lock(&session.inner);
+    while !done.load(Ordering::Acquire) {
+        let waiting = owner.state.approval.as_ref().map(|a| text(a, "id"));
+        if let Some(id) = waiting.filter(|id| *id != last) {
+            last = id.to_owned();
+            drop(owner);
+            let decision = Decision {
+                approval: last.clone(),
+                approved: true,
+                reason: String::new(),
+            };
+            session.decide("perf", decision).unwrap();
+            owner = lock(&session.inner);
+            continue;
+        }
+        owner = session.changed.wait_timeout(owner, RECHECK).unwrap().0;
+    }
 }
