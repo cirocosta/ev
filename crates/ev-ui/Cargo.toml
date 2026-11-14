@@ -17,8 +17,14 @@ ev-gauge = { workspace = true, optional = true }
 ev-host.workspace = true
 rustc-hash = "2.1"
 
+# the Metal presenter names only these types
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLTexture"] }
+
 [dev-dependencies]
 ev-gauge.workspace = true
+png = "0.18"
 
 [[example]]
 name = "perf"

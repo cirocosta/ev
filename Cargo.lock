@@ -2085,6 +2085,9 @@ dependencies = [
  "ev-draw",
  "ev-gauge",
  "ev-host",
+ "objc2",
+ "objc2-metal",
+ "png 0.18.1",
  "rustc-hash",
 ]
 

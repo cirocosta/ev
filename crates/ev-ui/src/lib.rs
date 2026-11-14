@@ -25,6 +25,7 @@
 //! meant for chrome (hundreds of nodes, thousands when cached), not for
 //! lists that grow without bound, which are surfaces.
 
+mod context;
 mod core;
 mod driver;
 mod geometry;
@@ -33,6 +34,8 @@ mod input;
 mod interact;
 mod latency;
 mod layout;
+#[cfg(target_os = "macos")]
+mod mac;
 mod node;
 mod paint;
 #[cfg(feature = "perf")]
@@ -47,11 +50,14 @@ mod text_cache;
 mod theme;
 mod ui;
 
+pub use context::Context;
 pub use driver::{App, Driver, EventCx, FRAME_TIMER, FrameStats, PhaseTimes};
 pub use geometry::{GeoNode, Geometry};
 pub use id::Id;
 pub use input::{Drag, DropState, Input, KeyPress, Response, UiEvent};
 pub use latency::{Latency, SAMPLES as LATENCY_SAMPLES};
+#[cfg(target_os = "macos")]
+pub use mac::{MetalPresenter, run};
 pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
 pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style};
