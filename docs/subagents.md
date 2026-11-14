@@ -170,6 +170,12 @@ The 30 seconds cover a model call in flight and the call that writes
 the report. A child in a long command does not read the request in that
 time, and is interrupted.
 
+The parent records the request in its journal before it sends it. If
+the parent's server restarts during the 30 seconds, the stop call ends
+with the parent's turn. Once the server loads the parent again, it still
+interrupts the child when 30 seconds have passed since the request,
+unless the child's task ended first.
+
 `now: true` skips the request and interrupts at once. Use it for a child
 that must not run another step. Interrupting the parent's turn during
 the wait ends the wait and interrupts the child too. The request is

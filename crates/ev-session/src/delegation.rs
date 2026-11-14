@@ -222,15 +222,32 @@ impl Session {
         cancel: &AtomicBool,
         clock: &dyn Fn() -> Instant,
     ) -> Result<ev_tools::ToolResult> {
-        let (place, machine, finished) = {
-            let owner = lock(&self.inner);
+        let (place, machine, finished, recorded) = {
+            let mut owner = lock(&self.inner);
             let delegations = &owner.state.view.delegations;
             let place = delegations
                 .iter()
                 .position(|d| d.child == child)
                 .ok_or_else(|| SessionError::invalid(NOT_OWNED))?;
             let delegation = &delegations[place];
-            (place, delegation.machine.clone(), delegation.terminal())
+            let machine = delegation.machine.clone();
+            let finished = delegation.terminal();
+            // recorded before the request is sent, so that a restart, which
+            // ends this wait, does not end the grace: see `resume_stops`.
+            // it repeats the status and text, which an older reader keeps.
+            let update = json!({"action":"update","child":child,"status":delegation.status,"text":delegation.text,"stop":true});
+            let recorded = now
+                || finished
+                || self
+                    .append(
+                        &mut owner,
+                        "delegation",
+                        "delegation",
+                        update,
+                        AppendClass::Normal,
+                    )
+                    .is_ok();
+            (place, machine, finished, recorded)
         };
         // the turn's flag may be set by now, or while the request is sent,
         // and the transport sends nothing under a set flag: the interrupt
@@ -240,7 +257,7 @@ impl Session {
             self.interrupt_child(&machine, child, lasting)?;
             Ok(delegation_result(child, "interrupted", how))
         };
-        if now {
+        if now || !recorded {
             return interrupted("interrupted at once");
         }
         // a finished child has no turn to ask.
@@ -393,6 +410,67 @@ impl Session {
             };
         for intent in intents {
             self.follow_delegation(intent);
+        }
+        self.resume_stops();
+    }
+    /// Hold each unfinished child that was asked to stop to the grace from
+    /// its request, as the stop that asked it did until a restart ended
+    /// its wait.
+    fn resume_stops(self: &Arc<Self>) {
+        let stops: Vec<_> = {
+            let owner = lock(&self.inner);
+            let delegations = owner.state.view.delegations.iter();
+            let unfinished = delegations.filter(|d| !d.terminal());
+            unfinished
+                .filter_map(|d| Some((d.child.clone(), d.stop_requested?)))
+                .collect()
+        };
+        for (child, requested) in stops {
+            let weak = Arc::downgrade(self);
+            let started = thread::Builder::new()
+                .name("ev-stop".into())
+                .spawn(move || {
+                    if let Some(session) = weak.upgrade() {
+                        session.finish_stop(&child, requested);
+                    }
+                });
+            if let Err(error) = started {
+                eprintln!("ev subagents: cannot resume a stop: {error}");
+            }
+        }
+    }
+    /// Interrupt `child`, asked to stop at `requested`, once `STOP_GRACE`
+    /// from then has passed, unless its task ends first or this session
+    /// unloads. Each record wakes the wait, and it reads the state again.
+    fn finish_stop(&self, child: &str, requested: ev_protocol::Time) {
+        let deadline = requested + chrono::TimeDelta::from_std(STOP_GRACE).unwrap_or_default();
+        let mut owner = lock(&self.inner);
+        let machine = loop {
+            if owner.ending() {
+                return;
+            }
+            let delegations = &owner.state.view.delegations;
+            let Some(delegation) = delegations.iter().find(|d| d.child == child) else {
+                return;
+            };
+            if delegation.terminal() {
+                return;
+            }
+            // a deadline already past is no error: it leaves no time.
+            let left = deadline.signed_duration_since(chrono::Utc::now());
+            let left = left.to_std().unwrap_or_default();
+            if left.is_zero() {
+                break delegation.machine.clone();
+            }
+            owner = self
+                .changed
+                .wait_timeout(owner, left.min(crate::RECHECK))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        };
+        drop(owner);
+        if let Err(error) = self.interrupt_child(&machine, child, self.observer_cancel.flag()) {
+            eprintln!("ev subagents: cannot stop child {child} after a restart: {error}");
         }
     }
     fn follow_delegation(self: &Arc<Self>, intent: Value) {

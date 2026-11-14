@@ -444,6 +444,9 @@ impl State {
                 if !change.machine.is_empty() {
                     delegation.machine.clone_from(&change.machine);
                 }
+                if change.stop {
+                    delegation.stop_requested = Some(e.time);
+                }
             }
             _ => unreachable!("validated delegation action"),
         }
