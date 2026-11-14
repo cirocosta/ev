@@ -645,3 +645,24 @@ fn files_shortcut_leaves_search_before_toggling_files(cx: &mut TestAppContext) {
         assert!(crate::layout::Panes::of(cx).inspector_open);
     });
 }
+
+#[ev_gui::test]
+fn feed_search_jumps_leave_compact_mode_on(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    view.update(cx, SessionView::toggle_compact);
+    let before = view.read_with(cx, |view, _| view.folds.clone());
+    find(&view, cx, "allocations");
+    cx.simulate_keystrokes("enter n");
+    settle(&view, cx);
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.search_hit().unwrap().document.kind, search::Kind::Tool);
+        assert!(view.folds.compact && crate::layout::Panes::of(cx).compact.on());
+    });
+    cx.simulate_keystrokes("escape");
+    settle(&view, cx);
+    view.read_with(cx, |view, cx| {
+        assert!(view.feed_search.is_none());
+        assert!(crate::layout::Panes::of(cx).compact.on());
+        assert_eq!(view.folds, before, "the search put the folds back");
+    });
+}
