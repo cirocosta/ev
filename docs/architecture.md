@@ -209,18 +209,16 @@ and the results that close open tool calls, may use 1.25 MiB of headroom
 past that, so a full session can still end its turn cleanly.
 
 The server always keeps duration histograms and serves them at
-`GET /v1/server/timing`: `journal_sync`, the duration of each journal
-sync; `lock_wait`, the time threads blocked on a contended lock
-taken through the session crate's `lock` helper, which includes each
-session's own; and `requests`, one per route. Each histogram has 24 buckets that double from 1 us:
-`counts` holds one per bucket, and `upper_ns` the exclusive upper edge of
-every bucket but the last, which
-starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
-inside a timed wait, or syncs made outside the journal, such as blobs
-and stores. `handle` in [api.rs](../crates/ev-server/src/api.rs) times
-each HTTP request under its route pattern, from reading its head to the
-handler's response being ready: server processing, without compression
-or socket writes. A stream counts once, when its handler returns it.
+`GET /v1/server/timing`: `journal_sync`, each journal sync; `lock_wait`,
+the time threads blocked on a contended lock taken through the session
+crate's `lock` helper, each session's own included; and `requests`, per
+route, from reading a request's head to its handler's response being
+ready ([api.rs](../crates/ev-server/src/api.rs)): server processing,
+without compression or socket writes, once per stream. Each has 24
+buckets that double from 1 us: `counts` holds one per bucket, `upper_ns`
+the exclusive upper edge of every bucket but the last, which starts at
+2^32 ns (about 4.3 s). They do not count a condvar re-acquire inside a
+timed wait, or syncs outside the journal, such as blobs and stores.
 
 The same route splits each turn thread's time into model, tools, a person,
 journal, lock waits and the rest, per loaded session and in total since
@@ -243,10 +241,9 @@ is a count read as it stands. The total keeps the counts of sessions
 that have gone, even while something still holds them.
 
 `METRICS` in [timing.rs](../crates/ev-protocol/src/timing.rs) declares
-every metric the route reports. Each metric key the response writes
-must pass a const check against it, so a build that serializes an
-undeclared key fails. [Timing metrics](http-api-routes.md#timing-metrics) lists
-them; a test fails when that table and the declarations differ.
+every metric the route reports; serializing an undeclared key fails the
+build, and a test holds the [table](http-api-routes.md#timing-metrics)
+to the declarations.
 
 ## The life of a turn
 
