@@ -389,8 +389,9 @@ impl Auto {
                 ui.request_frame();
             }
             Kind::Resize => {
-                // one step per refresh: the resize frames come from the
-                // host synchronously, so an ungated request would loop
+                // one size per refresh: the frames come from the clock, and
+                // each asks for the next size. A sweep from 900 to 1,500
+                // px wide and back over the phase.
                 let due =
                     u32::try_from(elapsed.as_nanos() as u64 / ft_interval.max(1)).unwrap_or(0);
                 if due <= self.step {
@@ -398,10 +399,9 @@ impl Auto {
                     return;
                 }
                 self.step = due;
-                // a triangle wave between two sizes, 8 px a frame
-                let phase = f32::from(u16::try_from(self.step % 120).unwrap_or(0));
-                let tri = if phase < 60.0 { phase } else { 120.0 - phase };
-                ui.request_window_size(1000.0 + 8.0 * tri, 700.0 + 4.0 * tri);
+                let phase = (elapsed.as_secs_f32() / def.seconds as f32).min(1.0);
+                let tri = 1.0 - (2.0 * phase - 1.0).abs();
+                ui.request_window_size(900.0 + 600.0 * tri, 760.0);
                 ui.request_frame();
             }
         }
