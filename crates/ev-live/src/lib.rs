@@ -17,7 +17,7 @@ pub use directory::{
     SummaryChange,
 };
 pub use firehose::{Firehose, Params};
-pub use hub::{Config, Hub};
+pub use hub::{Config, Hub, Retired};
 pub use row::{Row, RowBody, RowId, ToolState};
 pub use session::{Folder, SessionSnap, Status};
 pub use slot::{Slot, Wakes};

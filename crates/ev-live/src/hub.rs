@@ -17,6 +17,7 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, Receiver};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -31,6 +32,36 @@ use crate::tree::Tree;
 
 /// Batches in flight between a source and its folder: the back-pressure.
 const CHANNEL: usize = 8;
+
+/// Snapshots the UI keeps for diffing hold the last reference to a
+/// snapshot once the slot moves on. Freeing one costs the thread that
+/// drops it, so the UI hands it back with [`Hub::retire`].
+const GARBAGE: usize = 256;
+
+/// A snapshot the UI is done with.
+pub enum Retired {
+    Session(Arc<SessionSnap>),
+    Directory(Arc<DirectorySnap>),
+}
+
+impl From<Arc<SessionSnap>> for Retired {
+    fn from(snap: Arc<SessionSnap>) -> Self {
+        Self::Session(snap)
+    }
+}
+
+impl From<Arc<DirectorySnap>> for Retired {
+    fn from(snap: Arc<DirectorySnap>) -> Self {
+        Self::Directory(snap)
+    }
+}
+
+/// Retired snapshots waiting for the runtime to free them: a bounded
+/// list and a wake, so retiring allocates nothing.
+struct Garbage {
+    items: Mutex<Vec<Retired>>,
+    wake: Notify,
+}
 
 /// How a hub runs.
 #[derive(Clone, Debug)]
@@ -75,6 +106,7 @@ struct Inner {
     config: Config,
     directory: Slot<DirectorySnap>,
     follows: Mutex<Follows>,
+    garbage: Garbage,
     tasks: TaskTracker,
     cancel: CancellationToken,
 }
@@ -112,6 +144,10 @@ impl Hub {
             wakes,
             config,
             follows: Mutex::new(Follows::default()),
+            garbage: Garbage {
+                items: Mutex::new(Vec::with_capacity(GARBAGE)),
+                wake: Notify::new(),
+            },
             tasks: TaskTracker::new(),
             cancel: CancellationToken::new(),
         });
@@ -127,6 +163,9 @@ impl Hub {
             ),
             &inner.handle,
         );
+        inner
+            .tasks
+            .spawn_on(garbage_task(Arc::clone(&inner)), &inner.handle);
         Self {
             runtime: Some(runtime),
             inner,
@@ -143,7 +182,8 @@ impl Hub {
         &self.inner.wakes
     }
 
-    /// Runtime tasks alive: the directory's two, and two per follow.
+    /// Runtime tasks alive: three of the hub's own (the directory's
+    /// source and folder, and the garbage), and two per follow.
     pub fn tasks(&self) -> usize {
         self.inner.tasks.len()
     }
@@ -217,6 +257,24 @@ impl Hub {
         }
     }
 
+    /// Hands a snapshot the UI is done with to the runtime, which frees
+    /// it. This allocates nothing and does not wait. When 256 are
+    /// already waiting the caller frees this one, the only case it pays.
+    pub fn retire(&self, old: impl Into<Retired>) {
+        let old = old.into();
+        let rejected = {
+            let mut items = self.inner.garbage.items.lock();
+            if items.len() < GARBAGE {
+                items.push(old);
+                None
+            } else {
+                Some(old)
+            }
+        };
+        drop(rejected);
+        self.inner.garbage.wake.notify_one();
+    }
+
     /// Cancels everything and waits for every task to end.
     pub fn shutdown(mut self) {
         self.inner.cancel.cancel();
@@ -235,6 +293,19 @@ impl Drop for Hub {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+/// Frees retired snapshots on the runtime.
+async fn garbage_task(inner: Arc<Inner>) {
+    let mut spare = Vec::with_capacity(GARBAGE);
+    loop {
+        tokio::select! {
+            () = inner.cancel.cancelled() => return,
+            () = inner.garbage.wake.notified() => {}
+        }
+        std::mem::swap(&mut *inner.garbage.items.lock(), &mut spare);
+        spare.clear();
     }
 }
 

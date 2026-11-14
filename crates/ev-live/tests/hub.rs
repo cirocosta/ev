@@ -205,7 +205,7 @@ fn close_keeps_the_newest_closed_follows_and_cancels_the_rest() {
     let (hub, alive) = probe_hub(2);
     let limit = Duration::from_secs(2);
     let base = hub.tasks();
-    assert_eq!(base, 2, "the directory's tasks");
+    assert_eq!(base, 3, "the directory's two tasks and the garbage task");
     let slots: Vec<_> = (0..6).map(|n| hub.open(key(n))).collect();
     wait_for("six follows", limit, || alive.load(Ordering::SeqCst) == 6);
     assert_eq!(hub.tasks(), base + 12);
@@ -275,5 +275,25 @@ fn open_never_waits_for_the_source() {
         "a dropped hub to stop its tasks",
         Duration::from_secs(2),
         || alive.load(Ordering::SeqCst) == 0,
+    );
+}
+
+#[test]
+fn retired_snapshots_are_freed_by_the_runtime() {
+    let (hub, _alive) = probe_hub(1);
+    let snap = Arc::new(SessionSnap::connecting("s".into()));
+    for _ in 0..1000 {
+        // more than the list holds: the overflow is freed by the caller.
+        hub.retire(Arc::clone(&snap));
+    }
+    wait_for("the runtime to free them", Duration::from_secs(2), || {
+        Arc::strong_count(&snap) == 1
+    });
+    let directory = hub.directory().load();
+    hub.retire(Arc::clone(&directory));
+    wait_for(
+        "a directory snapshot to be freed",
+        Duration::from_secs(2),
+        || Arc::strong_count(&directory) == 2,
     );
 }
