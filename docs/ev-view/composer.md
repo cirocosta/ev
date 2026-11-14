@@ -91,10 +91,11 @@ first action and say so beside the control.
 Type `/` to list the commands as chips above the field. Keep typing to
 filter. Up and Down move the highlight, Tab or Enter runs the
 highlighted chip, and Esc clears the field. While the chips show, the
-footer describes the highlighted one, or reads **Unavailable** when it
-cannot run now. A command runs only from a chip, and a command never
-goes to the model as a message. Text that matches no chip is different:
-`/new later` is not a command, so Enter sends it as an ordinary message.
+footer describes the highlighted one, reads **Unavailable** when it
+cannot run now, or says how to clear the field when no command matches.
+A command runs only from a chip, and a command never goes to the model
+as a message. Text that matches no chip is different: `/new later` is
+not a command, so Enter sends it as an ordinary message.
 [Commands](commands.md) has the rules.
 
 | Command | Action |
