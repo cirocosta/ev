@@ -31,6 +31,11 @@ impl Clock {
         *lock(&self.passed) += by;
         parent.changed.notify_all();
     }
+    /// Wait until the stop read the clock: it has set its deadline, so a
+    /// move of the clock from now on counts against it.
+    fn started(&self) {
+        wait(|| self.reads.load(Ordering::Acquire) >= 1);
+    }
     /// Wait until the clock was read twice more: the first of those reads
     /// did not end the wait that made it.
     fn read_again(&self, parent: &Session) {
@@ -40,6 +45,12 @@ impl Clock {
             self.reads.load(Ordering::Acquire) >= read + 2
         });
     }
+}
+/// What the stop on `handle` returned, once it has; a stop that never
+/// returns fails the test rather than holding it.
+fn finished<T>(handle: thread::ScopedJoinHandle<'_, T>) -> T {
+    wait(|| handle.is_finished());
+    handle.join().unwrap()
 }
 /// Make the model hold every call until its own release.
 fn stepping(fixture: &Fixture, model: &str) {
@@ -349,6 +360,7 @@ fn a_child_that_keeps_working_is_interrupted_when_the_grace_passes() {
     let result = thread::scope(|scope| {
         let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
         wait(|| request(&child).is_some());
+        clock.started();
         // the child reads the request, and goes on working all the same.
         release(&worker);
         wait(|| worker.requests().len() == 2);
@@ -361,7 +373,7 @@ fn a_child_that_keeps_working_is_interrupted_when_the_grace_passes() {
         clock.read_again(&parent);
         assert_eq!(turn_ends(&child), [""; 0]);
         clock.advance(&parent, moment);
-        stopping.join().unwrap().unwrap()
+        finished(stopping).unwrap()
     });
     assert_eq!(
         result.text,
@@ -385,8 +397,9 @@ fn a_request_the_child_never_read_is_withdrawn_when_the_grace_passes() {
     let result = thread::scope(|scope| {
         let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
         wait(|| request(&child).is_some());
+        clock.started();
         clock.advance(&parent, STOP_GRACE);
-        stopping.join().unwrap().unwrap()
+        finished(stopping).unwrap()
     });
     assert!(result.text.contains("sent no report"), "{}", result.text);
     wait(|| turn_ends(&child) == ["interrupted"]);
@@ -542,7 +555,7 @@ fn a_remote_child_that_takes_the_request_reports() {
         let stopping = scope.spawn(|| parent.stop_child(&id, false, &cancel, &|| clock.now()));
         wait(|| request(child).is_some());
         release(&worker);
-        stopping.join().unwrap().unwrap()
+        finished(stopping).unwrap()
     });
     assert_eq!(
         result.text,
