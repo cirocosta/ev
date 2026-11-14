@@ -341,7 +341,13 @@ impl RemotePool {
                 candidate.ended = raw["turn_end"].clone();
             }
             if event.kind == "discard" && raw["discard"]["input"] == candidate.task {
-                candidate.ended = json!({"status":"failed","error":raw["discard"]["reason"]});
+                candidate.ended = json!({
+                    "status":"interrupted",
+                    "error":format!(
+                        "delegated input was discarded before execution: {}",
+                        raw["discard"]["reason"].as_str().unwrap_or_default()
+                    )
+                });
             }
             if event.kind == "close" && candidate.ended.is_null() {
                 candidate.ended =
@@ -1324,7 +1330,7 @@ mod tests {
         assert_eq!(pool.snapshot(&handle).unwrap()["activities"], json!([]));
     }
     #[test]
-    fn discarded_task_reports_failure_instead_of_waiting_forever() {
+    fn discarded_task_reports_interruption_instead_of_waiting_forever() {
         let pool = offline_pool();
         let handle = fixture_handle();
         let input = task_id(&handle.session);
@@ -1338,8 +1344,91 @@ mod tests {
         ));
         pool.apply(&handle, events).unwrap();
         let info = pool.snapshot(&handle).unwrap();
-        assert_eq!(info["ended"]["status"], "failed");
-        assert_eq!(info["ended"]["error"], "server restarted");
+        assert_eq!(info["ended"]["status"], "interrupted");
+        assert_eq!(
+            info["ended"]["error"],
+            "delegated input was discarded before execution: server restarted"
+        );
+    }
+    #[test]
+    fn discarded_remote_task_is_terminal_and_delivered_once_to_parent() {
+        use crate::tests::{Script, private_config, wait};
+        use crate::{Manager, Settings, new_id};
+
+        let root = std::env::temp_dir().join(format!("ev-remote-discard-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        let parent_id = new_id();
+        let child = ev_protocol::child_id(&parent_id, "delegate");
+        let parent = json!({"session":parent_id,"call":"delegate","machine":"local-host"});
+        let mut events = awaiting_events(&child, &parent, &task_id(&child));
+        events.truncate(2);
+        events.push(event(
+            3,
+            "discard",
+            "discard",
+            json!({"input":task_id(&child),"reason":"server restarted"}),
+        ));
+        let (endpoint, server) = serve(vec![
+            (200, json!({"id":child,"parent":parent}).to_string()),
+            (200, "{}".into()),
+            (200, stream(events)),
+        ]);
+        let remote = Arc::new(pool(endpoint));
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(Script::default()));
+        config.machine = Some(Arc::new(|| "local-host".into()));
+        config.remote_children = Some(remote.clone());
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &parent_id,
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let scheduled = session.subagent(
+            &ev_protocol::model::ToolCall {
+                id: "delegate".into(),
+                name: "subagent".into(),
+                arguments: json!({"task":"work","machine":"worker","cwd":root}),
+            },
+            &AtomicBool::new(false),
+        );
+        assert!(!scheduled.failed, "{}", scheduled.text);
+        assert_eq!(server.join().unwrap().len(), 3);
+        // the follower drops its transport when its observation thread ends.
+        wait(|| Arc::strong_count(&remote) == 2);
+        {
+            let owner = lock(&session.inner);
+            let delegation = &owner.state.view.delegations[0];
+            assert_eq!(delegation.status, "interrupted");
+            assert!(delegation.terminal());
+            assert_eq!(
+                delegation.text,
+                "delegated input was discarded before execution: server restarted"
+            );
+        }
+        wait(|| lock(&session.inner).state.view.delegations[0].delivered);
+        {
+            let mut owner = lock(&session.inner);
+            assert!(!session.deliver_delegations(&mut owner).unwrap());
+        }
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|event| event["message"]["delegation"] == child)
+                .count(),
+            1
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn human_control_withdraws_remote_task_approval_without_claiming_it() {
