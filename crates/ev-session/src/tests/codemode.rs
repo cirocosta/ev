@@ -952,3 +952,61 @@ fn successful_write_then_local_failure_keeps_recorded_success() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// A nested call journals its admission and its result as two records,
+/// each with its own sync, whether it is called or deferred. #761 step
+/// 2.3 targets one sync; `bench_server_codemode_call` prints this count.
+#[test]
+fn a_nested_call_costs_two_syncs() {
+    const CALLS: usize = 5;
+    let source = r#"(len (list
+        (call "read_file" {"path":"file"})
+        (call "read_file" {"path":"file"})
+        (call "read_file" {"path":"file"})
+        (resolve [(defer "read_file" {"path":"file"}) (defer "read_file" {"path":"file"})])))"#;
+    let script = Script::new(Vec::new());
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("file"), "x\n").unwrap();
+    let outer = ToolCall {
+        id: "outer".into(),
+        name: "codemode".into(),
+        arguments: json!({ "source": source }),
+    };
+    let (syncs, seq) = {
+        let mut owner = lock(&session.inner);
+        for (kind, key, payload) in [
+            ("turn.start", "turn_start", json!({"id":"syncs"})),
+            ("message", "message", json!({"role":"user","text":"go"})),
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[outer]}),
+            ),
+        ] {
+            session
+                .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                .unwrap();
+        }
+        (owner.journal.syncs, owner.state.last_seq)
+    };
+    let tools = session.toolset();
+    let result = session
+        .program(
+            &tools,
+            &outer,
+            &tools.specs(),
+            &settings_for_test(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(!result.failed, "{}", result.text);
+    assert_eq!(result.text, "4");
+    assert_eq!(lock(&session.inner).journal.syncs - syncs, 2 * CALLS);
+    let mut appended = kinds(&session).split_off(usize::try_from(seq).unwrap());
+    // deferred reads overlap, so their records may interleave.
+    appended.sort();
+    let expected = [vec!["codemode.call"; CALLS], vec!["codemode.result"; CALLS]].concat();
+    assert_eq!(appended, expected);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
