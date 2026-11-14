@@ -1,5 +1,6 @@
 use crate::{
-    Error, Message, Progress, Provider, Replay, Request, Response, Stats, ToolCall, Usage,
+    Cache, CacheReported, Error, Message, Progress, Provider, Replay, Request, Response, Stats,
+    ToolCall, Usage,
     auth::CodexAuth,
     images::{self, Budget},
     sse,
@@ -192,6 +193,7 @@ impl Codex {
                 sse::read(response,cancel,|data|state.consume(data)).await
             }.await;
             let attempt_usage = state.usage;
+            let reported = state.reported;
             let observed = state.observed;
             let result = result.and_then(|()| state.into_response());
             match result {
@@ -199,6 +201,7 @@ impl Codex {
                     usage.add(response.usage);
                     response.usage = usage;
                     metrics.first_output = response.stats.first_output;
+                    metrics.cache = Some(Cache { reported });
                     response.stats = metrics;
                     return Ok(response);
                 }
@@ -471,6 +474,8 @@ struct Stream<'a> {
     items: BTreeMap<usize, Item>,
     text: String,
     usage: Usage,
+    /// Whether `usage` counted the cache.
+    reported: CacheReported,
     observed: bool,
     complete: bool,
     thinking: bool,
@@ -494,6 +499,7 @@ impl<'a> Stream<'a> {
             items: BTreeMap::new(),
             text: String::new(),
             usage: Usage::default(),
+            reported: CacheReported::default(),
             observed: false,
             complete: false,
             thinking: false,
@@ -586,7 +592,7 @@ impl<'a> Stream<'a> {
                 self.record_arguments(&value, kind)?;
             }
             "response.completed" => {
-                self.usage = usage(&value["response"]["usage"]);
+                (self.usage, self.reported) = usage(&value["response"]["usage"]);
                 if let Some(output) = value["response"].get_mut("output") {
                     self.items.clear();
                     self.text.clear();
@@ -605,7 +611,7 @@ impl<'a> Stream<'a> {
                 return Ok(true);
             }
             "response.failed" | "response.incomplete" | "error" => {
-                self.usage = usage(&value["response"]["usage"]);
+                (self.usage, self.reported) = usage(&value["response"]["usage"]);
                 let fault = if value["response"]["error"].is_null() {
                     &value
                 } else {
@@ -778,21 +784,26 @@ impl<'a> Stream<'a> {
         })
     }
 }
-fn usage(value: &Value) -> Usage {
-    Usage {
+/// The usage of a terminal event, and whether it counted the cache.
+fn usage(value: &Value) -> (Usage, CacheReported) {
+    let details = &value["input_tokens_details"];
+    let cached = details["cached_tokens"].as_i64();
+    let written = details["cache_write_tokens"].as_i64();
+    let usage = Usage {
         input_tokens: value["input_tokens"].as_i64().unwrap_or_default(),
         output_tokens: value["output_tokens"].as_i64().unwrap_or_default(),
-        cached_input_tokens: value["input_tokens_details"]["cached_tokens"]
-            .as_i64()
-            .unwrap_or_default(),
-        cache_write_tokens: value["input_tokens_details"]["cache_write_tokens"]
-            .as_i64()
-            .unwrap_or_default(),
+        cached_input_tokens: cached.unwrap_or_default(),
+        cache_write_tokens: written.unwrap_or_default(),
         reasoning_tokens: value["output_tokens_details"]["reasoning_tokens"]
             .as_i64()
             .unwrap_or_default(),
         ..Usage::default()
-    }
+    };
+    let reported = CacheReported {
+        read: cached.is_some(),
+        write: written.is_some(),
+    };
+    (usage, reported)
 }
 
 #[cfg(test)]
@@ -914,6 +925,47 @@ mod tests {
             stream.consume(&serde_json::to_vec(&event)?)?;
         }
         stream.into_response()
+    }
+    #[test]
+    fn a_usage_says_whether_it_counted_the_cache() {
+        for (value, counts, reported) in [
+            // no usage, or one without the count: nothing reported.
+            (Value::Null, (0, 0), (false, false)),
+            (
+                json!({"input_tokens":7,"output_tokens":5}),
+                (0, 0),
+                (false, false),
+            ),
+            (
+                json!({"input_tokens":7,"input_tokens_details":{"cached_tokens":null}}),
+                (0, 0),
+                (false, false),
+            ),
+            // a zero is a count; Codex counts no cache writes.
+            (
+                json!({"input_tokens":7,"input_tokens_details":{"cached_tokens":0}}),
+                (0, 0),
+                (true, false),
+            ),
+            (
+                json!({"input_tokens":7,"input_tokens_details":{"cached_tokens":3}}),
+                (3, 0),
+                (true, false),
+            ),
+            (
+                json!({"input_tokens":7,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":0}}),
+                (3, 0),
+                (true, true),
+            ),
+        ] {
+            let (usage, said) = usage(&value);
+            assert_eq!(
+                (usage.cached_input_tokens, usage.cache_write_tokens),
+                counts,
+                "{value}"
+            );
+            assert_eq!((said.read, said.write), reported, "{value}");
+        }
     }
     #[test]
     fn function_calls_need_a_unique_id_and_a_name() {

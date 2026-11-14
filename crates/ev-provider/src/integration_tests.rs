@@ -1395,6 +1395,30 @@ fn codex_completion_retries_after_output() {
     assert_eq!(requests[0], requests[1]);
 }
 #[test]
+fn codex_reports_the_cache_count_of_the_attempt_that_answered() {
+    let temp = tempfile::tempdir().unwrap();
+    let cut = event(json!({"type":"response.output_text.delta","delta":"started"}));
+    let done = event(
+        json!({"type":"response.completed","response":{"usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":0}},
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, handle, _) = server(vec![(200, cut), (200, done)]);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(response.stats.retries, 1);
+    // a count of zero is a count; Codex counts no cache writes.
+    assert_eq!(response.usage.cached_input_tokens, 0);
+    assert_eq!(
+        response.stats.cache.map(|cache| cache.reported),
+        Some(CacheReported {
+            read: true,
+            write: false
+        })
+    );
+    handle.join().unwrap();
+}
+#[test]
 fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
     let single = Request {
         single_attempt: true,

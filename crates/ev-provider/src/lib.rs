@@ -11,7 +11,9 @@ mod images;
 pub mod metrics;
 mod sse;
 
-pub use ev_protocol::model::{Attachment, Message, Replay, ToolCall, ToolSpec, Usage};
+pub use ev_protocol::model::{
+    Attachment, CacheReported, Message, Replay, ToolCall, ToolSpec, Usage,
+};
 use std::{
     fmt,
     path::PathBuf,
@@ -74,6 +76,16 @@ pub struct Stats {
     pub first_output: Duration,
     pub retries: usize,
     pub retry_wait: Duration,
+    /// What the adapter says of the prompt cache for the attempt that
+    /// answered; none from an adapter that does not say.
+    pub cache: Option<Cache>,
+}
+/// What a call records of the prompt cache, from its last attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cache {
+    /// Whether the answer counted the cache. The usage of a call sums
+    /// its attempts; this is of the one that answered.
+    pub reported: CacheReported,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Response {

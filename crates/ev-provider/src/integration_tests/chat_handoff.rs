@@ -101,6 +101,27 @@ fn run(
     (result, progress, fixture.finish())
 }
 #[test]
+fn a_call_reports_the_cache_counts_of_the_attempt_that_answered() {
+    let reported = |response: &Response| response.stats.cache.map(|cache| cache.reported);
+    // the first attempt counted cached input and broke off; the second
+    // answered without a count.
+    let cut = metered() + &delta(json!({"reasoning":"started"}), Value::Null);
+    let (result, _, requests) = run(vec![(200, cut), (200, finish())], false);
+    let response = result.unwrap();
+    assert_eq!((requests.len(), response.stats.retries), (2, 1));
+    // the usage sums both attempts; the report is of the answer alone.
+    assert_eq!(response.usage.cached_input_tokens, 4);
+    assert_eq!(reported(&response), Some(CacheReported::default()));
+    let (result, _, _) = run(vec![(200, metered() + &finish())], false);
+    assert_eq!(
+        reported(&result.unwrap()),
+        Some(CacheReported {
+            read: true,
+            write: false
+        })
+    );
+}
+#[test]
 fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     let fixture = Fixture::new(vec![
         (503, json!({"error":{"message":"busy"}}).to_string()),
