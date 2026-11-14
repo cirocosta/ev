@@ -818,6 +818,7 @@ fn an_input_names_who_wrote_it_and_an_unmarked_one_is_a_persons() {
         ("plan", "plan"),
         ("voice", "voice"),
         ("notification", "notification"),
+        ("goal", "goal"),
         ("later", "generated"),
     ] {
         assert_eq!(origin(&input(from)), expected, "{from}");
