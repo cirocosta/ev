@@ -402,7 +402,7 @@ session mutex must never be held across slow work.
 | --- | --- |
 | HTTP handlers | Tokio's blocking pool, at most 256 at once (`BLOCKING_HANDLERS` in [api.rs](../crates/ev-server/src/api.rs)). Streams and a few routes marked `Async` in the route table run on the async runtime. |
 | A turn | One worker thread per running turn, started by `run_turn` in [runtime.rs](../crates/ev-session/src/runtime.rs). Parallel read-only tool calls use scoped threads of that worker. |
-| Periodic work | One thread named `ev-background`, started by `Background::start` in [background.rs](../crates/ev-session/src/background.rs). It wakes every 30 seconds, unloads idle sessions, resumes bug reports, and runs the routines that call a model outside a turn: session labels, memory consolidation, and goal audits. |
+| Periodic work | One thread named `ev-background`, started by `Background::start` in [background.rs](../crates/ev-session/src/background.rs). It wakes 15 to 30 seconds after each pass, a wait it draws each time so that servers started together do not pass together. A pass unloads idle sessions, resumes bug reports, and runs the routines that call a model outside a turn: session labels, memory consolidation, and goal audits. |
 | Memory sync between servers | A second thread, `ev-memory-sync`, started only when the server has durable memory and can discover peers. |
 
 Constructing a `Manager` starts no periodic work; `ev serve` calls

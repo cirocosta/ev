@@ -10,7 +10,7 @@ use crate::{
     json, lock, new_id, text, validate_id,
 };
 use chrono::{Duration as ChronoDuration, Utc};
-use ev_protocol::{Label, Time, model};
+use ev_protocol::{Jitter, Label, Time, model};
 use ev_provider::{Provider, Request, Response};
 use ev_store::routine::{RunResult, Store};
 pub use memory_sync::{MemoryPeer, MemoryPeers};
@@ -38,6 +38,8 @@ type Clock = Arc<dyn Fn() -> Time + Send + Sync>;
 
 #[derive(Clone)]
 pub struct BackgroundConfig {
+    /// The longest the worker waits between passes; it draws each wait
+    /// from the second half of this.
     pub every: Duration,
     pub wait: Duration,
     pub retry: Duration,
@@ -137,6 +139,7 @@ impl Background {
             thread::Builder::new()
                 .name("ev-background".into())
                 .spawn(move || {
+                    let mut jitter = Jitter::new();
                     while !background.stopped.load(Ordering::Acquire) {
                         let version = background.wake_version.load(Ordering::Acquire);
                         if let Err(error) = background.tick_scheduled(&background.stopped) {
@@ -146,9 +149,14 @@ impl Background {
                         if !background.stopped.load(Ordering::Acquire)
                             && background.wake_version.load(Ordering::Acquire) == version
                         {
+                            // from half of `every` up to it: servers that
+                            // start together, as several on one machine
+                            // do, do not pass together from then on, and
+                            // no pass comes later than `every` after the
+                            // last.
                             let _ = background
                                 .wake_changed
-                                .wait_timeout(guard, background.config.every)
+                                .wait_timeout(guard, jitter.at_most(background.config.every))
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                         }
                     }
