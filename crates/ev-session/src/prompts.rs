@@ -691,12 +691,19 @@ mod tests {
                 }
             }
         }
-        // a child is sent the stop request whatever its request offers,
-        // and the text quotes nothing: no word of it may be a tool's name.
-        let request = crate::delegation::STOP_REQUEST;
-        for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
-            if registry.contains(word) {
-                named.push(format!("the stop request names {word}"));
+        // a child is sent the stop request and a task's scope whatever its
+        // request offers, and the texts quote nothing: no word of them may
+        // be a tool's name.
+        for (what, request) in [
+            ("the stop request", crate::delegation::STOP_REQUEST),
+            ("a scope", crate::delegation::SCOPE_OWNS),
+            ("a scope", crate::delegation::SCOPE_EXCLUDES),
+            ("a scope", crate::delegation::SCOPE_REPORT),
+        ] {
+            for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                if registry.contains(word) {
+                    named.push(format!("{what} names {word}"));
+                }
             }
         }
         assert!(
