@@ -17,10 +17,10 @@
 //!    past the bound is rebuilt packed from its items, which costs O(n)
 //!    but takes many sparse-making edits to reach again.
 //!
-//! Limits: `splice` collects its items first; iterators and `diff` use
-//! stack buffers and never allocate; a `diff` run that needs more stack
-//! than its buffers (about 8 changed leaves in a row) reports the whole
-//! run as one change, which stays correct but coarse.
+//! Limits: `splice` collects its items first. Iterators allocate nothing.
+//! `diff` allocates nothing either, except for a run of changed nodes
+//! with different counts on its two sides that is longer than its stack
+//! buffers (more than 64 nodes or 256 items), which then use a vector.
 
 use std::fmt;
 use std::ops::Range;

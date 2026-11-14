@@ -4,14 +4,15 @@
 //! nodes differ, the walk matches shared nodes in order, and only the
 //! runs between matches are expanded one level and compared again, down
 //! to the leaves, where items are compared with the caller's `same` and
-//! realigned by a short search after an insert or a removal. Cost is
+//! realigned by a short search after an insert or a removal. Runs with
+//! as many nodes on each side are compared node by node. Cost is
 //! O(changed * log n), whatever the number of snapshots in between.
 
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{Kid, Node, Tree};
+use super::{Kid, MAX, Node, Tree};
 
 /// One region where `old` was replaced by `new`: the old range of the
 /// older tree and the new range of the newer one.
@@ -51,7 +52,8 @@ impl<T: Clone> Tree<T> {
     /// Calls `change` for each maximal changed region between `old` and
     /// `self`, in ascending order, skipping subtrees that are the same
     /// `Arc`. Cost is O(changed * log n), whatever the number of
-    /// snapshots between the two. It allocates nothing. Applying the
+    /// snapshots between the two. It does not allocate for edits of a few
+    /// nodes (see the module doc for the limit). Applying the
     /// changes to `old`, taking each `new` range from `self`, gives
     /// `self`.
     pub fn diff(&self, old: &Tree<T>, same: impl Fn(&T, &T) -> bool, change: impl FnMut(Change)) {
@@ -103,35 +105,47 @@ fn total<T>(run: Refs<'_, T>) -> usize {
     run.iter().map(|kid| kid.len).sum()
 }
 
-/// Copies the kids of every branch in `run` into `out`; `None` when they
-/// do not fit.
-fn expand<'a, T>(run: Refs<'a, T>, out: &mut [&'a Kid<T>; KIDS]) -> Option<usize> {
+/// Calls `f` with the kids of every branch in `run`, on the stack when
+/// they fit and in a vector when a long run does not.
+fn with_kids<T, R>(run: Refs<'_, T>, f: impl FnOnce(Refs<'_, T>) -> R) -> R {
+    let all = || {
+        run.iter().flat_map(|kid| match &*kid.node {
+            Node::Branch(b) => b.kids.iter(),
+            Node::Leaf(_) => [].iter(),
+        })
+    };
+    let mut buf = [run[0]; KIDS];
     let mut n = 0;
-    for kid in run {
-        let Node::Branch(b) = &*kid.node else {
-            return None;
-        };
-        for child in &b.kids {
-            *out.get_mut(n)? = child;
-            n += 1;
-        }
+    for (slot, kid) in buf.iter_mut().zip(all()) {
+        *slot = kid;
+        n += 1;
     }
-    Some(n)
+    if all().nth(KIDS).is_none() {
+        f(&buf[..n])
+    } else {
+        f(&all().collect::<Vec<_>>())
+    }
 }
 
-/// Copies the items of every leaf in `run` into `out`.
-fn items_of<'a, T>(run: Refs<'a, T>, out: &mut [&'a T; ITEMS]) -> Option<usize> {
+/// Calls `f` with the items of every leaf in `run`, as `with_kids` does.
+fn with_items<'a, T, R>(run: Refs<'a, T>, seed: &'a T, f: impl FnOnce(&[&T]) -> R) -> R {
+    let all = || {
+        run.iter().flat_map(|kid| match &*kid.node {
+            Node::Leaf(items) => items.iter(),
+            Node::Branch(_) => [].iter(),
+        })
+    };
+    let mut buf = [seed; ITEMS];
     let mut n = 0;
-    for kid in run {
-        let Node::Leaf(items) = &*kid.node else {
-            return None;
-        };
-        for item in items {
-            *out.get_mut(n)? = item;
-            n += 1;
-        }
+    for (slot, item) in buf.iter_mut().zip(all()) {
+        *slot = item;
+        n += 1;
     }
-    Some(n)
+    if all().nth(ITEMS).is_none() {
+        f(&buf[..n])
+    } else {
+        f(&all().collect::<Vec<_>>())
+    }
 }
 
 impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
@@ -167,20 +181,8 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
     fn unify(&mut self, old: Refs<'_, T>, ho: u8, new: Refs<'_, T>, hn: u8) {
         match ho.cmp(&hn) {
             Ordering::Equal => self.lists(old, new, ho, 0, 0),
-            Ordering::Greater => {
-                let mut buf: [&Kid<T>; KIDS] = [old[0]; KIDS];
-                match expand(old, &mut buf) {
-                    Some(n) => self.unify(&buf[..n], ho - 1, new, hn),
-                    None => self.emit(0..total(old), 0..total(new)),
-                }
-            }
-            Ordering::Less => {
-                let mut buf: [&Kid<T>; KIDS] = [new[0]; KIDS];
-                match expand(new, &mut buf) {
-                    Some(n) => self.unify(old, ho, &buf[..n], hn - 1),
-                    None => self.emit(0..total(old), 0..total(new)),
-                }
-            }
+            Ordering::Greater => with_kids(old, |kids| self.unify(kids, ho - 1, new, hn)),
+            Ordering::Less => with_kids(new, |kids| self.unify(old, ho, kids, hn - 1)),
         }
     }
 
@@ -209,29 +211,66 @@ impl<T, S: Fn(&T, &T) -> bool, C: FnMut(Change)> Differ<'_, T, S, C> {
         }
     }
 
-    /// One run of unmatched nodes on each side: expand it one level and
-    /// compare again, or at the leaves compare items.
+    /// One run of unmatched nodes on each side. With as many nodes on
+    /// each side they are compared in pairs, which is how an edit inside
+    /// a node shows; otherwise the run is expanded one level and its
+    /// shared nodes are matched again.
     fn run(&mut self, old: Refs<'_, T>, new: Refs<'_, T>, h: u8, po: usize, pn: usize) {
-        let (so, sn) = (total(old), total(new));
-        let coarse = (po..po + so, pn..pn + sn);
         if old.is_empty() || new.is_empty() {
-            self.emit(coarse.0, coarse.1);
+            self.emit(po..po + total(old), pn..pn + total(new));
+        } else if old.len() == new.len() {
+            let (mut po, mut pn) = (po, pn);
+            for (a, b) in old.iter().zip(new) {
+                self.pair(a, b, h, po, pn);
+                po += a.len;
+                pn += b.len;
+            }
         } else if h == 0 {
-            let (Some(seed_old), Some(seed_new)) = (first_item(old), first_item(new)) else {
-                return self.emit(coarse.0, coarse.1);
-            };
-            let (mut a, mut b) = ([seed_old; ITEMS], [seed_new; ITEMS]);
-            match (items_of(old, &mut a), items_of(new, &mut b)) {
-                (Some(na), Some(nb)) => self.items(&a[..na], &b[..nb], po, pn),
-                _ => self.emit(coarse.0, coarse.1),
+            let seed = first_item(old);
+            let others = first_item(new);
+            match (seed, others) {
+                (Some(seed), Some(others)) => with_items(old, seed, |a| {
+                    with_items(new, others, |b| self.items(a, b, po, pn));
+                }),
+                _ => self.emit(po..po + total(old), pn..pn + total(new)),
             }
         } else {
-            let mut a: [&Kid<T>; KIDS] = [old[0]; KIDS];
-            let mut b: [&Kid<T>; KIDS] = [new[0]; KIDS];
-            match (expand(old, &mut a), expand(new, &mut b)) {
-                (Some(na), Some(nb)) => self.lists(&a[..na], &b[..nb], h - 1, po, pn),
-                _ => self.emit(coarse.0, coarse.1),
+            with_kids(old, |a| with_kids(new, |b| self.lists(a, b, h - 1, po, pn)));
+        }
+    }
+
+    /// Two nodes of height `h` at the same place.
+    fn pair(&mut self, old: &Kid<T>, new: &Kid<T>, h: u8, po: usize, pn: usize) {
+        match (&*old.node, &*new.node) {
+            (Node::Leaf(a), Node::Leaf(b)) => {
+                let mut refs_a: [&T; MAX] = [&a[0]; MAX];
+                let mut refs_b: [&T; MAX] = [&b[0]; MAX];
+                for (slot, item) in refs_a.iter_mut().zip(a) {
+                    *slot = item;
+                }
+                for (slot, item) in refs_b.iter_mut().zip(b) {
+                    *slot = item;
+                }
+                self.items(&refs_a[..a.len()], &refs_b[..b.len()], po, pn);
             }
+            (Node::Branch(a), Node::Branch(b)) => {
+                let mut kids_a: [&Kid<T>; MAX] = [&a.kids[0]; MAX];
+                let mut kids_b: [&Kid<T>; MAX] = [&b.kids[0]; MAX];
+                for (slot, kid) in kids_a.iter_mut().zip(&a.kids) {
+                    *slot = kid;
+                }
+                for (slot, kid) in kids_b.iter_mut().zip(&b.kids) {
+                    *slot = kid;
+                }
+                self.lists(
+                    &kids_a[..a.kids.len()],
+                    &kids_b[..b.kids.len()],
+                    h - 1,
+                    po,
+                    pn,
+                );
+            }
+            _ => self.emit(po..po + old.len, pn..pn + new.len),
         }
     }
 
