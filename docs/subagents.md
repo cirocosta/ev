@@ -244,8 +244,9 @@ restart, a parent that loads again resumes following its unfinished
 children.
 
 Interrupting the parent's turn does not stop its children, except a
-child whose stop that turn waits on. It pauses the delegations: finished results are held and do not start a new turn until
-you send the parent its next input.
+child whose stop that turn waits on. It pauses the delegations: finished
+results are held and do not start a new turn until you send the parent
+its next input.
 
 The server refuses to close a session while one of its children is
 unfinished: "subagent ID is STATUS; wait for it, stop it through its
