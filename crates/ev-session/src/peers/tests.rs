@@ -952,6 +952,8 @@ struct Machines(
     AtomicBool,
     /// How many interrupts still fail, as for a machine out of reach.
     std::sync::atomic::AtomicUsize,
+    /// How many interrupts were tried.
+    std::sync::atomic::AtomicUsize,
 );
 impl Machines {
     fn manager(&self, machine: &str) -> Result<Manager> {
@@ -1080,6 +1082,7 @@ impl crate::RemoteChildren for Machines {
                 "remote child operation cancelled",
             ));
         }
+        self.6.fetch_add(1, Ordering::AcqRel);
         let failing = self
             .5
             .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
