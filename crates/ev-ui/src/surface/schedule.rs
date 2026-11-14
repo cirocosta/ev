@@ -277,3 +277,58 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::chunk::ChunkBuilder;
+    use ev_draw::geom::Size;
+
+    use super::*;
+
+    #[test]
+    fn rings_alternate_with_the_favored_side_first() {
+        let below: Vec<u32> = (1..=3).map(|k| ring(k, true)).collect();
+        let above: Vec<u32> = (1..=3).map(|k| ring(k, false)).collect();
+        assert_eq!((below, above), (vec![1, 3, 5], vec![2, 4, 6]));
+    }
+
+    #[test]
+    fn a_burst_of_results_wakes_once() {
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 16);
+        let results = Results::default();
+        let wakes = AtomicUsize::new(0);
+        let wake = || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        };
+        let done = |id| Done {
+            key: JobKey {
+                id,
+                rev: 0,
+                width: 0,
+                scale: 0,
+            },
+            prepared: Prepared {
+                height: 1.0,
+                chunk: ChunkBuilder::new().finish(Size::new(1.0, 1.0), &arena),
+            },
+        };
+        for id in 0..5 {
+            results.push(done(id), &wake);
+        }
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        let mut taken = Vec::new();
+        results.take(&mut taken);
+        assert_eq!(taken.len(), 5);
+        // drained: the next result wakes again
+        results.push(done(9), &wake);
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+        let mut none = Vec::new();
+        taken.clear();
+        results.take(&mut taken);
+        results.take(&mut none);
+        assert_eq!((taken.len(), none.len()), (1, 0));
+    }
+}

@@ -23,7 +23,7 @@
 //!   kept for every row.
 //!
 //! Cost, with n rows, v rows in view, w rows in the schedule window and m
-//! = n / 128 index chunks (see [`index`] for the table):
+//! = n / 64 index chunks (see [`index`] for the table):
 //!
 //! | call | cost |
 //! | --- | --- |

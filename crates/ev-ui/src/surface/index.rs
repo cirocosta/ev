@@ -3,8 +3,8 @@
 //! (built at [`TARGET`]); a complete binary tree of aggregates over the
 //! chunks (see `tree.rs`) answers position queries.
 //!
-//! Bounds, with n rows and m = n / TARGET chunks (m is about 2,300 for a
-//! million rows, so log m is 12):
+//! Bounds, with n rows and m = n / TARGET chunks (m is about 16,000 for a
+//! million rows, so log m is 14):
 //!
 //! | operation | cost |
 //! | --- | --- |
@@ -14,6 +14,16 @@
 //! | `splice` inside one chunk | O(log m + MAX + rows moved) |
 //! | `splice` that splits, merges or removes chunks | O(m) once per about TARGET rows changed |
 //! | `add_cover` over k rows | O(MAX + chunks covered + log m) |
+//!
+//! Why this shape: a flat array makes every splice move the rows after it
+//! and every prefix sum scan them; a balanced tree of single rows costs a
+//! pointer chase per level and an allocation per row. A chunk keeps the
+//! scan in cache and the tree small. Measured with the `perf_surface` cases
+//! on 300,000 rows (Apple M4 Pro), TARGET/MAX of 32/64, 64/128 and 128/256
+//! differ by less than the noise (a mixed query 375 to 420 ns at 1,000,000
+//! rows, a 1,000-change snapshot 25 to 31 us); at 512/1024 queries cost
+//! 750 ns and a cold scroll frame twice as much, because the in-chunk scan
+//! dominates. 64/128 is the smallest chunk with a stable fold toggle.
 //!
 //! Positions are `f64`: a 300,000-row feed is tens of millions of pixels
 //! tall, and `f32` loses whole pixels there. Heights are `f32`.
@@ -35,11 +45,11 @@ use rustc_hash::FxHashMap;
 use super::tree::{Node, Tree};
 
 /// Rows per chunk when chunks are built or split.
-const TARGET: usize = 128;
+const TARGET: usize = 64;
 /// A chunk that grows past this splits.
-const MAX: usize = 256;
+const MAX: usize = 128;
 /// A chunk that shrinks below this merges with a neighbor when both fit.
-const MIN: usize = 32;
+const MIN: usize = 16;
 
 /// Per-row facts the index itself needs.
 #[derive(Clone, Copy, Debug)]

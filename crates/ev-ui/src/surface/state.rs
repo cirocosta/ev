@@ -175,6 +175,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.dirty = true;
     }
 
+    /// The counters as of the last `layout`.
     pub fn stats(&self) -> &SurfaceStats {
         &self.stats
     }
@@ -184,6 +185,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index.len()
     }
 
+    /// True when the snapshot has no rows.
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
     }
@@ -193,6 +195,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index.steps()
     }
 
+    /// Zeroes the count of `index_steps`.
     pub fn reset_index_steps(&self) {
         self.index.reset_steps();
     }
@@ -246,9 +249,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     fn apply_change(&mut self, rows: &L, change: &Change, removed: &mut Vec<Removed<Entry>>) {
         // after the earlier changes the index matches the new list up to here
-        let mut at = change.new.start;
-        let mut cut = change.old.len();
-        if cut == change.new.len() && cut > 0 && change.new.end <= self.index.len() {
+        let len = self.index.len();
+        debug_assert!(change.new.start <= len && change.old.end >= change.old.start);
+        let mut at = change.new.start.min(len);
+        let mut cut = change.old.len().min(len - at);
+        if cut == change.new.len() && cut > 0 && change.new.end <= len {
             let same = self.update_in_place(rows, change.new.clone());
             if same == cut {
                 return;
@@ -330,6 +335,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Sets the held flag of the rows that carried a chunk over.
     fn mark_held(&mut self, start: usize, count: usize) {
+        let count = count.min(self.index.len().saturating_sub(start));
         if count == 0 {
             return;
         }
@@ -341,6 +347,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             if k + 1 < count {
                 self.index.step(&mut cursor);
             }
+        }
+    }
+}
+
+impl<L: RowList, P: Prepare<Row = L::Row>> Drop for Surface<L, P> {
+    /// Jobs that wait for a surface that is gone are not worth running.
+    fn drop(&mut self) {
+        for out in self.outstanding.values() {
+            self.pool.cancel(&out.state);
         }
     }
 }
