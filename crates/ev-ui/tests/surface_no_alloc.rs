@@ -80,6 +80,43 @@ fn a_scroll_frame_over_prepared_rows_allocates_nothing() {
     assert_eq!((count, bytes), (0, 0), "scroll frames");
 }
 
+/// Scheduling jobs, absorbing their results and retiring chunks happen on
+/// the UI thread's side of the pool: none of it may allocate once the
+/// queue and the maps have grown to the working size.
+#[test]
+fn scrolling_over_unprepared_rows_allocates_nothing_while_the_pool_prepares() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let list = rows(20_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row { id: 1, offset: 0.0 });
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let step = |rig: &mut Rig, surface: &mut TestSurface| {
+        surface.scroll_by(35.0);
+        let (count, _, _) = counted(|| rig.frame(surface, VIEW, Duration::ZERO));
+        // the workers' side, outside the count
+        pool.run_pending(usize::MAX);
+        count
+    };
+    // far enough that the retention sweep frees chunks, which warms the
+    // buffers of the spent chunks
+    for _ in 0..900 {
+        step(&mut rig, &mut surface);
+    }
+    let mut allocating = Vec::new();
+    for n in 0..900 {
+        if step(&mut rig, &mut surface) > 0 {
+            allocating.push(n);
+        }
+    }
+    assert!(surface.stats().prepares_pool > 500, "the pool did the work");
+    assert!(
+        allocating.is_empty(),
+        "frames that allocated: {allocating:?}"
+    );
+}
+
 #[test]
 fn set_rows_with_a_small_change_allocates_nothing_proportional_to_the_list() {
     let measure = |n: usize| {

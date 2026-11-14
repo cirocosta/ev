@@ -20,22 +20,24 @@
 //! absorbing takes the result lock once; both are held for pushes and pops
 //! only.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ev_draw::geom::Scale;
 
-use super::pool::{Job, QUEUED, Shared, Worker};
-use super::state::{Entry, JobKey, Out, Surface};
-use super::{Prepare, PrepareCx, Prepared, RowList};
+use super::pool::{NO_HANDLE, Shared, Submission, Target, Worker};
+use super::state::{Entry, Held, HeldBox, JobKey, Out, Surface};
+use super::{Prepare, PrepareCx, Row, RowList};
 
 /// Index chunks the retention sweep visits per frame.
 const SWEEP_CHUNKS: usize = 16;
 
-/// A finished prepare, on its way from a worker to the UI thread.
+/// A finished prepare, on its way from a worker to the UI thread. The
+/// worker boxes the chunk, so installing it allocates nothing.
 pub(super) struct Done {
     pub key: JobKey,
-    pub prepared: Prepared,
+    pub height: f32,
+    pub held: HeldBox,
 }
 
 /// The queue of finished prepares of one surface.
@@ -60,7 +62,8 @@ impl Results {
     }
 
     /// Moves the results into `into` (which must be empty), without a lock
-    /// when there are none.
+    /// when there are none. The two vectors trade buffers, so neither
+    /// side allocates once both have grown.
     pub fn take(&self, into: &mut Vec<Done>) {
         if !self.ready.load(Ordering::Acquire) {
             return;
@@ -68,6 +71,78 @@ impl Results {
         let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.ready.store(false, Ordering::Relaxed);
         std::mem::swap(&mut *q, into);
+    }
+}
+
+/// What the pool's workers need from a surface: the rows of its queued
+/// jobs, parked under tokens, the painter, and the queue of results. A
+/// token is owned by the surface from `park` until the job's result is
+/// absorbed or the job is cancelled.
+pub(super) struct Exchange<R, P> {
+    prepare: Arc<P>,
+    pub results: Results,
+    parked: Mutex<Vec<Option<(R, JobKey)>>>,
+}
+
+impl<R, P> Exchange<R, P> {
+    pub fn new(prepare: Arc<P>) -> Self {
+        Self {
+            prepare,
+            results: Results::default(),
+            parked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Parks `row` for the job `key` under a token from `free`, or a new
+    /// one.
+    pub fn park(&self, free: &mut Vec<u32>, row: R, key: JobKey) -> u32 {
+        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let token = free.pop().unwrap_or_else(|| {
+            parked.push(None);
+            u32::try_from(parked.len() - 1).unwrap_or(u32::MAX)
+        });
+        parked[token as usize] = Some((row, key));
+        token
+    }
+
+    /// Drops the row of a job that will not run and returns its token.
+    pub fn discard(&self, free: &mut Vec<u32>, token: u32) {
+        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        parked[token as usize] = None;
+        free.push(token);
+    }
+}
+
+impl<R: Row, P: Prepare<Row = R>> Target for Exchange<R, P> {
+    fn run(&self, token: u32, w: &mut Worker<'_>) {
+        let parked = {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            parked[token as usize].take()
+        };
+        let Some((row, key)) = parked else {
+            return;
+        };
+        let mut cx = PrepareCx {
+            builder: w.builder,
+            shaper: w.shaper,
+            atlas: w.atlas,
+            arena: w.arena,
+            scale: Scale(f32::from_bits(key.scale)),
+            width: f32::from_bits(key.width),
+        };
+        let prepared = self.prepare.prepare(&row, &mut cx);
+        let held = Box::new(Held {
+            chunk: prepared.chunk,
+            rev: key.rev,
+            width: key.width,
+            scale: key.scale,
+        });
+        let done = Done {
+            key,
+            height: prepared.height,
+            held,
+        };
+        self.results.push(done, w.wake);
     }
 }
 
@@ -92,13 +167,14 @@ impl Sweep {
 
 /// What the walk around the view needs, borrowed from the surface so the
 /// index can stay borrowed beside it.
-struct Planner<'a, L, P> {
+struct Planner<'a, L: RowList, P: Prepare<Row = L::Row>> {
     rows: &'a L,
-    prepare: &'a Arc<P>,
-    results: &'a Arc<Results>,
+    exchange: &'a Arc<Exchange<L::Row, P>>,
     pool: &'a Shared,
     outstanding: &'a mut rustc_hash::FxHashMap<JobKey, Out>,
-    jobs: &'a mut Vec<Job>,
+    tokens: &'a mut Vec<u32>,
+    jobs: &'a mut Vec<Submission>,
+    job_keys: &'a mut Vec<JobKey>,
     dropped: &'a mut u64,
     pass: u32,
     width: u32,
@@ -120,39 +196,32 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Planner<'_, L, P> {
         if let Some(out) = self.outstanding.get_mut(&key) {
             out.seen = self.pass;
             // a row that came into view moves up the queue
-            if !(prio == 0 && out.prio > 0 && self.pool.cancel(&out.state)) {
+            if !(prio == 0 && out.prio > 0 && self.pool.cancel(out.handle)) {
                 return;
             }
+            self.exchange.discard(self.tokens, out.token);
             *self.dropped += 1;
             self.outstanding.remove(&key);
         }
         let Some(row) = self.rows.get(index) else {
             return;
         };
-        let state = Arc::new(AtomicU8::new(QUEUED));
+        let token = self.exchange.park(self.tokens, row, key);
         self.outstanding.insert(
             key,
             Out {
-                state: Arc::clone(&state),
+                handle: NO_HANDLE,
+                token,
                 prio,
                 seen: self.pass,
             },
         );
-        let (prepare, results) = (Arc::clone(self.prepare), Arc::clone(self.results));
-        let (width, scale) = (f32::from_bits(key.width), Scale(f32::from_bits(key.scale)));
-        let task = move |w: &mut Worker<'_>| {
-            let mut cx = PrepareCx {
-                builder: w.builder,
-                shaper: w.shaper,
-                atlas: w.atlas,
-                arena: w.arena,
-                scale,
-                width,
-            };
-            let prepared = prepare.prepare(&row, &mut cx);
-            results.push(Done { key, prepared }, w.wake);
-        };
-        self.jobs.push(Job::new(prio, state, Box::new(task)));
+        self.jobs.push(Submission {
+            prio,
+            target: Arc::clone(self.exchange) as Arc<dyn Target>,
+            token,
+        });
+        self.job_keys.push(key);
     }
 }
 
@@ -171,11 +240,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         if let (Some(first), Some(rows)) = (self.view.cursor, self.rows.as_ref()) {
             let mut planner = Planner {
                 rows,
-                prepare: &self.prepare,
-                results: &self.results,
+                exchange: &self.exchange,
                 pool: &self.pool,
                 outstanding: &mut self.outstanding,
+                tokens: &mut self.tokens,
                 jobs: &mut self.jobs,
+                job_keys: &mut self.job_keys,
                 dropped: &mut self.stats.jobs_dropped,
                 pass: self.pass,
                 width,
@@ -225,15 +295,32 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         // jobs the walk did not meet are stale
         let (pass, pool, dropped) = (self.pass, &self.pool, &mut self.stats.jobs_dropped);
+        let (exchange, tokens) = (&self.exchange, &mut self.tokens);
         self.outstanding.retain(|_, out| {
             if out.seen == pass {
                 return true;
             }
-            let gone = pool.cancel(&out.state);
+            let gone = pool.cancel(out.handle);
+            if gone {
+                exchange.discard(tokens, out.token);
+            }
             *dropped += u64::from(gone);
             !gone
         });
-        self.pool.submit(&mut self.jobs);
+        self.submit_jobs();
+    }
+
+    /// Hands the planned jobs and the spent chunks to the pool and records
+    /// the jobs' handles.
+    pub(super) fn submit_jobs(&mut self) {
+        self.handles.clear();
+        self.pool
+            .submit(&mut self.jobs, &mut self.handles, &mut self.spent);
+        for (key, handle) in self.job_keys.drain(..).zip(self.handles.drain(..)) {
+            if let Some(out) = self.outstanding.get_mut(&key) {
+                out.handle = handle;
+            }
+        }
     }
 
     /// Plans the retention sweep for the current view.
@@ -266,11 +353,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let len = self.index.chunk_len(sweep.chunk);
             let outside = sweep.start + len <= sweep.lo || sweep.start >= sweep.hi;
             if outside && self.index.chunk_held(sweep.chunk) > 0 {
-                let stats = &mut self.stats;
+                let (stats, spent) = (&mut self.stats, &mut self.spent);
                 self.index
                     .release_held(sweep.chunk, sweep.start, |_, entry| {
                         if let Some(held) = entry.held.take() {
                             Self::forget(stats, &held);
+                            spent.push(held);
                         }
                         true
                     });
@@ -313,10 +401,13 @@ mod tests {
                 width: 0,
                 scale: 0,
             },
-            prepared: Prepared {
-                height: 1.0,
+            height: 1.0,
+            held: Box::new(Held {
                 chunk: ChunkBuilder::new().finish(Size::new(1.0, 1.0), &arena),
-            },
+                rev: 0,
+                width: 0,
+                scale: 0,
+            }),
         };
         for id in 0..5 {
             results.push(done(id), &wake);
