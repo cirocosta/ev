@@ -26,8 +26,7 @@ enum State {
     Ended(Option<String>),
     /// The window lists no server of the child's machine yet.
     Unlisted,
-    /// The child's server does not know the session yet, as a delegated
-    /// call can show before its child exists; it is followed again then.
+    /// A delegated call can show before its child exists.
     Missing(Instant),
 }
 
@@ -115,8 +114,7 @@ impl Child {
         }
     }
 
-    /// Whether the child's server did not know it yet, so it is to be
-    /// followed again after `RETRY_AFTER`.
+    /// Whether the child's server did not know it yet.
     pub fn missing(&self) -> bool {
         matches!(self.state, State::Missing(_))
     }
@@ -126,8 +124,12 @@ impl Child {
         self.follow.is_none() || matches!(self.state, State::Missing(at) if Instant::now() >= at)
     }
 
+    pub fn follows_client(&self, client: &Client) -> bool {
+        self.endpoint.as_ref() == Some(client.endpoint())
+    }
+
     pub fn needs_client(&self, client: &Client) -> bool {
-        self.waiting() || self.endpoint.as_ref() != Some(client.endpoint())
+        self.waiting() || !self.follows_client(client)
     }
 
     /// Follows the child from zero; the caller invalidates its derived cards.
