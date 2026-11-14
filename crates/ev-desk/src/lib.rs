@@ -6,3 +6,4 @@
 //! See `docs/ev-desk/README.md` for where this crate sits.
 
 pub mod cli;
+pub mod paths;
