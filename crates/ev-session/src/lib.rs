@@ -1389,6 +1389,22 @@ pub struct Session {
 }
 /// The frames a subscriber's queue holds.
 const QUEUE: usize = 1024;
+/// Count a frame a full queue could not take, and whether its subscriber
+/// stays: a record or `live` frame removes it, and its stream reads why
+/// once it has drained the queue.
+#[cold]
+fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool, dropped: &mut u64) -> bool {
+    fanout.deepest(QUEUE as u64);
+    if must_deliver {
+        lag.slow.store(true, Ordering::Release);
+        timing::bump(&fanout.removed, 1);
+        return false;
+    }
+    timing::bump(&lag.missed, 1);
+    timing::bump(&fanout.dropped, 1);
+    *dropped += 1;
+    true
+}
 impl Drop for Session {
     fn drop(&mut self) {
         // a stream may hold the counters a while longer; the total
@@ -2352,30 +2368,19 @@ impl Session {
             published["seq"].as_u64().unwrap_or(0) > 0 || published["type"] == "live";
         let subscribers = owner.subscribers.len();
         let fanout = &*self.fanout;
-        let mut sent = 0;
+        // the common case stays as it was: what was sent follows from
+        // the subscribers left and the frames dropped.
+        let mut dropped = 0;
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
-                Ok(()) => {
-                    sent += 1;
-                    true
-                }
-                Err(flume::TrySendError::Full(_)) if must_deliver => {
-                    // its stream reads why once it has drained the queue.
-                    subscriber.lag.slow.store(true, Ordering::Release);
-                    timing::bump(&fanout.removed, 1);
-                    fanout.deepest(QUEUE as u64);
-                    false
-                }
+                Ok(()) => true,
                 Err(flume::TrySendError::Full(_)) => {
-                    timing::bump(&subscriber.lag.missed, 1);
-                    timing::bump(&fanout.dropped, 1);
-                    fanout.deepest(QUEUE as u64);
-                    true
+                    full(fanout, &subscriber.lag, must_deliver, &mut dropped)
                 }
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });
-        timing::bump(&fanout.sent, sent);
+        timing::bump(&fanout.sent, owner.subscribers.len() as u64 - dropped);
         if owner.subscribers.len() != subscribers {
             self.summary_changed();
         }
