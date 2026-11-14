@@ -225,7 +225,8 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
 }
 
 /// Threads of this process waiting for a full listener to take their
-/// connect.
+/// connect, as Linux's procfs shows them.
+#[cfg(target_os = "linux")]
 fn waiting_connects() -> usize {
     let tasks = std::fs::read_dir("/proc/self/task").unwrap();
     tasks
@@ -239,7 +240,9 @@ fn waiting_connects() -> usize {
 
 /// A stop ends a connect that a listener with a full backlog holds, the
 /// attempts after it wait for the same connect rather than start more,
-/// and the next attempt once the listener has room takes it.
+/// and the next attempt once the listener has room takes it. Only Linux
+/// holds a connect to a full listener; other systems refuse it at once.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_connect_to_a_full_listener_ends_at_a_stop_and_is_shared() {
     let dir = tempfile::tempdir().unwrap();
