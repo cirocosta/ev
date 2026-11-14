@@ -453,20 +453,25 @@ impl Stamp {
 /// Whether this test process may assert on caching: a developer's global
 /// or system config with an include directive is, by design, never cached.
 /// Outside the isolated child this reruns `test` in one with both files at
-/// `/dev/null`, requires it to pass, and returns false.
+/// an empty file, requires it to pass, and returns false.
 #[cfg(test)]
 pub(crate) fn without_user_git_config(test: &str) -> bool {
     const ISOLATED: &str = "EV_TEST_GIT_ISOLATED";
     if std::env::var_os(ISOLATED).is_some() {
         return true;
     }
+    // not /dev/null: any write to it anywhere moves its times on macOS,
+    // so a cache stamping it would rightly miss under load.
+    let empty = std::env::temp_dir().join(format!("ev-git-config-{}", crate::new_id()));
+    fs::write(&empty, "").unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
         .args([test, "--exact", "--test-threads", "1"])
         .env(ISOLATED, "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", &empty)
+        .env("GIT_CONFIG_SYSTEM", &empty)
         .output()
         .unwrap();
+    fs::remove_file(&empty).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
