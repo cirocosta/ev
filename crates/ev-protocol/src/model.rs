@@ -165,6 +165,7 @@ pub enum Breakpoints {
     /// The connection asks for none: its provider caches without them,
     /// or not at all.
     Unmarked,
+    /// The request marked them.
     Marked,
     /// The connection asks for them and its endpoint refused them, so
     /// the request went without.

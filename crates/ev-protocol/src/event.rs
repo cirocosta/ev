@@ -932,9 +932,10 @@ pub struct ModelCall {
     pub retry_wait_ms: i64,
     #[serde(default)]
     pub usage: Usage,
-    /// Whether the answer carried its cache counts, so that a zero in
-    /// `usage` is a count or a gap. This and the three fields after it
-    /// come from servers and adapters that say; none is unknown.
+    /// Whether the answer carried its cache counts, which tells a zero
+    /// in `usage` from a count the provider left out. This and the three
+    /// fields after it come from servers and adapters that say: one that
+    /// is absent is unknown, not zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_reported: Option<CacheReported>,
     /// How many images, the earliest, the request left out to fit its
@@ -942,6 +943,7 @@ pub struct ModelCall {
     /// after the first of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images_left_out: Option<u64>,
+    /// How the request marked its cache breakpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_breakpoints: Option<Breakpoints>,
     /// How many message records the session held when it built the
