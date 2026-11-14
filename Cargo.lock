@@ -1871,9 +1871,16 @@ dependencies = [
 name = "ev-live"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "chrono",
  "ev-client",
  "ev-gauge",
  "ev-protocol",
+ "parking_lot",
+ "rustc-hash",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
