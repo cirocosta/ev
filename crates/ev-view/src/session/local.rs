@@ -142,7 +142,9 @@ impl SessionView {
         let compact = self.folds.compact;
         self.folds = local.folds;
         // saved under another mode, its exceptions no longer apply.
-        self.folds.set_compact(compact, None);
+        if self.folds.compact != compact {
+            self.folds.set_compact(compact, None);
+        }
         self.folds.auto_full.extend(automatic);
         self.auto_expand_latest_answer();
         self.sync_children(cx);

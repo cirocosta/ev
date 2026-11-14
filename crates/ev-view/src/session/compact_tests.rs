@@ -181,3 +181,37 @@ fn showcase_expansion_opens_groups_under_compact(cx: &mut TestAppContext) {
         assert!(nested(view) > 0);
     });
 }
+
+/// folds saved with a collapsed group, before the mode existed.
+fn saved_off(view: &SessionView) -> super::local::LocalState {
+    let mut folds = Folds {
+        open: view.folds.open.clone(),
+        ..Folds::default()
+    };
+    folds.activities.insert(Key::top(0, 1));
+    super::local::LocalState {
+        folds,
+        ..Default::default()
+    }
+}
+
+#[ev_gui::test]
+fn toggling_clears_exceptions_of_a_restore_still_to_land(cx: &mut TestAppContext) {
+    cx.update(|cx| Panes::set_compact(true, cx));
+    let view = turns(2, cx);
+    view.update(cx, |view, cx| {
+        // the replay has not ended, so the saved folds wait.
+        view.replayed = false;
+        view.restore_local(saved_off(view), "", cx);
+        assert!(view.restore_anchor.is_some());
+        view.toggle_compact(cx);
+        assert!(!view.folds.compact);
+        view.replayed = true;
+        view.apply_restored_anchor(cx);
+        let keys = view.activity_keys();
+        assert!(
+            keys.iter().all(|key| !view.folds.activity_collapsed(*key)),
+            "turning compact off opens every group, saved ones too"
+        );
+    });
+}

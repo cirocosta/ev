@@ -67,19 +67,21 @@ impl Folds {
         }
     }
 
-    /// Follows `compact` from now on. Every section follows it, or with
-    /// `keep`, those sections keep what they show and later ones follow.
+    /// Follows `compact` from now on. Without `keep`, as the toggle does,
+    /// every section follows it, even in a state already under it, such
+    /// as a restore still to land. With `keep`, those sections keep what
+    /// they show and later ones follow; a state already under the mode
+    /// keeps its exceptions.
     pub(in crate::session) fn set_compact(&mut self, compact: bool, keep: Option<&[Key]>) {
-        if self.compact == compact {
-            return;
+        match keep {
+            Some(_) if self.compact == compact => {}
+            Some(keys) => {
+                self.activities = (keys.iter().copied())
+                    .filter(|key| self.activity_collapsed(*key) != compact)
+                    .collect();
+            }
+            None => self.activities.clear(),
         }
-        let kept = keep.map(|keys| {
-            keys.iter()
-                .copied()
-                .filter(|key| self.activity_collapsed(*key) != compact)
-                .collect()
-        });
-        self.activities = kept.unwrap_or_default();
         self.compact = compact;
     }
 
