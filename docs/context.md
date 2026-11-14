@@ -243,18 +243,17 @@ Messages sent meanwhile wait for the next turn.
 
 The request is refused at once, and the viewer keeps your draft, when
 the conversation has fewer than 4 messages, when a compaction is
-already queued or running, or when the session uses the `claude`
-adapter.
+already queued or running, or when the session uses the `claude` adapter.
 
 Otherwise only the hard limits still apply. Fewer than 4 messages left
 since the last compaction, a newest tool exchange that reaches the
 first message, or a provider failure ends that turn with the status
-`error`, and the viewer shows **Compaction failed** with the reason. A
-connection with no API key is the exception: the turn ends as
-[Turns](ev-view/feed.md#turns) describes. A failed request
-does not pause the session, but like any failed turn it pauses a
-running [goal](goals.md). Over HTTP, `/compact` is `input.submit` with
-`compact`; see [Session commands](http-api-commands.md#inputsubmit).
+`error`, and the viewer shows **Compaction failed** with the reason
+(a missing API key ends as [Turns](ev-view/feed.md#turns) describes).
+A failed request does not pause the session, but like any failed turn
+it pauses a running [goal](goals.md). Over HTTP, `/compact` is
+`input.submit` with `compact`; see
+[Session commands](http-api-commands.md#inputsubmit).
 
 ### The threshold
 
