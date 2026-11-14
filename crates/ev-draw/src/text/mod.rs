@@ -1,5 +1,87 @@
-//! Text: shaping and line breaking.
+//! Text, in two steps. Shaping turns text and style runs into positioned
+//! glyphs and does not depend on width, so its result ([`Shaped`]) is cached
+//! with a row. Line breaking ([`Shaped::wrap`]) fits those glyphs to a width
+//! and is cheap, so a resize only breaks lines again.
+//!
+//! A [`Shaper`] is the text backend: CoreText implements it later, and
+//! [`FixedShaper`] is the deterministic headless one.
+//!
+//! Limits: text is left to right only; there is no bidirectional
+//! reordering. A paragraph ends at `'\n'`. Break opportunities are after
+//! whitespace and `'-'` and between CJK characters; there is no hyphenation
+//! and no dictionary-based word breaking.
+
+mod chars;
+mod fixed;
+mod lines;
+mod shaped;
+
+use crate::atlas::{Bitmap, GlyphKey};
+use crate::color::Paint;
+
+pub use fixed::FixedShaper;
+pub use lines::{Line, Lines};
+pub use shaped::{Shaped, shape};
 
 /// A font a [`Shaper`] knows, by an id it chose.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u16);
+
+/// Vertical metrics for size 1.0; scale by the font size.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub line_gap: f32,
+}
+
+/// How a run of text looks.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    pub font: FontId,
+    /// Logical pixels.
+    pub size: f32,
+    /// Logical pixels; a line is as tall as its tallest run's line height.
+    pub line_height: f32,
+    pub paint: Paint,
+}
+
+/// A span of bytes with one style. Runs cover the text in order.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct StyleRun {
+    /// Bytes.
+    pub len: u32,
+    pub style: TextStyle,
+}
+
+/// One positioned glyph.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    pub glyph: u32,
+    pub font: FontId,
+    /// Byte offset of the cluster this glyph belongs to.
+    pub cluster: u32,
+    pub advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+    /// Index of its [`StyleRun`].
+    pub run: u16,
+}
+
+/// A text backend.
+pub trait Shaper: Send + Sync {
+    /// The font for a family, weight (100..=900) and slant. Called when
+    /// styles are built, not per glyph.
+    fn font(&self, family: &str, weight: u16, italic: bool) -> FontId;
+
+    fn metrics(&self, font: FontId) -> FontMetrics;
+
+    /// Appends the glyphs of `text` (one paragraph, no newlines) in visual
+    /// order. `runs` cover `text` exactly; cluster offsets are relative to
+    /// `text`.
+    fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>);
+
+    /// Draws one glyph into `out`, which arrives empty. Leaving it empty
+    /// (a space) is valid. `key.size_q` is in device pixels times four.
+    fn rasterize(&self, key: GlyphKey, out: &mut Bitmap);
+}
