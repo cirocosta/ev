@@ -232,6 +232,177 @@ mod tests {
         );
     }
 
+    /// How long a fixture waits for what it expects; reaching it fails
+    /// the test, where it would hang it.
+    const WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+    const MESSAGE: &str = "{\"seq\":1,\"type\":\"message\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
+    const CLOSE: &str = "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
+
+    /// Accepts a request and answers its path and its connection.
+    fn accept(listener: &std::net::TcpListener) -> (String, std::net::TcpStream) {
+        use std::io::BufRead;
+        let (stream, _) = listener.accept().unwrap();
+        let mut head = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        head.read_line(&mut line).unwrap();
+        let path = line.split(' ').nth(1).unwrap().to_owned();
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(head.read_line(&mut line).unwrap(), 0, "a cut request");
+        }
+        (path, stream)
+    }
+
+    /// Opens an event stream with `lines`, which stays open as long as
+    /// `stream` does.
+    fn open(stream: &mut std::net::TcpStream, lines: &str) {
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{lines}\r\n",
+            lines.len()
+        )
+        .unwrap();
+    }
+
+    fn refuse(mut stream: std::net::TcpStream, status: &str, code: &str) {
+        let body = format!("{{\"error\":\"refused with {code}\",\"code\":\"{code}\"}}");
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    /// The next update, as its generation and what it says.
+    fn next(received: &mpsc::Receiver<Envelope>) -> String {
+        let envelope = received.recv_timeout(WITHIN).unwrap();
+        let update = match envelope.update {
+            Update::Follow(Signal::Event(event)) => format!("event {} {}", event.seq, event.kind),
+            Update::Follow(Signal::Lost(_)) => "lost".into(),
+            Update::Follow(signal) => format!("{signal:?}"),
+            Update::Finished(Completion {
+                result: Err(error),
+                failure: Failure::Report,
+            }) => format!("failed: {error}"),
+            _ => "another update".into(),
+        };
+        format!("{} {update}", envelope.generation)
+    }
+
+    fn fixture() -> (std::net::TcpListener, Client) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string());
+        (listener, Client::new(endpoint, "fixture"))
+    }
+
+    /// A switch closes the old session's stream at once, though its
+    /// server sends nothing more, and follows the new one.
+    #[test]
+    fn a_switch_ends_the_old_follow_before_its_next_frame() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let stream = Stream::new(updates);
+        stream.set(client.clone(), "a".into(), 1);
+        let (path, mut old) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=0");
+        open(&mut old, MESSAGE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+
+        stream.set(client, "b".into(), 2);
+        old.set_read_timeout(Some(WITHIN)).unwrap();
+        let read = old.read(&mut [0; 1]);
+        assert!(
+            matches!(read, Ok(0)),
+            "the old stream stayed open: {read:?}"
+        );
+        let (path, mut new) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/b/events?after=0");
+        open(&mut new, MESSAGE);
+        assert_eq!(next(&received), "2 Connected");
+        assert_eq!(next(&received), "2 event 1 message");
+    }
+
+    /// A stream its server drops is asked for again after its last
+    /// event, with the connection's loss and return reported, until the
+    /// session closes; the next session is the next one followed.
+    #[test]
+    fn a_dropped_stream_reconnects_after_its_last_event() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let stream = Stream::new(updates);
+        stream.set(client.clone(), "a".into(), 1);
+        let (path, mut dropped) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=0");
+        open(&mut dropped, MESSAGE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+        drop(dropped);
+        assert_eq!(next(&received), "1 lost");
+
+        let (path, mut again) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=1");
+        open(&mut again, CLOSE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 2 close");
+
+        stream.set(client, "b".into(), 2);
+        let (path, mut following) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/b/events?after=0");
+        open(&mut following, MESSAGE);
+        assert_eq!(next(&received), "2 Connected");
+    }
+
+    /// A cursor past the end of the log resets what was followed and
+    /// replays the session from its start.
+    #[test]
+    fn a_cursor_past_the_log_replays_from_the_start() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let stream = Stream::new(updates);
+        stream.set(client, "a".into(), 1);
+        let (_, mut dropped) = accept(&listener);
+        open(&mut dropped, MESSAGE);
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+        drop(dropped);
+        assert_eq!(next(&received), "1 lost");
+
+        let (path, behind) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=1");
+        refuse(behind, "409 Conflict", "cursor");
+        assert_eq!(next(&received), "1 Reset");
+        let (path, mut replay) = accept(&listener);
+        assert_eq!(path, "/v1/sessions/a/events?after=0");
+        open(&mut replay, &format!("{MESSAGE}{CLOSE}"));
+        assert_eq!(next(&received), "1 Connected");
+        assert_eq!(next(&received), "1 event 1 message");
+        assert_eq!(next(&received), "1 event 2 close");
+    }
+
+    /// A refused stream and one out of sequence end their follow with a
+    /// reported failure.
+    #[test]
+    fn a_refused_or_unreadable_stream_is_reported() {
+        let (listener, client) = fixture();
+        let (updates, received) = mpsc::sync_channel(16);
+        let stream = Stream::new(updates);
+        stream.set(client.clone(), "a".into(), 1);
+        let (_, missing) = accept(&listener);
+        refuse(missing, "404 Not Found", "not_found");
+        assert_eq!(next(&received), "1 failed: refused with not_found");
+
+        stream.set(client, "b".into(), 2);
+        let (_, mut skipped) = accept(&listener);
+        open(&mut skipped, CLOSE);
+        assert_eq!(next(&received), "2 Connected");
+        assert_eq!(
+            next(&received),
+            "2 failed: unexpected response: event 2 after 0"
+        );
+    }
+
     fn keep_alive(generation: u64) -> Envelope {
         Envelope {
             generation,
