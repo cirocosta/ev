@@ -5,10 +5,13 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ev_protocol::timing::RequestTiming;
+use ev_session::timing::Histogram;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -74,6 +77,8 @@ pub(crate) struct Route {
     pub memory: bool,
     pub body: Limit,
     pub handler: Handler,
+    /// Its position in the table, which picks its request histogram.
+    pub index: usize,
 }
 
 /// One request, as its handler sees it.
@@ -190,6 +195,7 @@ fn route(
         memory: false,
         body,
         handler,
+        index: 0,
     }
 }
 fn memory(route: Route) -> Route {
@@ -316,14 +322,55 @@ struct Compiled {
 static ROUTES: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
     table()
         .into_iter()
-        .map(|route| Compiled {
+        .enumerate()
+        .map(|(index, route)| Compiled {
             segments: split(route.path)
                 .map(|segment| (segment != "{}").then_some(segment))
                 .collect(),
-            route,
+            route: Route { index, ..route },
         })
         .collect()
 });
+
+/// Request time by route: a histogram for each route of the table, in
+/// its order, then one for requests no route matched. A request costs
+/// two relaxed adds; the table bounds the routes.
+pub(crate) struct Requests(Box<[Histogram]>);
+
+/// The server's request times.
+pub(crate) static REQUESTS: LazyLock<Requests> = LazyLock::new(Requests::new);
+
+impl Requests {
+    pub(crate) fn new() -> Self {
+        Self((0..=ROUTES.len()).map(|_| Histogram::new()).collect())
+    }
+
+    /// Counts a request that `route` answered, or that none matched.
+    pub(crate) fn record(&self, route: Option<&Route>, elapsed: Duration) {
+        let other = self.0.len() - 1;
+        if let Some(histogram) = self.0.get(route.map_or(other, |route| route.index)) {
+            histogram.record(elapsed);
+        }
+    }
+
+    /// The routes that have served a request, `other` last.
+    pub(crate) fn read(&self) -> Vec<RequestTiming> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(at, histogram)| {
+                let time = histogram.read();
+                (time.count > 0).then(|| RequestTiming {
+                    route: ROUTES.get(at).map_or_else(
+                        || "other".to_owned(),
+                        |compiled| format!("{} {}", compiled.route.method, compiled.route.path),
+                    ),
+                    time,
+                })
+            })
+            .collect()
+    }
+}
 
 /// Every route, for tests that hold the whole table to a rule.
 #[cfg(test)]

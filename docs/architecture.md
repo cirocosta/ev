@@ -217,7 +217,10 @@ session's own. Each histogram has 24 buckets that double from 1 us:
 every bucket but the last, which
 starts at 2^32 ns (about 4.3 s). They do not count a condvar re-acquire
 inside a timed wait, or syncs made outside the journal, such as blobs
-and stores.
+and stores. A third histogram family, `requests`, times each HTTP
+request by route pattern, from its head to the response head, in
+`handle` in [api.rs](../crates/ev-server/src/api.rs); a stream counts
+once, at its head.
 
 The same route splits each turn thread's time into model, tools, a person,
 journal, lock waits and the rest, per loaded session and in total since
@@ -238,6 +241,11 @@ their own; there `removed` is 1 once the session removed it, and
 `reattached` counts its stream's attaches again before it. Each number
 is a count read as it stands. The total keeps the counts of sessions
 that have gone, even while something still holds them.
+
+`METRICS` in [timing.rs](../crates/ev-protocol/src/timing.rs) declares
+every metric the route reports, and the response takes each metric's
+key from it. [Timing metrics](http-api-routes.md#timing-metrics) lists
+them; a test fails when that table and the declarations differ.
 
 ## The life of a turn
 

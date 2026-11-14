@@ -32,7 +32,7 @@ mod read_budget;
 mod runtime;
 pub(crate) use read_budget::ReadBudget;
 mod summaries;
-mod timing;
+pub mod timing;
 mod unload;
 mod voice;
 mod volumes;

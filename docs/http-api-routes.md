@@ -44,7 +44,7 @@ requests wait.
 | `GET /v1/info` | open | API version (`api`), `build`, machine `name`, default settings, `capabilities`, `sessions_directory`, `owner_domain`, provider configuration, and a `host` report. [HTTP API](http-api.md) lists the fields. |
 | `POST /v1/shutdown` | open, local | Stops the server. `ev stop` calls it. |
 | `GET /v1/server/machine` | client | Health report of the server's machine. |
-| `GET /v1/server/timing` | client | Duration histograms of journal syncs and contended lock waits, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. |
+| `GET /v1/server/timing` | client | Duration histograms of journal syncs, contended lock waits and requests by route, each turn thread's time by regime, and subscriber counts (`fanout`), per loaded session with each of its subscribers and in total, since the server started. [Timing metrics](#timing-metrics) lists them. |
 | `GET /v1/machines` | local | Servers found on the tailnet and over SSH. `?refresh=true` skips the cache. |
 | `GET /v1/compute-pools` | local | Configured compute pools, as `{"pools": [...]}`. `?refresh=true` skips the cache. |
 | `GET /v1/activity` | client | Per-session activity since a time. `?since=` takes an RFC 3339 time or a duration such as `90m` (units `ms`, `s`, `m`, `h`); the default is one hour. |
@@ -63,10 +63,22 @@ lists its `subscribers` by `id`, with a `passive` flag and their own
 `fanout`, where `removed` is 1 once the session removed it. Clients
 ignore fields they do not know, and a missing field reads as empty.
 
+`requests` lists `{"route", "time"}` objects: one per route that has
+served a request, in the order of `table()`, named by method and the
+router's pattern, such as `GET /v1/sessions/{}`, never by the raw path.
+The last, `other`, holds requests no route matched: an unknown path, a
+wrong method, or a caller refused before routing. Each time starts when
+the server has the request head, before it reads the body, and ends
+when the handler returns the response head, before the server writes
+it; network compression and the socket write are not in it. A stream,
+such as an event follow, counts once, at its head. A request whose
+caller leaves before the handler returns is not counted.
+
 | Metric | Kind | Unit | Meaning |
 | --- | --- | --- | --- |
 | `journal_sync` | histogram | ns | The duration of each journal sync. |
 | `lock_wait` | histogram | ns | Time a thread blocked on a contended lock taken through the session crate's `lock` helper, including each session's own. |
+| `requests` | histogram | ns | Time to answer each HTTP request, by route: from the server receiving the request head to the response head being ready to write. |
 | `other_ns` | counter | ns | Turn-thread time outside the other regimes. |
 | `model_ns` | counter | ns | Turn-thread time in provider calls (model turns, compaction, diagram repair, goal audit) and the hosted Claude Code runtime's run. |
 | `tools_ns` | counter | ns | Turn-thread time in tool calls, including a subagent wait inside one. |

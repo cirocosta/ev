@@ -2150,6 +2150,114 @@ async fn timing_route_serves_consistent_histograms() {
     assert!(second.journal_sync.count > 0);
 }
 
+/// An app whose request times no other test's requests reach: tests
+/// share the process, and so the server's own.
+fn timed_fixture() -> (tempfile::TempDir, App) {
+    let (root, mut app) = fixture(true);
+    app.shared_mut().requests = Box::leak(Box::new(crate::routes::Requests::new()));
+    (root, app)
+}
+/// Requests timed so far, by route pattern.
+fn timed(app: &App) -> Vec<(String, u64)> {
+    app.requests
+        .read()
+        .into_iter()
+        .map(|timing| (timing.route, timing.time.count))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_request_is_timed_under_its_route_alone() {
+    let (_root, app) = timed_fixture();
+    let response = request(app.clone(), "GET", "/v1/info", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // the timing route reads what came before it, end to end
+    let body = value(request(app.clone(), "GET", "/v1/server/timing", "").await).await;
+    let timing: ev_protocol::timing::Timing = serde_json::from_value(body).unwrap();
+    let [info] = timing.requests.as_slice() else {
+        panic!("one route timed: {:?}", timing.requests);
+    };
+    assert_eq!(info.route, "GET /v1/info");
+    assert_eq!(info.time.count, 1);
+    assert_eq!(info.time.counts.iter().filter(|n| **n > 0).count(), 1);
+    assert_eq!(info.time.counts.len(), 24);
+    assert!(info.time.sum_ns > 0);
+    assert_eq!(
+        timed(&app),
+        [
+            ("GET /v1/info".to_owned(), 1),
+            ("GET /v1/server/timing".to_owned(), 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_path_with_an_id_is_timed_under_its_pattern() {
+    let (_root, app) = timed_fixture();
+    let id = "d".repeat(32);
+    for path in [
+        format!("/v1/sessions/{id}"),
+        format!("/v1/sessions/{id}/verdicts"),
+        "/v1/volumes/a%2Fb".to_owned(),
+    ] {
+        // each fails in its handler, after the route matched
+        let response = request(app.clone(), "GET", &path, "").await;
+        assert_ne!(response.status(), StatusCode::OK, "{path}");
+    }
+    assert_eq!(
+        timed(&app),
+        [
+            ("GET /v1/sessions/{}".to_owned(), 1),
+            ("GET /v1/sessions/{}/verdicts".to_owned(), 1),
+            ("GET /v1/volumes/{}".to_owned(), 1),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unmatched_requests_are_timed_as_other() {
+    let (_root, app) = timed_fixture();
+    let unknown = request(app.clone(), "GET", "/v1/nothing/here", "").await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let method = request(app.clone(), "DELETE", "/v1/info", "").await;
+    assert_eq!(method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let too_deep = request(app.clone(), "GET", "/v1/a/b/c/d/e/f/g/h/i", "").await;
+    assert_eq!(too_deep.status(), StatusCode::NOT_FOUND);
+    assert_eq!(timed(&app), [("other".to_owned(), 3)]);
+}
+
+#[tokio::test]
+async fn a_follow_is_timed_once_at_its_head() {
+    use http_body_util::BodyExt as _;
+    let (root, app) = timed_fixture();
+    let id = "e".repeat(32);
+    let body = json!({"id":id,"cwd":root.path()}).to_string();
+    let created = request(app.clone(), "POST", "/v1/sessions", &body).await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let follows = |app: &App| {
+        timed(app)
+            .into_iter()
+            .find(|(route, _)| route == "GET /v1/sessions/{}/events")
+            .map_or(0, |(_, count)| count)
+    };
+    let response = request(app.clone(), "GET", &format!("/v1/sessions/{id}/events"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // counted when its head is ready, while the stream stays open
+    assert_eq!(follows(&app), 1);
+    let mut body = response.into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap();
+    assert!(frame.is_some_and(|frame| frame.unwrap().is_data()));
+    assert_eq!(follows(&app), 1);
+    app.shutdown.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(2), to_bytes(body, 1 << 20))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(follows(&app), 1);
+}
+
 #[tokio::test]
 async fn provider_metrics_route_validates_windows_and_decodes_shared_schema() {
     let (_root, app) = fixture(true);
