@@ -2,10 +2,11 @@
 //! the `PATH` of the login shell. A fake shell and a fake viewer stand in
 //! for the real ones, so no profile of this machine runs.
 
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What the launcher leaves in `PATH` before it runs `ev view --exec`.
@@ -46,7 +47,7 @@ impl Fixture {
         // a banner before the answer, as a profile prints one.
         script(
             &fixture.shell(),
-            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\n[ ! -f \"$0.delay\" ] || sleep \"$(cat \"$0.delay\")\"\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
+            "#!/bin/sh\necho ran >>\"$0.runs\"\necho 'welcome, PATH=/not/this'\n[ ! -p \"$0.gate\" ] || cat \"$0.gate\" >/dev/null\nPATH=$(cat \"$0.path\")\neval \"$4\"\n",
         );
         fixture.report(login);
         fixture
@@ -72,10 +73,11 @@ impl Fixture {
     }
 
     /// Waits for the refresh that a launch left behind. It is no child of
-    /// this test, so only the cache shows that it is done.
+    /// this test, so only the cache shows that it is done. The bound is far
+    /// more than a refresh takes; it only ends a test that would hang.
     #[track_caller]
     fn cached(&self, login: &str) {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + Duration::from_secs(60);
         while fs::read_to_string(self.cache()).ok().as_deref() != Some(login) {
             assert!(Instant::now() < until, "the cache never held {login}");
             std::thread::sleep(Duration::from_millis(10));
@@ -110,29 +112,47 @@ impl Fixture {
 #[test]
 fn an_app_launch_gives_the_viewer_the_login_path() {
     let fixture = Fixture::new("/login/bin:/usr/bin:/login/tools");
-    assert_eq!(
-        fixture.launch(Some("1")),
-        "/login/bin:/usr/bin:/login/tools:/bin"
-    );
-    // the launch waited for its refresh, which asked the shell once.
-    assert_eq!(
-        fs::read_to_string(fixture.cache()).unwrap(),
-        "/login/bin:/usr/bin:/login/tools"
-    );
+    let merged = "/login/bin:/usr/bin:/login/tools:/bin";
+    // a first launch waits only so long for its refresh. on a busy machine
+    // the refresh may take longer, and the launch then keeps its PATH.
+    let first = fixture.launch(Some("1"));
+    assert!(first == merged || first == BARE, "{first}");
+    // in either case the refresh asked the shell once and cached its
+    // answer, and the launch after it has that.
+    fixture.cached("/login/bin:/usr/bin:/login/tools");
     assert_eq!(fixture.runs(), 1);
+    fixture.report("/login/next");
+    assert_eq!(fixture.launch(Some("1")), merged);
+    fixture.cached("/login/next");
 }
 
 #[test]
 fn a_launch_does_not_wait_for_a_slow_shell() {
     let fixture = Fixture::new("/login/bin");
-    // longer than a launch waits, shorter than the refresh does.
-    fs::write(fixture.shell().with_extension("delay"), "3").unwrap();
+    // the shell stays at this gate until the launch went on without it.
+    let gate = fixture.shell().with_extension("gate");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
     let started = Instant::now();
     assert_eq!(fixture.launch(Some("1")), BARE);
     assert!(started.elapsed() >= Duration::from_secs(2));
-    // the refresh carries on, so the next launch has the answer.
+    // let through at once, the shell still has most of the refresh's time,
+    // so the refresh carries on and the next launch has the answer.
+    let (sender, opened) = mpsc::channel();
+    let open = gate.clone();
+    std::thread::spawn(move || sender.send(File::options().write(true).open(open).map(drop)));
+    let waited = Duration::from_secs(60);
+    opened
+        .recv_timeout(waited)
+        .expect("the shell is not at its gate")
+        .unwrap();
+    fs::remove_file(&gate).unwrap();
     fixture.cached("/login/bin");
-    fs::remove_file(fixture.shell().with_extension("delay")).unwrap();
     fixture.report("/login/next");
     assert_eq!(fixture.launch(Some("1")), "/login/bin:/usr/bin:/bin");
     fixture.cached("/login/next");

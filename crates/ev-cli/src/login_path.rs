@@ -53,19 +53,23 @@ pub fn launch(state: &Path) -> Option<String> {
         // sessions take their environment as text; leave such a PATH alone.
         Err(std::env::VarError::NotUnicode(_)) => return None,
     };
-    let cache = state.join(CACHE);
-    let login = if let Some(login) = cached(&cache) {
-        start_refresh(Stdio::null());
-        login
-    } else {
-        // nothing cached, as on a first launch: the refresh holds this pipe
-        // until it is done, and what it cached is then this launch's too.
-        let (done, held) = io::pipe().ok()?;
-        start_refresh(held.into());
-        finished(done, LAUNCH);
-        cached(&cache)?
-    };
+    let login = resolve(&state.join(CACHE), LAUNCH, start_refresh)?;
     Some(merge(&login, &current))
+}
+
+/// The cached answer for a launch, which starts `refresh` in any case.
+/// With nothing cached, as on a first launch, the launch waits at most
+/// `wait` for that refresh and takes what it cached.
+fn resolve(cache: &Path, wait: Duration, refresh: impl FnOnce(Stdio)) -> Option<String> {
+    if let Some(login) = cached(cache) {
+        refresh(Stdio::null());
+        return Some(login);
+    }
+    // the refresh holds this pipe until it is done.
+    let (done, held) = io::pipe().ok()?;
+    refresh(held.into());
+    finished(done, wait);
+    cached(cache)
 }
 
 /// The answer in `cache`, when the file holds a valid one.
@@ -385,17 +389,15 @@ mod tests {
         println!("answer={}", path.unwrap_or_default());
     }
 
+    fn fifo(path: &Path) {
+        assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    }
+
     /// A pipe in `dir` that a fake shell holds open, and the text written
     /// to it, which arrives once no process holds it any more.
     fn held(dir: &Path) -> (PathBuf, mpsc::Receiver<String>) {
         let pipe = dir.join("held");
-        assert!(
-            Command::new("mkfifo")
-                .arg(&pipe)
-                .status()
-                .unwrap()
-                .success()
-        );
+        fifo(&pipe);
         let (sender, receiver) = mpsc::channel();
         let read = pipe.clone();
         std::thread::spawn(move || sender.send(fs::read_to_string(read).unwrap()));
@@ -595,22 +597,69 @@ mod tests {
         }
     }
 
+    /// A refresh that runs `script` with sh and holds the output it is
+    /// given until sh ends, which the receiver then tells.
+    fn refresh(script: String) -> (impl FnOnce(Stdio), mpsc::Receiver<()>) {
+        let (sender, ended) = mpsc::channel();
+        let start = move |stdout: Stdio| {
+            let mut sh = Command::new("sh")
+                .args(["-c", &script])
+                .stdin(Stdio::null())
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            std::thread::spawn(move || {
+                let _ = sh.wait();
+                let _ = sender.send(());
+            });
+        };
+        (start, ended)
+    }
+
     #[test]
-    fn a_launch_waits_for_its_refresh_only_so_long() {
-        // a refresh that is still at work holds its end of the pipe.
-        let (done, held) = io::pipe().unwrap();
+    fn a_launch_with_nothing_cached_takes_what_its_refresh_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("login-path");
+        let (start, _ended) = refresh(format!("printf /go/bin >'{}'", cache.display()));
+        // far longer than the refresh takes: the launch goes on when it ends.
+        let wait = Duration::from_secs(60);
+        assert_eq!(resolve(&cache, wait, start).as_deref(), Some("/go/bin"));
+    }
+
+    #[test]
+    fn a_launch_goes_on_without_a_refresh_that_takes_longer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("login-path");
+        let gate = dir.path().join("gate");
+        fifo(&gate);
+        // the refresh stays at the gate until the launch went on without it.
+        let (start, ended) = refresh(format!(
+            "cat '{}' >/dev/null; printf /go/bin >'{}'",
+            gate.display(),
+            cache.display()
+        ));
         let wait = Duration::from_millis(200);
         let started = Instant::now();
-        finished(done, wait);
+        assert_eq!(resolve(&cache, wait, start), None);
         assert!(started.elapsed() >= wait);
-        // one that ended has let go of it.
-        let (done, held_by_ended) = io::pipe().unwrap();
-        drop(held_by_ended);
-        let wait = Duration::from_secs(30);
-        let started = Instant::now();
-        finished(done, wait);
-        assert!(started.elapsed() < wait);
-        drop(held);
+        // let through, it carries on for the next launch.
+        drop(File::options().write(true).open(&gate).unwrap());
+        ended.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(cached(&cache).as_deref(), Some("/go/bin"));
+    }
+
+    #[test]
+    fn a_launch_with_a_cached_answer_still_starts_its_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("login-path");
+        fs::write(&cache, "/cached/bin").unwrap();
+        let started = std::cell::Cell::new(false);
+        let wait = Duration::from_secs(60);
+        assert_eq!(
+            resolve(&cache, wait, |_| started.set(true)).as_deref(),
+            Some("/cached/bin")
+        );
+        assert!(started.get());
     }
 
     #[test]
