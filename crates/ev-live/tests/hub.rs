@@ -458,7 +458,10 @@ fn a_long_replay_does_not_stall_another_follow() {
         light,
     });
     let config = Config {
-        workers: 2,
+        // four workers, the most the default config uses: the replay's
+        // generator, its supervisor and its folder are three hot tasks, and
+        // the bound is about the follow that is not one of them.
+        workers: 4,
         publish_interval: INTERVAL,
         ..Config::default()
     };
