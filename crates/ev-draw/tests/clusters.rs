@@ -1,0 +1,240 @@
+//! Layout when glyphs and characters do not pair one to one, with a test
+//! shaper that makes ligatures, marks with their own clusters and several
+//! glyphs per cluster on any platform. At size 10 an ordinary character is
+//! 6 px wide, "fi" is one 10 px glyph and "ffi" one 15 px glyph, a
+//! combining mark is a 0 px glyph in its own cluster, and "ß" is two 6 px
+//! glyphs in one cluster.
+
+use ev_draw::atlas::{Bitmap, GlyphKey};
+use ev_draw::color::{Paint, Rgba};
+use ev_draw::geom::{Point, Rect};
+use ev_draw::text::{FontId, FontMetrics, Lines, ShapedGlyph, Shaper, StyleRun, TextStyle, shape};
+
+struct LigatureShaper;
+
+impl Shaper for LigatureShaper {
+    fn font(&self, _family: &str, _weight: u16, _italic: bool) -> FontId {
+        FontId(0)
+    }
+
+    fn metrics(&self, _font: FontId) -> FontMetrics {
+        FontMetrics {
+            ascent: 0.8,
+            descent: 0.2,
+            line_gap: 0.0,
+        }
+    }
+
+    fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+        let size = runs[0].style.size;
+        let first = out.len();
+        let glyph = |cluster: usize, advance: f32| ShapedGlyph {
+            glyph: 1,
+            font: FontId(0),
+            cluster: u32::try_from(cluster).unwrap(),
+            advance: advance * size,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            run: 0,
+        };
+        let mut at = 0;
+        while at < text.len() {
+            let rest = &text[at..];
+            let c = rest.chars().next().unwrap();
+            if rest.starts_with("ffi") {
+                out.push(glyph(at, 1.5));
+                at += 3;
+            } else if rest.starts_with("fi") {
+                out.push(glyph(at, 1.0));
+                at += 2;
+            } else if c == 'ß' {
+                out.push(glyph(at, 0.6));
+                out.push(glyph(at, 0.6));
+                at += c.len_utf8();
+            } else if ('\u{300}'..='\u{36f}').contains(&c) {
+                out.push(glyph(at, 0.0));
+                at += c.len_utf8();
+            } else {
+                out.push(glyph(at, 0.6));
+                at += c.len_utf8();
+            }
+        }
+        // right-to-left text keeps CoreText's visual order: reversed
+        if text.chars().any(|c| ('\u{590}'..='\u{5ff}').contains(&c)) {
+            out[first..].reverse();
+        }
+    }
+
+    fn rasterize(&self, _key: GlyphKey, _out: &mut Bitmap) {}
+}
+
+fn shaped(text: &str) -> ev_draw::text::Shaped {
+    let runs = [StyleRun {
+        len: u32::try_from(text.len()).unwrap(),
+        style: TextStyle {
+            font: FontId(0),
+            size: 10.0,
+            line_height: 12.0,
+            paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+        },
+    }];
+    shape(&LigatureShaper, text, &runs)
+}
+
+fn wrap(s: &ev_draw::text::Shaped, width: Option<f32>) -> Lines {
+    let mut lines = Lines::default();
+    s.wrap(width, &mut lines);
+    lines
+}
+
+fn close(a: f32, b: f32) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[track_caller]
+fn assert_close(a: f32, b: f32) {
+    assert!(close(a, b), "{a} != {b}");
+}
+
+fn at(x: f32) -> Point {
+    Point::new(x, 1.0)
+}
+
+fn bytes(lines: &Lines) -> Vec<(u32, u32)> {
+    lines
+        .lines
+        .iter()
+        .map(|l| (l.bytes.start, l.bytes.end))
+        .collect()
+}
+
+#[test]
+fn a_caret_inside_a_ligature_is_proportional() {
+    // a(0..1) fi(1..3) b(3..4): the ligature spans x = 6..16
+    let s = shaped("afib");
+    let lines = wrap(&s, None);
+    assert_close(lines.caret(&s, 1).x, 6.0);
+    assert_close(lines.caret(&s, 2).x, 11.0);
+    assert_close(lines.caret(&s, 3).x, 16.0);
+    // "ffi" spans 6..21 and covers three grapheme clusters
+    let s = shaped("affic");
+    let lines = wrap(&s, None);
+    assert_close(lines.caret(&s, 2).x, 11.0);
+    assert_close(lines.caret(&s, 3).x, 16.0);
+    assert_close(lines.caret(&s, 4).x, 21.0);
+}
+
+#[test]
+fn clicks_in_a_ligature_pick_the_nearest_grapheme_boundary() {
+    let s = shaped("afib");
+    let lines = wrap(&s, None);
+    // stops at x = 6, 11, 16
+    assert_eq!(lines.index_at(&s, at(8.0)), 1);
+    assert_eq!(lines.index_at(&s, at(9.0)), 2);
+    assert_eq!(lines.index_at(&s, at(12.0)), 2);
+    assert_eq!(lines.index_at(&s, at(14.0)), 3);
+    assert_eq!(lines.index_at(&s, at(100.0)), 4);
+}
+
+#[test]
+fn selections_cut_a_ligature_between_graphemes() {
+    let s = shaped("afib");
+    let lines = wrap(&s, None);
+    let mut out = Vec::new();
+    lines.selection(&s, 2..3, &mut out);
+    assert_eq!(out.len(), 1);
+    assert_close(out[0].x, 11.0);
+    assert_close(out[0].w, 5.0);
+    lines.selection(&s, 1..4, &mut out);
+    assert_close(out[0].x, 6.0);
+    assert_close(out[0].w, 16.0);
+}
+
+#[test]
+fn a_mark_with_its_own_cluster_is_not_a_stop() {
+    // e(0) U+0301(1..3) x(3): the mark is a zero-advance glyph
+    let s = shaped("e\u{301}x");
+    assert_eq!(s.glyphs().len(), 3);
+    let lines = wrap(&s, None);
+    for x in [0.0, 2.9, 3.1, 5.0, 5.9] {
+        let index = lines.index_at(&s, at(x));
+        assert!(index == 0 || index == 3, "index {index} at {x}");
+    }
+    assert_eq!(lines.index_at(&s, at(5.0)), 3);
+    assert_close(lines.caret(&s, 1).x, 0.0);
+    assert_close(lines.caret(&s, 3).x, 6.0);
+    let mut out: Vec<Rect> = Vec::new();
+    lines.selection(&s, 0..3, &mut out);
+    assert_close(out[0].w, 6.0);
+}
+
+#[test]
+fn glyphs_sharing_a_cluster_move_together() {
+    // a(0) ß(1..3, two glyphs) b(3)
+    let s = shaped("aßb");
+    assert_eq!(s.glyphs().len(), 4);
+    let lines = wrap(&s, None);
+    assert_close(lines.caret(&s, 1).x, 6.0);
+    assert_close(lines.caret(&s, 3).x, 18.0);
+    // the unit is 12 px wide: its midpoint is x = 12
+    assert_eq!(lines.index_at(&s, at(11.0)), 1);
+    assert_eq!(lines.index_at(&s, at(13.0)), 3);
+}
+
+#[test]
+fn lines_never_split_a_unit() {
+    for text in ["aßbb", "e\u{301}e\u{301}e\u{301}", "afififfib", "ßßß"] {
+        let s = shaped(text);
+        for width in [1.0, 7.0, 13.0, 15.0, 20.0, 31.0] {
+            let lines = wrap(&s, Some(width));
+            for line in &lines.lines {
+                // a line starts at a character that starts a unit: never
+                // at a mark, and never in the second glyph of "ß"
+                let first = &s.glyphs()[line.glyphs.start as usize];
+                assert_eq!(first.cluster, line.bytes.start);
+                if line.glyphs.start > 0 {
+                    let before = &s.glyphs()[line.glyphs.start as usize - 1..][..2];
+                    assert_ne!(before[0].cluster, before[1].cluster, "{text} at {width}");
+                    let c = text[line.bytes.start as usize..].chars().next().unwrap();
+                    assert!(!('\u{300}'..='\u{36f}').contains(&c), "{text} at {width}");
+                }
+            }
+            // every glyph is on exactly one line
+            let total: u32 = lines
+                .lines
+                .iter()
+                .map(|l| l.glyphs.end - l.glyphs.start)
+                .sum();
+            assert_eq!(total as usize, s.glyphs().len());
+        }
+    }
+}
+
+#[test]
+fn an_overwide_unit_stays_on_one_line() {
+    let s = shaped("aßb");
+    let lines = wrap(&s, Some(1.0));
+    assert_eq!(bytes(&lines), vec![(0, 1), (1, 3), (3, 4)]);
+    assert_eq!(lines.lines[1].glyphs, 1..3);
+}
+
+#[test]
+fn right_to_left_order_does_not_panic() {
+    // Hebrew letters (2 bytes each) come out reversed: clusters decrease
+    let text = "\u{5d0}\u{5d1}\u{5d2} ab \u{5d3}fi";
+    let s = shaped(text);
+    let clusters: Vec<u32> = s.glyphs().iter().map(|g| g.cluster).collect();
+    assert!(clusters.windows(2).any(|w| w[0] > w[1]));
+    for width in [None, Some(1.0), Some(20.0), Some(40.0)] {
+        let lines = wrap(&s, width);
+        let mut out = Vec::new();
+        for i in 0..=s.len() + 2 {
+            let _ = lines.caret(&s, i);
+            lines.selection(&s, 0..i, &mut out);
+            lines.selection(&s, i..s.len(), &mut out);
+        }
+        for x in [-5.0, 0.0, 7.0, 25.0, 1000.0] {
+            let _ = lines.index_at(&s, at(x));
+        }
+    }
+}
