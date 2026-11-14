@@ -1,0 +1,1282 @@
+//! The feed model: tool lines and their verbs, detail rows, activity
+//! groups, streaming, and the invariants every journal keeps.
+
+#![allow(
+    clippy::format_collect,
+    clippy::format_push_string,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::needless_pass_by_value,
+    clippy::assert_is_empty,
+    clippy::similar_names
+)] // test helpers build text by formatting, and a table of cases is long
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_live::row::internals::{output_rows, verb};
+use ev_live::row::{
+    BlockKind, Decision, DiffKind, Fold, OutputKind, Role, RowBody, ToolState, TurnState,
+};
+use ev_live::{Firehose, Folder, Params, Row, RowId, SessionSnap, Signal, Source, Tree, dump};
+use ev_protocol::{Event, ToolCall, ToolResult};
+use serde_json::{Value, json};
+
+fn event(seq: u64, kind: &str, payload: Value) -> Signal {
+    let mut event =
+        json!({"seq": seq, "time": format!("2026-11-01T12:00:{:02}Z", seq % 60), "type": kind});
+    event[kind.replace('.', "_")] = payload;
+    Signal::Event(Box::new(serde_json::from_value(event).expect("event")))
+}
+
+/// A session with one open turn, which a test feeds event by event.
+struct Feed {
+    folder: Folder,
+    seq: u64,
+}
+
+impl Feed {
+    fn new() -> Self {
+        let mut feed = Self {
+            folder: Folder::new(Arc::from("s")),
+            seq: 0,
+        };
+        feed.push("session", json!({"id": "s", "cwd": "/work"}));
+        feed.push("turn.start", json!({"id": "t1"}));
+        feed.push(
+            "message",
+            json!({"role": "user", "text": "go", "input": ""}),
+        );
+        feed
+    }
+
+    fn push(&mut self, kind: &str, payload: Value) {
+        self.seq += 1;
+        self.folder.apply(vec![event(self.seq, kind, payload)]);
+    }
+
+    fn call(&mut self, id: &str, name: &str, arguments: Value) {
+        self.push(
+            "message",
+            json!({"role": "assistant", "tool_calls": [{"id": id, "name": name, "arguments": arguments}]}),
+        );
+    }
+
+    fn result(&mut self, id: &str, text: &str) {
+        self.push(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": text,
+                "facts": {"shell": {"id": "", "exit_code": 0}}}),
+        );
+    }
+
+    fn shell(&mut self, id: &str, command: &str) {
+        self.call(id, "shell", json!({"command": command}));
+        self.result(id, "ok\n");
+    }
+
+    fn snap(&mut self) -> SessionSnap {
+        self.folder.snapshot(Duration::ZERO)
+    }
+}
+
+fn rows(snap: &SessionSnap) -> Vec<&Row> {
+    snap.rows.iter().collect()
+}
+
+/// One letter per row, as in the rows tests, plus its depth.
+fn shape(snap: &SessionSnap) -> String {
+    snap.rows
+        .iter()
+        .map(|row| {
+            let letter = match &*row.body {
+                RowBody::Setup(_) => 'G',
+                RowBody::Turn(_) => 'T',
+                RowBody::Text(b) => match b.role {
+                    Role::User => 'U',
+                    Role::Answer => 'A',
+                    Role::Thinking => 'k',
+                    Role::Note => 'N',
+                },
+                RowBody::Thinking(_) => 'K',
+                RowBody::Tool(_) => 'X',
+                RowBody::Group(_) => 'R',
+                RowBody::Output(_) => 'o',
+                RowBody::Diff(_) => 'd',
+                RowBody::Approval(_) => 'P',
+                RowBody::Question(_) => 'Q',
+                RowBody::Plan(_) => 'L',
+                RowBody::Tests(_) => 'e',
+                RowBody::TestFile(_) => 'f',
+                RowBody::TestCase(_) => 'c',
+                RowBody::Child(_) => 'C',
+                RowBody::Memory(_) => 'M',
+                RowBody::Note(_) => 'N',
+                RowBody::TurnEnd(_) => 'E',
+            };
+            format!("{letter}{}", row.depth)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn group(snap: &SessionSnap, at: usize) -> &ev_live::row::GroupHead {
+    match &*rows(snap)[at].body {
+        RowBody::Group(head) => head,
+        other => panic!("row {at} is {other:?}"),
+    }
+}
+
+fn tool_call(name: &str, args: Value) -> ToolCall {
+    ToolCall {
+        id: "c".into(),
+        name: name.into(),
+        arguments: args,
+    }
+}
+
+fn tool_result(failed: bool, interrupted: bool, skipped: bool) -> ToolResult {
+    ToolResult {
+        seq: 1,
+        attachments: None,
+        time: chrono::Utc::now().fixed_offset(),
+        text: "ok".into(),
+        failed,
+        interrupted,
+        skipped,
+        facts: None,
+        run: None,
+    }
+}
+
+#[test]
+fn every_tools_verbs_follow_the_outcome() {
+    // (tool, arguments, running, done)
+    let table: &[(&str, Value, &str, &str)] = &[
+        ("read_file", json!({}), "Reading", "Read"),
+        ("write_file", json!({}), "Writing", "Wrote"),
+        ("edit_file", json!({}), "Editing", "Edited"),
+        (
+            "glob_files",
+            json!({}),
+            "Listing files matching",
+            "Listed files matching",
+        ),
+        ("grep_files", json!({}), "Searching", "Searched"),
+        ("codemode", json!({}), "Running program", "Ran program"),
+        ("skill", json!({}), "Loading skill", "Loaded skill"),
+        (
+            "skill",
+            json!({"resource": "a.md"}),
+            "Reading skill resource",
+            "Read skill resource",
+        ),
+        (
+            "session_send",
+            json!({}),
+            "Sending a note to",
+            "Sent a note to",
+        ),
+        (
+            "session_self",
+            json!({}),
+            "Reading session identity",
+            "Read session identity",
+        ),
+        (
+            "session_list",
+            json!({}),
+            "Listing sessions",
+            "Listed sessions",
+        ),
+        (
+            "session_read",
+            json!({}),
+            "Reading session records",
+            "Read session records",
+        ),
+        (
+            "session_attention",
+            json!({}),
+            "Checking session attention",
+            "Checked session attention",
+        ),
+        (
+            "session_context",
+            json!({}),
+            "Reading session context",
+            "Read session context",
+        ),
+        ("machines", json!({}), "Listing machines", "Listed machines"),
+        ("report_bug", json!({}), "Reporting bug", "Reported bug"),
+        (
+            "report_bug",
+            json!({"action": "status"}),
+            "Checking bug report",
+            "Checked bug report",
+        ),
+        ("plan", json!({}), "Updating plan", "Updated plan"),
+        ("ask", json!({}), "Asking", "Asked"),
+        ("mcp_search", json!({}), "Searching tools", "Searched tools"),
+        ("mcp_select_tool", json!({}), "Selecting", "Selected"),
+        ("mcp__srv__tool", json!({}), "Calling", "Called"),
+        (
+            "subagent",
+            json!({"models": true, "action": "models"}),
+            "Listing agent models",
+            "Listed agent models",
+        ),
+        (
+            "subagent",
+            json!({"action": "stop"}),
+            "Requesting stop for agent",
+            "Requested stop for agent",
+        ),
+        (
+            "subagent",
+            json!({"task": "x"}),
+            "Scheduling agent",
+            "Scheduled agent",
+        ),
+        ("subagent", json!({}), "Waiting for", "Waited for"),
+        (
+            "memory",
+            json!({"action": "add"}),
+            "Remembering",
+            "Remembered",
+        ),
+        (
+            "memory",
+            json!({"action": "update"}),
+            "Updating memory",
+            "Updated memory",
+        ),
+        (
+            "memory",
+            json!({"action": "forget"}),
+            "Removing memory",
+            "Removed memory",
+        ),
+        (
+            "memory",
+            json!({"action": "search"}),
+            "Searching memory",
+            "Searched memory",
+        ),
+        ("memory", json!({}), "Using memory", "Used memory"),
+        ("browser", json!({"action": "open"}), "Opening", "Opened"),
+        (
+            "browser",
+            json!({"action": "snapshot"}),
+            "Inspecting page",
+            "Inspected page",
+        ),
+        (
+            "browser",
+            json!({"action": "snapshot", "selector": "a"}),
+            "Inspecting",
+            "Inspected",
+        ),
+        (
+            "browser",
+            json!({"action": "screenshot"}),
+            "Taking screenshot",
+            "Took screenshot",
+        ),
+        (
+            "computer",
+            json!({"action": "click"}),
+            "Requesting click",
+            "Requested click",
+        ),
+        (
+            "computer",
+            json!({"action": "windows"}),
+            "Listing windows",
+            "Listed windows",
+        ),
+        (
+            "computer",
+            json!({"action": "nothing"}),
+            "Using computer",
+            "Used computer",
+        ),
+        (
+            "custom_thing",
+            json!({}),
+            "Calling custom_thing",
+            "Called custom_thing",
+        ),
+    ];
+    for (name, args, running, done) in table {
+        let call = tool_call(name, args.clone());
+        assert_eq!(verb(&call, None), *running, "{name} {args}");
+        assert_eq!(
+            verb(&call, Some(&tool_result(false, false, false))),
+            *done,
+            "{name} {args}"
+        );
+        let attempt = verb(&call, Some(&tool_result(true, false, false)));
+        assert!(
+            attempt.starts_with("Attempted to ") || attempt.starts_with("Attempted to"),
+            "{name}: {attempt}"
+        );
+        assert_eq!(
+            attempt,
+            verb(&call, Some(&tool_result(false, true, false))),
+            "{name}"
+        );
+        let skipped = verb(&call, Some(&tool_result(false, false, true)));
+        assert!(skipped.starts_with("Skipped "), "{name}: {skipped}");
+    }
+    // the examples of the product's page.
+    let edit = tool_call("edit_file", json!({}));
+    assert_eq!(
+        verb(&edit, Some(&tool_result(true, false, false))),
+        "Attempted to edit"
+    );
+    assert_eq!(
+        verb(&edit, Some(&tool_result(false, false, true))),
+        "Skipped editing"
+    );
+    // a shell call says what the evidence shows.
+    let shell = tool_call("shell", json!({"command": "ls"}));
+    assert_eq!(verb(&shell, None), "Starting");
+    assert_eq!(
+        verb(&shell, Some(&tool_result(false, false, false))),
+        "Requested command"
+    );
+    assert_eq!(
+        verb(&shell, Some(&tool_result(true, false, false))),
+        "Attempted to start"
+    );
+    let mut ran = tool_result(false, false, false);
+    ran.facts = Some(Box::new(
+        serde_json::from_value(json!({"shell": {"id": "s", "exit_code": 1}})).expect("facts"),
+    ));
+    assert_eq!(verb(&shell, Some(&ran)), "Ran");
+    ran.facts = Some(Box::new(
+        serde_json::from_value(json!({"shell": {"id": "s", "background": true}})).expect("facts"),
+    ));
+    assert_eq!(verb(&shell, Some(&ran)), "Started");
+    let poll = tool_call("shell", json!({"action": "poll", "id": "s"}));
+    assert_eq!(verb(&poll, None), "Checking command");
+    let write = tool_call("write_file", json!({}));
+    let mut created = tool_result(false, false, false);
+    created.facts = Some(Box::new(
+        serde_json::from_value(json!({"edit": {"path": "a", "created": true}})).expect("facts"),
+    ));
+    assert_eq!(verb(&write, Some(&created)), "Created");
+    let experiment = tool_call("experiment", json!({"command": "x"}));
+    assert_eq!(verb(&experiment, None), "Running experiment:");
+}
+
+#[test]
+fn a_tool_line_has_its_hint_state_reason_and_counts() {
+    let mut feed = Feed::new();
+    feed.call(
+        "c1",
+        "shell",
+        json!({"command": "set -e\ncargo check\ncargo test"}),
+    );
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c1", "text": "boom\nmore", "failed": false,
+            "facts": {"shell": {"id": "", "exit_code": 2, "output_lines": 2}}}),
+    );
+    feed.call("c2", "edit_file", json!({"path": "/work/src/a.rs"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c2", "text": "no such file", "failed": true}),
+    );
+    feed.call(
+        "c3",
+        "read_file",
+        json!({"path": "/elsewhere/b.rs", "start_line": 7}),
+    );
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c3", "text": "x", "skipped": true}),
+    );
+    let snap = feed.snap();
+    let tools: Vec<_> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Tool(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    // setup lines are not the preview; two statements joined by `; `.
+    assert_eq!(&*tools[0].hint, "cargo check; cargo test");
+    assert_eq!(
+        (tools[0].state, tools[0].verb.as_ref()),
+        (ToolState::Failed, "Ran")
+    );
+    assert_eq!(tools[0].reason.as_deref(), Some("exit 2"));
+    assert_eq!(tools[0].output_lines, Some(2));
+    assert_eq!(&*tools[1].hint, "./src/a.rs");
+    assert_eq!(tools[1].state, ToolState::Failed);
+    assert_eq!(tools[1].reason.as_deref(), Some("no such file"));
+    assert_eq!(tools[1].verb, "Attempted to edit");
+    assert_eq!(&*tools[2].hint, "/elsewhere/b.rs:7");
+    assert_eq!(tools[2].state, ToolState::Skipped);
+    assert_eq!(tools[2].reason.as_deref(), Some("skipped for new input"));
+    assert_eq!(tools[2].verb, "Skipped reading");
+}
+
+#[test]
+fn diff_lines_carry_old_and_new_numbers() {
+    let mut feed = Feed::new();
+    feed.call("c", "edit_file", json!({"path": "/work/a.rs"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c", "text": "ok", "facts": {
+            "edit": {"path": "/work/a.rs", "added": 2, "removed": 1},
+            "diff": {"path": "/work/a.rs", "more": 3, "hunks": [
+                {"old_start": 10, "old_lines": 3, "new_start": 10, "new_lines": 4, "section": "fn f()",
+                 "lines": [" keep", "-old", "+new one", "+new two", " tail"]},
+                {"old_start": 50, "old_lines": 0, "new_start": 51, "new_lines": 1,
+                 "lines": ["+late"]}]}}}),
+    );
+    let snap = feed.snap();
+    assert_eq!(shape(&snap), "T0 U1 X1 d2");
+    let chunk = rows(&snap)
+        .into_iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Diff(d) => Some(d.clone()),
+            _ => None,
+        })
+        .expect("a diff row");
+    let lines: Vec<(DiffKind, u32, u32, String)> = chunk
+        .lines
+        .iter()
+        .map(|l| (l.kind, l.old, l.new, chunk.line_text(l).to_owned()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (DiffKind::Hunk, 0, 0, "@@ -10,3 +10,4 @@ fn f()".to_owned()),
+            (DiffKind::Context, 10, 10, " keep".trim_start().to_owned()),
+            (DiffKind::Removed, 11, 0, "old".to_owned()),
+            (DiffKind::Added, 0, 11, "new one".to_owned()),
+            (DiffKind::Added, 0, 12, "new two".to_owned()),
+            (DiffKind::Context, 12, 13, "tail".to_owned()),
+            (DiffKind::Hunk, 0, 0, "@@ -50,0 +51,1 @@".to_owned()),
+            (DiffKind::Added, 0, 51, "late".to_owned()),
+        ]
+    );
+    assert_eq!(chunk.omitted, 3);
+    // a diff of a file in the session's directory starts open.
+    let tool = rows(&snap)
+        .into_iter()
+        .find(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .expect("tool");
+    assert_eq!(tool.fold, Fold::Open);
+    let RowBody::Tool(line) = &*tool.body else {
+        unreachable!()
+    };
+    assert_eq!((line.added, line.removed), (2, 1));
+    assert_eq!(&*line.hint, "./a.rs:11", "the hint names the first change");
+}
+
+#[test]
+fn a_diff_of_another_directory_starts_closed_and_long_diffs_are_chunks() {
+    let mut feed = Feed::new();
+    feed.call("c", "edit_file", json!({"path": "/elsewhere/a.rs"}));
+    let lines: Vec<String> = (0..95).map(|n| format!("+line {n}")).collect();
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c", "text": "ok", "facts": {
+            "diff": {"path": "/elsewhere/a.rs", "hunks": [
+                {"old_start": 0, "old_lines": 0, "new_start": 1, "new_lines": 95, "lines": lines}]}}}),
+    );
+    let snap = feed.snap();
+    let tool = rows(&snap)
+        .into_iter()
+        .find(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .expect("tool");
+    assert_eq!(tool.fold, Fold::Closed);
+    let sizes: Vec<(usize, bool)> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Diff(d) => Some((d.lines.len(), d.more)),
+            _ => None,
+        })
+        .collect();
+    // 1 hunk line and 95 lines: 96 in chunks of 40.
+    assert_eq!(sizes, [(40, false), (40, true), (16, true)]);
+}
+
+#[test]
+fn output_is_chunked_and_capped() {
+    let mut feed = Feed::new();
+    let text: String = (1..=200).map(|n| format!("line {n}\n")).collect();
+    feed.call("c", "read_file", json!({"path": "/work/a"}));
+    feed.result("c", &text);
+    let snap = feed.snap();
+    let chunks: Vec<_> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Output(o) => Some(o.clone()),
+            _ => None,
+        })
+        .collect();
+    let got: Vec<(u32, u32, bool, bool)> = chunks
+        .iter()
+        .map(|c| (c.first_line, c.lines, c.preview, c.more))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1, 15, true, false),
+            (16, 40, false, true),
+            (56, 40, false, true),
+            (96, 40, false, true),
+            (136, 40, false, true),
+            (176, 25, false, true)
+        ]
+    );
+    assert!(chunks[1].text().starts_with("line 16\n") && chunks[5].text().ends_with("line 200"));
+    // the chunks share one source.
+    assert!(Arc::ptr_eq(&chunks[0].source, &chunks[3].source));
+
+    // a result past 20,000 bytes states how many characters remain.
+    let big: String = (1..=1000)
+        .map(|n| format!("{n:07} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"))
+        .collect();
+    assert!(big.len() > 20_000);
+    let mut feed = Feed::new();
+    feed.call("c", "read_file", json!({"path": "/work/a"}));
+    feed.result("c", &big);
+    let snap = feed.snap();
+    let outputs: Vec<_> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Output(o) => Some(o.clone()),
+            _ => None,
+        })
+        .collect();
+    let last = outputs.last().expect("rows");
+    assert_eq!(last.kind, OutputKind::Truncated);
+    let shown: usize = outputs
+        .iter()
+        .filter(|o| o.kind == OutputKind::Result)
+        .map(|o| o.text().len())
+        .sum();
+    // every line but the last of the capped text is followed by a newline.
+    // the newline between two chunks is in neither.
+    let chunks = outputs
+        .iter()
+        .filter(|o| o.kind == OutputKind::Result)
+        .count();
+    assert_eq!(
+        shown + chunks - 1,
+        20_000,
+        "the rows carry the first 20,000 bytes"
+    );
+    assert_eq!(last.remaining as usize, big.trim_end().len() - 20_000);
+    assert!(last.text().is_empty());
+    assert_eq!(output_rows("a\nb"), 1);
+    assert_eq!(output_rows(""), 0);
+}
+
+#[test]
+fn groups_form_grow_and_end() {
+    let mut feed = Feed::new();
+    feed.shell("c1", "cargo check");
+    let one = feed.snap();
+    assert_eq!(shape(&one), "T0 U1 X1 o2");
+    let first_id = rows(&one)[2].id;
+
+    feed.call("c2", "shell", json!({"command": "cargo test"}));
+    let two = feed.snap();
+    assert_eq!(shape(&two), "T0 U1 R1 X2 o3 X2");
+    let head = group(&two, 2);
+    assert_eq!(
+        (&*head.label, head.calls, head.running),
+        ("2 commands", 2, true)
+    );
+    assert_eq!(
+        head.preview.as_deref(),
+        Some("cargo test"),
+        "the running call's hint"
+    );
+    // the first call keeps its id as it moves under the group.
+    let moved = rows(&two)[3];
+    assert_eq!(moved.id, first_id);
+    assert!(moved.rev > rows(&one)[2].rev);
+    assert_eq!(rows(&two)[2].fold, Fold::Open, "open while an item runs");
+
+    feed.result("c2", "ok");
+    let done = feed.snap();
+    let head = group(&done, 2);
+    assert!(!head.running && head.preview.is_none() && head.elapsed_ms.is_some());
+    assert_eq!(rows(&done)[2].fold, Fold::Open, "the turn has not moved on");
+
+    // a third call touches the head and its own rows only.
+    feed.shell("c3", "cargo fmt");
+    let three = feed.snap();
+    assert_eq!(shape(&three), "T0 U1 R1 X2 o3 X2 o3 X2 o3");
+    assert!(
+        rows(&done)[3].same(rows(&three)[3]),
+        "the first call is untouched"
+    );
+    assert!(rows(&done)[4].same(rows(&three)[4]));
+    assert_eq!(group(&three, 2).label.as_ref(), "3 commands");
+
+    // an answer ends the run, and the group closes.
+    feed.push("message", json!({"role": "assistant", "text": "Done."}));
+    let ended = feed.snap();
+    assert_eq!(rows(&ended)[2].fold, Fold::Closed);
+    assert!(rows(&ended)[2].rev > rows(&three)[2].rev);
+    assert!(rows(&three)[3].same(rows(&ended)[3]));
+}
+
+#[test]
+fn a_run_needs_two_items_and_an_answer_or_a_message_ends_it() {
+    let mut feed = Feed::new();
+    feed.shell("c1", "a");
+    feed.push("message", json!({"role": "assistant", "text": "between"}));
+    feed.shell("c2", "b");
+    let snap = feed.snap();
+    assert!(
+        !snap
+            .rows
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::Group(_))),
+        "{}",
+        shape(&snap)
+    );
+    feed.shell("c3", "c");
+    feed.push(
+        "message",
+        json!({"role": "user", "text": "stop", "input": ""}),
+    );
+    feed.shell("c4", "d");
+    feed.shell("c5", "e");
+    let snap = feed.snap();
+    let heads: Vec<&str> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Group(g) => Some(&*g.label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heads, ["2 commands", "2 commands"]);
+}
+
+#[test]
+fn approvals_questions_notes_session_send_and_plans_end_a_run() {
+    let mut feed = Feed::new();
+    feed.shell("a1", "one");
+    feed.shell("a2", "two");
+    feed.call(
+        "s1",
+        "session_send",
+        json!({"recipients": [{"session": "abcdef0123456789"}]}),
+    );
+    feed.result("s1", "sent");
+    feed.shell("a3", "three");
+    feed.shell("a4", "four");
+    feed.call("a5", "shell", json!({"command": "five"}));
+    feed.push(
+        "approval",
+        json!({"id": "ap", "call_id": "a5", "tool": "shell", "effect": "runs five"}),
+    );
+    feed.push("decision", json!({"approval": "ap", "approved": true}));
+    feed.result("a5", "ok");
+    feed.shell("a6", "six");
+    feed.push("voice", json!({"action": "start", "by": "me"}));
+    feed.shell("a7", "seven");
+    feed.shell("a8", "eight");
+    let snap = feed.snap();
+    let labels: Vec<String> = rows(&snap)
+        .into_iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Group(g) => Some(format!("{}@{}", g.label, r.depth)),
+            _ => None,
+        })
+        .collect();
+    // [a1 a2] | send | [a3 a4 a5] | approval | ... a5's call joined its run
+    // before the approval arrived; a6 stands alone; the note ends [a7 a8]'s
+    // predecessor.
+    assert_eq!(
+        labels,
+        ["2 commands@1", "3 commands@1", "2 commands@1"],
+        "{}",
+        shape(&snap)
+    );
+    let approval = rows(&snap)
+        .into_iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Approval(a) => Some(a),
+            _ => None,
+        })
+        .expect("approval");
+    assert_eq!(approval.decision, Decision::Approved);
+}
+
+#[test]
+fn a_plan_row_stands_for_the_first_plan_call_and_updates_in_place() {
+    let mut feed = Feed::new();
+    let plan = |step: &str| json!({"plan": {"title": "T", "goal": "G", "steps": [{"text": "a", "status": step}, {"text": "b", "status": "pending"}]}});
+    feed.call("p1", "plan", json!({"title": "T"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "p1", "text": "ok", "facts": plan("in_progress")}),
+    );
+    feed.shell("c1", "x");
+    feed.shell("c2", "y");
+    feed.call("p2", "plan", json!({"title": "T"}));
+    let before = feed.snap();
+    assert_eq!(shape(&before), "T0 U1 L1 R1 X2 o3 X2 o3");
+    let plan_row = rows(&before)[2];
+    assert_eq!(plan_row.fold, Fold::Open, "open while the turn runs");
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "p2", "text": "ok", "facts": plan("done")}),
+    );
+    let after = feed.snap();
+    // the later call has no row; the plan row changed in place.
+    assert_eq!(shape(&after), "T0 U1 L1 R1 X2 o3 X2 o3");
+    assert_eq!(rows(&after)[2].id, plan_row.id);
+    assert!(rows(&after)[2].rev > plan_row.rev);
+    let RowBody::Plan(p) = &*rows(&after)[2].body else {
+        panic!("plan")
+    };
+    assert_eq!((p.done, p.steps.len()), (1, 2));
+    feed.push("turn.end", json!({"id": "t1", "status": "done"}));
+    let ended = feed.snap();
+    assert_eq!(
+        rows(&ended)[2].fold,
+        Fold::Closed,
+        "folds when the turn ends"
+    );
+}
+
+#[test]
+fn thoughts_count_in_a_group_and_a_group_can_be_only_thoughts() {
+    let mut feed = Feed::new();
+    let think = |feed: &mut Feed, segment: &str, text: &str| {
+        feed.push(
+            "thinking",
+            json!({"op": "delta", "turn": "t1", "segment": segment, "delta": text}),
+        );
+        feed.push(
+            "thinking",
+            json!({"op": "end", "turn": "t1", "segment": segment, "duration_ms": 2500,
+                "truncated": false, "interrupted": false}),
+        );
+    };
+    think(&mut feed, "s0", "first thought");
+    think(&mut feed, "s1", "second thought");
+    let snap = feed.snap();
+    assert_eq!(group(&snap, 2).label.as_ref(), "2 thoughts");
+    assert_eq!(rows(&snap)[2].fold, Fold::Open);
+    let RowBody::Thinking(head) = &*rows(&snap)[3].body else {
+        panic!("thinking")
+    };
+    assert_eq!(head.label.as_ref(), "Thought for 2s");
+    assert_eq!(rows(&snap)[3].fold, Fold::Closed, "thinking starts closed");
+    assert_eq!(rows(&snap)[4].depth, 3, "its text is rows beneath it");
+    feed.shell("c1", "ls");
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    assert_eq!(
+        (&*head.label, head.thoughts, head.calls),
+        ("1 command", 2, 1)
+    );
+    // a segment that still receives text is live.
+    feed.push(
+        "thinking",
+        json!({"op": "delta", "turn": "t1", "segment": "s2", "delta": "still"}),
+    );
+    let snap = feed.snap();
+    assert!(group(&snap, 2).running);
+}
+
+#[test]
+fn group_labels_name_memory_actions_and_mixed_calls() {
+    let mut feed = Feed::new();
+    for (id, action) in [("m1", "add"), ("m2", "search")] {
+        feed.call(id, "memory", json!({"action": action, "text": "t"}));
+        feed.push(
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "ok",
+                "facts": {"memory": {"action": action, "facts": []}}}),
+        );
+    }
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    assert_eq!(head.label.as_ref(), "2 memory actions");
+    assert_eq!(head.tally.as_ref(), "1 added · 1 searched");
+    feed.call("r1", "read_file", json!({"path": "/work/a"}));
+    feed.result("r1", "x");
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    assert_eq!(head.label.as_ref(), "3 tool calls");
+    assert_eq!(head.tally.as_ref(), "2 memory actions · 1 file read");
+}
+
+#[test]
+fn a_group_counts_failures_changes_and_elapsed_time() {
+    let mut feed = Feed::new();
+    feed.call("e1", "edit_file", json!({"path": "/work/a"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "e1", "text": "ok",
+            "facts": {"edit": {"path": "/work/a", "added": 5, "removed": 2}},
+            "run": {"start": "2026-11-01T12:00:10Z", "duration_ms": 1500}}),
+    );
+    feed.call("c1", "shell", json!({"command": "false"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "c1", "text": "bad",
+            "facts": {"shell": {"id": "", "exit_code": 1}},
+            "run": {"start": "2026-11-01T12:00:20Z", "duration_ms": 500}}),
+    );
+    let snap = feed.snap();
+    let head = group(&snap, 2);
+    assert_eq!((head.failed, head.added, head.removed), (1, 5, 2));
+    assert_eq!(
+        head.elapsed_ms,
+        Some(10_500),
+        "from the first start to the last end"
+    );
+    assert_eq!(head.label.as_ref(), "2 tool calls");
+    assert_eq!(head.tally.as_ref(), "1 edit · 1 command");
+}
+
+/// A feed whose answer text is streamed in frames of `sizes` and then
+/// recorded.
+fn streamed_then_recorded(text: &str, seed: u64) -> (SessionSnap, SessionSnap, Vec<SessionSnap>) {
+    let mut feed = Feed::new();
+    let mut state = seed | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut at = 0;
+    let mut snaps = Vec::new();
+    while at < text.len() {
+        let mut end = (at + 1 + (next() % 70) as usize).min(text.len());
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        feed.folder.apply(vec![event(
+            0,
+            "text",
+            json!({"turn": "t1", "offset": at, "delta": &text[at..end]}),
+        )]);
+        at = end;
+        if next() % 3 == 0 {
+            snaps.push(feed.snap());
+        }
+    }
+    let before = feed.snap();
+    feed.push("message", json!({"role": "assistant", "text": text}));
+    let after = feed.snap();
+    (before, after, snaps)
+}
+
+fn direct(text: &str) -> SessionSnap {
+    let mut feed = Feed::new();
+    feed.push("message", json!({"role": "assistant", "text": text}));
+    feed.snap()
+}
+
+fn dump_of(snap: &SessionSnap) -> String {
+    let mut out = String::new();
+    dump(&snap.rows, &mut out);
+    out
+}
+
+fn answers() -> Vec<String> {
+    let mut texts: Vec<String> = vec![
+        "plain words only.".into(),
+        "# Title\n\nA paragraph with **bold** and `code`.\n\n- one\n- two\n  - nested\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\nThe end.".into(),
+        "1. first\n2. second\n\n   continued\n\n- [ ] task\n- [x] done".into(),
+        format!("```\n{}```\n\nafter", (1..=95).map(|n| format!("l{n}\n")).collect::<String>()),
+        "an unterminated ```fence\n\n```py\nx = 1".into(),
+        "![img](http://x/y.png) and <b>html</b>\n\n---\n\nlast  \nbreak".into(),
+        "unicode: héllo → wörld ✓\n\nnext".into(),
+    ];
+    // every assistant message of the fixtures.
+    let dir = format!(
+        "{}/../ev-protocol/tests/fixtures",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    for file in std::fs::read_dir(dir).expect("fixtures") {
+        let path = file.expect("entry").path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        for line in std::fs::read_to_string(&path).expect("read").lines() {
+            let event: Event = serde_json::from_str(line).expect("event");
+            if let Some(m) = &event.message
+                && m.role == "assistant"
+                && !m.text.is_empty()
+            {
+                texts.push(m.text.clone());
+            }
+        }
+    }
+    texts
+}
+
+#[test]
+fn streaming_then_recording_equals_recording_directly() {
+    for (n, text) in answers().iter().enumerate() {
+        let want = direct(text);
+        for seed in [1u64, 7, 99] {
+            let (before, after, seen) = streamed_then_recorded(text, seed + n as u64);
+            assert_eq!(dump_of(&after), dump_of(&want), "text {n} seed {seed}");
+            let ids = |s: &SessionSnap| s.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+            assert_eq!(ids(&after), ids(&want), "text {n}: ids");
+            // while it streams, the same ids as the recorded blocks, and only the
+            // last row is live.
+            let answer_ids: Vec<RowId> = ids(&want)[2..].to_vec();
+            for snap in seen.iter().chain([&before]) {
+                let live: Vec<RowId> = ids(snap)[2..].to_vec();
+                assert!(live.len() <= answer_ids.len(), "text {n}");
+                assert_eq!(live, answer_ids[..live.len()], "text {n}: stream ids");
+                let flags: Vec<bool> = snap
+                    .rows
+                    .range(2..snap.rows.len())
+                    .map(|r| matches!(&*r.body, RowBody::Text(b) if b.live))
+                    .collect();
+                assert!(
+                    flags.iter().rev().skip(1).all(|f| !f),
+                    "text {n}: only the last row is live\n{}",
+                    dump_of(snap)
+                );
+            }
+            // recording changes only the last rows: the others keep their
+            // id, content and revision.
+            let changed = after
+                .rows
+                .iter()
+                .zip(before.rows.iter())
+                .filter(|(a, b)| !a.same(b))
+                .count();
+            assert!(
+                changed <= 2,
+                "text {n} seed {seed}: recording changed {changed} rows"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_delta_changes_only_the_last_rows() {
+    let text = &answers()[1];
+    let mut feed = Feed::new();
+    let mut previous = feed.snap();
+    let mut at = 0;
+    while at < text.len() {
+        let end = (at + 5).min(text.len());
+        feed.folder.apply(vec![event(
+            0,
+            "text",
+            json!({"turn": "t1", "offset": at, "delta": &text[at..end]}),
+        )]);
+        at = end;
+        let next = feed.snap();
+        let mut changed = 0;
+        for (a, b) in previous.rows.iter().zip(next.rows.iter()) {
+            changed += usize::from(!a.same(b));
+        }
+        changed += next.rows.len().abs_diff(previous.rows.len());
+        assert!(
+            changed <= 3,
+            "a delta of 5 bytes changed {changed} rows at {at}"
+        );
+        previous = next;
+    }
+}
+
+#[test]
+fn a_turn_ends_with_its_time_tokens_error_or_missing_key() {
+    let end = |payload: Value| {
+        let mut feed = Feed::new();
+        feed.push("turn.end", payload);
+        let snap = feed.snap();
+        let last = rows(&snap).pop().expect("a row");
+        let RowBody::TurnEnd(end) = &*last.body else {
+            panic!("a turn end")
+        };
+        let RowBody::Turn(head) = &*rows(&snap)[0].body else {
+            panic!("a turn")
+        };
+        (
+            end.state,
+            end.label.to_string(),
+            end.error.clone(),
+            end.missing_key.clone(),
+            end.input_tokens,
+            head.state,
+        )
+    };
+    let done = end(
+        json!({"id": "t1", "status": "done", "usage": {"input_tokens": 1200, "output_tokens": 30}}),
+    );
+    assert_eq!(
+        (done.0, done.4, done.5),
+        (TurnState::Done, 1200, TurnState::Done)
+    );
+    assert!(done.1.starts_with("Worked for "), "{}", done.1);
+    let failed = end(json!({"id": "t1", "status": "error", "error": "model refused"}));
+    assert_eq!(failed.0, TurnState::Failed);
+    assert_eq!(failed.2.as_deref(), Some("model refused"));
+    let key = end(
+        json!({"id": "t1", "status": "error", "error": "no key", "reason": "credentials", "connection": "conn-7"}),
+    );
+    assert_eq!(key.1, "No API key for connection conn-7");
+    assert_eq!((key.2, key.3.as_deref()), (None, Some("conn-7")));
+    let interrupted = end(json!({"id": "t1", "status": "interrupted"}));
+    assert_eq!(interrupted.0, TurnState::Interrupted);
+}
+
+#[test]
+fn an_approval_and_a_question_settle_in_place() {
+    let mut feed = Feed::new();
+    feed.call("c1", "shell", json!({"command": "rm -rf build"}));
+    feed.push(
+        "approval",
+        json!({"id": "a1", "call_id": "c1", "tool": "shell", "effect": "removes build", "required": true}),
+    );
+    let pending = feed.snap();
+    let approval = |snap: &SessionSnap| {
+        rows(snap)
+            .into_iter()
+            .find_map(|r| match &*r.body {
+                RowBody::Approval(a) => Some((r.id, r.rev, a.decision, a.reason.to_string())),
+                _ => None,
+            })
+            .expect("an approval row")
+    };
+    let first = approval(&pending);
+    assert_eq!(first.2, Decision::Pending);
+    feed.push(
+        "decision",
+        json!({"approval": "a1", "approved": false, "reason": "too risky"}),
+    );
+    let settled = approval(&feed.snap());
+    assert_eq!(
+        (settled.0, settled.2, settled.3.as_str()),
+        (first.0, Decision::Denied, "too risky")
+    );
+    assert!(settled.1 > first.1);
+
+    feed.call("q1", "ask", json!({}));
+    feed.push(
+        "question",
+        json!({"id": "qq", "call_id": "q1", "questions": [{"question": "Which?", "options": [{"title": "a"}, {"title": "b", "recommended": true}]}]}),
+    );
+    let snap = feed.snap();
+    // the ask call shows as its question, not as a call.
+    assert!(
+        !rows(&snap)
+            .iter()
+            .any(|r| matches!(&*r.body, RowBody::Tool(t) if &*t.name == "ask"))
+    );
+    let question = rows(&snap)
+        .into_iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Question(q) => Some(q),
+            _ => None,
+        })
+        .expect("a question row");
+    assert_eq!(question.queries[0].options.len(), 2);
+    assert!(question.queries[0].options[1].recommended);
+    feed.push(
+        "answer",
+        json!({"question": "qq", "answers": [{"options": [1], "text": "go on"}]}),
+    );
+    let snap = feed.snap();
+    let answered = rows(&snap)
+        .into_iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Question(q) => Some(q),
+            _ => None,
+        })
+        .expect("a question row");
+    assert_eq!(answered.queries[0].answer.as_ref(), "b, go on");
+    assert!(answered.queries[0].options[1].chosen);
+}
+
+/// Every journal the tests know: the fixtures and a rich firehose.
+fn journals() -> Vec<(String, Vec<Event>)> {
+    let dir = format!(
+        "{}/../ev-protocol/tests/fixtures",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut out = Vec::new();
+    for file in std::fs::read_dir(dir).expect("fixtures") {
+        let path = file.expect("entry").path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        let events = std::fs::read_to_string(&path)
+            .expect("read")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("event"))
+            .collect();
+        out.push((
+            path.file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned(),
+            events,
+        ));
+    }
+    out.push(("firehose".into(), firehose_events(3_000)));
+    out
+}
+
+fn firehose_events(count: usize) -> Vec<Event> {
+    let firehose = Firehose::new(Params {
+        seed: 4,
+        sessions: 1,
+        replay_events: count,
+        rich: true,
+        ..Params::default()
+    });
+    let key = firehose.key(0).expect("key").clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(firehose.follow(key, 0, cancel.clone(), tx));
+        let mut events = Vec::new();
+        'replay: while let Some(batch) = rx.recv().await {
+            for signal in batch.signals {
+                if let Signal::Event(event) = signal {
+                    if event.kind == "live" {
+                        break 'replay;
+                    }
+                    if event.persisted() {
+                        events.push(*event);
+                    }
+                }
+            }
+        }
+        cancel.cancel();
+        let _ = task.await;
+        events
+    })
+}
+
+fn snap_of(events: &[Event], chunk: usize) -> (SessionSnap, HashMap<RowId, u32>) {
+    let mut folder = Folder::new(Arc::from("s"));
+    let mut seen: HashMap<RowId, u32> = HashMap::new();
+    let mut last = folder.snapshot(Duration::ZERO);
+    for part in events.chunks(chunk) {
+        folder.apply(
+            part.iter()
+                .map(|e| Signal::Event(Box::new(e.clone())))
+                .collect::<Vec<_>>(),
+        );
+        last = folder.snapshot(Duration::ZERO);
+        for row in &last.rows {
+            let before = seen.insert(row.id, row.rev).unwrap_or(0);
+            assert!(row.rev >= before, "a revision fell");
+        }
+    }
+    (last, seen)
+}
+
+fn same_rows(a: &Tree<Row>, b: &Tree<Row>, name: &str) {
+    assert_eq!(a.len(), b.len(), "{name}: row count");
+    for (at, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        assert_eq!(
+            (x.id, x.depth, x.fold),
+            (y.id, y.depth, y.fold),
+            "{name}: row {at}"
+        );
+        assert_eq!(x.body, y.body, "{name}: row {at} body");
+    }
+}
+
+#[test]
+fn event_by_event_equals_one_batch_for_every_journal() {
+    for (name, events) in journals() {
+        let (whole, _) = snap_of(&events, usize::MAX);
+        for chunk in [1, 2, 5, 17] {
+            let (stepped, _) = snap_of(&events, chunk);
+            same_rows(
+                &whole.rows,
+                &stepped.rows,
+                &format!("{name} in chunks of {chunk}"),
+            );
+        }
+        assert_eq!(ev_live::row::duplicate_id(&whole.rows), None, "{name}");
+    }
+}
+
+#[test]
+fn no_row_has_more_than_40_lines() {
+    for (name, events) in journals() {
+        let (snap, _) = snap_of(&events, usize::MAX);
+        for row in &snap.rows {
+            let lines = match &*row.body {
+                RowBody::Text(b) if matches!(b.kind, BlockKind::Diagram { .. }) => 0,
+                RowBody::Text(b) => b.text.lines().count().max(1),
+                RowBody::Output(o) => o.text().lines().count(),
+                RowBody::Diff(d) => d.lines.len(),
+                _ => 0,
+            };
+            assert!(lines <= 40, "{name}: a row of {lines} lines");
+            if let RowBody::Output(o) = &*row.body {
+                assert!(o.lines <= if o.preview { 15 } else { 40 }, "{name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rich_firehose_exercises_every_row_it_promises() {
+    let events = firehose_events(3_000);
+    let (snap, _) = snap_of(&events, usize::MAX);
+    let mut kinds = std::collections::HashSet::new();
+    for row in &snap.rows {
+        kinds.insert(match &*row.body {
+            RowBody::Text(b) => format!("{:?}", std::mem::discriminant(&b.kind)),
+            RowBody::Diff(_) => "diff".into(),
+            RowBody::Group(_) => "group".into(),
+            RowBody::Output(_) => "output".into(),
+            RowBody::Tool(_) => "tool".into(),
+            _ => String::new(),
+        });
+    }
+    for kind in ["diff", "group", "output", "tool"] {
+        assert!(kinds.contains(kind), "no {kind} rows");
+    }
+    let dumped = dump_of(&snap);
+    for tag in [
+        "code rust",
+        "[ans h2]",
+        "[ans th",
+        "[ans li0",
+        "Edited ./src/lib.rs",
+        "Ran ",
+    ] {
+        assert!(dumped.contains(tag), "no {tag:?} in the dump");
+    }
+    assert!(!dumped.contains("[note Error]"));
+}
+
+#[test]
+fn ids_are_stable_and_unique_across_every_journal() {
+    for (name, events) in journals() {
+        let (snap, seen) = snap_of(&events, 7);
+        assert_eq!(ev_live::row::duplicate_id(&snap.rows), None, "{name}");
+        assert!(!seen.is_empty(), "{name}");
+    }
+}
