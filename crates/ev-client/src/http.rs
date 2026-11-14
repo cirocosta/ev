@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use flate2::bufread::MultiGzDecoder;
 
+use crate::Stop;
+
 mod remote;
 pub(crate) use remote::runtime;
 
@@ -64,6 +66,23 @@ impl Conn {
             Self::Tcp(s) => s.set_write_timeout(timeout),
         }
     }
+
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        Ok(match self {
+            Self::Unix(s) => Self::Unix(s.try_clone()?),
+            Self::Tcp(s) => Self::Tcp(s.try_clone()?),
+        })
+    }
+
+    /// Ends the connection for every clone of it, which wakes a read
+    /// blocked on another thread.
+    pub(crate) fn shutdown(&self) {
+        // a connection the peer already closed may refuse; it is over.
+        let _ = match self {
+            Self::Unix(s) => s.shutdown(std::net::Shutdown::Both),
+            Self::Tcp(s) => s.shutdown(std::net::Shutdown::Both),
+        };
+    }
 }
 
 impl Read for Conn {
@@ -110,6 +129,24 @@ pub fn get(
     idle: Duration,
 ) -> io::Result<Response> {
     request(endpoint, "GET", path, client, None, (head, idle))
+}
+
+/// [`get`] for a stream that `stop` ends from another thread, while it
+/// waits for the answer or reads the body.
+pub(crate) fn get_until(
+    endpoint: &Endpoint,
+    path: &str,
+    client: &str,
+    waits: (Duration, Duration),
+    stop: &Stop,
+) -> io::Result<Response> {
+    let head = Head {
+        method: "GET",
+        path,
+        client,
+        unless: None,
+    };
+    send(endpoint, &head, None, waits, None, Some(stop))
 }
 
 /// Sends a GET on a connection the caller opened, for a server with its
@@ -166,7 +203,7 @@ pub fn get_unless(
         client,
         unless: tag,
     };
-    send(endpoint, &head, None, (timeout, timeout), None)
+    send(endpoint, &head, None, (timeout, timeout), None, None)
 }
 
 /// A request body: its type, its bytes, and what learns how many of
@@ -258,7 +295,7 @@ pub(crate) fn request_with_deadline(
         client,
         unless: None,
     };
-    send(endpoint, &head, body, timeouts, total)
+    send(endpoint, &head, body, timeouts, total, None)
 }
 
 /// The request line and headers of a request.
@@ -299,11 +336,15 @@ fn send(
     mut body: Option<Body>,
     (wait, idle): (Duration, Duration),
     total: Option<Duration>,
+    stop: Option<&Stop>,
 ) -> io::Result<Response> {
     let until = total.map(|d| Instant::now() + d);
     let addr = match endpoint {
         Endpoint::Socket(path) => {
             let conn = Conn::Unix(connect_socket(path)?);
+            if let Some(stop) = stop {
+                stop.hold(&conn)?;
+            }
             let exchange = Exchange::new(conn, None, until, (wait, idle));
             return exchange
                 .run(head, body.as_mut())
@@ -311,10 +352,15 @@ fn send(
         }
         Endpoint::Tcp(addr) => addr,
         Endpoint::Remote { url, token } => {
-            return remote::send(url, token, head, body, (wait, idle), total);
+            let stop = stop.map(Stop::remote);
+            return remote::send(url, token, head, body, (wait, idle), total, stop);
         }
     };
-    if let Some(stream) = pool::take(addr) {
+    // a stop may shut its connection down at any time, so it neither
+    // takes one from the pool nor hands one back.
+    if stop.is_none()
+        && let Some(stream) = pool::take(addr)
+    {
         // a file body is read through the file's shared offset, so a
         // retry must return to where the first attempt began.
         let start = match body.as_ref().map(|body| &body.source) {
@@ -349,7 +395,11 @@ fn send(
     }
     let stream = connect(addr)?;
     stream.set_nodelay(true)?;
-    let exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (wait, idle));
+    let mut exchange = Exchange::new(Conn::Tcp(stream), Some(addr), until, (wait, idle));
+    if let Some(stop) = stop {
+        stop.hold(&exchange.conn)?;
+        exchange.pooled = false;
+    }
     exchange
         .run(head, body.as_mut())
         .map_err(Failure::into_inner)
@@ -378,6 +428,8 @@ struct Exchange<'a> {
     conn: Conn,
     /// The server a TCP connection goes back to the pool for.
     addr: Option<&'a str>,
+    /// Whether the connection goes back to the pool once its answer was read.
+    pooled: bool,
     until: Option<Instant>,
     /// How long to wait for the answer to begin, then for each read of
     /// the body.
@@ -394,6 +446,7 @@ impl<'a> Exchange<'a> {
         Self {
             conn,
             addr,
+            pooled: true,
             until,
             waits,
         }
@@ -430,7 +483,10 @@ impl<'a> Exchange<'a> {
         // body is then already buffered by the kernel.
         reader.get_mut().idle = idle;
         let _ = reader.get_ref().conn.set_read_timeout(Some(idle));
-        let keep = self.addr.filter(|_| !headers.close).map(str::to_string);
+        let keep = self
+            .addr
+            .filter(|_| self.pooled && !headers.close)
+            .map(str::to_string);
         let raw: Box<dyn BufRead + Send> = match framing {
             Framing::Chunked => Box::new(BufReader::with_capacity(
                 CHUNK,

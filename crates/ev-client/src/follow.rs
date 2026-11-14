@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ev_protocol::{Event, Jitter, TYPE_CLOSE, TYPE_PING};
 
-use crate::{Client, Error, ended};
+use crate::{Client, Error, Stop, ended};
 
 /// How long following a session waits before it reconnects, at least
 /// and at most.
@@ -88,24 +88,54 @@ impl Client {
         handle: impl FnMut(Signal) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         let backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
-        self.follow_paced(session, after, handle, backoff, std::thread::sleep)
+        let sleep = |wait| {
+            std::thread::sleep(wait);
+            false
+        };
+        self.follow_paced(session, after, handle, (backoff, sleep), None, refused)
     }
 
-    /// [`Client::follow`], waiting what `backoff` gives through `sleep`,
-    /// which a test scripts.
+    /// Follows as [`Client::follow`] does until `stop` is set, from any
+    /// thread: the stop ends the connection or the wait to reconnect, so
+    /// the follow returns without waiting for the server's next frame. A
+    /// stream it cannot decode ends it with the error, as
+    /// [`Client::follow_events_with_status`] does.
+    pub fn follow_until(
+        &self,
+        session: &str,
+        after: u64,
+        stop: &Stop,
+        handle: impl FnMut(Signal) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let backoff = Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::new());
+        let sleep = |wait| stop.sleep(wait);
+        let fatal = |error: &Error| refused(error) || matches!(error, Error::Decode(_));
+        let result = self.follow_paced(session, after, handle, (backoff, sleep), Some(stop), fatal);
+        stop.release();
+        result
+    }
+
+    /// Follows as its callers say: waiting what `backoff` gives through
+    /// `sleep`, which a test scripts and which reports a stop; ending
+    /// once `stop` is set; and returning the errors `fatal` picks, where
+    /// it reconnects after the others.
     fn follow_paced(
         &self,
         session: &str,
         mut after: u64,
         mut handle: impl FnMut(Signal) -> ControlFlow<()>,
-        mut backoff: Backoff,
-        mut sleep: impl FnMut(Duration),
+        (mut backoff, mut sleep): (Backoff, impl FnMut(Duration) -> bool),
+        stop: Option<&Stop>,
+        fatal: impl Fn(&Error) -> bool,
     ) -> Result<(), Error> {
         if session.is_empty() || !session.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(Error::Invalid(format!("invalid session id {session:?}")));
         }
         loop {
-            let lost = match self.follow_once(session, &mut after, &mut backoff, &mut handle) {
+            let lost = match self.follow_once(session, &mut after, &mut backoff, &mut handle, stop)
+            {
+                // a stop ends the connection, whose end then says nothing.
+                _ if stop.is_some_and(Stop::is_stopped) => return Ok(()),
                 Ok(End::Stop) => return Ok(()),
                 Ok(End::Reset) => {
                     after = 0;
@@ -114,13 +144,12 @@ impl Client {
                     }
                     continue;
                 }
-                Err(err) if refused(&err) => return Err(err),
+                Err(err) if fatal(&err) => return Err(err),
                 Err(err) => err.to_string(),
             };
-            if handle(Signal::Lost(lost)).is_break() {
+            if handle(Signal::Lost(lost)).is_break() || sleep(backoff.wait()) {
                 return Ok(());
             }
-            sleep(backoff.wait());
         }
     }
 
@@ -130,9 +159,10 @@ impl Client {
         after: &mut u64,
         backoff: &mut Backoff,
         handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
+        stop: Option<&Stop>,
     ) -> Result<End, Error> {
         let path = format!("/v1/sessions/{session}/events?after={after}");
-        let body = match self.stream(&path) {
+        let body = match self.stream(&path, stop) {
             Err(err) if err.code() == Some("cursor") => return Ok(End::Reset),
             result => result?,
         };
@@ -447,7 +477,7 @@ impl Client {
             if stop.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let err = match self.stream(path) {
+            let err = match self.stream(path, None) {
                 Ok(body) => {
                     backoff.reset();
                     match lines_until(body, what, &mut decode, &mut handle, stop) {
@@ -688,3 +718,6 @@ mod line_tests;
 
 #[cfg(test)]
 mod reconnect_tests;
+
+#[cfg(test)]
+mod stop_tests;

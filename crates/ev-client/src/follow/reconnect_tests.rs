@@ -84,8 +84,15 @@ fn waits(
                     ControlFlow::Continue(())
                 }
             },
-            Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(seed)),
-            |wait| waits.borrow_mut().push(wait),
+            (
+                Backoff::new(FIRST_DELAY, MAX_DELAY, Jitter::seeded(seed)),
+                |wait| {
+                    waits.borrow_mut().push(wait);
+                    false
+                },
+            ),
+            None,
+            super::refused,
         )
         .unwrap();
     waits.into_inner()

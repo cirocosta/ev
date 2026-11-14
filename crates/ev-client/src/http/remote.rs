@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
 
 use super::{Body, Head, Response};
 use crate::raw_follow::builder;
@@ -36,6 +37,8 @@ fn client() -> io::Result<&'static reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client))
 }
 
+/// Sends a request; once `stop` is cancelled, its waits for the answer
+/// and for each read of the body end at once.
 pub(super) fn send(
     origin: &str,
     token: &str,
@@ -43,10 +46,12 @@ pub(super) fn send(
     body: Option<Body<'_>>,
     waits: (Duration, Duration),
     total: Option<Duration>,
+    stop: Option<&CancellationToken>,
 ) -> io::Result<Response> {
-    send_with(client()?, origin, token, head, body, waits, total)
+    send_with(client()?, origin, token, head, body, waits, total, stop)
 }
 
+#[allow(clippy::too_many_arguments)] // the request, its waits, and its stop.
 fn send_with(
     client: &reqwest::Client,
     origin: &str,
@@ -55,6 +60,7 @@ fn send_with(
     body: Option<Body<'_>>,
     (head_wait, idle): (Duration, Duration),
     total: Option<Duration>,
+    stop: Option<&CancellationToken>,
 ) -> io::Result<Response> {
     let runtime = runtime()?;
     let method = reqwest::Method::from_bytes(head.method.as_bytes()).map_err(io::Error::other)?;
@@ -90,7 +96,7 @@ fn send_with(
     // header, read-idle, and total timeouts are distinct. A healthy event
     // stream has no total deadline and remains open across keep-alives.
     let until = total.map(|total| Instant::now() + total);
-    let response = runtime.block_on(async {
+    let response = runtime.block_on(until_stopped(stop, async {
         tokio::time::timeout(
             total.map_or(head_wait, |total| total.min(head_wait)),
             request.send(),
@@ -98,7 +104,7 @@ fn send_with(
         .await
         .map_err(|_| timed_out())?
         .map_err(http_error)
-    })?;
+    }))?;
     if let Some((report, bytes)) = progress {
         report(bytes);
     }
@@ -117,6 +123,7 @@ fn send_with(
             buffered: Bytes::new(),
             idle,
             until,
+            stop: stop.cloned(),
         })),
     })
 }
@@ -127,6 +134,7 @@ struct RemoteBody {
     buffered: Bytes,
     idle: Duration,
     until: Option<Instant>,
+    stop: Option<CancellationToken>,
 }
 
 impl Read for RemoteBody {
@@ -143,12 +151,14 @@ impl Read for RemoteBody {
                 ),
                 None => self.idle,
             };
-            let chunk = self.runtime.block_on(async {
-                tokio::time::timeout(wait, self.response.chunk())
-                    .await
-                    .map_err(|_| timed_out())?
-                    .map_err(http_error)
-            })?;
+            let chunk = self
+                .runtime
+                .block_on(until_stopped(self.stop.as_ref(), async {
+                    tokio::time::timeout(wait, self.response.chunk())
+                        .await
+                        .map_err(|_| timed_out())?
+                        .map_err(http_error)
+                }))?;
             let Some(chunk) = chunk else {
                 return Ok(0);
             };
@@ -157,6 +167,20 @@ impl Read for RemoteBody {
         let count = out.len().min(self.buffered.len());
         out[..count].copy_from_slice(&self.buffered.split_to(count));
         Ok(count)
+    }
+}
+
+/// `work`, unless `stop` is cancelled first.
+async fn until_stopped<T>(
+    stop: Option<&CancellationToken>,
+    work: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match stop {
+        Some(stop) => tokio::select! {
+            () = stop.cancelled() => Err(crate::stop::stopped()),
+            result = work => result,
+        },
+        None => work.await,
     }
 }
 
@@ -219,7 +243,7 @@ mod tests {
             progress: &mut |_| {},
         };
         let wait = (Duration::from_secs(5), Duration::from_secs(5));
-        send(&origin, "token", &head, Some(body), wait, None).unwrap();
+        send(&origin, "token", &head, Some(body), wait, None, None).unwrap();
         assert_eq!(server.join().unwrap(), data);
     }
 
@@ -255,6 +279,7 @@ mod tests {
                 None,
                 (Duration::from_secs(2), Duration::from_secs(2)),
                 None,
+                None,
             )
             .unwrap();
             let mut body = String::new();
@@ -276,7 +301,7 @@ mod tests {
             unless: None,
         };
         let wait = (Duration::from_secs(2), Duration::from_secs(2));
-        let error = send(&origin, "", &head, None, wait, None)
+        let error = send(&origin, "", &head, None, wait, None, None)
             .err()
             .expect("nothing listens");
         let refused = io::Error::from(io::ErrorKind::ConnectionRefused).to_string();
@@ -311,6 +336,7 @@ mod tests {
             &head,
             None,
             (Duration::from_secs(2), Duration::from_secs(2)),
+            None,
             None,
         )
         .unwrap();
@@ -396,6 +422,7 @@ mod tests {
             None,
             (Duration::from_secs(2), Duration::from_millis(300)),
             None,
+            None,
         )
         .unwrap();
         let mut body = String::new();
@@ -432,7 +459,8 @@ mod tests {
                 &head,
                 None,
                 (Duration::from_secs(2), Duration::from_secs(2)),
-                None
+                None,
+                None,
             )
             .is_err()
         );
@@ -470,7 +498,8 @@ mod tests {
                 &head,
                 None,
                 (Duration::from_secs(2), Duration::from_secs(2)),
-                None
+                None,
+                None,
             )
             .is_err()
         );

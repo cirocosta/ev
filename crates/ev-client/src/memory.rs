@@ -175,7 +175,7 @@ impl Client {
         after: u64,
         mut handle: impl FnMut(Version) -> ControlFlow<()>,
     ) -> Result<(), Error> {
-        let body = self.stream(&format!("/v1/memory/watch?after={after}"))?;
+        let body = self.stream(&format!("/v1/memory/watch?after={after}"), None)?;
         for line in body.lines() {
             let line = line?;
             let Ok(version) = serde_json::from_str::<Version>(&line) else {

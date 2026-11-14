@@ -40,6 +40,8 @@ pub use bodies::{
 pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
+mod stop;
+pub use stop::Stop;
 mod terminal;
 pub use terminal::{TerminalConnection, TerminalInput};
 mod voice;
@@ -593,9 +595,17 @@ impl Client {
     }
 
     /// Opens a stream of NDJSON lines, which may stay quiet for up to
-    /// `SILENCE` between lines.
-    pub(crate) fn stream(&self, path: &str) -> Result<Box<dyn BufRead + Send>, Error> {
-        let response = http::get(&self.endpoint, path, &self.id, HEAD_TIMEOUT, SILENCE)?;
+    /// `SILENCE` between lines, and which `stop` may end.
+    pub(crate) fn stream(
+        &self,
+        path: &str,
+        stop: Option<&Stop>,
+    ) -> Result<Box<dyn BufRead + Send>, Error> {
+        let waits = (HEAD_TIMEOUT, SILENCE);
+        let response = match stop {
+            Some(stop) => http::get_until(&self.endpoint, path, &self.id, waits, stop)?,
+            None => http::get(&self.endpoint, path, &self.id, waits.0, waits.1)?,
+        };
         if response.status != 200 {
             let mut body = Vec::new();
             response.body.take(64 << 10).read_to_end(&mut body)?;
