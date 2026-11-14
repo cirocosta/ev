@@ -24,12 +24,13 @@ pub const REFRESH: &str = "__login-path";
 const CACHE: &str = "login-path";
 /// How long a launch with no cached answer waits for its refresh.
 const LAUNCH: Duration = Duration::from_secs(2);
-/// How long the refresh takes at most. No launch waits that long, so a
-/// slow profile, which would never answer a launch in time, still gets
-/// cached.
-const BEHIND: Duration = Duration::from_secs(10);
-/// The part of that time kept for listing what the shell left behind.
-const CLEANUP: Duration = Duration::from_millis(500);
+/// What the refresh takes at most, 10 s in all. No launch waits that long,
+/// so a slow profile, which would never answer a launch in time, still
+/// gets cached.
+const BEHIND: Time = Time {
+    answer: Duration::from_millis(9500),
+    listing: Duration::from_millis(500),
+};
 /// Lists the processes; at this path on macOS and on Linux.
 const PS: &str = "/bin/ps";
 /// The longest `PATH` accepted, in bytes.
@@ -38,6 +39,14 @@ const LIMIT: usize = 16 * 1024;
 const PRINTED: usize = 256 * 1024;
 /// The shells known to take `-l -i -c`.
 const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
+
+/// The time a refresh has: for the shell to answer, and then for ps to list
+/// what the shell left behind.
+#[derive(Clone, Copy)]
+struct Time {
+    answer: Duration,
+    listing: Duration,
+}
 
 /// The `PATH` for what an app launch starts, or `None` to leave the one of
 /// this process: the launch did not ask, `$SHELL` is unknown, or there is
@@ -130,8 +139,8 @@ pub fn refresh(state: &Path) -> io::Result<()> {
 
 /// Replaces `cache` with the shell's answer. No usable answer leaves the
 /// last one in place.
-fn rewrite(shell: &Path, ps: &Path, cache: &Path, deadline: Duration) -> io::Result<()> {
-    let Some(path) = capture(shell, ps, deadline) else {
+fn rewrite(shell: &Path, ps: &Path, cache: &Path, time: Time) -> io::Result<()> {
+    let Some(path) = capture(shell, ps, time) else {
         return Ok(());
     };
     if let Some(state) = cache.parent() {
@@ -165,21 +174,20 @@ fn known(shell: &OsStr) -> Option<&Path> {
 }
 
 /// Asks `shell`, run as a login and interactive shell, for its `PATH`,
-/// within `deadline`. When this process leads its session, as the refresh
+/// within `time`. When this process leads its session, as the refresh
 /// does, nothing that the shell started in that session outlives the call.
-fn capture(shell: &Path, ps: &Path, deadline: Duration) -> Option<String> {
+fn capture(shell: &Path, ps: &Path, time: Time) -> Option<String> {
     // new for each run, so nothing a profile prints passes for one.
     let marker = format!("__ev_login_path_{}__", ev_client::new_input_id());
     let mut command = Command::new(shell);
     command
         .args(["-l", "-i", "-c"])
         .arg(format!("printf '%s%s%s' {marker} \"$PATH\" {marker}"));
-    let wait = deadline.saturating_sub(CLEANUP);
-    let (mut child, path) = started(&mut command, wait, move |printed| {
+    let (mut child, path) = started(&mut command, time.answer, move |printed| {
         read(printed, marker.as_bytes())
     })?;
     // the answer is in or the shell's time is up.
-    end(Pid::from_child(&child), ps);
+    end(Pid::from_child(&child), ps, time.listing);
     let _ = child.wait();
     path.filter(|path| valid(path))
 }
@@ -214,14 +222,14 @@ fn started<T: Send + 'static>(
 /// with job control gives each job a process group of its own, and a shell
 /// that exited is no longer the parent of its jobs: only the session still
 /// holds them all.
-fn end(shell: Pid, ps: &Path) {
+fn end(shell: Pid, ps: &Path, listing: Duration) {
     // stopped first, so that it starts nothing while the session is listed.
     let _ = kill_process_group(shell, Signal::STOP);
     let own = rustix::process::getpid();
     // only a session that this process leads is its own to clear.
     if rustix::process::getsid(None) == Ok(own) {
         let mut killed = Vec::new();
-        for (pid, group) in processes(&listed(ps)) {
+        for (pid, group) in processes(&listed(ps, listing)) {
             // the group of the leader is this process alone.
             if group != own
                 && !killed.contains(&group)
@@ -236,11 +244,11 @@ fn end(shell: Pid, ps: &Path) {
 }
 
 /// What `ps` prints: the pid and the process group of every process. A ps
-/// that takes longer than the time kept for it is killed and lists nothing.
-fn listed(ps: &Path) -> String {
+/// that takes longer than `wait` is killed and lists nothing.
+fn listed(ps: &Path, wait: Duration) -> String {
     let mut command = Command::new(ps);
     command.args(["-A", "-o", "pid=", "-o", "pgid="]);
-    let Some((mut child, listed)) = started(&mut command, CLEANUP, |mut printed| {
+    let Some((mut child, listed)) = started(&mut command, wait, |mut printed| {
         let mut listed = String::new();
         printed.read_to_string(&mut listed).ok()?;
         Some(listed)
@@ -354,17 +362,28 @@ mod tests {
         Path::new(PS)
     }
 
+    /// More time than a fake needs on any machine. A test that passes
+    /// does not wait for it to run out.
+    const AMPLE: Time = Time {
+        answer: Duration::from_secs(60),
+        listing: Duration::from_secs(60),
+    };
+
     /// What `capture` answers in a process that leads a session of its own,
     /// as the refresh does: `session_leader`, run by this test binary.
-    fn in_session(shell: &Path, ps: &Path, deadline: Duration) -> Option<String> {
+    fn in_session(shell: &Path, ps: &Path, time: Time) -> Option<String> {
         let output = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "login_path::tests::session_leader"])
             .args(["--ignored", "--nocapture"])
             .env("EV_LOGIN_PATH_TEST_SHELL", shell)
             .env("EV_LOGIN_PATH_TEST_PS", ps)
             .env(
-                "EV_LOGIN_PATH_TEST_DEADLINE",
-                deadline.as_millis().to_string(),
+                "EV_LOGIN_PATH_TEST_ANSWER",
+                time.answer.as_millis().to_string(),
+            )
+            .env(
+                "EV_LOGIN_PATH_TEST_LISTING",
+                time.listing.as_millis().to_string(),
             )
             .stdin(Stdio::null())
             .output()
@@ -381,11 +400,15 @@ mod tests {
         let Some(shell) = std::env::var_os("EV_LOGIN_PATH_TEST_SHELL") else {
             return;
         };
-        let deadline = std::env::var("EV_LOGIN_PATH_TEST_DEADLINE").unwrap();
-        let deadline = Duration::from_millis(deadline.parse().unwrap());
+        let time =
+            |name: &str| Duration::from_millis(std::env::var(name).unwrap().parse().unwrap());
+        let time = Time {
+            answer: time("EV_LOGIN_PATH_TEST_ANSWER"),
+            listing: time("EV_LOGIN_PATH_TEST_LISTING"),
+        };
         let ps = std::env::var_os("EV_LOGIN_PATH_TEST_PS").unwrap();
         rustix::process::setsid().unwrap();
-        let path = capture(Path::new(&shell), Path::new(&ps), deadline);
+        let path = capture(Path::new(&shell), Path::new(&ps), time);
         println!("answer={}", path.unwrap_or_default());
     }
 
@@ -393,15 +416,58 @@ mod tests {
         assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
     }
 
-    /// A pipe in `dir` that a fake shell holds open, and the text written
-    /// to it, which arrives once no process holds it any more.
-    fn held(dir: &Path) -> (PathBuf, mpsc::Receiver<String>) {
+    /// A pipe in `dir` for a fake to hold open.
+    struct Held {
+        pipe: PathBuf,
+        read: File,
+    }
+
+    fn held(dir: &Path) -> Held {
         let pipe = dir.join("held");
         fifo(&pipe);
-        let (sender, receiver) = mpsc::channel();
-        let read = pipe.clone();
-        std::thread::spawn(move || sender.send(fs::read_to_string(read).unwrap()));
-        (pipe, receiver)
+        // opened without waiting for a fake to open its end: one that never
+        // gets to start opens nothing.
+        let read = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        Held { pipe, read }
+    }
+
+    impl Held {
+        /// What was written to the pipe, once no process holds it any
+        /// more; nothing when none ever did.
+        fn gone(self) -> String {
+            // from here on a read waits for the last holder to go.
+            rustix::fs::fcntl_setfl(&self.read, rustix::fs::OFlags::empty()).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let mut read = self.read;
+            std::thread::spawn(move || {
+                let mut written = String::new();
+                read.read_to_string(&mut written).unwrap();
+                sender.send(written)
+            });
+            // killed processes go at once; the bound only ends a test that
+            // would hang on one that was missed.
+            receiver
+                .recv_timeout(Duration::from_secs(60))
+                .expect("a process still holds the pipe")
+        }
+    }
+
+    /// Runs `hang` with a time for a fake to outlast, and again with twice
+    /// the time for as long as the fake had not started within it, as on a
+    /// busy machine. `hang` gives what the fake wrote before it was gone.
+    fn outlasted(hang: impl Fn(Duration) -> String) {
+        let mut time = Duration::from_millis(500);
+        loop {
+            match hang(time).as_str() {
+                "started\n" => return,
+                "" => time *= 2,
+                written => panic!("the fake wrote {written:?}"),
+            }
+        }
     }
 
     #[test]
@@ -476,110 +542,94 @@ mod tests {
         );
         let shell = shell(dir.path(), &body);
         assert_eq!(
-            capture(&shell, ps(), Duration::from_secs(30)).as_deref(),
+            capture(&shell, ps(), AMPLE).as_deref(),
             Some("/go/bin:/usr/bin")
         );
     }
 
     #[test]
-    fn a_shell_that_hangs_dies_with_its_group_at_the_deadline() {
-        let dir = tempfile::tempdir().unwrap();
-        let (pipe, gone) = held(dir.path());
-        // the shell and the job it starts both hold the pipe.
-        let body = format!(
-            "exec 3>'{}'\necho started >&3\nsleep 1000 &\nsleep 1000\n",
-            pipe.display()
-        );
-        let shell = shell(dir.path(), &body);
-        // long enough for the shell to start on a busy machine.
-        let deadline = Duration::from_secs(2);
-        let started = Instant::now();
-        assert_eq!(capture(&shell, ps(), deadline), None);
-        assert!(started.elapsed() >= deadline.saturating_sub(CLEANUP));
-        assert_eq!(
-            gone.recv_timeout(Duration::from_secs(10)).unwrap(),
-            "started\n"
-        );
+    fn a_shell_that_hangs_dies_with_its_group_when_its_time_is_up() {
+        outlasted(|answer| {
+            let dir = tempfile::tempdir().unwrap();
+            let held = held(dir.path());
+            // the shell and the job it starts both hold the pipe.
+            let body = format!(
+                "exec 3>'{}'\necho started >&3\nsleep 1000 &\nsleep 1000\n",
+                held.pipe.display()
+            );
+            let shell = shell(dir.path(), &body);
+            let started = Instant::now();
+            assert_eq!(capture(&shell, ps(), Time { answer, ..AMPLE }), None);
+            assert!(started.elapsed() >= answer);
+            held.gone()
+        });
     }
 
     #[test]
     fn a_shell_that_stays_after_its_answer_does_not_hold_the_refresh() {
         let dir = tempfile::tempdir().unwrap();
-        let (pipe, gone) = held(dir.path());
+        let held = held(dir.path());
         let body = format!(
             "exec 3>'{}'\n{}sleep 1000 &\nsleep 1000\n",
-            pipe.display(),
+            held.pipe.display(),
             answer("/go/bin")
         );
         let shell = shell(dir.path(), &body);
-        let deadline = Duration::from_secs(30);
         let started = Instant::now();
-        assert_eq!(capture(&shell, ps(), deadline).as_deref(), Some("/go/bin"));
-        assert!(started.elapsed() < deadline);
-        assert_eq!(gone.recv_timeout(Duration::from_secs(10)).unwrap(), "");
+        assert_eq!(capture(&shell, ps(), AMPLE).as_deref(), Some("/go/bin"));
+        assert!(started.elapsed() < AMPLE.answer);
+        assert_eq!(held.gone(), "");
     }
 
     #[test]
     fn a_job_in_a_group_of_its_own_dies_with_the_shell() {
         // job control, which bash takes from set -m, gives each background
-        // job a process group. the first shell then hangs, the second
-        // answers, and the third exits before it is asked anything.
-        let cases = [
-            ("wait", Duration::from_millis(1500), None),
-            (
-                "PATH=/go/bin; eval \"$1\"",
-                Duration::from_secs(30),
-                Some("/go/bin"),
-            ),
-            ("exit 1", Duration::from_secs(30), None),
-        ];
-        for (rest, deadline, path) in cases {
+        // job a process group.
+        let job = |rest: &str, time: Time, path: Option<&str>| {
             let dir = tempfile::tempdir().unwrap();
-            let (pipe, gone) = held(dir.path());
+            let held = held(dir.path());
             // the job keeps the pipe of this test, not the one the shell
             // answers on.
             let body = format!(
-                "exec 3>'{}'\necho started >&3\nexec bash -c 'set -m; sleep 60 >/dev/null & {rest}' bash \"$4\"\n",
-                pipe.display()
+                "exec 3>'{}'\necho started >&3\nexec bash -c 'set -m; sleep 300 >/dev/null & {rest}' bash \"$4\"\n",
+                held.pipe.display()
             );
             let shell = shell(dir.path(), &body);
-            assert_eq!(
-                in_session(&shell, ps(), deadline).as_deref(),
-                path,
-                "{rest}"
-            );
-            assert_eq!(
-                gone.recv_timeout(Duration::from_secs(10)).unwrap(),
-                "started\n",
-                "{rest}"
-            );
-        }
+            assert_eq!(in_session(&shell, ps(), time).as_deref(), path, "{rest}");
+            held.gone()
+        };
+        // the first shell hangs, the second answers, and the third exits
+        // before it is asked anything.
+        outlasted(|answer| job("wait", Time { answer, ..AMPLE }, None));
+        let answered = job("PATH=/go/bin; eval \"$1\"", AMPLE, Some("/go/bin"));
+        assert_eq!(answered, "started\n");
+        assert_eq!(job("exit 1", AMPLE, None), "started\n");
     }
 
     #[test]
     fn a_listing_that_stalls_is_cut_off_and_the_answer_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let (pipe, gone) = held(dir.path());
-        let stalled = format!("exec 3>'{}'\necho started >&3\nsleep 60\n", pipe.display());
-        let stalled = script(dir.path(), "ps", &stalled);
-        let shell = shell(dir.path(), &answer("/go/bin"));
-        let deadline = Duration::from_secs(30);
-        let started = Instant::now();
-        assert_eq!(
-            in_session(&shell, &stalled, deadline).as_deref(),
-            Some("/go/bin")
-        );
-        assert!(started.elapsed() < deadline);
-        assert_eq!(
-            gone.recv_timeout(Duration::from_secs(10)).unwrap(),
-            "started\n"
-        );
+        outlasted(|listing| {
+            let dir = tempfile::tempdir().unwrap();
+            let held = held(dir.path());
+            let stalled = format!(
+                "exec 3>'{}'\necho started >&3\nsleep 1000\n",
+                held.pipe.display()
+            );
+            let stalled = script(dir.path(), "ps", &stalled);
+            let shell = shell(dir.path(), &answer("/go/bin"));
+            let time = Time { listing, ..AMPLE };
+            assert_eq!(
+                in_session(&shell, &stalled, time).as_deref(),
+                Some("/go/bin")
+            );
+            held.gone()
+        });
     }
 
     #[test]
     fn the_listing_of_this_system_names_this_process() {
         let own = (rustix::process::getpid(), rustix::process::getpgrp());
-        assert!(processes(&listed(ps())).any(|process| process == own));
+        assert!(processes(&listed(ps(), AMPLE.listing)).any(|process| process == own));
     }
 
     #[test]
@@ -668,27 +718,14 @@ mod tests {
         // the state directory of a first launch may not exist yet.
         let state = dir.path().join("state");
         let cache = state.join("login-path");
-        let deadline = Duration::from_secs(30);
-        rewrite(
-            &shell(dir.path(), &answer("/go/bin")),
-            ps(),
-            &cache,
-            deadline,
-        )
-        .unwrap();
+        rewrite(&shell(dir.path(), &answer("/go/bin")), ps(), &cache, AMPLE).unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/go/bin");
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&state), mode(&cache)), (0o700, 0o600));
-        rewrite(
-            &shell(dir.path(), &answer("/opt/bin")),
-            ps(),
-            &cache,
-            deadline,
-        )
-        .unwrap();
+        rewrite(&shell(dir.path(), &answer("/opt/bin")), ps(), &cache, AMPLE).unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
         // no usable answer keeps the last one.
-        rewrite(&shell(dir.path(), &answer("bin")), ps(), &cache, deadline).unwrap();
+        rewrite(&shell(dir.path(), &answer("bin")), ps(), &cache, AMPLE).unwrap();
         assert_eq!(fs::read_to_string(&cache).unwrap(), "/opt/bin");
         // nothing but the cache is left behind.
         assert_eq!(fs::read_dir(&state).unwrap().count(), 1);
@@ -705,7 +742,7 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             shell(&dir, &answer(&answers[index]))
         });
-        rewrite(&shells[0], ps(), &cache, Duration::from_secs(30)).unwrap();
+        rewrite(&shells[0], ps(), &cache, AMPLE).unwrap();
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -715,7 +752,7 @@ mod tests {
                 }
             });
             for round in 1..40 {
-                rewrite(&shells[round % 2], ps(), &cache, Duration::from_secs(30)).unwrap();
+                rewrite(&shells[round % 2], ps(), &cache, AMPLE).unwrap();
             }
             done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
@@ -727,12 +764,12 @@ mod tests {
         let oversized = format!("/{}", "a".repeat(LIMIT));
         for login in ["", "/usr/bin:bin", &oversized] {
             let shell = shell(dir.path(), &answer(login));
-            assert_eq!(capture(&shell, ps(), Duration::from_secs(30)), None);
+            assert_eq!(capture(&shell, ps(), AMPLE), None);
         }
         // no answer at all, and no shell at all.
         let shell = shell(dir.path(), "echo welcome\n");
-        assert_eq!(capture(&shell, ps(), Duration::from_secs(30)), None);
+        assert_eq!(capture(&shell, ps(), AMPLE), None);
         let missing = dir.path().join("missing");
-        assert_eq!(capture(&missing, ps(), Duration::from_secs(30)), None);
+        assert_eq!(capture(&missing, ps(), AMPLE), None);
     }
 }
