@@ -271,8 +271,8 @@ the same machine, are kept in the baseline's note as the reference.
 | --- | --- |
 | Crate skeletons, dependency check, make targets | Present |
 | `ev-gauge` | Present; no instruction counts on Linux |
-| `ev-draw` | Planned |
-| `ev-host` | Planned |
+| `ev-draw` | Geometry, color, instances, arena, atlas, text shaping and breaking with the headless backend, chunks, frames, and the `null` renderer are present. The CoreText and Metal backends are not |
+| `ev-host` | Present: AppKit host and scripted host. Frames, idle, wakes, pointer, scroll, keys, and menus were run; input-method composition, file drops, and live resize were only compiled |
 | `ev-ui` | Planned |
 | `ev-live` | Planned |
 | `ev-desk` | Planned |
