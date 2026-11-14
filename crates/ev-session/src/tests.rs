@@ -1083,6 +1083,14 @@ fn working_goal_continues_only_after_independent_audit() {
             .iter()
             .any(|m| m.text.contains("independent completion auditor"))
     );
+    // the person typed the objective; the server wrote the continuation.
+    let origins: Vec<_> = session
+        .events()
+        .iter()
+        .filter(|e| !text(&e["message"], "input").is_empty())
+        .map(|e| crate::peers::origin(&e["message"]))
+        .collect();
+    assert_eq!(origins, ["human", "goal"]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

@@ -609,6 +609,7 @@ pub(crate) fn origin(m: &Value) -> &'static str {
             ev_protocol::INPUT_FROM_PLAN => "plan",
             ev_protocol::INPUT_FROM_VOICE => "voice",
             ev_protocol::INPUT_FROM_NOTIFICATION => "notification",
+            ev_protocol::INPUT_FROM_GOAL => "goal",
             _ => "generated",
         },
         _ => "generated",

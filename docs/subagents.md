@@ -326,9 +326,10 @@ Each record that `session_read` returns, and each message of
 `session_context`, has an `origin` that says who wrote it. A person's
 input is `human`. Input that no person wrote is `parent`, a parent
 session's task or stop request; `plan`, the wrapper of an accepted plan;
-`voice`, a voice assistant's delegation; or `notification`, the text of
-a notification action such as Retry. Input journaled before ev recorded
-this reads as `human`.
+`voice`, a voice assistant's delegation; `goal`, a goal's resume or
+continuation prompt; or `notification`, the text of a notification
+action such as Retry. Input journaled before ev recorded this reads as
+`human`.
 
 Mail is the only way a session writes to another one. A message holds at
 most 8 KiB of text, plus up to five excerpts of records the sender read
