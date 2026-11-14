@@ -2674,6 +2674,8 @@ fn native_reads_keep_pod_snapshots_confined() {
 fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
+    // discovery lists skills by canonical path, and macOS links the temp dir.
+    let root = root.canonicalize().unwrap();
     fs::create_dir(root.join("skill")).unwrap();
     fs::write(root.join("skill/SKILL.md"), "skill").unwrap();
     fs::write(root.join("outside"), "outside").unwrap();
