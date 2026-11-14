@@ -1,0 +1,29 @@
+v [turn] Turn 1  done  12:00:00  "Synthetic terminal study — replay recorded shell observations. Nothing here is executed."
+    [user p] Synthetic terminal study — replay recorded shell observations. Nothing here is executed.
+    [ans p] One process, one terminal. New output will append here without exposing the polling calls.
+  v [group] 2 commands  0.0s  (running)
+    > [tool] Started cargo test -p terminal-study -- --nocapture  0.0s  1 lines  (background)
+        [out 1+1 preview]    Compiling terminal-study v0.1.0
+      [tool] Checked command poll sh-demo  0.0s  (background)
+    [ans p] The command is still running. This explanation stays in the feed while its output updates above.
+  > [tool] Checked command poll sh-demo  0.0s  2 lines  (background)
+      [out 1+3 preview]     Finished test profile ...
+    [end] done  Worked for 0.0s  0 in / 0 out
+v [turn] Turn 2  done  12:00:00  "Continue following that same process. This is a second synthetic turn."
+    [user p] Continue following that same process. This is a second synthetic turn.
+  v [group] 5 commands  27 tests, 1 failed  2 calls failed  0.0s  (running)
+    > [tool] Checked command poll sh-demo  0.0s  1 lines  (background)
+        [out 1+1 preview] ok
+    > [tool] Ran printf "Independent synthetic process\n"  0.0s  1 lines
+        [out 1+1 preview] Independent synthetic process
+    > [tool] Checked command poll sh-demo  0.0s  25 lines  (background)
+        [out 1+15 preview] test synthetic::case_00 ... ok ...
+        [out 16+10 more] test synthetic::case_15 ... ok ...
+    v [tool] Checked command poll sh-demo  0.0s  3 lines  27 tests, 1 failed  (failed: exit 101)
+      v [tests] Ran 27 tests, 1 failed  (cargo)
+        v [test-file] terminal-study  27 tests, 1 failed
+            [test] fail scroll_anchor  Synthetic failure detail
+        [out 1+3 preview] test synthetic::scroll_anchor ... FAILED ...
+      [tool] Attempted to check command poll not-recorded  0.0s  (failed: Synthetic unknown process: not-recorded)
+    [ans p] Synthetic replay complete. The original terminal contains the joined output from both turns; the independent command and structured failure remain separately inspectable.
+    [end] done  Worked for 0.0s  0 in / 0 out
