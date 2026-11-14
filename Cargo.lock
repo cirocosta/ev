@@ -1767,6 +1767,9 @@ name = "ev-draw"
 version = "0.1.0"
 dependencies = [
  "ev-gauge",
+ "parking_lot",
+ "rustc-hash",
+ "unicode-segmentation",
 ]
 
 [[package]]
