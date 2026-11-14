@@ -1410,6 +1410,9 @@ pub struct TurnEnd {
     pub status: String,
     #[serde(default)]
     pub error: String,
+    /// The provider connection to repair, for the `Credentials` reason.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection: String,
     #[serde(default)]
     pub usage: Usage,
 }
@@ -1424,6 +1427,9 @@ pub enum EndReason {
     /// The summary of earlier messages failed; history is kept and the
     /// session waits for a person.
     Compaction,
+    /// The turn's connection has no API key, so nothing was sent; the end
+    /// names the connection.
+    Credentials,
     #[serde(other)]
     Other,
 }
@@ -2291,6 +2297,79 @@ mod tests {
             r#"{"seq":1,"time":"2026-06-01T12:00:00Z","type":"codemode.result","codemode_result":{"parent":"p","call":"c","text":"","execution":{"state":"finished","queue_ms":1,"finished_at":"2026-06-01T12:00:00Z","joined_at":"2026-06-01T12:00:00Z","cleanup_ms":0,"waited_ms":1}}}"#,
         ] {
             serde_json::from_str::<Event>(line).expect(line);
+        }
+    }
+
+    #[test]
+    fn a_missing_credential_end_names_its_connection() {
+        // the shape a client had before the reason existed.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum OldReason {
+            None,
+            Compaction,
+            #[serde(other)]
+            Other,
+        }
+        #[derive(Deserialize)]
+        struct OldEnd {
+            reason: OldReason,
+            status: String,
+            error: String,
+        }
+        let raw = r#"{"id":"t","status":"error","error":"no key","reason":"credentials","connection":"local","usage":{}}"#;
+        let end: TurnEnd = serde_json::from_str(raw).unwrap();
+        assert_eq!(end.reason, EndReason::Credentials);
+        assert_eq!(end.connection, "local");
+        assert_eq!(
+            serde_json::to_value(&end).unwrap()["connection"],
+            serde_json::json!("local")
+        );
+        // the older client reads the reason as `Other`, ignores the
+        // connection, and keeps the error.
+        let old: OldEnd = serde_json::from_str(raw).unwrap();
+        assert_eq!(old.reason, OldReason::Other);
+        assert_eq!(
+            (old.status.as_str(), old.error.as_str()),
+            ("error", "no key")
+        );
+        for (known, reason) in [
+            ("none", OldReason::None),
+            ("compaction", OldReason::Compaction),
+        ] {
+            let raw = format!(r#"{{"reason":"{known}","status":"","error":""}}"#);
+            assert_eq!(serde_json::from_str::<OldEnd>(&raw).unwrap().reason, reason);
+        }
+    }
+
+    #[test]
+    fn turn_ends_of_old_journals_decode_and_keep_their_shape() {
+        // what servers wrote before an end could name a connection.
+        for (raw, reason) in [
+            (r#"{"id":"t","status":"done"}"#, EndReason::None),
+            (
+                r#"{"id":"t","status":"error","error":"e","reason":"","usage":{}}"#,
+                EndReason::Other,
+            ),
+            (
+                r#"{"id":"t","status":"error","error":"e","reason":"compaction","usage":{}}"#,
+                EndReason::Compaction,
+            ),
+            (
+                r#"{"id":"t","status":"error","error":"e","reason":"from-a-newer-server"}"#,
+                EndReason::Other,
+            ),
+        ] {
+            let end: TurnEnd = serde_json::from_str(raw).expect(raw);
+            assert_eq!(end.reason, reason, "{raw}");
+            assert_eq!(end.connection, "", "{raw}");
+            // an end that names no connection encodes as it always did.
+            assert!(
+                serde_json::to_value(&end)
+                    .unwrap()
+                    .get("connection")
+                    .is_none()
+            );
         }
     }
 

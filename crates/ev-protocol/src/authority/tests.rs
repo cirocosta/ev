@@ -442,6 +442,21 @@ fn a_compaction_request_clears_a_pause_and_retires_by_discard() {
 }
 
 #[test]
+fn a_missing_credential_end_closes_the_turn_without_a_pause() {
+    let mut s = state();
+    start(&mut s);
+    apply(
+        &mut s,
+        "turn.end",
+        "turn_end",
+        json!({"id":"turn","status":"error","error":"no key","reason":"credentials","connection":"local"}),
+    );
+    assert!(s.view.turn.is_none());
+    // only a failed compaction waits for a resume: the next input runs.
+    assert!(s.view.compaction_paused.is_none());
+}
+
+#[test]
 fn unknown_future_events_advance_without_reencoding_their_payload() {
     let mut s = state();
     let raw = event(
