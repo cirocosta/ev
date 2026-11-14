@@ -7,7 +7,6 @@
 //! chunk (if any) is still drawn until a ready one replaces it.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicU8;
 use std::time::{Duration, Instant};
 
 use ev_draw::chunk::{Chunk, ChunkBuilder};
@@ -15,8 +14,8 @@ use ev_draw::geom::{Rect, Scale};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::index::{Cursor, HeightIndex, NewRow, Removed};
-use super::pool::{Job, Pool, Shared};
-use super::schedule::{Done, Results};
+use super::pool::{Handle, Lifeline, Pool, Shared, Submission};
+use super::schedule::{Done, Exchange};
 use super::{Anchor, Change, Prepare, RowList, SurfaceLayout, SurfaceStats};
 use super::{Row, schedule::Sweep};
 
@@ -33,6 +32,11 @@ pub(super) struct Held {
     pub width: u32,
     pub scale: u32,
 }
+
+/// A retained chunk in its own allocation. Chunks move between threads
+/// whole: the worker that builds one boxes it, and the box goes back to a
+/// worker to be freed, so the UI thread neither allocates nor frees it.
+pub(super) type HeldBox = Box<Held>;
 
 /// The surface's payload in the height index.
 pub(super) struct Entry {
@@ -67,7 +71,10 @@ pub(super) struct JobKey {
 
 /// A job handed to the pool and not yet absorbed.
 pub(super) struct Out {
-    pub state: Arc<AtomicU8>,
+    /// Names the queued job at the pool.
+    pub handle: Handle,
+    /// Names the job's parked row at the exchange.
+    pub token: u32,
     pub prio: u32,
     pub seen: u32,
 }
@@ -97,7 +104,9 @@ pub(super) struct Reach {
 pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) prepare: Arc<P>,
     pub(super) pool: Arc<Shared>,
-    pub(super) results: Arc<Results>,
+    /// Keeps the pool's workers running while the surface lives.
+    _life: Arc<Lifeline>,
+    pub(super) exchange: Arc<Exchange<L::Row, P>>,
     pub(super) rows: Option<L>,
     pub(super) index: HeightIndex<Entry>,
     pub(super) folded: FxHashSet<u64>,
@@ -119,7 +128,14 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) prev_scroll: f64,
     pub(super) moving_down: bool,
     pub(super) done: Vec<Done>,
-    pub(super) jobs: Vec<Job>,
+    pub(super) jobs: Vec<Submission>,
+    /// The keys of `jobs`, and the handles the pool gave them.
+    pub(super) job_keys: Vec<JobKey>,
+    pub(super) handles: Vec<Handle>,
+    /// Exchange tokens that no job uses.
+    pub(super) tokens: Vec<u32>,
+    /// Chunks dropped from the index, for the workers to free.
+    pub(super) spent: Vec<HeldBox>,
     removed: Vec<Removed<Entry>>,
 }
 
@@ -129,9 +145,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     pub fn new(prepare: Arc<P>, pool: &Pool) -> Self {
         let origin = Instant::now();
         Self {
+            exchange: Arc::new(Exchange::new(Arc::clone(&prepare))),
             prepare,
             pool: Arc::clone(pool.shared()),
-            results: Arc::new(Results::default()),
+            _life: Arc::clone(pool.life()),
             rows: None,
             index: HeightIndex::new(),
             folded: FxHashSet::default(),
@@ -164,6 +181,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             moving_down: true,
             done: Vec::new(),
             jobs: Vec::new(),
+            job_keys: Vec::new(),
+            handles: Vec::new(),
+            tokens: Vec::new(),
+            spent: Vec::new(),
             removed: Vec::new(),
         }
     }
@@ -317,6 +338,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         for gone in removed.drain(..) {
             if let Some(held) = gone.data.held {
                 Self::forget(&mut self.stats, &held);
+                self.spent.push(held);
             }
         }
         self.recompute_covers(at, inserted, min_depth);
@@ -368,7 +390,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Drop for Surface<L, P> {
     /// Jobs that wait for a surface that is gone are not worth running.
     fn drop(&mut self) {
         for out in self.outstanding.values() {
-            self.pool.cancel(&out.state);
+            self.pool.cancel(out.handle);
         }
     }
 }

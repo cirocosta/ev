@@ -5,8 +5,9 @@
 //! frame before (its CPU time, its allocations on the UI thread, the time
 //! since the frame before it), so a sample belongs to the phase that was
 //! active when that frame was built: the script adds it before it
-//! changes phase. Samples go into vectors sized for the longest phase, so
-//! recording one allocates nothing.
+//! changes phase. Samples go into vectors sized for the longest phase and
+//! reused by every phase, so recording one allocates nothing; the
+//! allocations of a phase's first two frames are left out of its report.
 //!
 //! Nothing here sends OS input events: the scripted phases move the views
 //! through the application's methods, so there is no input-to-present
@@ -134,6 +135,19 @@ struct Samples {
 }
 
 impl Samples {
+    /// Empties the vectors and keeps their room, so a phase that starts
+    /// allocates nothing the next frame's sample would count.
+    fn reset(&mut self) {
+        self.cpu.clear();
+        self.gpu.clear();
+        self.present.clear();
+        self.allocs.clear();
+        self.placeholders.clear();
+        self.allocating.clear();
+        self.missed = 0;
+        self.frames = 0;
+    }
+
     fn new() -> Samples {
         let room = 4096;
         Samples {
@@ -212,7 +226,11 @@ impl Auto {
         if let Some(gpu) = sample.gpu {
             s.gpu.push(gpu);
         }
-        s.allocs.push(sample.allocs);
+        // the first two frames of a phase follow a change of rhythm and
+        // pay for the phase's own bookkeeping: they are not counted
+        if s.frames > 2 {
+            s.allocs.push(sample.allocs);
+        }
         s.placeholders.push(u64::from(g.feed_counts().1));
         // the first two frames of a phase follow a change of rhythm
         if s.frames > 2 {
@@ -227,7 +245,7 @@ impl Auto {
 
     fn begin_phase(&mut self, g: &mut Gallery, ui: &mut Ui) {
         let def = &PHASES[self.index];
-        self.samples = Samples::new();
+        self.samples.reset();
         self.started = Some(ui.frame_time().now);
         self.last = self.started;
         self.frames0 = ui.stats().frames;

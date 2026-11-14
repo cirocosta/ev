@@ -22,7 +22,7 @@ use ev_draw::instance::Instance;
 
 use super::index::Cursor;
 use super::state::{Held, JobKey, Surface};
-use super::{Prepare, PrepareCx, Prepared, Row, RowList, SurfaceHit, SurfaceLayout};
+use super::{Prepare, PrepareCx, Row, RowList, SurfaceHit, SurfaceLayout};
 
 /// Inline rounds per layout: each round can change heights, which can
 /// bring other rows into view.
@@ -92,38 +92,34 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// the row's current revision and the current width and scale.
     fn absorb(&mut self) {
         let mut done = std::mem::take(&mut self.done);
-        self.results.take(&mut done);
+        self.exchange.results.take(&mut done);
         if !done.is_empty() {
             self.dirty = true;
         }
         let (width, scale) = self.keys();
         for result in done.drain(..) {
-            self.outstanding.remove(&result.key);
             let key = result.key;
+            if let Some(out) = self.outstanding.remove(&key) {
+                // the result is in: the parked row's slot is free again
+                self.exchange.discard(&mut self.tokens, out.token);
+            }
             let at = self.index.find(key.id);
             let current = at.map(|i| self.index.cursor(i)).filter(|c| {
                 self.index.row(c).data.rev == key.rev && key.width == width && key.scale == scale
             });
-            match current {
-                Some(cursor) => {
-                    self.stats.prepares_pool += 1;
-                    self.install(&cursor, key, result.prepared);
-                }
-                None => self.stats.stale_results += 1,
+            if let Some(cursor) = current {
+                self.stats.prepares_pool += 1;
+                self.install(&cursor, result.height, result.held);
+            } else {
+                self.stats.stale_results += 1;
+                self.spent.push(result.held);
             }
         }
         self.done = done;
     }
 
     /// Stores a prepared row: its height and its chunk.
-    fn install(&mut self, cursor: &Cursor, key: JobKey, prepared: Prepared) {
-        let height = prepared.height;
-        let held = Box::new(Held {
-            chunk: prepared.chunk,
-            rev: key.rev,
-            width: key.width,
-            scale: key.scale,
-        });
+    fn install(&mut self, cursor: &Cursor, height: f32, held: Box<Held>) {
         Self::retain(&mut self.stats, &held);
         let height = if height.is_finite() {
             height.max(0.0)
@@ -133,6 +129,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let entry = self.index.edit(cursor, Some(height), Some(true));
         if let Some(old) = entry.held.replace(held) {
             Self::forget(&mut self.stats, &old);
+            self.spent.push(old);
         }
         self.dirty = true;
     }
@@ -206,9 +203,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         };
         if let Some(out) = self.outstanding.get(&key) {
             // a queued job gives way; a running one will deliver
-            if !self.pool.cancel(&out.state) {
+            if !self.pool.cancel(out.handle) {
                 return false;
             }
+            self.exchange.discard(&mut self.tokens, out.token);
             self.outstanding.remove(&key);
             self.stats.jobs_dropped += 1;
         }
@@ -222,7 +220,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         };
         let prepared = self.prepare.prepare(&row, &mut cx);
         self.stats.prepares_inline += 1;
-        self.install(cursor, key, prepared);
+        let held = Box::new(Held {
+            chunk: prepared.chunk,
+            rev: key.rev,
+            width: key.width,
+            scale: key.scale,
+        });
+        self.install(cursor, prepared.height, held);
         true
     }
 

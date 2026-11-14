@@ -243,6 +243,34 @@ fn no_key_runs_twice_at_once_under_rapid_revision_bumps() {
     drop(pool);
 }
 
+/// An application builds its surfaces from a context that goes out of
+/// scope; the workers must outlive that handle, because the surfaces
+/// still queue jobs on them.
+#[test]
+fn a_surface_keeps_the_workers_running_after_the_pool_handle_is_dropped() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let pool = rig.thread_pool(2, Arc::new(|| {}));
+    let mut surface = rig.surface(&pool);
+    drop(pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row {
+        id: MID,
+        offset: 0.0,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+        if !layout.needs_frame {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no worker prepared the rows");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(surface.stats().prepares_pool > 0);
+    assert_eq!(surface.stats().prepares_inline, 0);
+}
+
 #[test]
 fn the_inline_budget_is_respected_with_an_injected_clock() {
     let prepare = TextPrepare {

@@ -235,7 +235,10 @@ fn scroll(run: &mut Run) {
             });
         w.settle();
         for _ in 0..SAMPLES {
+            // the workers' side of the previous frame's jobs runs here,
+            // outside the timing, as the real pool's threads would
             w.frame(run, &mut sums, |w| {
+                w.pool.run_pending(usize::MAX);
                 w.app().feed().surface_mut().scroll_by(40.0);
             });
         }

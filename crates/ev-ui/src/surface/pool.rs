@@ -11,8 +11,15 @@
 //!   jobs leave the heap when they reach the top or when they outnumber
 //!   the live ones, so the heap stays within twice the live jobs.
 //! - Each worker owns one reusable [`ChunkBuilder`].
-//! - Dropping the pool stops and joins every worker. Queued jobs are
-//!   dropped; a running job finishes first.
+//! - Queueing allocates nothing once the queue has grown to its working
+//!   size: a job is a slot (reused through a free list) naming a token the
+//!   job's [`Target`] resolves, and the heap holds plain entries. Chunks
+//!   the UI thread no longer needs are queued for the workers to free, so
+//!   the UI thread does not free what a worker built.
+//! - Dropping the pool and every surface built on it stops and joins every
+//!   worker. Queued jobs are dropped; a running job finishes first. A
+//!   surface keeps the workers alive, so dropping the pool handle early
+//!   does not strand its jobs.
 //!
 //! [`Pool::inline`] has no threads: the caller runs queued jobs with
 //! [`Pool::run_pending`], in priority order, which makes scheduling tests
@@ -22,7 +29,6 @@
 //! with fewer workers.
 
 use std::collections::BinaryHeap;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
@@ -31,12 +37,7 @@ use ev_draw::atlas::Atlas;
 use ev_draw::chunk::ChunkBuilder;
 use ev_draw::text::Shaper;
 
-/// A job waits in the queue.
-pub(super) const QUEUED: u8 = 0;
-/// A worker took the job.
-pub(super) const RUNNING: u8 = 1;
-/// The job was cancelled before it ran.
-pub(super) const CANCELLED: u8 = 2;
+use super::state::HeldBox;
 
 /// What a job runs with: the worker's builder and the shared text and
 /// drawing state.
@@ -48,44 +49,54 @@ pub(super) struct Worker<'a> {
     pub wake: &'a (dyn Fn() + Send + Sync),
 }
 
-pub(super) type Task = Box<dyn FnOnce(&mut Worker<'_>) + Send>;
+/// Whoever owns the payload of queued jobs: a job is a `token` that the
+/// target resolves when it runs, so a job needs no allocation of its own.
+pub(super) trait Target: Send + Sync {
+    /// Runs the job parked under `token`.
+    fn run(&self, token: u32, worker: &mut Worker<'_>);
+}
 
-/// One unit of work.
-pub(super) struct Job {
+/// A job to queue.
+pub(super) struct Submission {
     /// Lower runs first.
     pub prio: u32,
-    pub state: Arc<AtomicU8>,
-    pub task: Task,
+    pub target: Arc<dyn Target>,
+    pub token: u32,
+}
+
+/// Names a queued job; stale once the job ran or left the queue.
+pub(super) type Handle = u64;
+
+/// The handle of a job that was not submitted yet.
+pub(super) const NO_HANDLE: Handle = u64::MAX;
+
+fn handle(slot: u32, generation: u32) -> Handle {
+    (u64::from(generation) << 32) | u64::from(slot)
+}
+
+/// A queue slot: free, queued or cancelled.
+struct Slot {
+    generation: u32,
+    cancelled: bool,
+    job: Option<(Arc<dyn Target>, u32)>,
+}
+
+/// A heap entry; the slot holds the job.
+#[derive(PartialEq, Eq)]
+struct Entry {
+    prio: u32,
     seq: u64,
+    slot: u32,
 }
 
-impl Job {
-    pub fn new(prio: u32, state: Arc<AtomicU8>, task: Task) -> Self {
-        Self {
-            prio,
-            state,
-            task,
-            seq: 0,
-        }
-    }
-}
-
-impl PartialEq for Job {
-    fn eq(&self, other: &Self) -> bool {
-        (self.prio, self.seq) == (other.prio, other.seq)
-    }
-}
-
-impl Eq for Job {}
-
-impl PartialOrd for Job {
+impl PartialOrd for Entry {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for Job {
-    // the heap pops its greatest job, so the order is reversed
+impl Ord for Entry {
+    // the heap pops its greatest entry, so the order is reversed
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         (other.prio, other.seq).cmp(&(self.prio, self.seq))
     }
@@ -93,24 +104,55 @@ impl Ord for Job {
 
 #[derive(Default)]
 struct Queue {
-    heap: BinaryHeap<Job>,
+    heap: BinaryHeap<Entry>,
+    slots: Vec<Slot>,
+    free: Vec<u32>,
     /// Cancelled jobs still in the heap.
     dead: usize,
     seq: u64,
     shutdown: bool,
+    /// Chunks the UI thread is done with: workers free them.
+    grave: Vec<HeldBox>,
 }
 
 impl Queue {
-    fn pop(&mut self) -> Option<Job> {
-        while let Some(job) = self.heap.pop() {
-            if job.state.load(Ordering::Acquire) == CANCELLED {
+    fn release(slots: &mut [Slot], free: &mut Vec<u32>, slot: u32) {
+        let s = &mut slots[slot as usize];
+        s.generation = s.generation.wrapping_add(1);
+        s.cancelled = false;
+        s.job = None;
+        free.push(slot);
+    }
+
+    fn pop(&mut self) -> Option<(Arc<dyn Target>, u32)> {
+        while let Some(entry) = self.heap.pop() {
+            let slot = &mut self.slots[entry.slot as usize];
+            if slot.cancelled {
                 self.dead -= 1;
+                Self::release(&mut self.slots, &mut self.free, entry.slot);
                 continue;
             }
-            job.state.store(RUNNING, Ordering::Release);
-            return Some(job);
+            let job = slot.job.take();
+            Self::release(&mut self.slots, &mut self.free, entry.slot);
+            return job;
         }
         None
+    }
+
+    /// Drops the cancelled entries from the heap.
+    fn compact(&mut self) {
+        let mut entries = std::mem::take(&mut self.heap).into_vec();
+        let (slots, free) = (&mut self.slots, &mut self.free);
+        entries.retain(|e| {
+            if slots[e.slot as usize].cancelled {
+                Self::release(slots, free, e.slot);
+                false
+            } else {
+                true
+            }
+        });
+        self.heap = BinaryHeap::from(entries);
+        self.dead = 0;
     }
 }
 
@@ -129,39 +171,75 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// Queues `jobs`, leaving the vector empty with its capacity.
-    pub fn submit(&self, jobs: &mut Vec<Job>) {
-        if jobs.is_empty() {
+    /// Queues `jobs`, leaving the vector empty with its capacity, appends
+    /// their handles to `handles` in order, and hands `spent` chunks to
+    /// the workers to free.
+    pub fn submit(
+        &self,
+        jobs: &mut Vec<Submission>,
+        handles: &mut Vec<Handle>,
+        spent: &mut Vec<HeldBox>,
+    ) {
+        if jobs.is_empty() && spent.is_empty() {
             return;
         }
-        let mut q = locked(&self.queue);
+        let mut guard = locked(&self.queue);
+        let q = &mut *guard;
         if q.dead > 64 && q.dead * 2 > q.heap.len() {
-            q.heap
-                .retain(|j| j.state.load(Ordering::Acquire) != CANCELLED);
-            q.dead = 0;
+            q.compact();
         }
-        for mut job in jobs.drain(..) {
+        q.grave.append(spent);
+        let any = !jobs.is_empty();
+        for job in jobs.drain(..) {
             q.seq += 1;
-            job.seq = q.seq;
-            q.heap.push(job);
+            let slots = &mut q.slots;
+            let slot = q.free.pop().unwrap_or_else(|| {
+                slots.push(Slot {
+                    generation: 0,
+                    cancelled: false,
+                    job: None,
+                });
+                u32::try_from(slots.len() - 1).unwrap_or(u32::MAX)
+            });
+            let s = &mut q.slots[slot as usize];
+            s.job = Some((job.target, job.token));
+            handles.push(handle(slot, s.generation));
+            q.heap.push(Entry {
+                prio: job.prio,
+                seq: q.seq,
+                slot,
+            });
         }
-        drop(q);
-        self.wake_workers.notify_all();
+        drop(guard);
+        if any {
+            self.wake_workers.notify_all();
+        } else {
+            self.wake_workers.notify_one();
+        }
     }
 
     /// Cancels a job that has not started. False when it already runs (or
     /// ran): its result will arrive.
-    pub fn cancel(&self, state: &AtomicU8) -> bool {
-        let mut q = locked(&self.queue);
-        if state.load(Ordering::Acquire) != QUEUED {
+    pub fn cancel(&self, handle: Handle) -> bool {
+        if handle == NO_HANDLE {
             return false;
         }
-        state.store(CANCELLED, Ordering::Release);
+        let mut q = locked(&self.queue);
+        #[allow(clippy::cast_possible_truncation)] // the halves of the handle
+        let (slot, generation) = (handle as u32, (handle >> 32) as u32);
+        let Some(s) = q.slots.get_mut(slot as usize) else {
+            return false;
+        };
+        if s.generation != generation || s.cancelled || s.job.is_none() {
+            return false;
+        }
+        s.cancelled = true;
+        s.job = None;
         q.dead += 1;
         true
     }
 
-    fn run(&self, job: Job, builder: &mut ChunkBuilder) {
+    fn run(&self, target: &dyn Target, token: u32, builder: &mut ChunkBuilder) {
         let mut worker = Worker {
             builder,
             shaper: &*self.shaper,
@@ -169,11 +247,12 @@ impl Shared {
             arena: &self.arena,
             wake: &*self.wake,
         };
-        (job.task)(&mut worker);
+        target.run(token, &mut worker);
     }
 
     fn work(&self) {
         let mut builder = ChunkBuilder::new();
+        let mut spent: Vec<HeldBox> = Vec::with_capacity(64);
         loop {
             let job = {
                 let mut q = locked(&self.queue);
@@ -181,8 +260,12 @@ impl Shared {
                     if q.shutdown {
                         return;
                     }
+                    spent.append(&mut q.grave);
                     if let Some(job) = q.pop() {
-                        break job;
+                        break Some(job);
+                    }
+                    if !spent.is_empty() {
+                        break None;
                     }
                     q = self
                         .wake_workers
@@ -190,7 +273,30 @@ impl Shared {
                         .unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            self.run(job, &mut builder);
+            spent.clear();
+            if let Some((target, token)) = job {
+                self.run(&*target, token, &mut builder);
+            }
+        }
+    }
+}
+
+/// Keeps the workers alive: the last clone to drop stops and joins them.
+/// A surface holds one, so a pool whose handle was dropped (an
+/// application's context that went out of scope) still serves the
+/// surfaces built on it, instead of leaving their jobs to never run.
+pub(super) struct Lifeline {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Drop for Lifeline {
+    fn drop(&mut self) {
+        locked(&self.shared.queue).shutdown = true;
+        self.shared.wake_workers.notify_all();
+        for thread in self.threads.drain(..) {
+            // a worker that panicked in a job has nothing more to say
+            let _ = thread.join();
         }
     }
 }
@@ -198,7 +304,7 @@ impl Shared {
 /// Worker threads shared by every surface of the process.
 pub struct Pool {
     shared: Arc<Shared>,
-    threads: Vec<JoinHandle<()>>,
+    life: Arc<Lifeline>,
 }
 
 impl Pool {
@@ -227,7 +333,11 @@ impl Pool {
                 std::thread::spawn(move || shared.work())
             })
             .collect();
-        Self { shared, threads }
+        let life = Arc::new(Lifeline {
+            shared: Arc::clone(&shared),
+            threads,
+        });
+        Self { shared, life }
     }
 
     /// A pool without threads: queued jobs run when the caller calls
@@ -240,12 +350,13 @@ impl Pool {
     /// order, and returns how many ran.
     pub fn run_pending(&self, max: usize) -> usize {
         let mut ran = 0;
+        locked(&self.shared.queue).grave.clear();
         while ran < max {
-            let Some(job) = locked(&self.shared.queue).pop() else {
+            let Some((target, token)) = locked(&self.shared.queue).pop() else {
                 break;
             };
             self.shared
-                .run(job, &mut locked(&self.shared.inline_builder));
+                .run(&*target, token, &mut locked(&self.shared.inline_builder));
             ran += 1;
         }
         ran
@@ -260,22 +371,15 @@ impl Pool {
     pub(super) fn shared(&self) -> &Arc<Shared> {
         &self.shared
     }
-}
 
-impl Drop for Pool {
-    fn drop(&mut self) {
-        locked(&self.shared.queue).shutdown = true;
-        self.shared.wake_workers.notify_all();
-        for thread in self.threads.drain(..) {
-            // a worker that panicked in a job has nothing more to say
-            let _ = thread.join();
-        }
+    pub(super) fn life(&self) -> &Arc<Lifeline> {
+        &self.life
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use ev_draw::arena::HeapBlocks;
@@ -288,65 +392,105 @@ mod tests {
         (Arc::new(FixedShaper), Atlas::default(), arena)
     }
 
-    fn job(prio: u32, log: &Arc<Mutex<Vec<u32>>>, tag: u32) -> Job {
-        let log = Arc::clone(log);
-        Job::new(
+    /// Records the tokens it ran.
+    #[derive(Default)]
+    struct Log(Mutex<Vec<u32>>);
+
+    impl Target for Log {
+        fn run(&self, token: u32, _: &mut Worker<'_>) {
+            locked(&self.0).push(token);
+        }
+    }
+
+    fn job(prio: u32, log: &Arc<Log>, token: u32) -> Submission {
+        Submission {
             prio,
-            Arc::new(AtomicU8::new(QUEUED)),
-            Box::new(move |_| locked(&log).push(tag)),
-        )
+            target: Arc::clone(log) as Arc<dyn Target>,
+            token,
+        }
+    }
+
+    fn submit(pool: &Pool, mut jobs: Vec<Submission>) -> Vec<Handle> {
+        let mut handles = Vec::new();
+        pool.shared()
+            .submit(&mut jobs, &mut handles, &mut Vec::new());
+        assert!(jobs.is_empty());
+        handles
     }
 
     #[test]
     fn inline_runs_in_priority_then_submission_order() {
         let (s, a, r) = parts();
         let pool = Pool::inline(s, a, r);
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let mut jobs = vec![
+        let log = Arc::new(Log::default());
+        let jobs = vec![
             job(5, &log, 1),
             job(1, &log, 2),
             job(5, &log, 3),
             job(0, &log, 4),
         ];
-        pool.shared().submit(&mut jobs);
-        assert!(jobs.is_empty());
+        submit(&pool, jobs);
         assert_eq!(pool.queued(), 4);
         assert_eq!(pool.run_pending(3), 3);
-        assert_eq!(*locked(&log), vec![4, 2, 1]);
+        assert_eq!(*locked(&log.0), vec![4, 2, 1]);
         assert_eq!(pool.run_pending(10), 1);
-        assert_eq!(*locked(&log), vec![4, 2, 1, 3]);
+        assert_eq!(*locked(&log.0), vec![4, 2, 1, 3]);
     }
 
     #[test]
-    fn a_cancelled_job_never_runs_and_a_running_one_cannot_be_cancelled() {
+    fn a_cancelled_job_never_runs_and_a_job_that_ran_cannot_be_cancelled() {
         let (s, a, r) = parts();
         let pool = Pool::inline(s, a, r);
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let (first, second) = (job(0, &log, 1), job(1, &log, 2));
-        let (s1, s2) = (Arc::clone(&first.state), Arc::clone(&second.state));
-        pool.shared().submit(&mut vec![first, second]);
-        assert!(pool.shared().cancel(&s2));
+        let log = Arc::new(Log::default());
+        let handles = submit(&pool, vec![job(0, &log, 1), job(1, &log, 2)]);
+        assert!(pool.shared().cancel(handles[1]));
+        assert!(!pool.shared().cancel(handles[1]), "once is enough");
         assert_eq!(pool.queued(), 1);
         assert_eq!(pool.run_pending(10), 1);
-        assert_eq!(*locked(&log), vec![1]);
-        assert!(!pool.shared().cancel(&s1), "it already ran");
+        assert_eq!(*locked(&log.0), vec![1]);
+        assert!(!pool.shared().cancel(handles[0]), "it already ran");
+        assert!(!pool.shared().cancel(NO_HANDLE));
+    }
+
+    #[test]
+    fn a_stale_handle_does_not_cancel_the_job_that_reuses_its_slot() {
+        let (s, a, r) = parts();
+        let pool = Pool::inline(s, a, r);
+        let log = Arc::new(Log::default());
+        let old = submit(&pool, vec![job(0, &log, 1)])[0];
+        assert_eq!(pool.run_pending(10), 1);
+        let new = submit(&pool, vec![job(0, &log, 2)])[0];
+        assert_ne!(old, new);
+        assert!(!pool.shared().cancel(old));
+        assert_eq!(pool.queued(), 1);
+        assert!(pool.shared().cancel(new));
     }
 
     #[test]
     fn cancelled_jobs_do_not_pile_up_in_the_heap() {
         let (s, a, r) = parts();
         let pool = Pool::inline(s, a, r);
-        let log = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::new(Log::default());
         for round in 0..200 {
-            let jobs: Vec<Job> = (0..10).map(|i| job(i, &log, round)).collect();
-            let states: Vec<_> = jobs.iter().map(|j| Arc::clone(&j.state)).collect();
-            pool.shared().submit(&mut { jobs });
-            for s in &states {
-                assert!(pool.shared().cancel(s));
+            let jobs: Vec<Submission> = (0..10).map(|i| job(i, &log, round)).collect();
+            for h in submit(&pool, jobs) {
+                assert!(pool.shared().cancel(h));
             }
         }
         assert_eq!(pool.queued(), 0);
         assert!(locked(&pool.shared().queue).heap.len() < 200);
+        // the slots are reused: the table stays near the heap's size
+        assert!(locked(&pool.shared().queue).slots.len() < 200);
+    }
+
+    /// Counts runs and wakes.
+    struct Count(Arc<AtomicUsize>);
+
+    impl Target for Count {
+        fn run(&self, _: u32, w: &mut Worker<'_>) {
+            (w.wake)();
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
@@ -361,20 +505,15 @@ mod tests {
         };
         let pool = Pool::new(3, s, a, r, wake);
         let done = Arc::new(AtomicUsize::new(0));
-        let mut jobs: Vec<Job> = (0..50)
-            .map(|i| {
-                let done = Arc::clone(&done);
-                Job::new(
-                    i,
-                    Arc::new(AtomicU8::new(QUEUED)),
-                    Box::new(move |w| {
-                        (w.wake)();
-                        done.fetch_add(1, Ordering::SeqCst);
-                    }),
-                )
+        let target: Arc<dyn Target> = Arc::new(Count(Arc::clone(&done)));
+        let jobs: Vec<Submission> = (0..50)
+            .map(|i| Submission {
+                prio: i,
+                target: Arc::clone(&target),
+                token: i,
             })
             .collect();
-        pool.shared().submit(&mut jobs);
+        submit(&pool, jobs);
         let deadline = Instant::now() + Duration::from_secs(5);
         while done.load(Ordering::SeqCst) < 50 {
             assert!(Instant::now() < deadline, "workers stalled");
