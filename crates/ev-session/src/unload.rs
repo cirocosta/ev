@@ -201,7 +201,7 @@ impl Session {
             && owner
                 .subscribers
                 .values()
-                .all(|subscriber| subscriber.passive)
+                .all(|subscriber| subscriber.lag.passive)
             && owner.active.elapsed() >= idle;
         quiet
             && settled(state)
