@@ -20,13 +20,18 @@
 //! lock; writers hold its read lock while they copy.
 //!
 //! Limits: a block holds at most `block_capacity` instances, an upload
-//! larger than that panics, and there are at most 65536 blocks.
+//! larger than that panics, there are at most 65536 blocks, and blocks times
+//! capacity stays within [`MAX_INSTANCES`], so a renderer may address
+//! instances across blocks with 31 bits. Opening a block past that panics.
 
 use std::sync::Arc;
 
 use parking_lot::{Mutex, RwLock};
 
 use crate::instance::Instance;
+
+/// The most instances an arena addresses across all its blocks: 2^31.
+pub const MAX_INSTANCES: u64 = 1 << 31;
 
 /// Instances per block unless the caller picks another.
 pub const DEFAULT_BLOCK_CAPACITY: u32 = 1 << 16;
@@ -42,7 +47,10 @@ pub trait Block: Send + Sync {
 /// Where an arena gets its blocks, so a GPU backend can supply
 /// GPU-visible ones.
 pub trait Blocks: Send + Sync {
-    fn new_block(&self, capacity: u32) -> Box<dyn Block>;
+    /// Creates block number `id` (blocks are numbered from 0 in the order
+    /// the arena opens them) with room for `capacity` instances. A provider
+    /// that keeps its own list indexes it by `id`.
+    fn new_block(&self, id: u16, capacity: u32) -> Box<dyn Block>;
 }
 
 struct HeapBlock {
@@ -93,11 +101,13 @@ impl HeapBlocks {
 }
 
 impl Blocks for HeapBlocks {
-    fn new_block(&self, capacity: u32) -> Box<dyn Block> {
+    fn new_block(&self, id: u16, capacity: u32) -> Box<dyn Block> {
         let block = Arc::new(HeapBlock {
             data: Mutex::new(vec![Instance::default(); capacity as usize]),
         });
-        self.blocks.write().push(Arc::clone(&block));
+        let mut blocks = self.blocks.write();
+        assert_eq!(blocks.len(), usize::from(id), "blocks open in order");
+        blocks.push(Arc::clone(&block));
         Box::new(HeapHandle(block))
     }
 }
@@ -252,6 +262,11 @@ impl Arena {
     }
 }
 
+/// True when `blocks` blocks of `capacity` instances stay addressable.
+fn fits_address_space(blocks: u32, capacity: u32) -> bool {
+    u64::from(blocks) * u64::from(capacity) <= MAX_INSTANCES
+}
+
 impl Inner {
     fn allocate(&self, len: u32) -> Range {
         let mut st = self.state.lock();
@@ -281,7 +296,13 @@ impl Inner {
         let Ok(id) = u16::try_from(st.blocks) else {
             panic!("arena: more than 65536 blocks");
         };
-        let block = self.provider.new_block(self.capacity);
+        assert!(
+            fits_address_space(st.blocks + 1, self.capacity),
+            "arena: {} blocks of {} instances exceed {MAX_INSTANCES} instances",
+            st.blocks + 1,
+            self.capacity
+        );
+        let block = self.provider.new_block(id, self.capacity);
         debug_assert!(block.capacity() >= self.capacity);
         self.blocks.write().push(block);
         st.blocks += 1;
@@ -390,5 +411,43 @@ mod tests {
             len: 5,
         });
         assert_eq!(st.free.len(), 2);
+    }
+
+    #[test]
+    fn the_address_space_limit_is_exact() {
+        assert!(fits_address_space(2, 1 << 30));
+        assert!(!fits_address_space(3, 1 << 30));
+        assert!(fits_address_space(1, 1 << 31));
+        assert!(!fits_address_space(65536, 1 << 16 | 1));
+        assert!(fits_address_space(65536, 1 << 15));
+    }
+
+    #[test]
+    fn a_provider_is_told_each_block_id() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct Ids(Mutex<Vec<u16>>, AtomicU32);
+        struct Nothing;
+        impl Block for Nothing {
+            fn capacity(&self) -> u32 {
+                2
+            }
+            fn write(&self, _: u32, _: &[Instance]) {}
+        }
+        impl Blocks for Ids {
+            fn new_block(&self, id: u16, capacity: u32) -> Box<dyn Block> {
+                self.0.lock().push(id);
+                self.1.store(capacity, Ordering::Relaxed);
+                Box::new(Nothing)
+            }
+        }
+        let ids = Arc::new(Ids(Mutex::new(Vec::new()), AtomicU32::new(0)));
+        let arena = Arena::new(ids.clone(), 2);
+        let pair = [Instance::default(); 2];
+        for _ in 0..3 {
+            arena.upload(&pair);
+        }
+        assert_eq!(*ids.0.lock(), vec![0, 1, 2]);
+        assert_eq!(ids.1.load(Ordering::Relaxed), 2);
     }
 }

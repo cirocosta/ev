@@ -6,7 +6,9 @@
 //! The index list is a list of (instance index, slot) pairs, 8 bytes each.
 //! An instance index counts across blocks (`block * block_capacity + at`);
 //! transient `mid` and `over` instances have the top bit set and index a
-//! separate buffer. Limit: arenas are addressed by 31 bits, 2^31 instances.
+//! separate buffer. Limit: this flat format addresses 2^31 instances, which
+//! the arena enforces (`arena::MAX_INSTANCES`). A GPU backend may use any
+//! index format it likes, such as one buffer binding per block.
 
 use std::sync::Arc;
 
