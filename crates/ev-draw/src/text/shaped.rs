@@ -79,6 +79,21 @@ impl Shaped {
         self.len == 0
     }
 
+    /// The memory the shaped text holds on the heap, in bytes, for caches
+    /// that bound their size.
+    pub fn heap_bytes(&self) -> usize {
+        self.glyphs.capacity() * size_of::<ShapedGlyph>()
+            + self.flags.capacity()
+            + self.splits.capacity() * size_of::<Split>()
+            + self
+                .splits
+                .iter()
+                .map(|s| s.bounds.len() * 4)
+                .sum::<usize>()
+            + self.paragraphs.capacity() * size_of::<Paragraph>()
+            + self.runs.capacity() * size_of::<RunInfo>()
+    }
+
     /// The width of the widest paragraph without wrapping.
     pub fn width(&self) -> f32 {
         self.width
