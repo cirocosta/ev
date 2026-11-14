@@ -30,7 +30,7 @@ use super::state::{Entry, Held, HeldBox, JobKey, Out, Surface};
 use super::{Prepare, PrepareCx, Row, RowList};
 
 /// Index chunks the retention sweep visits per frame.
-const SWEEP_CHUNKS: usize = 16;
+pub(super) const SWEEP_CHUNKS: usize = 16;
 
 /// A finished prepare, on its way from a worker to the UI thread. The
 /// worker boxes the chunk, so installing it allocates nothing.

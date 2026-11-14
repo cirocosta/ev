@@ -102,7 +102,6 @@ impl Ord for Entry {
     }
 }
 
-#[derive(Default)]
 struct Queue {
     heap: BinaryHeap<Entry>,
     slots: Vec<Slot>,
@@ -116,6 +115,19 @@ struct Queue {
 }
 
 impl Queue {
+    fn new() -> Self {
+        Self {
+            heap: BinaryHeap::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            dead: 0,
+            seq: 0,
+            shutdown: false,
+            // a sweep step retires about this many chunks: room for a few
+            grave: Vec::with_capacity(4096),
+        }
+    }
+
     fn release(slots: &mut [Slot], free: &mut Vec<u32>, slot: u32) {
         let s = &mut slots[slot as usize];
         s.generation = s.generation.wrapping_add(1);
@@ -319,7 +331,7 @@ impl Pool {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let shared = Arc::new(Shared {
-            queue: Mutex::new(Queue::default()),
+            queue: Mutex::new(Queue::new()),
             wake_workers: Condvar::new(),
             shaper,
             atlas,

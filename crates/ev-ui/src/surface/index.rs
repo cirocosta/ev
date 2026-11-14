@@ -47,7 +47,7 @@ use super::tree::{Node, Tree};
 /// Rows per chunk when chunks are built or split.
 const TARGET: usize = 64;
 /// A chunk that grows past this splits.
-const MAX: usize = 128;
+pub(super) const MAX: usize = 128;
 /// A chunk that shrinks below this merges with a neighbor when both fit.
 const MIN: usize = 16;
 
