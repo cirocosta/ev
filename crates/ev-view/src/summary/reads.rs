@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use ev_protocol::ToolCallItem;
 
@@ -17,8 +16,23 @@ pub struct ReadActivity {
     pub completed: ev_protocol::Time,
 }
 
+impl ReadActivity {
+    /// These reads, then `later`'s, as adding them one by one counts them.
+    pub(super) fn then(self, later: Self) -> Self {
+        let latest = if (later.seq, later.completed) >= (self.seq, self.completed) {
+            later
+        } else {
+            self
+        };
+        Self {
+            count: self.count + later.count,
+            ..latest
+        }
+    }
+}
+
 pub(super) fn add(
-    reads: &mut Arc<HashMap<String, ReadActivity>>,
+    reads: &mut HashMap<String, ReadActivity>,
     tool: &ToolCallItem,
     turn: usize,
     cwd: &str,
@@ -43,8 +57,7 @@ pub(super) fn add(
     let lines = read
         .filter(|read| read.start > 0 && read.end >= read.start)
         .map(|read| (read.start, read.end));
-    // a summary shares the map with its memo; only a read copies it.
-    let activity = Arc::make_mut(reads).entry(path).or_insert(ReadActivity {
+    let activity = reads.entry(path).or_insert(ReadActivity {
         count: 0,
         turn,
         lines,
@@ -136,7 +149,7 @@ mod tests {
                 "other" => tool.call.name = "write_file".into(),
                 _ => {}
             }
-            let mut reads = Arc::default();
+            let mut reads = HashMap::new();
             add(&mut reads, &tool, 1, "/workspace");
             assert_eq!(reads.len(), usize::from(status == "success"), "{status}");
         }
@@ -144,7 +157,7 @@ mod tests {
 
     #[test]
     fn aliases_merge_and_latest_read_replaces_location() {
-        let mut reads = Arc::default();
+        let mut reads = HashMap::new();
         add(
             &mut reads,
             &tool(
@@ -244,7 +257,7 @@ mod tests {
             if index >= 4 {
                 let second = index >= 11;
                 assert_eq!(
-                    summary.reads["file"],
+                    summary.read("file").unwrap(),
                     ReadActivity {
                         count: if second { 2 } else { 1 },
                         turn: if second { 2 } else { 1 },
@@ -254,7 +267,7 @@ mod tests {
                     }
                 );
             } else {
-                assert!(summary.reads.is_empty());
+                assert_eq!(summary.read("file"), None);
             }
         }
         let empty = Transcript::default();
@@ -297,9 +310,8 @@ mod tests {
             );
         }
         let summary = summarize_with(&transcript, now, &mut memo);
-        assert_eq!(summary.reads["file"].count, 2);
-        assert_eq!(summary.reads["file"].lines, Some((8, 9)));
-        assert_eq!(summary.reads["file"].seq, 5);
+        let read = summary.read("file").unwrap();
+        assert_eq!((read.count, read.lines, read.seq), (2, Some((8, 9)), 5));
     }
 
     #[test]
@@ -309,11 +321,55 @@ mod tests {
         a.result.as_mut().unwrap().seq = 5;
         b.result.as_mut().unwrap().seq = 4;
         b.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
-        let mut reads = Arc::default();
+        let mut reads = HashMap::new();
         add(&mut reads, &a, 1, "/workspace");
         add(&mut reads, &b, 1, "/workspace");
         assert_eq!(reads["file"].count, 2);
         assert_eq!(reads["file"].lines, Some((8, 9)));
+    }
+
+    /// a summary keeps a running turn's reads apart and joins them on
+    /// lookup: that must count as adding every read in turn does.
+    #[test]
+    fn joined_reads_count_as_reads_added_in_turn() {
+        // (seq, seconds, start line): ties in both, and either order.
+        let reads = [
+            (5, 0, 1),
+            (4, 1, 2),
+            (5, 0, 3),
+            (6, 0, 4),
+            (6, 0, 5),
+            (2, 9, 6),
+        ];
+        let reads = reads.map(|(seq, seconds, line)| {
+            let mut read = tool(
+                "file",
+                json!({"read":{"path":"file","start":line,"end":line}}),
+            );
+            let result = read.result.as_mut().unwrap();
+            result.seq = seq;
+            result.time += chrono::Duration::seconds(seconds);
+            read
+        });
+        for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [3, 0, 4, 2, 5, 1]] {
+            let mut all = HashMap::new();
+            for (turn, &read) in order.iter().enumerate() {
+                add(&mut all, &reads[read], turn, "/workspace");
+            }
+            for split in 1..order.len() {
+                let (mut finished, mut running) = (HashMap::new(), HashMap::new());
+                for (turn, &read) in order.iter().enumerate() {
+                    let part = if turn < split {
+                        &mut finished
+                    } else {
+                        &mut running
+                    };
+                    add(part, &reads[read], turn, "/workspace");
+                }
+                let joined = finished["file"].then(running["file"]);
+                assert_eq!(joined, all["file"], "{order:?} split at {split}");
+            }
+        }
     }
 
     #[test]
@@ -321,7 +377,7 @@ mod tests {
         let mut earlier_call = tool("file", json!({"read":{"path":"file","start":8,"end":9}}));
         let later_call = tool("file", json!({"read":{"path":"file","start":2,"end":3}}));
         earlier_call.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
-        let mut reads = Arc::default();
+        let mut reads = HashMap::new();
         add(&mut reads, &earlier_call, 1, "/workspace");
         add(&mut reads, &later_call, 1, "/workspace");
         assert_eq!(reads["file"].count, 2);
