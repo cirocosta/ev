@@ -23,18 +23,29 @@ pub struct Sample {
     pub instructions: u64,
 }
 
-/// Statistics of one case over its best round.
+/// Statistics of one case: p50, p95 and p99 from its best round; the
+/// max, the frame counts and the counts over every timed round.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Stats {
     pub p50_ns: u64,
     pub p95_ns: u64,
     pub p99_ns: u64,
+    /// The slowest sample of any timed round.
     pub max_ns: u64,
+    /// Samples of the best round.
     pub samples: u64,
+    /// Samples over 8.333 ms in all timed rounds.
     pub over_8ms: u64,
+    /// Samples over 16.667 ms in all timed rounds.
     pub over_16ms: u64,
     /// Median allocations per sample over all timed rounds.
     pub allocs: u64,
+    /// The most allocations in one sample of any timed round.
+    #[serde(default)]
+    pub allocs_max: u64,
+    /// Allocations summed over every sample of every timed round.
+    #[serde(default)]
+    pub allocs_total: u64,
     pub alloc_bytes: u64,
     pub instructions: u64,
     pub notes: BTreeMap<String, f64>,
@@ -76,14 +87,18 @@ fn timing(samples: &[Sample]) -> Stats {
         over_8ms: nanos.iter().filter(|&&n| n > FRAME_120_NS).count() as u64,
         over_16ms: nanos.iter().filter(|&&n| n > FRAME_60_NS).count() as u64,
         allocs: 0,
+        allocs_max: 0,
+        allocs_total: 0,
         alloc_bytes: 0,
         instructions: 0,
         notes: BTreeMap::new(),
     }
 }
 
-/// Stats of a case: timing from the round with the lowest p95 (the
-/// first on a tie), counts as medians over every sample of every round.
+/// Stats of a case: p50, p95 and p99 from the round with the lowest p95
+/// (the first on a tie); max, frame counts and allocation extremes over
+/// every round, so a hitch in a discarded round still shows. Counts
+/// are medians over every sample of every round.
 /// `None` when no round recorded a sample.
 pub(crate) fn summarize(rounds: &[Round]) -> Option<Stats> {
     let best = rounds
@@ -99,7 +114,12 @@ pub(crate) fn summarize(rounds: &[Round]) -> Option<Stats> {
         })?;
     let (mut stats, round) = best;
     let all = || rounds.iter().flat_map(|r| &r.samples);
+    stats.max_ns = all().map(|s| s.nanos).max().unwrap_or(0);
+    stats.over_8ms = all().filter(|s| s.nanos > FRAME_120_NS).count() as u64;
+    stats.over_16ms = all().filter(|s| s.nanos > FRAME_60_NS).count() as u64;
     stats.allocs = median(all().map(|s| s.allocs).collect());
+    stats.allocs_max = all().map(|s| s.allocs).max().unwrap_or(0);
+    stats.allocs_total = all().map(|s| s.allocs).sum();
     stats.alloc_bytes = median(all().map(|s| s.alloc_bytes).collect());
     stats.instructions = median(all().map(|s| s.instructions).collect());
     stats.notes = round
@@ -154,8 +174,35 @@ mod tests {
         let fast = round(&[100, 100, 200]);
         let stats = summarize(&[slow, fast]).unwrap();
         assert_eq!(stats.p95_ns, 200);
-        assert_eq!(stats.max_ns, 200);
         assert_eq!(stats.samples, 3);
+    }
+
+    #[test]
+    fn max_and_frame_counts_span_all_rounds() {
+        let slow = round(&[100, 100, 20_000_000]);
+        let fast = round(&[100, 100, 9_000_000]);
+        let stats = summarize(&[slow, fast]).unwrap();
+        // p95 comes from the fast round, the hitch from the slow one.
+        assert_eq!(stats.p95_ns, 9_000_000);
+        assert_eq!(stats.max_ns, 20_000_000);
+        assert_eq!(stats.over_8ms, 2);
+        assert_eq!(stats.over_16ms, 1);
+    }
+
+    #[test]
+    fn allocation_extremes_span_all_rounds() {
+        let a = Round {
+            samples: vec![sample(1, 0), sample(1, 0)],
+            ..Round::default()
+        };
+        let b = Round {
+            samples: vec![sample(9, 7), sample(9, 0), sample(9, 2)],
+            ..Round::default()
+        };
+        let stats = summarize(&[a, b]).unwrap();
+        assert_eq!(stats.allocs, 0);
+        assert_eq!(stats.allocs_max, 7);
+        assert_eq!(stats.allocs_total, 9);
     }
 
     #[test]

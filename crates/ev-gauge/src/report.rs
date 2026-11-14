@@ -195,6 +195,8 @@ mod tests {
             over_8ms: 0,
             over_16ms: 0,
             allocs: 3,
+            allocs_max: 3,
+            allocs_total: 0,
             alloc_bytes: 30,
             instructions: 5000,
             notes: BTreeMap::from([("rate".to_string(), 12.5), ("n".to_string(), 4.0)]),
