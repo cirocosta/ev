@@ -19,6 +19,8 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc as async_mpsc};
 
+mod apple;
+pub use apple::Apple;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod fast_envelope;
 use fast_envelope::FastEnvelope;
@@ -35,8 +37,8 @@ pub struct Config {
 
 /// The recognizer that turns one dictation's audio into text: volatile text
 /// through `preview`, the final text as the result. An enum, not a trait:
-/// the set is closed (codex, the test script, and the planned apple engine),
-/// each takes different setup, and the loop polls it without boxing.
+/// the set is closed (codex, apple, and the test script), each takes
+/// different setup, and the loop polls it without boxing.
 #[derive(Clone)]
 pub enum Engine {
     /// The subscription websocket. `auth` is read only once capture is ready.
@@ -44,10 +46,23 @@ pub enum Engine {
         auth: Arc<dyn crate::realtime::TokenSource>,
         endpoint: Option<String>,
     },
+    /// On-device Apple speech; macOS only, checked before capture opens.
+    Apple(Apple),
     #[cfg(test)]
     Scripted(Script),
 }
 impl Engine {
+    /// Checks what an engine needs from this machine before any audio
+    /// starts, for microphone and file input alike. Returns false when the
+    /// dictation is released or cancelled meanwhile.
+    async fn prepare(&self, controls: &Controls) -> Result<bool, Error> {
+        match self {
+            Self::Apple(apple) => apple.prepare(controls).await,
+            Self::Codex { .. } => Ok(true),
+            #[cfg(test)]
+            Self::Scripted(_) => Ok(true),
+        }
+    }
     async fn transcribe(
         self,
         audio: async_mpsc::Receiver<Audio>,
@@ -64,6 +79,7 @@ impl Engine {
                 .stream(audio, cancel, preview)
                 .await
             }
+            Self::Apple(apple) => apple.transcribe(audio, preview).await,
             #[cfg(test)]
             Self::Scripted(script) => script.run(audio, cancel, preview).await,
         }
@@ -466,6 +482,7 @@ fn run(config: Config, controls: Controls, out: &mut impl Output) -> Result<(), 
                 "try again",
                 "codex login",
                 "System Settings",
+                "dictation role",
                 "restart ev-view",
             ]
             .iter()
@@ -528,6 +545,9 @@ async fn attempt_paced(
         Ok(Command::Cancel | Command::Finish) => return Ok(None),
         Ok(Command::Error(error)) => return Err(error.into()),
         Err(()) => {}
+    }
+    if !config.engine.prepare(&controls).await? {
+        return Ok(None);
     }
     let updates = Arc::new(Updates::with_waveform(out.wants_waveform()));
     let mut capture = match Capture::start(
