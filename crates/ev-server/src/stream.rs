@@ -1,11 +1,27 @@
 use crate::{App, error::ServerError};
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
+use ev_protocol::Jitter;
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio_stream::wrappers::ReceiverStream;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a stream sends a `ping`. The clients give up on a stream
+/// that is silent for 45 seconds.
+const PING_EVERY: Duration = Duration::from_secs(15);
+
+/// The heartbeat of one stream: a tick every [`PING_EVERY`], the first
+/// after a wait drawn from the second half of it. Streams that attach in
+/// the same instant, as when their server restarts, would otherwise ping
+/// together for as long as they live. Only the phase is drawn, so a
+/// stream sends as many pings as before and none later than before.
+pub(crate) fn heartbeat(jitter: &mut Jitter) -> tokio::time::Interval {
+    tokio::time::interval_at(
+        tokio::time::Instant::now() + jitter.at_most(PING_EVERY),
+        PING_EVERY,
+    )
+}
 
 #[cfg(all(test, feature = "perf"))]
 pub(crate) mod perf;
@@ -74,10 +90,7 @@ pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Respon
         if *shutdown.borrow() {
             return;
         }
-        let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(15),
-            Duration::from_secs(15),
-        );
+        let mut heartbeat = heartbeat(&mut Jitter::new());
         loop {
             let bytes = tokio::select! {
                 ()=sender.closed()=>return,
@@ -102,10 +115,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
-        let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(15),
-            Duration::from_secs(15),
-        );
+        let mut heartbeat = heartbeat(&mut Jitter::new());
         let mut attached = attached;
         let mut first = true;
         loop {
