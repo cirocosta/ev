@@ -1,8 +1,9 @@
 //! Cases, runs, and measuring.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::stats::{Round, Sample, Stats, summarize};
+use crate::stats::{Round, Sample, Stats, median, summarize};
 use crate::{alloc, cpu};
 
 /// A named perf case. `budget` is an absolute p95 limit. A case that
@@ -75,9 +76,18 @@ impl Run {
 }
 
 /// Measures a closure outside a case: returns the value and its `Sample`.
+/// The wall time is the clock around `work` alone; the instruction count
+/// has the calibrated cost of the counter reads taken off.
 pub fn measure<R>(work: impl FnOnce() -> R) -> (R, Sample) {
-    // the counter reads sit outside the clock where they can, so the
-    // instruction syscall is not timed at the start.
+    let (value, mut sample) = raw_measure(work);
+    sample.instructions = sample.instructions.saturating_sub(instruction_overhead());
+    (value, sample)
+}
+
+/// One measurement with nothing subtracted. The counter reads sit
+/// outside the clock reads, so the two `proc_pidinfo` calls (about
+/// 380 ns) are not timed.
+fn raw_measure<R>(work: impl FnOnce() -> R) -> (R, Sample) {
     let (allocs, bytes) = alloc::thread_counts();
     let instructions = cpu::thread_instructions();
     let start = Instant::now();
@@ -95,6 +105,19 @@ pub fn measure<R>(work: impl FnOnce() -> R) -> (R, Sample) {
         },
     };
     (value, sample)
+}
+
+/// Instructions the counter reads themselves add to a sample: the
+/// median of 1,000 empty samples, taken once per process.
+pub(crate) fn instruction_overhead() -> u64 {
+    static OVERHEAD: OnceLock<u64> = OnceLock::new();
+    *OVERHEAD.get_or_init(|| {
+        median(
+            (0..1000)
+                .map(|_| raw_measure(|| ()).1.instructions)
+                .collect(),
+        )
+    })
 }
 
 /// A case's stats and how many of its timed samples allocated.
@@ -181,6 +204,21 @@ mod tests {
         let measured = run_case(&Case::new("c", 100, some), 2).unwrap();
         assert_eq!(measured.allocating, 4);
         assert_eq!(measured.stats.allocs_max, 3);
+    }
+
+    #[test]
+    fn an_empty_closure_costs_almost_nothing() {
+        let samples: Vec<Sample> = (0..200).map(|_| measure(|| ()).1).collect();
+        let nanos = median(samples.iter().map(|s| s.nanos).collect());
+        let instructions = median(samples.iter().map(|s| s.instructions).collect());
+        println!(
+            "empty closure: {nanos} ns, {instructions} instructions, overhead {}",
+            instruction_overhead()
+        );
+        assert!(nanos < 150, "{nanos} ns");
+        if cpu::thread_instructions().is_some() {
+            assert!(instructions < 500, "{instructions} instructions");
+        }
     }
 
     #[test]
