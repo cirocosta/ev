@@ -329,7 +329,8 @@ restarts, every follower loses its stream in the same instant, and
 followers with equal waits all return in the same instant. The official
 clients draw each wait at random: 200 to 400 ms before the first
 reconnect, then twice that range after each failed attempt, up to 2.5 to
-5 seconds. A stream that opens starts the waits again. The first
+5 seconds. The waits start again once a stream has opened; in the async
+client, once such a stream has ended without an error. The first
 connection waits for nothing.
 
 ### Records of a turn
