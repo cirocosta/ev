@@ -950,8 +950,6 @@ struct Machines(
     /// Set to cancel the caller's turn while a stop request fails, as a
     /// reply lost to the parent's interrupt does.
     AtomicBool,
-    /// How many interrupts still fail, as for a machine out of reach.
-    std::sync::atomic::AtomicUsize,
     /// How many interrupts were tried.
     std::sync::atomic::AtomicUsize,
 );
@@ -1082,15 +1080,7 @@ impl crate::RemoteChildren for Machines {
                 "remote child operation cancelled",
             ));
         }
-        self.6.fetch_add(1, Ordering::AcqRel);
-        let failing = self
-            .5
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            });
-        if failing.is_ok() {
-            return Err(SessionError::unavailable("no machine reached"));
-        }
+        self.5.fetch_add(1, Ordering::AcqRel);
         let session = self.manager(&handle.machine)?.get(&handle.session)?;
         session.interrupt("parent", "")
     }

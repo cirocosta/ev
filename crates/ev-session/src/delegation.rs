@@ -30,13 +30,6 @@ const WAIT_CAP: Duration = Duration::from_secs(60);
 /// in a long command, or one that ignores the request, is not worth
 /// holding the parent's turn for longer.
 pub(crate) const STOP_GRACE: Duration = Duration::from_secs(30);
-/// The first wait before a stop's failed interrupt is tried again; each
-/// later one doubles, up to `STOP_RETRY`.
-const STOP_FIRST_RETRY: Duration = Duration::from_millis(250);
-/// The longest wait between tries of a stop's interrupt, as for a machine
-/// out of reach: a few times the second between observations of a remote
-/// child, so that a child reached again is stopped within seconds.
-const STOP_RETRY: Duration = Duration::from_secs(5);
 /// The most of a child's report that its parent stores; a longer one
 /// loses its middle.
 pub(crate) const REPORT_CAP: usize = 64 << 10;
@@ -191,7 +184,7 @@ impl Session {
                     AppendClass::Normal,
                 )?;
                 drop(owner);
-                self.follow_delegation(intent);
+                self.follow_delegation(intent, false);
                 return Ok(delegation_result(
                     &child,
                     "starting",
@@ -239,9 +232,10 @@ impl Session {
             let delegation = &delegations[place];
             let machine = delegation.machine.clone();
             let finished = delegation.terminal();
-            // recorded before the request is sent, so that a restart, which
-            // ends this wait, does not end the grace: see `resume_stops`.
-            // it repeats the status and text, which an older reader keeps.
+            // recorded before the request is sent: a restart ends this call,
+            // and the parent that loads again interrupts the child once, see
+            // `follow_remote`. it repeats the status and text, which an
+            // older reader keeps.
             let update = json!({"action":"update","child":child,"status":delegation.status,"text":delegation.text,"stop":true});
             let recorded = now
                 || finished
@@ -260,19 +254,9 @@ impl Session {
         // and the transport sends nothing under a set flag: the interrupt
         // goes under the session's, which only a close or unload sets.
         let lasting = self.observer_cancel.flag();
-        // a stop it recorded is not given up when the interrupt fails, as
-        // for a machine out of reach: it is tried again, as after a restart.
-        let asked_for = !now && !finished && recorded;
-        let interrupted = |how: &str| match self.interrupt_child(&machine, child, lasting) {
-            Ok(()) => Ok(delegation_result(child, "interrupted", how)),
-            Err(error) if asked_for => {
-                self.enforce_stop(child, retry_at(STOP_FIRST_RETRY));
-                Err(SessionError::new(
-                    error.code,
-                    format!("{}; the server tries the interrupt again", error.message),
-                ))
-            }
-            Err(error) => Err(error),
+        let interrupted = |how: &str| {
+            self.interrupt_child(&machine, child, lasting)?;
+            Ok(delegation_result(child, "interrupted", how))
         };
         if now || !recorded {
             return interrupted("interrupted at once");
@@ -406,124 +390,43 @@ impl Session {
         }
     }
     pub(crate) fn resume_delegations(self: &Arc<Self>) {
-        let intents =
-            {
-                let owner = lock(&self.inner);
-                if owner.ending() {
-                    return;
-                }
-                owner
-                    .journal
-                    .mentioning("\"delegation\"")
-                    .filter(|e| {
-                        text(e, "type") == "delegation"
-                            && text(&e["delegation"], "action") == "start"
-                            && owner.state.view.delegations.iter().any(|d| {
-                                d.child == text(&e["delegation"], "child") && !d.terminal()
-                            })
-                    })
-                    .map(|e| e["delegation"].clone())
-                    .collect::<Vec<_>>()
-            };
-        for intent in intents {
-            self.follow_delegation(intent);
-        }
-        self.resume_stops();
-    }
-    /// Hold each unfinished child that was asked to stop to the grace from
-    /// its request, as the stop that asked it did until a restart ended
-    /// its wait.
-    fn resume_stops(self: &Arc<Self>) {
-        let grace = chrono::TimeDelta::from_std(STOP_GRACE).unwrap_or_default();
-        let stops: Vec<_> = {
+        let mut intents = Vec::new();
+        // children this session asked to stop: a restart may have cut the
+        // stop short.
+        let mut stopped = Vec::new();
+        {
             let owner = lock(&self.inner);
-            let delegations = owner.state.view.delegations.iter();
-            let unfinished = delegations.filter(|d| !d.terminal());
-            unfinished
-                .filter_map(|d| Some((d.child.clone(), d.stop_requested? + grace)))
-                .collect()
-        };
-        for (child, due) in stops {
-            self.enforce_stop(&child, due);
-        }
-    }
-    /// Interrupt `child` from `due` on, on a thread of its own: a stop is
-    /// rare, and its wait is short unless the child's machine is out of
-    /// reach. A child already being stopped keeps the thread it has, which
-    /// tries again within `STOP_RETRY`: a child has one, so the threads are
-    /// bounded by the children, and so are the tries.
-    fn enforce_stop(self: &Arc<Self>, child: &str, due: ev_protocol::Time) {
-        if !lock(&self.stops).insert(child.to_owned()) {
-            return;
-        }
-        let weak = Arc::downgrade(self);
-        let id = child.to_owned();
-        let started = thread::Builder::new()
-            .name("ev-stop".into())
-            .spawn(move || {
-                if let Some(session) = weak.upgrade() {
-                    session.finish_stop(&id, due);
-                    lock(&session.stops).remove(&id);
+            if owner.ending() {
+                return;
+            }
+            let unfinished = |child: &str| {
+                let delegations = &owner.state.view.delegations;
+                delegations
+                    .iter()
+                    .any(|d| d.child == child && !d.terminal())
+            };
+            for record in owner.journal.mentioning("\"delegation\"") {
+                let delegation = &record["delegation"];
+                if text(&record, "type") != "delegation" || !unfinished(text(delegation, "child")) {
+                    continue;
                 }
-            });
-        if let Err(error) = started {
-            lock(&self.stops).remove(child);
-            eprintln!("ev subagents: cannot stop child: {error}");
-        }
-    }
-    /// Interrupt `child` once `due` has passed, and again after each
-    /// failure, waiting `STOP_FIRST_RETRY` and then twice as long each
-    /// time, up to `STOP_RETRY`, until an interrupt lands, its task ends,
-    /// or this session unloads.
-    fn finish_stop(&self, child: &str, due: ev_protocol::Time) {
-        let mut due = due;
-        let mut delay = STOP_FIRST_RETRY;
-        let mut failures = 0_u32;
-        while let Some(machine) = self.stop_due(child, due) {
-            match self.interrupt_child(&machine, child, self.observer_cancel.flag()) {
-                Ok(()) => return,
-                Err(error) => {
-                    // once, rather than at every try for a machine gone long.
-                    if failures == 0 {
-                        eprintln!("ev subagents: cannot stop child {child} yet: {error}");
-                    }
-                    failures = failures.saturating_add(1);
-                    due = retry_at(delay);
-                    delay = (delay * 2).min(STOP_RETRY);
+                if text(delegation, "action") == "start" {
+                    intents.push(delegation.clone());
+                } else if delegation["stop"] == true {
+                    stopped.push(text(delegation, "child").to_owned());
                 }
             }
         }
-    }
-    /// Wait until `due` to interrupt `child`: the machine it runs on then,
-    /// or `None` once its task ended or this session unloads. Each record
-    /// wakes the wait, and it reads the state again.
-    fn stop_due(&self, child: &str, due: ev_protocol::Time) -> Option<String> {
-        let mut owner = lock(&self.inner);
-        loop {
-            if owner.ending() || self.observer_cancel.is_set() {
-                return None;
-            }
-            let delegations = &owner.state.view.delegations;
-            let delegation = delegations.iter().find(|d| d.child == child)?;
-            if delegation.terminal() {
-                return None;
-            }
-            // a deadline already past is no error: it leaves no time.
-            let left = due.signed_duration_since(chrono::Utc::now());
-            let left = left.to_std().unwrap_or_default();
-            if left.is_zero() {
-                return Some(delegation.machine.clone());
-            }
-            owner = self
-                .changed
-                .wait_timeout(owner, left.min(crate::RECHECK))
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+        for intent in intents {
+            let stop = stopped.iter().any(|child| child == text(&intent, "child"));
+            self.follow_delegation(intent, stop);
         }
     }
-    fn follow_delegation(self: &Arc<Self>, intent: Value) {
+    /// Follow the child of `intent`; `stopped` if this session asked it to
+    /// stop before it loaded again.
+    fn follow_delegation(self: &Arc<Self>, intent: Value, stopped: bool) {
         if !text(&intent, "machine").is_empty() {
-            self.follow_remote(intent);
+            self.follow_remote(intent, stopped);
             return;
         }
         if let Ok(manager) = self.manager() {
@@ -639,10 +542,6 @@ fn wait_result<'a>(
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
 }
-/// The wall time `delay` from now, at which a stop's interrupt is tried.
-fn retry_at(delay: Duration) -> ev_protocol::Time {
-    chrono::Utc::now().fixed_offset() + chrono::TimeDelta::from_std(delay).unwrap_or_default()
-}
 /// The id of the stop request of `child`'s `turn`: one for a turn, so a
 /// stop sent again is the same input.
 pub(crate) fn stop_id(child: &str, turn: &str) -> String {
@@ -697,7 +596,7 @@ impl Session {
         clippy::too_many_lines,
         reason = "one worker owns the complete remote launch and reconnect lifetime"
     )]
-    fn follow_remote(self: &Arc<Self>, intent: Value) {
+    fn follow_remote(self: &Arc<Self>, intent: Value, stopped: bool) {
         let weak = Arc::downgrade(self);
         let remote = self.config.remote_children.clone();
         let cancel = self.observer_cancel.clone();
@@ -832,6 +731,12 @@ impl Session {
                     }
                 }
             };
+            // a stop cut short by a restart ended with the parent's turn; the
+            // child it asked is interrupted once, now that it is reached. a
+            // local child needs none: the restart ended its turn.
+            if stopped && let Err(error) = remote.stop(&handle, cancel.flag()) {
+                eprintln!("ev subagents: cannot stop child {id} after a restart: {error}");
+            }
             while !cancel.is_set() {
                 match remote.observe(&handle, cancel.flag()) {
                     Ok(info) => {

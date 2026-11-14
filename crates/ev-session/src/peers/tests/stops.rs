@@ -117,15 +117,10 @@ fn a_stopped_child_ends_its_turn_with_a_report_the_parent_receives() {
     wait(|| request(&child).is_some());
     // the stop waits for the child: it has not answered, nor interrupted.
     assert!(recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_none());
-    // it recorded the request first, which a restart resumes, and changed
-    // no status with it.
+    // it recorded the request first, which a parent that loads again reads,
+    // and changed no status with it.
     assert!(recorded(&parent, |e| e["delegation"]["stop"] == true).is_some());
     assert_eq!(status_of(&parent, &id), "running");
-    {
-        let owner = lock(&parent.inner);
-        let delegation = &owner.state.view.delegations[0];
-        assert!(delegation.stop_requested.is_some());
-    }
     assert_eq!(turn_ends(&child), [""; 0]);
     release(&worker);
     wait(|| recorded(&parent, |e| text(&e["message"], "tool_call_id") == "stop").is_some());
@@ -483,9 +478,8 @@ impl TwoServers {
             child,
         }
     }
-    /// Stop the parent's server and open it again, as a restart does,
-    /// with `edit` applied to each record of the parent's journal between.
-    fn restart_near(self, edit: impl Fn(&mut Value)) -> Self {
+    /// Stop the parent's server and open it again, as a restart does.
+    fn restart_near(self) -> Self {
         let Self {
             directory,
             router,
@@ -496,20 +490,9 @@ impl TwoServers {
             child,
         } = self;
         let id = id_of(&parent);
-        let path = near.path(&id);
         near.shutdown().unwrap();
         // the journal has one writer: the first session lets go of it.
         drop((parent, near));
-        let lines: Vec<String> = fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .map(|line| {
-                let mut record: Value = serde_json::from_str(line).unwrap();
-                edit(&mut record);
-                record.to_string() + "\n"
-            })
-            .collect();
-        fs::write(&path, lines.concat()).unwrap();
         let near = open_server(&directory, &router, &machines, "near");
         let parent = near.get(&id).unwrap();
         Self {
@@ -640,9 +623,8 @@ fn now_interrupts_a_remote_child_whatever_the_turn_flag_says() {
 }
 
 /// `remote` after its parent recorded a stop and sent the request, and its
-/// server went down until the grace had passed, with nothing left to end
-/// the grace.
-fn restarted_after_the_grace(remote: TwoServers) -> TwoServers {
+/// server restarted, which ended the stop call with the parent's turn.
+fn restarted_while_stopping(remote: TwoServers) -> TwoServers {
     let id = id_of(&remote.child);
     let status = status_of(&remote.parent, &id);
     remote
@@ -658,21 +640,17 @@ fn restarted_after_the_grace(remote: TwoServers) -> TwoServers {
     let turn = lock(&remote.child.inner).state.turn.clone().unwrap();
     let asked = crate::delegation::stop_request(&id, &turn);
     remote.child.submit("parent", asked).unwrap();
-    let past = (chrono::Utc::now() - chrono::TimeDelta::minutes(5)).to_rfc3339();
-    remote.restart_near(|record| {
-        if record["delegation"]["stop"] == true {
-            record["time"] = json!(past);
-        }
-    })
+    remote.restart_near()
 }
 
 #[test]
-fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
-    let remote = restarted_after_the_grace(TwoServers::new());
+fn a_parent_that_restarts_while_stopping_interrupts_the_child_once() {
+    let remote = restarted_while_stopping(TwoServers::new());
     let id = id_of(&remote.child);
     let (parent, child) = (&remote.parent, &remote.child);
     wait(|| turn_ends(child) == ["interrupted"]);
     wait(|| status_of(parent, &id) == "interrupted");
+    assert_eq!(remote.machines.5.load(Ordering::Acquire), 1);
     assert_eq!(remote.worker().requests().len(), 1);
     // the request went with the turn, and starts no other.
     let withdrawn = recorded(child, |e| {
@@ -685,71 +663,14 @@ fn a_parent_that_restarts_after_the_grace_interrupts_a_remote_child() {
 }
 
 #[test]
-fn a_restarted_parent_tries_the_interrupt_again_until_it_lands() {
-    let remote = TwoServers::new();
-    // the child's machine is out of reach for the first tries.
-    remote.machines.5.store(2, Ordering::Release);
-    let remote = restarted_after_the_grace(remote);
-    let (parent, child) = (&remote.parent, &remote.child);
-    let id = id_of(child);
-    wait(|| turn_ends(child) == ["interrupted"]);
-    wait(|| status_of(parent, &id) == "interrupted");
+fn a_parent_that_restarts_interrupts_no_child_it_did_not_stop() {
+    let remote = TwoServers::new().restart_near();
+    let id = id_of(&remote.child);
+    // the follower observes the child again, and leaves it running.
+    let worker = remote.worker();
+    release(&worker);
+    wait(|| turn_ends(&remote.child) == ["done"]);
+    wait(|| status_of(&remote.parent, &id) == "done");
     assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
-    assert_eq!(kinds(child, "turn.start").len(), 1);
-    remote.close();
-}
-
-#[test]
-fn a_stop_whose_interrupt_fails_tries_it_again() {
-    let remote = TwoServers::new();
-    let (parent, child) = (&remote.parent, &remote.child);
-    let id = id_of(child);
-    // the request is refused, then the interrupt does not reach the machine.
-    remote.machines.3.store(true, Ordering::Release);
-    remote.machines.5.store(1, Ordering::Release);
-    let failed = delegate(parent, "stop", stop(&id));
-    assert!(failed.failed);
-    assert!(
-        failed
-            .text
-            .ends_with("no machine reached; the server tries the interrupt again"),
-        "{}",
-        failed.text
-    );
-    wait(|| turn_ends(child) == ["interrupted"]);
-    wait(|| status_of(parent, &id) == "interrupted");
-    assert_eq!(remote.machines.5.load(Ordering::Acquire), 0);
-    remote.close();
-}
-
-#[test]
-fn repeated_stops_of_a_child_out_of_reach_share_one_retry() {
-    let remote = TwoServers::new();
-    let (parent, child) = (&remote.parent, &remote.child);
-    let id = id_of(child);
-    let machines = &remote.machines;
-    // the request is refused, and no interrupt reaches the machine.
-    machines.3.store(true, Ordering::Release);
-    machines.5.store(usize::MAX, Ordering::Release);
-    thread::scope(|scope| {
-        let stops: Vec<_> = (0..16)
-            .map(|_| scope.spawn(|| delegate(parent, "stop", stop(&id))))
-            .collect();
-        for stopping in stops {
-            assert!(stopping.join().unwrap().failed);
-        }
-    });
-    let tried = machines.6.load(Ordering::Acquire);
-    assert_eq!(tried, 16);
-    // one retry tries after 250 ms, then 500 ms and 1 s later, alone: 16
-    // would try 16 at a time.
-    wait(|| machines.6.load(Ordering::Acquire) >= tried + 3);
-    assert_eq!(machines.6.load(Ordering::Acquire), tried + 3);
-    assert_eq!(lock(&parent.stops).len(), 1);
-    // reached again, the child is stopped, and the retry ends.
-    machines.5.store(0, Ordering::Release);
-    wait(|| turn_ends(child) == ["interrupted"]);
-    wait(|| status_of(parent, &id) == "interrupted");
-    wait(|| lock(&parent.stops).is_empty());
     remote.close();
 }

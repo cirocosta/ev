@@ -355,43 +355,23 @@ fn a_compaction_request_leaves_paused_delegations_paused() {
 }
 
 #[test]
-fn a_stop_request_changes_nothing_an_older_reader_folds() {
-    let (mut t, child) = setup();
-    let (mut old, _) = setup();
+fn a_stop_marker_folds_as_the_same_update_without_it() {
+    let (mut marked, child) = setup();
+    let (mut plain, _) = setup();
+    let update = json!({"action":"update","child":child,"status":"unreachable","text":"offline"});
+    for t in [&mut marked, &mut plain] {
+        apply(t, "delegation", update.clone());
+    }
+    // a stop records it on an update that repeats the status and text; the
+    // session reads the marker from its journal, and every fold ignores it.
+    let mut stop = update;
+    stop["stop"] = json!(true);
+    apply(&mut marked, "delegation", stop);
     apply(
-        &mut t,
+        &mut plain,
         "delegation",
         json!({"action":"update","child":child,"status":"unreachable","text":"offline"}),
     );
-    assert_eq!(t.state.delegations[0].stop_requested, None);
-    let stop = json!({"action":"update","child":child,"status":"unreachable","text":"offline","stop":true});
-    apply(&mut t, "delegation", stop.clone());
-    let delegation = &t.state.delegations[0];
-    assert_eq!(
-        delegation.stop_requested,
-        Some("2026-10-18T10:00:00Z".parse().unwrap())
-    );
-    assert_eq!(
-        (delegation.status.as_str(), delegation.text.as_str()),
-        ("unreachable", "offline")
-    );
-    // a reader older than the field sees an update to the same status.
-    apply(
-        &mut old,
-        "delegation",
-        json!({"action":"update","child":child,"status":"unreachable","text":"offline"}),
-    );
-    let mut without = stop;
-    without.as_object_mut().unwrap().remove("stop");
-    apply(&mut old, "delegation", without);
-    let mut folded = t.state.delegations[0].clone();
-    folded.stop_requested = None;
-    assert_eq!(folded, old.state.delegations[0]);
-    // the request is kept as the child goes on, until its task ends.
-    apply(
-        &mut t,
-        "delegation",
-        json!({"action":"update","child":child,"status":"interrupted","text":""}),
-    );
-    assert!(t.state.delegations[0].terminal());
+    assert_eq!(marked.state.delegations, plain.state.delegations);
+    assert_eq!(marked.state.delegations[0].status, "unreachable");
 }

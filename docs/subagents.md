@@ -172,16 +172,12 @@ time, and is interrupted.
 
 The parent records the request in its journal before it sends it. If
 the parent's server restarts during the 30 seconds, the stop call ends
-with the parent's turn. Once the server loads the parent again, it still
-interrupts the child when 30 seconds have passed since the request,
-unless the child's task ended first.
-
-An interrupt that does not reach the child, as for a machine out of
-reach, is tried again after 250 ms, then after twice as long each time,
-up to 5 seconds, until it lands, the child's task ends, or the parent
-unloads. A child has one such retry, however many stops ask for it. The stop call that saw it fail ends with its error and `the
-server tries the interrupt again`. A stop with `now: true` records
-nothing, and is not tried again.
+with the parent's turn, and there is no grace left to wait for. Once the
+server loads the parent again and reaches a child on another machine
+that it asked to stop, and whose task has not ended, it interrupts that
+child once. If that interrupt fails, the server logs the error and does
+not try again. A child on the same machine needs no interrupt: the
+restart ended its turn.
 
 `now: true` skips the request and interrupts at once. Use it for a child
 that must not run another step. Interrupting the parent's turn during
