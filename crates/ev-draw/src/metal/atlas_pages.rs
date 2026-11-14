@@ -8,8 +8,17 @@
 //! new slices first without the blit overwriting them. A fixed array of
 //! separate textures never copies: a new page is one more texture. The
 //! cost is a hard limit of `MAX_PAGES` pages per kind (64 MiB of masks and
-//! 256 MiB of color at 2048 pixels); glyphs on later pages draw nothing.
+//! 256 MiB of color at 2048 pixels). The atlas never goes past its own page
+//! limit (it starts a new epoch instead), and the renderer refuses an atlas
+//! whose limit exceeds `MAX_PAGES`, so no glyph can land on an unbound page.
 //! Unused slots hold a 1x1 texture so every binding is valid.
+//!
+//! A new atlas epoch (`AtlasUpdates::reset`) drops every page texture and
+//! the entry table and makes fresh ones. A frame in flight keeps the old
+//! ones alive through its command buffer and draws what it was built with.
+//! The table covers slot ids `base..base + count`; the vertex stage draws
+//! nothing for an id outside that range, which is how a chunk from an
+//! earlier epoch (ids below `base`) draws no glyphs.
 //!
 //! Uploads use `replaceRegion` on shared textures, which copies at call
 //! time, so pixels land before the frame's command buffer is committed.
@@ -56,6 +65,8 @@ pub(super) struct AtlasPages {
     bound: [TexturePtr; 2 * MAX_PAGES],
     entries: Mapped,
     entry_count: usize,
+    /// The slot id of the table's first entry.
+    base: u32,
     masks: u16,
     colors: u16,
 }
@@ -108,14 +119,47 @@ impl AtlasPages {
             bound,
             entries: Mapped::new(device, FIRST_ENTRIES * ENTRY_BYTES, "the atlas slot table")?,
             entry_count: 0,
+            base: 0,
             masks: 0,
             colors: 0,
         })
     }
 
+    /// Starts over for a new atlas epoch: placeholders in every binding,
+    /// no pages, an empty table.
+    fn reset(&mut self) -> Result<(), MetalError> {
+        self.pages.clear();
+        self.textures.truncate(2);
+        let masks = &raw const *self.textures[0];
+        let colors = &raw const *self.textures[1];
+        for (i, slot) in self.bound.iter_mut().enumerate() {
+            *slot = if i < COLOR_BASE { masks } else { colors };
+        }
+        self.masks = 0;
+        self.colors = 0;
+        // frames in flight keep the old table alive
+        self.entries = Mapped::new(&self.device, FIRST_ENTRIES * ENTRY_BYTES, "the slot table")?;
+        self.entry_count = 0;
+        Ok(())
+    }
+
+    /// The first slot id the table covers.
+    pub(super) fn slot_base(&self) -> u32 {
+        self.base
+    }
+
+    /// How many slot ids from `slot_base` the table covers.
+    pub(super) fn slot_count(&self) -> u32 {
+        u32::try_from(self.entry_count).unwrap_or(u32::MAX)
+    }
+
     /// Creates new pages, copies dirty rectangles, and records new slot
     /// entries. Returns the number of page pixels uploaded.
     pub(super) fn apply(&mut self, updates: &AtlasUpdates) -> Result<(), MetalError> {
+        if updates.reset {
+            self.reset()?;
+        }
+        self.base = updates.slot_base;
         for page in &updates.new_pages {
             self.add_page(page.kind, usize::from(page.size))?;
         }
@@ -159,7 +203,10 @@ impl AtlasPages {
             }
         }
         for (slot, entry) in &updates.entries {
-            self.set_entry(slot.0 as usize, *entry)?;
+            let Some(index) = slot.0.checked_sub(self.base) else {
+                continue;
+            };
+            self.set_entry(index as usize, *entry)?;
         }
         Ok(())
     }
@@ -171,8 +218,10 @@ impl AtlasPages {
             (&mut self.masks, MTLPixelFormat::R8Unorm, 0)
         };
         if usize::from(*count) >= MAX_PAGES {
-            self.pages.push(PageRef { kind, layer: None });
-            return Ok(());
+            // the atlas is held to the same limit, so this is a bug
+            return Err(MetalError::new(format!(
+                "the atlas opened a page past the {MAX_PAGES} the renderer binds per kind"
+            )));
         }
         let layer = *count;
         let page = texture(&self.device, format, size, "an atlas page")?;

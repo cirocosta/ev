@@ -48,13 +48,18 @@ pub struct Env {
 
 /// `None` (with a message) when the machine has no Metal device.
 pub fn env(block_capacity: u32, atlas_page: u16) -> Option<Env> {
+    env_with_page_limit(block_capacity, atlas_page, 16)
+}
+
+/// Like [`env`], with at most `max_pages` atlas pages per kind.
+pub fn env_with_page_limit(block_capacity: u32, atlas_page: u16, max_pages: u16) -> Option<Env> {
     let Some(device) = MetalRenderer::system_device() else {
         eprintln!("skipped: no Metal device on this machine");
         return None;
     };
     let blocks = Arc::new(MetalBlocks::new(device.clone()));
     let arena = Arena::new(blocks.clone(), block_capacity);
-    let atlas = Atlas::new(atlas_page);
+    let atlas = Atlas::with_page_limit(atlas_page, max_pages);
     let renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
         .unwrap_or_else(|e| panic!("renderer: {e}"));
     Some(Env {
