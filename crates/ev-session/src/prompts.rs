@@ -682,6 +682,14 @@ mod tests {
                 }
             }
         }
+        // a child is sent the stop request whatever its request offers,
+        // and the text quotes nothing: no word of it may be a tool's name.
+        let request = crate::delegation::STOP_REQUEST;
+        for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if registry.contains(word) {
+                named.push(format!("the stop request names {word}"));
+            }
+        }
         assert!(
             named.is_empty(),
             "the prompt names a tool the request lacks:\n{}",

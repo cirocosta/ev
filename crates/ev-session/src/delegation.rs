@@ -30,6 +30,9 @@ pub(crate) const REPORT_CAP: usize = 64 << 10;
 const NOT_OWNED: &str = "session is not an owned delegation";
 const DELIVERY: &str = "results are delivered automatically at a safe turn boundary";
 const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
+/// What a stop sends the child, as steering input. It names no tool, so
+/// it holds whatever the child is offered.
+pub(crate) const STOP_REQUEST: &str = "Stop request from your parent session: stop now and start nothing new. End this turn with a short report of what is done, what is not, and where the work is.";
 
 impl Session {
     pub(crate) fn manager(&self) -> Result<Manager> {
@@ -384,6 +387,20 @@ fn wait_result<'a>(
 }
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
+}
+/// The id of the stop request of `child`: one for a child, so a stop sent
+/// again is the same input.
+pub(crate) fn stop_id(child: &str) -> String {
+    derive(&format!("{child}/stop"))
+}
+/// The steering input that asks `child` to stop and report.
+pub(crate) fn stop_request(child: &str) -> Input {
+    Input {
+        id: stop_id(child),
+        text: STOP_REQUEST.into(),
+        mode: "steer".into(),
+        ..Default::default()
+    }
 }
 fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolResult {
     ev_tools::ToolResult {
