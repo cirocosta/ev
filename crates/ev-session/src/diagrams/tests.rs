@@ -5,24 +5,31 @@ use ev_protocol::model::{Message, ToolCall};
 use ev_provider::{Error, Progress, Provider, Request, Response};
 use std::{collections::VecDeque, path::PathBuf, sync::Mutex};
 
-struct Script(Mutex<VecDeque<std::result::Result<Response, Error>>>);
+/// Answers in order and keeps the instructions of each request.
+struct Script(
+    Mutex<VecDeque<std::result::Result<Response, Error>>>,
+    Mutex<Vec<String>>,
+);
 impl Script {
     fn messages(messages: Vec<Message>) -> Self {
-        Self(Mutex::new(
-            messages
-                .into_iter()
-                .map(|message| {
-                    Ok(Response {
-                        message,
-                        usage: Usage {
-                            output_tokens: 3,
+        Self(
+            Mutex::new(
+                messages
+                    .into_iter()
+                    .map(|message| {
+                        Ok(Response {
+                            message,
+                            usage: Usage {
+                                output_tokens: 3,
+                                ..Default::default()
+                            },
                             ..Default::default()
-                        },
-                        ..Default::default()
+                        })
                     })
-                })
-                .collect(),
-        ))
+                    .collect(),
+            ),
+            Mutex::default(),
+        )
     }
 }
 impl Provider for Script {
@@ -44,6 +51,7 @@ impl Provider for Script {
                 .iter()
                 .any(|message| message.text.starts_with("[harness diagram repair]"))
         );
+        lock(&self.1).push(request.instructions.clone());
         lock(&self.0)
             .pop_front()
             .expect("unexpected repair request")
@@ -53,7 +61,6 @@ struct Fixture {
     root: PathBuf,
     manager: Manager,
     session: Arc<Session>,
-    tools: ev_tools::ToolSet,
     settings: Settings,
     seq: u64,
 }
@@ -118,12 +125,10 @@ impl Fixture {
         let seq = session
             .record_with_sequence(json!({"role":"assistant","text":markdown}))
             .unwrap();
-        let tools = ev_tools::ToolSet::new(root.clone(), std::collections::BTreeMap::default());
         Self {
             root,
             manager,
             session,
-            tools,
             settings,
             seq,
         }
@@ -132,7 +137,6 @@ impl Fixture {
         self.session.repair_diagrams(
             provider,
             &self.settings,
-            &self.tools,
             self.seq,
             markdown,
             &AtomicBool::new(false),
@@ -189,13 +193,25 @@ fn invalid_visual_records_tool_free_repair_and_exact_replacement_reference() {
             .iter()
             .any(|event| event["seq"] == replacement && event["message"]["text"] == VALID)
     );
-    assert!(
-        fixture
-            .session
-            .events()
-            .iter()
-            .any(|event| event["prompt"]["scope"] == "diagram")
-    );
+    // a repair offers no tool, so its prompt instructs about none; the
+    // rules for visuals stay.
+    let dispatched = lock(&script.1);
+    let [instructions] = dispatched.as_slice() else {
+        panic!("{} repair requests", dispatched.len());
+    };
+    let turn = fixture
+        .session
+        .request(&fixture.settings, &fixture.session.toolset());
+    assert!(turn.instructions.contains("Code mode:"));
+    assert!(!instructions.contains("Code mode:"), "{instructions}");
+    for tool in &turn.tools {
+        let named = format!("`{}`", tool.name);
+        assert!(!instructions.contains(&named), "{named}: {instructions}");
+    }
+    assert!(instructions.contains("## Visual explanations"));
+    assert!(fixture.session.events().iter().any(|event| {
+        event["prompt"]["scope"] == "diagram" && event["prompt"]["instructions"] == **instructions
+    }));
 }
 #[test]
 fn unexpected_tool_calls_are_rejected_and_never_retained() {
@@ -243,7 +259,6 @@ fn valid_visual_and_cancelled_work_make_no_provider_calls() {
         .repair_diagrams(
             &script,
             &fixture.settings,
-            &fixture.tools,
             fixture.seq,
             INVALID,
             &AtomicBool::new(true),
@@ -259,13 +274,16 @@ fn stale_original_hash_is_rejected_before_model_and_partial_usage_is_preserved()
             .repair(&Script::messages(vec![]), "```svg\n<different>\n```")
             .is_err()
     );
-    let script = Script(Mutex::new(VecDeque::from([Err(Error::Partial {
-        usage: Usage {
-            output_tokens: 9,
-            ..Default::default()
-        },
-        source: Box::new(Error::Transport("fixture failure".into())),
-    })])));
+    let script = Script(
+        Mutex::new(VecDeque::from([Err(Error::Partial {
+            usage: Usage {
+                output_tokens: 9,
+                ..Default::default()
+            },
+            source: Box::new(Error::Transport("fixture failure".into())),
+        })])),
+        Mutex::default(),
+    );
     let usage = fixture.repair(&script, INVALID).unwrap();
     assert_eq!(usage.output_tokens, 9);
     assert_eq!(fixture.outcomes().last().unwrap()["status"], "unavailable");
@@ -291,7 +309,6 @@ fn stopped_batch_does_not_restart_on_a_new_answer_in_the_same_turn() {
         .repair_diagrams(
             &Script::messages(vec![]),
             &fixture.settings,
-            &fixture.tools,
             seq,
             next,
             &AtomicBool::new(false),
@@ -333,7 +350,6 @@ fn steering_cancels_a_blocked_repair_without_cancelling_the_main_turn() {
             fixture.session.repair_diagrams(
                 &Blocking(entered),
                 &fixture.settings,
-                &fixture.tools,
                 fixture.seq,
                 INVALID,
                 &main_cancel,

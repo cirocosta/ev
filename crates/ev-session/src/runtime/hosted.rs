@@ -91,7 +91,7 @@ impl Session {
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
-            let request = self.request_for(settings, None, None);
+            let request = self.request_for(settings, super::Offer::Hosted, None);
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
@@ -166,7 +166,8 @@ mod tests {
                 )
                 .unwrap();
         }
-        let request = session.request_for(&Settings::default(), None, None);
+        let request =
+            session.request_for(&Settings::default(), crate::runtime::Offer::Hosted, None);
         assert!(request.instructions.contains("historical harness notice"));
         assert!(request.instructions.contains("Claude Code provides"));
         assert_eq!(request.messages.len(), 1);

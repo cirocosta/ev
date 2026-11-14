@@ -18,7 +18,6 @@ impl Session {
         self: &Arc<Self>,
         provider: &dyn ev_provider::Provider,
         settings: &Settings,
-        tools: &ev_tools::ToolSet,
         message_seq: u64,
         markdown: &str,
         cancel: &AtomicBool,
@@ -87,8 +86,8 @@ impl Session {
                     attempt += 1;
                     let mut repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":block.index,"language":block.language,"attempt":attempt,"status":"requested","source":source,"diagnostic":clip(&diagnostic,4096)});
                     self.repair_event(repair.clone())?;
-                    let mut request = self.request(settings, tools);
-                    request.tools.clear();
+                    // a repair offers no tool, and its prompt instructs about none.
+                    let mut request = self.request_without_tools(settings);
                     request.single_attempt = true;
                     request.max_output_tokens = Some(4096);
                     self.capture_prompt(&request, "diagram")?;

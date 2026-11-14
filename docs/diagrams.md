@@ -226,7 +226,9 @@ an error,
 [diagrams.rs](../crates/ev-session/src/diagrams.rs) asks the model for a
 replacement. It records a `diagram.repair` event with the status
 `requested`, the source, and the diagnostic, then sends a request with no
-tools and at most 4,096 output tokens. The reply must be exactly one
+tools and at most 4,096 output tokens. Its
+[system prompt](context.md#the-system-prompt) leaves out the text about
+tools. The reply must be exactly one
 closed fence in the same language that validates. The outcome is another
 `diagram.repair` event with the status `corrected`, `stopped`, or
 `unavailable`. The reply is recorded as a new assistant `message`; the
