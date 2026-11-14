@@ -63,9 +63,10 @@ lists its `subscribers` by `id`, with a `passive` flag and their own
 `fanout`, where `removed` is 1 once the session removed it. Clients
 ignore fields they do not know, and a missing field reads as empty.
 
-`requests` lists `{"route", "time"}` objects: one per route that has
-served a request, in the order of `table()`, named by method and the
-router's pattern, such as `GET /v1/sessions/{}`, never by the raw path.
+`requests` is a list of `{"route", "time"}` objects, each `time` a
+histogram: one per route that has served a request, in route table
+order, named by method and the router's pattern, such as
+`GET /v1/sessions/{}`, never by the raw path.
 The last, `other`, holds requests no route matched: an unknown path, a
 wrong method, or a caller refused before routing. Each time starts when
 the server has the request head, before it reads the body, and ends
