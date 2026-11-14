@@ -1317,6 +1317,9 @@ struct Inner {
     thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
     compaction_failed: bool,
+    /// The connection whose missing API key failed the running turn: its
+    /// worker notes it, and the turn's end records it.
+    missing_key: Option<String>,
     /// The open turn carries out a compaction request, so its worker
     /// compacts once and asks the model nothing. It lasts until the turn
     /// ends, so a second request meanwhile is refused.
@@ -1479,6 +1482,7 @@ impl Session {
                 thinking: None,
                 recovery_usage: ev_protocol::model::Usage::default(),
                 compaction_failed: false,
+                missing_key: None,
                 compact_turn: false,
                 activity: String::new(),
                 decision: None,

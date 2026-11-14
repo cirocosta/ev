@@ -242,6 +242,8 @@ impl Session {
                 owner.recovery_usage = usage;
             }
         }
+        // a turn that another path ends must not inherit this worker's note.
+        owner.missing_key = None;
         owner.state.has_pod()
     }
     /// Copy a pod's files back after a turn.
@@ -644,7 +646,12 @@ impl Session {
             |factory| factory.provider(settings),
         ) {
             Ok(provider) => provider,
-            Err(error) => return (Usage::default(), Some(error.to_string())),
+            Err(error) => {
+                if let ev_provider::Error::MissingKey { connection, .. } = &error {
+                    lock(&self.inner).missing_key = Some(connection.clone());
+                }
+                return (Usage::default(), Some(error.to_string()));
+            }
         };
         let tools = self.toolset();
         tools.begin_turn();
@@ -1690,17 +1697,27 @@ impl Session {
         }
         // input sent during the compaction would clear this pause had it
         // arrived a moment later, and nothing else would start it.
-        let reason =
-            if std::mem::take(&mut owner.compaction_failed) && owner.state.queue().is_empty() {
-                "compaction"
-            } else {
-                ""
-            };
+        let compaction =
+            std::mem::take(&mut owner.compaction_failed) && owner.state.queue().is_empty();
+        // an interrupt may end the turn after its worker noted the missing
+        // key: that end is not the failure's.
+        let connection = owner.missing_key.take().filter(|_| status == "error");
+        let reason = if compaction {
+            "compaction"
+        } else if connection.is_some() {
+            "credentials"
+        } else {
+            ""
+        };
+        let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage});
+        if let Some(connection) = connection {
+            end["connection"] = connection.into();
+        }
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage}),
+            end,
             AppendClass::Finalization,
         )
     }
