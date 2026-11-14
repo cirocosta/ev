@@ -1772,7 +1772,10 @@ fn close_waits_for_the_in_flight_chord_and_drops_the_backend() {
     world.lock().unwrap().chord_block = true;
     let computer = Arc::new(Mutex::new(computer));
     let cancelled = Arc::new(AtomicBool::new(false));
-    let returned = Arc::new(Mutex::new(None::<Instant>));
+    // set under the tool mutex, so the next holder reads whether the chord
+    // returned before it. a time stamped after the unlock says nothing: the
+    // scheduler can run close() between the unlock and the stamp.
+    let returned = Arc::new(AtomicBool::new(false));
     let worker = {
         let computer = Arc::clone(&computer);
         let cancelled = Arc::clone(&cancelled);
@@ -1783,15 +1786,12 @@ fn close_waits_for_the_in_flight_chord_and_drops_the_backend() {
                 cancelled: &cancelled,
                 deadline: request.deadline(),
             };
-            let observation = {
-                let mut computer = computer.lock().unwrap();
-                let observation = computer.execute(&request, &cx);
-                // the chord's CANCELLED failure must not drop the backend:
-                // only the later close() does.
-                assert!(computer.is_open(), "the chord dropped the backend");
-                observation
-            };
-            *returned.lock().unwrap() = Some(Instant::now());
+            let mut computer = computer.lock().unwrap();
+            let observation = computer.execute(&request, &cx);
+            // the chord's CANCELLED failure must not drop the backend:
+            // only the later close() does.
+            assert!(computer.is_open(), "the chord dropped the backend");
+            returned.store(true, Ordering::Release);
             observation
         })
     };
@@ -1813,31 +1813,41 @@ fn close_waits_for_the_in_flight_chord_and_drops_the_backend() {
         computer.try_lock(),
         Err(std::sync::TryLockError::WouldBlock)
     ));
+    // only the cancel ends the blocked post, so close() is asked for while
+    // the chord is in flight.
+    assert!(
+        !returned.load(Ordering::Acquire),
+        "the chord returned before its cancel"
+    );
     cancelled.store(true, Ordering::Release);
-    let began = Instant::now();
-    computer.lock().unwrap().close();
-    let acquired = Instant::now();
+    {
+        let mut computer = computer.lock().unwrap();
+        assert!(
+            returned.load(Ordering::Acquire),
+            "close() acquired the mutex before the chord returned"
+        );
+        // read out first: a failure under the world lock would poison it
+        // for the backend's drop.
+        let (released, dropped) = {
+            let world = world.lock().unwrap();
+            (world.released.clone(), world.dropped)
+        };
+        assert_eq!(
+            released,
+            vec![55],
+            "the held cmd key-up release ran before close() acquired the mutex"
+        );
+        assert_eq!(dropped, 0, "the backend was dropped before close()");
+        computer.close();
+    }
     let observation = worker.join().unwrap();
-    let returned_at = returned.lock().unwrap().expect("the chord returned");
-    assert!(
-        began < returned_at,
-        "close() started while the chord was in flight"
-    );
-    assert!(
-        acquired >= returned_at,
-        "close() acquired the mutex before the chord returned"
-    );
     let envelope: Value = serde_json::from_str(&observation.text).unwrap();
     assert_eq!(envelope["error"]["code"], "CANCELLED");
     assert_eq!(envelope["error"]["delivery"], "uncertain");
     assert_eq!(envelope["error"]["posts_delivered"], 1);
     let world = world.lock().unwrap();
     assert_eq!(world.posts, 2, "one post landed, one was interrupted");
-    assert_eq!(
-        world.released,
-        vec![55],
-        "the held cmd key-up release ran before close returned"
-    );
+    assert_eq!(world.released, vec![55], "the release ran exactly once");
     assert_eq!(world.dropped, 1, "close() dropped the backend exactly once");
     assert!(!computer.lock().unwrap().is_open());
 }
