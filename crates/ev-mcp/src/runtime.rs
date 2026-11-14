@@ -1221,12 +1221,12 @@ done
         let (dir, config) = fixture();
         let server = counted_server(dir.path());
         let script = dir.path().join("server.sh");
-        // after its first call the tool changes, and the first listing
-        // after that gets no reply.
+        // at its first call the tool changes, and the first listing after
+        // that gets no reply.
         let body = fs::read_to_string(&script).unwrap()
             .replace(
-                r#""isError":false}}\n' "$id" ;;"#,
-                r#""isError":false}}\n' "$id"; printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1 ;;"#,
+                "*'\"method\":\"tools/call\"'*) printf",
+                r#"*'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1; printf"#,
             )
             .replace(
                 "*'\"method\":\"tools/list\"'*) echo >> ",
@@ -1240,8 +1240,8 @@ done
         let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
         let spec = manager.select("local", "echo", &off).unwrap();
         manager.definitions();
+        // the server said its list changed before this reply.
         manager.call(&spec.name, &json!({}), &off).unwrap();
-        thread::sleep(Duration::from_millis(100));
         let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(error.to_string().contains("timed out"), "{error}");
         // the list the server said changed is not trusted for the next call.
@@ -1305,11 +1305,11 @@ done
         let (dir, config) = fixture();
         let server = counted_server(dir.path());
         let script = dir.path().join("server.sh");
-        // after its first call, the server changes the tool and says so.
+        // at its first call, the server changes the tool and says so.
         let body = fs::read_to_string(&script).unwrap()
             .replace(
-                r#""isError":false}}\n' "$id" ;;"#,
-                r#""isError":false}}\n' "$id"; printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1 ;;"#,
+                "*'\"method\":\"tools/call\"'*) printf",
+                r#"*'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1; printf"#,
             )
             .replace("Echo useful text", r#"Echo '"${changed:+changed }"'text"#);
         assert!(body.contains("changed=1"));
@@ -1319,9 +1319,9 @@ done
         let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
         let spec = manager.select("local", "echo", &off).unwrap();
         manager.definitions();
+        // the server said its list changed before this reply.
         manager.call(&spec.name, &json!({}), &off).unwrap();
         assert_eq!(lines(&dir.path().join("lists")).len(), 1);
-        thread::sleep(Duration::from_millis(100));
         let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(error.to_string().contains("schema changed"), "{error}");
         assert_eq!(lines(&dir.path().join("lists")).len(), 2);
