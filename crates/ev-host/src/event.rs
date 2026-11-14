@@ -1,22 +1,24 @@
 //! The events a window delivers. They own their data and carry no OS
-//! type; the one platform payload, a frame's drawable, hides behind an
-//! opaque handle that the platform module knows how to open.
+//! type, so portable code can build, match and fake every one.
 
-use std::any::Any;
-use std::fmt;
 use std::path::PathBuf;
-use std::rc::Rc;
 
+use crate::code;
 use crate::keys::{Key, Modifiers};
 use crate::types::{Appearance, Time};
 
 /// One event for one window.
+///
+/// Input events (`Pointer`, `Scroll`, `Key`, `Text`) carry the time the OS
+/// stamped them with, in the timebase of `Host::now`, so a toolkit can
+/// measure from input to the frame that shows it. [`Event::time`] reads it.
 #[derive(Clone, Debug)]
 pub enum Event {
     /// Draw now.
     Frame(FrameTime),
     /// The content size or the scale changed. Delivered synchronously, also
-    /// during a live resize.
+    /// during a live resize, and followed at once by a
+    /// [`FrameKind::Resize`] frame.
     Resized {
         /// Content size in logical pixels.
         size: (f32, f32),
@@ -27,10 +29,11 @@ pub enum Event {
     Pointer(Pointer),
     /// A scroll wheel or trackpad delta. Never coalesced or dropped.
     Scroll(Scroll),
-    /// A key went down or up.
+    /// A key went down or up. Every delivered down has an up, unless the
+    /// window loses focus first: then `Focus(false)` stands for the ups.
     Key(KeyEvent),
-    /// The input method produced or changed text.
-    Text(TextEvent),
+    /// The input method produced or changed text, and when.
+    Text(TextEvent, Time),
     /// The window gained or lost key focus.
     Focus(bool),
     /// The system appearance changed.
@@ -56,64 +59,75 @@ pub enum Event {
     CloseRequested,
 }
 
+impl Event {
+    /// The OS timestamp of an input event; `None` for the rest.
+    pub fn time(&self) -> Option<Time> {
+        match self {
+            Event::Pointer(p) => Some(p.time),
+            Event::Scroll(s) => Some(s.time),
+            Event::Key(k) => Some(k.time),
+            Event::Text(_, time) => Some(*time),
+            _ => None,
+        }
+    }
+}
+
+/// Why a frame is delivered, and so what the renderer must do with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FrameKind {
+    /// The display clock asked for it, about one refresh before `target`
+    /// (or `Window` options' `frame_lead` before it). Acquire the drawable
+    /// late, draw, and present it normally.
+    Clock,
+    /// A frame was requested while the clock was idle, so it comes at
+    /// once, as soon as the running callback and the events queued behind
+    /// it are done. `target` is an estimate of the next refresh. Present it
+    /// normally.
+    Immediate,
+    /// The window changed size or scale, and the host delivers the frame
+    /// from inside the `AppKit` resize callback with the layer's
+    /// `presentsWithTransaction` set. The renderer must draw at the size of
+    /// the latest `Resized`, `commit` the command buffer, call
+    /// `waitUntilScheduled`, and then call `present` on the drawable itself
+    /// (not `presentDrawable` on the command buffer), so that the new
+    /// frame and the new window edge reach the screen in one transaction.
+    /// Presenting any other way makes the content lag the edge or flicker.
+    /// The host sets the flag again to false when the resize ends.
+    Resize,
+}
+
 /// Timing of one frame. Times share the timebase of `Host::now`.
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTime {
     /// When the callback began.
     pub now: Time,
-    /// When this frame will be on screen.
+    /// When the next refresh happens: the display link's target timestamp.
+    /// A frame committed in time is on screen then. An estimate for
+    /// `Immediate` and `Resize` frames.
     pub target: Time,
-    /// When the frame's commands should be committed to make `target`. On
-    /// macOS this is much earlier than `target`: the display pipeline
-    /// takes several refreshes after the deadline. Equal to `target` when
-    /// the host has no better answer.
-    pub deadline: Time,
-    /// The refresh interval in nanoseconds.
+    /// The display's refresh interval in nanoseconds, as the link or the
+    /// screen reports it; it follows the window to another screen.
     pub interval: u64,
-    drawable: Option<Rc<dyn Any>>,
+    /// Why this frame comes.
+    pub kind: FrameKind,
 }
 
 impl FrameTime {
-    /// A frame with no platform payload.
+    /// A clock frame.
     pub fn new(now: Time, target: Time, interval: u64) -> Self {
         Self {
             now,
             target,
-            deadline: target,
             interval,
-            drawable: None,
+            kind: FrameKind::Clock,
         }
     }
 
-    /// Sets the commit deadline when it differs from `target`.
+    /// The same frame with another kind.
     #[must_use]
-    pub fn with_deadline(mut self, deadline: Time) -> Self {
-        self.deadline = deadline;
+    pub fn with_kind(mut self, kind: FrameKind) -> Self {
+        self.kind = kind;
         self
-    }
-
-    /// Attaches the platform's drawable, opaque to portable code.
-    #[must_use]
-    pub fn with_drawable(mut self, drawable: Rc<dyn Any>) -> Self {
-        self.drawable = Some(drawable);
-        self
-    }
-
-    /// The platform payload, for the platform module to downcast.
-    pub fn drawable(&self) -> Option<&Rc<dyn Any>> {
-        self.drawable.as_ref()
-    }
-}
-
-impl fmt::Debug for FrameTime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FrameTime")
-            .field("now", &self.now)
-            .field("target", &self.target)
-            .field("deadline", &self.deadline)
-            .field("interval", &self.interval)
-            .field("drawable", &self.drawable.is_some())
-            .finish()
     }
 }
 
@@ -157,6 +171,51 @@ pub struct Pointer {
     pub clicks: u8,
     /// Modifiers down.
     pub modifiers: Modifiers,
+    /// When the OS stamped the event.
+    pub time: Time,
+}
+
+impl Pointer {
+    /// A pointer event with no button, no clicks, no modifiers and time
+    /// zero; the `with_` methods set the rest.
+    pub fn new(kind: PointerKind, position: (f32, f32)) -> Self {
+        Self {
+            kind,
+            position,
+            button: None,
+            clicks: 0,
+            modifiers: Modifiers::NONE,
+            time: Time::default(),
+        }
+    }
+
+    /// Sets the button.
+    #[must_use]
+    pub fn with_button(mut self, button: Button) -> Self {
+        self.button = Some(button);
+        self
+    }
+
+    /// Sets the click count.
+    #[must_use]
+    pub fn with_clicks(mut self, clicks: u8) -> Self {
+        self.clicks = clicks;
+        self
+    }
+
+    /// Sets the modifiers.
+    #[must_use]
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    /// Sets the timestamp.
+    #[must_use]
+    pub fn with_time(mut self, time: Time) -> Self {
+        self.time = time;
+        self
+    }
 }
 
 /// The unit of a scroll delta.
@@ -173,12 +232,18 @@ pub enum ScrollUnit {
 pub enum ScrollPhase {
     /// A wheel: no gesture.
     None,
+    /// Fingers rest on the trackpad and may start a scroll; the event has
+    /// no delta. A toolkit can use it to stop a running momentum.
+    MayBegin,
     /// Fingers touched down and began to move.
     Began,
     /// Fingers are moving.
     Changed,
     /// Fingers lifted.
     Ended,
+    /// The system cancelled the gesture, for example because the window
+    /// lost focus. Treat it as an end that did not finish.
+    Cancelled,
     /// Momentum began after the fingers lifted.
     MomentumBegan,
     /// Momentum continues.
@@ -201,6 +266,55 @@ pub struct Scroll {
     pub position: (f32, f32),
     /// Modifiers down.
     pub modifiers: Modifiers,
+    /// The user's natural-scrolling setting flipped `delta` relative to
+    /// the device's own direction (`isDirectionInvertedFromDevice`).
+    pub inverted: bool,
+    /// When the OS stamped the event.
+    pub time: Time,
+}
+
+impl Scroll {
+    /// A wheel scroll at the origin, with no modifiers, not inverted, at
+    /// time zero; the `with_` methods set the rest.
+    pub fn new(delta: (f32, f32), unit: ScrollUnit) -> Self {
+        Self {
+            delta,
+            unit,
+            phase: ScrollPhase::None,
+            position: (0.0, 0.0),
+            modifiers: Modifiers::NONE,
+            inverted: false,
+            time: Time::default(),
+        }
+    }
+
+    /// Sets the gesture phase.
+    #[must_use]
+    pub fn with_phase(mut self, phase: ScrollPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    /// Sets the pointer position.
+    #[must_use]
+    pub fn with_position(mut self, position: (f32, f32)) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Sets the modifiers.
+    #[must_use]
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    /// Sets the timestamp.
+    #[must_use]
+    pub fn with_time(mut self, time: Time) -> Self {
+        self.time = time;
+        self
+    }
 }
 
 /// Whether a key went down or up.
@@ -219,6 +333,10 @@ pub struct KeyEvent {
     pub state: KeyState,
     /// Which key.
     pub key: Key,
+    /// The hardware key code, which does not depend on the layout: match
+    /// it against the constants in [`code`](crate::code) for shortcuts that
+    /// must work on any layout. `code::UNKNOWN` when not known.
+    pub code: u16,
     /// Modifiers down.
     pub modifiers: Modifiers,
     /// The press came from auto-repeat.
@@ -227,6 +345,59 @@ pub struct KeyEvent {
     /// and no command modifier is down. A key that composition consumed
     /// arrives as `Event::Text` instead and has no `Key` event.
     pub text: Option<String>,
+    /// When the OS stamped the event.
+    pub time: Time,
+}
+
+impl KeyEvent {
+    /// A key event with no code, no modifiers, no text, no repeat and time
+    /// zero; the `with_` methods set the rest.
+    pub fn new(state: KeyState, key: Key) -> Self {
+        Self {
+            state,
+            key,
+            code: code::UNKNOWN,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+            text: None,
+            time: Time::default(),
+        }
+    }
+
+    /// Sets the hardware code.
+    #[must_use]
+    pub fn with_code(mut self, code: u16) -> Self {
+        self.code = code;
+        self
+    }
+
+    /// Sets the modifiers.
+    #[must_use]
+    pub fn with_modifiers(mut self, modifiers: Modifiers) -> Self {
+        self.modifiers = modifiers;
+        self
+    }
+
+    /// Sets the typed text.
+    #[must_use]
+    pub fn with_text(mut self, text: &str) -> Self {
+        self.text = Some(text.to_owned());
+        self
+    }
+
+    /// Marks the press as auto-repeat.
+    #[must_use]
+    pub fn with_repeat(mut self) -> Self {
+        self.repeat = true;
+        self
+    }
+
+    /// Sets the timestamp.
+    #[must_use]
+    pub fn with_time(mut self, time: Time) -> Self {
+        self.time = time;
+        self
+    }
 }
 
 /// Text from the input method. Offsets count UTF-16 code units.
@@ -248,6 +419,11 @@ pub enum TextEvent {
         text: String,
         /// Selected range inside `text`.
         selection: (usize, usize),
+        /// The range of `TextInput::text` that the marked text replaces,
+        /// when the input method names one, for example to re-open a word
+        /// that was already committed. `None` means the marked text goes
+        /// where the earlier marked text or the caret is.
+        replacement: Option<(usize, usize)>,
     },
     /// The composition ended with nothing to insert.
     CancelCompose,
@@ -258,13 +434,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_time_carries_an_opaque_payload() {
+    fn frame_time_defaults_to_a_clock_frame() {
         let plain = FrameTime::new(Time::from_nanos(1), Time::from_nanos(9), 8);
-        assert!(plain.drawable().is_none());
-        let with = plain.clone().with_drawable(Rc::new(7_u32));
-        let payload = with.drawable().and_then(|d| d.downcast_ref::<u32>());
-        assert_eq!(payload, Some(&7));
-        assert_eq!(with.target.as_nanos(), 9);
-        assert!(format!("{with:?}").contains("drawable: true"));
+        assert_eq!(plain.kind, FrameKind::Clock);
+        assert_eq!(plain.with_kind(FrameKind::Resize).kind, FrameKind::Resize);
+        assert_eq!(plain.target.as_nanos(), 9);
+    }
+
+    #[test]
+    fn input_events_report_their_time() {
+        let t = Time::from_nanos(77);
+        let key = KeyEvent::new(KeyState::Down, Key::Enter).with_time(t);
+        assert_eq!(Event::Key(key).time(), Some(t));
+        let pointer = Pointer::new(PointerKind::Moved, (1.0, 2.0)).with_time(t);
+        assert_eq!(Event::Pointer(pointer).time(), Some(t));
+        let scroll = Scroll::new((0.0, 1.0), ScrollUnit::Lines).with_time(t);
+        assert_eq!(Event::Scroll(scroll).time(), Some(t));
+        assert_eq!(Event::Text(TextEvent::CancelCompose, t).time(), Some(t));
+        assert_eq!(Event::Focus(true).time(), None);
+    }
+
+    #[test]
+    fn builders_set_only_what_they_name() {
+        let key = KeyEvent::new(KeyState::Up, Key::char('a'))
+            .with_code(code::A)
+            .with_repeat();
+        assert_eq!((key.code, key.repeat, key.text), (code::A, true, None));
+        assert_eq!(KeyEvent::new(KeyState::Up, Key::Tab).code, code::UNKNOWN);
+        let p = Pointer::new(PointerKind::Down, (0.0, 0.0))
+            .with_button(Button::Left)
+            .with_clicks(2);
+        assert_eq!((p.button, p.clicks), (Some(Button::Left), 2));
     }
 }
