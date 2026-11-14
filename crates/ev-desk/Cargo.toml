@@ -5,15 +5,25 @@ edition.workspace = true
 publish.workspace = true
 description = "ev's desktop viewer"
 
+[lib]
+doctest = false
+
 [features]
-perf = ["dep:ev-gauge", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
+# the window crates join this list when the window exists.
+perf = ["dep:ev-gauge", "ev-live/perf"]
 
 [dependencies]
-ev-draw.workspace = true
+chrono.workspace = true
+ev-client.workspace = true
 ev-gauge = { workspace = true, optional = true }
-ev-host.workspace = true
 ev-live.workspace = true
-ev-ui.workspace = true
+ev-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# private temp directories that clean up after a failed test.
+tempfile = "3"
 
 [lints]
 workspace = true

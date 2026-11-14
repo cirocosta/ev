@@ -1736,11 +1736,14 @@ dependencies = [
 name = "ev-desk"
 version = "0.1.0"
 dependencies = [
- "ev-draw",
+ "chrono",
+ "ev-client",
  "ev-gauge",
- "ev-host",
  "ev-live",
- "ev-ui",
+ "ev-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
