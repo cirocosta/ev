@@ -11,7 +11,9 @@ use ev_host::{Cursor, Event, KeyState, TextInput, Time, WindowId};
 use crate::id::{Id, ROOT};
 use crate::input::{Input, KeyPress, Response, UiEvent};
 use crate::interact::Interaction;
-use crate::node::{Decl, Float, Hot, NONE, ScrollNode, Table, Unit, UnitKind, flag};
+use crate::node::{
+    CachedRec, Decl, Float, Hot, Label, NONE, ScrollNode, Table, Unit, UnitKind, flag,
+};
 use crate::state::{ScrollState, StateStore};
 use crate::style::{Anchor, Direction, Role, Sizing, Style};
 use crate::text_cache::TextCache;
@@ -54,6 +56,8 @@ pub(crate) struct Core {
     scope: Id,
     /// The ids of the open nodes and explicit scopes, outermost first.
     pub chain: Vec<Id>,
+    /// Scratch: style indices of the frame on screen to this frame's.
+    style_map: Vec<u16>,
     /// The events since the last frame, in arrival order.
     pub events: Vec<UiEvent>,
     /// An animation or a state change needs another frame.
@@ -86,6 +90,7 @@ impl Core {
             unit_stack: Vec::new(),
             scope: ROOT,
             chain: Vec::new(),
+            style_map: Vec::new(),
             events: Vec::new(),
             request: false,
             wake_at: None,
@@ -205,7 +210,7 @@ impl Core {
             },
         );
         let id = match first {
-            Some(first) => self.duplicate(at, first),
+            Some(first) => Self::duplicate(&mut self.table, &mut self.duplicate_ids, at, first),
             None => id,
         };
         let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
@@ -229,6 +234,7 @@ impl Core {
                 in_float: flags & flag::IN_FLOAT != 0,
                 origin: Point::new(0.0, 0.0),
                 clip: Rect::default(),
+                reuse: NONE,
             });
             let u = u32::try_from(self.table.units.len() - 1).unwrap_or(0);
             self.unit_stack.push(u);
@@ -255,6 +261,175 @@ impl Core {
         self.scope = id;
         self.chain.push(id);
         at
+    }
+
+    /// Copies the nodes of the frame on screen that `Ui::cached` declared
+    /// under `id` with this `key`, in place of declaring them again,
+    /// when the window, the scale and the kind of parent are as they
+    /// were. Returns whether it did.
+    pub fn copy_cached(&mut self, id: Id, key: u64) -> bool {
+        let Some(parent) = self.open.last().map(|o| o.index as usize) else {
+            return false;
+        };
+        let in_float = self.table.has(parent, flag::IN_FLOAT);
+        let window = [self.input.size.w, self.input.size.h];
+        let scale = self.input.scale.0;
+        let Some(rec) = self
+            .prev
+            .cached
+            .iter()
+            .find(|r| {
+                r.id == id
+                    && r.key == key
+                    && r.in_float == in_float
+                    && r.window.map(f32::to_bits) == window.map(f32::to_bits)
+                    && r.scale.to_bits() == scale.to_bits()
+            })
+            .copied()
+        else {
+            return false;
+        };
+        let (ps, pe) = (rec.start as usize, rec.end as usize);
+        let base = self.table.len();
+        let parent_index = u32::try_from(parent).unwrap_or(NONE);
+        let shift = |i: u32| i - rec.start + u32::try_from(base).unwrap_or(0);
+        // units of the range are contiguous in the frame on screen
+        let prev = &self.prev;
+        let u0 = prev.units.partition_point(|u| (u.root as usize) < ps);
+        let u1 = prev.units.partition_point(|u| (u.root as usize) < pe);
+        let new_u0 = self.table.units.len();
+        let outer = self.unit_stack.last().copied().unwrap_or(0);
+        for (k, u) in prev.units[u0..u1].iter().enumerate() {
+            self.table.units.push(Unit {
+                root: shift(u.root),
+                reuse: u32::try_from(u0 + k).unwrap_or(NONE),
+                ..*u
+            });
+        }
+        self.style_map.clear();
+        self.style_map.resize(prev.styles.len(), u16::MAX);
+        let strings_from = prev.decl[ps].text.0;
+        let strings_to = prev.decl[pe - 1].text.1;
+        let strings_base = u32::try_from(self.table.strings.len()).unwrap_or(0);
+        self.table
+            .strings
+            .push_str(&prev.strings[strings_from as usize..strings_to as usize]);
+        let mut dups = Vec::new();
+        for i in ps..pe {
+            let (h, mut dd) = (prev.hot[i], prev.decl[i]);
+            let style = &mut self.style_map[usize::from(h.style)];
+            if *style == u16::MAX {
+                *style = self.table.intern(&prev.styles[usize::from(h.style)]);
+            }
+            dd.parent = if (dd.parent as usize) < ps || (dd.parent as usize) >= pe {
+                parent_index
+            } else {
+                shift(dd.parent)
+            };
+            let pu = dd.unit as usize;
+            dd.unit = if (u0..u1).contains(&pu) {
+                u32::try_from(new_u0 + pu - u0).unwrap_or(0)
+            } else {
+                outer
+            };
+            dd.text = (
+                dd.text.0 + strings_base - strings_from,
+                dd.text.1 + strings_base - strings_from,
+            );
+            if dd.label != NONE {
+                let l = prev.labels[dd.label as usize];
+                self.texts.touch(l.slot);
+                dd.label = u32::try_from(self.table.labels.len()).unwrap_or(NONE);
+                self.table.labels.push(Label {
+                    node: shift(l.node),
+                    ..l
+                });
+            }
+            let hot = Hot {
+                end: shift(h.end),
+                flags: h.flags,
+                style: *style,
+            };
+            let (at, first) = self.table.push(hot, dd);
+            if let Some(first) = first {
+                dups.push((at, first));
+            }
+        }
+        for (at, first) in dups {
+            Self::duplicate(&mut self.table, &mut self.duplicate_ids, at, first);
+        }
+        self.finish_copy(rec, base);
+        true
+    }
+
+    /// What a copied range brings besides its nodes: floats, scroll
+    /// offsets, the claim on state under it, and its record. `base` is
+    /// where its first node landed.
+    fn finish_copy(&mut self, rec: CachedRec, base: usize) {
+        let prev = &self.prev;
+        let (ps, pe) = (rec.start as usize, rec.end as usize);
+        let shift = |i: u32| i - rec.start + u32::try_from(base).unwrap_or(0);
+        for f in &prev.floats {
+            if (rec.start..rec.end).contains(&f.node) {
+                self.table.floats.push(Float {
+                    node: shift(f.node),
+                    ..*f
+                });
+            }
+        }
+        for s in &prev.scrolls {
+            if (rec.start..rec.end).contains(&s.node) {
+                let id = prev.decl[s.node as usize].id;
+                let offset = self.states.get::<ScrollState>(&[], id).offset;
+                self.table.scrolls.push(ScrollNode {
+                    node: shift(s.node),
+                    offset,
+                    content: s.content,
+                });
+            }
+        }
+        // what lives under the copied roots stays alive
+        let mut at = ps;
+        while at < pe {
+            self.states.retain(prev.decl[at].id);
+            at = prev.end(at);
+        }
+        self.nodes_cached += u32::try_from(pe - ps).unwrap_or(0);
+        self.table.cached.push(CachedRec {
+            start: shift(rec.start),
+            end: shift(rec.end),
+            copied: true,
+            from: rec.start,
+            from_exact: rec.exact,
+            ..rec
+        });
+    }
+
+    /// Records the range declared since `start` as the subtree of
+    /// `Ui::cached` under `id`, for the next frame to copy.
+    pub fn record_cached(&mut self, id: Id, key: u64, start: usize) {
+        let Some(parent) = self.open.last().map(|o| o.index as usize) else {
+            return;
+        };
+        let (Ok(s), Ok(e)) = (u32::try_from(start), u32::try_from(self.table.len())) else {
+            return;
+        };
+        if e == s {
+            return;
+        }
+        self.table.cached.push(CachedRec {
+            id,
+            key,
+            start: s,
+            end: e,
+            window: [self.input.size.w, self.input.size.h],
+            scale: self.input.scale.0,
+            in_float: self.table.has(parent, flag::IN_FLOAT),
+            copied: false,
+            from: NONE,
+            exact: [0.0; 2],
+            from_exact: [0.0; 2],
+        });
     }
 
     /// Registers the float rooted at node `index`.
@@ -285,22 +460,22 @@ impl Core {
     /// bug of the application. Debug builds stop with both labels;
     /// release builds give this node a derived id, so each node still
     /// has its own text, state and unit. Returns the final id.
-    fn duplicate(&mut self, at: usize, first: usize) -> Id {
-        let id = self.table.decl[at].id;
+    fn duplicate(table: &mut Table, count: &mut u32, at: usize, first: usize) -> Id {
+        let id = table.decl[at].id;
         debug_assert!(
             false,
             "duplicate id {id:?}: node {first} ({:?}) and node {at} ({:?}) \
              are declared with the same id under the same parent",
-            self.table.label(first),
-            self.table.label(at),
+            table.label(first),
+            table.label(at),
         );
-        self.duplicate_ids += 1;
+        *count += 1;
         let mut occurrence = 1u64;
         loop {
             let derived = id.with(occurrence);
             let index = u32::try_from(at).unwrap_or(u32::MAX - 1);
-            if self.table.map_insert(derived, index) {
-                self.table.decl[at].id = derived;
+            if table.map_insert(derived, index) {
+                table.decl[at].id = derived;
                 return derived;
             }
             occurrence += 1;

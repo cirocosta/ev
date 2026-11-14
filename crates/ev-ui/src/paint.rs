@@ -71,6 +71,7 @@ pub(crate) struct Painter {
     chunks: FxHashMap<Id, ChunkEntry>,
     builder: ChunkBuilder,
     hashes: Vec<u64>,
+    spare: Vec<u64>,
     slots: Vec<SlotId>,
     epoch: u64,
     /// Counters for the frame being painted.
@@ -182,6 +183,7 @@ impl Painter {
             chunks: FxHashMap::default(),
             builder: ChunkBuilder::new(),
             hashes: Vec::new(),
+            spare: Vec::new(),
             slots: Vec::new(),
             epoch: 0,
             rebuilt: 0,
@@ -197,10 +199,14 @@ impl Painter {
 
     /// Hashes every unit.
     pub fn hash(&mut self, env: &PaintEnv) {
-        self.hashes.clear();
-        for u in 0..env.table.units.len() {
-            self.hashes.push(unit_hash(env, u));
+        let mut fresh = std::mem::take(&mut self.spare);
+        fresh.clear();
+        for (u, unit) in env.table.units.iter().enumerate() {
+            // a unit copied unchanged from the frame on screen keeps its hash
+            let kept = self.hashes.get(unit.reuse as usize).copied();
+            fresh.push(kept.unwrap_or_else(|| unit_hash(env, u)));
         }
+        self.spare = std::mem::replace(&mut self.hashes, fresh);
     }
 
     /// Rebuilds the chunk of every unit whose hash changed or is new.

@@ -196,11 +196,16 @@ pub(crate) struct Table {
     pub strings: String,
     pub units: Vec<Unit>,
     pub floats: Vec<Float>,
+    pub cached: Vec<CachedRec>,
+    pub spans: Vec<Span>,
     /// Layout results, indexed by node and sized by layout. Axis arrays
     /// are indexed 0 for x and 1 for y.
     pub intrinsic: Vec<[f32; 2]>,
     pub min: Vec<[f32; 2]>,
     pub size: Vec<[f32; 2]>,
+    /// The sizes before they were rounded to device pixels: what a copied
+    /// subtree needs from the frame it came from.
+    pub xsize: Vec<[f32; 2]>,
     /// Window position of the top-left corner.
     pub pos: Vec<[f32; 2]>,
     /// The window region each node can show in: ancestors' clips, and its
@@ -220,9 +225,12 @@ impl Table {
             strings: String::new(),
             units: Vec::new(),
             floats: Vec::new(),
+            cached: Vec::new(),
+            spans: Vec::new(),
             intrinsic: Vec::new(),
             min: Vec::new(),
             size: Vec::new(),
+            xsize: Vec::new(),
             pos: Vec::new(),
             clip: Vec::new(),
             map: IdMap::new(),
@@ -238,6 +246,8 @@ impl Table {
         self.strings.clear();
         self.units.clear();
         self.floats.clear();
+        self.cached.clear();
+        self.spans.clear();
         self.map.clear();
     }
 
@@ -269,6 +279,7 @@ impl Table {
         std::mem::swap(&mut self.intrinsic, &mut other.intrinsic);
         std::mem::swap(&mut self.min, &mut other.min);
         std::mem::swap(&mut self.size, &mut other.size);
+        std::mem::swap(&mut self.xsize, &mut other.xsize);
         std::mem::swap(&mut self.pos, &mut other.pos);
         std::mem::swap(&mut self.clip, &mut other.clip);
         for (a, b) in self.scrolls.iter_mut().zip(&other.scrolls) {
@@ -474,6 +485,45 @@ pub(crate) struct Unit {
     /// Where chunk-local (0, 0) sits in the window.
     pub origin: Point,
     pub clip: Rect,
+    /// The unit of the frame on screen whose hash this unit may take
+    /// when its subtree came from there unchanged, else `NONE`.
+    pub reuse: u32,
+}
+
+/// A subtree range of `Ui::cached`, declared or copied.
+#[derive(Copy, Clone)]
+pub(crate) struct CachedRec {
+    pub id: Id,
+    pub key: u64,
+    pub start: u32,
+    pub end: u32,
+    /// What the range was built against: the window and the scale.
+    pub window: [f32; 2],
+    pub scale: f32,
+    /// Whether the parent was inside a float.
+    pub in_float: bool,
+    /// Copied from the frame on screen rather than declared.
+    pub copied: bool,
+    /// Where the range started in that frame.
+    pub from: u32,
+    /// Exact position of the range's first node after layout, and the
+    /// one it had in the frame it was copied from.
+    pub exact: [f32; 2],
+    pub from_exact: [f32; 2],
+}
+
+/// A copied range during layout: what is known to be the same as in the
+/// frame it came from.
+#[derive(Copy, Clone)]
+pub(crate) struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub from: u32,
+    /// The widths of the range's roots are as before, so every width in
+    /// the range is, and so is every wrapped text.
+    pub w_same: bool,
+    /// The sizes of the range are as before on both axes.
+    pub same: bool,
 }
 
 /// A floating layer's root and where it asked to be.
@@ -522,6 +572,7 @@ mod tests {
             in_float: false,
             origin: Point::new(0.0, 0.0),
             clip: Rect::new(0.0, 0.0, 100.0, 100.0),
+            reuse: NONE,
         });
         if let Some(root) = t.hot.first_mut() {
             root.end = u32::try_from(ids.len()).unwrap_or(0);
