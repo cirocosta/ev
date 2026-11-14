@@ -229,6 +229,7 @@ pub struct Directory {
     waiting: u32,
     generation: u64,
     mark: u32,
+    reorders: u32,
 }
 
 impl Directory {
@@ -240,6 +241,12 @@ impl Directory {
     /// The number of sessions.
     pub fn len(&self) -> usize {
         self.by_key.len()
+    }
+
+    /// How many full re-sorts ran: the slow path, for tests and perf
+    /// cases to show the fast one held.
+    pub fn reorders(&self) -> u32 {
+        self.reorders
     }
 
     /// Whether no session is known.
@@ -363,8 +370,8 @@ impl Directory {
     }
 
     /// Stores `incoming` in the map, with counters and parent counts,
-    /// without placing it in the rows. Returns the summary it replaced.
-    fn put(&mut self, mut incoming: Summary, mark: u32) -> Option<Arc<Summary>> {
+    /// without placing it in the rows. Returns the stored summary.
+    fn put(&mut self, mut incoming: Summary, mark: u32) -> Arc<Summary> {
         incoming.depth = self.depth_under(&incoming);
         self.count(incoming.status, true);
         self.child_of(incoming.parent.as_ref(), true);
@@ -383,7 +390,7 @@ impl Directory {
             self.count(old.status, false);
             self.child_of(old.parent.as_ref(), false);
         }
-        old
+        summary
     }
 
     fn forget(&mut self, key: &SessionKey) -> Option<Arc<Summary>> {
@@ -414,21 +421,17 @@ impl Directory {
         if *old == incoming {
             return;
         }
-        let in_place = old.parent == incoming.parent
-            && old.depth == incoming.depth
-            && sibling_order(&old, &incoming) == Ordering::Equal;
-        let moves = old.parent == incoming.parent && old.depth == incoming.depth;
-        let key = incoming.key.clone();
-        self.put(incoming, self.mark);
-        let placed = if in_place {
-            self.replace_in_place(&old, &key)
-        } else if moves {
-            self.move_block(&old, &key)
-        } else {
-            false
-        };
-        if !placed {
-            self.reorder();
+        let same_place = old.parent == incoming.parent && old.depth == incoming.depth;
+        let in_place = same_place && sibling_order(&old, &incoming) == Ordering::Equal;
+        // find the old row while the map still holds the old summary:
+        // the descendants' rows are compared through their ancestors in
+        // the map.
+        let at = if same_place { self.find(&old) } else { None };
+        let new = self.put(incoming, self.mark);
+        match at {
+            Some(at) if in_place => self.rows.set(at, new),
+            Some(at) => self.move_block(at, old.depth, new),
+            None => self.reorder(),
         }
     }
 
@@ -446,37 +449,19 @@ impl Directory {
         }
     }
 
-    fn replace_in_place(&mut self, old: &Summary, key: &SessionKey) -> bool {
-        let Some(at) = self.find(old) else {
-            return false;
-        };
-        let Some(entry) = self.by_key.get(key) else {
-            return false;
-        };
-        self.rows.set(at, Arc::clone(&entry.summary));
-        true
-    }
-
-    /// Moves a session and its descendants to where the new summary
+    /// Moves the session at row `at` and its descendants to where `new`
     /// sorts.
-    fn move_block(&mut self, old: &Summary, key: &SessionKey) -> bool {
-        let Some(at) = self.find(old) else {
-            return false;
-        };
-        let Some(new) = self.by_key.get(key).map(|e| Arc::clone(&e.summary)) else {
-            return false;
-        };
+    fn move_block(&mut self, at: usize, depth: u8, new: Arc<Summary>) {
         let size = 1 + self
             .rows
             .range(at + 1..self.rows.len())
-            .take_while(|row| row.depth > old.depth)
+            .take_while(|row| row.depth > depth)
             .count();
         let mut block: Vec<Arc<Summary>> = self.rows.range(at..at + size).cloned().collect();
         block[0] = new;
         self.rows.splice(at..at + size, std::iter::empty());
         let to = self.lower_bound(&block[0]);
         self.rows.splice(to..to, block);
-        true
     }
 
     /// Inserts a session that is in the map but not in the rows.

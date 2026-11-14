@@ -109,7 +109,8 @@ fn apply_matches_a_fresh_build_under_random_changes() {
 fn big(n: usize) -> Vec<Summary> {
     (0..n)
         .map(|i| {
-            let parent = (i % 10 < 3 && i > 0).then(|| format!("s{}", (i * 7919) % i));
+            let parent = (i % 10 < 3 && i > 0)
+                .then(|| format!("s{}", (i.wrapping_mul(2_654_435_761) >> 7) % i));
             summary(
                 &format!("s{i}"),
                 parent.as_deref(),
@@ -167,6 +168,33 @@ fn a_relist_of_50k_with_500_changes_shares_arcs_and_diffs_small() {
     assert!(regions <= 1500, "{regions} regions");
     assert!(rows <= 6000, "{rows} changed rows for 500 changes");
 
+    assert_eq!(
+        directory.reorders(),
+        1,
+        "only the first listing sorted everything"
+    );
+    let mut fresh = Directory::new();
+    fresh.relist(&listing);
+    assert_eq!(order(&directory), order(&fresh));
+}
+
+#[test]
+fn moving_a_parent_with_children_does_not_re_sort() {
+    let mut listing = big(5000);
+    let mut directory = Directory::new();
+    directory.relist(&listing);
+    // sessions that have children are the ones whose rows move in blocks.
+    let parents: Vec<usize> = (0..listing.len())
+        .filter(|&at| directory.children.contains_key(&listing[at].key))
+        .take(300)
+        .collect();
+    assert!(parents.len() > 100);
+    for (round, &at) in parents.iter().enumerate() {
+        listing[at].updated_ms += 10_000_000 + i64::try_from(round).expect("small");
+        listing[at].status = if round % 2 == 0 { Approval } else { Running };
+        directory.apply(&[SummaryChange::Upsert(listing[at].clone())]);
+    }
+    assert_eq!(directory.reorders(), 1, "every move was placed by search");
     let mut fresh = Directory::new();
     fresh.relist(&listing);
     assert_eq!(order(&directory), order(&fresh));

@@ -15,6 +15,7 @@ impl Directory {
     /// Sorts all sessions, fixes their depths, and edits the rows in
     /// place so unchanged runs keep their nodes.
     pub(super) fn reorder(&mut self) {
+        self.reorders += 1;
         let target = self.sorted();
         sync(&mut self.rows, &target);
     }
