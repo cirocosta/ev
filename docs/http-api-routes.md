@@ -115,6 +115,14 @@ with `session id belongs to a session that is not read-only`, here and
 on `POST /v1/volume-sessions`, so that a caller that asked for read-only
 is never handed a session that can write.
 
+A `parent` with no `machine`, or with this server's own name, is a
+session on this server, and the server checks the child against it: a
+child of a `read-only` parent must be `read-only`, or the request
+answers `400` with `a child of a read-only session must be read-only`.
+A `parent` on another machine cannot be read here, so that request is
+trusted: the server that holds the parent sends the mode, and any other
+client that names such a parent chooses the child's mode itself.
+
 `cwd` must be an existing absolute directory. Other refusals answer
 `400`:
 `permissions must be full-access, ask or read-only`,
