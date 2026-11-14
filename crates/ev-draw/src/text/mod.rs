@@ -23,6 +23,7 @@
 //! and U+200B (zero width space), and between CJK characters; there is no
 //! hyphenation and no dictionary-based word breaking.
 
+mod cache;
 mod chars;
 #[cfg(target_os = "macos")]
 pub mod coretext;
@@ -33,6 +34,7 @@ mod shaped;
 use crate::atlas::{Bitmap, GlyphKey};
 use crate::color::Paint;
 
+pub use cache::{CacheStats, DEFAULT_CACHE_BYTES, ShapeCache};
 #[cfg(target_os = "macos")]
 pub use coretext::CoreTextShaper;
 pub use fixed::FixedShaper;

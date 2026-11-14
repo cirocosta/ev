@@ -23,7 +23,7 @@ use crate::frame::{Frame, Slot};
 use crate::geom::{Point, Rect, Scale, Size};
 use crate::instance::Instance;
 use crate::render::{NullRenderer, Renderer};
-use crate::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
+use crate::text::{FixedShaper, FontId, Lines, ShapeCache, Shaped, StyleRun, TextStyle, shape};
 
 /// The cases of this crate, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
@@ -34,6 +34,7 @@ pub const CASES: &[Case] = &[
     Case::new("draw.text.wrap", 100, text_wrap).zero_alloc(),
     Case::new("draw.atlas.hit", 20, atlas_hit).zero_alloc(),
     Case::new("draw.atlas.hit_mt", 400, atlas_hit_mt),
+    Case::new("draw.text.cache_hit", 1, text_cache_hit).zero_alloc(),
     Case::new("draw.arena.churn", 5, arena_churn),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady).zero_alloc(),
@@ -266,6 +267,35 @@ fn text_wrap(run: &mut Run) {
     for width in &widths {
         run.sample(|| shaped.wrap(Some(*width), &mut lines));
     }
+}
+
+/// 10 lookups of 40 character labels that the cache already holds: what a
+/// feed pays to shape a screenful of labels again.
+fn text_cache_hit(run: &mut Run) {
+    let cache = ShapeCache::default();
+    let body = sample_text(128);
+    let labels: Vec<String> = (0..64)
+        .map(|i| format!("{i:02} {}", &body[i..i + 37]))
+        .collect();
+    let runs: Vec<Vec<StyleRun>> = labels.iter().map(|l| single_run(l)).collect();
+    for (label, runs) in labels.iter().zip(&runs) {
+        cache.shape(&FixedShaper, label, runs);
+    }
+    for n in 0..2000usize {
+        let first = n * 10 % labels.len();
+        run.sample(|| {
+            let mut glyphs = 0;
+            for k in 0..10 {
+                let i = (first + k) % labels.len();
+                glyphs += cache
+                    .shape(&FixedShaper, &labels[i], &runs[i])
+                    .glyphs()
+                    .len();
+            }
+            std::hint::black_box(glyphs)
+        });
+    }
+    run.note("hits", cache.stats().hits as f64);
 }
 
 fn atlas_hit(run: &mut Run) {
