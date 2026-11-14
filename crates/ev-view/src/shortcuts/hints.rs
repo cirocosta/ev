@@ -44,37 +44,6 @@ fn label(key: &str) -> String {
     label
 }
 
-pub fn composer(cx: &App) -> SharedString {
-    let hint = composer_with(key("composer.send", cx), key("composer.queue", cx));
-    match key("composer.edit", cx) {
-        Some(key) => format!("{hint}, {key} to edit").into(),
-        None => hint,
-    }
-}
-
-fn composer_with(send: Option<String>, queue: Option<String>) -> SharedString {
-    if send.as_deref() == Some("Enter") && queue.as_deref() == Some("Cmd-Enter") {
-        return "Enter to send, Cmd-Enter to queue".into();
-    }
-    let mut hint = String::new();
-    match send {
-        Some(key) => {
-            hint.push_str(&key);
-            hint.push_str(" to send");
-        }
-        None => hint.push_str("Send button to send"),
-    }
-    hint.push_str(", ");
-    match queue {
-        Some(key) => {
-            hint.push_str(&key);
-            hint.push_str(" to queue");
-        }
-        None => hint.push_str("queue shortcut unbound"),
-    }
-    hint.into()
-}
-
 pub fn review(cx: &App) -> SharedString {
     review_with(key("composer.send", cx).as_deref())
 }
@@ -163,14 +132,6 @@ mod tests {
     #[test]
     fn hints_do_not_advertise_unbound_keys() {
         assert_eq!(
-            composer_with(None, None),
-            "Send button to send, queue shortcut unbound"
-        );
-        assert_eq!(
-            composer_with(Some("Ctrl-Enter".into()), None),
-            "Ctrl-Enter to send, queue shortcut unbound"
-        );
-        assert_eq!(
             takeover_with(None, "send", "Click Send"),
             "Click Send to take control and send."
         );
@@ -184,10 +145,7 @@ mod tests {
     fn missing_global_uses_defaults_without_initializing(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             assert!(!cx.has_global::<Shared>());
-            assert_eq!(
-                composer(cx),
-                "Enter to send, Cmd-Enter to queue, Ctrl-G to edit"
-            );
+            assert_eq!(clear(cx), "Esc to clear the box");
             assert!(!cx.has_global::<Shared>());
         });
     }
@@ -208,9 +166,10 @@ mod tests {
             });
             cx.set_global(Shared(owner));
             assert_eq!(
-                composer(cx),
-                "Ctrl-Enter to send, queue shortcut unbound, Ctrl-O to edit"
+                review(cx),
+                "Ctrl-Enter sends it, with what you type as its summary"
             );
+            assert_eq!(clear(cx), "Delete the command text to clear the box");
         });
     }
 }

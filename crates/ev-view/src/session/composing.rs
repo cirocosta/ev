@@ -1333,7 +1333,7 @@ mod tests {
                 "composer-picker-Effort",
                 "composer-send-button",
             ];
-            assert!(cx.debug_bounds("composer-shortcut-hint").is_some());
+            assert!(cx.debug_bounds("composer-hint").is_none());
             for selector in controls {
                 let bounds = cx.debug_bounds(selector).unwrap();
                 assert!(bounds.size.width > px(0.), "{selector}: {bounds:?}");

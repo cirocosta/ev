@@ -325,3 +325,58 @@ fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppCont
         });
     }
 }
+
+#[ev_gui::test]
+fn footer_has_no_key_hint_and_the_keys_still_act(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "");
+    let custom = [
+        ("composer.send", Some("ctrl-enter")),
+        ("composer.queue", Some("alt-enter")),
+        ("composer.edit", Some("ctrl-o")),
+    ];
+    for (values, send, queue, edit) in [
+        (&[][..], "enter", "cmd-enter", "ctrl-g"),
+        (&custom[..], "ctrl-enter", "alt-enter", "ctrl-o"),
+    ] {
+        cx.update(|_, cx| crate::shortcuts::tests::install_values(values, cx));
+        for (running, width) in [(false, 1000.), (true, 1000.), (false, 280.), (true, 280.)] {
+            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
+            view.update(cx, |view, cx| {
+                view.transcript.state.turn = running.then(|| "running".into());
+                cx.notify();
+            });
+            draw(cx);
+            let case = format!("{send}, running {running}, width {width}");
+            assert!(cx.debug_bounds("composer-hint").is_none(), "{case}");
+            let footer = cx.debug_bounds("composer-footer").expect(&case);
+            let button = cx.debug_bounds("composer-send-button").expect(&case);
+            assert_eq!(button.right(), footer.right(), "{case}");
+            for (key, mode) in [(send, ev_protocol::STEER), (queue, ev_protocol::QUEUE)] {
+                view.update(cx, |view, cx| view.set_box("hello", cx));
+                cx.simulate_keystrokes(key);
+                // the fixture's client has no server: the input comes back unsent.
+                view.update(cx, |view, _| {
+                    let input = view.unsent.take().expect(key);
+                    assert_eq!((input.text.as_str(), input.mode.as_str()), ("hello", mode));
+                    view.notice = None;
+                });
+            }
+            cx.simulate_keystrokes(edit);
+            draw(cx);
+            view.update(cx, |view, cx| {
+                assert!(view.editing_draft(), "{case}");
+                assert!(view.close_draft(cx));
+            });
+            draw(cx);
+            cx.update(|window, cx| {
+                view.read_with(cx, |view, cx| {
+                    window.focus(&view.editor.read(cx).focus_handle(cx));
+                });
+            });
+        }
+    }
+    // a listed command still explains itself in the footer.
+    view.update(cx, |view, cx| view.set_box("/mo", cx));
+    draw(cx);
+    assert!(cx.debug_bounds("composer-hint").is_some());
+}

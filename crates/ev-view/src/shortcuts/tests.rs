@@ -245,6 +245,23 @@ pub(crate) fn install_owner(cx: &mut App) {
     cx.bind_keys(model::bindings(&Overrides::new()));
 }
 
+/// Installs `values` as the saved shortcuts and binds exactly them.
+pub(crate) fn install_values(values: &[(&str, Option<&str>)], cx: &mut App) {
+    let active: Overrides = values
+        .iter()
+        .map(|(id, key)| ((*id).to_string(), key.map(str::to_string)))
+        .collect();
+    cx.clear_key_bindings();
+    cx.bind_keys(model::bindings(&active));
+    let owner = cx.new(|_| Owner {
+        active,
+        snapshot: None,
+        busy: false,
+        error: None,
+    });
+    cx.set_global(Shared(owner));
+}
+
 pub(crate) fn record(panel: &Entity<Shortcuts>, cx: &mut ev_gui::VisualTestContext) {
     cx.update(|window, cx| {
         panel.update(cx, |panel, cx| panel.record("composer.send", window, cx));
@@ -776,10 +793,10 @@ fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppCont
 struct RetainedHints(std::rc::Rc<std::cell::RefCell<(String, String)>>);
 impl Render for RetainedHints {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let composer = hints::composer(cx).to_string();
+        let review = hints::review(cx).to_string();
         let starting = hints::starting(cx);
-        *self.0.borrow_mut() = (composer.clone(), starting.clone());
-        div().child(composer).child(starting)
+        *self.0.borrow_mut() = (review.clone(), starting.clone());
+        div().child(review).child(starting)
     }
 }
 struct CachedHints(Entity<RetainedHints>);
@@ -804,7 +821,7 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
         CachedHints(cx.new(|_| RetainedHints(rendered.clone())))
     });
     cx.run_until_parked();
-    assert!(rendered.borrow().0.starts_with("Enter to send"));
+    assert!(rendered.borrow().0.starts_with("Enter sends it"));
     cx.update(|_, cx| {
         let owner = cx.global::<Shared>().0.clone();
         finish_values(
@@ -816,8 +833,8 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(
-        rendered.borrow().0.starts_with("Cmd-O to send"),
-        "stale composer: {:?}",
+        rendered.borrow().0.starts_with("Cmd-O sends it"),
+        "stale review: {:?}",
         rendered.borrow().0
     );
     assert!(rendered.borrow().1.starts_with("Cmd-O queues"));
@@ -830,7 +847,7 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
         );
     });
     cx.run_until_parked();
-    assert!(rendered.borrow().0.starts_with("Send button to send"));
+    assert!(rendered.borrow().0.starts_with("Click Send review"));
     assert!(rendered.borrow().1.starts_with("Send shortcut unbound"));
 }
 
