@@ -120,10 +120,12 @@ pub fn shape(shaper: &dyn Shaper, text: &str, runs: &[StyleRun]) -> Shaped {
         let first = glyphs.len();
         if text.len() == paragraph.len() {
             shaper.shape(paragraph, runs, &mut glyphs);
+            normalize(paragraph, &mut glyphs[first..]);
         } else {
             let (clipped, ids): &mut (Vec<StyleRun>, Vec<u16>) = &mut scratch;
             clip_runs(&infos, offset as u32..end as u32, clipped, ids);
             shaper.shape(paragraph, clipped, &mut glyphs);
+            normalize(paragraph, &mut glyphs[first..]);
             for glyph in &mut glyphs[first..] {
                 glyph.cluster += offset as u32;
                 glyph.run = ids
@@ -131,6 +133,11 @@ pub fn shape(shaper: &dyn Shaper, text: &str, runs: &[StyleRun]) -> Shaped {
                     .copied()
                     .unwrap_or(glyph.run);
             }
+        }
+        // a run index past the end would index out of bounds in layout
+        let last_run = u16::try_from(infos.len().saturating_sub(1)).unwrap_or(u16::MAX);
+        for glyph in &mut glyphs[first..] {
+            glyph.run = glyph.run.min(last_run);
         }
         paragraphs.push(Paragraph {
             glyphs: first as u32..glyphs.len() as u32,
@@ -161,6 +168,30 @@ pub fn shape(shaper: &dyn Shaper, text: &str, runs: &[StyleRun]) -> Shaped {
     }
 }
 
+/// Holds a shaper to its contract where layout would otherwise panic:
+/// every cluster is the offset of a character of the paragraph. A shaper
+/// that breaks this fails a debug build; a release build moves the
+/// cluster back to the start of the character it falls in.
+#[allow(clippy::cast_possible_truncation)] // paragraphs are below 4 GiB
+fn normalize(paragraph: &str, glyphs: &mut [ShapedGlyph]) {
+    for glyph in glyphs {
+        let at = glyph.cluster as usize;
+        let ok = at < paragraph.len() && paragraph.is_char_boundary(at);
+        debug_assert!(
+            ok,
+            "cluster {at} is not a character offset in a paragraph of {} bytes",
+            paragraph.len()
+        );
+        if !ok {
+            let mut at = at.min(paragraph.len().saturating_sub(1));
+            while !paragraph.is_char_boundary(at) {
+                at -= 1;
+            }
+            glyph.cluster = at as u32;
+        }
+    }
+}
+
 /// The part of each run inside `bytes`, with the global index of each.
 fn clip_runs(runs: &[RunInfo], bytes: Range<u32>, out: &mut Vec<StyleRun>, ids: &mut Vec<u16>) {
     out.clear();
@@ -176,6 +207,12 @@ fn clip_runs(runs: &[RunInfo], bytes: Range<u32>, out: &mut Vec<StyleRun>, ids: 
             ids.push(u16::try_from(i).unwrap_or(u16::MAX));
         }
     }
+}
+
+/// Spaces that keep their neighbors on one line: they are neither break
+/// opportunities nor hanging spaces.
+fn is_no_break_space(c: char) -> bool {
+    matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
 
 /// Appends the flags of a paragraph's glyphs, and its splits.
@@ -209,12 +246,6 @@ fn classify(
     };
     for (k, g) in mine.iter().enumerate() {
         let same = k > 0 && mine[k - 1].cluster == g.cluster;
-/// Spaces that keep their neighbors on one line: they are neither break
-/// opportunities nor hanging spaces.
-fn is_no_break_space(c: char) -> bool {
-    matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
-}
-
         let inside = !starts.is_empty() && starts.binary_search(&g.cluster).is_err();
         flags.push(if same || inside { JOINED } else { 0 });
     }

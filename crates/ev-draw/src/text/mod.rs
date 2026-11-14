@@ -91,6 +91,17 @@ pub trait Shaper: Send + Sync {
     /// Appends the glyphs of `text` (one paragraph, no newlines) in visual
     /// order. `runs` cover `text` exactly; cluster offsets are relative to
     /// `text`.
+    ///
+    /// A glyph's `cluster` is the byte offset of the first character it
+    /// draws and must sit on a character boundary inside `text` (a debug
+    /// build asserts it; a release build moves a bad one back to the start
+    /// of its character). The glyphs of one grapheme cluster share one
+    /// cluster, the base glyph first and its marks after it; a ligature is
+    /// one glyph whose cluster is its first character. Layout also copes
+    /// with a mark that has a cluster of its own, because it joins every
+    /// glyph that starts inside a grapheme cluster to the glyph before it.
+    /// In left-to-right text clusters do not decrease along the output;
+    /// right-to-left runs may decrease, and layout then keeps the order.
     fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>);
 
     /// Draws one glyph into `out`, which arrives empty. Leaving it empty
