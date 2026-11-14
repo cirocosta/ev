@@ -29,7 +29,9 @@ tokio-util = { version = "0.7", features = ["rt"] }
 [dev-dependencies]
 ev-gauge.workspace = true
 # a paused clock makes the time-sensitive tests deterministic.
-tokio = { version = "1", features = ["test-util"] }
+tokio = { version = "1", features = ["test-util", "net", "io-util", "signal"] }
+# the fake ev server of the source's tests keeps its socket in a temp dir.
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -1,0 +1,811 @@
+//! A fake ev server for tests: HTTP/1.1 on a Unix socket in a temporary
+//! directory, built on tokio only, scripted by the test.
+//!
+//! It speaks the routes the production source uses, as the real server
+//! does (crates/ev-server/src/stream.rs and docs/http-api*.md):
+//!
+//! - `GET /v1/info`: `{"api", "name", "build"}`.
+//! - `GET /v1/machines`: the scripted machines.
+//! - `GET /v1/sessions`: the scripted listing with an `ETag`; a matching
+//!   `If-None-Match` is a bodyless `304`.
+//! - `GET /v1/sessions/{id}/events?after=N`: `application/x-ndjson`,
+//!   chunked: the journal after `N` in chunks of at most 64 KiB, then a
+//!   `live` frame (`{"time","type":"live","live":{controller,status,text}}`),
+//!   then new records and frames as the test pushes them, and a `ping`
+//!   frame on the scripted interval. `after` past the journal's end is
+//!   `409` `cursor`, an unknown session `404` `not_found`, both as the
+//!   `{"error","code"}` body of the real errors.
+//! - `POST /v1/sessions/{id}/commands`: answers `{"seq": N}`; a client
+//!   other than the controller gets `409` `not_controller`, and
+//!   `control.claim` makes the caller the controller.
+//!
+//! Every response closes its connection, which is what a client that
+//! keeps no idle connections expects.
+
+#![allow(dead_code)] // each test file uses part of it.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
+
+/// What the next connection to a session's event stream gets.
+#[derive(Clone, Debug)]
+pub enum Attempt {
+    NotFound,
+    /// The server refuses the cursor.
+    Cursor,
+    /// An ordinary stream that closes after sending this many records.
+    DropAfter(usize),
+}
+
+/// What the next command gets instead of the ordinary answer.
+#[derive(Clone, Debug)]
+pub enum Fault {
+    /// The connection closes without an answer.
+    Drop,
+    /// An error with this status and code.
+    Refuse(u16, &'static str),
+}
+
+/// A request the server saw.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    pub path: String,
+    pub client: String,
+    pub if_none_match: Option<String>,
+    pub body: Value,
+}
+
+#[derive(Default)]
+struct Journal {
+    /// The persisted records, one line each; line `n` has `seq` `n + 1`.
+    lines: Vec<String>,
+    /// Transient frames pushed so far, by their index.
+    frames: Vec<String>,
+    attempts: VecDeque<Attempt>,
+    hidden: bool,
+}
+
+struct State {
+    api: u32,
+    name: String,
+    machines: Vec<Value>,
+    listing: Vec<u8>,
+    etag: u64,
+    down: bool,
+    hang: bool,
+    delay: Duration,
+    ping_every: Option<Duration>,
+    sessions: HashMap<String, Journal>,
+    controllers: HashMap<String, String>,
+    faults: VecDeque<Fault>,
+    seen: Vec<Seen>,
+    /// Raised to end every open event stream.
+    kill: u64,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Counts what changed, so streams look at the state again.
+    changed: watch::Sender<u64>,
+    connections: AtomicUsize,
+    streams: AtomicUsize,
+    most_streams: AtomicUsize,
+    hung: AtomicUsize,
+}
+
+pub struct FakeServer {
+    shared: Arc<Shared>,
+    path: PathBuf,
+    runtime: Option<Runtime>,
+    _dir: tempfile::TempDir,
+}
+
+fn time() -> &'static str {
+    "2026-10-18T10:00:00Z"
+}
+
+impl FakeServer {
+    /// Starts a server named `name` in a new temporary directory.
+    pub fn start(name: &str) -> Self {
+        // a short path: unix socket paths are limited to about 100 bytes.
+        let dir = tempfile::Builder::new()
+            .prefix("evl")
+            .tempdir_in("/tmp")
+            .expect("temp dir");
+        let path = dir.path().join("s.sock");
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("fake-server")
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (changed, _) = watch::channel(0);
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                api: ev_protocol::API,
+                name: name.into(),
+                machines: Vec::new(),
+                listing: b"[]".to_vec(),
+                etag: 1,
+                down: false,
+                hang: false,
+                delay: Duration::ZERO,
+                ping_every: None,
+                sessions: HashMap::new(),
+                controllers: HashMap::new(),
+                faults: VecDeque::new(),
+                seen: Vec::new(),
+                kill: 0,
+            }),
+            changed,
+            connections: AtomicUsize::new(0),
+            streams: AtomicUsize::new(0),
+            most_streams: AtomicUsize::new(0),
+            hung: AtomicUsize::new(0),
+        });
+        let listener = {
+            let _guard = runtime.enter();
+            UnixListener::bind(&path).expect("bind")
+        };
+        let accepting = Arc::clone(&shared);
+        runtime.spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                accepting.connections.fetch_add(1, Ordering::SeqCst);
+                if accepting.state.lock().down {
+                    drop(stream);
+                    continue;
+                }
+                tokio::spawn(connection(Arc::clone(&accepting), stream));
+            }
+        });
+        let server = Self {
+            shared,
+            path,
+            runtime: Some(runtime),
+            _dir: dir,
+        };
+        // the server itself is a machine, as the real one lists itself.
+        server.set_machines(vec![machine(name, true, None)]);
+        server
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn change(&self) {
+        self.shared.changed.send_modify(|n| *n += 1);
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
+        let out = f(&mut self.shared.state.lock());
+        self.change();
+        out
+    }
+
+    /// The API version `/v1/info` reports.
+    pub fn set_api(&self, api: u32) {
+        self.with(|s| s.api = api);
+    }
+
+    /// The machines `/v1/machines` lists.
+    pub fn set_machines(&self, machines: Vec<Value>) {
+        self.with(|s| s.machines = machines);
+    }
+
+    /// Lists `sessions` (entries of the listing) under a new entity tag.
+    pub fn set_sessions(&self, sessions: &[Value]) {
+        let body = serde_json::to_vec(sessions).expect("listing");
+        self.set_listing_raw(body);
+    }
+
+    /// Lists a body that is already encoded, under a new entity tag.
+    pub fn set_listing_raw(&self, body: Vec<u8>) {
+        self.with(|s| {
+            s.listing = body;
+            s.etag += 1;
+        });
+    }
+
+    /// Accepts connections and closes them at once: a machine that does
+    /// not answer.
+    pub fn set_down(&self, down: bool) {
+        self.with(|s| s.down = down);
+    }
+
+    /// Accepts connections and never answers.
+    pub fn set_hang(&self, hang: bool) {
+        self.with(|s| s.hang = hang);
+    }
+
+    /// Ends every open event stream abruptly, as a lost connection does.
+    pub fn drop_streams(&self) {
+        self.with(|s| s.kill += 1);
+    }
+
+    /// Requests that arrived while the server hung and are still open.
+    pub fn hung(&self) -> usize {
+        self.shared.hung.load(Ordering::SeqCst)
+    }
+
+    /// Waits this long before each response head.
+    pub fn set_delay(&self, delay: Duration) {
+        self.with(|s| s.delay = delay);
+    }
+
+    /// Sends a `ping` frame on every open stream this often.
+    pub fn set_ping_every(&self, every: Option<Duration>) {
+        self.with(|s| s.ping_every = every);
+    }
+
+    /// Makes `id` a session whose journal is `lines`, one record each.
+    pub fn set_journal(&self, id: &str, lines: Vec<String>) {
+        self.with(|s| {
+            let journal = s.sessions.entry(id.into()).or_default();
+            journal.lines = lines;
+            journal.hidden = false;
+        });
+    }
+
+    /// Makes `id` a session with the records of fixture `name`.
+    pub fn set_fixture(&self, id: &str, name: &str) -> usize {
+        let lines = fixture(name);
+        let count = lines.len();
+        self.set_journal(id, lines);
+        count
+    }
+
+    /// Appends a persisted record to `id`'s journal and sends it to its
+    /// open streams.
+    pub fn push(&self, id: &str, line: &str) {
+        self.with(|s| {
+            s.sessions
+                .entry(id.into())
+                .or_default()
+                .lines
+                .push(line.into());
+        });
+    }
+
+    /// Sends a transient frame to the open streams of `id`.
+    pub fn push_frame(&self, id: &str, line: &str) {
+        self.with(|s| {
+            s.sessions
+                .entry(id.into())
+                .or_default()
+                .frames
+                .push(line.into());
+        });
+    }
+
+    /// Scripts what the next connections to `id`'s stream get, in turn.
+    pub fn script(&self, id: &str, attempts: impl IntoIterator<Item = Attempt>) {
+        self.with(|s| {
+            s.sessions
+                .entry(id.into())
+                .or_default()
+                .attempts
+                .extend(attempts);
+        });
+    }
+
+    /// Hides `id`: it answers `404` until it is set again.
+    pub fn hide(&self, id: &str, hidden: bool) {
+        self.with(|s| s.sessions.entry(id.into()).or_default().hidden = hidden);
+    }
+
+    /// Scripts what the next commands get, in turn.
+    pub fn fault(&self, faults: impl IntoIterator<Item = Fault>) {
+        self.with(|s| s.faults.extend(faults));
+    }
+
+    /// Sets who controls `id`.
+    pub fn set_controller(&self, id: &str, client: &str) {
+        self.with(|s| {
+            s.controllers.insert(id.into(), client.into());
+        });
+    }
+
+    pub fn controller(&self, id: &str) -> String {
+        self.shared
+            .state
+            .lock()
+            .controllers
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Every connection accepted so far.
+    pub fn connections(&self) -> usize {
+        self.shared.connections.load(Ordering::SeqCst)
+    }
+
+    /// Event streams open now.
+    pub fn open_streams(&self) -> usize {
+        self.shared.streams.load(Ordering::SeqCst)
+    }
+
+    /// The most event streams open at once.
+    pub fn most_streams(&self) -> usize {
+        self.shared.most_streams.load(Ordering::SeqCst)
+    }
+
+    /// The requests seen so far.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.shared.state.lock().seen.clone()
+    }
+
+    /// The requests seen for a method and a path prefix.
+    pub fn seen_where(&self, method: &str, prefix: &str) -> Vec<Seen> {
+        self.seen()
+            .into_iter()
+            .filter(|s| s.method == method && s.path.starts_with(prefix))
+            .collect()
+    }
+
+    /// The commands (`type` of each body) posted to `id`.
+    pub fn commands(&self, id: &str) -> Vec<Value> {
+        self.seen_where("POST", &format!("/v1/sessions/{id}/commands"))
+            .into_iter()
+            .map(|s| s.body)
+            .collect()
+    }
+}
+
+impl Drop for FakeServer {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+/// An entry of `/v1/machines`. A machine other than the server itself is
+/// reached through the Unix socket `unix`, which the client accepts only
+/// for names that start with `ssh:`.
+pub fn machine(name: &str, this: bool, unix: Option<&Path>) -> Value {
+    json!({
+        "name": name,
+        "self": this,
+        "online": true,
+        "url": "",
+        "unix": unix.map(|p| p.display().to_string()).unwrap_or_default(),
+    })
+}
+
+/// An entry of `/v1/sessions`.
+pub fn session(id: &str, title: &str, status: &str, updated: &str) -> Value {
+    json!({"id": id, "cwd": "/w", "title": title, "status": status, "updated": updated})
+}
+
+/// The records of a fixture of ev-protocol, one line each.
+pub fn fixture(name: &str) -> Vec<String> {
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+async fn read_request(stream: &mut UnixStream) -> io::Result<Request> {
+    let mut buf = Vec::new();
+    let end = loop {
+        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let mut chunk = [0u8; 4096];
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let mut lines = head.lines();
+    let first = lines.next().unwrap_or_default();
+    let mut parts = first.split(' ');
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let headers: HashMap<String, String> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = buf[end..].to_vec();
+    while body.len() < length {
+        let mut chunk = [0u8; 4096];
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Ok(Request {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+async fn respond(
+    stream: &mut UnixStream,
+    status: u16,
+    extra: &[(&str, String)],
+    body: &[u8],
+) -> io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        304 => "Not Modified",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Error",
+    };
+    let mut head = format!("HTTP/1.1 {status} {reason}\r\n");
+    for (name, value) in extra {
+        let _ = write!(head, "{name}: {value}\r\n");
+    }
+    if status != 304 {
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.shutdown().await
+}
+
+async fn refuse(stream: &mut UnixStream, status: u16, code: &str, text: &str) -> io::Result<()> {
+    let body = serde_json::to_vec(&json!({"error": text, "code": code})).expect("error");
+    respond(
+        stream,
+        status,
+        &[("Content-Type", "application/json".into())],
+        &body,
+    )
+    .await
+}
+
+async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
+    let Ok(request) = read_request(&mut stream).await else {
+        return;
+    };
+    let (delay, hang) = {
+        let mut state = shared.state.lock();
+        let seen = Seen {
+            method: request.method.clone(),
+            path: request.path.clone(),
+            client: request
+                .headers
+                .get("x-ev-client")
+                .cloned()
+                .unwrap_or_default(),
+            if_none_match: request.headers.get("if-none-match").cloned(),
+            body: serde_json::from_slice(&request.body).unwrap_or(Value::Null),
+        };
+        state.seen.push(seen);
+        (state.delay, state.hang)
+    };
+    if hang {
+        // never answers; the client's close ends it.
+        shared.hung.fetch_add(1, Ordering::SeqCst);
+        let mut sink = [0u8; 64];
+        while stream.read(&mut sink).await.is_ok_and(|n| n > 0) {}
+        shared.hung.fetch_sub(1, Ordering::SeqCst);
+        return;
+    }
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+    let _ = route(&shared, &mut stream, &request).await;
+}
+
+async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request) -> io::Result<()> {
+    let (path, query) = request
+        .path
+        .split_once('?')
+        .unwrap_or((request.path.as_str(), ""));
+    let json_type = [("Content-Type", "application/json".to_owned())];
+    match (request.method.as_str(), path) {
+        ("GET", "/v1/info") => {
+            let body = {
+                let state = shared.state.lock();
+                json!({"api": state.api, "name": state.name, "build": "fake"})
+            };
+            respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+        }
+        ("GET", "/v1/machines") => {
+            let body = Value::Array(shared.state.lock().machines.clone());
+            respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+        }
+        ("GET", "/v1/sessions") => {
+            let (tag, body) = {
+                let state = shared.state.lock();
+                (format!("\"{}\"", state.etag), state.listing.clone())
+            };
+            if request.headers.get("if-none-match") == Some(&tag) {
+                return respond(stream, 304, &[("ETag", tag)], b"").await;
+            }
+            respond(
+                stream,
+                200,
+                &[("Content-Type", "application/json".into()), ("ETag", tag)],
+                &body,
+            )
+            .await
+        }
+        (method, path) => {
+            let Some(rest) = path.strip_prefix("/v1/sessions/") else {
+                return refuse(stream, 404, "not_found", "no such route").await;
+            };
+            let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+            match (method, tail) {
+                ("GET", "events") => {
+                    let after = query
+                        .split('&')
+                        .find_map(|p| p.strip_prefix("after="))
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    events(shared, stream, id, after).await
+                }
+                ("POST", "commands") => command(shared, stream, id, request).await,
+                _ => refuse(stream, 404, "not_found", "no such route").await,
+            }
+        }
+    }
+}
+
+async fn command(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    id: &str,
+    request: &Request,
+) -> io::Result<()> {
+    let client = request
+        .headers
+        .get("x-ev-client")
+        .cloned()
+        .unwrap_or_default();
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let outcome = {
+        let mut state = shared.state.lock();
+        if !state.sessions.contains_key(id) || state.sessions[id].hidden {
+            Err((404, "not_found", "no such session"))
+        } else if let Some(fault) = state.faults.pop_front() {
+            match fault {
+                Fault::Drop => return Ok(()),
+                Fault::Refuse(status, code) => Err((status, code, "scripted refusal")),
+            }
+        } else if body["type"] == "control.claim" {
+            state.controllers.insert(id.into(), client);
+            Ok(state.sessions[id].lines.len())
+        } else if state
+            .controllers
+            .get(id)
+            .is_some_and(|c| !c.is_empty() && *c != client)
+        {
+            Err((
+                409,
+                "not_controller",
+                "another client controls this session",
+            ))
+        } else {
+            Ok(state.sessions[id].lines.len())
+        }
+    };
+    match outcome {
+        Ok(seq) => {
+            respond(
+                stream,
+                200,
+                &[("Content-Type", "application/json".into())],
+                json!({"seq": seq}).to_string().as_bytes(),
+            )
+            .await
+        }
+        Err((status, code, text)) => refuse(stream, status, code, text).await,
+    }
+}
+
+/// One chunk of a chunked body.
+async fn chunk(stream: &mut UnixStream, data: &[u8]) -> io::Result<()> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    stream
+        .write_all(format!("{:x}\r\n", data.len()).as_bytes())
+        .await?;
+    stream.write_all(data).await?;
+    stream.write_all(b"\r\n").await
+}
+
+fn live_frame(controller: &str) -> String {
+    json!({
+        "time": time(),
+        "type": "live",
+        "live": {"controller": controller, "status": {"activity": ""}, "text": ""},
+    })
+    .to_string()
+}
+
+fn ping_frame() -> String {
+    json!({"time": time(), "type": "ping"}).to_string()
+}
+
+struct OpenStream(Arc<Shared>);
+
+impl OpenStream {
+    fn new(shared: &Arc<Shared>) -> Self {
+        let now = shared.streams.fetch_add(1, Ordering::SeqCst) + 1;
+        shared.most_streams.fetch_max(now, Ordering::SeqCst);
+        Self(Arc::clone(shared))
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.streams.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one stream's life, read top to bottom.
+async fn events(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    id: &str,
+    after: usize,
+) -> io::Result<()> {
+    enum Plan {
+        Missing,
+        Cursor,
+        Stream(Option<usize>),
+    }
+    let plan = {
+        let mut state = shared.state.lock();
+        match state.sessions.get_mut(id) {
+            None => Plan::Missing,
+            Some(journal) if journal.hidden => Plan::Missing,
+            Some(journal) => match journal.attempts.pop_front() {
+                Some(Attempt::NotFound) => Plan::Missing,
+                Some(Attempt::Cursor) => Plan::Cursor,
+                _ if after > journal.lines.len() => Plan::Cursor,
+                Some(Attempt::DropAfter(n)) => Plan::Stream(Some(n)),
+                None => Plan::Stream(None),
+            },
+        }
+    };
+    let drop_after = match plan {
+        Plan::Missing => return refuse(stream, 404, "not_found", "no such session").await,
+        Plan::Cursor => {
+            return refuse(
+                stream,
+                409,
+                "cursor",
+                "the cursor is past the end of the log",
+            )
+            .await;
+        }
+        Plan::Stream(drop_after) => drop_after,
+    };
+    let _open = OpenStream::new(shared);
+    let kill = shared.state.lock().kill;
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+    // the replay, in chunks of at most 64 KiB.
+    let (lines, frames_seen, controller) = {
+        let state = shared.state.lock();
+        let journal = &state.sessions[id];
+        (
+            journal.lines[after..].to_vec(),
+            journal.frames.len(),
+            state.controllers.get(id).cloned().unwrap_or_default(),
+        )
+    };
+    let mut sent = after;
+    let mut buffer = Vec::new();
+    for line in &lines {
+        if drop_after.is_some_and(|n| sent - after >= n) {
+            chunk(stream, &buffer).await?;
+            // an abrupt end: no terminating chunk.
+            return Ok(());
+        }
+        buffer.extend_from_slice(line.as_bytes());
+        buffer.push(b'\n');
+        sent += 1;
+        if buffer.len() >= 64 << 10 {
+            chunk(stream, &std::mem::take(&mut buffer)).await?;
+        }
+    }
+    if drop_after.is_some_and(|n| sent - after >= n) {
+        chunk(stream, &buffer).await?;
+        return Ok(());
+    }
+    buffer.extend_from_slice(live_frame(&controller).as_bytes());
+    buffer.push(b'\n');
+    chunk(stream, &buffer).await?;
+    // then live: new records and frames, and pings, until the client goes.
+    let mut frames_sent = frames_seen;
+    let mut changes = shared.changed.subscribe();
+    let (mut reader, mut writer) = stream.split();
+    let mut gone = [0u8; 16];
+    loop {
+        let (lines, frames, ping_every) = {
+            let state = shared.state.lock();
+            if state.kill != kill {
+                return Ok(());
+            }
+            let journal = &state.sessions[id];
+            (
+                journal.lines.get(sent..).unwrap_or_default().to_vec(),
+                journal.frames[frames_sent..].to_vec(),
+                state.ping_every,
+            )
+        };
+        let mut out = Vec::new();
+        for line in lines.iter().chain(&frames) {
+            out.extend_from_slice(line.as_bytes());
+            out.push(b'\n');
+        }
+        sent += lines.len();
+        frames_sent += frames.len();
+        if !out.is_empty() {
+            writer
+                .write_all(format!("{:x}\r\n", out.len()).as_bytes())
+                .await?;
+            writer.write_all(&out).await?;
+            writer.write_all(b"\r\n").await?;
+        }
+        let tick = async {
+            match ping_every {
+                Some(every) => tokio::time::sleep(every).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = changes.changed() => {}
+            () = tick => {
+                let ping = ping_frame() + "\n";
+                writer.write_all(format!("{:x}\r\n{ping}\r\n", ping.len()).as_bytes()).await?;
+            }
+            read = reader.read(&mut gone) => {
+                if read.map_or(true, |n| n == 0) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}

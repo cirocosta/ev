@@ -1,0 +1,695 @@
+//! The production source against a fake ev server: follows, the
+//! directory, commands, and shutdown, through a real hub. Time here is
+//! real: sockets need it, and intervals are shortened instead.
+
+#[path = "support/fake_server.rs"]
+mod fake_server;
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ev_live::{
+    ClientConfig, ClientSource, Command, Config, DirectorySnap, Hub, MachineStatus, RequestId,
+    SessionKey, SessionSnap, Slot, Source, Status, Wakes,
+};
+use fake_server::{Attempt, FakeServer, Fault, fixture, machine, session};
+use parking_lot::Mutex;
+
+/// The tests that load every core run one at a time, so a lag bound
+/// means something.
+static HEAVY: Mutex<()> = Mutex::new(());
+
+fn wait_for(what: &str, limit: Duration, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < limit, "timed out after {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn config(server: &FakeServer) -> ClientConfig {
+    let mut config = ClientConfig::new("test-client").socket(server.path());
+    config.list_interval = Duration::from_millis(40);
+    config.discover_interval = Duration::from_millis(200);
+    config
+}
+
+struct Rig {
+    source: Arc<ClientSource>,
+    hub: Hub,
+}
+
+fn rig(config: ClientConfig) -> Rig {
+    let source = Arc::new(ClientSource::new(config));
+    let hub = Hub::new(
+        Arc::clone(&source) as Arc<dyn Source>,
+        Wakes::new(|| {}),
+        Config {
+            workers: 2,
+            client: "test-client".into(),
+            shutdown_grace: Duration::from_millis(500),
+            retain_closed: 0,
+            ..Config::default()
+        },
+    );
+    Rig { source, hub }
+}
+
+fn key(machine: &str, id: &str) -> SessionKey {
+    SessionKey::new(machine, id)
+}
+
+fn live(slot: &Slot<SessionSnap>) -> Arc<SessionSnap> {
+    let start = Instant::now();
+    while slot.load().status != Status::Live {
+        let snap = slot.load();
+        assert!(
+            start.elapsed() < WAIT,
+            "the follow did not reach live: {:?}, seq {}, {} rows",
+            snap.status,
+            snap.seq,
+            snap.rows.len()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    slot.load()
+}
+
+/// What rows say, apart from their ids and revisions.
+fn bodies(snap: &SessionSnap) -> Vec<String> {
+    snap.rows
+        .iter()
+        .map(|row| format!("{:?}", row.body))
+        .collect()
+}
+
+fn error_notes(snap: &SessionSnap) -> usize {
+    bodies(snap)
+        .iter()
+        .filter(|body| body.contains("text: \"event "))
+        .count()
+}
+
+fn last_seq(lines: &[String]) -> u64 {
+    let last: serde_json::Value = serde_json::from_str(lines.last().expect("a line")).unwrap();
+    last["seq"].as_u64().unwrap()
+}
+
+fn id(n: usize) -> String {
+    format!("{n:032x}")
+}
+
+// ---- follows ----
+
+#[test]
+fn every_fixture_reaches_live_with_the_journals_last_sequence() {
+    let server = FakeServer::start("alpha");
+    let rig = rig(config(&server));
+    let names = [
+        "approval",
+        "child",
+        "continuous-shell",
+        "edge",
+        "facts",
+        "idle",
+        "interrupted",
+        "multiturn",
+        "plan",
+        "question",
+        "recall",
+        "remember",
+        "shell",
+        "subagent",
+        "tests",
+        "timed-child",
+        "timed",
+        "timeline-study",
+    ];
+    let slots: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            let lines = fixture(name);
+            let want = last_seq(&lines);
+            server.set_journal(&id(n), lines);
+            (rig.hub.open(key("alpha", &id(n))), want, *name)
+        })
+        .collect();
+    for (slot, want, name) in &slots {
+        let snap = live(slot);
+        assert_eq!(snap.seq, *want, "{name}");
+        assert!(!snap.rows.is_empty(), "{name} has rows");
+        assert_eq!(snap.reset_epoch, 0, "{name}");
+    }
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_dropped_connection_resumes_from_the_cursor_without_a_gap_or_a_repeat() {
+    let server = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    server.set_journal(&id(1), lines.clone());
+    server.set_journal(&id(2), lines.clone());
+    server.script(&id(2), [Attempt::DropAfter(5)]);
+    let rig = rig(config(&server));
+    let steady = rig.hub.open(key("alpha", &id(1)));
+    let steady = live(&steady);
+    let cut = rig.hub.open(key("alpha", &id(2)));
+    let cut = live(&cut);
+    assert_eq!(cut.seq, last_seq(&lines));
+    assert_eq!(error_notes(&cut), 0, "no error notes");
+    assert_eq!(bodies(&cut), bodies(&steady), "the same rows");
+    let afters: Vec<String> = server
+        .seen_where("GET", &format!("/v1/sessions/{}/events", id(2)))
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(afters.len(), 2, "{afters:?}");
+    assert!(afters[0].ends_with("after=0"), "{afters:?}");
+    assert!(afters[1].ends_with("after=5"), "{afters:?}");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_refused_cursor_restarts_from_zero_and_ends_with_the_right_rows() {
+    let server = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    server.set_journal(&id(1), lines.clone());
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    assert_eq!(live(&slot).seq, last_seq(&lines));
+    // the journal shrinks (it was replaced) and the connection drops: the
+    // cursor is past the end now.
+    let shorter = lines[..9].to_vec();
+    server.set_journal(&id(1), shorter.clone());
+    server.set_journal(&id(2), shorter.clone());
+    server.drop_streams();
+    wait_for("the reset", WAIT, || slot.load().reset_epoch == 1);
+    let snap = live(&slot);
+    assert_eq!(snap.seq, last_seq(&shorter));
+    let reference = rig.hub.open(key("alpha", &id(2)));
+    assert_eq!(bodies(&snap), bodies(&live(&reference)));
+    assert_eq!(error_notes(&snap), 0);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_session_that_is_missing_and_then_present_recovers_through_the_supervisor() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    server.script(&id(1), [Attempt::NotFound, Attempt::NotFound]);
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    let snap = live(&slot);
+    assert_eq!(snap.seq, last_seq(&fixture("idle")));
+    // two refusals, then the stream: three requests, the supervisor's
+    // backoff between them, and `Missing` never published.
+    assert_eq!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+            .len(),
+        3
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn an_undecodable_event_is_unreadable_and_the_follow_goes_on() {
+    let server = FakeServer::start("alpha");
+    let mut lines = fixture("idle");
+    // a turn start whose payload this client cannot read.
+    lines[2] =
+        r#"{"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":7}"#.into();
+    server.set_journal(&id(1), lines.clone());
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    let snap = live(&slot);
+    assert_eq!(snap.seq, last_seq(&lines));
+    assert!(
+        error_notes(&snap) >= 1,
+        "the unreadable event shows as a note"
+    );
+    // it did not reconnect over it.
+    assert_eq!(
+        server
+            .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+            .len(),
+        1
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_live_stream_delivers_pushed_records_and_ends_at_close() {
+    let server = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    server.set_journal(&id(1), lines.clone());
+    server.set_ping_every(Some(Duration::from_millis(30)));
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    live(&slot);
+    server.push(
+        &id(1),
+        &format!(
+            r#"{{"seq":{},"time":"2026-10-18T10:07:00Z","type":"close"}}"#,
+            last_seq(&lines) + 1
+        ),
+    );
+    wait_for("the close", WAIT, || slot.load().closed);
+    assert_eq!(slot.load().seq, last_seq(&lines) + 1);
+    // the stream ended with the close: nothing follows it.
+    wait_for("the follow ends", WAIT, || server.open_streams() == 0);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_machine_that_is_not_known_waits_for_discovery() {
+    let server = FakeServer::start("alpha");
+    let other = FakeServer::start("ssh:beta");
+    other.set_journal(&id(7), fixture("idle"));
+    let rig = rig(config(&server));
+    // beta is unknown now and shows up in discovery later.
+    let slot = rig.hub.open(key("ssh:beta", &id(7)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_ne!(slot.load().status, Status::Live);
+    server.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(other.path())),
+    ]);
+    assert_eq!(live(&slot).seq, last_seq(&fixture("idle")));
+    rig.hub.shutdown();
+}
+
+// ---- the directory ----
+
+fn directory(rig: &Rig) -> Arc<DirectorySnap> {
+    rig.hub.directory().load()
+}
+
+fn machine_status(snap: &DirectorySnap, name: &str) -> Option<MachineStatus> {
+    snap.machines
+        .iter()
+        .find(|m| &*m.name == name)
+        .map(|m| m.status.clone())
+}
+
+fn lost(status: Option<MachineStatus>) -> Option<String> {
+    match status {
+        Some(MachineStatus::Lost(why)) => Some(why.to_string()),
+        _ => None,
+    }
+}
+
+fn entries(prefix: &str, n: usize, status: &str) -> Vec<serde_json::Value> {
+    (0..n)
+        .map(|i| {
+            session(
+                &id(i + 1000 * prefix.len()),
+                &format!("{prefix} {i}"),
+                status,
+                "2026-10-18T10:00:00Z",
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_directory_lists_machines_and_costs_nothing_while_nothing_changes() {
+    let alpha = FakeServer::start("alpha");
+    let beta = FakeServer::start("ssh:beta");
+    alpha.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(beta.path())),
+    ]);
+    alpha.set_sessions(&entries("a", 3, "idle"));
+    beta.set_sessions(&entries("bb", 2, "running"));
+    let rig = rig(config(&alpha));
+    wait_for("both machines list", WAIT, || directory(&rig).total == 5);
+    let first = directory(&rig);
+    assert_eq!(
+        machine_status(&first, "alpha"),
+        Some(MachineStatus::Connected)
+    );
+    assert_eq!(
+        machine_status(&first, "ssh:beta"),
+        Some(MachineStatus::Connected)
+    );
+    assert_eq!(first.running, 2);
+
+    // nothing changes: requests keep coming with the tag, answered 304,
+    // and the directory is not rebuilt.
+    let generation = rig.hub.directory().generation();
+    let before = alpha.seen_where("GET", "/v1/sessions").len();
+    wait_for("more requests", WAIT, || {
+        alpha.seen_where("GET", "/v1/sessions").len() >= before + 5
+    });
+    assert_eq!(rig.hub.directory().generation(), generation);
+    let tagged = alpha
+        .seen_where("GET", "/v1/sessions")
+        .into_iter()
+        .filter(|s| s.path == "/v1/sessions" && s.if_none_match.is_some())
+        .count();
+    assert!(tagged >= 5, "{tagged} requests carried the entity tag");
+
+    // a change on one machine changes only its rows.
+    let beta_rows = |snap: &DirectorySnap| -> Vec<Arc<ev_live::Summary>> {
+        snap.rows
+            .iter()
+            .filter(|s| &*s.key.machine == "ssh:beta")
+            .cloned()
+            .collect()
+    };
+    let beta_before = beta_rows(&first);
+    alpha.set_sessions(&entries("a", 4, "idle"));
+    wait_for("alpha's new row", WAIT, || directory(&rig).total == 6);
+    let after = directory(&rig);
+    let beta_after = beta_rows(&after);
+    assert_eq!(beta_after.len(), beta_before.len());
+    for (a, b) in beta_after.iter().zip(&beta_before) {
+        assert!(Arc::ptr_eq(a, b), "beta's rows are the same allocations");
+    }
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_machine_that_stops_answering_keeps_its_rows_and_comes_back() {
+    let alpha = FakeServer::start("alpha");
+    let beta = FakeServer::start("ssh:beta");
+    alpha.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(beta.path())),
+    ]);
+    alpha.set_sessions(&entries("a", 2, "idle"));
+    beta.set_sessions(&entries("bb", 2, "idle"));
+    let rig = rig(config(&alpha));
+    wait_for("both list", WAIT, || directory(&rig).total == 4);
+    beta.set_down(true);
+    wait_for("beta is lost", WAIT, || {
+        lost(machine_status(&directory(&rig), "ssh:beta")).is_some()
+    });
+    assert_eq!(directory(&rig).total, 4, "its rows stay as last listed");
+    assert_eq!(
+        machine_status(&directory(&rig), "alpha"),
+        Some(MachineStatus::Connected)
+    );
+    beta.set_down(false);
+    wait_for("beta is back", WAIT, || {
+        machine_status(&directory(&rig), "ssh:beta") == Some(MachineStatus::Connected)
+    });
+    assert_eq!(directory(&rig).total, 4);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_machine_that_discovery_drops_is_lost_and_then_forgotten() {
+    let alpha = FakeServer::start("alpha");
+    let beta = FakeServer::start("ssh:beta");
+    alpha.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(beta.path())),
+    ]);
+    alpha.set_sessions(&entries("a", 1, "idle"));
+    beta.set_sessions(&entries("bb", 2, "idle"));
+    let mut config = config(&alpha);
+    config.forget_after = Duration::from_millis(700);
+    let rig = rig(config);
+    wait_for("both list", WAIT, || directory(&rig).total == 3);
+    alpha.set_machines(vec![machine("alpha", true, None)]);
+    wait_for("beta is marked lost", WAIT, || {
+        lost(machine_status(&directory(&rig), "ssh:beta")).as_deref()
+            == Some("not found on the tailnet")
+    });
+    assert_eq!(directory(&rig).total, 3, "its last rows stay for now");
+    wait_for("beta's rows are dropped", WAIT, || {
+        directory(&rig).total == 1
+    });
+    rig.hub.shutdown();
+}
+
+#[test]
+fn an_api_mismatch_is_the_local_machines_lost_reason() {
+    let alpha = FakeServer::start("alpha");
+    alpha.set_api(ev_protocol::API + 1);
+    let rig = rig(config(&alpha));
+    let want = format!(
+        "the local ev server speaks API {}, and this client speaks API {}; update one of them",
+        ev_protocol::API + 1,
+        ev_protocol::API
+    );
+    wait_for("the mismatch", WAIT, || {
+        lost(machine_status(&directory(&rig), "alpha")).as_deref() == Some(&want)
+    });
+    rig.hub.shutdown();
+}
+
+#[test]
+fn refresh_lists_now() {
+    let alpha = FakeServer::start("alpha");
+    alpha.set_sessions(&entries("a", 1, "idle"));
+    let mut config = config(&alpha);
+    config.list_interval = Duration::from_secs(60);
+    let rig = rig(config);
+    wait_for("the first listing", WAIT, || directory(&rig).total == 1);
+    alpha.set_sessions(&entries("a", 3, "idle"));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(directory(&rig).total, 1, "the interval has not passed");
+    rig.source.refresh();
+    wait_for("the refreshed listing", WAIT, || directory(&rig).total == 3);
+    rig.hub.shutdown();
+}
+
+#[test]
+fn fifty_thousand_sessions_do_not_stall_a_follow() {
+    let _alone = HEAVY.lock();
+    let alpha = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    alpha.set_journal(&id(1), lines.clone());
+    let rig = rig(config(&alpha));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    live(&slot);
+    // a listing of 50,000 sessions, encoded by hand: it is the server's
+    // work, not the test's measurement.
+    let mut body = String::from("[");
+    for n in 0..50_000 {
+        if n > 0 {
+            body.push(',');
+        }
+        let _ = write!(
+            body,
+            r#"{{"id":"{:032x}","cwd":"/work/project-{}","title":"session {n}","status":"idle","updated":"2026-10-18T10:00:00Z"}}"#,
+            n + 10_000,
+            n % 40
+        );
+    }
+    body.push(']');
+    let started = Instant::now();
+    alpha.set_listing_raw(body.into_bytes());
+    // while the listing is fetched, decoded and converted, the follow gets
+    // a record every 5 ms; its lag is what the follower of a session felt.
+    let mut max_lag = Duration::ZERO;
+    let mut seq = last_seq(&lines);
+    while directory(&rig).total < 50_000 {
+        assert!(started.elapsed() < Duration::from_secs(60), "the listing");
+        seq += 1;
+        alpha.push(
+            &id(1),
+            &format!(
+                r#"{{"seq":{seq},"time":"2026-10-18T10:07:00Z","type":"input","input":{{"id":"x{seq}","text":"more","mode":"queue"}}}}"#
+            ),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        max_lag = max_lag.max(slot.load().lag);
+    }
+    println!(
+        "50,000 sessions listed in {:?}; the follow's worst lag was {max_lag:?}",
+        started.elapsed()
+    );
+    assert!(
+        max_lag < Duration::from_millis(250),
+        "the follow lagged {max_lag:?} while 50,000 sessions were listed"
+    );
+    rig.hub.shutdown();
+}
+
+// ---- commands ----
+
+/// Sends `command` and waits until the hub has published its outcome.
+fn send(rig: &Rig, session: &SessionKey, command: Command) -> RequestId {
+    let before = rig.hub.requests().generation();
+    let id = rig.hub.request(session, command);
+    wait_for("the command settles", WAIT, || {
+        rig.hub.requests().generation() > before && rig.hub.requests().load().pending(session) == 0
+    });
+    id
+}
+
+fn types(server: &FakeServer, session: &str) -> Vec<String> {
+    server
+        .commands(session)
+        .iter()
+        .map(|body| body["type"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn commands_reach_the_server_with_their_bodies() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    let input = "0123456789abcdef0123456789abcdef";
+    let commands = [
+        Command::Submit {
+            text: "hello".into(),
+            id: input.into(),
+        },
+        Command::Decide {
+            approval: "a1".into(),
+            approved: true,
+            reason: "fine".into(),
+        },
+        Command::Answer {
+            question: "q1".into(),
+            answers: vec![ev_protocol::Reply {
+                options: vec![1],
+                text: "yes".into(),
+            }],
+        },
+        Command::Interrupt { turn: "t2".into() },
+    ];
+    for command in commands {
+        send(&rig, &key, command);
+    }
+    let bodies = server.commands(&id(1));
+    assert_eq!(
+        types(&server, &id(1)),
+        [
+            "input.submit",
+            "approval.decide",
+            "question.answer",
+            "turn.interrupt"
+        ]
+    );
+    assert_eq!(bodies[0]["id"], input);
+    assert_eq!(bodies[0]["text"], "hello");
+    assert_eq!(bodies[1]["approval"], "a1");
+    assert_eq!(bodies[1]["approved"], true);
+    assert_eq!(bodies[1]["reason"], "fine");
+    assert_eq!(bodies[2]["question"], "q1");
+    assert_eq!(bodies[2]["answers"][0]["text"], "yes");
+    assert_eq!(bodies[3]["expect"]["turn"], "t2");
+    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    // and every command was sent by this client.
+    let clients: Vec<String> = server
+        .seen_where("POST", "/v1/sessions/")
+        .into_iter()
+        .map(|s| s.client)
+        .collect();
+    assert!(clients.iter().all(|c| c == "test-client"), "{clients:?}");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_refusal_for_control_claims_it_and_sends_the_command_once_more() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    server.set_controller(&id(1), "someone-else");
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    send(
+        &rig,
+        &key,
+        Command::Interrupt {
+            turn: String::new(),
+        },
+    );
+    assert_eq!(
+        types(&server, &id(1)),
+        ["turn.interrupt", "control.claim", "turn.interrupt"]
+    );
+    assert_eq!(server.controller(&id(1)), "test-client");
+    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_cut_submit_is_sent_again_with_the_same_input_id() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    server.fault([Fault::Drop]);
+    let input = "fedcba9876543210fedcba9876543210";
+    send(
+        &rig,
+        &key,
+        Command::Submit {
+            text: "again".into(),
+            id: input.into(),
+        },
+    );
+    let bodies = server.commands(&id(1));
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    assert_eq!(bodies[0]["id"], input);
+    assert_eq!(bodies[1]["id"], input);
+    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_command_the_server_refuses_shows_in_requests_with_its_message() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    live(&rig.hub.open(key.clone()));
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let request = send(
+        &rig,
+        &key,
+        Command::Decide {
+            approval: "a1".into(),
+            approved: false,
+            reason: String::new(),
+        },
+    );
+    let requests = rig.hub.requests().load();
+    let failure = requests.last_error(&key).expect("an error");
+    assert_eq!(failure.id, request);
+    assert_eq!(&*failure.error.0, "scripted refusal");
+    // a refused decision is not sent again.
+    assert_eq!(types(&server, &id(1)), ["approval.decide"]);
+    rig.hub.shutdown();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follow_of_an_unknown_machine_says_so_after_ten_seconds_and_keeps_waiting() {
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    // no server: discovery fails at once, and only the clock moves.
+    let config = ClientConfig::new("test-client").socket("/tmp/evl-no-such-dir/s.sock");
+    let source = ClientSource::new(config);
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let follow = tokio::spawn(source.follow(key("ghost", &id(1)), 0, cancel.clone(), tx));
+    tokio::time::sleep(Duration::from_secs(9)).await;
+    assert!(rx.try_recv().is_err(), "nothing before ten seconds");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let batch = rx.try_recv().expect("the report");
+    assert_eq!(
+        batch.signals,
+        [ev_live::Signal::Lost("machine ghost is not known".into())]
+    );
+    // it keeps waiting, and says it only once.
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(rx.try_recv().is_err());
+    assert!(!follow.is_finished());
+    cancel.cancel();
+    follow.await.unwrap();
+}
