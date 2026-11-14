@@ -61,11 +61,11 @@ fn configure_at(
     codex: PathBuf,
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<Config, ev_voice::Error> {
-    let policy = ev_provider::dictation::Policy::new(home, codex.clone(), environment)?;
+    let policy = ev_provider::dictation::Policy::new(home, codex, environment)?;
     let engine = match policy.engine() {
         ev_provider::dictation::Engine::Codex => Engine::Codex {
             auth: Arc::new(CodexTokens(ev_provider::dictation::Subscription::new(
-                policy, codex,
+                policy,
             ))),
             endpoint: None,
         },
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn default_settings_select_codex_without_reading_its_login() {
+    fn default_settings_select_the_codex_engine() {
         let root = tempfile::tempdir().unwrap();
         let codex = root.path().join("absent-codex");
         let config =
