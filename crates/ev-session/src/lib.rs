@@ -190,8 +190,8 @@ mod manager_state {
         /// journals those took most of a listing.
         pub(crate) stamped: Mutex<Stamped>,
         /// The directory's journal ids as last read, with its modification
-        /// time then and when they were read.
-        pub(crate) ids: Mutex<Option<super::KeptIds>>,
+        /// time then and when they were read, and the changes in flight.
+        pub(crate) ids: Mutex<super::JournalIds>,
         /// The last `ev compute` listing, and the checks it runs.
         pub(crate) compute: Arc<pods::Listing>,
         /// The environments of sessions unloaded while idle: a session's
@@ -501,8 +501,9 @@ impl Manager {
         description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        let change = self.journal_change();
         let journal = Journal::create(&self.path(id))?;
-        self.journal_changed(id, true);
+        change.note(id, true);
         let session = Session::new(self, journal, environment);
         {
             let mut owner = lock(&session.inner);
@@ -582,8 +583,9 @@ impl Manager {
         };
         if journal.is_empty() {
             drop(journal);
+            let change = self.journal_change();
             fs::remove_file(self.path(id))?;
-            self.journal_changed(id, false);
+            change.note(id, false);
             return Err(SessionError::not_found());
         }
         // a session unloaded while idle keeps the environment it had.
@@ -953,14 +955,16 @@ impl Manager {
     /// renamed, not when a journal grows: the ids last read stand while
     /// it does. Ids read from a directory at rest stand as long as kept
     /// summaries stand unstamped. Ids read soon after a change, or
-    /// changed since by [`Self::journal_changed`], stand two seconds past
-    /// their read: a coarse file clock gives a change within a tick of
-    /// the last one the same time, so a journal another process wrote in
-    /// that tick shows at the next read.
+    /// changed since by a [`JournalChange`], stand two seconds past their
+    /// read: a coarse file clock gives a change within a tick of the last
+    /// one the same time, so a journal another process wrote in that tick
+    /// shows at the next read. While this manager changes a journal, the
+    /// directory is read every time: its time may not show the change.
     pub(crate) fn journal_ids(&self) -> Result<Arc<Vec<String>>> {
         let modified = fs::metadata(&self.config.directory)?.modified()?;
-        let mut kept = lock(&self.ids);
-        if let Some(kept) = &*kept
+        let mut held = lock(&self.ids);
+        if held.changing == 0
+            && let Some(kept) = &held.kept
             && kept.modified == modified
             && kept.read.elapsed() < if kept.settled { RESTAMP_EVERY } else { RACY }
         {
@@ -974,7 +978,7 @@ impl Manager {
         }
         let began = std::time::SystemTime::now();
         let ids = Arc::new(self.read_journal_ids()?);
-        *kept = Some(KeptIds {
+        held.kept = Some(KeptIds {
             modified,
             read: Instant::now(),
             settled: began.duration_since(modified).is_ok_and(|age| age >= RACY),
@@ -1002,47 +1006,25 @@ impl Manager {
     /// the kept ids stand for the directory as it is now, rather than be
     /// read again at the next listing.
     pub(crate) fn directory_changed(&self) {
-        let mut kept = lock(&self.ids);
+        let mut held = lock(&self.ids);
         let modified = fs::metadata(&self.config.directory).and_then(|m| m.modified());
-        match (kept.as_mut(), modified) {
-            (Some(held), Ok(modified)) => {
-                held.modified = modified;
-                held.settled = false;
+        match (held.kept.as_mut(), modified) {
+            (Some(kept), Ok(modified)) => {
+                kept.modified = modified;
+                kept.settled = false;
             }
-            _ => *kept = None,
+            _ => held.kept = None,
         }
     }
-    /// Note that this manager created (`exists`) or removed the journal
-    /// of `id`, so the kept ids follow without another read of the
-    /// directory: while sessions come and go, every listing read all of
-    /// it, 40% of a listing of thousands. Call it once the directory
-    /// holds the change.
-    pub(crate) fn journal_changed(&self, id: &str, exists: bool) {
-        #[cfg(test)]
-        if let Some(mut hook) = BEFORE_NOTE.take() {
-            hook(id);
-            BEFORE_NOTE.set(Some(hook));
+    /// Begin a change to a journal of the sessions directory: call it
+    /// before the directory gains or loses the journal, and note the
+    /// change on what this returns once the directory holds it.
+    pub(crate) fn journal_change(&self) -> JournalChange<'_> {
+        lock(&self.ids).changing += 1;
+        JournalChange {
+            manager: self,
+            noted: false,
         }
-        let mut kept = lock(&self.ids);
-        let Some(held) = kept.as_mut() else {
-            return;
-        };
-        let Ok(modified) = fs::metadata(&self.config.directory).and_then(|m| m.modified()) else {
-            *kept = None;
-            return;
-        };
-        let ids = Arc::make_mut(&mut held.ids);
-        match (ids.binary_search_by(|kept| kept.as_str().cmp(id)), exists) {
-            (Err(at), true) => ids.insert(at, id.to_owned()),
-            (Ok(at), false) => {
-                ids.remove(at);
-            }
-            _ => {}
-        }
-        // whatever else changed the directory since shows at the next
-        // read, at most two seconds after the last.
-        held.modified = modified;
-        held.settled = false;
     }
     /// Describe sessions in `ids` order. Kept summaries are served on this
     /// thread; the rest fold their journals on a few threads, since a fold
@@ -3044,6 +3026,70 @@ struct KeptIds {
 /// How long a directory must have stood before its entries are kept by
 /// its modification time.
 const RACY: Duration = Duration::from_secs(2);
+
+/// The directory's journal ids as last read, and the changes to its
+/// journals this manager has begun and not noted yet.
+#[derive(Default)]
+pub(crate) struct JournalIds {
+    kept: Option<KeptIds>,
+    changing: usize,
+}
+
+/// A change to a journal of the sessions directory, begun by
+/// [`Manager::journal_change`]. Dropped without [`Self::note`], as when
+/// the change failed midway, it leaves the directory to be read again.
+#[must_use]
+pub(crate) struct JournalChange<'a> {
+    manager: &'a Manager,
+    noted: bool,
+}
+
+impl JournalChange<'_> {
+    /// Note that the directory now holds the journal of `id` (`exists`)
+    /// or no longer does, so the kept ids follow without another read of
+    /// the directory: while sessions come and go, every listing read all
+    /// of it, 40% of a listing of thousands.
+    pub(crate) fn note(mut self, id: &str, exists: bool) {
+        #[cfg(test)]
+        if let Some(mut hook) = BEFORE_NOTE.take() {
+            hook(id);
+            BEFORE_NOTE.set(Some(hook));
+        }
+        let directory = &self.manager.config.directory;
+        let mut held = lock(&self.manager.ids);
+        held.changing -= 1;
+        self.noted = true;
+        let Some(kept) = held.kept.as_mut() else {
+            return;
+        };
+        let Ok(modified) = fs::metadata(directory).and_then(|m| m.modified()) else {
+            held.kept = None;
+            return;
+        };
+        let ids = Arc::make_mut(&mut kept.ids);
+        match (ids.binary_search_by(|kept| kept.as_str().cmp(id)), exists) {
+            (Err(at), true) => ids.insert(at, id.to_owned()),
+            (Ok(at), false) => {
+                ids.remove(at);
+            }
+            _ => {}
+        }
+        // whatever else changed the directory since shows at the next
+        // read, at most two seconds after the last.
+        kept.modified = modified;
+        kept.settled = false;
+    }
+}
+
+impl Drop for JournalChange<'_> {
+    fn drop(&mut self) {
+        if !self.noted {
+            let mut held = lock(&self.manager.ids);
+            held.changing -= 1;
+            held.kept = None;
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {

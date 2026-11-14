@@ -452,6 +452,7 @@ impl Manager {
         if copied {
             fs::rename(stage.join("blobs"), &blobs)?;
         }
+        let change = self.journal_change();
         if let Err(error) = fs::hard_link(&log, self.path(target)) {
             if copied {
                 let _ = fs::remove_dir_all(&blobs);
@@ -459,7 +460,7 @@ impl Manager {
             return Err(error.into());
         }
         fs::File::open(&self.config.directory)?.sync_all()?;
-        self.journal_changed(target, true);
+        change.note(target, true);
         // listed even if loading it fails.
         self.generation.fetch_add(1, Ordering::Release);
         Ok(())
@@ -777,9 +778,10 @@ impl Manager {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        let change = self.journal_change();
         fs::remove_file(self.path(id))?;
         fs::File::open(&self.config.directory)?.sync_all()?;
-        self.journal_changed(id, false);
+        change.note(id, false);
         lock(&self.sessions).remove(id);
         self.generation.fetch_add(1, Ordering::Release);
         // viewers waiting for a change attach again, and find it gone.
