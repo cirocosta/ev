@@ -892,25 +892,34 @@ mod tests {
     }
     #[test]
     fn executable_of_a_rebuilt_binary_keeps_its_path() {
+        use std::io::BufRead;
         let directory = tempfile::tempdir().unwrap();
         let copy = directory.path().join("viewer");
         std::fs::copy("/bin/sh", &copy).unwrap();
-        // the shell blocks on stdin, so it runs until the pipe closes. a
-        // parallel test's fork can briefly hold the copy's write descriptor.
+        // a parallel test's fork holds the copy's write descriptor until that
+        // child execs, which no event announces; retry for up to a second.
         let mut attempts = 0;
         let mut child = loop {
             match std::process::Command::new(&copy)
-                .args(["-c", "read line"])
+                .args(["-c", "echo ready; read line"])
                 .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
                 .spawn()
             {
-                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 200 => {
                     attempts += 1;
-                    std::thread::yield_now();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                spawned => break spawned.unwrap(),
+                spawned => break spawned.expect("spawn the copied shell"),
             }
         };
+        // spawn can return before the exec; the shell's first line proves it
+        // runs, and it then blocks on stdin until the pipe closes.
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
         std::fs::remove_file(&copy).unwrap();
         let resolved = executable(child.id());
         drop(child.stdin.take());
