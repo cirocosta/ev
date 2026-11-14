@@ -1017,7 +1017,7 @@ mod tests {
     #[test]
     fn terminal_first_follow_missing_is_final() {
         let mut cx = ev_gui::TestAppContext::single();
-        cx.new(|cx| {
+        let view = cx.new(|cx| {
             let mut view = crate::session::closed_view("local", "parent", cx);
             for event in [
                 json!({"type":"session","session":{"id":"parent","cwd":"/tmp"}}),
@@ -1037,6 +1037,14 @@ mod tests {
             assert!(view.children[&(0, 0)].missing());
             assert!(!view.sync_children(cx), "capacity refusal must not cost another follow");
             view
+        });
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(crate::subagent::RETRY_AFTER + std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        view.update(&mut cx, |view, cx| {
+            assert!(view.children[&(0, 0)].missing());
+            assert!(!view.sync_children(cx));
         });
     }
 
@@ -1099,8 +1107,7 @@ mod tests {
             let child = view.children.get_mut(&(0, 0)).unwrap();
             let _held = child.hold_feed_for_test(cx);
             child.apply(vec![Followed::Missing("no such session (404)".into())]);
-            std::thread::sleep(crate::subagent::RETRY_AFTER);
-            assert!(view.children[&(0, 0)].waiting());
+            assert!(!view.children[&(0, 0)].waiting());
             assert!(!view.sync_children(cx), "the same endpoint must not retry a terminal 404");
             assert!(view.children[&(0, 0)].missing());
             let replacement = Client::new(Endpoint::Socket("/new/s".into()), "viewer");
