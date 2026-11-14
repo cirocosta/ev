@@ -6,8 +6,9 @@
 //! every event also goes into the frame's ordered queue), **build**
 //! (`App::build` declares nodes; widgets consume the events they use),
 //! **layout**, **hover** (re-resolved against the new layout, so the
-//! frame shows the right one), **paint** (retained chunks, then
-//! `App::paint`, then floats and transients), **commit** (the geometry
+//! frame shows the right one), **paint** (layer 0: the tree's retained
+//! chunks and transients, then `App::paint`; then one layer per float, in
+//! float order; see the `paint` module), **commit** (the geometry
 //! table is replaced by this frame's), the frame goes to the renderer,
 //! and last the events nobody consumed go to `App::event`.
 //!
@@ -53,7 +54,7 @@ use crate::input::UiEvent;
 use crate::interact::{Interaction, Routed};
 use crate::layout::{self, Env};
 use crate::node::flag;
-use crate::paint::{PaintCx, PaintEnv, Painter};
+use crate::paint::{PaintCx, PaintEnv, Painter, Scope};
 use crate::theme::Theme;
 use crate::ui::Ui;
 
@@ -577,7 +578,15 @@ impl<A: App, R: Renderer> Driver<A, R> {
         self.painter.build(&paint_env);
         self.frame
             .begin(self.size, self.scale, core.theme.clear_color());
-        self.painter.draw(&paint_env, &mut self.frame, false);
+        self.painter.assign(&core.table);
+        self.painter.draw(&paint_env, &mut self.frame, Scope::Tree);
+        self.painter.transients(
+            &paint_env,
+            &mut self.frame,
+            &core.inter,
+            &core.theme,
+            Scope::Tree,
+        );
         let mut paint_request = false;
         let mut paint_at = None;
         self.app.paint(&mut PaintCx {
@@ -589,9 +598,13 @@ impl<A: App, R: Renderer> Driver<A, R> {
             window,
             now,
         });
-        self.painter.draw(&paint_env, &mut self.frame, true);
-        self.painter
-            .transients(&paint_env, &mut self.frame, &core.inter, &core.theme);
+        for k in 0..core.table.floats.len() {
+            let scope = Scope::Float(k);
+            self.frame.layer();
+            self.painter.draw(&paint_env, &mut self.frame, scope);
+            self.painter
+                .transients(&paint_env, &mut self.frame, &core.inter, &core.theme, scope);
+        }
         self.painter.sweep();
         self.stats.nodes = u32::try_from(core.table.len()).unwrap_or(u32::MAX);
         self.stats.texts_shaped = core.texts.shaped;

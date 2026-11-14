@@ -305,10 +305,10 @@ impl Interaction {
         let own = table.find(id);
         self.downs.iter().any(|&p| {
             let in_own = own.is_some_and(|i| inside(i, p));
-            let in_float = table.floats.iter().any(|f| {
-                matches!(f.anchor, crate::style::Anchor::Node { id: a, .. } if a == id)
-                    && inside(f.node as usize, p)
-            });
+            let in_float = table
+                .floats
+                .iter()
+                .any(|f| f.anchor.node() == Some(id) && inside(f.node as usize, p));
             !in_own && !in_float
         })
     }

@@ -475,11 +475,32 @@ pub enum Anchor {
         /// Extra shift in pixels.
         offset: Point,
     },
+    /// Inside a node's rectangle, for a control that floats over a feed:
+    /// `x` and `y` pick the corner, edge or center it sits at. The node is
+    /// found like [`Anchor::Node`]'s.
+    Inside {
+        /// The node, as declared in the scope of the `floating` call.
+        id: Id,
+        /// Horizontal placement inside the node.
+        x: Align,
+        /// Vertical placement inside the node.
+        y: Align,
+        /// Extra shift in pixels.
+        offset: Point,
+    },
     /// At a point, such as the pointer for a context menu.
     Point(Point),
 }
 
 impl Anchor {
+    /// The node the anchor refers to, if any.
+    pub const fn node(&self) -> Option<Id> {
+        match *self {
+            Anchor::Node { id, .. } | Anchor::Inside { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// Top-left corner of the window, shifted by `offset`.
     pub const fn window(x: Align, y: Align, offset: Point) -> Anchor {
         Anchor::Window { x, y, offset }

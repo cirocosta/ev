@@ -12,24 +12,31 @@
 //! pixel), fill, border width and paint, corner radius, and for a label
 //! the text revision (a number stamped by every shaping and every
 //! re-wrapping, so it stands for the string, the style, and the line
-//! breaks), plus the device scale and whether the unit is in a float.
-//! Nodes that paint nothing do not take part.
+//! breaks), plus the device scale. Nodes that paint nothing do not take
+//! part.
 //!
 //! What it does not cover, so these rebuild nothing: the unit's own
 //! position and clip (they live in its slot), the scroll offset of a
 //! scroll container (the unit's origin moves instead), the palette
 //! (paints are indices), hover, press and focus (transient instances),
-//! and anything outside the unit.
+//! and anything outside the unit. A chunk whose glyphs name atlas slots of
+//! an earlier epoch ([`Chunk::is_stale`]) is rebuilt whatever its hash.
 //!
 //! A clipping container's own fill and border belong to its parent unit,
 //! because its unit's origin follows the scroll offset; its children
-//! belong to its unit. Units inside floating layers draw everything into
-//! the `fore` sublayer in tree order, so a menu covers the text below it;
-//! other units put backgrounds in `back` and text in `fore`.
+//! belong to its unit. Every unit puts backgrounds in `back` and text in
+//! `fore`; what must cover other content is a layer, not a sublayer.
 //!
-//! Limits: draw order across units is the order of `Frame::draw` calls
-//! (tree units, then the application's `paint`, then floats); a child
-//! unit draws above its parent unit's text.
+//! Layers: the tree's units go to layer 0 in unit order, with hover and
+//! press overlays in `mid` and focus rings in `over`, and the
+//! application's `paint` follows into the same layer. Each floating layer
+//! then starts a layer of the frame, in float order, and paints its
+//! units the same way, so a menu covers a focus ring below it and its own
+//! hover highlight lies under its text.
+//!
+//! Limits: within a layer, draw order across units is the order of
+//! `Frame::draw` calls, and a child unit's background lies under its
+//! parent unit's text.
 
 use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
@@ -43,7 +50,7 @@ use rustc_hash::FxHashMap;
 
 use crate::id::Id;
 use crate::interact::Interaction;
-use crate::node::{Table, UnitKind, flag};
+use crate::node::{NONE, Table, UnitKind, flag};
 use crate::text_cache::TextCache;
 use crate::theme::Theme;
 
@@ -54,6 +61,24 @@ struct ChunkEntry {
     hash: u64,
     seen: u64,
     chunk: Chunk,
+}
+
+/// Which layer of the frame the painter works on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// The tree's units, layer 0.
+    Tree,
+    /// The units of the float with this index in the table's `floats`.
+    Float(usize),
+}
+
+impl Scope {
+    fn owner(self) -> u32 {
+        match self {
+            Scope::Tree => NONE,
+            Scope::Float(k) => u32::try_from(k).unwrap_or(NONE),
+        }
+    }
 }
 
 /// What the paint phase needs to read.
@@ -73,6 +98,8 @@ pub(crate) struct Painter {
     hashes: Vec<u64>,
     spare: Vec<u64>,
     slots: Vec<SlotId>,
+    /// The float each unit belongs to; `NONE` for the tree's units.
+    owner: Vec<u32>,
     epoch: u64,
     /// Counters for the frame being painted.
     pub rebuilt: u32,
@@ -146,9 +173,7 @@ fn visit(table: &Table, u: usize, mut f: impl FnMut(usize, bool)) {
 fn unit_hash(env: &PaintEnv, u: usize) -> u64 {
     let unit = &env.table.units[u];
     let mut h = mix(
-        u64::from(env.scale.to_bits()) << 8
-            | u64::from(unit.in_float) << 1
-            | u64::from(unit.kind == UnitKind::Root),
+        u64::from(env.scale.to_bits()) << 8 | u64::from(unit.kind == UnitKind::Root),
         0xA5A5,
     );
     let (ox, oy) = (unit.origin.x, unit.origin.y);
@@ -185,6 +210,7 @@ impl Painter {
             hashes: Vec::new(),
             spare: Vec::new(),
             slots: Vec::new(),
+            owner: Vec::new(),
             epoch: 0,
             rebuilt: 0,
             emitted: 0,
@@ -215,7 +241,8 @@ impl Painter {
             let hash = self.hashes[u];
             if let Some(entry) = self.chunks.get_mut(&unit.id) {
                 entry.seen = self.epoch;
-                if entry.hash == hash {
+                // a stale chunk has glyphs of an atlas epoch that is gone
+                if entry.hash == hash && !entry.chunk.is_stale(env.atlas) {
                     continue;
                 }
             }
@@ -256,12 +283,7 @@ impl Painter {
                 if let Some((w, p)) = style.border {
                     quad = quad.border(w, p);
                 }
-                // a float's layers paint over what lies below: all in fore
-                if unit.in_float {
-                    b.fore(quad);
-                } else {
-                    b.back(quad);
-                }
+                b.back(quad);
             }
             if t.has(i, flag::TEXT) && !only_decoration {
                 let (shaped, lines) = env.texts.parts(t.labels[t.decl[i].label as usize].slot);
@@ -284,16 +306,33 @@ impl Painter {
         self.chunks.retain(|_, e| e.seen == epoch);
     }
 
-    /// Draws the chunks of tree units (`floats == false`) or of floating
-    /// layers, each with a slot for its origin and clip.
-    pub fn draw(&mut self, env: &PaintEnv, frame: &mut Frame, floats: bool) {
+    /// Says which float each unit belongs to: the innermost one whose
+    /// subtree holds the unit's root.
+    pub fn assign(&mut self, table: &Table) {
+        self.owner.clear();
+        for unit in &table.units {
+            let root = unit.root;
+            // floats are in pre-order, so the last one that starts at or
+            // before the root and has not ended is the innermost
+            let before = table.floats.partition_point(|f| f.node <= root);
+            let found = table.floats[..before]
+                .iter()
+                .rposition(|f| root < table.hot[f.node as usize].end);
+            self.owner
+                .push(found.map_or(NONE, |k| u32::try_from(k).unwrap_or(NONE)));
+        }
+    }
+
+    /// Draws the chunks of the units of `scope`, each with a slot for its
+    /// origin and clip, into the frame's current layer.
+    pub fn draw(&mut self, env: &PaintEnv, frame: &mut Frame, scope: Scope) {
         let units = &env.table.units;
         if self.slots.len() != units.len() {
             self.slots.clear();
-            self.slots.resize(units.len(), SlotId(0));
+            self.slots.resize(units.len(), SKIPPED);
         }
         for (u, unit) in units.iter().enumerate() {
-            if unit.in_float != floats {
+            if self.owner[u] != scope.owner() {
                 continue;
             }
             // `Slot` reads an empty clip as no clip: skip what nothing shows
@@ -309,20 +348,23 @@ impl Painter {
         }
     }
 
-    /// Hover or press overlay and focus ring, as transient instances over
-    /// the retained chunks. Overlays inside floats go in `over`, because
-    /// the float's own fills are in `fore`.
+    /// Hover or press overlay and focus ring of the nodes of `scope`, as
+    /// transient instances of the frame's current layer: the overlay in
+    /// `mid`, under the text, the ring in `over`, above everything of the
+    /// layer.
     pub fn transients(
         &mut self,
         env: &PaintEnv,
         frame: &mut Frame,
         inter: &Interaction,
         theme: &Theme,
+        scope: Scope,
     ) {
         let table = env.table;
+        let mine = |i: usize| self.owner[table.decl[i].unit as usize] == scope.owner();
         let overlay = |id: Id, paint: Paint| {
             let i = table.find(id)?;
-            table.has(i, flag::HIGHLIGHT).then_some((i, paint))
+            (table.has(i, flag::HIGHLIGHT) && mine(i)).then_some((i, paint))
         };
         let pressed_here = inter.pressed.filter(|&p| inter.hover == Some(p));
         let shown = match pressed_here {
@@ -333,14 +375,14 @@ impl Painter {
             shown.and_then(|(i, p)| Some((self.local(env, i)?, i, p)))
         {
             let quad = Instance::quad(rect, paint).radius(table.style(i).radius);
-            if table.has(i, flag::IN_FLOAT) {
-                frame.over(quad, slot);
-            } else {
-                frame.mid(quad, slot);
-            }
+            frame.mid(quad, slot);
             self.emitted += 1;
         }
-        if let Some(i) = inter.focus.and_then(|id| table.find(id)) {
+        let focused = inter
+            .focus
+            .and_then(|id| table.find(id))
+            .filter(|&i| mine(i));
+        if let Some(i) = focused {
             let Some((rect, slot)) = self.local(env, i) else {
                 return;
             };
