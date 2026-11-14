@@ -1,0 +1,228 @@
+//! The atlas on the GPU: one texture per page, and the slot-entry table
+//! that maps a glyph slot to its page and rectangle.
+//!
+//! Binding choice: an array of textures per kind (16 mask and 16 color
+//! slots), indexed in the fragment shader, not a texture array that grows.
+//! A growing array allocates a bigger texture and must copy the old slices
+//! with a blit before any draw can use it, and the CPU cannot write the
+//! new slices first without the blit overwriting them. A fixed array of
+//! separate textures never copies: a new page is one more texture. The
+//! cost is a hard limit of `MAX_PAGES` pages per kind (64 MiB of masks and
+//! 256 MiB of color at 2048 pixels); glyphs on later pages draw nothing.
+//! Unused slots hold a 1x1 texture so every binding is valid.
+//!
+//! Uploads use `replaceRegion` on shared textures, which copies at call
+//! time, so pixels land before the frame's command buffer is committed.
+//! That cannot race a frame in flight: the atlas never evicts or rewrites,
+//! so a rectangle is written once, before any instance can name its slot
+//! in a frame, and no earlier frame reads it.
+
+use std::ptr::NonNull;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSRange;
+use objc2_metal::{
+    MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLRenderCommandEncoder, MTLResourceOptions,
+    MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+};
+
+use super::blocks::Mapped;
+use super::{Device, MetalError};
+use crate::atlas::{AtlasUpdates, SlotEntry};
+
+/// Pages per kind that a frame can sample.
+pub(super) const MAX_PAGES: usize = 16;
+const COLOR_BASE: usize = MAX_PAGES;
+const ENTRY_BYTES: usize = size_of::<SlotEntry>();
+const FIRST_ENTRIES: usize = 4096;
+
+type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+type TexturePtr = *const ProtocolObject<dyn MTLTexture>;
+
+#[derive(Copy, Clone)]
+struct PageRef {
+    kind: u16,
+    /// The layer in its kind's array, or `None` past the limit.
+    layer: Option<u16>,
+}
+
+pub(super) struct AtlasPages {
+    device: Device,
+    /// Page id to where it lives; pages are numbered across both kinds.
+    pages: Vec<PageRef>,
+    textures: Vec<Texture>,
+    /// What the fragment stage binds: 16 masks, then 16 colors.
+    bound: [TexturePtr; 2 * MAX_PAGES],
+    entries: Mapped,
+    entry_count: usize,
+    masks: u16,
+    colors: u16,
+}
+
+fn texture(
+    device: &Device,
+    format: MTLPixelFormat,
+    size: usize,
+    what: &str,
+) -> Result<Texture, MetalError> {
+    // SAFETY: plain value arguments; width and height are positive.
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            format, size, size, false,
+        )
+    };
+    descriptor.setUsage(MTLTextureUsage::ShaderRead);
+    descriptor.setStorageMode(MTLStorageMode::Shared);
+    descriptor.setResourceOptions(
+        MTLResourceOptions::StorageModeShared | MTLResourceOptions::HazardTrackingModeUntracked,
+    );
+    device
+        .newTextureWithDescriptor(&descriptor)
+        .ok_or_else(|| MetalError::new(format!("creating {what}")))
+}
+
+impl AtlasPages {
+    pub(super) fn new(device: &Device) -> Result<Self, MetalError> {
+        let dummy_mask = texture(device, MTLPixelFormat::R8Unorm, 1, "a placeholder texture")?;
+        let dummy_color = texture(
+            device,
+            MTLPixelFormat::RGBA8Unorm,
+            1,
+            "a placeholder texture",
+        )?;
+        let mut bound = [std::ptr::null(); 2 * MAX_PAGES];
+        for (i, slot) in bound.iter_mut().enumerate() {
+            let dummy = if i < COLOR_BASE {
+                &dummy_mask
+            } else {
+                &dummy_color
+            };
+            *slot = &raw const **dummy;
+        }
+        Ok(Self {
+            device: device.clone(),
+            pages: Vec::new(),
+            // the placeholders stay alive as long as the pointers to them
+            textures: vec![dummy_mask, dummy_color],
+            bound,
+            entries: Mapped::new(device, FIRST_ENTRIES * ENTRY_BYTES, "the atlas slot table")?,
+            entry_count: 0,
+            masks: 0,
+            colors: 0,
+        })
+    }
+
+    /// Creates new pages, copies dirty rectangles, and records new slot
+    /// entries. Returns the number of page pixels uploaded.
+    pub(super) fn apply(&mut self, updates: &AtlasUpdates) -> Result<(), MetalError> {
+        for page in &updates.new_pages {
+            self.add_page(page.kind, usize::from(page.size))?;
+        }
+        for rect in &updates.rects {
+            let Some(PageRef {
+                kind,
+                layer: Some(layer),
+            }) = self.pages.get(usize::from(rect.page)).copied()
+            else {
+                continue;
+            };
+            let bpp = if kind == 1 { 4 } else { 1 };
+            let region = MTLRegion {
+                origin: MTLOrigin {
+                    x: usize::from(rect.x),
+                    y: usize::from(rect.y),
+                    z: 0,
+                },
+                size: MTLSize {
+                    width: usize::from(rect.w),
+                    height: usize::from(rect.h),
+                    depth: 1,
+                },
+            };
+            let Some(bytes) = updates.bytes.get(rect.offset..) else {
+                continue;
+            };
+            let index = if kind == 1 { COLOR_BASE } else { 0 } + usize::from(layer);
+            // SAFETY: `bound[index]` points at a live page texture held in
+            // `self.textures`. `bytes` holds `h` rows of `w * bpp` bytes
+            // from the dirty rectangle (the atlas packs them tightly), the
+            // region lies inside the page, and the pointer is only read
+            // during the call.
+            unsafe {
+                (*self.bound[index]).replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region,
+                    0,
+                    NonNull::from(bytes).cast(),
+                    usize::from(rect.w) * bpp,
+                );
+            }
+        }
+        for (slot, entry) in &updates.entries {
+            self.set_entry(slot.0 as usize, *entry)?;
+        }
+        Ok(())
+    }
+
+    fn add_page(&mut self, kind: u16, size: usize) -> Result<(), MetalError> {
+        let (count, format, base) = if kind == 1 {
+            (&mut self.colors, MTLPixelFormat::RGBA8Unorm, COLOR_BASE)
+        } else {
+            (&mut self.masks, MTLPixelFormat::R8Unorm, 0)
+        };
+        if usize::from(*count) >= MAX_PAGES {
+            self.pages.push(PageRef { kind, layer: None });
+            return Ok(());
+        }
+        let layer = *count;
+        let page = texture(&self.device, format, size, "an atlas page")?;
+        self.bound[base + usize::from(layer)] = &raw const *page;
+        self.textures.push(page);
+        *count += 1;
+        self.pages.push(PageRef {
+            kind,
+            layer: Some(layer),
+        });
+        Ok(())
+    }
+
+    fn set_entry(&mut self, slot: usize, mut entry: SlotEntry) -> Result<(), MetalError> {
+        if let Some(PageRef {
+            layer: Some(layer), ..
+        }) = self.pages.get(usize::from(entry.page))
+        {
+            entry.page = *layer;
+        } else {
+            // an empty entry has no page; one past the limit draws nothing
+            (entry.w, entry.h) = (0, 0);
+        }
+        if (slot + 1) * ENTRY_BYTES > self.entries.len() {
+            // the old table may still be read by a frame in flight, which
+            // keeps it alive; new entries only go to the new one
+            let bigger = Mapped::new(&self.device, self.entries.len() * 2, "the atlas slot table")?;
+            bigger.copy_from(&self.entries, self.entry_count * ENTRY_BYTES);
+            self.entries = bigger;
+        }
+        self.entries.write(slot * ENTRY_BYTES, &[entry]);
+        self.entry_count = self.entry_count.max(slot + 1);
+        Ok(())
+    }
+
+    /// The table the vertex stage reads.
+    pub(super) fn entries(&self) -> &Mapped {
+        &self.entries
+    }
+
+    /// Binds the page arrays to the fragment stage.
+    pub(super) fn bind(&self, encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
+        // SAFETY: `bound` holds `2 * MAX_PAGES` valid texture pointers
+        // (pages or placeholders) that `self.textures` keeps alive past the
+        // call, and the range names exactly that many slots.
+        unsafe {
+            encoder.setFragmentTextures_withRange(
+                NonNull::from(&self.bound).cast(),
+                NSRange::new(0, 2 * MAX_PAGES),
+            );
+        }
+    }
+}

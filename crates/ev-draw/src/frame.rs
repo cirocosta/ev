@@ -22,9 +22,17 @@ use crate::instance::Instance;
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 #[repr(C)]
 pub struct Slot {
-    /// Added to the chunk's local coordinates, in window logical pixels.
+    /// Added to the chunk's local coordinates, in window logical pixels. A
+    /// GPU renderer rounds `offset * scale` to whole device pixels (halves
+    /// round up) and applies it to every instance of the chunk alike, so
+    /// text stays on the pixel grid at any scale (1 logical pixel at scale
+    /// 1.5 moves a chunk by 2 device pixels) and a chunk keeps its shape.
     pub offset: [f32; 2],
-    /// x, y, w, h in window logical pixels.
+    /// x, y, w, h in window logical pixels; fragments outside are not
+    /// drawn. A width or height of zero or less means no clip at all, so
+    /// `Rect::default()` is the unclipped slot. A chunk scrolled entirely
+    /// out of its clip must be skipped by the caller, not given an empty
+    /// clip.
     pub clip: [f32; 4],
     pub opacity: f32,
     #[allow(clippy::pub_underscore_fields)] // keeps the GPU layout at 32 bytes

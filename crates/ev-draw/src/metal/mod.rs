@@ -1,0 +1,494 @@
+//! The Metal renderer: draws a [`Frame`] with instanced quads, one command
+//! buffer and one render pass per frame, into a drawable or a texture.
+//!
+//! This module is the only place in the crate that uses unsafe code: calls
+//! into Metal and raw access to shared-storage buffers.
+//!
+//! Contracts:
+//!
+//! - Arena instances live in [`MetalBlocks`] buffers and are never copied;
+//!   the frame writes an index list (instance, slot), the slot table, and
+//!   the transient `mid` and `over` instances.
+//! - The list for `back` and `fore` is rewritten only when
+//!   `Frame::spans_signature` changes. A pure scroll writes the slot table.
+//! - `render_to` never waits for the GPU. A completion handler on each
+//!   command buffer records the finished serial; the next call hands it to
+//!   `Arena::collect`, and picks per-frame buffers whose last frame is done.
+//! - Colors are sRGB values blended in gamma space into `BGRA8Unorm`.
+//! - Positions are logical pixels times the frame's scale. Plain rectangles
+//!   antialias their edges; glyph quads snap to whole device pixels, with
+//!   halves rounding up, after the slot offset is applied.
+//! - A slot clip with zero width or zero height means no clip.
+//!
+//! Limits: 16 mask and 16 color atlas pages (see `atlas_pages`); glyphs on
+//! later pages draw nothing. Failures during `render_to` skip the frame
+//! and are reported by [`MetalRenderer::take_error`].
+//!
+//! `MetalRenderer` does not implement `Renderer`: that trait has no target,
+//! and a drawable changes every frame.
+
+#![allow(unsafe_code)]
+
+mod atlas_pages;
+mod blocks;
+mod frame_buffers;
+mod offscreen;
+mod pipeline;
+
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use block2::RcBlock;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{
+    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLoadAction, MTLPixelFormat,
+    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
+    MTLRenderPassDescriptor, MTLStoreAction, MTLTexture,
+};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+
+use self::atlas_pages::AtlasPages;
+pub use self::blocks::MetalBlocks;
+use self::blocks::{Buffer, Mapped};
+use self::frame_buffers::{
+    IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
+};
+pub use self::offscreen::{create_target, read_target};
+use self::pipeline::Pipeline;
+use crate::arena::Arena;
+use crate::atlas::{Atlas, AtlasUpdates};
+use crate::color::{Palette, Rgba};
+use crate::frame::Frame;
+use crate::instance::Instance;
+use crate::render::RenderStats;
+
+/// A Metal device.
+pub type Device = Retained<ProtocolObject<dyn MTLDevice>>;
+
+/// The pixel format the renderer draws with.
+pub const PIXEL_FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
+
+/// What Metal reported when it refused something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetalError {
+    message: String,
+}
+
+impl MetalError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for MetalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for MetalError {}
+
+/// Where a frame goes.
+#[derive(Copy, Clone)]
+pub enum Target<'a> {
+    /// A layer's drawable.
+    Drawable(&'a ProtocolObject<dyn CAMetalDrawable>),
+    /// A `BGRA8Unorm` texture with render-target usage; nothing is presented.
+    Texture(&'a ProtocolObject<dyn MTLTexture>),
+}
+
+/// How a drawable is presented.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Present {
+    /// Present at the next refresh.
+    Now,
+    /// Commit, wait until scheduled, then present inside the current
+    /// `CATransaction`: for live resize, with the layer's
+    /// `presentsWithTransaction` set. This blocks the calling thread until
+    /// the GPU has scheduled the work.
+    InTransaction,
+}
+
+/// What command buffer completion handlers tell the next frame.
+#[derive(Default)]
+struct Completion {
+    serial: AtomicU64,
+    gpu_nanos: AtomicU64,
+}
+
+pub struct MetalRenderer {
+    device: Device,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pipeline: Pipeline,
+    pass: Retained<MTLRenderPassDescriptor>,
+    attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
+    arena: Arena,
+    blocks: Arc<MetalBlocks>,
+    /// Block buffers in id order, synced from `blocks` when it grows.
+    block_buffers: Vec<Buffer>,
+    atlas: Atlas,
+    updates: AtlasUpdates,
+    pages: AtlasPages,
+    ring: Ring,
+    lists: IndexLists,
+    completion: Arc<Completion>,
+    serial: u64,
+    error: Option<MetalError>,
+}
+
+/// What a vertex buffer binding holds, to skip rebinding the same thing.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Source {
+    List,
+    Frame,
+    Block(u16),
+}
+
+/// Encoder state that survives between draws.
+struct Draws<'a> {
+    encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+    instances: Option<Source>,
+    index: Option<Source>,
+    calls: u32,
+}
+
+impl Draws<'_> {
+    fn bind(&mut self, slot: usize, source: Source, buffer: &Buffer, offset: usize) {
+        let bound = if slot == 0 {
+            &mut self.instances
+        } else {
+            &mut self.index
+        };
+        if *bound == Some(source) {
+            return;
+        }
+        *bound = Some(source);
+        // SAFETY: `buffer` is a live buffer and `offset` lies inside it.
+        unsafe {
+            self.encoder
+                .setVertexBuffer_offset_atIndex(Some(buffer), offset, slot);
+        }
+    }
+
+    /// Draws `count` entries of the bound index list from entry `first`.
+    fn draw(&mut self, first: u32, count: u32) {
+        if count == 0 {
+            return;
+        }
+        self.calls += 1;
+        // SAFETY: buffers 0..=5 and the pipeline are bound; every index
+        // entry in `first..first + count` was written for this frame and
+        // names an instance and a slot inside their buffers.
+        unsafe {
+            self.encoder
+                .drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::TriangleStrip,
+                    0,
+                    4,
+                    count as usize,
+                    first as usize,
+                );
+        }
+    }
+}
+
+fn clear_color(clear: Rgba) -> MTLClearColor {
+    let alpha = f64::from(clear.a) / 255.0;
+    MTLClearColor {
+        red: f64::from(clear.r) / 255.0 * alpha,
+        green: f64::from(clear.g) / 255.0 * alpha,
+        blue: f64::from(clear.b) / 255.0 * alpha,
+        alpha,
+    }
+}
+
+impl MetalRenderer {
+    /// The renderer for `device`. `blocks` must be the provider `arena`
+    /// was built on, and `atlas` the one chunks rasterize into. Compiles
+    /// the shader; the message of a compile error is in the `Err`.
+    pub fn new(
+        device: Device,
+        arena: Arena,
+        blocks: Arc<MetalBlocks>,
+        atlas: Atlas,
+    ) -> Result<Self, MetalError> {
+        let queue = device
+            .newCommandQueue()
+            .ok_or_else(|| MetalError::new("creating a command queue"))?;
+        let pipeline = pipeline::build(&device)?;
+        let pass = MTLRenderPassDescriptor::new();
+        // SAFETY: attachment 0 always exists on a pass descriptor.
+        let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        attachment.setLoadAction(MTLLoadAction::Clear);
+        attachment.setStoreAction(MTLStoreAction::Store);
+        Ok(Self {
+            queue,
+            pipeline,
+            pass,
+            attachment,
+            arena,
+            blocks,
+            block_buffers: Vec::new(),
+            atlas,
+            updates: AtlasUpdates::default(),
+            pages: AtlasPages::new(&device)?,
+            ring: Ring::default(),
+            lists: IndexLists::default(),
+            completion: Arc::new(Completion::default()),
+            serial: 0,
+            error: None,
+            device,
+        })
+    }
+
+    /// The system's default device, or `None` without a Metal GPU.
+    pub fn system_device() -> Option<Device> {
+        MTLCreateSystemDefaultDevice()
+    }
+
+    /// Sets the device and pixel format the renderer draws with. The layer
+    /// is framebuffer-only: drawables are render targets, never sampled.
+    pub fn configure_layer(&self, layer: &CAMetalLayer) {
+        layer.setDevice(Some(&self.device));
+        layer.setPixelFormat(PIXEL_FORMAT);
+        layer.setFramebufferOnly(true);
+    }
+
+    /// GPU time of the most recent completed frame.
+    pub fn last_gpu_time(&self) -> Option<Duration> {
+        (self.completion.serial.load(Ordering::Acquire) > 0)
+            .then(|| Duration::from_nanos(self.completion.gpu_nanos.load(Ordering::Relaxed)))
+    }
+
+    /// The newest frame serial whose command buffer completed. Serials
+    /// count frames submitted, from 1, as `Arena::begin_frame` does.
+    pub fn completed_serial(&self) -> u64 {
+        self.completion.serial.load(Ordering::Acquire)
+    }
+
+    /// The failure that made the last `render_to` skip its frame, if any.
+    pub fn take_error(&mut self) -> Option<MetalError> {
+        self.error.take()
+    }
+
+    /// Draws `frame` into `target`. Never waits for the GPU, except for
+    /// [`Present::InTransaction`], which waits until the work is
+    /// scheduled. A failure skips the frame, returns empty stats, and is
+    /// kept for [`MetalRenderer::take_error`].
+    pub fn render_to(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        target: Target<'_>,
+        present: Present,
+    ) -> RenderStats {
+        autoreleasepool(|_| match self.encode(frame, palette, &target, present) {
+            Ok(stats) => stats,
+            Err(error) => {
+                self.error = Some(error);
+                RenderStats::default()
+            }
+        })
+    }
+
+    fn sync_blocks(&mut self) {
+        let count = self.blocks.count() as usize;
+        while self.block_buffers.len() < count {
+            let id = u32::try_from(self.block_buffers.len()).unwrap_or(u32::MAX);
+            match self.blocks.buffer(id) {
+                Some(buffer) => self.block_buffers.push(buffer),
+                None => break,
+            }
+        }
+    }
+
+    fn encode(
+        &mut self,
+        frame: &Frame,
+        palette: &Palette,
+        target: &Target<'_>,
+        present: Present,
+    ) -> Result<RenderStats, MetalError> {
+        let completed = self.completion.serial.load(Ordering::Acquire);
+        self.arena.collect(completed);
+        self.serial = self.arena.begin_frame();
+        let serial = self.serial;
+        self.sync_blocks();
+
+        self.atlas.take_updates(&mut self.updates);
+        self.pages.apply(&self.updates)?;
+        let (reused, index_written) = self.lists.update(&self.device, frame, completed, serial)?;
+
+        // the per-frame buffer: palette, uniforms, slots, transient entries
+        let (mid, over) = (frame.mid_instances(), frame.over_instances());
+        let transients = mid.len() + over.len();
+        let layout = Layout::new(frame.slots().len(), transients);
+        let buffer = self
+            .ring
+            .take(&self.device, layout.total, completed, serial)?;
+        let texture = match target {
+            Target::Drawable(drawable) => drawable.texture(),
+            Target::Texture(texture) => Retained::from(texture),
+        };
+        let scale = frame.scale().0;
+        #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
+        let viewport = [texture.width() as f32, texture.height() as f32, scale, 0.0];
+        buffer.write(PALETTE_OFFSET, &palette.colors);
+        buffer.write(UNIFORMS_OFFSET, &viewport);
+        buffer.write(SLOTS_OFFSET, frame.slots());
+        fill_transients(buffer, &layout, frame);
+        let frame_buffer = buffer.buffer.clone();
+
+        self.attachment.setTexture(Some(&texture));
+        self.attachment.setClearColor(clear_color(frame.clear()));
+        let command_buffer = self
+            .queue
+            .commandBuffer()
+            .ok_or_else(|| MetalError::new("creating a command buffer"))?;
+        let encoder = command_buffer
+            .renderCommandEncoderWithDescriptor(&self.pass)
+            .ok_or_else(|| MetalError::new("creating a render encoder"))?;
+
+        encoder.setRenderPipelineState(&self.pipeline);
+        // SAFETY: the frame buffer holds the slot table, palette, and
+        // uniforms at these offsets (see `Layout`), and the entry table is
+        // a live buffer; all stay alive through the command buffer, which
+        // retains what it binds.
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), SLOTS_OFFSET, 2);
+            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), PALETTE_OFFSET, 3);
+            encoder.setVertexBuffer_offset_atIndex(Some(&frame_buffer), UNIFORMS_OFFSET, 4);
+            encoder.setVertexBuffer_offset_atIndex(Some(&self.pages.entries().buffer), 0, 5);
+        }
+        self.pages.bind(&encoder);
+
+        let mut draws = Draws {
+            encoder: &encoder,
+            instances: None,
+            index: None,
+            calls: 0,
+        };
+        let list = self.lists.current();
+        let list_buffer = list.map(|l| &l.buffer);
+        let mut instances = 0;
+        self.draw_spans(&mut draws, list_buffer, &self.lists.back, &mut instances);
+        if !mid.is_empty() {
+            draw_transients(&mut draws, &frame_buffer, &layout, 0, mid.len());
+        }
+        self.draw_spans(&mut draws, list_buffer, &self.lists.fore, &mut instances);
+        if !over.is_empty() {
+            draw_transients(&mut draws, &frame_buffer, &layout, mid.len(), over.len());
+        }
+        encoder.endEncoding();
+        let draw_calls = draws.calls;
+
+        self.finish(&command_buffer, target, present);
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Ok(RenderStats {
+            draw_calls,
+            instances: instances + count(transients),
+            index_bytes: count(index_written + transients * 8),
+            slot_bytes: count(size_of_val(frame.slots())),
+            atlas_bytes: count(self.updates.bytes.len()),
+            index_list_reused: reused,
+        })
+    }
+
+    fn draw_spans(
+        &self,
+        draws: &mut Draws<'_>,
+        list: Option<&Buffer>,
+        runs: &[Run],
+        instances: &mut u32,
+    ) {
+        let Some(list) = list else {
+            return;
+        };
+        for run in runs {
+            let Some(block) = self.block_buffers.get(usize::from(run.block)) else {
+                continue;
+            };
+            draws.bind(1, Source::List, list, 0);
+            draws.bind(0, Source::Block(run.block), block, 0);
+            draws.draw(run.first, run.count);
+            *instances += run.count;
+        }
+    }
+
+    /// Registers the completion handler, presents, and commits.
+    fn finish(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &Target<'_>,
+        present: Present,
+    ) {
+        let completion = Arc::clone(&self.completion);
+        let serial = self.serial;
+        let handler = RcBlock::new(move |done: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            // SAFETY: Metal passes the finished command buffer, alive for
+            // the duration of the handler.
+            let done = unsafe { done.as_ref() };
+            let seconds = done.GPUEndTime() - done.GPUStartTime();
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            // a frame is far below 2^64 ns
+            completion
+                .gpu_nanos
+                .store((seconds.max(0.0) * 1e9) as u64, Ordering::Relaxed);
+            // after the time, so a reader of the serial sees its time
+            completion.serial.fetch_max(serial, Ordering::Release);
+        });
+        // SAFETY: the block lives until Metal copies it; the handler only
+        // touches the `Arc` it owns.
+        unsafe { command_buffer.addCompletedHandler(RcBlock::as_ptr(&handler)) };
+        match (target, present) {
+            (Target::Drawable(drawable), Present::Now) => {
+                command_buffer.presentDrawable(ProtocolObject::from_ref(*drawable));
+                command_buffer.commit();
+            }
+            (Target::Drawable(drawable), Present::InTransaction) => {
+                command_buffer.commit();
+                command_buffer.waitUntilScheduled();
+                drawable.present();
+            }
+            (Target::Texture(_), _) => command_buffer.commit(),
+        }
+    }
+}
+
+/// Writes the transient entries and instances after the slot table.
+fn fill_transients(buffer: &mut Mapped, layout: &Layout, frame: &Frame) {
+    let (mid, over) = (frame.mid_instances(), frame.over_instances());
+    let count = mid.len() + over.len();
+    if count == 0 {
+        return;
+    }
+    for (n, (instance, _)) in mid.iter().chain(over).enumerate() {
+        buffer.write(layout.instances + n * size_of::<Instance>(), &[*instance]);
+    }
+    let pairs = buffer.pairs_mut(layout.index, count);
+    for (n, (pair, (_, slot))) in pairs.iter_mut().zip(mid.iter().chain(over)).enumerate() {
+        *pair = [u32::try_from(n).unwrap_or(u32::MAX), slot.0];
+    }
+}
+
+/// Draws `count` transient entries starting at entry `first`.
+fn draw_transients(
+    draws: &mut Draws<'_>,
+    buffer: &Buffer,
+    layout: &Layout,
+    first: usize,
+    count: usize,
+) {
+    draws.bind(0, Source::Frame, buffer, layout.instances);
+    draws.bind(1, Source::Frame, buffer, layout.index);
+    draws.draw(
+        u32::try_from(first).unwrap_or(u32::MAX),
+        u32::try_from(count).unwrap_or(u32::MAX),
+    );
+}
