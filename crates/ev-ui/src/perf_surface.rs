@@ -24,7 +24,9 @@ use ev_draw::frame::Frame;
 use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_draw::instance::Instance;
 use ev_draw::render::{NullRenderer, Renderer};
-use ev_draw::text::{FixedShaper, FontId, Lines, StyleRun, TextStyle, shape};
+use ev_draw::text::{
+    DEFAULT_CACHE_BYTES, FixedShaper, FontId, Lines, ShapeCache, StyleRun, TextStyle,
+};
 use ev_gauge::{Case, Run};
 
 use crate::surface::index::{HeightIndex, NewRow};
@@ -129,8 +131,12 @@ impl PerfList {
     }
 }
 
-/// One line of text per row, over a background, with a hit region.
-struct PerfPrepare;
+/// One line of text per row, over a background, with a hit region. Like an
+/// application's painter it shapes through a shared cache, so a resize
+/// breaks lines again and does not shape again.
+struct PerfPrepare {
+    shapes: ShapeCache,
+}
 
 impl Prepare for PerfPrepare {
     type Row = PerfRow;
@@ -141,7 +147,8 @@ impl Prepare for PerfPrepare {
 
     fn prepare(&self, row: &PerfRow, cx: &mut PrepareCx<'_>) -> Prepared {
         let words = 4 + row.id() % 4;
-        let text = "word ".repeat(usize::try_from(words).unwrap_or(1));
+        let text =
+            &"word word word word word word word word "[..5 * usize::try_from(words).unwrap_or(1)];
         let style = TextStyle {
             font: FontId(0),
             size: 10.0,
@@ -155,7 +162,7 @@ impl Prepare for PerfPrepare {
             len: text.len() as u32,
             style,
         }];
-        let shaped = Arc::new(shape(cx.shaper, &text, &runs));
+        let shaped = self.shapes.shape(cx.shaper, text, &runs);
         let mut lines = Lines::default();
         shaped.wrap(Some(cx.width - 16.0), &mut lines);
         let height = lines.size.h + 16.0;
@@ -203,7 +210,12 @@ impl Env {
             let wake = Arc::new(|| {});
             Pool::new(threads, shaper, atlas.clone(), arena.clone(), wake)
         };
-        let mut surface = Surface::new(Arc::new(PerfPrepare), &pool);
+        let mut surface = Surface::new(
+            Arc::new(PerfPrepare {
+                shapes: ShapeCache::new(DEFAULT_CACHE_BYTES),
+            }),
+            &pool,
+        );
         surface.set_rows(
             list.clone(),
             &[Change {

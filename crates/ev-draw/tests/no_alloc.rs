@@ -188,6 +188,19 @@ fn wrapping_into_reused_lines_allocates_nothing() {
     assert_eq!(count, 0);
 }
 
+/// A fresh `Lines` takes its room in one allocation: the buffer does not
+/// grow by doubling while the lines are pushed.
+#[test]
+fn wrapping_into_fresh_lines_allocates_once() {
+    let (shaped, _) = sample_text();
+    for width in [120.0, 300.0, 800.0] {
+        let mut lines = Lines::default();
+        let (count, ()) = allocations(|| shaped.wrap(Some(width), &mut lines));
+        assert!(lines.lines.len() > 1);
+        assert_eq!(count, 1, "{} lines at {width}", lines.lines.len());
+    }
+}
+
 #[test]
 fn an_atlas_hit_allocates_nothing() {
     let atlas = Atlas::default();
