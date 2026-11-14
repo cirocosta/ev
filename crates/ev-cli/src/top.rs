@@ -21,6 +21,9 @@ const INTERVAL: Duration = Duration::from_secs(1);
 const SLOW_NS: u64 = 1 << 26;
 /// Slow routes listed at most.
 const SLOW_ROUTES: usize = 3;
+/// The characters of a session id shown: a prefix `ev show` and
+/// `ev resume` take, short enough that a row fits 80 columns.
+const ID: usize = 12;
 
 impl App {
     pub fn top(&self, input: &[String]) -> Result<()> {
@@ -211,11 +214,13 @@ fn spent(old: Option<&Regimes>, new: &Regimes) -> [u64; 6] {
     let Some(old) = old.map(regimes) else {
         return new;
     };
-    // one regime that went back means the counts started again.
-    if old.iter().zip(&new).any(|(old, new)| new < old) {
+    // a session's whole time that went back means its counts started
+    // again. One regime alone can read a few ns back, when a reading
+    // met a switch between the open regime and the next.
+    if sum(&new) < sum(&old) {
         return new;
     }
-    std::array::from_fn(|at| new[at] - old[at])
+    std::array::from_fn(|at| new[at].saturating_sub(old[at]))
 }
 
 /// Each regime's share of `spent`, in percent with one decimal.
@@ -339,16 +344,58 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         },
         elapsed.as_secs_f64()
     );
-    let total = spent(Some(&old.turn), &new.turn);
+    // from the rows, not `turn`: the server-wide total leaves out each
+    // session's open regime.
+    let total: [u64; 6] = std::array::from_fn(|at| {
+        busy.iter().fold(0, |total: u64, (_, spent, _)| {
+            total.saturating_add(spent[at])
+        })
+    });
     if total.iter().any(|ns| *ns > 0) {
-        let _ = writeln!(out, "{:<34}{}", "all sessions", shares(&total));
+        let _ = writeln!(
+            out,
+            "{:<width$}  {}",
+            "all sessions",
+            shares(&total),
+            width = ID
+        );
     }
+    server(&mut out, old, new);
     let _ = writeln!(
         out,
-        "{}  {}",
-        tail("journal_sync", Some(&old.journal_sync), &new.journal_sync),
-        tail("lock_wait", Some(&old.lock_wait), &new.lock_wait)
+        "\n{:<width$}  {:>8}{:>8}{:>8}{:>8}{:>8}{:>8}  WORST SYNC",
+        "SESSION",
+        "MODEL",
+        "TOOLS",
+        "PERSON",
+        "JOURNAL",
+        "LOCK",
+        "REST",
+        width = ID
     );
+    for (id, spent, worst) in busy {
+        // since the session loaded; 0 until its first record's sync, and
+        // none from a server that predates it.
+        let worst = match worst {
+            Some(0) => "-".to_owned(),
+            Some(ns) => duration(ns),
+            None => String::new(),
+        };
+        let id = id.char_indices().nth(ID).map_or(id, |(end, _)| &id[..end]);
+        let _ = writeln!(out, "{id:<width$}  {}  {worst}", shares(&spent), width = ID);
+    }
+    out
+}
+
+/// The server's lines: sync and lock-wait tails, slow routes, and
+/// subscriber losses, of the time between two readings.
+fn server(out: &mut String, old: &Timing, new: &Timing) {
+    for (name, old, new) in [
+        ("journal_sync", &old.journal_sync, &new.journal_sync),
+        ("lock_wait", &old.lock_wait, &new.lock_wait),
+    ] {
+        let _ = writeln!(out, "{}", tail(name, Some(old), new));
+    }
     // each route's p99 bucket and count this interval, if slow.
     let mut slow: Vec<(usize, u64, &RequestTiming)> = new
         .requests
@@ -365,23 +412,13 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         })
         .collect();
     slow.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    let slow: Vec<String> = slow
-        .iter()
-        .take(SLOW_ROUTES)
-        .map(|(p99, count, route)| {
-            let p99 = bucket(&route.time.upper_ns, *p99);
-            format!("{} p99 {p99} ({count})", route.route)
-        })
-        .collect();
-    let _ = writeln!(
-        out,
-        "slow requests: {}",
-        if slow.is_empty() {
-            "none".to_owned()
-        } else {
-            slow.join(", ")
-        }
-    );
+    if slow.is_empty() {
+        let _ = writeln!(out, "slow requests: none");
+    }
+    for (p99, count, route) in slow.iter().take(SLOW_ROUTES) {
+        let p99 = bucket(&route.time.upper_ns, *p99);
+        let _ = writeln!(out, "slow {} p99 {p99} ({count})", route.route);
+    }
     let fanout = |f: &Fanout| [f.dropped, f.removed, f.reattached];
     let [dropped, removed, reattached] = {
         let (old, new) = (fanout(&old.fanout), fanout(&new.fanout));
@@ -391,22 +428,6 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         out,
         "fanout: {dropped} dropped, {removed} removed, {reattached} reattached"
     );
-    let _ = writeln!(
-        out,
-        "\n{:<34}{:>8}{:>8}{:>8}{:>8}{:>8}{:>8}  WORST SYNC",
-        "SESSION", "MODEL", "TOOLS", "PERSON", "JOURNAL", "LOCK", "REST"
-    );
-    for (id, spent, worst) in busy {
-        // since the session loaded; 0 until its first record's sync, and
-        // none from a server that predates it.
-        let worst = match worst {
-            Some(0) => "-".to_owned(),
-            Some(ns) => duration(ns),
-            None => String::new(),
-        };
-        let _ = writeln!(out, "{id:<34}{}  {worst}", shares(&spent));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -450,12 +471,12 @@ mod tests {
     /// The share columns of `id`'s row, and its worst sync column.
     fn row<'a>(view: &'a str, id: &str) -> Option<(Vec<f64>, &'a str)> {
         let line = view.lines().find(|line| line.starts_with(id))?;
-        let shares = line[34..34 + 6 * 8]
+        let shares = line[ID + 2..ID + 2 + 6 * 8]
             .split('%')
             .filter(|cell| !cell.trim().is_empty())
             .map(|cell| cell.trim().parse().unwrap())
             .collect();
-        Some((shares, line[34 + 6 * 8..].trim()))
+        Some((shares, line[ID + 2 + 6 * 8..].trim()))
     }
 
     #[test]
@@ -565,11 +586,11 @@ mod tests {
         };
         let view = render(&old, &new, Duration::from_secs(1));
         assert!(
-            view.contains("journal_sync p50 <2.1ms p99 >=4.3s (100)  lock_wait -\n"),
+            view.contains("\njournal_sync p50 <2.1ms p99 >=4.3s (100)\nlock_wait -\n"),
             "{view}"
         );
         assert!(
-            view.contains("slow requests: POST /v1/sessions p99 <134ms (2)\n"),
+            view.contains("\nslow POST /v1/sessions p99 <134ms (2)\n"),
             "{view}"
         );
         assert!(
@@ -619,6 +640,75 @@ mod tests {
         assert_eq!(out.matches("\r\n").count(), 3, "{out:?}");
         assert!(out.contains("line 2") && !out.contains("line 3"), "{out:?}");
         assert!(!out.contains("line 0 "), "{out:?}");
+    }
+
+    #[test]
+    fn the_total_row_adds_the_session_rows_and_a_tiny_dip_is_no_restart() {
+        // the server-wide total counts a regime only once it ends, so a
+        // model call still open shows in its session's row alone.
+        let old = Timing {
+            sessions: vec![
+                session("s1", regimes(1_000, 500, 0, 0), None),
+                session("s2", regimes(0, 0, 0, 0), None),
+            ],
+            ..Timing::default()
+        };
+        let new = Timing {
+            sessions: vec![
+                // tools read a few ns back as a reading met a switch, while
+                // the session's whole time grew.
+                session("s1", regimes(31_000, 497, 0, 0), None),
+                session("s2", regimes(0, 10_000, 0, 0), None),
+            ],
+            ..Timing::default()
+        };
+        let view = render(&old, &new, Duration::from_secs(1));
+        assert_eq!(
+            row(&view, "s1").expect(&view).0,
+            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        // 30 us of model and 10 us of tools between them.
+        assert_eq!(
+            row(&view, "all sessions").expect(&view).0,
+            [75.0, 25.0, 0.0, 0.0, 0.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn a_frame_fits_eighty_columns() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let route = |name: &str, time: Histogram| RequestTiming {
+            route: name.into(),
+            time,
+        };
+        let slow = histogram(&[(23, 3)]);
+        let new = Timing {
+            journal_sync: histogram(&[(23, 99_999)]),
+            lock_wait: histogram(&[(23, 99_999)]),
+            sessions: vec![session(id, regimes(1, 1, 1, 1), Some(4_294_967_296))],
+            requests: vec![
+                route("POST /v1/sessions/{}/terminals/{}/input", slow.clone()),
+                route("GET /v1/sessions/{}/events", slow.clone()),
+                route("POST /v1/sessions/{}/commands", slow),
+            ],
+            fanout: Fanout {
+                dropped: 99_999,
+                removed: 99_999,
+                reattached: 99_999,
+            },
+            ..Timing::default()
+        };
+        let view = render(&Timing::default(), &new, Duration::from_secs(1));
+        for line in view.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "{} columns: {line}",
+                line.chars().count()
+            );
+        }
+        let (shares, worst) = row(&view, &id[..ID]).expect(&view);
+        assert_eq!((shares.len(), worst), (6, "4.3s"), "{view}");
+        assert_eq!(view.matches("\nslow ").count(), 3, "{view}");
     }
 
     #[test]

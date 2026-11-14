@@ -3575,7 +3575,8 @@ fn top_shows_each_busy_session_from_the_difference_of_two_readings() {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
-        let row = cells(line(busy).expect(&view));
+        // rows show the first 12 characters of an id.
+        let row = cells(line(&busy[..12]).expect(&view));
         // 75 us of model and 25 us of journal since the first reading.
         assert_eq!(
             row,
