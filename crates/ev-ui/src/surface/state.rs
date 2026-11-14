@@ -1,0 +1,346 @@
+//! The surface itself: its state, snapshots and their changes.
+//!
+//! Every row has an entry in the height index: the revision the snapshot
+//! gave it, and its retained chunk, if any, with the revision, width and
+//! scale it was prepared for. A row is ready when the chunk matches the
+//! row's current revision and the current width and scale; otherwise the
+//! chunk (if any) is still drawn until a ready one replaces it.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
+use std::time::{Duration, Instant};
+
+use ev_draw::chunk::{Chunk, ChunkBuilder};
+use ev_draw::geom::{Rect, Scale};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::index::{Cursor, HeightIndex, NewRow, Removed};
+use super::pool::{Job, Pool, Shared};
+use super::schedule::{Done, Results};
+use super::{Anchor, Change, Prepare, RowList, SurfaceLayout, SurfaceStats};
+use super::{Row, schedule::Sweep};
+
+/// The width rows are estimated at before the first layout.
+const DEFAULT_WIDTH: f32 = 640.0;
+
+/// A time source for the inline budget: the time since some fixed origin.
+pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
+
+/// A retained chunk with what it was prepared for.
+pub(super) struct Held {
+    pub chunk: Chunk,
+    pub rev: u32,
+    pub width: u32,
+    pub scale: u32,
+}
+
+/// The surface's payload in the height index.
+pub(super) struct Entry {
+    /// The revision the snapshot gave the row.
+    pub rev: u32,
+    pub held: Option<Box<Held>>,
+}
+
+impl Entry {
+    /// True when the retained chunk is for the row's revision and for this
+    /// width and scale.
+    pub fn ready(&self, width: u32, scale: u32) -> bool {
+        self.held
+            .as_ref()
+            .is_some_and(|h| h.rev == self.rev && h.width == width && h.scale == scale)
+    }
+}
+
+/// What identifies a prepare: a result is good only for the same key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct JobKey {
+    pub id: u64,
+    pub rev: u32,
+    pub width: u32,
+    pub scale: u32,
+}
+
+/// A job handed to the pool and not yet absorbed.
+pub(super) struct Out {
+    pub state: Arc<AtomicU8>,
+    pub prio: u32,
+    pub seen: u32,
+}
+
+/// The rows in view after the last layout.
+#[derive(Default)]
+pub(super) struct View {
+    pub scroll: f64,
+    /// The top of the first row in view, in content coordinates.
+    pub top: f64,
+    pub end: usize,
+    pub cursor: Option<Cursor>,
+}
+
+/// How far around the view work is scheduled and chunks are kept, in view
+/// heights.
+pub(super) struct Reach {
+    pub above: f32,
+    pub below: f32,
+    /// Extra reach in the direction of travel.
+    pub bonus: f32,
+    pub retain: f32,
+}
+
+/// A virtual list over snapshots. See the module documentation of
+/// `surface`.
+pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
+    pub(super) prepare: Arc<P>,
+    pub(super) pool: Arc<Shared>,
+    pub(super) results: Arc<Results>,
+    pub(super) rows: Option<L>,
+    pub(super) index: HeightIndex<Entry>,
+    pub(super) folded: FxHashSet<u64>,
+    pub(super) anchor: Anchor,
+    pub(super) viewport: Rect,
+    pub(super) scale: Scale,
+    pub(super) builder: ChunkBuilder,
+    pub(super) clock: Clock,
+    pub(super) outstanding: FxHashMap<JobKey, Out>,
+    pub(super) view: View,
+    pub(super) last: SurfaceLayout,
+    pub(super) dirty: bool,
+    pub(super) stats: SurfaceStats,
+    pub(super) reach: Reach,
+    pub(super) sweep: Sweep,
+    pub(super) pass: u32,
+    pub(super) prev_scroll: f64,
+    pub(super) moving_down: bool,
+    pub(super) done: Vec<Done>,
+    pub(super) jobs: Vec<Job>,
+    removed: Vec<Removed<Entry>>,
+}
+
+impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// An empty surface that prepares with `prepare`, on the threads of
+    /// `pool` for rows near the view.
+    pub fn new(prepare: Arc<P>, pool: &Pool) -> Self {
+        let origin = Instant::now();
+        Self {
+            prepare,
+            pool: Arc::clone(pool.shared()),
+            results: Arc::new(Results::default()),
+            rows: None,
+            index: HeightIndex::new(),
+            folded: FxHashSet::default(),
+            anchor: Anchor::Tail,
+            viewport: Rect::default(),
+            scale: Scale::default(),
+            builder: ChunkBuilder::new(),
+            clock: Arc::new(move || origin.elapsed()),
+            outstanding: FxHashMap::default(),
+            view: View::default(),
+            last: SurfaceLayout {
+                needs_frame: false,
+                content_height: 0.0,
+                scroll: 0.0,
+                rows_in_view: 0..0,
+                placeholders: 0,
+            },
+            dirty: true,
+            stats: SurfaceStats::default(),
+            reach: Reach {
+                above: 3.0,
+                below: 3.0,
+                bonus: 2.0,
+                retain: 10.0,
+            },
+            sweep: Sweep::default(),
+            pass: 0,
+            prev_scroll: 0.0,
+            moving_down: true,
+            done: Vec::new(),
+            jobs: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
+
+    /// Replaces the time source of the inline budget, for tests.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+    }
+
+    /// How many view heights around the view to prepare ahead, above and
+    /// below, and how many to keep prepared chunks for. The reach is larger
+    /// in the direction of travel.
+    pub fn set_reach(&mut self, above: f32, below: f32, retain: f32) {
+        self.reach.above = above;
+        self.reach.below = below;
+        self.reach.retain = retain;
+        self.dirty = true;
+    }
+
+    pub fn stats(&self) -> &SurfaceStats {
+        &self.stats
+    }
+
+    /// Rows in the current snapshot.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Height index nodes visited by queries since the last reset.
+    pub fn index_steps(&self) -> u64 {
+        self.index.steps()
+    }
+
+    pub fn reset_index_steps(&self) {
+        self.index.reset_steps();
+    }
+
+    pub(super) fn estimate_width(&self) -> f32 {
+        if self.viewport.w > 0.0 {
+            self.viewport.w
+        } else {
+            DEFAULT_WIDTH
+        }
+    }
+
+    pub(super) fn keys(&self) -> (u32, u32) {
+        (self.viewport.w.to_bits(), self.scale.0.to_bits())
+    }
+
+    /// Takes the chunk out of the books.
+    pub(super) fn forget(stats: &mut SurfaceStats, held: &Held) {
+        stats.chunks_retained = stats.chunks_retained.saturating_sub(1);
+        stats.bytes_retained = stats
+            .bytes_retained
+            .saturating_sub(u64::from(held.chunk.instance_count()) * 32);
+    }
+
+    pub(super) fn retain(stats: &mut SurfaceStats, held: &Held) {
+        stats.chunks_retained += 1;
+        stats.bytes_retained += u64::from(held.chunk.instance_count()) * 32;
+    }
+
+    /// Installs a new snapshot. `changes` lists what differs from the
+    /// previous one in ascending order; the first call passes one change
+    /// covering everything. Heights and chunks of unchanged rows are kept;
+    /// a changed row whose id survives keeps showing its previous chunk
+    /// until the new revision is prepared.
+    pub fn set_rows(&mut self, rows: L, changes: &[Change]) {
+        let before = match self.anchor {
+            Anchor::Row { id, .. } => self.index.find(id).map(|i| (id, i)),
+            Anchor::Tail => None,
+        };
+        let scroll_before = self.resolve_scroll();
+        let mut removed = std::mem::take(&mut self.removed);
+        for change in changes {
+            self.apply_change(&rows, change, &mut removed);
+        }
+        self.removed = removed;
+        self.rows = Some(rows);
+        self.sweep.restart();
+        self.fix_anchor(before, changes, scroll_before);
+        self.dirty = true;
+    }
+
+    fn apply_change(&mut self, rows: &L, change: &Change, removed: &mut Vec<Removed<Entry>>) {
+        // after the earlier changes the index matches the new list up to here
+        let mut at = change.new.start;
+        let mut cut = change.old.len();
+        if cut == change.new.len() && cut > 0 && change.new.end <= self.index.len() {
+            let same = self.update_in_place(rows, change.new.clone());
+            if same == cut {
+                return;
+            }
+            at += same;
+            cut -= same;
+        }
+        removed.clear();
+        self.index.splice(at..at + cut, std::iter::empty(), removed);
+        let mut min_depth = removed.iter().map(|r| r.depth).min().unwrap_or(u8::MAX);
+
+        let width = self.estimate_width();
+        let by_id: FxHashMap<u64, usize> =
+            removed.iter().enumerate().map(|(k, r)| (r.id, k)).collect();
+        let mut carried = false;
+        let prepare = &self.prepare;
+        let fresh = (at..change.new.end).filter_map(|i| rows.get(i)).map(|row| {
+            min_depth = min_depth.min(row.depth());
+            let old = by_id.get(&row.id()).map(|&k| &mut removed[k]);
+            let (height, held) = match old {
+                Some(old) => {
+                    let held = old.data.held.take();
+                    carried |= held.is_some();
+                    (old.height, held)
+                }
+                None => (prepare.estimate(&row, width), None),
+            };
+            NewRow {
+                id: row.id(),
+                height: if height.is_finite() {
+                    height.max(0.0)
+                } else {
+                    0.0
+                },
+                depth: row.depth(),
+                data: Entry {
+                    rev: row.rev(),
+                    held,
+                },
+            }
+        });
+        let mut none = Vec::new();
+        self.index.splice(at..at, fresh, &mut none);
+        let inserted = change.new.end.saturating_sub(at);
+        if carried {
+            self.mark_held(at, inserted);
+        }
+        for gone in removed.drain(..) {
+            if let Some(held) = gone.data.held {
+                Self::forget(&mut self.stats, &held);
+            }
+        }
+        self.recompute_covers(at, inserted, min_depth);
+    }
+
+    /// Updates the revision of rows that keep their id and depth. Returns
+    /// how many leading rows of `range` it covered.
+    fn update_in_place(&mut self, rows: &L, range: std::ops::Range<usize>) -> usize {
+        let mut cursor = self.index.cursor(range.start);
+        let mut done = 0;
+        while done < range.len() {
+            let Some(row) = rows.get(range.start + done) else {
+                break;
+            };
+            let current = self.index.row(&cursor);
+            if current.id != row.id() || current.depth != row.depth() {
+                break;
+            }
+            if current.data.rev != row.rev() {
+                self.index.edit(&cursor, None, None).rev = row.rev();
+            }
+            done += 1;
+            if done < range.len() {
+                self.index.step(&mut cursor);
+            }
+        }
+        done
+    }
+
+    /// Sets the held flag of the rows that carried a chunk over.
+    fn mark_held(&mut self, start: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut cursor = self.index.cursor(start);
+        for k in 0..count {
+            if self.index.row(&cursor).data.held.is_some() {
+                self.index.edit(&cursor, None, Some(true));
+            }
+            if k + 1 < count {
+                self.index.step(&mut cursor);
+            }
+        }
+    }
+}

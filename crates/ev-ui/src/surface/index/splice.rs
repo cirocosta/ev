@@ -36,6 +36,9 @@ impl<T> HeightIndex<T> {
                 let chunk = self.make_chunk(core, data);
                 self.chunks.push(chunk);
                 self.len = added;
+                if added > MAX {
+                    self.split(0);
+                }
                 self.rebuild();
             }
             return;
@@ -232,18 +235,24 @@ impl<T> HeightIndex<T> {
         let len = self.chunks[c].core.len();
         let per = len.div_ceil(len.div_ceil(TARGET));
         let mut pieces = Vec::new();
+        // cut pieces off the end: every row moves once, so a huge first
+        // insert stays linear
         let (mut core, mut data) = {
             let chunk = &mut self.chunks[c];
-            (chunk.core.split_off(per), chunk.data.split_off(per))
+            (
+                std::mem::take(&mut chunk.core),
+                std::mem::take(&mut chunk.data),
+            )
         };
-        while !core.is_empty() {
-            let cut = per.min(core.len());
-            let rest_core = core.split_off(cut);
-            let rest_data = data.split_off(cut);
-            pieces.push(self.make_chunk(core, data));
-            (core, data) = (rest_core, rest_data);
+        while core.len() > per {
+            let cut = core.len() - per;
+            let (piece_core, piece_data) = (core.split_off(cut), data.split_off(cut));
+            pieces.push(self.make_chunk(piece_core, piece_data));
         }
-        self.chunks[c].refresh();
+        pieces.reverse();
+        let chunk = &mut self.chunks[c];
+        (chunk.core, chunk.data) = (core, data);
+        chunk.refresh();
         let after = c + 1;
         self.chunks.splice(after..after, pieces);
     }

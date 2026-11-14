@@ -1,0 +1,298 @@
+//! A frame: `layout` brings the surface up to date for a viewport, `paint`
+//! and `hit` read the rows it picked.
+//!
+//! `layout` absorbs the finished prepares, resolves the anchor to a scroll
+//! position, picks the rows in view, prepares the missing ones inline
+//! within the budget (heights that change move the scroll position through
+//! the anchor, so the view is picked again), and schedules the pool for
+//! the rows around the view. When nothing changed since the last frame it
+//! returns the last answer without touching a row.
+//!
+//! Costs: `layout` O(1) when nothing changed; otherwise O(log m + v + w)
+//! plus the inline prepares, with v rows in view and w rows in the
+//! schedule window. `paint` and `hit` are O(v) and allocate nothing once
+//! the frame's buffers are warm.
+
+use std::time::Duration;
+
+use ev_draw::color::{Paint, PaletteIndex};
+use ev_draw::frame::{Frame, Slot};
+use ev_draw::geom::{Point, Rect, Scale};
+use ev_draw::instance::Instance;
+
+use super::index::Cursor;
+use super::state::{Held, JobKey, Surface};
+use super::{Prepare, PrepareCx, Prepared, Row, RowList, SurfaceHit, SurfaceLayout};
+
+/// Inline rounds per layout: each round can change heights, which can
+/// bring other rows into view.
+const MAX_ROUNDS: usize = 4;
+
+/// The paint of a placeholder: a faint palette color, applied over the
+/// background.
+const PLACEHOLDER: Paint = Paint::Indexed {
+    index: PaletteIndex(255),
+    alpha: 40,
+};
+
+impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// Lays out for a viewport: absorbs finished prepares, resolves the
+    /// anchor to a scroll position, picks the rows in view, prepares
+    /// missing rows in view inline while `budget` lasts, and schedules the
+    /// pool for the rows around the view.
+    pub fn layout(&mut self, viewport: Rect, scale: Scale, budget: Duration) -> SurfaceLayout {
+        if viewport != self.viewport || scale != self.scale {
+            self.viewport = viewport;
+            self.scale = scale;
+            self.dirty = true;
+        }
+        self.absorb();
+        self.sweep_step();
+        if !self.dirty {
+            return self.last.clone();
+        }
+        let mut started = None;
+        let mut scroll = self.settle();
+        self.pick_view(scroll);
+        for _ in 0..MAX_ROUNDS {
+            if !self.inline_round(budget, &mut started) {
+                break;
+            }
+            scroll = self.settle();
+            self.pick_view(scroll);
+        }
+        if (scroll - self.prev_scroll).abs() > f64::EPSILON {
+            self.moving_down = scroll > self.prev_scroll;
+            self.prev_scroll = scroll;
+        }
+        let (placeholders, unready) = self.survey();
+        self.schedule();
+        self.plan_sweep();
+        #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
+        let layout = SurfaceLayout {
+            needs_frame: unready > 0,
+            content_height: self.index.total() as f32,
+            scroll: scroll as f32,
+            rows_in_view: self.view.cursor.map_or(0..0, |c| c.index()..self.view.end),
+            placeholders,
+        };
+        // rows that wait for a prepare are tried again on the next frame
+        self.dirty = unready > 0;
+        self.last = layout.clone();
+        layout
+    }
+
+    /// Installs the results the pool finished. A result is good only for
+    /// the row's current revision and the current width and scale.
+    fn absorb(&mut self) {
+        let mut done = std::mem::take(&mut self.done);
+        self.results.take(&mut done);
+        if !done.is_empty() {
+            self.dirty = true;
+        }
+        let (width, scale) = self.keys();
+        for result in done.drain(..) {
+            self.outstanding.remove(&result.key);
+            let key = result.key;
+            let at = self.index.find(key.id);
+            let current = at.map(|i| self.index.cursor(i)).filter(|c| {
+                self.index.row(c).data.rev == key.rev && key.width == width && key.scale == scale
+            });
+            match current {
+                Some(cursor) => {
+                    self.stats.prepares_pool += 1;
+                    self.install(&cursor, key, result.prepared);
+                }
+                None => self.stats.stale_results += 1,
+            }
+        }
+        self.done = done;
+    }
+
+    /// Stores a prepared row: its height and its chunk.
+    fn install(&mut self, cursor: &Cursor, key: JobKey, prepared: Prepared) {
+        let height = prepared.height;
+        let held = Box::new(Held {
+            chunk: prepared.chunk,
+            rev: key.rev,
+            width: key.width,
+            scale: key.scale,
+        });
+        Self::retain(&mut self.stats, &held);
+        let height = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        let entry = self.index.edit(cursor, Some(height), Some(true));
+        if let Some(old) = entry.held.replace(held) {
+            Self::forget(&mut self.stats, &old);
+        }
+        self.dirty = true;
+    }
+
+    /// Finds the rows in view for `scroll`.
+    fn pick_view(&mut self, scroll: f64) {
+        self.view.scroll = scroll;
+        self.view.cursor = None;
+        self.view.end = 0;
+        let Some(first) = self.index.row_at(scroll) else {
+            return;
+        };
+        let mut cursor = self.index.cursor(first);
+        let top = self.index.top_of(&cursor);
+        let bottom = scroll + f64::from(self.viewport.h);
+        let mut y = top;
+        let mut last;
+        loop {
+            y += f64::from(self.index.row(&cursor).height);
+            last = cursor.index();
+            if y >= bottom || !self.index.skip(&mut cursor) {
+                break;
+            }
+        }
+        self.view.top = top;
+        self.view.end = last + 1;
+        self.view.cursor = Some(self.index.cursor(first));
+    }
+
+    /// Prepares rows in view on the UI thread while the budget lasts: first
+    /// those without any chunk, then those with a stale one. Returns true
+    /// when it prepared any.
+    fn inline_round(&mut self, budget: Duration, started: &mut Option<Duration>) -> bool {
+        let Some(first) = self.view.cursor else {
+            return false;
+        };
+        let (width, scale) = self.keys();
+        let mut progressed = false;
+        for blank in [true, false] {
+            let mut cursor = first;
+            while cursor.index() < self.view.end {
+                let row = self.index.row(&cursor);
+                if !row.data.ready(width, scale) && row.data.held.is_none() == blank {
+                    let now = (self.clock)();
+                    if now.saturating_sub(*started.get_or_insert(now)) >= budget {
+                        return progressed;
+                    }
+                    progressed |= self.prepare_inline(&cursor);
+                }
+                if !self.index.skip(&mut cursor) {
+                    break;
+                }
+            }
+        }
+        progressed
+    }
+
+    /// Prepares the row at `cursor` now, unless a pool worker already
+    /// builds the same key.
+    fn prepare_inline(&mut self, cursor: &Cursor) -> bool {
+        let (width, scale) = self.keys();
+        let Some(row) = self.rows.as_ref().and_then(|r| r.get(cursor.index())) else {
+            return false;
+        };
+        let key = JobKey {
+            id: row.id(),
+            rev: row.rev(),
+            width,
+            scale,
+        };
+        if let Some(out) = self.outstanding.get(&key) {
+            // a queued job gives way; a running one will deliver
+            if !self.pool.cancel(&out.state) {
+                return false;
+            }
+            self.outstanding.remove(&key);
+            self.stats.jobs_dropped += 1;
+        }
+        let mut cx = PrepareCx {
+            builder: &mut self.builder,
+            shaper: &*self.pool.shaper,
+            atlas: &self.pool.atlas,
+            arena: &self.pool.arena,
+            scale: self.scale,
+            width: self.viewport.w,
+        };
+        let prepared = self.prepare.prepare(&row, &mut cx);
+        self.stats.prepares_inline += 1;
+        self.install(cursor, key, prepared);
+        true
+    }
+
+    /// Counts the rows in view that draw a placeholder and those that are
+    /// not ready.
+    fn survey(&self) -> (u32, u32) {
+        let (width, scale) = self.keys();
+        let (mut placeholders, mut unready) = (0, 0);
+        let Some(mut cursor) = self.view.cursor else {
+            return (0, 0);
+        };
+        while cursor.index() < self.view.end {
+            let row = self.index.row(&cursor);
+            placeholders += u32::from(row.data.held.is_none());
+            unready += u32::from(!row.data.ready(width, scale));
+            if !self.index.skip(&mut cursor) {
+                break;
+            }
+        }
+        (placeholders, unready)
+    }
+
+    /// Appends the rows in view to the frame, clipped to the viewport: one
+    /// slot per row, `Frame::draw` per chunk, and a placeholder quad as a
+    /// transient instance for rows without a chunk.
+    #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
+    pub fn paint(&self, frame: &mut Frame) {
+        let Some(mut cursor) = self.view.cursor else {
+            return;
+        };
+        let viewport = self.viewport;
+        let mut y = self.view.top - self.view.scroll;
+        while cursor.index() < self.view.end {
+            let row = self.index.row(&cursor);
+            let top = viewport.y + y as f32;
+            let clip = Rect::new(viewport.x, top, viewport.w, row.height).intersect(viewport);
+            let slot = frame.slot(Slot::new(Point::new(viewport.x, top), clip, 1.0));
+            if let Some(held) = &row.data.held {
+                frame.draw(&held.chunk, slot);
+            } else {
+                let rect = Rect::new(0.0, 0.0, viewport.w, row.height);
+                frame.mid(Instance::quad(rect, PLACEHOLDER).radius(4.0), slot);
+            }
+            y += f64::from(row.height);
+            if !self.index.skip(&mut cursor) {
+                break;
+            }
+        }
+    }
+
+    /// What is under a window point: the row, the hit id from its chunk (if
+    /// any), and the point in row-local coordinates.
+    #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
+    pub fn hit(&self, point: Point) -> Option<SurfaceHit> {
+        if !self.viewport.contains(point) {
+            return None;
+        }
+        let mut cursor = self.view.cursor?;
+        let mut top = self.view.top - self.view.scroll;
+        let y = f64::from(point.y - self.viewport.y);
+        while cursor.index() < self.view.end {
+            let row = self.index.row(&cursor);
+            let bottom = top + f64::from(row.height);
+            if y < bottom {
+                let local = Point::new(point.x - self.viewport.x, (y - top) as f32);
+                return Some(SurfaceHit {
+                    index: cursor.index(),
+                    id: row.id,
+                    hit: row.data.held.as_ref().and_then(|h| h.chunk.hit(local)),
+                    local,
+                });
+            }
+            top = bottom;
+            if !self.index.skip(&mut cursor) {
+                break;
+            }
+        }
+        None
+    }
+}

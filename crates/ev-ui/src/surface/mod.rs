@@ -1,4 +1,174 @@
-//! Surfaces: virtual lists over snapshots (in progress).
+//! Surfaces: virtual lists over snapshots. A surface shows a sequence of
+//! rows it does not own: the application gives it a [`RowList`] (a cheap
+//! handle on an immutable snapshot) and tells it what changed between
+//! snapshots. The surface keeps a height per row, and for rows near the
+//! view a prepared chunk. A frame only picks the chunks in view, so the UI
+//! thread's cost grows with the rows in view, never with the list's length
+//! or with how much text a row has.
+//!
+//! Contract:
+//!
+//! - **Prepare** turns a row into (height, chunk) for a width. The
+//!   application supplies it as a pure function ([`Prepare`]); it runs on
+//!   the worker threads of a [`Pool`], nearest rows first, and on the UI
+//!   thread only for rows in view, within the budget of one `layout`.
+//! - **Anchoring**: the scroll position is derived from the [`Anchor`] on
+//!   every layout and never stored as an absolute offset, so heights that
+//!   change above the view, rows that come or go, and resizes do not move
+//!   the anchored row.
+//! - **Revisions and resizes** keep drawing the previous chunk until the
+//!   new one arrives; a row is never blank when it had a chunk once.
+//! - **Memory**: chunks are kept for rows within a retention window around
+//!   the view and dropped beyond it, a few chunks per frame. Heights are
+//!   kept for every row.
+//!
+//! Cost, with n rows, v rows in view, w rows in the schedule window and m
+//! = n / 128 index chunks (see [`index`] for the table):
+//!
+//! | call | cost |
+//! | --- | --- |
+//! | `layout`, nothing changed | O(1) |
+//! | `layout`, scrolled | O(log m + v + w), plus prepares within the budget |
+//! | `paint`, `hit` | O(v) |
+//! | `set_rows` | O(rows in the changes, each with log m) |
+//! | `set_folded` | O(log m + rows at the two edges + chunks covered) |
+//!
+//! Limits: row ids are unique within a list; a row's depth is a `u8`;
+//! over-scroll is not modeled; text selection and keyboard navigation
+//! belong to the layers above and use [`Surface::hit`] and
+//! [`Surface::reveal`]. A `prepare` that panics takes its worker thread
+//! down.
 
+mod anchor;
+mod folds;
 pub mod index;
+mod layout;
+mod pool;
+mod schedule;
+mod state;
 mod tree;
+
+use std::ops::Range;
+
+use ev_draw::arena::Arena;
+use ev_draw::atlas::Atlas;
+use ev_draw::chunk::{Chunk, ChunkBuilder};
+use ev_draw::geom::{Point, Scale};
+use ev_draw::text::Shaper;
+
+pub use pool::Pool;
+pub use state::{Clock, Surface};
+
+/// A row as the surface sees it. Cheap to clone: the application's row
+/// type is typically an `Arc`.
+pub trait Row: Clone + Send + Sync + 'static {
+    /// Stable across snapshots; unique within one.
+    fn id(&self) -> u64;
+    /// Rises when the row's content changes.
+    fn rev(&self) -> u32;
+    /// Nesting: a tool call's output lines are deeper rows after it.
+    fn depth(&self) -> u8;
+}
+
+/// Random access to the current snapshot's rows. Cheap to clone; `get` is
+/// O(log n) at worst.
+pub trait RowList: Clone + Send + Sync + 'static {
+    type Row: Row;
+    fn len(&self) -> usize;
+    fn get(&self, index: usize) -> Option<Self::Row>;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// One changed region between two snapshots: the `old` rows were replaced
+/// by the `new` rows (indices into the old and the new list).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+/// What a prepare gets to work with.
+pub struct PrepareCx<'a> {
+    pub builder: &'a mut ChunkBuilder,
+    pub shaper: &'a dyn Shaper,
+    pub atlas: &'a Atlas,
+    pub arena: &'a Arena,
+    pub scale: Scale,
+    /// The width to wrap to, in logical pixels: the viewport's width.
+    pub width: f32,
+}
+
+/// A prepared row.
+pub struct Prepared {
+    pub height: f32,
+    pub chunk: Chunk,
+}
+
+/// The application's row painter. Shared by all workers.
+pub trait Prepare: Send + Sync + 'static {
+    type Row: Row;
+
+    /// A cheap guess of a row's height at a width, used until the row is
+    /// prepared. Must not shape text.
+    fn estimate(&self, row: &Self::Row, width: f32) -> f32;
+
+    /// Builds the row's chunk for `cx.width`. Must stay well under 2 ms:
+    /// the application splits big content into several rows.
+    fn prepare(&self, row: &Self::Row, cx: &mut PrepareCx<'_>) -> Prepared;
+}
+
+/// What a surface keeps still while content changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    /// Stick to the end: new rows keep the view at the bottom.
+    Tail,
+    /// Keep this row's top at `offset` logical pixels below the top of the
+    /// view (negative when scrolled into the row).
+    Row { id: u64, offset: f32 },
+}
+
+/// What a frame needs to know after [`Surface::layout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceLayout {
+    /// Rows in view are placeholders or wait for a prepare: ask for
+    /// another frame.
+    pub needs_frame: bool,
+    /// The height of all visible rows; lossy past 2^24 px, use it for
+    /// scroll bars only.
+    pub content_height: f32,
+    pub scroll: f32,
+    /// The indices of the first and one past the last row in view; folded
+    /// rows inside the range are not drawn.
+    pub rows_in_view: Range<usize>,
+    /// Rows in view that draw a placeholder: those without any chunk.
+    pub placeholders: u32,
+}
+
+/// What is under a window point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceHit {
+    pub index: usize,
+    pub id: u64,
+    /// The hit id from the row's chunk, if a region matched.
+    pub hit: Option<u64>,
+    /// The point in the row's coordinates.
+    pub local: Point,
+}
+
+/// Counters, as of the last `layout`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceStats {
+    /// Prepares that ran on the UI thread.
+    pub prepares_inline: u64,
+    /// Results from the pool that were installed.
+    pub prepares_pool: u64,
+    /// Results discarded because the row's revision or the width changed.
+    pub stale_results: u64,
+    /// Queued jobs dropped before they ran.
+    pub jobs_dropped: u64,
+    pub chunks_retained: u64,
+    /// Instance bytes of the retained chunks.
+    pub bytes_retained: u64,
+}
