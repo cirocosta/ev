@@ -201,11 +201,28 @@ and a failure when a call failed, so a folded group still tells you its
 state.
 
 Groups start open. Click a header to fold or open one group. A fold does
-not change which call results you opened inside it. The fold icon in the
-session bar above the feed (tooltip **Transcript folding**) opens a menu
-that collapses or expands the groups in the turn at the top of the feed,
-the groups in all turns, or all turns. `/fold` and `/unfold` in the
-composer fold and unfold every turn.
+not change which call results you opened inside it.
+
+The **Compact** toggle in the session bar above the feed collapses every
+activity group in every turn, and shows as selected while it is on. While
+Compact is on, groups that appear later start collapsed: groups of the
+running turn, of new turns, of conversations you open, and of loaded
+subagent activity. Compact never folds a whole turn and never hides an
+answer. It is one viewer-wide setting: every open conversation follows
+it, and the viewer remembers it across launches; see
+[What persists](workspace.md#what-persists).
+
+| Action | Effect |
+| --- | --- |
+| Turn Compact on | Every group collapses, including groups you opened. |
+| Turn Compact off | Every group opens, including groups you folded. |
+| Open a collapsed group while Compact is on | That group opens and Compact turns off. Every other group stays collapsed; later groups start open. |
+| Jump to an item, from the timeline or a search | The group that holds the item opens; Compact stays on. Streaming and switching tabs never change Compact. |
+
+`/fold` and `/unfold` in the composer, also listed in the palette's
+**Commands** scope, fold and unfold every turn; they do not change
+Compact. Compact is unrelated to `/compact`, which compacts the model's
+context.
 
 ### Thinking rows
 
@@ -324,7 +341,10 @@ of the session, so every viewer shows them at their anchors.
   [question.rs](../../crates/ev-view/src/question.rs): question rows.
 - [listing.rs](../../crates/ev-view/src/session/listing.rs): layout and
   reading position;
-  [folding.rs](../../crates/ev-view/src/session/folding.rs): toggles.
+  [folding.rs](../../crates/ev-view/src/session/folding.rs): toggles and
+  Compact, whose saved setting lives in
+  [layout.rs](../../crates/ev-view/src/layout.rs). A group is collapsed
+  when Compact differs from its entry in the folds' exception set.
 - [search_ui.rs](../../crates/ev-view/src/session/search_ui.rs) and
   [search.rs](../../crates/ev-view/src/session/search.rs): search.
 - [review.rs](../../crates/ev-view/src/review.rs),
