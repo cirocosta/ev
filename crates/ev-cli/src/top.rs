@@ -4,6 +4,7 @@
 //! `GET /v1/server/timing`.
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -50,59 +51,99 @@ impl App {
         // readings and keys each wait on their own thread, so a reading
         // the server holds does not hold q or Ctrl-C. Quitting returns
         // with a request still out; the process exits, which closes it.
-        let (send, updates) = std::sync::mpsc::channel();
-        let keys = send.clone();
+        let mailbox = Arc::new(Mailbox::default());
+        let readings = mailbox.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(period(&mut jitter, interval));
                 let reading = read(&client)
                     .map(Box::new)
                     .map_err(|error| error.to_string());
-                if send.send(Update::Reading(reading)).is_err() {
-                    return;
-                }
+                readings.post(|pending| pending.reading = Some(reading));
             }
         });
+        let keys = mailbox.clone();
         std::thread::spawn(move || {
             loop {
-                let update = match event::read() {
-                    Ok(Event::Key(key)) if quits(&key) => Update::Quit,
-                    Ok(Event::Resize(..)) => Update::Resize,
-                    Ok(_) => continue,
-                    Err(error) => Update::Failed(error),
-                };
-                let last = !matches!(update, Update::Resize);
-                if keys.send(update).is_err() || last {
-                    return;
+                match event::read() {
+                    Ok(Event::Key(key)) if quits(&key) => {
+                        return keys.post(|pending| pending.quit = true);
+                    }
+                    Ok(Event::Resize(..)) => keys.post(|pending| pending.resize = true),
+                    Ok(_) => {}
+                    Err(error) => return keys.post(|pending| pending.failed = Some(error)),
                 }
             }
         });
-        for update in updates {
-            match update {
-                Update::Quit => return Ok(()),
-                Update::Failed(error) => return Err(error.into()),
-                Update::Resize => {}
-                Update::Reading(Ok(reading)) => {
+        loop {
+            let pending = mailbox.take();
+            // before any frame: a stalled terminal draws nothing stale
+            // once it reads again.
+            if pending.quit {
+                return Ok(());
+            }
+            if let Some(error) = pending.failed {
+                return Err(error.into());
+            }
+            match pending.reading {
+                Some(Ok(reading)) => {
                     let (after, now) = *reading;
                     frame = render(&before, &after, now - at);
                     (before, at) = (after, now);
                 }
                 // a server that restarts or refuses for a while is shown,
                 // and the next reading compares with the last good one.
-                Update::Reading(Err(error)) => frame = format!("ev top: {error}; trying again"),
+                Some(Err(error)) => frame = format!("ev top: {error}; trying again"),
+                // a resize alone draws the last frame again.
+                None => {}
             }
             redraw(&mut stdout, &frame)?;
         }
-        Ok(())
     }
 }
 
-/// What the live view waits on.
-enum Update {
-    Reading(std::result::Result<Box<(Timing, Instant)>, String>),
-    Resize,
-    Quit,
-    Failed(std::io::Error),
+/// What the live view has yet to act on. A reading replaces the one
+/// before it, so a terminal that stops reading leaves one snapshot here,
+/// not one per period; readings skipped meanwhile only widen the next
+/// interval, which `render` measures from the last drawn reading.
+#[derive(Default)]
+struct Mailbox {
+    pending: Mutex<Pending>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    reading: Option<std::result::Result<Box<(Timing, Instant)>, String>>,
+    resize: bool,
+    quit: bool,
+    failed: Option<std::io::Error>,
+}
+
+impl Pending {
+    fn is_empty(&self) -> bool {
+        self.reading.is_none() && !self.resize && !self.quit && self.failed.is_none()
+    }
+}
+
+impl Mailbox {
+    fn post(&self, change: impl FnOnce(&mut Pending)) {
+        change(&mut self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.notify_one();
+    }
+
+    /// Wait until something is pending, and take all of it. Every change
+    /// is posted under the lock, so no wake is lost.
+    fn take(&self) -> Pending {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        while pending.is_empty() {
+            pending = self
+                .changed
+                .wait(pending)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        std::mem::take(&mut *pending)
+    }
 }
 
 /// One reading, its sessions by id, and when it came.
@@ -709,6 +750,25 @@ mod tests {
         let (shares, worst) = row(&view, &id[..ID]).expect(&view);
         assert_eq!((shares.len(), worst), (6, "4.3s"), "{view}");
         assert_eq!(view.matches("\nslow ").count(), 3, "{view}");
+    }
+
+    #[test]
+    fn a_mailbox_keeps_the_newest_reading_and_quit_comes_first() {
+        let mailbox = Mailbox::default();
+        for n in 0..1_000 {
+            mailbox.post(|pending| pending.reading = Some(Err(n.to_string())));
+        }
+        mailbox.post(|pending| pending.quit = true);
+        let pending = mailbox.take();
+        assert!(pending.quit);
+        assert!(matches!(pending.reading, Some(Err(ref n)) if n == "999"));
+        assert!(mailbox.pending.lock().unwrap().is_empty());
+        // a taker already waiting wakes for a post from another thread.
+        std::thread::scope(|scope| {
+            let taken = scope.spawn(|| mailbox.take());
+            mailbox.post(|pending| pending.resize = true);
+            assert!(taken.join().unwrap().resize);
+        });
     }
 
     #[test]

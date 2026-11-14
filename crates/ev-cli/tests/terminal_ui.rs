@@ -781,3 +781,75 @@ finally:
     process.kill()
     process.wait()
 ";
+
+/// A terminal that stops reading must not make `ev top` keep every
+/// reading it takes meanwhile: once the terminal reads again, q ends it
+/// after the frames the terminal already holds, not one per reading.
+#[test]
+fn top_keeps_one_reading_for_a_stalled_terminal() {
+    pty_script(TOP_STALLED, &[&ev_protocol::API.to_string()]);
+}
+
+const TOP_STALLED: &str = r"
+import fcntl, os, pty, select, socket, struct, subprocess, sys, termios, threading, time
+binary, root, api = sys.argv[1:]
+os.makedirs(root+'/state')
+os.makedirs(root+'/home', mode=0o700)
+private_json('settings.json', {'tailscale': False})
+build = subprocess.run([binary, 'version'], capture_output=True, text=True, check=True).stdout.split()[1]
+info = json.dumps({'api': int(api), 'build': build}).encode()
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(root+'/state/ev.sock')
+listener.listen(64)
+served, enough = [0], threading.Event()
+def reading(n):
+    # every session busy in every interval, so each frame fills the screen.
+    sessions = [{'id': '%032x' % at, 'turn': {'model_ns': n * 1000}} for at in range(2000)]
+    return json.dumps({'sessions': sessions}).encode()
+def serve():
+    while True:
+        connection, _ = listener.accept()
+        head = b''
+        while b'\r\n\r\n' not in head:
+            data = connection.recv(65536)
+            if not data: break
+            head += data
+        if head.startswith(b'GET /v1/server/timing '):
+            served[0] += 1
+            body = reading(served[0])
+            if served[0] >= 300: enough.set()
+        else:
+            body = info
+        try:
+            connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s' % (len(body), body))
+        except OSError:
+            pass
+        connection.close()
+threading.Thread(target=serve, daemon=True).start()
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 60, 200, 0, 0))
+env = dict(os.environ, HOME=root, EV_STATE=root+'/state', EV_HOME=root+'/home', CODEX_HOME=root+'/codex', TERM='xterm-256color')
+process = subprocess.Popen([binary, 'top', '--interval', '0.01'], cwd=root, env=env,
+    stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+try:
+    # nothing reads the terminal while the server serves 300 readings,
+    # so ev top's writes block once the terminal's buffer is full.
+    assert enough.wait(60), ('readings served', served[0])
+    assert process.poll() is None
+    os.write(master, b'q')
+    raw = bytearray()
+    deadline = time.monotonic() + 20
+    while process.poll() is None and time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try: raw.extend(os.read(master, 1 << 20))
+            except OSError: break
+    assert process.poll() == 0, ('exit', process.poll())
+    frames = raw.count(b'ev top: ')
+    # a 59-row frame is about 4 KiB, so the terminal's buffer holds a few
+    # dozen at most; one frame per reading would be about 300.
+    assert frames < 60, ('frames drawn after q', frames)
+finally:
+    process.kill()
+    process.wait()
+";
