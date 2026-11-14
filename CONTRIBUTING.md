@@ -154,9 +154,11 @@ It builds `<rev>` and the working tree, runs the server bench binaries of
 both with the same flags as `make server-perf`, and flags slower rows and
 changed allocation counts. One extra run per revision measures sync and
 system call counts, and the command compares them only when both revisions
-report them. Its result is advice: times move with machine load, so repeat
-a flagged row before acting. A cost stated in a code comment names the
-bench case that produced it, so it can be measured again.
+report them. A case that only one revision has, such as a new one, is
+listed with its counts. Its result is advice: times move with machine
+load, so repeat a flagged row before acting. A cost stated in a code
+comment names the bench case that produced it, so it can be measured
+again.
 
 ```sh
 make fmt check test

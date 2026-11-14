@@ -93,6 +93,14 @@ class PerfCompare(unittest.TestCase):
         self.assertEqual((result[4], result[5]), (["only in head"], "only"))
         self.assertIn("0 compared", summary([result]))
 
+    def test_row_on_one_side_lists_its_counts(self):
+        head = combine(
+            [[row(100, allocs_per_event=3.0)]], [row(1, syncs_per_event=2.0)]
+        )
+        (result,) = compare({}, head)
+        want = ["only in head", "allocs_per_event 3", "syncs_per_event 2"]
+        self.assertEqual(result[4], want)
+
 
 if __name__ == "__main__":
     unittest.main()
