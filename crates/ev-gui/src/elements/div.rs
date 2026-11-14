@@ -1525,9 +1525,13 @@ impl Interactivity {
 
                 #[cfg(any(feature = "test-support", test))]
                 if let Some(debug_selector) = &self.debug_selector {
+                    let color = style
+                        .text_style()
+                        .and_then(|text| text.color)
+                        .unwrap_or_else(|| window.text_style().color);
                     window
                         .next_frame
-                        .record_debug_bounds(debug_selector.clone(), bounds);
+                        .record_debug_bounds(debug_selector.clone(), bounds, color);
                 }
 
                 self.paint_hover_group_handler(window, cx);
@@ -2819,5 +2823,36 @@ mod scroll_capture_tests {
         }
         assert_eq!(captured.get(), 1);
         assert_eq!(consumed.get(), 1);
+    }
+}
+
+#[cfg(test)]
+mod debug_text_color_tests {
+    use crate::{
+        Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
+        Window, div, rgb,
+    };
+
+    #[ev_gui::test]
+    fn a_selector_reports_its_own_or_inherited_text_color(cx: &mut TestAppContext) {
+        struct TestView;
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .text_color(rgb(0x112233))
+                    .child(div().debug_selector(|| "inherited".into()).child("a"))
+                    .child(
+                        div()
+                            .debug_selector(|| "own".into())
+                            .text_color(rgb(0x445566))
+                            .child("b"),
+                    )
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| TestView);
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(cx.debug_text_color("inherited"), Some(rgb(0x112233).into()));
+        assert_eq!(cx.debug_text_color("own"), Some(rgb(0x445566).into()));
+        assert_eq!(cx.debug_text_color("missing"), None);
     }
 }

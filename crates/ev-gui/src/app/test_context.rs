@@ -1,10 +1,10 @@
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AvailableSpace, BackgroundExecutor,
     Bounds, Capslock, ClipboardItem, DrawPhase, Drawable, Element, Empty, ForegroundExecutor,
-    Global, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render, Result, Size, TestDispatcher,
-    TestPlatform, TestWindow, TextSystem, VisualContext, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    Global, Hsla, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render, Result, Size,
+    TestDispatcher, TestPlatform, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use rand::{SeedableRng, rngs::StdRng};
 use std::{cell::RefCell, ops::Deref, rc::Rc, sync::Arc};
@@ -479,6 +479,18 @@ impl VisualTestContext {
     /// debug_bounds returns the bounds of the element with the given selector.
     pub fn debug_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>> {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
+    }
+
+    /// debug_text_color returns the text color that the element with the
+    /// given selector paints its own text in.
+    pub fn debug_text_color(&mut self, selector: &'static str) -> Option<Hsla> {
+        self.update(|window, _| {
+            window
+                .rendered_frame
+                .debug_text_colors
+                .get(selector)
+                .copied()
+        })
     }
 
     /// Draw an element to the window. Useful for simulating events or actions

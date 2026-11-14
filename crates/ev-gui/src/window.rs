@@ -599,8 +599,11 @@ pub(crate) struct Frame {
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
+    /// The text color each debug selector's element paints its text in.
     #[cfg(any(test, feature = "test-support"))]
-    debug_bounds_history: Vec<(String, Bounds<Pixels>)>,
+    pub(crate) debug_text_colors: FxHashMap<String, Hsla>,
+    #[cfg(any(test, feature = "test-support"))]
+    debug_bounds_history: Vec<(String, Bounds<Pixels>, Hsla)>,
     pub(crate) tab_stops: TabStopMap,
 }
 
@@ -646,6 +649,8 @@ impl Frame {
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds: FxHashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
+            debug_text_colors: FxHashMap::default(),
+            #[cfg(any(test, feature = "test-support"))]
             debug_bounds_history: Vec::new(),
             tab_stops: TabStopMap::default(),
         }
@@ -668,14 +673,22 @@ impl Frame {
         #[cfg(any(test, feature = "test-support"))]
         {
             self.debug_bounds.clear();
+            self.debug_text_colors.clear();
             self.debug_bounds_history.clear();
         }
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn record_debug_bounds(&mut self, selector: String, bounds: Bounds<Pixels>) {
+    pub(crate) fn record_debug_bounds(
+        &mut self,
+        selector: String,
+        bounds: Bounds<Pixels>,
+        text_color: Hsla,
+    ) {
         self.debug_bounds.insert(selector.clone(), bounds);
-        self.debug_bounds_history.push((selector, bounds));
+        self.debug_text_colors.insert(selector.clone(), text_color);
+        self.debug_bounds_history
+            .push((selector, bounds, text_color));
     }
 
     pub(crate) fn cursor_style(&self, window: &Window) -> Option<CursorStyle> {
@@ -1904,11 +1917,11 @@ impl Window {
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
         #[cfg(any(test, feature = "test-support"))]
-        for (selector, bounds) in &self.rendered_frame.debug_bounds_history
+        for (selector, bounds, color) in &self.rendered_frame.debug_bounds_history
             [range.start.debug_bounds_index..range.end.debug_bounds_index]
         {
             self.next_frame
-                .record_debug_bounds(selector.clone(), *bounds);
+                .record_debug_bounds(selector.clone(), *bounds, *color);
         }
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
