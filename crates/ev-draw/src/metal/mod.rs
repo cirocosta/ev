@@ -137,6 +137,19 @@ struct Completion {
     gpu_nanos: AtomicU64,
     /// The last presented time, as `f64` seconds bits; zero until one.
     presented: AtomicU64,
+    /// The presented times of the latest frames: frame `serial` writes
+    /// entry `serial % PRESENTED_RING`, its time first, then its serial.
+    presented_serial: [AtomicU64; PRESENTED_RING],
+    presented_bits: [AtomicU64; PRESENTED_RING],
+}
+
+/// How many frames' presented times the renderer remembers.
+const PRESENTED_RING: usize = 16;
+
+/// The entry of the presented ring that frame `serial` uses.
+#[allow(clippy::cast_possible_truncation)] // the remainder is below 16
+fn ring_index(serial: u64) -> usize {
+    (serial % PRESENTED_RING as u64) as usize
 }
 
 pub struct MetalRenderer {
@@ -347,6 +360,24 @@ impl MetalRenderer {
     pub fn last_presented_time(&self) -> Option<Duration> {
         let seconds = f64::from_bits(self.completion.presented.load(Ordering::Acquire));
         (seconds > 0.0).then(|| Duration::from_secs_f64(seconds))
+    }
+
+    /// When frame `serial` (see [`MetalRenderer::submitted_serial`])
+    /// reached the screen, on the clock of `CACurrentMediaTime`. `None`
+    /// until it did, when the system dropped it, when it was not drawn to
+    /// a layer or tracking is off, and once 16 later frames have been
+    /// presented. It lets a toolkit pair each frame with the input it
+    /// showed.
+    pub fn presented_time(&self, serial: u64) -> Option<Duration> {
+        let c = &self.completion;
+        let at = ring_index(serial);
+        if serial == 0 || c.presented_serial[at].load(Ordering::Acquire) != serial {
+            return None;
+        }
+        let seconds = f64::from_bits(c.presented_bits[at].load(Ordering::Relaxed));
+        // a newer frame may have taken the entry since the check above
+        (c.presented_serial[at].load(Ordering::Acquire) == serial && seconds > 0.0)
+            .then(|| Duration::from_secs_f64(seconds))
     }
 
     /// The serial of the most recent frame `render_to` began (zero before
@@ -590,6 +621,12 @@ impl MetalRenderer {
                     completion
                         .presented
                         .store(seconds.to_bits(), Ordering::Release);
+                    // a frame the system dropped reports no time
+                    if seconds > 0.0 {
+                        let at = ring_index(serial);
+                        completion.presented_bits[at].store(seconds.to_bits(), Ordering::Relaxed);
+                        completion.presented_serial[at].store(serial, Ordering::Release);
+                    }
                 });
             // SAFETY: Metal copies the block; it only touches its own `Arc`.
             unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&presented)) };
