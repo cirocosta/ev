@@ -38,8 +38,8 @@ prints the answer, and exits. Both take the session flags:
 **In `full-access`, tool calls run without asking. Pass
 `--permissions ask` to approve each call that has an effect, or
 `--permissions read-only` to have every such call refused; see
-[Read-only sessions](tools.md#read-only-sessions). No mode is a
-sandbox.**
+[Read-only sessions](tools.md#read-only-sessions), which also says why
+an older server must not load such a session. No mode is a sandbox.**
 
 Flags take `--name value` or `--name=value` and can appear before, after,
 or between the words of the prompt. `--` ends the flags; what follows is
