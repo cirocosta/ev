@@ -1,0 +1,376 @@
+use std::ops::Range;
+
+use super::*;
+
+/// xorshift64*: a seeded source, so a failure replays.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        usize::try_from(self.next() % n.max(1) as u64).expect("small")
+    }
+}
+
+/// Checks invariant 1: one depth, no empty node, counts add up.
+fn check_node(node: &Node<u64>, height: u8) -> usize {
+    assert_eq!(node.height(), height, "all leaves at one depth");
+    match node {
+        Node::Leaf(items) => {
+            assert!(!items.is_empty() && items.len() <= MAX, "leaf size");
+            items.len()
+        }
+        Node::Branch(b) => {
+            assert!(!b.kids.is_empty() && b.kids.len() <= MAX, "branch size");
+            let mut sum = 0;
+            for kid in &b.kids {
+                let len = check_node(&kid.node, height - 1);
+                assert_eq!(len, kid.len, "kid count");
+                sum += len;
+            }
+            assert_eq!(sum, b.len, "branch count");
+            sum
+        }
+    }
+}
+
+fn check_structure(tree: &Tree<u64>) {
+    match &tree.root {
+        None => assert_eq!(tree.len(), 0),
+        Some(root) => assert_eq!(check_node(root, root.height()), tree.len()),
+    }
+    assert!(tree.depth() <= depth_bound(tree.len()), "depth bound");
+}
+
+fn same_items(tree: &Tree<u64>, model: &[u64]) {
+    assert_eq!(tree.len(), model.len());
+    assert!(tree.iter().eq(model.iter()), "iteration order");
+}
+
+/// Applies `changes` to `old` taking new items from `new`.
+fn apply(old: &[u64], new: &Tree<u64>, changes: &[Change]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for change in changes {
+        assert!(
+            change.old.start >= at,
+            "ascending, non-overlapping {changes:?}"
+        );
+        assert!(
+            !(change.old.is_empty() && change.new.is_empty()),
+            "empty change"
+        );
+        out.extend_from_slice(&old[at..change.old.start]);
+        assert_eq!(
+            out.len(),
+            change.new.start,
+            "new range starts where it should"
+        );
+        out.extend(new.range(change.new.clone()).copied());
+        assert_eq!(out.len(), change.new.end);
+        at = change.old.end;
+    }
+    out.extend_from_slice(&old[at..]);
+    out
+}
+
+fn diffed(new: &Tree<u64>, old: &Tree<u64>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    new.diff(old, |a, b| a == b, |c| changes.push(c));
+    changes
+}
+
+#[test]
+fn small_edits_match_a_vec() {
+    let mut tree = Tree::new();
+    let mut model = Vec::new();
+    for i in 0..100u64 {
+        tree.push(i);
+        model.push(i);
+    }
+    tree.set(3, 1000);
+    model[3] = 1000;
+    tree.splice(10..20, [7, 8, 9]);
+    model.splice(10..20, [7, 8, 9]);
+    tree.splice(0..0, [5, 5]);
+    model.splice(0..0, [5, 5]);
+    tree.splice(tree.len()..tree.len(), [6]);
+    model.splice(model.len()..model.len(), [6]);
+    tree.truncate(50);
+    model.truncate(50);
+    same_items(&tree, &model);
+    check_structure(&tree);
+    assert_eq!(tree.get(2), model.get(2));
+    assert_eq!(tree.get(50), None);
+    assert!(tree.range(5..9).eq(model[5..9].iter()));
+    assert!(tree.range(40..500).eq(model[40..].iter()), "range clamps");
+    tree.truncate(0);
+    assert!(tree.is_empty() && tree.depth() == 0);
+}
+
+#[test]
+fn push_keeps_the_tree_packed() {
+    let mut tree = Tree::new();
+    for i in 0..100_000u64 {
+        tree.push(i);
+    }
+    check_structure(&tree);
+    // 32^3 < 100_000 <= 32^4: four levels, the packed minimum.
+    assert_eq!(tree.depth(), 4);
+    assert_eq!(tree.get(99_999), Some(&99_999));
+}
+
+#[test]
+fn model_test_100k_random_operations() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut tree: Tree<u64> = Tree::new();
+    let mut model: Vec<u64> = Vec::new();
+    let mut next = 0u64;
+    let mut fresh = |n: usize| -> Vec<u64> {
+        (0..n)
+            .map(|_| {
+                next += 1;
+                next
+            })
+            .collect()
+    };
+    let mut near = (tree.clone(), model.clone());
+    let mut far = near.clone();
+    let mut max_len = 0;
+    for op in 0..100_000usize {
+        let len = model.len();
+        match rng.below(100) {
+            0..=59 => {
+                let item = fresh(1)[0];
+                tree.push(item);
+                model.push(item);
+            }
+            60..=66 if len > 0 => {
+                let item = fresh(1)[0];
+                tree.set(len - 1, item);
+                model[len - 1] = item;
+            }
+            67..=72 if len > 0 => {
+                let (at, item) = (rng.below(len), fresh(1)[0]);
+                tree.set(at, item);
+                model[at] = item;
+            }
+            73..=84 => {
+                let start = rng.below(len + 1);
+                let end = (start + rng.below(41)).min(len);
+                let items = fresh(rng.below(41));
+                tree.splice(start..end, items.clone());
+                model.splice(start..end, items);
+            }
+            85..=94 => {
+                let start = rng.below(len + 1);
+                let end = (start + rng.below(12)).min(len);
+                tree.splice(start..end, []);
+                model.splice(start..end, []);
+            }
+            95..=97 if rng.below(500) == 0 => {
+                let keep = len - rng.below(len / 4 + 1);
+                tree.truncate(keep);
+                model.truncate(keep);
+            }
+            98 if rng.below(10) == 0 => {
+                let start = rng.below(len + 1);
+                let items = fresh(100 + rng.below(2000));
+                tree.splice(start..start, items.clone());
+                model.splice(start..start, items);
+            }
+            99 if rng.below(1500) == 0 => {
+                // a deep cut: the tree must not stay tall for few items.
+                let keep = rng.below(len + 1) / 8;
+                tree.truncate(keep);
+                model.truncate(keep);
+            }
+            _ => {}
+        }
+        max_len = max_len.max(model.len());
+        assert_eq!(tree.len(), model.len());
+        assert_eq!(tree.get(model.len() / 2), model.get(model.len() / 2));
+        if op % 500 == 0 {
+            same_items(&tree, &model);
+            check_structure(&tree);
+        }
+        assert!(tree.depth() <= depth_bound(tree.len()), "depth at op {op}");
+        if op % 97 == 0 {
+            let changes = diffed(&tree, &near.0);
+            assert_eq!(
+                apply(&near.1, &tree, &changes),
+                model,
+                "near diff at op {op}"
+            );
+            near = (tree.clone(), model.clone());
+        }
+        if op % 2503 == 0 {
+            let changes = diffed(&tree, &far.0);
+            assert_eq!(apply(&far.1, &tree, &changes), model, "far diff at op {op}");
+            far = (tree.clone(), model.clone());
+        }
+    }
+    same_items(&tree, &model);
+    check_structure(&tree);
+    assert!(
+        max_len > 20_000,
+        "the run grew past a few levels: {max_len}"
+    );
+}
+
+#[test]
+fn diff_of_unrelated_shapes_is_still_correct() {
+    let mut rng = Rng(7);
+    for round in 0..200usize {
+        let a: Vec<u64> = (0..rng.below(3000) as u64).collect();
+        let mut b: Vec<u64> = a.clone();
+        for _ in 0..rng.below(6) {
+            let start = rng.below(b.len() + 1);
+            let end = (start + rng.below(70)).min(b.len());
+            let items: Vec<u64> = (0..rng.below(70) as u64)
+                .map(|i| 1_000_000 + i + round as u64 * 100)
+                .collect();
+            b.splice(start..end, items);
+        }
+        // `b` is built by one bulk load, so no node is shared with `a`.
+        let (old, new): (Tree<u64>, Tree<u64>) =
+            (a.iter().copied().collect(), b.iter().copied().collect());
+        let changes = diffed(&new, &old);
+        assert_eq!(apply(&a, &new, &changes), b, "round {round}");
+    }
+}
+
+fn differing(a: &Arc<Node<u64>>, b: &Arc<Node<u64>>) -> usize {
+    if Arc::ptr_eq(a, b) {
+        return 0;
+    }
+    1 + match (&**a, &**b) {
+        (Node::Branch(x), Node::Branch(y)) => {
+            // a push can add a kid at the end of a branch.
+            x.kids.len().abs_diff(y.kids.len())
+                + x.kids
+                    .iter()
+                    .zip(&y.kids)
+                    .map(|(p, q)| differing(&p.node, &q.node))
+                    .sum::<usize>()
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn an_edit_copies_only_the_path() {
+    let old: Tree<u64> = (0..100_000).collect();
+    let mut new = old.clone();
+    new.set(54_321, 0);
+    let (Some(a), Some(b)) = (&old.root, &new.root) else {
+        panic!("roots");
+    };
+    assert!(differing(a, b) <= old.depth(), "one node per level differs");
+    assert_eq!(old.get(54_321), Some(&54_321), "the snapshot is untouched");
+
+    let mut pushed = old.clone();
+    pushed.push(1);
+    let (Some(a), Some(b)) = (&old.root, &pushed.root) else {
+        panic!("roots");
+    };
+    assert!(differing(a, b) <= old.depth() + 1);
+}
+
+#[test]
+fn a_uniquely_owned_path_is_mutated_in_place() {
+    let mut tree: Tree<u64> = (0..5000).collect();
+    let before = Arc::as_ptr(tree.root.as_ref().expect("root"));
+    tree.set(10, 1);
+    tree.push(2);
+    assert_eq!(before, Arc::as_ptr(tree.root.as_ref().expect("root")));
+    let snapshot = tree.clone();
+    tree.set(10, 3);
+    assert_ne!(before, Arc::as_ptr(tree.root.as_ref().expect("root")));
+    assert_eq!(snapshot.get(10), Some(&1));
+}
+
+#[test]
+fn diff_of_one_change_in_100k_is_small() {
+    let old: Tree<u64> = (0..100_000).collect();
+    let mut compared_total = 0;
+    for at in [0, 31, 32, 54_321, 99_999] {
+        let mut new = old.clone();
+        new.set(at, u64::MAX);
+        let mut changes = Vec::new();
+        let stats = new.diff_stats(&old, |a, b| a == b, |c| changes.push(c));
+        assert_eq!(
+            changes,
+            [Change {
+                old: at..at + 1,
+                new: at..at + 1
+            }]
+        );
+        assert!(
+            stats.visited <= 4 * 2 * MAX,
+            "visited {} nodes",
+            stats.visited
+        );
+        assert!(
+            stats.compared <= 2 * MAX,
+            "compared {} items",
+            stats.compared
+        );
+        compared_total += stats.compared;
+    }
+    assert!(compared_total > 0);
+
+    let mut new = old.clone();
+    new.push(7);
+    let mut changes = Vec::new();
+    let stats = new.diff_stats(&old, |a, b| a == b, |c| changes.push(c));
+    assert_eq!(
+        changes,
+        [Change {
+            old: 100_000..100_000,
+            new: 100_000..100_001
+        }]
+    );
+    assert!(stats.compared <= 2 * MAX && stats.visited <= 4 * 2 * MAX);
+}
+
+#[test]
+fn diff_merges_adjacent_changes_and_keeps_separate_ones() {
+    let old: Tree<u64> = (0..1000).collect();
+    let mut new = old.clone();
+    new.set(500, 0);
+    new.set(501, 0);
+    new.set(900, 0);
+    let ranges: Vec<Range<usize>> = diffed(&new, &old).into_iter().map(|c| c.new).collect();
+    assert_eq!(ranges, [500..502, 900..901]);
+}
+
+#[test]
+fn diff_after_an_insert_reports_only_the_insert() {
+    let old: Tree<u64> = (0..5000).collect();
+    let mut new = old.clone();
+    new.splice(2500..2500, [9_999_999]);
+    let changes = diffed(&new, &old);
+    assert_eq!(
+        changes,
+        [Change {
+            old: 2500..2500,
+            new: 2500..2501
+        }]
+    );
+    let mut gone = old.clone();
+    gone.splice(10..13, []);
+    assert_eq!(
+        diffed(&gone, &old),
+        [Change {
+            old: 10..13,
+            new: 10..10
+        }]
+    );
+}
