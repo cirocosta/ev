@@ -178,6 +178,15 @@ fn now_interrupts_at_once_and_sends_the_child_nothing() {
 }
 
 #[test]
+fn the_tool_offers_now_and_names_the_grace_it_waits() {
+    let spec = crate::delegation::subagent_spec();
+    assert_eq!(spec.parameters["properties"]["now"]["type"], "boolean");
+    // the description, the result and the constant state one grace.
+    let grace = format!("waits up to {} seconds", STOP_GRACE.as_secs());
+    assert!(spec.description.contains(&grace), "{}", spec.description);
+}
+
+#[test]
 fn a_stop_of_an_idle_or_finished_child_behaves_as_before() {
     let fixture = Fixture::new();
     let parent = fixture.session("stopper", &new_id(), None);

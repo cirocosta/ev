@@ -232,8 +232,8 @@ impl Session {
             let delegation = &delegations[place];
             (place, delegation.machine.clone(), delegation.terminal())
         };
-        let interrupted = |how: &str, cancel: &AtomicBool| {
-            self.interrupt_child(&machine, child, cancel)?;
+        let interrupted = |how: &str, flag: &AtomicBool| {
+            self.interrupt_child(&machine, child, flag)?;
             Ok(delegation_result(child, "interrupted", how))
         };
         if now {
