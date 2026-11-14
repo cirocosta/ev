@@ -24,13 +24,14 @@ pub(crate) const DECLINED: &str = "the user declined this action; do not retry i
 /// A turn cancelled while an approval waited heard no decision from anyone.
 pub(crate) const INTERRUPTED: &str = "interrupted before a decision; the action did not run";
 
-/// What a read-only session answers a call that would change something. It
-/// names the mode, so the model plans around it instead of retrying.
-pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and no one can approve one. Do not retry it; read, search, and report instead";
+/// What a read-only session answers a call that would change something or
+/// that needs a person's approval. It names the mode, so the model plans
+/// around it instead of retrying.
+pub(crate) const READ_ONLY: &str = "this session is read-only: its permission mode refuses every call that would change files, run or stop commands, change memory, or message other sessions, and every call that needs a person's approval; no one is asked. Do not retry it; read, search, and report instead";
 
-/// Why the permission mode refuses a call that has an effect before anyone
-/// is asked: only read-only does. `permit` decides here, and so does a site
-/// whose effect no mode asks a person about, such as a memory write.
+/// Why the permission mode refuses a call before anyone is asked: only
+/// read-only does. Every approval decides here, and so does a site whose
+/// effect no mode asks a person about, such as a memory write.
 pub(crate) fn refuses(settings: &Settings) -> Option<&'static str> {
     (settings.permissions == ev_protocol::PERMISSIONS_READ_ONLY).then_some(READ_ONLY)
 }
@@ -1261,9 +1262,9 @@ impl Session {
     }
     /// Decides whether `call` may run, given the `effect` its tool names.
     /// Every site that can run an effect asks here: a call with no effect
-    /// runs, read-only refuses the rest and asks no one, full access runs
-    /// them, and ask waits for a person. `Err` holds what the model is told
-    /// instead.
+    /// runs, full access runs the rest, and the others go to `approve_any`,
+    /// which refuses them unasked in read-only and waits for a person in
+    /// ask. `Err` holds what the model is told instead.
     pub(crate) fn permit(
         &self,
         call: &ToolCall,
@@ -1271,21 +1272,12 @@ impl Session {
         settings: &Settings,
         cancels: &[&AtomicBool],
     ) -> Result<std::result::Result<(), &'static str>> {
-        let Some(effect) = effect else {
-            return Ok(Ok(()));
-        };
-        if let Some(reason) = refuses(settings) {
-            return Ok(Err(reason));
+        match effect {
+            Some(effect) if settings.permissions != "full-access" => {
+                self.approve_any(call, effect, false, cancels)
+            }
+            _ => Ok(Ok(())),
         }
-        Ok(
-            if settings.permissions == "full-access"
-                || self.approve_any(call, effect, false, cancels)?
-            {
-                Ok(())
-            } else {
-                Err(refusal(cancels))
-            },
-        )
     }
     /// Waits for a person's decision. `required` marks authority that the
     /// permission mode cannot grant; callers skip this only for ordinary effects.
@@ -1295,18 +1287,24 @@ impl Session {
         effect: &str,
         required: bool,
         cancel: &AtomicBool,
-    ) -> Result<bool> {
+    ) -> Result<std::result::Result<(), &'static str>> {
         self.approve_any(call, effect, required, &[cancel])
     }
-    /// Waits for a person's decision until any of `cancels` is set.
+    /// Waits for a person's decision until any of `cancels` is set; `Err`
+    /// holds why nothing may run. This is the one place an approval is
+    /// recorded, so a read-only session, which asks no one, is refused
+    /// here: no caller can leave it waiting, a `required` one included.
     pub(crate) fn approve_any(
         &self,
         call: &ToolCall,
         effect: &str,
         required: bool,
         cancels: &[&AtomicBool],
-    ) -> Result<bool> {
+    ) -> Result<std::result::Result<(), &'static str>> {
         let mut owner = lock(&self.inner);
+        if let Some(reason) = refuses(&owner.state.view.session.settings) {
+            return Ok(Err(reason));
+        }
         owner.decision = None;
         let mut approval =
             json!({"id":new_id(),"call_id":call.id,"tool":call.name,"effect":effect});
@@ -1332,7 +1330,11 @@ impl Session {
                 .0;
         }
         drop(human);
-        Ok(owner.decision.take().unwrap_or(false))
+        Ok(if owner.decision.take().unwrap_or(false) {
+            Ok(())
+        } else {
+            Err(refusal(cancels))
+        })
     }
     fn ask(&self, call: &ToolCall, cancel: &AtomicBool) -> Result<ev_tools::ToolResult> {
         let typed: Vec<ev_protocol::Query> =

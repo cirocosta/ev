@@ -668,6 +668,42 @@ printf '%s\n' '{"type":"result","subtype":"success","usage":{"input_tokens":3,"o
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The server's `approvals.sessions` policy can ask a person before a
+/// session reads outside its task tree. A read-only session asks no one,
+/// so it is refused those reads rather than left waiting.
+#[test]
+fn a_read_that_needs_a_persons_approval_is_refused_unasked() {
+    let peer = new_id();
+    let script = Script::new(vec![calls(&[
+        ("machine", "session_list", json!({"scope":"machine"})),
+        ("outside", "session_read", json!({"session":peer})),
+        ("tree", "session_list", json!({})),
+    ])]);
+    let fixture = Fixture::new(&script);
+    let home = fixture.root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("settings.json"),
+        json!({"approvals":{"sessions":{"list_machine":"ask","read_outside_tree":"ask"}}})
+            .to_string(),
+    )
+    .unwrap();
+    let root = fixture.root.to_str().unwrap();
+    fixture
+        .manager
+        .create(&peer, root, vec![], settings_for_test(), None)
+        .unwrap();
+    fixture.turn();
+    for id in ["machine", "outside"] {
+        fixture.refused(id);
+    }
+    fixture.asked_no_one();
+    // its own tree needs no approval, so it still lists.
+    let tree = fixture.result("tree");
+    assert_eq!(tree["failed"], false, "{tree}");
+    fixture.end();
+}
+
 #[test]
 fn a_fork_of_a_read_only_session_is_read_only() {
     let script = Script::new(vec![

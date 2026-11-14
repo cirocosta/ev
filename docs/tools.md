@@ -150,6 +150,7 @@ reports instead of retrying.
 | The same calls inside a `codemode` program | A `codemode` program that only reads |
 | `memory` with `add`, `update`, or `forget` | `memory` with `search` |
 | `session_send` | The other session tools |
+| A session read that `approvals.sessions` sets to `ask`: `session_list` with `scope: "machine"`, `session_read` outside the task tree | The same reads when the setting is `allow`; reads inside the tree |
 | A new `report_bug` | `report_bug` with `action: "status"` |
 | `browser`, `computer`, and `record` actions that act; every selected MCP tool | Their actions that only observe; `mcp_search`, `mcp_select_tool` |
 | With the `claude` adapter, every Claude Code tool but the three reads | `Read`, `Glob`, `Grep` |

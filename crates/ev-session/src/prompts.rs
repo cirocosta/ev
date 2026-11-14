@@ -15,7 +15,7 @@ const SESSIONS: &str = include_str!("../prompts/sessions.md");
 /// What a read-only session is told once, so that it plans to observe
 /// rather than learn its mode one refused call at a time. It names kinds
 /// of calls, not tools, so it holds whatever the request offers.
-const READ_ONLY: &str = "Read-only session: this session's permission mode is `read-only`. Calls that would change something are refused before they run, and no one can approve them: writing or editing files, running or stopping commands, changing memory, messaging other sessions, reporting bugs, and any browser, desktop or MCP action that acts. Read, search, and report what you find.";
+const READ_ONLY: &str = "Read-only session: this session's permission mode is `read-only`. Calls that would change something are refused before they run, and no one can approve them: writing or editing files, running or stopping commands, changing memory, messaging other sessions, reporting bugs, and any browser, desktop or MCP action that acts. A call that needs a person's approval is refused too. Read, search, and report what you find.";
 const READ_ONLY_CHILDREN: &str = "A subagent you start is read-only too.";
 const READ_ONLY_CLAUDE: &str = "Read-only session: this session's permission mode is `read-only`. Every native tool except Read, Glob and Grep is refused before it runs, and no one can approve it. Read, search, and report what you find.";
 
