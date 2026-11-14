@@ -4,5 +4,7 @@
 //! Everything here is platform independent and safe code; the CoreText and
 //! Metal backends plug into the `Shaper`, `Blocks`, and `Renderer` traits.
 
+pub mod atlas;
 pub mod color;
 pub mod geom;
+pub mod text;
