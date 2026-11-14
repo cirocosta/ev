@@ -610,4 +610,6 @@ pub(super) fn row_entry(row: Row) -> usize {
 }
 
 #[cfg(test)]
+mod incremental_tests;
+#[cfg(test)]
 mod tests;
