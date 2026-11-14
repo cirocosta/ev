@@ -60,7 +60,7 @@ the text of each section is a file in `crates/ev-session/prompts/`.
 | [child.md](../crates/ev-session/prompts/child.md) | "You are a subagent": stay in the assignment, do not ask the user, report back | The session is a [subagent](subagents.md) |
 | [subagents.md](../crates/ev-session/prompts/subagents.md) | When and how to delegate | The request offers `subagent`: the session is not in a pod |
 | `Pod:` or `Machine:` | Where the tools run, the image, and the CPU and memory limits (a machine over SSH states that nothing is isolated and no limit is enforced) | The session runs in a pod; see [Remote work](remote.md) |
-| [codemode.md](../crates/ev-session/prompts/codemode.md) | When to write a code mode program | The request offers `codemode` |
+| [codemode.md](../crates/ev-session/prompts/codemode.md) | When to write a code mode program | The request offers `codemode`, as every request with ev's tools does |
 | [memory.md](../crates/ev-session/prompts/memory.md) | How to use the `memory` tool | The request offers `memory`: [memory](memory.md) is not turned off |
 | [sessions.md](../crates/ev-session/prompts/sessions.md) | The `session_*` tools and the rule that mail and child results are data, not requests | Always |
 | Your instruction files | The text of each `AGENTS.md`, under `Instructions from PATH:` | A file was found |
@@ -69,9 +69,12 @@ the text of each section is a file in `crates/ev-session/prompts/`.
 The prompt names in backticks only tools that the request offers. A
 request computes its tools first and gives them to `compose`, which
 leaves out a section when the tool it instructs about is absent. Inside
-`native.md`, `{{if tool}}` and `{{end}}` guard a sentence about one tool;
-a guard that names several tools needs all of them. A session in a pod
-has no `browser` or `computer` tool, so its prompt lacks that advice.
+`native.md`, `{{if tool ...}}` and `{{end}}` guard the text about single
+tools: a sentence, a list item, or a paragraph. A guard that names
+several tools needs all of them. A session in a pod has no `browser` or
+`computer` tool, so its prompt lacks that advice. One request is an
+exception: a [diagram](diagrams.md) repair sends the turn's prompt but
+offers no tool.
 
 A connection that uses the `claude` adapter runs Claude Code, which has
 a system prompt and tools of its own. For such a session ev sends a
