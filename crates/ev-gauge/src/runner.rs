@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use crate::stats::{Round, Sample, Stats, summarize};
 use crate::{alloc, cpu};
 
-/// A named perf case. `budget` is an absolute p95 limit.
+/// A named perf case. `budget` is an absolute p95 limit. A case that
+/// `zero_alloc` declares must not allocate in any sample.
 pub struct Case {
     pub name: &'static str,
     pub budget: Duration,
     pub run: fn(&mut Run),
+    pub zero_alloc: bool,
 }
 
 impl Case {
@@ -19,7 +21,16 @@ impl Case {
             name,
             budget: Duration::from_micros(budget_micros),
             run,
+            zero_alloc: false,
         }
+    }
+
+    /// Declares the case allocation-free: any allocating sample in any
+    /// timed round fails it, whatever the baseline says.
+    #[must_use]
+    pub const fn zero_alloc(mut self) -> Self {
+        self.zero_alloc = true;
+        self
     }
 }
 
@@ -86,9 +97,18 @@ pub fn measure<R>(work: impl FnOnce() -> R) -> (R, Sample) {
     (value, sample)
 }
 
+/// A case's stats and how many of its timed samples allocated.
+#[derive(Debug)]
+pub(crate) struct Measured {
+    pub stats: Stats,
+    pub allocating: u64,
+    /// Timed samples over all rounds.
+    pub timed: u64,
+}
+
 /// Runs one warm-up round, then `rounds` timed ones, and summarizes.
 /// An error names a case that recorded nothing.
-pub(crate) fn run_case(case: &Case, rounds: usize) -> Result<Stats, String> {
+pub(crate) fn run_case(case: &Case, rounds: usize) -> Result<Measured, String> {
     let mut warm = Run::new(true);
     (case.run)(&mut warm);
     let timed: Vec<Round> = (0..rounds)
@@ -98,7 +118,16 @@ pub(crate) fn run_case(case: &Case, rounds: usize) -> Result<Stats, String> {
             run.round
         })
         .collect();
-    summarize(&timed).ok_or_else(|| format!("case {} recorded no samples", case.name))
+    let all = || timed.iter().flat_map(|r| &r.samples);
+    let allocating = all().filter(|s| s.allocs > 0).count() as u64;
+    let timed_samples = all().count() as u64;
+    let stats =
+        summarize(&timed).ok_or_else(|| format!("case {} recorded no samples", case.name))?;
+    Ok(Measured {
+        stats,
+        allocating,
+        timed: timed_samples,
+    })
 }
 
 #[cfg(test)]
@@ -116,7 +145,7 @@ mod tests {
     #[test]
     fn warm_up_is_discarded() {
         let case = Case::new("c", 100, fixed);
-        let stats = run_case(&case, 3).unwrap();
+        let stats = run_case(&case, 3).unwrap().stats;
         assert_eq!(stats.samples, 1);
         assert_eq!(stats.notes["n"], 2.0);
     }
@@ -132,6 +161,26 @@ mod tests {
         let mut run = Run::new(false);
         assert_eq!(run.sample(|| 7), 7);
         assert_eq!(run.round.samples.len(), 1);
+    }
+
+    fn some(run: &mut Run) {
+        for allocs in [0, 3, 0, 1] {
+            run.record(Sample {
+                allocs,
+                ..Sample::default()
+            });
+        }
+    }
+
+    #[test]
+    fn zero_alloc_is_declared_and_counted() {
+        const CASE: Case = Case::new("c", 100, some).zero_alloc();
+        let plain = Case::new("c", 100, some);
+        assert!(std::hint::black_box(CASE).zero_alloc);
+        assert!(!plain.zero_alloc);
+        let measured = run_case(&Case::new("c", 100, some), 2).unwrap();
+        assert_eq!(measured.allocating, 4);
+        assert_eq!(measured.stats.allocs_max, 3);
     }
 
     #[test]
