@@ -6,8 +6,18 @@
 //! only through [`Script::advance`] and [`Script::frame`]; a frame arrives
 //! only if the window asked for one; a wake arrives only through
 //! [`Script::wake_pending`]. Like the real host, it delivers events that
-//! the handler causes (the first `Resized` of a new window) after the
-//! current callback returns, never inside it.
+//! the handler causes (the first `Resized` and `Focus` of a new window,
+//! `Visibility` after a minimize, `Resized` after a full-screen toggle)
+//! after the current callback returns, never inside it, and a `Resized`
+//! requests a frame.
+//!
+//! Frames follow the real host's clock: a frame requested while the clock
+//! is idle is [`FrameKind::Immediate`] and does not move the virtual
+//! clock; while frames keep being requested each one is a
+//! [`FrameKind::Clock`] frame one refresh interval later, with `target`
+//! one interval after `now`. [`Script::resize`] mimics a live resize. The
+//! script ignores `frame_lead` and `set_display_sync` beyond recording
+//! them.
 
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
@@ -15,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::event::{Event, FrameTime};
+use crate::event::{Event, FrameKind, FrameTime};
 use crate::types::{Appearance, Command, Cursor, Menu, TextInput, Time, WindowId, WindowOptions};
 use crate::waker::Waker;
 use crate::{Handler, Host, Window};
@@ -24,6 +34,8 @@ use crate::{Handler, Host, Window};
 const DEFAULT_INTERVAL: u64 = 8_333_333;
 /// The scale fake windows report.
 const SCALE: f32 = 2.0;
+/// The content size of a fake window in full screen.
+const SCREEN_SIZE: (f32, f32) = (1512.0, 982.0);
 
 /// A fake window. Its state is what the handler last set, readable by tests.
 #[derive(Debug)]
@@ -38,10 +50,19 @@ pub struct ScriptWindow {
     focused: bool,
     visible: bool,
     frame_requested: bool,
+    /// The clock runs: the last frame asked for another.
+    clock_running: bool,
     minimized: bool,
     fullscreen: bool,
+    windowed_size: (f32, f32),
+    display_sync: bool,
+    frame_lead: Option<Duration>,
     drags: u32,
     frames: u64,
+    /// Events the window caused through the `Window` trait, which has no
+    /// access to the host's queue; the script collects them after each
+    /// callback.
+    outbox: Vec<Event>,
 }
 
 impl ScriptWindow {
@@ -73,6 +94,16 @@ impl ScriptWindow {
     /// Whether the handler toggled full screen an odd number of times.
     pub fn is_fullscreen(&self) -> bool {
         self.fullscreen
+    }
+
+    /// Whether vertical sync is on; true until the handler turns it off.
+    pub fn display_sync(&self) -> bool {
+        self.display_sync
+    }
+
+    /// The frame lead the window was opened with or the handler set.
+    pub fn frame_lead(&self) -> Option<Duration> {
+        self.frame_lead
     }
 
     /// How many times the handler called `start_drag`.
@@ -114,12 +145,34 @@ impl Window for ScriptWindow {
         self.visible && !self.minimized
     }
 
+    fn set_display_sync(&mut self, enabled: bool) {
+        self.display_sync = enabled;
+    }
+
+    fn set_frame_lead(&mut self, lead: Option<Duration>) {
+        self.frame_lead = lead;
+    }
+
     fn minimize(&mut self) {
-        self.minimized = true;
+        if !self.minimized {
+            self.minimized = true;
+            self.outbox.push(Event::Visibility(false));
+        }
     }
 
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
+        if self.fullscreen {
+            self.windowed_size = self.size;
+            self.size = SCREEN_SIZE;
+        } else {
+            self.size = self.windowed_size;
+        }
+        self.frame_requested = true;
+        self.outbox.push(Event::Resized {
+            size: self.size,
+            scale: self.scale,
+        });
     }
 
     fn start_drag(&mut self) {
@@ -201,6 +254,22 @@ impl Host for ScriptHost {
     fn open_window(&mut self, options: WindowOptions) -> WindowId {
         let id = WindowId(self.next_window);
         self.next_window += 1;
+        // the first `Resized` comes first, as `open` reports the size
+        // before the window becomes key; then the new window becomes key
+        // and the old key window resigns.
+        self.queue.push_back((
+            id,
+            Event::Resized {
+                size: options.size,
+                scale: SCALE,
+            },
+        ));
+        for (other, w) in &mut self.windows {
+            if w.focused {
+                w.focused = false;
+                self.queue.push_back((*other, Event::Focus(false)));
+            }
+        }
         let window = ScriptWindow {
             size: options.size,
             scale: SCALE,
@@ -209,26 +278,32 @@ impl Host for ScriptHost {
             text_input: None,
             focused: true,
             visible: true,
-            frame_requested: false,
+            // the first `Resized` asks for a frame, as on the real host.
+            frame_requested: true,
+            clock_running: false,
             minimized: false,
             fullscreen: false,
+            windowed_size: options.size,
+            display_sync: true,
+            frame_lead: options.frame_lead,
             drags: 0,
             frames: 0,
+            outbox: Vec::new(),
         };
-        self.queue.push_back((
-            id,
-            Event::Resized {
-                size: window.size,
-                scale: SCALE,
-            },
-        ));
+        self.queue.push_back((id, Event::Focus(true)));
         self.windows.insert(id, window);
         id
     }
 
     fn close_window(&mut self, window: WindowId) {
-        self.windows.remove(&window);
+        let was_key = self.windows.remove(&window).is_some_and(|w| w.focused);
         self.queue.retain(|(id, _)| *id != window);
+        // the next window in line becomes key.
+        let next = self.windows.iter_mut().next_back();
+        if let (true, Some((id, w))) = (was_key, next) {
+            w.focused = true;
+            self.queue.push_back((*id, Event::Focus(true)));
+        }
     }
 
     fn window(&mut self, window: WindowId) -> Option<&mut dyn Window> {
@@ -352,6 +427,7 @@ impl<H: Handler> Script<H> {
             Event::Resized { size, scale } => {
                 w.size = *size;
                 w.scale = *scale;
+                w.frame_requested = true;
             }
             Event::Focus(focused) => w.focused = *focused,
             Event::Visibility(visible) => w.visible = *visible,
@@ -376,30 +452,63 @@ impl<H: Handler> Script<H> {
         }
     }
 
-    /// Runs one refresh. If the window requested a frame, advances the
-    /// clock by the refresh interval, delivers `Event::Frame` and returns
-    /// true; otherwise changes nothing and returns false.
+    /// Runs one refresh. If the window requested a frame, delivers
+    /// `Event::Frame` and returns true; otherwise changes nothing and
+    /// returns false. A frame requested while the clock was idle is
+    /// `Immediate` and leaves the clock where it is; every later one is a
+    /// `Clock` frame that first advances the clock by the refresh interval.
     pub fn frame(&mut self, window: WindowId) -> bool {
-        if !self
-            .host
-            .windows
-            .get(&window)
-            .is_some_and(|w| w.frame_requested)
-        {
+        let Some(w) = self.host.windows.get(&window) else {
+            return false;
+        };
+        if !w.frame_requested {
             return false;
         }
-        let interval = self.host.interval;
-        self.advance(Duration::from_nanos(interval));
+        let kind = if w.clock_running {
+            FrameKind::Clock
+        } else {
+            FrameKind::Immediate
+        };
+        if kind == FrameKind::Clock {
+            self.advance(Duration::from_nanos(self.host.interval));
+        }
+        self.deliver_frame(window, kind)
+    }
+
+    /// Mimics a live resize step: the window takes the new size and scale,
+    /// the handler gets `Resized` and then, in the same call, a
+    /// `FrameKind::Resize` frame, without the clock moving and without a
+    /// request. Returns false for a closed window.
+    pub fn resize(&mut self, window: WindowId, size: (f32, f32), scale: f32) -> bool {
+        let Some(w) = self.host.windows.get_mut(&window) else {
+            return false;
+        };
+        w.size = size;
+        w.scale = scale;
+        self.handler
+            .event(&mut self.host, window, Event::Resized { size, scale });
+        self.drain();
+        self.deliver_frame(window, FrameKind::Resize)
+    }
+
+    /// Delivers one frame of `kind` now. The handler's own request for
+    /// another frame keeps the clock running; none stops it.
+    fn deliver_frame(&mut self, window: WindowId, kind: FrameKind) -> bool {
         // a timer may have closed the window.
         let Some(w) = self.host.windows.get_mut(&window) else {
             return false;
         };
         w.frame_requested = false;
         w.frames += 1;
+        let interval = self.host.interval;
         let now = self.host.now;
-        let frame = FrameTime::new(now, now + Duration::from_nanos(interval), interval);
+        let frame =
+            FrameTime::new(now, now + Duration::from_nanos(interval), interval).with_kind(kind);
         self.handler
             .event(&mut self.host, window, Event::Frame(frame));
+        if let Some(w) = self.host.windows.get_mut(&window) {
+            w.clock_running = w.frame_requested;
+        }
         self.drain();
         true
     }
@@ -438,7 +547,15 @@ impl<H: Handler> Script<H> {
 
     /// Delivers the events the handler queued by calling the host.
     fn drain(&mut self) {
-        while let Some((window, event)) = self.host.queue.pop_front() {
+        loop {
+            for (id, w) in &mut self.host.windows {
+                self.host
+                    .queue
+                    .extend(w.outbox.drain(..).map(|event| (*id, event)));
+            }
+            let Some((window, event)) = self.host.queue.pop_front() else {
+                break;
+            };
             if self.host.windows.contains_key(&window) {
                 self.handler.event(&mut self.host, window, event);
             }

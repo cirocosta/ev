@@ -76,6 +76,17 @@ pub struct WindowOptions {
     pub resizable: bool,
     /// Content extends under a transparent title bar, for a custom one.
     pub transparent_titlebar: bool,
+    /// How long before the next refresh a clock frame is delivered. `None`
+    /// delivers it as soon as the display link fires, which is about one
+    /// refresh early: input that arrives in between waits for the next
+    /// frame. With `Some(lead)` the host waits until `target - lead`, so a
+    /// later input still makes it. A smaller lead means fresher input but
+    /// risks a missed refresh when the frame takes longer than `lead`: on
+    /// an Apple M4 Pro with a 120 Hz display 3 ms worked and 1.5 ms missed
+    /// frames. It needs the layer's `maximumDrawableCount` of 2, which the
+    /// host sets: with a third drawable even a 4 ms lead presented a
+    /// refresh later. Tune it per application; see `Window::set_frame_lead`.
+    pub frame_lead: Option<Duration>,
 }
 
 impl Default for WindowOptions {
@@ -86,6 +97,7 @@ impl Default for WindowOptions {
             min_size: (200.0, 120.0),
             resizable: true,
             transparent_titlebar: false,
+            frame_lead: None,
         }
     }
 }
@@ -131,7 +143,11 @@ pub struct TextInput {
     pub rect: Rect,
     /// The text around the selection.
     pub text: String,
-    /// The selected range of `text`; empty for a bare caret.
+    /// The selection in `text` as `(anchor, head)`, in UTF-16 code units.
+    /// The head is the end that moves when the user extends the selection,
+    /// so it may be before the anchor (a backwards selection). Equal
+    /// values mean a bare caret. The host orders and clamps the pair to
+    /// the text before it answers `AppKit`, so any pair is safe.
     pub selection: (usize, usize),
 }
 
@@ -206,6 +222,7 @@ mod tests {
     fn defaults_are_usable() {
         let o = WindowOptions::default();
         assert!(o.resizable && !o.transparent_titlebar);
+        assert_eq!(o.frame_lead, None);
         assert_eq!(Cursor::default(), Cursor::Arrow);
     }
 }

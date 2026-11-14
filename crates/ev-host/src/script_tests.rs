@@ -1,7 +1,7 @@
 use std::thread;
 
 use super::*;
-use crate::event::{Pointer, PointerKind};
+use crate::event::{FrameKind, Pointer, PointerKind};
 use crate::keys::Modifiers;
 use crate::types::Rect;
 
@@ -84,17 +84,31 @@ fn start_opens_a_window_and_its_resize_follows_the_callback() {
 fn frame_arrives_only_on_request_and_advances_the_clock() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
+    // the first `Resized` asked for a frame, as on the real host.
+    assert!(script.window(id).expect("open").frame_requested());
+    assert!(script.frame(id));
     assert!(!script.frame(id));
-    assert_eq!(script.frames_delivered(id), 0);
-    assert_eq!(script.host().now(), at(0));
+    assert_eq!(script.frames_delivered(id), 1);
 
     script.host_mut().window(id).expect("open").request_frame();
     script.host_mut().window(id).expect("open").request_frame();
+    // the clock was idle, so the frame is immediate and time stands still.
     assert!(script.frame(id));
-    assert_eq!(script.host().now(), at(8_333_333));
+    assert_eq!(script.host().now(), at(0));
     // idempotent requests give one frame.
     assert!(!script.frame(id));
-    assert_eq!(script.frames_delivered(id), 1);
+    assert_eq!(script.frames_delivered(id), 2);
+
+    // while frames keep being requested, each one is a refresh later.
+    script.handler_mut().hook = Some(|_, host, window, event| {
+        if let Event::Frame(_) = event {
+            host.window(window).expect("open").request_frame();
+        }
+    });
+    script.host_mut().window(id).expect("open").request_frame();
+    assert!(script.frame(id));
+    assert_eq!(script.host().now(), at(0));
+    assert!(script.frame(id));
     assert_eq!(script.host().now(), at(8_333_333));
 }
 
@@ -103,21 +117,64 @@ fn frame_times_follow_the_virtual_clock() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
     script.set_refresh_interval(Duration::from_millis(10));
-    script.handler_mut().hook = Some(|_, host, window, event| {
+    script.handler_mut().hook = Some(|rec, host, window, event| {
         if let Event::Frame(f) = event {
             assert_eq!(f.interval, 10_000_000);
-            // the script has no pipeline depth to model.
-            assert_eq!(f.deadline, f.target);
             assert_eq!(f.target - f.now, Duration::from_millis(10));
             assert_eq!(f.now, host.now());
+            rec.log.push(format!("{:?}", f.kind));
             host.window(window).expect("open").request_frame();
         }
     });
-    script.host_mut().window(id).expect("open").request_frame();
     for _ in 0..3 {
         assert!(script.frame(id));
     }
-    assert_eq!(script.host().now(), at(30_000_000));
+    // immediate first, then the clock runs: two refreshes passed.
+    assert_eq!(script.host().now(), at(20_000_000));
+    let kinds: Vec<&String> = script
+        .handler()
+        .log
+        .iter()
+        .filter(|l| matches!(l.as_str(), "Immediate" | "Clock"))
+        .collect();
+    assert_eq!(kinds, ["Immediate", "Clock", "Clock"]);
+}
+
+#[test]
+fn the_clock_idles_when_the_handler_stops_asking() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    script.handler_mut().hook = Some(|rec, host, window, event| {
+        if let Event::Frame(f) = event {
+            rec.log.push(format!("{:?}", f.kind));
+            if rec.log.iter().filter(|l| l.as_str() == "Clock").count() < 1 {
+                host.window(window).expect("open").request_frame();
+            }
+        }
+    });
+    assert!(script.frame(id));
+    // a request after the clock went idle is immediate again.
+    script.host_mut().window(id).expect("open").request_frame();
+    assert!(script.frame(id));
+    let kinds: Vec<&String> = script
+        .handler()
+        .log
+        .iter()
+        .filter(|l| matches!(l.as_str(), "Immediate" | "Clock"))
+        .collect();
+    assert_eq!(kinds, ["Immediate", "Clock"]);
+    assert!(!script.frame(id));
+    script.host_mut().window(id).expect("open").request_frame();
+    assert!(script.frame(id));
+    assert_eq!(
+        script
+            .handler()
+            .log
+            .iter()
+            .filter(|l| *l == "Immediate")
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -179,22 +236,31 @@ fn set_timer_moves_and_cancel_removes() {
 }
 
 #[test]
-fn a_frame_fires_the_timers_due_before_it() {
+fn a_clock_frame_fires_the_timers_due_before_it() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
+    script.handler_mut().hook = Some(|_, host, window, event| {
+        if let Event::Frame(_) = event {
+            host.window(window).expect("open").request_frame();
+        }
+    });
     script.host_mut().set_timer(at(1_000), 7);
-    script.host_mut().window(id).expect("open").request_frame();
+    // the immediate frame leaves the clock alone; the clock frame moves it
+    // past the timer.
+    assert!(script.frame(id));
     assert!(script.frame(id));
     let log = &script.handler().log;
     let timer = log
         .iter()
         .position(|l| l == "command Timer(7) at 1000")
         .expect("timer fired");
-    let frame = log
+    let frames: Vec<usize> = log
         .iter()
-        .position(|l| l == "event 1 frame")
-        .expect("frame delivered");
-    assert!(timer < frame);
+        .enumerate()
+        .filter(|(_, l)| *l == "event 1 frame")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(frames[0] < timer && timer < frames[1]);
 }
 
 #[test]
@@ -242,8 +308,8 @@ fn wakes_coalesce_across_threads() {
 fn opening_a_window_during_an_event_defers_its_events() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
-    script.handler_mut().hook = Some(|rec, host, _, event| {
-        if let Event::Focus(true) = event {
+    script.handler_mut().hook = Some(|rec, host, window, event| {
+        if let (Event::Focus(true), WindowId(1)) = (event, window) {
             let id = host.open_window(WindowOptions {
                 size: (300.0, 200.0),
                 ..Default::default()
@@ -255,9 +321,18 @@ fn opening_a_window_during_an_event_defers_its_events() {
     script.send(id, Event::Focus(true));
     let log = &script.handler().log;
     let opened = log.iter().position(|l| l == "opened").expect("opened");
-    // the callback finishes, then the new window's resize arrives.
+    // the callback finishes, then the new window's resize arrives, then
+    // the key window changes hands.
     assert_eq!(log[opened + 1], "event-end");
     assert_eq!(log[opened + 2], "event 2 resized");
+    assert!(log.iter().any(|l| l == "event 1 focus"));
+    assert!(log.iter().any(|l| l == "event 2 focus"));
+    assert!(script.window(id).is_some_and(|w| !w.is_focused()));
+    assert!(
+        script
+            .window(WindowId(2))
+            .is_some_and(ScriptWindow::is_focused)
+    );
     assert_eq!(script.windows().len(), 2);
     assert_eq!(
         script.window(WindowId(2)).expect("second").size(),
@@ -269,8 +344,9 @@ fn opening_a_window_during_an_event_defers_its_events() {
 fn closing_a_window_drops_its_pending_events() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
-    script.handler_mut().hook = Some(|_, host, _, event| {
-        if let Event::Focus(false) = event {
+    script.handler_mut().hook = Some(|rec, host, _, event| {
+        if let (Event::Focus(false), false) = (event, rec.log.iter().any(|l| l == "hooked")) {
+            rec.log.push("hooked".into());
             let id = host.open_window(WindowOptions::default());
             host.close_window(id);
         }
@@ -382,13 +458,11 @@ fn commands_and_pointer_events_reach_the_handler() {
     script.command(Command::Menu(3));
     script.send(
         id,
-        Event::Pointer(Pointer {
-            kind: PointerKind::Down,
-            position: (1.0, 2.0),
-            button: None,
-            clicks: 1,
-            modifiers: Modifiers::NONE,
-        }),
+        Event::Pointer(
+            Pointer::new(PointerKind::Down, (1.0, 2.0))
+                .with_clicks(1)
+                .with_modifiers(Modifiers::NONE),
+        ),
     );
     let log = &script.handler().log;
     assert!(log.iter().any(|l| l == "command Menu(3) at 0"));
@@ -405,4 +479,138 @@ fn events_for_closed_windows_are_ignored() {
     assert!(!script.frame(id));
     assert_eq!(script.handler().log.len(), before);
     assert_eq!(script.frames_delivered(id), 0);
+}
+
+#[test]
+fn opening_and_closing_windows_moves_the_focus() {
+    let mut script = Script::new(Rec::default());
+    let one = first(&script);
+    let two = script.host_mut().open_window(WindowOptions::default());
+    // the callback is not running, so deliver by sending nothing: a
+    // command drains the queue.
+    script.command(Command::Reopen);
+    let log = script.handler().log.clone();
+    let pos = |needle: &str| log.iter().position(|l| l == needle).expect("logged");
+    assert!(pos("event 2 resized") < pos("event 2 focus"));
+    assert!(script.window(one).is_some_and(|w| !w.is_focused()));
+    assert!(script.window(two).is_some_and(ScriptWindow::is_focused));
+
+    script.host_mut().close_window(two);
+    script.command(Command::Reopen);
+    // the closed window gets nothing; the one left becomes key again.
+    assert!(script.window(one).is_some_and(ScriptWindow::is_focused));
+    let last = script
+        .handler()
+        .log
+        .iter()
+        .rposition(|l| l == "event 1 focus");
+    assert!(last.is_some());
+    let gained = script
+        .handler()
+        .log
+        .iter()
+        .filter(|l| *l == "event 2 focus")
+        .count();
+    assert_eq!(gained, 1);
+}
+
+#[test]
+fn minimizing_and_full_screen_tell_the_handler() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    assert!(script.frame(id));
+    let before = script.handler().log.len();
+    script.host_mut().window(id).expect("open").minimize();
+    script
+        .host_mut()
+        .window(id)
+        .expect("open")
+        .toggle_fullscreen();
+    script.command(Command::Reopen);
+    let new: Vec<&String> = script.handler().log[before..]
+        .iter()
+        .filter(|l| l.starts_with("event 1"))
+        .collect();
+    assert_eq!(new, ["event 1 other", "event 1 resized"]);
+    let w = script.window(id).expect("open");
+    assert!(!w.is_visible() && w.is_fullscreen());
+    assert_eq!(w.size(), (1512.0, 982.0));
+    // the resize asked for a frame.
+    assert!(w.frame_requested());
+    script
+        .host_mut()
+        .window(id)
+        .expect("open")
+        .toggle_fullscreen();
+    script.command(Command::Reopen);
+    assert_eq!(script.window(id).expect("open").size(), (800.0, 600.0));
+}
+
+#[test]
+fn a_resized_event_requests_a_frame() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    assert!(script.frame(id));
+    assert!(!script.window(id).expect("open").frame_requested());
+    script.send(
+        id,
+        Event::Resized {
+            size: (10.0, 10.0),
+            scale: 1.0,
+        },
+    );
+    assert!(script.window(id).expect("open").frame_requested());
+}
+
+#[test]
+fn resize_delivers_resized_then_a_resize_frame_in_one_turn() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    script.handler_mut().hook = Some(|rec, _, _, event| {
+        if let Event::Frame(f) = event {
+            rec.log.push(format!("kind {:?}", f.kind));
+        }
+    });
+    let now = script.host().now();
+    let before = script.handler().log.len();
+    assert!(script.resize(id, (300.0, 200.0), 1.0));
+    let new: Vec<&str> = script.handler().log[before..]
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with("event 1 resized") || l.starts_with("kind"))
+        .collect();
+    assert_eq!(new, ["event 1 resized", "kind Resize"]);
+    assert_eq!(script.host().now(), now);
+    let w = script.window(id).expect("open");
+    assert_eq!((w.size(), w.scale()), ((300.0, 200.0), 1.0));
+    assert!(!w.frame_requested());
+    script.host_mut().close_window(id);
+    assert!(!script.resize(id, (1.0, 1.0), 1.0));
+}
+
+#[test]
+fn sync_and_lead_are_recorded() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    assert!(script.window(id).expect("open").display_sync());
+    assert_eq!(script.window(id).expect("open").frame_lead(), None);
+    let w = script.host_mut().window(id).expect("open");
+    w.set_display_sync(false);
+    w.set_frame_lead(Some(Duration::from_millis(3)));
+    let w = script.window(id).expect("open");
+    assert!(!w.display_sync());
+    assert_eq!(w.frame_lead(), Some(Duration::from_millis(3)));
+    let two = script.host_mut().open_window(WindowOptions {
+        frame_lead: Some(Duration::from_millis(2)),
+        ..WindowOptions::default()
+    });
+    assert_eq!(
+        script.window(two).expect("open").frame_lead(),
+        Some(Duration::from_millis(2))
+    );
+}
+
+#[test]
+fn frame_kinds_are_comparable() {
+    assert_ne!(FrameKind::Clock, FrameKind::Immediate);
 }

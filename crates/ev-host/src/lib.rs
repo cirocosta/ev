@@ -8,6 +8,7 @@
 //! scripted host ([`Script`]) and its tests build on Linux. Time comes
 //! from [`Host::now`], never from the clock, so a script can fake it.
 
+pub mod code;
 mod event;
 mod keys;
 #[cfg(target_os = "macos")]
@@ -17,10 +18,11 @@ mod types;
 mod waker;
 
 use std::any::Any;
+use std::time::Duration;
 
 pub use event::{
-    Button, Event, FrameTime, KeyEvent, KeyState, Pointer, PointerKind, Scroll, ScrollPhase,
-    ScrollUnit, TextEvent,
+    Button, Event, FrameKind, FrameTime, KeyEvent, KeyState, Pointer, PointerKind, Scroll,
+    ScrollPhase, ScrollUnit, TextEvent,
 };
 pub use keys::{Key, Modifiers};
 pub use script::{Script, ScriptHost, ScriptWindow};
@@ -59,7 +61,7 @@ pub trait Host {
     /// Monotonic time, in the same timebase as [`FrameTime`].
     fn now(&self) -> Time;
     /// Delivers `Command::Timer(token)` once, at `at`. Setting a token
-    /// that is already pending moves it.
+    /// that is already pending moves it; the earlier setting never fires.
     fn set_timer(&mut self, at: Time, token: u64);
     /// Drops a pending timer. Unknown tokens are ignored.
     fn cancel_timer(&mut self, token: u64);
@@ -74,7 +76,12 @@ pub trait Host {
     fn open_url(&mut self, url: &str);
     /// The current system appearance.
     fn appearance(&self) -> Appearance;
-    /// Ends the run loop after the current callback.
+    /// Ends the run loop after the current callback. When the system asked
+    /// to quit (`Command::QuitRequested`, from Cmd-Q, the Dock, or a logout)
+    /// this also answers yes to the system, which then ends the process
+    /// from inside `AppKit`: `run` does not return in that case, so clean
+    /// up before calling `quit`. A `QuitRequested` callback that returns
+    /// without calling `quit` answers no, which cancels the logout.
     fn quit(&mut self);
 }
 
@@ -86,10 +93,25 @@ pub trait Window {
     fn scale(&self) -> f32;
     /// Sets the title bar text.
     fn set_title(&mut self, title: &str);
-    /// Asks for one [`Event::Frame`] at the next refresh. Idempotent.
-    /// Without a request the frame clock stops, so an idle window costs
-    /// nothing.
+    /// Asks for one [`Event::Frame`]. Idempotent until the frame arrives.
+    /// While the clock runs the frame comes with the next refresh, or
+    /// `frame_lead` before it. When the clock is idle it comes at once, as
+    /// a [`FrameKind::Immediate`] frame, as soon as the running callback
+    /// and the events queued behind it are done, and the clock then runs
+    /// for as long as frames keep being requested. Without a request the
+    /// clock stops, so an idle window costs nothing.
     fn request_frame(&mut self);
+    /// Sets the display's vertical sync: on (the default) a frame waits for
+    /// the next refresh, off (`displaySyncEnabled = false` on macOS) it
+    /// goes to the screen as soon as it is ready. Off trades tearing for
+    /// latency. The latency gain is measured by `presentedTime`, which
+    /// reported about 2 ms against about 21 ms with sync on; it is not
+    /// verified physically (for example with a camera), so treat it as
+    /// unconfirmed.
+    fn set_display_sync(&mut self, enabled: bool);
+    /// Changes `WindowOptions::frame_lead` while the window lives, for an
+    /// application that tunes it, or sweeps it, at run time.
+    fn set_frame_lead(&mut self, lead: Option<Duration>);
     /// Sets the pointer's shape while it is over the window.
     fn set_cursor(&mut self, cursor: Cursor);
     /// Turns the input method on (`Some`) or off. While on, key presses go
