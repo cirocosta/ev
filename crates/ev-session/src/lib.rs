@@ -1711,7 +1711,8 @@ impl Session {
         input.check_compact().map_err(SessionError::invalid)?;
         input.check_turn().map_err(SessionError::invalid)?;
         // a remote parent's task and stop request arrive over the wire,
-        // which carries no `from`, as this client.
+        // which carries no `from`, as this client. any client may take
+        // that name, so `parent` only ever lowers trust below a person's.
         if client == remote_children::parent_client(&self.id()) {
             input.from = ev_protocol::INPUT_FROM_PARENT.into();
         }
