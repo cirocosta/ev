@@ -164,7 +164,10 @@ fn unit_hash(env: &PaintEnv, u: usize) -> u64 {
             Some((w, p)) => (w, Some(p)),
             None => (0.0, None),
         };
-        h = mix(h, paint_code(style.fill) ^ paint_code(bp).rotate_left(21));
+        // two steps: folding both paints into one word lets some pairs
+        // of changes cancel
+        h = mix(h, paint_code(style.fill));
+        h = mix(h, paint_code(bp));
         h = mix(h, quant(style.radius) << 32 | quant(bw));
         if has_text {
             h = mix(h, env.texts.rev(t.labels[t.decl[i].label as usize].slot));
@@ -372,6 +375,9 @@ pub struct PaintCx<'f> {
     pub(crate) frame: &'f mut Frame,
     pub(crate) scale: Scale,
     pub(crate) request: &'f mut bool,
+    pub(crate) request_at: &'f mut Option<ev_host::Time>,
+    pub(crate) window: ev_host::WindowId,
+    pub(crate) now: ev_host::Time,
 }
 
 impl PaintCx<'_> {
@@ -396,5 +402,21 @@ impl PaintCx<'_> {
     /// Asks for another frame, for an animation inside a surface.
     pub fn request_frame(&mut self) {
         *self.request = true;
+    }
+
+    /// Asks for a frame at `time`; the driver keeps the earliest time and
+    /// arms one host timer for it.
+    pub fn request_frame_at(&mut self, time: ev_host::Time) {
+        *self.request_at = Some(self.request_at.map_or(time, |t| t.min(time)));
+    }
+
+    /// The window being drawn.
+    pub fn window(&self) -> ev_host::WindowId {
+        self.window
+    }
+
+    /// When the frame started, in the host's timebase.
+    pub fn now(&self) -> ev_host::Time {
+        self.now
     }
 }

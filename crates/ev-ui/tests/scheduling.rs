@@ -179,10 +179,12 @@ fn a_resize_or_a_scale_change_draws_one_frame() {
 }
 
 #[test]
-fn an_appearance_change_draws_one_frame() {
+fn an_appearance_change_draws_a_frame_and_one_after_its_delivery() {
     let mut rig = one_button();
     rig.script.set_appearance(Appearance::Dark);
-    assert_eq!(rig.settle(), 1);
+    // the event goes to the app after the first frame, which asks for the
+    // frame that shows what the app did with it
+    assert_eq!(rig.settle(), 2);
     assert!(matches!(
         rig.app().events[0].1,
         Event::Appearance(Appearance::Dark)
@@ -190,14 +192,14 @@ fn an_appearance_change_draws_one_frame() {
 }
 
 #[test]
-fn an_event_delivered_to_the_app_draws_one_frame() {
+fn an_event_delivered_to_the_app_draws_a_frame_and_one_after_its_delivery() {
     let mut rig = one_button();
     rig.send(key_down(Key::Escape));
-    assert_eq!(rig.settle(), 1);
+    assert_eq!(rig.settle(), 2);
     assert_eq!(rig.app().events.len(), 1);
     // a wheel over nothing is the app's too
     rig.send(scroll(300.0, 200.0, 0.0, -10.0));
-    assert_eq!(rig.settle(), 1);
+    assert_eq!(rig.settle(), 2);
 }
 
 #[test]
@@ -235,9 +237,18 @@ fn a_layout_change_under_a_still_pointer_updates_hover() {
     assert_eq!(rig.settle(), 0, "nothing under the pointer yet");
     moved.set(true);
     rig.send(Event::Visibility(true));
-    // the frame that moves it, then the frame that shows the hover
-    assert_eq!(rig.settle(), 2);
-    assert!(log.borrow().expect("response").hovered);
+    // hover is resolved against the new layout before the frame is
+    // painted, so the frame that moves the button shows its overlay
+    assert_eq!(rig.settle(), 1);
+    let hover = ev_ui::Theme::dark(&ev_draw::text::FixedShaper).hover;
+    let overlays = rig
+        .driver()
+        .renderer()
+        .resolved()
+        .filter(|(i, _)| i.fill_paint() == hover)
+        .count();
+    assert_eq!(overlays, 1);
+    assert!(log.borrow().expect("response").rect.is_some());
 }
 
 #[test]

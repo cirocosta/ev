@@ -8,6 +8,7 @@
 
 use ev_draw::color::Paint;
 use ev_draw::geom::Point;
+use ev_host::Cursor;
 
 use crate::id::Id;
 
@@ -230,6 +231,10 @@ pub struct Style {
     /// only when it changes. Use it for parts that change at different
     /// rates, such as a tab bar versus a status line.
     pub layer: bool,
+    /// The pointer's shape while this node is hovered (inherited by its
+    /// children that set none). Clickable nodes without one show the
+    /// pointing hand.
+    pub cursor: Option<Cursor>,
 }
 
 impl Default for Style {
@@ -247,6 +252,7 @@ impl Default for Style {
             border: None,
             clip: false,
             layer: false,
+            cursor: None,
         }
     }
 }
@@ -356,6 +362,13 @@ impl Style {
     #[must_use]
     pub fn layer(mut self) -> Style {
         self.layer = true;
+        self
+    }
+
+    /// Sets the pointer's shape over the node.
+    #[must_use]
+    pub fn cursor(mut self, cursor: Cursor) -> Style {
+        self.cursor = Some(cursor);
         self
     }
 

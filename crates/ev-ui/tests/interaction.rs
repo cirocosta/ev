@@ -169,13 +169,64 @@ fn press_and_leave_makes_no_click() {
 
 #[test]
 fn returning_to_the_pressed_node_before_release_clicks() {
+    // a wobble inside the drag threshold (3 px) is not a drag
     let (mut rig, log) = two_buttons();
-    rig.send(pointer_down(50.0, 20.0));
-    rig.send(pointer_move(150.0, 20.0));
-    rig.send(pointer_move(60.0, 20.0));
-    rig.send(pointer_up(60.0, 20.0));
+    rig.send(pointer_down(99.0, 20.0));
+    rig.send(pointer_move(101.5, 20.0));
+    rig.send(pointer_move(98.0, 20.0));
+    rig.send(pointer_up(98.0, 20.0));
     rig.settle();
     assert!(last(&log, A).clicked);
+}
+
+#[test]
+fn a_drag_that_ends_on_the_pressed_node_does_not_click() {
+    let (mut rig, log) = two_buttons();
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_move(52.0, 20.0));
+    rig.settle();
+    assert!(last(&log, A).drag.is_none(), "2 px is below the threshold");
+    rig.send(pointer_move(80.0, 20.0));
+    rig.settle();
+    assert!(last(&log, A).drag.is_some(), "30 px is a drag");
+    // back over the node, still a drag: the release is not a click
+    rig.send(pointer_move(55.0, 20.0));
+    rig.send(pointer_up(55.0, 20.0));
+    rig.settle();
+    let a = last(&log, A);
+    assert!(!a.clicked && a.clicks == 0, "{a:?}");
+    assert!(a.drag.expect("the ending drag").ended);
+}
+
+#[test]
+fn two_clicks_between_frames_count_twice() {
+    let (mut rig, log) = two_buttons();
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_up(50.0, 20.0));
+    rig.send(pointer_down_n(50.0, 20.0, 2));
+    rig.send(pointer_up_n(50.0, 20.0, 2));
+    rig.settle();
+    let a = last(&log, A);
+    assert_eq!(a.clicks(), 2);
+    assert!(a.clicked() && a.double_clicked());
+    // used up by the frame
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    assert_eq!(last(&log, A).clicks(), 0);
+}
+
+#[test]
+fn a_double_click_needs_the_same_node_twice() {
+    let (mut rig, log) = two_buttons();
+    // the host counts the second press as a double click, but it is on B
+    rig.send(pointer_down(50.0, 20.0));
+    rig.send(pointer_up(50.0, 20.0));
+    rig.send(pointer_down_n(150.0, 20.0, 2));
+    rig.send(pointer_up_n(150.0, 20.0, 2));
+    rig.settle();
+    let (a, b) = (last(&log, A), last(&log, B));
+    assert_eq!((a.clicks(), b.clicks()), (1, 1));
+    assert!(!a.double_clicked() && !b.double_clicked());
 }
 
 #[test]
@@ -349,7 +400,11 @@ fn the_keys_of_a_frame_are_in_the_input() {
     let seen: Rc<RefCell<Vec<Key>>> = Rc::default();
     let sink = seen.clone();
     let mut rig = Rig::new(100.0, 100.0, 1.0, move |ui: &mut Ui| {
-        *sink.borrow_mut() = ui.input().keys.iter().map(|k| k.key).collect();
+        // the frame after a delivery has none
+        let keys: Vec<Key> = ui.input().keys.iter().map(|k| k.key).collect();
+        if !keys.is_empty() {
+            *sink.borrow_mut() = keys;
+        }
     });
     rig.send(key_down(Key::char('a')));
     rig.send(key_down(Key::char('b')));
@@ -492,6 +547,9 @@ fn the_wheel_over_a_scroll_container_is_consumed() {
     rig.send(scroll(50.0, 50.0, 0.0, -40.0));
     assert!(rig.settle() >= 1);
     assert!(rig.app().events.is_empty(), "the app never saw it");
+    // responses carry the rectangle of the frame before
+    rig.send(Event::Visibility(true));
+    rig.settle();
     let item = last(&log, A.with(0));
     assert_eq!(item.rect.map(|r| r.y), Some(-40.0));
 }

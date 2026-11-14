@@ -46,7 +46,8 @@
 //! clamped to the content and rounded to device pixels.
 //!
 //! Floating layers are separate trees: sized against the window, then
-//! placed by their anchor after the main tree. A float is clamped to
+//! placed by their anchor after the main tree. A float whose anchor node
+//! neither this frame nor the one on screen has is not shown that frame. A float is clamped to
 //! keep its top-left corner inside the window, then to keep its far
 //! edges inside when it fits.
 
@@ -458,9 +459,9 @@ fn anchor_position(
     size: Size,
     window: Size,
     node: impl Fn(Id) -> Option<Rect>,
-) -> Point {
+) -> Option<Point> {
     let along = |a: Align, start: f32, extent: f32, own: f32| start + align(a, extent - own);
-    match *anchor {
+    Some(match *anchor {
         Anchor::Window { x, y, offset } => Point::new(
             along(x, 0.0, window.w, size.w) + offset.x,
             along(y, 0.0, window.h, size.h) + offset.y,
@@ -472,9 +473,8 @@ fn anchor_position(
             align: a,
             offset,
         } => {
-            let Some(r) = node(id) else {
-                return Point::new(0.0, 0.0);
-            };
+            // an anchor that no frame knows leaves nothing to place
+            let r = node(id)?;
             let (x, y) = match side {
                 Side::Below => (along(a, r.x, r.w, size.w), r.y + r.h),
                 Side::Above => (along(a, r.x, r.w, size.w), r.y - size.h),
@@ -483,7 +483,7 @@ fn anchor_position(
             };
             Point::new(x + offset.x, y + offset.y)
         }
-    }
+    })
 }
 
 /// The window and scale a layout runs for.
@@ -564,17 +564,24 @@ pub(crate) fn run(
                 .iter()
                 .any(|g| (g.node as usize..t.end(g.node as usize)).contains(&j))
         };
+        // a node of this frame is where this layout put it; one inside a
+        // later float is not placed yet, and the frame on screen knows
+        // where it was; a node of no frame there is nothing to anchor to
         let lookup = |id: Id| {
-            let found = table.find(id).filter(|&j| placed(table, j));
-            if found.is_none() && matches!(anchor, Anchor::Node { .. }) {
-                used_prev.set(true);
+            let j = table.find(id)?;
+            if placed(table, j) {
+                return Some(table.rect(j));
             }
-            match found {
-                Some(j) => Some(table.rect(j)),
-                None => prev.rect_of(id),
-            }
+            used_prev.set(true);
+            prev.rect_of(id)
         };
-        let p = anchor_position(&anchor, own, env.window, lookup);
+        let Some(p) = anchor_position(&anchor, own, env.window, lookup) else {
+            // the anchor's node is gone: the float is not shown this frame
+            table.pos[at] = [0.0, 0.0];
+            table.clip[at] = Rect::default();
+            position_tree(table, at, env.scale);
+            continue;
+        };
         // keep the far edges in the window when the float fits, then the
         // near edges in regardless
         let x = p.x.min(env.window.w - own.w).max(0.0);

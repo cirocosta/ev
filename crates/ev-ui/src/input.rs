@@ -1,13 +1,18 @@
-//! What the application can read about input: the frame's [`Input`] and
-//! the per-node [`Response`] that a widget call returns.
+//! What the application can read about input: the frame's [`Input`], the
+//! ordered [`UiEvent`] queue, and the per-node [`Response`] that a widget
+//! call returns.
 //!
 //! A `Response` is computed from the interaction state that the events
 //! since the last frame produced; the widget call does not look at events.
-//! `clicked`, `double_clicked`, `secondary_clicked` and the drag delta hold
-//! for exactly one frame.
+//! `clicks`, `double_clicked`, `secondary_clicked` and the drag delta hold
+//! for exactly one frame. A widget that handles events itself (a text
+//! field) reads [`Ui::events`](crate::Ui::events) instead and consumes
+//! what it uses.
+
+use std::cell::Cell;
 
 use ev_draw::geom::{Point, Rect, Scale, Size};
-use ev_host::{Key, Modifiers, Time};
+use ev_host::{Event, Key, Modifiers, Time};
 
 use crate::id::Id;
 
@@ -22,6 +27,52 @@ pub struct KeyPress {
     pub repeat: bool,
 }
 
+/// One event of the frame, in arrival order. A widget that uses it calls
+/// [`UiEvent::consume`]; what is still unconsumed after the build goes to
+/// `App::event` (pointer events do not: their meaning is in the
+/// responses).
+#[derive(Clone, Debug)]
+pub struct UiEvent {
+    /// The host's event.
+    pub event: Event,
+    /// The node under the pointer, or holding focus for keys and text.
+    pub target: Option<Id>,
+    consumed: Cell<bool>,
+}
+
+impl UiEvent {
+    pub(crate) fn new(event: Event, target: Option<Id>, consumed: bool) -> Self {
+        Self {
+            event,
+            target,
+            consumed: Cell::new(consumed),
+        }
+    }
+
+    /// Whether the toolkit or a widget has dealt with the event.
+    pub fn consumed(&self) -> bool {
+        self.consumed.get()
+    }
+
+    /// Says a widget dealt with the event: nobody after it sees it as
+    /// unconsumed, and the application does not get it.
+    pub fn consume(&self) {
+        self.consumed.set(true);
+    }
+}
+
+/// What a drop target sees while a drag that carries a payload runs, and
+/// in the frame the drag ends.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DropState {
+    /// The pointer is over the target while the drag runs.
+    pub hovered: bool,
+    /// The drag ended on this target in this frame.
+    pub released: bool,
+    /// What the dragging widget set with `Ui::set_drag_payload`.
+    pub payload: u64,
+}
+
 /// Pointer, keys and time, for the frame being built.
 #[derive(Clone, Debug)]
 pub struct Input {
@@ -30,8 +81,11 @@ pub struct Input {
     pub pointer: Option<Point>,
     /// Modifiers down at the last pointer, scroll or key event.
     pub modifiers: Modifiers,
-    /// Keys pressed since the last frame, in order, whether or not a
-    /// widget consumed them.
+    /// Keys pressed since the last frame, in order, that the toolkit did
+    /// not consume (Tab traversal and the keys of focused widgets are
+    /// not here). A widget that consumes keys in the build does so after
+    /// reading this list, so use [`Ui::events`](crate::Ui::events) when
+    /// consumption order matters.
     pub keys: Vec<KeyPress>,
     /// When the frame started, in the host's timebase.
     pub time: Time,
@@ -89,17 +143,20 @@ pub struct Response {
     /// The primary button is down and went down on this node, wherever
     /// the pointer is now.
     pub pressed: bool,
-    /// The primary button went down and up on this node since the last
-    /// frame (also for the second click of a double click, and for Enter
-    /// or Space on the focused node).
+    /// How many times the primary button went down and up on this node
+    /// since the last frame (also for Enter or Space on the focused
+    /// node). Two quick clicks between frames count twice.
+    pub clicks: u32,
+    /// Whether `clicks` is above zero.
     pub clicked: bool,
-    /// The click was the second of a double click.
+    /// The click was the second of a double click on this node.
     pub double_clicked: bool,
     /// The secondary button went down and up on this node.
     pub secondary_clicked: bool,
     /// The node holds keyboard focus.
     pub focused: bool,
-    /// The press on this node became a drag.
+    /// The press on this node became a drag: the pointer moved more than
+    /// the theme's `drag_threshold` from where it went down.
     pub drag: Option<Drag>,
 }
 
@@ -126,7 +183,12 @@ impl Response {
 
     /// The node was clicked since the last frame.
     pub fn clicked(&self) -> bool {
-        self.clicked
+        self.clicks > 0
+    }
+
+    /// How many clicks the node got since the last frame.
+    pub fn clicks(&self) -> u32 {
+        self.clicks
     }
 
     /// The node was double clicked since the last frame.
