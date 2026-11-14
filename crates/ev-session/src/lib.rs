@@ -3088,6 +3088,11 @@ fn summarize(
     if let Some(label) = &state.view.label {
         object.insert("label".into(), json!(label));
     }
+    // apart from the session's usage, and absent until a label records
+    // its call.
+    if !state.view.companion_usage.is_empty() {
+        object.insert("companion_usage".into(), json!(state.view.companion_usage));
+    }
     if let Some(review) = &state.review {
         object.insert("review".into(), review.clone());
     }
