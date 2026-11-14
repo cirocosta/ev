@@ -206,27 +206,38 @@ fn backgrounds(command: &str) -> bool {
 /// unknown.
 #[cfg(target_os = "linux")]
 fn live_members(group: Pid) -> Option<usize> {
-    let group = group.as_raw();
-    let named = group.to_string();
+    use rustix::fs::{Mode, OFlags, RawDir};
+    use std::mem::MaybeUninit;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let directory = rustix::fs::open("/proc", flags, Mode::empty()).ok()?;
+    // an eviction scans every process: names land in a stack buffer and
+    // getpgid builds no stat line, so only members cost a read.
+    let mut buffer = [MaybeUninit::uninit(); 8192];
+    let mut entries = RawDir::new(&directory, &mut buffer);
     let mut count = 0;
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
+    while let Some(entry) = entries.next() {
+        let Ok(entry) = entry else {
+            break;
+        };
+        let Some(pid) = std::str::from_utf8(entry.file_name().to_bytes())
+            .ok()
             .and_then(|n| n.parse::<i32>().ok())
         else {
             continue;
         };
+        let pid = Pid::from_raw(pid);
+        if pid == group || nix::unistd::getpgid(Some(pid)) != Ok(group) {
+            continue;
+        }
+        // a zombie keeps its group until it is reaped.
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             continue;
         };
         // the name may hold spaces and parentheses; fields follow the last.
-        let mut fields = stat
+        let state = stat
             .rsplit_once(") ")
-            .map_or("", |(_, rest)| rest)
-            .split(' ');
-        let (state, pgrp) = (fields.next(), fields.nth(1));
-        if pid != group && pgrp == Some(named.as_str()) && state != Some("Z") {
+            .and_then(|(_, rest)| rest.split(' ').next());
+        if state != Some("Z") {
             count += 1;
         }
     }
