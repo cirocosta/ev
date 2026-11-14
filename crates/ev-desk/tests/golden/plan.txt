@@ -1,0 +1,13 @@
+5f0c0e2b6d1a  make a module
+10 rows · 17 events
+
+-- turn 1
+you: make a module
+  tool plan [done]: {"goal":"go test passes","steps":[{"status":"in_progress","text":"write module"},{"status":"pending","text":"write test"},{"status":"pending","text":"run test"}
+  tool write_file [done]: a.go
+  tool plan [failed]: {"steps":[{"status":"in_progress","text":"x"},{"status":"in_progress","text":"y"}],"title":"Go module"}
+  tool plan [done]: {"goal":"go test passes","steps":[{"status":"done","text":"write module"},{"status":"done","text":"write test"},{"status":"in_progress","text":"run test"}],"tit
+  tool shell [done]: go test ./...
+  tool plan [done]: {"goal":"go test passes","steps":[{"status":"done","text":"write module"},{"status":"done","text":"write test"},{"status":"done","text":"run test"}],"title":"Go
+ev: Done.
+-- turn 1 ended: done

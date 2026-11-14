@@ -1,0 +1,20 @@
+synthetic-te  Synthetic terminal study — replay recorded shell observations. Nothing here is e
+17 rows · 26 events
+
+-- turn 1
+you: Synthetic terminal study — replay recorded shell observations. Nothing here is executed.
+ev: One process, one terminal. New output will append here without exposing the polling calls.
+  tool shell [done]: cargo test -p terminal-study -- --nocapture
+  tool shell [done]: {"action":"poll","id":"sh-demo"}
+ev: The command is still running. This explanation stays in the feed while its output updates above.
+  tool shell [done]: {"action":"poll","id":"sh-demo"}
+-- turn 1 ended: done
+-- turn 2
+you: Continue following that same process. This is a second synthetic turn.
+  tool shell [done]: {"action":"poll","id":"sh-demo"}
+  tool shell [done]: printf "Independent synthetic process\n"
+  tool shell [done]: {"action":"poll","id":"sh-demo"}
+  tool shell [done]: {"action":"poll","id":"sh-demo"}
+  tool shell [failed]: {"action":"poll","id":"not-recorded"}
+ev: Synthetic replay complete. The original terminal contains the joined output from both turns; the independent command and structured failure remain separately inspectable.
+-- turn 2 ended: done

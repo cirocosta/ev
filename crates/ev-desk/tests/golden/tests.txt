@@ -1,0 +1,9 @@
+ab414eaa25a3  run the tests
+6 rows · 10 events
+
+-- turn 1
+you: run the tests
+  tool shell [done]: ls -a; cat package.json
+  tool shell [done]: go test -v ./...
+ev: Ran `go test -v ./...`. - **PASS:** `TestAdd` - **PASS:** `TestSub` - **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`). No files changed.
+-- turn 1 ended: done

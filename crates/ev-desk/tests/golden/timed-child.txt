@@ -1,0 +1,8 @@
+3101c761a308  On this machine, run wc -l /etc/hosts and report the line count.
+5 rows · 8 events
+
+-- turn 1
+you: On this machine, run wc -l /etc/hosts and report the line count.
+  tool shell [done]: wc -l /etc/hosts
+ev: `/etc/hosts` contains **12 lines**.
+-- turn 1 ended: done

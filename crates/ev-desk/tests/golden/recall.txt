@@ -1,0 +1,10 @@
+74ce85a4a774  Run the tests.
+7 rows · 11 events
+
+-- turn 1
+note: memory recalled
+you: Run the tests.
+  tool shell [done]: pwd; ls -a; cat Makefile; cat scripts/check.sh
+  tool shell [done]: TZ=UTC make test
+ev: Tests passed: `TZ=UTC make test` reported **3 tests passed**. No files changed.
+-- turn 1 ended: done

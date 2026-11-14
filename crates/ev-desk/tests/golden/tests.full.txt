@@ -1,0 +1,17 @@
+ab414eaa25a3  run the tests
+6 rows · 10 events
+
+-- turn 1
+you: run the tests
+  tool shell [done]: ls -a; cat package.json
+      output: {"id":"sh1","running":false,"exit_code":1,"output":".\n..\ncalc_test.go\ncalc.go\ngo.mod\ncat: package.json: No such file or directory\n"}
+  tool shell [done]: go test -v ./...
+      output: {"id":"sh2","running":false,"exit_code":1,"output":"=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   TestSub\n--- PASS: TestSub (0.00s)\n=== RUN   TestMul\n    calc_test.go:19: Mul(2, 3) = 5, want 6\n--- FAIL: TestMul (0.00s)\nFAIL\nFAIL\texample.com/calc\t0.184s\nFAIL\n"}
+ev: Ran `go test -v ./...`.
+  
+  - **PASS:** `TestAdd`
+  - **PASS:** `TestSub`
+  - **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`).
+  
+  No files changed.
+-- turn 1 ended: done

@@ -1,0 +1,13 @@
+c3a1ab727d78  first task
+10 rows · 14 events · closed
+
+-- turn 1
+you: first task
+ev: Running two tools.
+  tool shell [failed]: false
+  tool subagent [done]: {"machine":"xps","session":"5d78c9487205"}
+note: compacted
+ev: Partial answer
+-- turn 1 ended: error
+note: discarded: the server restarted
+note: closed
