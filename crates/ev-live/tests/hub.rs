@@ -57,6 +57,7 @@ fn a_firehose_load_stays_live_and_wakes_the_ui_rarely() {
         summary_changes_per_sec: 500.0,
         replay_events: 20_000,
         events_per_sec: 2000.0,
+        ..Params::default()
     }));
     let notifies = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&notifies);
@@ -200,7 +201,10 @@ fn close_keeps_the_newest_closed_follows_and_cancels_the_rest() {
     let (hub, alive) = probe_hub(2);
     let limit = Duration::from_secs(2);
     let base = hub.tasks();
-    assert_eq!(base, 3, "the directory's two tasks and the garbage task");
+    assert_eq!(
+        base, 4,
+        "the directory's two tasks, the outcomes and the garbage"
+    );
     let slots: Vec<_> = (0..6).map(|n| hub.open(key(n))).collect();
     wait_for("six follows", limit, || alive.load(Ordering::SeqCst) == 6);
     assert_eq!(hub.tasks(), base + 12);
@@ -443,6 +447,7 @@ fn a_long_replay_does_not_stall_another_follow() {
         summary_changes_per_sec: 0.0,
         replay_events,
         events_per_sec: 2000.0,
+        ..Params::default()
     };
     let (heavy, light) = (Firehose::new(params(300_000)), Firehose::new(params(500)));
     let long = heavy.key(0).expect("key").clone();

@@ -1,0 +1,280 @@
+//! Commands from the UI: queued per session in order, outcomes published
+//! apart from the transcript, a failure that blocks nothing, and a
+//! closed follow that fails fast.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use ev_live::{
+    Batch, BoxFuture, Command, Config, DirectoryUpdate, Hub, RequestError, SessionKey, Signal,
+    Source, Wakes,
+};
+use parking_lot::Mutex;
+use tokio::sync::mpsc::Sender;
+use tokio_util::sync::CancellationToken;
+
+/// What the source saw of a command, in the order it saw it.
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Started(String, String),
+    Finished(String, String),
+}
+
+/// A source that follows nothing and answers commands as their text
+/// says: `slow` takes a while, `fail` is refused, `hang` never ends.
+#[derive(Default)]
+struct Scripted {
+    log: Arc<Mutex<Vec<Seen>>>,
+    in_flight: Arc<AtomicUsize>,
+    most_in_flight: Arc<AtomicUsize>,
+}
+
+fn text_of(command: &Command) -> String {
+    match command {
+        Command::Submit { text, .. } => text.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+impl Source for Scripted {
+    fn follow(
+        &self,
+        _session: SessionKey,
+        _after: u64,
+        cancel: CancellationToken,
+        out: Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = out.send(Batch::now(vec![Signal::Connected])).await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn watch(
+        &self,
+        cancel: CancellationToken,
+        out: Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _out = out;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let log = Arc::clone(&self.log);
+        let (in_flight, most) = (
+            Arc::clone(&self.in_flight),
+            Arc::clone(&self.most_in_flight),
+        );
+        Box::pin(async move {
+            let (id, text) = (session.id.to_string(), text_of(&command));
+            log.lock().push(Seen::Started(id.clone(), text.clone()));
+            let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            let outcome = if text.starts_with("slow") {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                Ok(())
+            } else if text.starts_with("fail") {
+                Err(RequestError::new("the server refused it"))
+            } else if text.starts_with("hang") {
+                std::future::pending().await
+            } else {
+                Ok(())
+            };
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            log.lock().push(Seen::Finished(id, text));
+            outcome
+        })
+    }
+}
+
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn hub(source: Scripted) -> (Hub, Arc<Mutex<Vec<Seen>>>, Arc<AtomicUsize>) {
+    let log = Arc::clone(&source.log);
+    let most = Arc::clone(&source.most_in_flight);
+    let config = Config {
+        workers: 2,
+        ..Config::default()
+    };
+    (
+        Hub::new(Arc::new(source), Wakes::new(|| {}), config),
+        log,
+        most,
+    )
+}
+
+fn key(id: &str) -> SessionKey {
+    SessionKey::new("m", id)
+}
+
+fn submit(text: &str) -> Command {
+    Command::Submit {
+        text: text.into(),
+        id: format!("id-{text}"),
+    }
+}
+
+fn started(log: &Mutex<Vec<Seen>>, session: &str) -> Vec<String> {
+    log.lock()
+        .iter()
+        .filter_map(|seen| match seen {
+            Seen::Started(id, text) if id == session => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn one_sessions_commands_are_sent_in_order_one_at_a_time() {
+    let (hub, log, most) = hub(Scripted::default());
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    // the first is slow, so the rest queue behind it.
+    let ids: Vec<_> = ["slow-1", "2", "3", "4", "5"]
+        .iter()
+        .map(|text| hub.request(&key("a"), submit(text)))
+        .collect();
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "ids rise");
+    wait_for("every command to finish", || {
+        let seen = requests.load();
+        seen.pending(&key("a")) == 0 && log.lock().len() == 10
+    });
+    assert_eq!(started(&log, "a"), ["slow-1", "2", "3", "4", "5"]);
+    let finished: Vec<String> = log
+        .lock()
+        .iter()
+        .filter_map(|seen| match seen {
+            Seen::Finished(_, text) => Some(text.clone()),
+            Seen::Started(..) => None,
+        })
+        .collect();
+    assert_eq!(finished, ["slow-1", "2", "3", "4", "5"], "in order");
+    assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
+    assert!(requests.load().last_error(&key("a")).is_none());
+    hub.shutdown();
+}
+
+#[test]
+fn a_failure_is_reported_with_its_id_and_blocks_nothing() {
+    let (hub, log, _) = hub(Scripted::default());
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    let first = hub.request(&key("a"), submit("one"));
+    let failing = hub.request(&key("a"), submit("fail-two"));
+    let third = hub.request(&key("a"), submit("three"));
+    wait_for("all three to be sent", || {
+        requests.load().pending(&key("a")) == 0 && started(&log, "a").len() == 3
+    });
+    let seen = requests.load();
+    let error = seen.last_error(&key("a")).expect("the failure");
+    assert_eq!(error.id, failing);
+    assert_eq!(&*error.error.0, "the server refused it");
+    assert!(first < failing && failing < third);
+    assert_eq!(started(&log, "a"), ["one", "fail-two", "three"]);
+    // a later failure replaces it.
+    let later = hub.request(&key("a"), submit("fail-four"));
+    wait_for("the later failure", || {
+        requests
+            .load()
+            .last_error(&key("a"))
+            .is_some_and(|e| e.id == later)
+    });
+    hub.shutdown();
+}
+
+#[test]
+fn a_command_for_a_closed_follow_fails_at_once_without_reaching_the_source() {
+    let (hub, log, _) = hub(Scripted::default());
+    let requests = hub.requests();
+    // never opened.
+    let unknown = hub.request(&key("ghost"), submit("hello"));
+    // opened, then closed.
+    let _slot = hub.open(key("a"));
+    hub.close(&key("a"));
+    let closed = hub.request(&key("a"), submit("hello"));
+    wait_for("both to fail", || {
+        let seen = requests.load();
+        seen.last_error(&key("ghost")).is_some() && seen.last_error(&key("a")).is_some()
+    });
+    let seen = requests.load();
+    assert_eq!(seen.last_error(&key("ghost")).map(|e| e.id), Some(unknown));
+    assert_eq!(seen.last_error(&key("a")).map(|e| e.id), Some(closed));
+    assert_eq!(
+        &*seen.last_error(&key("a")).expect("error").error.0,
+        "the session is not open"
+    );
+    assert_eq!(seen.pending(&key("a")), 0, "it was never counted");
+    assert!(log.lock().is_empty(), "the source never heard of them");
+    // open again: commands go through.
+    let _again = hub.open(key("a"));
+    hub.request(&key("a"), submit("hello"));
+    wait_for("it to be sent", || started(&log, "a") == ["hello"]);
+    hub.shutdown();
+}
+
+#[test]
+fn a_command_that_never_ends_blocks_neither_the_caller_nor_other_sessions() {
+    let (hub, log, _) = hub(Scripted::default());
+    let (_a, _b) = (hub.open(key("a")), hub.open(key("b")));
+    let requests = hub.requests();
+    // 80 commands to a session whose first never ends: the caller is not
+    // held up, the queue is bounded, and the rest are refused.
+    hub.request(&key("a"), submit("hang"));
+    wait_for("the first to be in flight", || {
+        started(&log, "a") == ["hang"]
+    });
+    for _ in 1..80 {
+        hub.request(&key("a"), submit("later"));
+    }
+    hub.request(&key("b"), submit("fine"));
+    wait_for("the other session to be served", || {
+        started(&log, "b") == ["fine"] && requests.load().pending(&key("b")) == 0
+    });
+    wait_for("the queue to refuse the overflow", || {
+        requests.load().last_error(&key("a")).is_some()
+    });
+    let seen = requests.load();
+    assert!(
+        seen.last_error(&key("a"))
+            .expect("error")
+            .error
+            .0
+            .contains("too many"),
+        "{:?}",
+        seen.last_error(&key("a"))
+    );
+    // one in flight and a full queue of 64 wait.
+    assert_eq!(seen.pending(&key("a")), 65);
+    assert_eq!(started(&log, "a"), ["hang"], "nothing passes the hung one");
+    // closing the follow for good fails what waits.
+    hub.shutdown();
+}
+
+#[test]
+fn the_outcomes_are_a_slot_the_ui_can_watch() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    requests.watch(true);
+    let before = requests.generation();
+    hub.request(&key("a"), submit("one"));
+    wait_for("a publish", || requests.generation() > before);
+    assert!(hub.wakes().take(), "a watched slot woke the UI");
+    hub.shutdown();
+}

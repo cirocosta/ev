@@ -223,6 +223,7 @@ pub(super) fn hub_firehose(run: &mut Run) {
         summary_changes_per_sec: 20_000.0,
         replay_events: 5000,
         events_per_sec: 12_500.0,
+        ..Params::default()
     }));
     let wakes = Wakes::new(|| {});
     let hub = Hub::new(firehose.clone(), wakes.clone(), Config::default());

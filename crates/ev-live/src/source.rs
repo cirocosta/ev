@@ -18,6 +18,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{DirectoryUpdate, SessionKey};
+use crate::request::{Command, RequestError};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -93,6 +94,20 @@ pub trait Source: Send + Sync + 'static {
         cancel: CancellationToken,
         out: Sender<Batch>,
     ) -> BoxFuture<'static, ()>;
+
+    /// Sends `command` to `session` and says whether the server took it.
+    /// A command changes no transcript here: its effect arrives as the
+    /// server's event through [`Source::follow`]. The hub sends one
+    /// session's commands one after another. A source that cannot send
+    /// commands keeps this default, which refuses them.
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = (session, command);
+        Box::pin(async { Err(RequestError::new("this source sends no commands")) })
+    }
 
     /// Streams directory changes: full listings and/or deltas, until
     /// cancelled.
