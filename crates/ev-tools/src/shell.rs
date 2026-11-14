@@ -198,8 +198,9 @@ fn backgrounds(command: &str) -> bool {
 }
 
 /// How many live processes other than the leader are in `group`. The
-/// leader stays unreaped until stop, so the group cannot be probed by a
-/// signal; Linux lists members in `/proc`, elsewhere this is unknown.
+/// leader stays unreaped until stop and Linux finds its zombie with a
+/// signal probe, so Linux lists members in `/proc`; elsewhere the count is
+/// unknown.
 #[cfg(target_os = "linux")]
 fn live_members(group: Pid) -> Option<usize> {
     let group = group.as_raw();
@@ -231,6 +232,24 @@ fn live_members(group: Pid) -> Option<usize> {
 #[cfg(not(target_os = "linux"))]
 fn live_members(_: Pid) -> Option<usize> {
     None
+}
+
+/// Whether a process other than the exited, unreaped leader is still live
+/// in `group`.
+#[cfg(target_os = "linux")]
+fn members_remain(group: Pid) -> bool {
+    live_members(group).is_some_and(|n| n > 0)
+}
+/// xnu's killpg skips zombies, so a probe with no signal succeeds only
+/// while a live member remains; with just the zombie leader it fails with
+/// EPERM.
+#[cfg(target_os = "macos")]
+fn members_remain(group: Pid) -> bool {
+    killpg(group, None).is_ok()
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn members_remain(_: Pid) -> bool {
+    false
 }
 
 /// Where a UTF-8 sequence that `bytes` ends before completing starts.
@@ -804,7 +823,7 @@ impl Process {
             );
             // the rest of the group gets the same grace as the leader, whose
             // unreaped exit still anchors the group id.
-            while Instant::now() < deadline && live_members(self.pid).is_some_and(|n| n > 0) {
+            while Instant::now() < deadline && members_remain(self.pid) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
