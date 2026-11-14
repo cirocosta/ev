@@ -328,8 +328,9 @@ fn forward(
     next: &mut u64,
 ) -> (Bytes, bool) {
     let mut in_order = true;
-    // the frames taken at once stand for the queue's depth; reading its
-    // length would take the lock `publish` sends under.
+    // the frames taken at once are the queue's depth while a write holds
+    // them all; reading its length takes the lock `publish` sends under,
+    // so only a full write, which leaves frames behind, reads it.
     let mut taken = 0;
     let mut advance = |published: ev_session::Published| {
         taken += 1;
@@ -346,9 +347,14 @@ fn forward(
     let bytes = coalesce(first, || {
         subscription.receiver.try_recv().ok().and_then(&mut advance)
     });
+    if bytes.len() >= WRITE {
+        taken += subscription.receiver.len() as u64;
+    }
     subscription.note_depth(taken);
     (bytes, in_order)
 }
+/// The bytes `coalesce` joins into one write before it stops.
+const WRITE: usize = 64 << 10;
 /// `first` and what `ready` yields after it, up to 64 KB, as one write: a
 /// streaming turn publishes many small text deltas. A lone frame is not copied.
 fn coalesce(first: Bytes, mut ready: impl FnMut() -> Option<Bytes>) -> Bytes {
@@ -358,7 +364,7 @@ fn coalesce(first: Bytes, mut ready: impl FnMut() -> Option<Bytes>) -> Bytes {
     let mut buffer = Vec::with_capacity((first.len() + second.len()).max(4 << 10));
     buffer.extend_from_slice(&first);
     buffer.extend_from_slice(&second);
-    while buffer.len() < 64 << 10 {
+    while buffer.len() < WRITE {
         let Some(next) = ready() else {
             break;
         };
