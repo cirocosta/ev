@@ -92,6 +92,9 @@ fn text(color: u8) -> TextStyle {
         size: 10.0,
         line_height: 12.0,
         paint: Paint::indexed(color),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 

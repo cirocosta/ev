@@ -25,6 +25,9 @@ fn text() -> TextStyle {
         size: 10.0,
         line_height: 12.0,
         paint: Paint::indexed(3),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 

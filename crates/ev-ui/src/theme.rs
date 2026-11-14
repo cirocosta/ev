@@ -93,6 +93,9 @@ impl Theme {
             size,
             line_height,
             paint: indexed(slot),
+            underline: false,
+            strike: false,
+            background: None,
         };
         Theme {
             palette,

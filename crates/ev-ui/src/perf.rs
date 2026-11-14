@@ -18,7 +18,7 @@ use ev_draw::geom::{Scale, Size};
 use ev_draw::render::NullRenderer;
 use ev_draw::text::{FixedShaper, FontId, TextStyle};
 use ev_gauge::{Case, Run};
-use ev_host::{Event, Modifiers, Pointer, PointerKind, Script, WindowId, WindowOptions};
+use ev_host::{Event, Modifiers, Pointer, PointerKind, Script, Time, WindowId, WindowOptions};
 
 use crate::core::Core;
 use crate::layout::{self, Env};
@@ -46,6 +46,9 @@ fn text(size: f32) -> TextStyle {
         size,
         line_height: size * 1.4,
         paint: Paint::indexed(3),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 
@@ -245,6 +248,7 @@ fn pointer_move(x: f32, y: f32) -> Event {
         button: None,
         clicks: 0,
         modifiers: Modifiers::NONE,
+        time: Time::default(),
     })
 }
 
