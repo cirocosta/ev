@@ -355,7 +355,21 @@ they usually appear:
 | `question` | `id`, `call_id`, `questions` | The model asks the person. Each question has `question`, `hint`, `options` (each with `title`, `description`, `recommended`), and `multiple`. Answer with `question.answer`. |
 | `answer` | `question`, `answers`, optional `reason` | The answer; without `answers`, the question was withdrawn. |
 | `message`, `role` `tool` | `tool_call_id`, `text`, `failed`, `interrupted`, `skipped` | The result of one tool call. A denied call has `failed` true. |
-| `turn.end` | `id`, `status`, `error`, `usage` | The turn ended. `status` is `done`, `interrupted`, or `error`; `error` holds the reason for the last. `usage` counts `input_tokens` and `output_tokens`, among others. |
+| `turn.end` | `id`, `status`, `error`, `usage`, optional `reason` and `connection` | The turn ended. `status` is `done`, `interrupted`, or `error`; `error` holds the reason for the last. `usage` counts `input_tokens` and `output_tokens`, among others. |
+
+A `turn.end` with `status` `error` may name a repair in `reason`:
+
+- `compaction`: the summary of earlier messages failed and the session
+  waits. Send an input with `resume`; see
+  [`input.submit`](http-api-commands.md#inputsubmit).
+- `credentials`: the turn's provider connection has no API key, so
+  nothing was sent. `connection` holds the ID of that connection, and
+  `error` says how to save a key; see
+  [Where credentials come from](providers.md#where-credentials-come-from).
+  The session is idle: after the repair, send the input again.
+
+Treat an empty `reason`, or one that you do not know, as no repair.
+`connection` is present only with `credentials`.
 
 Example: records 5 to 8 and 10 of a recorded session log that the
 protocol tests replay

@@ -180,6 +180,22 @@ connection; select credentials again`. A key can be at most 32 KiB.
 `codex` and `claude` connections refuse a key with `use the external
 subscription CLI login`.
 
+A turn on a connection that has no API key ends at once, before any
+request. The error names the connection and the repair, and never
+contains a key. For a connection with the ID `local`:
+
+```text
+connection local has no API key; save one in the viewer's settings or with PUT /v1/providers/local/credentials
+```
+
+For the built-in `openrouter` and `ai-model-router` connections, the
+text also names the environment variable to set. The status listing
+shows the same text as the connection's `problem`. The turn's `turn.end`
+record has the `reason` `credentials` and the connection's ID in
+`connection`; see [Records of a turn](http-api.md#records-of-a-turn).
+The session keeps its conversation: save the key, then send the message
+again.
+
 ## Set up a provider
 
 Do each setup on the machine that runs the ev server, as the account
