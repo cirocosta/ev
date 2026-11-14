@@ -24,8 +24,8 @@ fn first_fit_reuses_a_collected_range_and_splits_it() {
     let a = arena.upload(&marked(30, 1.0));
     let _b = arena.upload(&marked(30, 2.0));
     let _c = arena.upload(&marked(30, 3.0));
-    assert_eq!(arena.begin_frame(), 1);
     arena.release(a);
+    assert_eq!(arena.begin_frame(), 1);
     arena.collect(1);
     let d = arena.upload(&marked(20, 4.0));
     assert_eq!(
@@ -47,8 +47,8 @@ fn first_fit_reuses_a_collected_range_and_splits_it() {
 fn no_reuse_before_the_frame_that_may_read_it_completes() {
     let (arena, heap) = arena(100);
     let a = arena.upload(&marked(60, 1.0));
-    assert_eq!(arena.begin_frame(), 1);
     arena.release(a);
+    assert_eq!(arena.begin_frame(), 1);
     // frame 1 is still in flight: collecting 0 frees nothing
     arena.collect(0);
     let stats = arena.stats();
@@ -66,13 +66,31 @@ fn no_reuse_before_the_frame_that_may_read_it_completes() {
 }
 
 #[test]
-fn a_release_before_any_frame_is_free_at_once() {
+fn a_release_waits_for_the_next_frame_even_before_any_frame() {
     let (arena, _) = arena(10);
     let a = arena.upload(&marked(10, 1.0));
     arena.release(a);
+    // the frame being assembled may already name the range
     arena.collect(0);
+    assert_eq!(arena.stats().pending, 10);
+    assert_eq!(arena.begin_frame(), 1);
+    arena.collect(1);
     assert_eq!(arena.upload(&marked(10, 2.0)), a);
     assert_eq!(arena.stats().blocks, 1);
+}
+
+#[test]
+fn a_release_after_a_frame_began_waits_for_the_following_one() {
+    let (arena, _) = arena(10);
+    let a = arena.upload(&marked(10, 1.0));
+    assert_eq!(arena.begin_frame(), 1);
+    arena.release(a);
+    // frame 1 began before the release, but frame 2 may still draw it
+    arena.collect(1);
+    assert_eq!(arena.stats().pending, 10);
+    assert_eq!(arena.begin_frame(), 2);
+    arena.collect(2);
+    assert_eq!(arena.stats().pending, 0);
 }
 
 #[test]

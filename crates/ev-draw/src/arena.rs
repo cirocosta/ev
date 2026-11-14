@@ -8,8 +8,10 @@
 //! those frames complete.
 //!
 //! Serials: [`Arena::begin_frame`] counts frames submitted (the first call
-//! returns 1). A release at count `n` may be read by frames `1..=n`, so
-//! `collect(done)` frees every range released at a count of `done` or less.
+//! returns 1). A release after `n` frames were begun is tagged `n + 1`: the
+//! frame being assembled may already name the range, and it becomes frame
+//! `n + 1`. So `collect(done)` frees every range tagged `done` or less, and
+//! a range is never freed while the frame that may read it is in flight.
 //!
 //! Locking: one mutex guards the allocator state (free list, pending list,
 //! counters) and is held only to allocate or free ranges; copying data into
@@ -202,13 +204,15 @@ impl Arena {
     }
 
     /// Queues `range` to be freed by a later [`Arena::collect`]; it stays
-    /// intact until frames submitted so far have completed.
+    /// intact until the frame that begins next, and every earlier one, have
+    /// completed.
     pub fn release(&self, range: Range) {
         if range.is_empty() {
             return;
         }
         let mut st = self.inner.state.lock();
-        let serial = st.serial;
+        // the next frame to begin may read it: it can already hold the chunk
+        let serial = st.serial + 1;
         st.pending.push((serial, range));
         st.live -= u64::from(range.len);
         st.pending_len += u64::from(range.len);
