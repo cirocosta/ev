@@ -27,26 +27,26 @@ use crate::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape
 
 /// The cases of this crate, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
-    Case::new("draw.frame.steady", 50, frame_steady),
-    Case::new("draw.frame.scroll", 100, frame_scroll),
+    Case::new("draw.frame.steady", 50, frame_steady).zero_alloc(),
+    Case::new("draw.frame.scroll", 100, frame_scroll).zero_alloc(),
     Case::new("draw.chunk.build", 200, chunk_build),
     Case::new("draw.text.shape", 500, text_shape),
-    Case::new("draw.text.wrap", 100, text_wrap),
-    Case::new("draw.atlas.hit", 20, atlas_hit),
+    Case::new("draw.text.wrap", 100, text_wrap).zero_alloc(),
+    Case::new("draw.atlas.hit", 20, atlas_hit).zero_alloc(),
     Case::new("draw.atlas.hit_mt", 400, atlas_hit_mt),
     Case::new("draw.arena.churn", 5, arena_churn),
     #[cfg(target_os = "macos")]
-    Case::new("draw.metal.steady", 150, crate::perf_metal::steady),
+    Case::new("draw.metal.steady", 150, crate::perf_metal::steady).zero_alloc(),
     #[cfg(target_os = "macos")]
-    Case::new("draw.metal.scroll", 250, crate::perf_metal::scroll),
+    Case::new("draw.metal.scroll", 250, crate::perf_metal::scroll).zero_alloc(),
     #[cfg(target_os = "macos")]
-    Case::new("draw.metal.full", 400, crate::perf_metal::full),
+    Case::new("draw.metal.full", 400, crate::perf_metal::full).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.upload", 300, crate::perf_metal::upload),
     #[cfg(target_os = "macos")]
-    Case::new("draw.coretext.shape", 1500, coretext::shape),
+    Case::new("draw.coretext.shape", 1500, coretext::shape).zero_alloc(),
     #[cfg(target_os = "macos")]
-    Case::new("draw.coretext.shape_short", 30, coretext::shape_short),
+    Case::new("draw.coretext.shape_short", 30, coretext::shape_short).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.coretext.raster", 100, coretext::raster),
     #[cfg(target_os = "macos")]
@@ -252,10 +252,16 @@ fn text_wrap(run: &mut Run) {
         shape(&FixedShaper, &text, &runs)
     });
     let mut lines = Lines::default();
-    shaped.wrap(Some(300.0), &mut lines);
-    for n in 0..300u16 {
-        let width = 200.0 + f32::from(n * 37 % 600);
-        run.sample(|| shaped.wrap(Some(width), &mut lines));
+    let widths: Vec<f32> = (0..300u16)
+        .map(|n| 200.0 + f32::from(n * 37 % 600))
+        .collect();
+    // `Lines` grows for each new maximum of lines or paragraphs: break at
+    // every width once first, so that a sample never grows it
+    for width in &widths {
+        shaped.wrap(Some(*width), &mut lines);
+    }
+    for width in &widths {
+        run.sample(|| shaped.wrap(Some(*width), &mut lines));
     }
 }
 
@@ -530,7 +536,19 @@ mod coretext {
     pub fn raster(run: &mut Run) {
         let shaper = CoreTextShaper::new();
         let font = shaper.font("system-ui", 400, false);
+        // one 26 px glyph is under 32 x 32 pixels; the buffer is warm
         let mut bitmap = Bitmap::default();
+        bitmap.data.reserve(4096);
+        // the font at this size is sized once, on first use
+        shaper.rasterize(
+            GlyphKey {
+                font,
+                glyph: 19,
+                size_q: 104,
+                subpixel: 0,
+            },
+            &mut bitmap,
+        );
         // glyph ids in the Latin block of the system font
         for n in 0..300u32 {
             let key = GlyphKey {
