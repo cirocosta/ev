@@ -2,16 +2,12 @@
 
 use std::process::ExitCode;
 
+// perf builds count allocations per sample.
+#[cfg(feature = "perf")]
+#[global_allocator]
+static ALLOCATOR: ev_gauge::alloc::Counting = ev_gauge::alloc::Counting;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match ev_desk::cli::parse(&args) {
-        Ok(_) => {
-            eprintln!("ev-desk: the window is not built yet");
-            ExitCode::from(2)
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::from(2)
-        }
-    }
+    ExitCode::from(ev_desk::app::run(&args))
 }
