@@ -312,6 +312,14 @@ pub struct JevContinue {
     pub session: String,
 }
 
+/// The reader asked for the settings of a provider connection on the
+/// session's machine, from the end of a turn that lacked its API key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenConnectionSettings {
+    pub machine: String,
+    pub connection: String,
+}
+
 impl EventEmitter<PresentFile> for SessionView {}
 pub(crate) struct PresentFile;
 
@@ -328,6 +336,7 @@ impl EventEmitter<RequestNew> for SessionView {}
 impl EventEmitter<Named> for SessionView {}
 impl EventEmitter<Reveal> for SessionView {}
 impl EventEmitter<JevContinue> for SessionView {}
+impl EventEmitter<OpenConnectionSettings> for SessionView {}
 
 impl Drop for SessionView {
     /// Frees the transcript on another thread: a long session's takes
@@ -805,6 +814,9 @@ mod compacting_tests;
 mod compaction;
 mod composing;
 mod context_dock;
+mod credentials;
+#[cfg(test)]
+mod credentials_tests;
 #[cfg(test)]
 mod draft_tests;
 mod drawing;

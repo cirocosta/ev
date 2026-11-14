@@ -22,6 +22,9 @@ pub struct Providers {
     fields: Vec<Entity<Editor>>,
     key: Entity<Editor>,
     connection: Option<usize>,
+    /// The machine and connection to select once that machine's settings
+    /// are loaded.
+    pub(super) reveal: Option<(String, String)>,
     busy: bool,
     status: String,
     confirm_reload: bool,
@@ -45,6 +48,7 @@ impl Providers {
                     .secret()
             }),
             connection: None,
+            reveal: None,
             busy: false,
             status: "Waiting for machine discovery.".into(),
             confirm_reload: false,
@@ -108,6 +112,57 @@ impl Providers {
             self.machines = machines;
             self.selected = index;
         }
+        self.apply_reveal(cx);
+    }
+    /// Selects the connection `id` of `machine`, now or once the settings
+    /// of that machine are loaded.
+    pub fn reveal(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
+        self.reveal = Some((machine.into(), id.into()));
+        self.apply_reveal(cx);
+    }
+    /// Takes the next step toward the connection to reveal. A load in
+    /// progress, or a discovery still to come, brings it back here; what
+    /// stops it for good says why in the status.
+    fn apply_reveal(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.machines.is_empty() {
+            return;
+        }
+        let Some((machine, id)) = self.reveal.take() else {
+            return;
+        };
+        let Some(index) = self.machines.iter().position(|s| s.machine == machine) else {
+            self.status = format!("Machine {machine} is not available.");
+            cx.notify();
+            return;
+        };
+        if index != self.selected {
+            // unsaved edits refuse the switch, and keep the page as it is.
+            self.select_machine(index, cx);
+            if index == self.selected {
+                self.reveal = Some((machine, id));
+            }
+            cx.notify();
+            return;
+        }
+        match self.draft.connections.iter().position(|c| c.id == id) {
+            Some(i) if self.connection != Some(i) => self.select_connection(i, cx),
+            None if self.snapshot.is_some() => {
+                self.status = format!("This machine has no connection {id}.");
+            }
+            // already selected, or the load failed and the status says so.
+            _ => {}
+        }
+        cx.notify();
+    }
+    /// Shows the editor of connection `i`, unless a typed key waits.
+    fn select_connection(&mut self, i: usize, cx: &mut Context<Self>) {
+        if self.pending_key(cx) {
+            return;
+        }
+        self.sync(cx);
+        self.connection = Some(i);
+        self.key.update(cx, |e, cx| e.set_text("", cx));
+        self.build_fields(cx);
     }
     pub fn show_defaults(&mut self, defaults: bool, cx: &mut Context<Self>) -> bool {
         if self.defaults == defaults {
@@ -311,6 +366,7 @@ impl Providers {
             Ok(s) => self.accept(s, cx),
             Err(e) => self.status = e.to_string(),
         }
+        self.apply_reveal(cx);
         cx.notify();
     }
     fn accept(&mut self, s: api::Snapshot, cx: &mut Context<Self>) {
@@ -382,6 +438,7 @@ impl Providers {
                 };
             }
         }
+        self.apply_reveal(cx);
         cx.notify();
     }
 
@@ -514,15 +571,7 @@ impl Providers {
                     ("provider-connection", i),
                     "",
                     !self.busy,
-                    move |this, cx| {
-                        if this.pending_key(cx) {
-                            return;
-                        }
-                        this.sync(cx);
-                        this.connection = Some(i);
-                        this.key.update(cx, |e, cx| e.set_text("", cx));
-                        this.build_fields(cx);
-                    },
+                    move |this, cx| this.select_connection(i, cx),
                     cx,
                 )
                 .p_4()
@@ -1112,6 +1161,114 @@ mod tests {
             assert!(!p.busy);
             assert!(p.status.contains("offline"), "{}", p.status);
         });
+    }
+    /// Settings a local server may manage, with chat connections `ids`.
+    fn snapshot(ids: &[&str]) -> api::Snapshot {
+        let mut snapshot = api::Snapshot {
+            can_manage: true,
+            can_set_defaults: true,
+            ..Default::default()
+        };
+        snapshot.config.connections = ids
+            .iter()
+            .map(|id| api::Connection {
+                id: (*id).into(),
+                name: format!("Connection {id}"),
+                adapter: "chat".into(),
+                ..Default::default()
+            })
+            .collect();
+        snapshot
+    }
+    #[ev_gui::test]
+    fn reveal_selects_the_connection_once_its_machine_loads(cx: &mut ev_gui::TestAppContext) {
+        let panel = cx.new(Providers::new);
+        panel.update(cx, |p, cx| {
+            // asked before discovery, as when Settings first opens.
+            p.reveal("remote", "local", cx);
+            assert!(p.reveal.is_some());
+            p.set_machines(vec![server("local", true), server("remote", false)], cx);
+            // the first machine loads; the switch waits for it.
+            assert!(p.busy);
+            assert_eq!(p.selected, 0);
+            p.loaded(p.generation, Ok(snapshot(&["local"])), cx);
+            assert_eq!(p.selected, 1);
+            assert!(p.busy && p.connection.is_none());
+            p.loaded(p.generation, Ok(snapshot(&["other", "local"])), cx);
+            assert_eq!(p.connection, Some(1));
+            assert_eq!(p.fields[3].read(cx).text(), "local");
+            assert!(p.reveal.is_none());
+            assert_eq!(p.status, "");
+        });
+    }
+    #[ev_gui::test]
+    fn reveal_keeps_edits_and_says_what_it_cannot_show(cx: &mut ev_gui::TestAppContext) {
+        let panel = cx.new(Providers::new);
+        panel.update(cx, |p, cx| {
+            p.machines = vec![server("local", true), server("remote", false)];
+            p.accept(snapshot(&["other", "local"]), cx);
+            // unsaved edits refuse the switch to another machine.
+            p.draft.defaults.background.enabled = true;
+            p.reveal("remote", "local", cx);
+            assert_eq!(p.selected, 0);
+            assert!(p.draft.defaults.background.enabled);
+            assert!(p.status.contains("Save or discard"), "{}", p.status);
+            assert!(p.reveal.is_none());
+            p.discard(cx);
+            // a key typed for another connection is not thrown away.
+            p.select_connection(0, cx);
+            p.key.update(cx, |e, cx| e.set_text("typed", cx));
+            p.reveal("local", "local", cx);
+            assert_eq!(p.connection, Some(0));
+            assert_eq!(p.key.read(cx).text(), "typed");
+            assert!(p.status.contains("discard the key"), "{}", p.status);
+            p.key.update(cx, |e, cx| e.set_text("", cx));
+            for (machine, id, status) in [
+                ("local", "gone", "This machine has no connection gone."),
+                ("elsewhere", "local", "Machine elsewhere is not available."),
+            ] {
+                p.reveal(machine, id, cx);
+                assert_eq!(p.status, status);
+                assert_eq!(p.connection, Some(0));
+                assert!(p.reveal.is_none());
+            }
+        });
+    }
+    #[ev_gui::test]
+    fn a_failed_load_drops_the_reveal(cx: &mut ev_gui::TestAppContext) {
+        let panel = cx.new(Providers::new);
+        panel.update(cx, |p, cx| {
+            p.reveal("local", "local", cx);
+            p.set_machines(vec![server("local", true)], cx);
+            p.loaded(
+                p.generation,
+                Err(ev_client::Error::Invalid("offline".into())),
+                cx,
+            );
+            assert!(p.status.contains("offline"), "{}", p.status);
+            // a later reload does not move the reader.
+            assert!(p.reveal.is_none());
+            p.loaded(p.generation, Ok(snapshot(&["local"])), cx);
+            assert!(p.connection.is_none());
+        });
+    }
+    #[ev_gui::test]
+    fn settings_show_a_connection_on_the_providers_page(cx: &mut ev_gui::TestAppContext) {
+        let (settings, cx) = cx.add_window_view(Settings::test_embedded);
+        settings.update_in(cx, |s, window, cx| {
+            s.switch_tab(Tab::Defaults, window, cx);
+            s.show_connection("local", "local", window, cx);
+            assert!(s.tab == Tab::Providers);
+            s.providers.update(cx, |p, cx| {
+                assert!(!p.defaults);
+                p.set_machines(vec![server("local", true)], cx);
+                p.loaded(p.generation, Ok(snapshot(&["other", "local"])), cx);
+                assert_eq!(p.connection, Some(1));
+            });
+        });
+        // the key field of the connection is on the page.
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("provider-control-Set key").is_some());
     }
     #[ev_gui::test]
     fn auth_submission_clears_key_before_request_finishes(cx: &mut ev_gui::TestAppContext) {

@@ -278,17 +278,29 @@ pub fn turn_end(turn: &Turn) -> AnyElement {
                 .map(|cost| format!(" · {cost}"))
                 .unwrap_or_default()
         )));
-    if !end.error.is_empty() && end.reason != ev_protocol::EndReason::Compaction {
+    // a failed compaction and a missing key say their error in the row above.
+    if !end.error.is_empty()
+        && end.reason != ev_protocol::EndReason::Compaction
+        && missing_key(end).is_none()
+    {
         line = line.child(
             div()
                 .ml_3()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::danger())
+                .debug_selector(|| "turn-end-error".into())
                 .child(end.error.clone()),
         );
     }
     line.into_any_element()
+}
+
+/// The connection whose missing API key ended a turn, when its end names
+/// one.
+pub fn missing_key(end: &ev_protocol::TurnEnd) -> Option<&str> {
+    (end.reason == ev_protocol::EndReason::Credentials && !end.connection.is_empty())
+        .then_some(end.connection.as_str())
 }
 
 /// How many lines of a prompt show before "Show more".

@@ -17,6 +17,9 @@ pub(super) struct Surface {
     return_focus: Option<FocusHandle>,
     return_view: Option<EntityId>,
     restore_pending: bool,
+    /// The machine and provider connection to select once the view is
+    /// prepared.
+    reveal: Option<(String, String)>,
     closed: Option<Subscription>,
 }
 
@@ -62,6 +65,20 @@ impl Root {
         cx.notify();
     }
 
+    /// Opens Settings on the provider `connection` of `machine`.
+    pub(super) fn request_connection_settings(
+        &mut self,
+        machine: &str,
+        connection: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_settings(cx);
+        // a refused request leaves no selection for a later one.
+        if self.settings.visible {
+            self.settings.reveal = Some((machine.into(), connection.into()));
+        }
+    }
+
     pub(super) fn prepare_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.capture_return {
             self.settings.return_focus = window.focused(cx);
@@ -90,6 +107,13 @@ impl Root {
         if let (Some(view), Ok(machines)) = (&self.settings.view, &self.machines) {
             let servers = machines.iter().map(|m| m.server.clone()).collect();
             view.update(cx, |view, cx| view.set_machines(servers, cx));
+        }
+        if let (Some(view), Some((machine, connection))) =
+            (&self.settings.view, self.settings.reveal.take())
+        {
+            view.update(cx, |view, cx| {
+                view.show_connection(&machine, &connection, window, cx);
+            });
         }
         if self.settings.focus_pending {
             self.settings.focus_pending = false;
@@ -343,6 +367,37 @@ mod tests {
             assert_eq!(root.retained.len(), 2);
             assert_eq!(root.session_events.len(), 2);
         });
+    }
+
+    #[ev_gui::test]
+    fn a_session_opens_settings_on_a_connection_of_its_machine(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
+            root.machines = Ok(super::super::fixture::listing(
+                (5..6).map(super::super::fixture::session),
+            ));
+            root
+        });
+        let session = root.update(cx, |root, cx| {
+            root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+            root.session.clone().unwrap()
+        });
+        // what the end of a turn that lacked its key asks for.
+        session.update(cx, |view, cx| view.open_connection_settings("local", cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        root.read_with(cx, |root, cx| {
+            assert!(root.settings.visible);
+            assert_eq!(root.settings.reveal, None, "handed to the view");
+            // the view waits for the settings of the session's machine.
+            let settings = root.settings.view.as_ref().unwrap().read(cx);
+            assert_eq!(
+                settings.test_revealing(cx),
+                Some(("mac".into(), "local".into()))
+            );
+        });
+        // the providers page shows, not the page Settings opens on.
+        assert!(cx.debug_bounds("provider-settings").is_some());
     }
 
     #[ev_gui::test]

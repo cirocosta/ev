@@ -39,7 +39,16 @@ the instructions and prompt the model received for that turn.
 
 A finished turn ends with a line such as **Worked for 2m 5s** (an
 example), followed by the input and output token counts and, when the
-turn recorded one, the cost.
+turn recorded one, the cost. A failed turn adds its error to that line.
+
+A turn that sent nothing because its connection has no API key ends
+with **No API key for connection ID** instead, where ID is the
+connection's ID, and with **Open connection settings**. The button opens
+Settings on the Providers tab, with the session's machine and that
+connection selected. Unsaved edits in Settings stay: when they block the
+selection, the status line there says why. Save the key, then send your
+message again; the session keeps its conversation. See
+[Where credentials come from](../providers.md#where-credentials-come-from).
 
 When you open a session, the viewer opens every turn once. Later it opens
 only each new turn as it starts, and keeps the folds you chose.
