@@ -43,7 +43,7 @@ struct Entry {
 struct Uniforms {
   float2 viewport;  // target size in device pixels
   float scale;
-  float pad;
+  float contrast;   // text contrast strength, see MetalRenderer::set_text_contrast
   uint slot_base;   // the first glyph slot id the entry table covers
   uint slot_count;  // how many ids it covers
 };
@@ -162,6 +162,16 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
   out.fill = paint(in.fill, (in.shape & FILL_INDEXED) != 0, palette) * slot.opacity;
   if (is_glyph) {
     out.mode = MODE_MASK | (uint(entry.page) << 2);
+    // CoreGraphics draws light text on dark grounds heavier than a plain
+    // coverage blend does, and a coverage mask cannot know its color, so
+    // the correction happens here: coverage is raised to the power
+    // 1 / (1 + contrast * (0.15 + 0.85 * luma)). That thickens the
+    // antialiased edges of white text by the full contrast, and of black
+    // text by a sixth of it (CoreGraphics draws black text a few percent
+    // heavier than the plain blend, too). Contrast 0 leaves coverage as is.
+    float3 straight = out.fill.rgb / max(out.fill.a, 1e-4);
+    float luma = dot(straight, float3(0.2126, 0.7152, 0.0722));
+    out.border = float4(1.0 / (1.0 + u.contrast * (0.15 + 0.85 * luma)), 0.0, 0.0, 0.0);
   } else if (radius > 0.0 || border_width > 0.0) {
     out.border = paint(in.border, (in.shape & BORDER_INDEXED) != 0, palette) * slot.opacity;
     out.mode = MODE_ROUND;
@@ -211,7 +221,9 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
   texel = min(texel, in.texels.zw - 1u) + in.texels.xy;
   uint layer = in.mode >> 2;
   if (mode == MODE_MASK) {
-    return in.fill * masks[layer].read(texel).r;
+    float coverage = masks[layer].read(texel).r;
+    // pow(0, e) is 0, and an exponent of 1 (contrast 0) is exact
+    return in.fill * pow(coverage, in.border.x);
   }
   return colors[layer].read(texel) * in.fill.a;
 }

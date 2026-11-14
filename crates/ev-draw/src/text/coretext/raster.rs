@@ -138,7 +138,8 @@ fn configure(context: &CGContext) {
     // what macOS draws. CoreGraphics dilates light text on a dark
     // background more (6163 for white on dark, +15% over dark on light),
     // and a coverage mask cannot know its color: a renderer that wants
-    // that weight must boost the coverage of light text itself.
+    // that weight must boost the coverage of light text itself, as the
+    // Metal renderer does (`MetalRenderer::set_text_contrast`).
     CGContext::set_allows_font_smoothing(c, true);
     CGContext::set_should_smooth_fonts(c, true);
 }
