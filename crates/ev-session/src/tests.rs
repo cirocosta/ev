@@ -2617,9 +2617,10 @@ fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
         .into_iter()
         .find(|e| text(e, "type") == "file.edit")
         .unwrap();
+    // the edit names the link's target as the session's cwd spells it.
     assert_eq!(
         event["file_edit"]["edit"]["path"],
-        json!(fs::canonicalize(root.join("editable")).unwrap())
+        json!(root.join("editable"))
     );
     let result = tools.execute(
         &ToolCall {
