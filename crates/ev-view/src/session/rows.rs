@@ -267,7 +267,10 @@ fn project(
     originals: bool,
     mut grouping: Option<&mut Grouping<'_>>,
 ) -> Vec<(Row, u64)> {
-    let mut rows = Vec::new();
+    // about as many rows as the last layout from here, and some it may
+    // have gained: growing to diff.relayout's 9600 rows took 10 copies.
+    let (last, count) = views.rows.get();
+    let mut rows = Vec::with_capacity(if last == from { count + count / 8 } else { 0 });
     let mut steps = Vec::new();
     let cwd = &t.state.session.cwd;
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
@@ -345,6 +348,7 @@ fn project(
             rows.push((Row::TurnEnd(entry), 0));
         }
     }
+    views.rows.set((from, rows.len()));
     rows
 }
 
