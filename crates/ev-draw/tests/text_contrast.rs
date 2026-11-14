@@ -57,6 +57,9 @@ fn metal_ink(env: &mut Env, text: Rgba, ground: Rgba) -> f64 {
         size: SIZE,
         line_height: 16.0,
         paint: Paint::Literal(text),
+        underline: false,
+        strike: false,
+        background: None,
     };
     let runs = [StyleRun {
         len: TEXT.len() as u32,

@@ -24,6 +24,17 @@ pub enum Affinity {
     Downstream,
 }
 
+/// How a block of text sits in a width, line by line.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    /// At the left edge.
+    #[default]
+    Start,
+    Center,
+    /// At the right edge.
+    End,
+}
+
 /// One laid out line. Positions are relative to the text's origin.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -34,6 +45,9 @@ pub struct Line {
     pub bytes: Range<u32>,
     /// Without the spaces that hang at the end.
     pub width: f32,
+    /// Where the line starts, from the origin: 0 until [`Lines::align`]
+    /// moves it. Hit testing, carets and selections all follow it.
+    pub left: f32,
     pub top: f32,
     pub baseline: f32,
     pub height: f32,
@@ -134,6 +148,7 @@ impl Shaped {
             glyphs: p.glyphs.clone(),
             bytes: p.bytes.clone(),
             width: 0.0,
+            left: 0.0,
             top,
             baseline: top + (height - (ascent + descent)) / 2.0 + ascent,
             height,
@@ -171,6 +186,7 @@ impl Shaped {
             glyphs: range.start as u32..range.end as u32,
             bytes: glyphs[0].cluster..bytes_end,
             width: full - hanging,
+            left: 0.0,
             top: *top,
             baseline: *top + (height - (ascent + descent)) / 2.0 + ascent,
             height,
@@ -180,6 +196,22 @@ impl Shaped {
 }
 
 impl Lines {
+    /// Moves every line within `width` (a block's width, usually the one
+    /// the text wrapped to): `Start` at 0, `Center` halfway, `End` flush
+    /// right. A line wider than `width` stays at 0. The next
+    /// [`Shaped::wrap`] starts over from `Start`, so align after wrapping.
+    /// `size` keeps the text's own extent.
+    pub fn align(&mut self, align: Align, width: f32) {
+        let share = match align {
+            Align::Start => 0.0,
+            Align::Center => 0.5,
+            Align::End => 1.0,
+        };
+        for line in &mut self.lines {
+            line.left = ((width - line.width) * share).max(0.0);
+        }
+    }
+
     /// The byte index nearest to `point` (relative to the text's origin),
     /// for clicks and selection, with the side of a soft wrap it belongs
     /// to. The index is always a cluster boundary (inside a ligature, a
@@ -200,7 +232,7 @@ impl Lines {
             .partition_point(|l| l.top + l.height <= point.y)
             .min(last);
         let line = &self.lines[at];
-        let mut x = 0.0;
+        let mut x = line.left;
         // where the run of spaces that ends the line starts
         let mut hanging = None;
         for unit in Units::new(shaped, line) {
@@ -260,7 +292,7 @@ impl Lines {
         };
         let x = x_at(shaped, line, index);
         let x = if upstream { x.min(line.width) } else { x };
-        Rect::new(x, line.top, CARET_WIDTH, line.height)
+        Rect::new(line.left + x, line.top, CARET_WIDTH, line.height)
     }
 
     /// Replaces `out` with one rectangle per line that `range` touches.
@@ -289,7 +321,7 @@ impl Lines {
             if lo < hi || empty_line_inside {
                 let x0 = x_at(shaped, line, lo);
                 let x1 = x_at(shaped, line, hi);
-                out.push(Rect::new(x0, line.top, x1 - x0, line.height));
+                out.push(Rect::new(line.left + x0, line.top, x1 - x0, line.height));
             }
         }
     }

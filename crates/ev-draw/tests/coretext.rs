@@ -32,6 +32,9 @@ fn style(font: FontId, size: f32) -> TextStyle {
         size,
         line_height: (size * 1.3).ceil(),
         paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 
@@ -609,5 +612,25 @@ fn right_to_left_text_shapes_without_panicking() {
             let _ = lines.caret(&shaped, i, Affinity::Downstream);
         }
         let _ = lines.index_at(&shaped, Point::new(20.0, 3.0)).0;
+    }
+}
+
+#[test]
+fn line_metrics_come_from_the_font() {
+    let shaper = CoreTextShaper::new();
+    for (family, weight) in [
+        ("system-ui", 400),
+        ("system-ui", 700),
+        ("ui-monospace", 400),
+    ] {
+        let font = shaper.font(family, weight, false);
+        let lines = shaper.line_metrics(font);
+        let metrics = shaper.metrics(font);
+        assert!(
+            lines.underline_thickness > 0.0 && lines.underline_thickness < 0.2,
+            "{family} {weight}: {lines:?}"
+        );
+        assert!(lines.underline_position > 0.0 && lines.underline_position < metrics.descent + 0.1);
+        assert!(lines.strike_position > 0.1 && lines.strike_position < metrics.ascent);
     }
 }

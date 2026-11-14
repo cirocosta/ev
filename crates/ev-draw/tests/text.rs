@@ -13,6 +13,9 @@ fn style(size: f32, line_height: f32) -> TextStyle {
         size,
         line_height,
         paint: Paint::Literal(Rgba::hex(0x0000_00ff)),
+        underline: false,
+        strike: false,
+        background: None,
     }
 }
 

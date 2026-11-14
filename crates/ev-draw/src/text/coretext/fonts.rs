@@ -11,7 +11,7 @@ use objc2_core_text::{
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 
-use crate::text::{FontId, FontMetrics};
+use crate::text::{FontId, FontMetrics, LineMetrics};
 
 /// The size fonts are kept at; copies for other sizes derive from it.
 const REF_SIZE: CGFloat = 16.0;
@@ -39,6 +39,7 @@ struct Entry {
     /// At `REF_SIZE`.
     font: CFRetained<CTFont>,
     metrics: FontMetrics,
+    lines: LineMetrics,
     color: bool,
 }
 
@@ -106,6 +107,15 @@ impl Fonts {
             .iter()
             .find(|r| r.0 == weight && r.1 == italic)
             .map(|r| r.2)
+    }
+
+    pub fn line_metrics(&self, id: FontId) -> LineMetrics {
+        let table = self.table.read();
+        let entry = table
+            .entries
+            .get(usize::from(id.0))
+            .or(table.entries.first());
+        entry.map_or_else(|| LineMetrics::derived(self.metrics(id)), |e| e.lines)
     }
 
     pub fn metrics(&self, id: FontId) -> FontMetrics {
@@ -210,22 +220,44 @@ fn register(table: &mut Table, font: CFRetained<CTFont>) -> FontId {
     };
     let id = FontId(index);
     // SAFETY: these read-only metric queries take a live font.
-    let (ascent, descent, leading, traits) = unsafe {
+    let (ascent, descent, leading, traits, underline, thickness, x_height) = unsafe {
         (
             font.ascent(),
             font.descent(),
             font.leading(),
             font.symbolic_traits(),
+            font.underline_position(),
+            font.underline_thickness(),
+            font.x_height(),
         )
     };
     #[allow(clippy::cast_possible_truncation)] // metrics are small
     let per_unit = |v: CGFloat| (v / REF_SIZE) as f32;
+    let metrics = FontMetrics {
+        ascent: per_unit(ascent),
+        descent: per_unit(descent),
+        line_gap: per_unit(leading),
+    };
+    // CoreText's underline position is the stroke's center, negative below
+    // the baseline; a font without the numbers gets the derived ones
+    let thick = per_unit(thickness);
+    let lines = if thick > 0.0 {
+        LineMetrics {
+            underline_position: -per_unit(underline) - thick / 2.0,
+            underline_thickness: thick,
+            strike_position: if x_height > 0.0 {
+                per_unit(x_height) / 2.0
+            } else {
+                metrics.ascent * 0.3
+            },
+            strike_thickness: thick,
+        }
+    } else {
+        LineMetrics::derived(metrics)
+    };
     table.entries.push(Entry {
-        metrics: FontMetrics {
-            ascent: per_unit(ascent),
-            descent: per_unit(descent),
-            line_gap: per_unit(leading),
-        },
+        metrics,
+        lines,
         color: traits.contains(CTFontSymbolicTraits::ColorGlyphsTrait),
         font: font.clone(),
     });

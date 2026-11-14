@@ -104,6 +104,9 @@ mod tests {
             size,
             line_height: size * 1.25,
             paint: Paint::Literal(Rgba::hex(0xff)),
+            underline: false,
+            strike: false,
+            background: None,
         }
     }
 

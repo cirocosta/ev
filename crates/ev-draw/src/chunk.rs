@@ -104,6 +104,16 @@ impl Drop for Chunk {
     }
 }
 
+/// Where one line of text sits in the chunk, in chunk-local logical pixels.
+struct LinePlace {
+    top: f32,
+    baseline: f32,
+    height: f32,
+    /// Where the line's last glyph that is not a hanging space ends.
+    end: f32,
+    scale: f32,
+}
+
 /// Collects instances, hit regions and texts for one chunk at a time.
 #[derive(Default)]
 pub struct ChunkBuilder {
@@ -144,7 +154,17 @@ impl ChunkBuilder {
     }
 
     /// Emits one glyph instance per visible glyph into `fore` and keeps
-    /// the text for hit testing and selection.
+    /// the text for hit testing and selection. Each line starts at
+    /// `origin.x + line.left`, so `Lines::align` aligns a block.
+    ///
+    /// Runs whose style asks for them also get a background, into `back`:
+    /// a rectangle as tall as the line, from the run's first glyph to its
+    /// last (hanging spaces at a line's end excluded). And an underline
+    /// or strikethrough, into `fore` after the line's glyphs: a rectangle
+    /// over the same span, placed by the font's [`LineMetrics`] times the
+    /// size, in the run's paint. Its vertical edges snap to whole device
+    /// pixels and it is at least one device pixel thick, so it stays
+    /// crisp.
     ///
     /// Placement: the pen is `(origin + glyph position) * scale` in device
     /// pixels. Its fractional x picks the quarter-pixel variant, its y
@@ -167,11 +187,21 @@ impl ChunkBuilder {
         let inverse = 1.0 / s;
         for line in &lines.lines {
             let range = line.glyphs.start as usize..line.glyphs.end as usize;
-            let mut x = origin.x;
+            let mut x = origin.x + line.left;
+            let place = LinePlace {
+                top: origin.y + line.top,
+                baseline: origin.y + line.baseline,
+                height: line.height,
+                end: x + line.width,
+                scale: s,
+            };
             let mut run = u16::MAX;
+            let mut run_start = x;
             let (mut size_q, mut paint) = (0u16, crate::color::Paint::indexed(0));
             for g in &shaped.glyphs()[range] {
                 if g.run != run {
+                    self.decorate(shaped, backend, run, (run_start, x), &place);
+                    run_start = x;
                     run = g.run;
                     let style = shaped.style(run);
                     size_q = (style.size * s * 4.0).round().clamp(0.0, 65535.0) as u16;
@@ -206,12 +236,66 @@ impl ChunkBuilder {
                     instance
                 });
             }
+            self.decorate(shaped, backend, run, (run_start, x), &place);
         }
         self.texts.push(PlacedText {
             origin,
             shaped: Arc::clone(shaped),
             lines: Arc::clone(lines),
         });
+    }
+
+    /// The background and lines of run `run` over `span` (x from, x to) of
+    /// one line, if its style has any. Nothing for no run.
+    fn decorate(
+        &mut self,
+        shaped: &Shaped,
+        backend: &dyn Shaper,
+        run: u16,
+        span: (f32, f32),
+        place: &LinePlace,
+    ) {
+        if run == u16::MAX {
+            return;
+        }
+        let style = shaped.style(run);
+        if style.background.is_none() && !style.underline && !style.strike {
+            return;
+        }
+        // spaces that hang at the line's end are not part of the run
+        let (from, to) = (span.0, span.1.min(place.end));
+        if to <= from {
+            return;
+        }
+        if let Some(paint) = style.background {
+            let rect = Rect::new(from, place.top, to - from, place.height);
+            self.back.push(Instance::quad(rect, paint));
+        }
+        if !style.underline && !style.strike {
+            return;
+        }
+        let metrics = backend.line_metrics(style.font);
+        let s = place.scale;
+        let mut stroke = |top: f32, thickness: f32, center: bool| {
+            // whole device pixels, at least one
+            let device = (thickness * style.size * s).round().max(1.0);
+            let edge = if center {
+                // `top` is the stroke's center
+                (top * s - device / 2.0).round()
+            } else {
+                (top * s).round()
+            };
+            let rect = Rect::new(from, edge / s, to - from, device / s);
+            self.fore.push(Instance::quad(rect, style.paint));
+        };
+        if style.underline {
+            let top = place.baseline + metrics.underline_position * style.size;
+            stroke(top, metrics.underline_thickness, false);
+        }
+        if style.strike {
+            let center = place.baseline - metrics.strike_position * style.size;
+            stroke(center, metrics.strike_thickness, true);
+        }
     }
 
     /// Uploads the instances to `arena`, returns the chunk, and resets the

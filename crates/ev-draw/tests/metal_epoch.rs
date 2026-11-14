@@ -38,6 +38,9 @@ fn chunk(arena: &Arena, atlas: &Atlas, text: &str, back: Rgba) -> Chunk {
         size: 10.0,
         line_height: 12.0,
         paint: Paint::indexed(7),
+        underline: false,
+        strike: false,
+        background: None,
     };
     let runs = [StyleRun {
         len: u32::try_from(text.len()).unwrap(),
