@@ -694,7 +694,7 @@ impl SessionView {
         }
         if self.feed_search.is_some()
             && !self.file_focused()
-            && !self.changing.open
+            && !self.changes_in_feed()
             && self.draft.is_none()
         {
             self.leave_feed_search(cx);
@@ -891,7 +891,7 @@ impl SessionView {
         if self.exploring.origin.is_some() || row.directory || row.feedback {
             return None;
         }
-        self.summary.reads.get(&row.path).copied()
+        self.summary.read(&row.path)
     }
 
     pub(super) fn explorer_body(&self, view: &Entity<Self>) -> AnyElement {
@@ -1079,7 +1079,7 @@ pub(super) mod tests {
                 Ok(listing(&[("read.md", false), ("unread.md", false)])),
             );
             v.exploring.selected = Some("read.md".into());
-            v.summary.reads.insert("read.md".into(), activity(8));
+            v.summary.insert_read("read.md", activity(8));
             let row = v.exploring.rows()[0].clone();
             assert_eq!(v.explorer_read(&row).unwrap().count, 8);
             let mut directory = row.clone();

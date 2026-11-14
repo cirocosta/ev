@@ -102,15 +102,24 @@ for that grant.
 ## Which provider transcribes
 
 Dictation uses the `dictation` provider role of the machine that runs the
-viewer. The role must point to a connection that uses the `codex` adapter,
-which signs in with your Codex CLI login (`codex login`). It takes no
-model. The default configuration already assigns the `codex` connection to
-this role, enabled. See [Providers](../providers.md) for roles and
-connections.
+viewer. The adapter of the role's connection is the engine setting: it
+selects the engine that transcribes. ev never picks an engine from which
+logins happen to exist. Only one engine exists today:
+
+| Engine | Adapter | Credentials | Where audio goes |
+| --- | --- | --- | --- |
+| `codex` | `codex` | Your Codex CLI login (`codex login`) | `chatgpt.com` |
+
+The role takes no model. The default configuration already assigns the
+`codex` connection to this role, enabled, and provider settings saved by
+earlier versions keep selecting the `codex` engine. See
+[Providers](../providers.md) for roles and connections.
 
 ev reads this configuration from `~/.ev` (or `EV_HOME`) and the login from
 `~/.codex` (or `CODEX_HOME`). It checks the role before it opens the
-microphone, so a disabled role never records.
+microphone, so a disabled role never records. The `codex` engine reads
+the login only after the microphone is ready, and checks the role again
+before it does.
 
 ## What leaves your machine
 
@@ -151,7 +160,7 @@ for example `dictation provider role is disabled; try again`.
 | `microphone access denied; allow ev in System Settings > Privacy & Security > Microphone` | Grant Microphone access. |
 | `microphone needs permission in System Settings; restart ev and try again` | Grant Microphone access, then quit and reopen ev. |
 | `microphone did not start; check microphone permission in System Settings and try again` | The microphone did not deliver audio within 10 seconds. |
-| `dictation requires the configured Codex subscription` | The `dictation` role points to a connection that is not `codex`. Fix it in Settings > Defaults. |
+| `dictation requires the configured Codex subscription` | The `dictation` role points to a connection whose adapter has no dictation engine; only `codex` has one. Fix it in Settings > Defaults. |
 | `dictation provider role is disabled` | Enable the Dictation role in Settings > Defaults. |
 | `dictation requires complete Codex credentials; run codex login` | Run `codex login` on this machine. |
 | `dictation provider changed; restart dictation to use its new settings` | The role changed during a dictation. Start a new one. |
@@ -209,9 +218,10 @@ ev dictate --stdio --input note.wav
   grants.
 - [dictate.rs](../../crates/ev-voice/src/dictate.rs) and
   [transcription.rs](../../crates/ev-voice/src/transcription.rs): capture,
-  limits, the stdio protocol, and the WebSocket client.
+  limits, the stdio protocol, the `Engine` that transcribes, and the
+  WebSocket client.
 - [dictation.rs](../../crates/ev-provider/src/dictation.rs): the provider
-  role policy shared by the viewer and the CLI.
+  role policy and engine choice shared by the viewer and the CLI.
 - [dictate.rs](../../crates/ev-cli/src/dictate.rs): the `ev dictate`
   command.
 - [dictate.rs](../../crates/ev-view/src/dictate.rs): how the viewer hosts

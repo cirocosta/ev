@@ -1170,7 +1170,7 @@ impl AuthoritativeState {
                 self.index_message(record, &message);
                 self.track_calls(&message);
                 self.retain_message_record(record, line, &message);
-                self.clip_delegation_result(e);
+                self.model_delegation_result(e);
                 if self.turn_open.is_empty() {
                     self.flush_file_notices();
                 }
@@ -1254,10 +1254,11 @@ impl AuthoritativeState {
     }
 
     /// Bound the report the model reads in the record just retained, when
-    /// `e` delivers a child's result. The journal keeps the delivery whole.
+    /// `e` delivers a child's result, and name the owned items it skips.
+    /// The journal keeps the delivery whole, so an older fold accepts it.
     /// A fork's copy stays whole too: it owns no delegation to read the
     /// rest from.
-    fn clip_delegation_result(&mut self, e: &Event) {
+    fn model_delegation_result(&mut self, e: &Event) {
         // a folded delegation always names its child, so most messages skip this.
         let Some(delivery) = e.message.as_ref().filter(|m| !m.delegation.is_empty()) else {
             return;
@@ -1267,7 +1268,7 @@ impl AuthoritativeState {
             .delegations
             .iter()
             .find(|d| d.child == delivery.delegation)
-            .and_then(crate::DelegationState::clipped_result_text);
+            .and_then(crate::DelegationState::model_result_text);
         if let (Some(clipped), Some(record)) = (clipped, self.message_records.last_mut()) {
             record.make_mut()["text"] = json!(clipped);
         }

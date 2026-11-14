@@ -1,3 +1,4 @@
+mod stops;
 mod subagents;
 
 use super::*;
@@ -35,10 +36,16 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with(|_| {})
+    }
+    /// A fixture whose config `edit` changed first.
+    fn with(edit: impl FnOnce(&mut Config)) -> Self {
         let root = std::env::temp_dir().join(format!("ev-peers-test-{}", new_id()));
         fs::create_dir(&root).unwrap();
         let router = Arc::new(Router::default());
-        let manager = Manager::open(config(&root, router.clone())).unwrap();
+        let mut config = config(&root, router.clone());
+        edit(&mut config);
+        let manager = Manager::open(config).unwrap();
         Self {
             root,
             manager,
@@ -796,6 +803,72 @@ fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
 }
 
 #[test]
+fn an_input_names_who_wrote_it_and_an_unmarked_one_is_a_persons() {
+    let input = |from: &str| {
+        let mut message = json!({"role":"user","text":"work","input":"i"});
+        if !from.is_empty() {
+            message["from"] = json!(from);
+        }
+        message
+    };
+    // journals older than the field mark nothing.
+    assert_eq!(origin(&input("")), "human");
+    for (from, expected) in [
+        ("parent", "parent"),
+        ("plan", "plan"),
+        ("voice", "voice"),
+        ("notification", "notification"),
+        ("goal", "goal"),
+        ("later", "generated"),
+    ] {
+        assert_eq!(origin(&input(from)), expected, "{from}");
+    }
+}
+
+#[test]
+fn a_childs_task_and_the_fact_its_turn_writes_are_not_a_persons() {
+    let fixture = Fixture::with(|config| {
+        let store = config.directory.with_file_name("memory");
+        config.memory = Some(Arc::new(
+            ev_store::memory::Store::open(store, "here").unwrap(),
+        ));
+    });
+    let parent = fixture.session("reader", &new_id(), None);
+    let child_id = subagents::child_of(&parent, "child");
+    fixture.script("child").reply(call(
+        "note",
+        "memory",
+        json!({"action":"add","text":"the bench needs quiet"}),
+    ));
+    fixture.script("child").reply(Message {
+        role: "assistant".into(),
+        text: "noted".into(),
+        ..Message::default()
+    });
+    fixture
+        .script("reader")
+        .reply(subagents::spawn(&fixture.root, &[("child", "")]));
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| fixture.manager.get(&child_id).is_ok());
+    let child = fixture.manager.get(&child_id).unwrap();
+    idle_after_turns(&child, 1);
+    let events = child.events();
+    let fact = &kinds(&child, "memory")[0]["memory"];
+    assert_eq!(text(fact, "text"), "the bench needs quiet");
+    // the tool wrote it in the child's turn, for no client.
+    assert_eq!(text(&fact["by"], "client"), "");
+    assert_eq!(text(&fact["by"], "session"), child_id);
+    let turn = text(&fact["by"], "turn");
+    let task = events
+        .iter()
+        .skip_while(|e| text(&e["turn_start"], "id") != turn)
+        .find(|e| !text(&e["message"], "input").is_empty())
+        .unwrap();
+    assert_eq!(text(&task["message"], "text"), "work");
+    assert_eq!(origin(&task["message"]), "parent");
+}
+
+#[test]
 fn context_labels_a_compaction_summary_and_aligns_retained_origins() {
     let fixture = Fixture::new();
     let session = fixture.session("compacted", &new_id(), None);
@@ -944,8 +1017,30 @@ struct Machines(
     Mutex<HashMap<String, Manager>>,
     AtomicBool,
     Mutex<Vec<String>>,
+    /// Set for servers that cannot take a stop request.
+    AtomicBool,
+    /// Set to cancel the caller's turn while a stop request fails, as a
+    /// reply lost to the parent's interrupt does.
+    AtomicBool,
+    /// How many interrupts were tried.
+    std::sync::atomic::AtomicUsize,
 );
 impl Machines {
+    /// The delegated task of the child `handle` names, folded from its
+    /// journal as a parent folds it.
+    fn task(&self, handle: &crate::RemoteHandle) -> Result<crate::delegation::task::Task> {
+        let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
+        let lines = events
+            .iter()
+            .map(|event| crate::journal::encode(event).unwrap())
+            .collect::<Vec<_>>();
+        let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
+            "{}/task",
+            handle.session
+        )));
+        task.observe(&lines);
+        Ok(task)
+    }
     fn manager(&self, machine: &str) -> Result<Manager> {
         lock(&self.0)
             .get(machine)
@@ -976,6 +1071,19 @@ impl crate::RemoteChildren for Machines {
         cancel: &AtomicBool,
     ) -> Result<crate::RemoteHandle> {
         let parent: Parent = serde_json::from_value(description["parent"].clone()).unwrap();
+        // a parent that loads again launches again; as the transport does,
+        // the child and the task it accepted are kept.
+        if self
+            .manager(machine)?
+            .path(text(&description, "id"))
+            .exists()
+        {
+            return Ok(crate::RemoteHandle {
+                machine: machine.into(),
+                session: text(&description, "id").into(),
+                client: "parent".into(),
+            });
+        }
         let parent_session = self.manager(&parent.machine)?.get(&parent.session)?;
         let budget = parent_session.reconciled_subagent_budget(cancel)?;
         assert!(
@@ -1011,16 +1119,7 @@ impl crate::RemoteChildren for Machines {
         })
     }
     fn observe(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Value> {
-        let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
-        let lines = events
-            .iter()
-            .map(|event| crate::journal::encode(event).unwrap())
-            .collect::<Vec<_>>();
-        let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
-            "{}/task",
-            handle.session
-        )));
-        task.observe(&lines);
+        let task = self.task(handle)?;
         Ok(match task.outcome {
             Some(outcome) => json!({"ended":{"status":outcome.status},"text":outcome.text}),
             None => json!({"turn":"pending"}),
@@ -1032,8 +1131,45 @@ impl crate::RemoteChildren for Machines {
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
     }
-    fn stop(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<()> {
-        Err(SessionError::unavailable("unused"))
+    fn request_stop(&self, handle: &crate::RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
+        if self.3.load(Ordering::Acquire) {
+            return Err(SessionError::unavailable(
+                "this server takes no stop request",
+            ));
+        }
+        if self.4.load(Ordering::Acquire) {
+            cancel.store(true, Ordering::Release);
+            return Err(SessionError::unavailable("the reply was lost to a cancel"));
+        }
+        let session = self.manager(&handle.machine)?.get(&handle.session)?;
+        let Some(turn) = lock(&session.inner).state.turn.clone() else {
+            return Ok(false);
+        };
+        session.submit(
+            "parent",
+            crate::delegation::stop_request(&handle.session, &turn),
+        )?;
+        Ok(true)
+    }
+    fn stop(&self, handle: &crate::RemoteHandle, cancel: &AtomicBool) -> Result<()> {
+        // as the transport does: nothing is sent under a set flag.
+        if cancel.load(Ordering::Acquire) {
+            return Err(SessionError::unavailable(
+                "remote child operation cancelled",
+            ));
+        }
+        self.5.fetch_add(1, Ordering::AcqRel);
+        // as the transport does: only the task's turn, named, so that a turn
+        // that ended meanwhile refuses it.
+        let task = self.task(handle)?;
+        let Some(turn) = task.turn.filter(|_| task.outcome.is_none()) else {
+            return Ok(());
+        };
+        let session = self.manager(&handle.machine)?.get(&handle.session)?;
+        match session.interrupt("parent", &turn) {
+            Err(error) if error.code == ErrorCode::Conflict => Ok(()),
+            interrupted => interrupted,
+        }
     }
     fn machines(&self, _: &AtomicBool) -> Result<Value> {
         Ok(json!([]))

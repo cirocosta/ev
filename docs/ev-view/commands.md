@@ -60,10 +60,10 @@ Three toggles act on the session in focus:
 - **Toggle Files** opens the inspector on its **Files** tab, a tree of
   the session's workspace, and moves focus there. When the inspector
   already shows **Files**, it hides the inspector.
-- **Toggle Changes** shows or hides the Changes pane, which lists the
-  files that the session and its subagents changed; `/changes` does the
-  same. It does not apply while a terminal has focus: there Cmd-Shift-C
-  copies.
+- **Toggle Changes** opens the session's Changes tab, which lists the
+  files that the session and its subagents changed, or focuses it when it
+  is open; `/changes` does the same. It does not close the tab. It does
+  not apply while a terminal has focus: there Cmd-Shift-C copies.
 - **Toggle File Preview** applies to an open Markdown file: it switches
   between the editor and the rendered preview. For any other file it does
   nothing.
@@ -240,7 +240,7 @@ the box. A click on a suggestion takes it too.
 | `/voice`, `/voice on`, `/voice off`, `/voice mute`, `/voice unmute` | Talk to this session. `/voice` alone is `/voice on`. See [Composer](composer.md). |
 | `/fold`, `/unfold` | Fold or unfold every turn. |
 | `/timeline` | Show or hide the timeline. |
-| `/changes` | Show or hide Changes. |
+| `/changes` | Open Changes in a tab, or focus it. |
 | `/files` | Browse the workspace files. |
 | `/search` | Search this chat. |
 | `/fork [PROMPT]` | Open the fork composer from the last message. See [Forks](forks.md). |

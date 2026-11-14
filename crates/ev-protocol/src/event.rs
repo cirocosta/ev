@@ -1,3 +1,4 @@
+use crate::model::{Breakpoints, CacheReported};
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::BTreeMap;
@@ -693,6 +694,11 @@ pub struct Input {
     /// see [`Input::check_compact`] for the shape it requires.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
+    /// The running turn this steering input is for: refused unless that
+    /// turn runs, and withdrawn when it ends before reading it. See
+    /// [`Input::check_turn`] for the shape it requires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Box<str>>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -720,7 +726,28 @@ pub struct Input {
         deserialize_with = "lenient"
     )]
     pub voice: Option<VoiceInput>,
+    /// Who wrote the text when a person did not: [`INPUT_FROM_PARENT`],
+    /// [`INPUT_FROM_NOTIFICATION`] or [`INPUT_FROM_GOAL`]. The server sets
+    /// it; the input command
+    /// has no such field. Empty, as in journals older than the field, it
+    /// reads as a person's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
+
+// who wrote an input's text, as its message records it in `from`; a
+// message without `from` is a person's.
+/// A parent session's task or stop request.
+pub const INPUT_FROM_PARENT: &str = "parent";
+/// The wrapper of a plan a person accepted, around the plan a model wrote.
+pub const INPUT_FROM_PLAN: &str = "plan";
+/// A voice assistant's delegation, with the person's transcript.
+pub const INPUT_FROM_VOICE: &str = "voice";
+/// A notification action's text, which the server wrote.
+pub const INPUT_FROM_NOTIFICATION: &str = "notification";
+/// A goal's resume or continuation prompt, which the server wrote around
+/// the objective, with the auditor's reason when one judged the turn.
+pub const INPUT_FROM_GOAL: &str = "goal";
 
 /// An input a voice conversation delegated: the request it answers, what
 /// the person said, which is the intent, and whether it corrects an
@@ -962,6 +989,24 @@ pub struct ModelCall {
     pub retry_wait_ms: i64,
     #[serde(default)]
     pub usage: Usage,
+    /// Whether the answer carried its cache counts, which tells a zero
+    /// in `usage` from a count the provider left out. This and the three
+    /// fields after it come from servers and adapters that say: one that
+    /// is absent is unknown, not zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_reported: Option<CacheReported>,
+    /// How many images, the earliest, the request left out to fit its
+    /// image limits. A change from the call before rewrote the history
+    /// after the first of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images_left_out: Option<u64>,
+    /// How the request marked its cache breakpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_breakpoints: Option<Breakpoints>,
+    /// How many message records the session held when it built the
+    /// request, which sent none after them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_end: Option<usize>,
 }
 
 impl ModelCall {
@@ -1716,6 +1761,10 @@ pub struct DelegationChange {
     pub permissions: String,
     pub status: String,
     pub text: String,
+    /// The items the child must answer, which its delivery checks the
+    /// report for; absent from a start that names none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
 }
 
 /// The ordered fold of one child launch and its result.
@@ -1733,6 +1782,9 @@ pub struct DelegationState {
     pub text: String,
     pub paused: bool,
     pub delivered: bool,
+    /// The items the child must answer; see [`DelegationChange::owns`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
 }
 // the statuses of a delegation before its child ends, which then takes
 // the status of a turn: TURN_DONE, TURN_FAILED, or TURN_INTERRUPTED.
@@ -1752,6 +1804,9 @@ pub const DELEGATION_REPORT_BOUND: usize = 8 << 10;
 const DELEGATION_REPORT_TAIL: usize = 1 << 10;
 /// What follows the status of a paused delegation in its call's result.
 const DELEGATION_PAUSED: &str = " (paused)";
+/// What starts the line that ends the model's copy of a report that does
+/// not mention every item its child owns.
+const DELEGATION_UNMENTIONED: &str = "\n\n[owned items the report does not mention: ";
 
 impl DelegationState {
     pub fn terminal(&self) -> bool {
@@ -1824,6 +1879,34 @@ impl DelegationState {
             self.child,
             head.len()
         );
+        Some(text)
+    }
+
+    /// What the model reads in place of [`DelegationState::result_text`]:
+    /// the clipped copy of a long report, then a line that names each
+    /// owned item the stored report does not mention. `None` when the
+    /// model reads the delivery as the journal holds it.
+    ///
+    /// The check is no parse: an item counts as mentioned when its exact
+    /// text occurs anywhere in the report. The child is told to begin
+    /// with a line per item that repeats it, so a missing item is one the
+    /// child did not acknowledge; a mention proves no answer.
+    pub fn model_result_text(&self) -> Option<String> {
+        let mut unmentioned = self
+            .owns
+            .iter()
+            .filter(|item| !self.text.contains(item.as_str()));
+        let Some(first) = unmentioned.next() else {
+            return self.clipped_result_text();
+        };
+        let mut text = self
+            .clipped_result_text()
+            .unwrap_or_else(|| self.result_text());
+        let _ = write!(text, "{DELEGATION_UNMENTIONED}\"{first}\"");
+        for item in unmentioned {
+            let _ = write!(text, ", \"{item}\"");
+        }
+        text.push(']');
         Some(text)
     }
 
@@ -2672,6 +2755,22 @@ impl Input {
             return Err(
                 "a compaction request requires queue mode, no text, and no other metadata".into(),
             );
+        }
+        Ok(())
+    }
+    /// Input bound to a turn steers it and nothing else: it never starts
+    /// a turn, so it carries no request that needs one.
+    pub fn check_turn(&self) -> Result<(), String> {
+        let Some(turn) = &self.turn else {
+            return Ok(());
+        };
+        if turn.is_empty()
+            || self.mode != STEER
+            || self.compact
+            || self.resume.is_some()
+            || self.implementation.is_some()
+        {
+            return Err("input bound to a turn requires steer mode and no other request".into());
         }
         Ok(())
     }

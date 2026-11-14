@@ -6,6 +6,7 @@ mod followers;
 mod groups;
 mod input_retries;
 mod listing;
+mod mcp_turns;
 mod origins;
 mod prefix;
 mod provider_calls;
@@ -37,6 +38,8 @@ pub(crate) struct Script {
     pub(crate) usage: Usage,
     /// Cleared as a reply is about to return.
     pub(crate) disable: Option<Arc<AtomicBool>>,
+    /// The error the next call returns in place of a reply, once.
+    pub(crate) failure: Arc<Mutex<Option<String>>>,
 }
 impl Default for Script {
     fn default() -> Self {
@@ -46,6 +49,7 @@ impl Default for Script {
             release: Arc::new(AtomicBool::new(true)),
             usage: Usage::default(),
             disable: None,
+            failure: Arc::default(),
         }
     }
 }
@@ -87,6 +91,9 @@ impl Provider for Script {
         }
         if let Some(disable) = &self.disable {
             disable.store(false, Ordering::Release);
+        }
+        if let Some(failure) = lock(&self.failure).take() {
+            return Err(Error::Transport(failure));
         }
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
@@ -1247,6 +1254,14 @@ fn working_goal_continues_only_after_independent_audit() {
             .iter()
             .any(|m| m.text.contains("independent completion auditor"))
     );
+    // the person typed the objective; the server wrote the continuation.
+    let origins: Vec<_> = session
+        .events()
+        .iter()
+        .filter(|e| !text(&e["message"], "input").is_empty())
+        .map(|e| crate::peers::origin(&e["message"]))
+        .collect();
+    assert_eq!(origins, ["human", "goal"]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -1802,8 +1817,114 @@ fn native_turn_repairs_invalid_visual_and_accounts_for_both_model_calls() {
     assert_eq!(end["usage"]["input_tokens"], 6);
     assert_eq!(end["usage"]["output_tokens"], 4);
     assert_eq!(lock(&script.requests).len(), 2);
+    // the reply and its repair each link to the records their request
+    // was built from: every message before their own, and for the repair
+    // also the instruction its requested event adds.
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| !event["message"]["call"].is_null())
+        .collect();
+    let ends: Vec<_> = calls
+        .iter()
+        .map(|recorded| {
+            let before = events.iter().filter(|event| {
+                event["seq"].as_u64() < recorded["seq"].as_u64()
+                    && (text(event, "type") == "message"
+                        || event["diagram_repair"]["status"] == "requested")
+            });
+            let end = recorded["message"]["call"]["record_end"].as_u64();
+            (end, before.count() as u64)
+        })
+        .collect();
+    assert_eq!(ends, [(Some(1), 1), (Some(3), 3)]);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Answers with the cache facts an adapter gives, or with none.
+#[derive(Clone)]
+struct Reporting(Option<ev_provider::Cache>);
+impl Provider for Reporting {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn complete(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "done".into(),
+                ..Message::default()
+            },
+            stats: ev_provider::Stats {
+                cache: self.0,
+                ..ev_provider::Stats::default()
+            },
+            ..Response::default()
+        })
+    }
+}
+impl RuntimeFactory for Reporting {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[test]
+fn a_call_records_the_cache_facts_its_adapter_gives_and_no_others() {
+    let facts = ev_provider::Cache {
+        reported: ev_provider::CacheReported {
+            read: true,
+            write: false,
+        },
+        images_left_out: 4,
+        breakpoints: ev_provider::Breakpoints::Refused,
+    };
+    for cache in [None, Some(facts)] {
+        let (root, manager, session) = fixture_with(Arc::new(Reporting(cache)));
+        session.submit("client", input("hello")).unwrap();
+        done(&session);
+        let events = session.events();
+        let recorded = events
+            .iter()
+            .rfind(|event| !event["message"]["call"].is_null())
+            .unwrap();
+        let call = &recorded["message"]["call"];
+        if cache.is_some() {
+            // a count of zero that was reported: the usage holds no count.
+            assert!(call["usage"].get("cached_input_tokens").is_none(), "{call}");
+            assert_eq!(call["cache_reported"], json!({"read":true,"write":false}));
+            assert_eq!(call["images_left_out"], 4);
+            assert_eq!(call["cache_breakpoints"], "refused");
+        } else {
+            // unknown, which no zero or false stands in for.
+            for key in ["cache_reported", "images_left_out", "cache_breakpoints"] {
+                assert!(call.get(key).is_none(), "{call}");
+            }
+        }
+        // the request held every message before the answer.
+        let before = events
+            .iter()
+            .filter(|event| {
+                text(event, "type") == "message" && event["seq"].as_u64() < recorded["seq"].as_u64()
+            })
+            .count();
+        assert!(before > 0);
+        assert_eq!(call["record_end"], before);
+        // a client reads the record as the protocol's call.
+        let event: ev_protocol::Event = serde_json::from_value(recorded.clone()).unwrap();
+        let read = event.message.unwrap().call.unwrap();
+        assert_eq!(read.cache_reported, cache.map(|cache| cache.reported));
+        assert_eq!(read.images_left_out, cache.map(|_| 4));
+        assert_eq!(read.cache_breakpoints, cache.map(|cache| cache.breakpoints));
+        assert_eq!(read.record_end, Some(before));
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]
@@ -2675,9 +2796,10 @@ fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
         .into_iter()
         .find(|e| text(e, "type") == "file.edit")
         .unwrap();
+    // the edit names the link's target as the session's cwd spells it.
     assert_eq!(
         event["file_edit"]["edit"]["path"],
-        json!(fs::canonicalize(root.join("editable")).unwrap())
+        json!(root.join("editable"))
     );
     let result = tools.execute(
         &ToolCall {
@@ -2732,6 +2854,8 @@ fn native_reads_keep_pod_snapshots_confined() {
 fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
+    // discovery lists skills by canonical path, and macOS links the temp dir.
+    let root = root.canonicalize().unwrap();
     fs::create_dir(root.join("skill")).unwrap();
     fs::write(root.join("skill/SKILL.md"), "skill").unwrap();
     fs::write(root.join("outside"), "outside").unwrap();

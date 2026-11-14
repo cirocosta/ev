@@ -16,6 +16,21 @@ pub struct ReadActivity {
     pub completed: ev_protocol::Time,
 }
 
+impl ReadActivity {
+    /// These reads, then `later`'s, as adding them one by one counts them.
+    pub(super) fn then(self, later: Self) -> Self {
+        let latest = if (later.seq, later.completed) >= (self.seq, self.completed) {
+            later
+        } else {
+            self
+        };
+        Self {
+            count: self.count + later.count,
+            ..latest
+        }
+    }
+}
+
 pub(super) fn add(
     reads: &mut HashMap<String, ReadActivity>,
     tool: &ToolCallItem,
@@ -59,30 +74,35 @@ pub(super) fn add(
 }
 
 // sessions can run on another machine; normalization must not consult the filesystem.
+// walked in place: a running turn's reads are summarized on every event.
 fn relative(path: &str, cwd: &str) -> Option<String> {
-    fn parts(path: &str) -> Option<Vec<&str>> {
-        let mut out = Vec::new();
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                // a symlink before `..` changes resolution; remote identity is unknown.
-                ".." => return None,
-                _ => out.push(part),
-            }
-        }
-        Some(out)
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|part| !matches!(*part, "" | "."))
     }
-    let path_parts = parts(path)?;
-    let relative = if path.starts_with('/') {
-        if !cwd.starts_with('/') {
+    // a symlink before `..` changes resolution; remote identity is unknown.
+    let parent = |path| parts(path).any(|part| part == "..");
+    if parent(path) {
+        return None;
+    }
+    let mut rest = parts(path);
+    if path.starts_with('/') {
+        if !cwd.starts_with('/') || parent(cwd) {
             return None;
         }
-        let cwd_parts = parts(cwd)?;
-        path_parts.strip_prefix(cwd_parts.as_slice())?
-    } else {
-        path_parts.as_slice()
-    };
-    (!relative.is_empty()).then(|| relative.join("/"))
+        for part in parts(cwd) {
+            if rest.next() != Some(part) {
+                return None;
+            }
+        }
+    }
+    let mut out = String::with_capacity(path.len());
+    for part in rest {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -242,7 +262,7 @@ mod tests {
             if index >= 4 {
                 let second = index >= 11;
                 assert_eq!(
-                    summary.reads["file"],
+                    summary.read("file").unwrap(),
                     ReadActivity {
                         count: if second { 2 } else { 1 },
                         turn: if second { 2 } else { 1 },
@@ -252,7 +272,7 @@ mod tests {
                     }
                 );
             } else {
-                assert!(summary.reads.is_empty());
+                assert_eq!(summary.read("file"), None);
             }
         }
         let empty = Transcript::default();
@@ -295,9 +315,8 @@ mod tests {
             );
         }
         let summary = summarize_with(&transcript, now, &mut memo);
-        assert_eq!(summary.reads["file"].count, 2);
-        assert_eq!(summary.reads["file"].lines, Some((8, 9)));
-        assert_eq!(summary.reads["file"].seq, 5);
+        let read = summary.read("file").unwrap();
+        assert_eq!((read.count, read.lines, read.seq), (2, Some((8, 9)), 5));
     }
 
     #[test]
@@ -312,6 +331,50 @@ mod tests {
         add(&mut reads, &b, 1, "/workspace");
         assert_eq!(reads["file"].count, 2);
         assert_eq!(reads["file"].lines, Some((8, 9)));
+    }
+
+    /// a summary keeps a running turn's reads apart and joins them on
+    /// lookup: that must count as adding every read in turn does.
+    #[test]
+    fn joined_reads_count_as_reads_added_in_turn() {
+        // (seq, seconds, start line): ties in both, and either order.
+        let reads = [
+            (5, 0, 1),
+            (4, 1, 2),
+            (5, 0, 3),
+            (6, 0, 4),
+            (6, 0, 5),
+            (2, 9, 6),
+        ];
+        let reads = reads.map(|(seq, seconds, line)| {
+            let mut read = tool(
+                "file",
+                json!({"read":{"path":"file","start":line,"end":line}}),
+            );
+            let result = read.result.as_mut().unwrap();
+            result.seq = seq;
+            result.time += chrono::Duration::seconds(seconds);
+            read
+        });
+        for order in [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0], [3, 0, 4, 2, 5, 1]] {
+            let mut all = HashMap::new();
+            for (turn, &read) in order.iter().enumerate() {
+                add(&mut all, &reads[read], turn, "/workspace");
+            }
+            for split in 1..order.len() {
+                let (mut finished, mut running) = (HashMap::new(), HashMap::new());
+                for (turn, &read) in order.iter().enumerate() {
+                    let part = if turn < split {
+                        &mut finished
+                    } else {
+                        &mut running
+                    };
+                    add(part, &reads[read], turn, "/workspace");
+                }
+                let joined = finished["file"].then(running["file"]);
+                assert_eq!(joined, all["file"], "{order:?} split at {split}");
+            }
+        }
     }
 
     #[test]
@@ -344,5 +407,22 @@ mod tests {
         for path in ["./file", "/workspace/./file", "file"] {
             assert_eq!(relative(path, "/workspace"), Some("file".into()));
         }
+        for (path, cwd) in [
+            ("a//b/./c/", "/workspace"),
+            ("/work/space//a/b/c", "/work/./space/"),
+            ("/a/b/c", "/"),
+        ] {
+            assert_eq!(relative(path, cwd), Some("a/b/c".into()), "{path} {cwd}");
+        }
+        for (path, cwd) in [
+            ("/workspace/file", "workspace"),
+            ("/workspace/file", "/workspace/../workspace"),
+            ("/work", "/work/space"),
+            ("/workspacefile", "/workspace"),
+        ] {
+            assert_eq!(relative(path, cwd), None, "{path} {cwd}");
+        }
+        // a relative path never reads the workspace's.
+        assert_eq!(relative("file", "../odd"), Some("file".into()));
     }
 }

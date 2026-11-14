@@ -1829,11 +1829,12 @@ mod tests {
     fn a_graceful_stop_lets_the_group_clean_up() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
-        // the compound command's leader dies at once; its child traps.
+        // the compound command's leader dies at once; its child traps and
+        // takes a moment to clean up.
         let started = observation(&run(
             &tools,
             "shell",
-            json!({"command":"bash -c 'trap \"touch cleaned; exit 0\" TERM; touch ready; while :; do sleep 0.05; done'; echo after","yield_ms":0}),
+            json!({"command":"bash -c 'trap \"sleep 0.2; touch cleaned; exit 0\" TERM; touch ready; while :; do sleep 0.05; done'; echo after","yield_ms":0}),
         ));
         assert_eq!(started["running"], true);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1841,6 +1842,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the trap was never set");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let stopping = Instant::now();
         let stopped = observation(&run(
             &tools,
             "shell",
@@ -1851,6 +1853,8 @@ mod tests {
             directory.path().join("cleaned").exists(),
             "the trap never ran"
         );
+        // the stop ends with the group, not with the 2 s grace.
+        assert!(stopping.elapsed() < Duration::from_millis(1500));
     }
     #[cfg(target_os = "linux")]
     #[test]
@@ -2196,9 +2200,14 @@ mod tests {
             "shell",
             json!({"action":"run","command":"printf '%s:%s' \"$EV_TOOL_TEST\" \"$PWD\"","yield_ms":1000}),
         );
+        // bash sets $PWD from getcwd, which resolves a linked temp dir such
+        // as macOS's /var.
         assert_eq!(
             observation(&result)["output"],
-            format!("explicit:{}", directory.path().display())
+            format!(
+                "explicit:{}",
+                directory.path().canonicalize().unwrap().display()
+            )
         );
         assert_eq!(std::env::current_dir().unwrap(), before);
         assert!(std::env::var_os("EV_TOOL_TEST").is_none());

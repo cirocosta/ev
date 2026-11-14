@@ -42,19 +42,31 @@ impl Wrapping {
         self.style.clone()
     }
 
-    pub fn prepare(&mut self, buffer: &Buffer, style: &TextStyle, width: Pixels, window: &Window) {
+    pub fn prepare(
+        &mut self,
+        buffer: &mut Buffer,
+        style: &TextStyle,
+        width: Pixels,
+        window: &Window,
+    ) {
         let font_size = style.font_size.to_pixels(window.rem_size());
-        if self.revision != buffer.revision()
-            || self.style.as_ref() != Some(style)
-            || self.font_size != font_size
-            || self.width != width
+        let edited = buffer.take_edited_rows();
+        if self.style.as_ref() != Some(style) || self.font_size != font_size || self.width != width
         {
             self.entries.clear();
-            self.revision = buffer.revision();
             self.style = Some(style.clone());
             self.font_size = font_size;
             self.width = width;
+        } else if self.revision != buffer.revision() {
+            // a row's breaks follow only its own text: measuring every row
+            // in view again on each key cost editor.type some 300
+            // allocations.
+            match edited {
+                Some(rows) => self.entries.retain(|row, _| !rows.contains(row)),
+                None => self.entries.clear(),
+            }
         }
+        self.revision = buffer.revision();
     }
 
     pub fn retain(&mut self, visible: Range<usize>, cursor_row: usize) {
@@ -182,6 +194,89 @@ fn fit(
 
 #[cfg(test)]
 mod tests {
+    use super::{Buffer, Wrapping};
+    use ev_gui::{Window, px};
+
+    /// an edit of the buffer, or of the width it wraps at.
+    type Step = fn(&mut Buffer, &mut f32);
+
+    /// every row's breaks, measured to its end.
+    fn wraps(
+        wrapping: &mut Wrapping,
+        buffer: &Buffer,
+        window: &mut Window,
+    ) -> Vec<(Vec<(usize, usize)>, bool)> {
+        (0..buffer.rows())
+            .map(|row| {
+                wrapping.screen_for_byte(buffer, row, usize::MAX, window);
+                let breaks = &wrapping.entries[&row];
+                let starts = breaks.starts.iter().map(|s| (s.byte, s.column));
+                (starts.collect(), breaks.complete)
+            })
+            .collect()
+    }
+
+    #[ev_gui::test]
+    fn edits_keep_exactly_the_breaks_a_fresh_measure_gives(cx: &mut ev_gui::TestAppContext) {
+        let (_, cx) =
+            cx.add_window_view(|_, cx| super::super::FileEditor::new(String::new(), 1, cx));
+        cx.update(|window, _| {
+            let style = window.text_style();
+            let rows = [7, 30, 2, 45, 12, 60].map(|n| "abc\tdéf ".repeat(n));
+            let mut buffer = Buffer::new(rows.join("\n"));
+            let mut cached = Wrapping::default();
+            let steps: [(&str, Step); 9] = [
+                ("insert", |b, _| {
+                    let at = b.row_start(1) + 9;
+                    b.splice(at..at, &"xyz ".repeat(20));
+                }),
+                ("delete", |b, _| {
+                    let at = b.row_start(3);
+                    b.splice(at..at + 120, "");
+                }),
+                ("newline", |b, _| {
+                    let at = b.row_start(1) + 40;
+                    b.splice(at..at, "\n");
+                }),
+                ("join", |b, _| {
+                    let at = b.row_start(3) - 1;
+                    b.splice(at..at + 1, "");
+                }),
+                ("two edits, the later above", |b, _| {
+                    let at = b.row_start(4) + 3;
+                    b.splice(at..at, "longer ");
+                    let at = b.row_start(0) + 5;
+                    b.splice(at..at, "\nsplit ");
+                }),
+                ("two edits, the later below", |b, _| {
+                    let at = b.row_start(1) + 3;
+                    b.splice(at..at, "longer ");
+                    let at = b.row_start(4) + 5;
+                    b.splice(at..at, "\nsplit ");
+                }),
+                ("width", |_, width| *width = 160.),
+                ("undo", |b, _| b.undo(false)),
+                ("redo", |b, _| b.undo(true)),
+            ];
+            let mut width = 90.;
+            cached.prepare(&mut buffer, &style, px(width), window);
+            wraps(&mut cached, &buffer, window);
+            for (name, step) in steps {
+                step(&mut buffer, &mut width);
+                cached.prepare(&mut buffer, &style, px(width), window);
+                let mut fresh = Wrapping::default();
+                fresh.prepare(&mut buffer, &style, px(width), window);
+                let expected = wraps(&mut fresh, &buffer, window);
+                assert!(expected.iter().any(|(starts, _)| starts.len() > 1));
+                assert_eq!(
+                    wraps(&mut cached, &buffer, window),
+                    expected,
+                    "after {name}"
+                );
+            }
+        });
+    }
+
     #[ev_gui::test]
     fn opening_a_minified_line_only_measures_the_nearby_prefix(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =

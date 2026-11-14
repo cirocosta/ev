@@ -16,7 +16,7 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
         let mut view = crate::session::closed_view("machine", "session", cx);
         view.editor
             .update(cx, |e, cx| e.set_text("keep this draft", cx));
-        view.changing.open = true;
+        view.open_changes(cx);
         view
     });
     let (_, cx) = cx.add_window_view(|_, _| ChangesSession(view.clone()));
@@ -40,7 +40,7 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
     cx.update(|window, cx| window.draw(cx).clear());
     assert!(cx.debug_bounds("session-composer").is_some());
     view.read_with(cx, |v, cx| {
-        assert!(!v.changing.open);
+        assert!(!v.changing.open());
         assert_eq!(v.editor.read(cx).text(), "keep this draft");
     });
     cx.update(|window, cx| {
@@ -58,11 +58,11 @@ fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut ev_gui::TestAppContext
     let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
     view.update(cx, |v, cx| {
         v.strip.open = true;
-        v.changing.open = true;
+        v.open_changes(cx);
         assert!(v.close_overlay(cx));
-        assert!(!v.strip.open && v.changing.open, "the timeline is on top");
+        assert!(!v.strip.open && v.changing.open(), "the timeline is on top");
         assert!(v.close_overlay(cx));
-        assert!(!v.changing.open);
+        assert!(!v.changing.open());
         assert!(!v.close_overlay(cx), "nothing left to close");
     });
 }
@@ -72,9 +72,12 @@ fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut ev_gui::TestApp
     let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
     view.update(cx, |v, cx| {
         v.command(crate::commands::Command::Changes, None, cx);
-        assert!(v.changing.open && v.changing.focus_pending);
+        assert!(
+            v.changes_tab()
+                .is_some_and(|tab| tab.read(cx).focus_pending)
+        );
         v.command(crate::commands::Command::Changes, None, cx);
-        assert!(!v.changing.open);
+        assert!(!v.changing.open());
         v.command(crate::commands::Command::Fork, None, cx);
         assert_eq!(v.notice.as_deref(), Some("Nothing to fork from yet"));
         v.command(crate::commands::Command::Rename, None, cx);

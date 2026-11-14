@@ -1143,7 +1143,7 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
         assert!(cx.debug_bounds("composer-mode-indicator-Search").is_some());
     }
     view.update(cx, |view, cx| {
-        view.changing.open = true;
+        view.open_changes(cx);
         cx.notify();
     });
     cx.redraw();
@@ -1651,7 +1651,8 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     let (call, _wake) = view.update(cx, |view, cx| {
         let wake = view.stage_inline_child(cx);
-        view.changing.open = false;
+        // hidden without syncing, so the staged child stays followed.
+        view.changing.tab = None;
         let call = *view.children.keys().next().unwrap();
         let events = [
             json!({"type":"session","session":{"id":"child","cwd":"/w"}}),

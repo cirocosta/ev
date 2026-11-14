@@ -59,6 +59,8 @@ fn fixture() -> (PathBuf, Arc<Manager>, Arc<Background>, Arc<Store>, Model) {
     config.user_home = root.clone();
     config.memory = Some(memory.clone());
     config.runtime = Some(Arc::new(model.clone()));
+    // empty until a test writes a replacement there.
+    config.prompt_lab = Some(root.join("lab"));
     let manager = Arc::new(Manager::open(config).unwrap());
     let results = Arc::new(Results::new(root.join("results")));
     let background = Background::with_config(
@@ -92,6 +94,26 @@ fn finish(root: PathBuf, manager: Arc<Manager>, background: Arc<Background>) {
     drop(background);
     drop(manager);
     std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_prompt_lab_replaces_the_instructions() {
+    let (root, manager, background, memory, model) = fixture();
+    for text in [
+        "Run checks before committing.",
+        "the bench needs quiet",
+        "Releases were tagged manually.",
+        "Journals live under the state directory.",
+    ] {
+        add(&memory, text);
+    }
+    std::fs::create_dir(root.join("lab")).unwrap();
+    std::fs::write(root.join("lab/consolidate.txt"), "LAB-CONSOLIDATE").unwrap();
+    *model.reply.lock().unwrap() = "{}".into();
+    background.tick(&AtomicBool::new(false)).unwrap();
+    let requests = model.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].instructions, "LAB-CONSOLIDATE");
+    finish(root, manager, background);
 }
 #[test]
 fn a_run_records_what_its_model_call_spent() {

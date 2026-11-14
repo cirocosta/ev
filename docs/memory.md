@@ -37,7 +37,9 @@ ev never overwrites a fact. Every change appends a version that records
 the kind of change (`add`, `update`, `pin`, `unpin`, `move`, `forget`,
 `restore`, or `revert`), who made it, when, and an optional reason. "Who"
 is a session and tool call, a client, or the consolidation routine, plus
-the machine's name.
+the machine's name. The origins of the inputs and messages of a tool
+call's turn say whether a person asked; see [Session tools and peer
+mail](subagents.md#session-tools-and-peer-mail).
 
 ## Scopes
 

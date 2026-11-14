@@ -431,6 +431,7 @@ impl State {
                 cwd: change.cwd.clone(),
                 permissions: change.permissions.clone(),
                 status: change.status.clone(),
+                owns: change.owns.clone(),
                 ..Default::default()
             }),
             "update" => {

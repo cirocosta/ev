@@ -25,6 +25,11 @@ pub(crate) struct ToolCache {
     /// out once: every layout of open turns asks again.
     pub(super) diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
     raw_focus: RefCell<FxHashMap<Key, ev_gui::FocusHandle>>,
+    /// The activity sections of the turns rows showed, kept across
+    /// layouts; each layout checks a turn's before it reuses them.
+    pub(super) sections: RefCell<super::activity::SectionMap>,
+    /// The entry the last layout started at and how many rows it had.
+    pub(super) rows: std::cell::Cell<(usize, usize)>,
 }
 
 impl ToolCache {
@@ -78,7 +83,18 @@ impl ToolCache {
             .retain(|(key, _), _| keep(key));
     }
 
+    /// Drops the sections of the turns of the children `keep` rejects, by
+    /// their call, None for this session's own; a section is not a call's,
+    /// so the per-call `retain` leaves them.
+    pub(in crate::session) fn retain_sections(
+        &self,
+        keep: impl Fn(Option<(usize, usize)>) -> bool,
+    ) {
+        self.sections.borrow_mut().retain(keep);
+    }
+
     pub(in crate::session) fn clear(&self) {
+        self.sections.borrow_mut().clear();
         self.failures.borrow_mut().clear();
         self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();

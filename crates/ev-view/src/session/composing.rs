@@ -251,8 +251,11 @@ impl SessionView {
             attachments,
             voice: None,
             resume: None,
+            turn: None,
             implementation: None,
             compact: false,
+            // a person typed it; only the server marks other writers.
+            from: String::new(),
         };
         self.sending.push(input.clone());
         self.submitting = Some(revision);

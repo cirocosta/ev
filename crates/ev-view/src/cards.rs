@@ -1762,16 +1762,37 @@ pub fn activity(
     .into_any_element()
 }
 
-/// layout follows all metadata displayed by the shared group header.
-pub(crate) fn group_summary_shape(calls: &[&ToolCallItem]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hash = std::hash::DefaultHasher::new();
-    group_summary::label(calls).hash(&mut hash);
-    group_summary::tally(calls).hash(&mut hash);
-    tools::group_changes(calls).hash(&mut hash);
-    tools::group_tests(calls).hash(&mut hash);
-    tools::timing::group(calls).hash(&mut hash);
-    hash.finish()
+/// layout follows all metadata displayed by the shared group header: this
+/// takes the group's calls one at a time and hashes what the header says
+/// of them, so that a layout walks a section without collecting it.
+#[derive(Default)]
+pub(crate) struct GroupShape {
+    summary: group_summary::Facts,
+    changes: (u64, u64),
+    tests: Option<(u64, u64)>,
+    timing: tools::timing::Group,
+}
+
+impl GroupShape {
+    pub(crate) fn add(&mut self, call: &ToolCallItem) {
+        self.summary.add(call);
+        let (added, removed) = tools::changes(&call.call, call.result.as_ref());
+        self.changes = (self.changes.0 + added, self.changes.1 + removed);
+        if let Some((tests, failed)) = tools::group_tests(&[call]) {
+            let (t, f) = self.tests.unwrap_or_default();
+            self.tests = Some((t + tests, f + failed));
+        }
+        self.timing.add(call);
+    }
+}
+
+impl std::hash::Hash for GroupShape {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.summary.hash(state);
+        self.changes.hash(state);
+        self.tests.hash(state);
+        self.timing.shown().hash(state);
+    }
 }
 
 fn timing(text: Option<String>) -> Option<Div> {

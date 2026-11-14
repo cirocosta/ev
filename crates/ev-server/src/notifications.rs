@@ -313,6 +313,7 @@ fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
                 id: request.key.clone(),
                 text: action.text.clone(),
                 mode: "queue".into(),
+                from: ev_protocol::INPUT_FROM_NOTIFICATION.into(),
                 ..Input::default()
             },
         )?,

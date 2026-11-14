@@ -1,12 +1,14 @@
 use crate::{
     Config, Entry, MAX_ARGUMENTS, Result, check_cancel, err,
+    idle::{Kept, POOL, Pool},
     transport::{Connection, Failure},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Instant,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -62,15 +64,20 @@ struct Peer {
     last: Option<String>,
     tools: Option<Catalog>,
 }
-struct Catalog {
+pub(crate) struct Catalog {
     tools: BTreeMap<String, ToolDefinition>,
     /// Listed tools a model request could not carry, and why.
     skipped: BTreeMap<String, String>,
 }
 
 /// A session's native turns own this manager in turn. Creation performs no
-/// disk or network work.
+/// disk or network work. Between turns its started servers wait in a
+/// pool, which stops them once idle; a turn takes a server back at its
+/// first use, if its definition and trust did not change.
 pub struct Manager {
+    /// Names this manager's servers in the pool.
+    id: u64,
+    pool: &'static Pool,
     config: Config,
     environment: BTreeMap<String, String>,
     peers: BTreeMap<String, Peer>,
@@ -85,7 +92,17 @@ pub struct Manager {
 }
 impl Manager {
     pub fn new(config: Config, environment: BTreeMap<String, String>) -> Self {
+        Self::with_pool(config, environment, &POOL)
+    }
+    fn with_pool(
+        config: Config,
+        environment: BTreeMap<String, String>,
+        pool: &'static Pool,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            pool,
             config,
             environment,
             peers: BTreeMap::new(),
@@ -128,6 +145,12 @@ impl Manager {
             }
             Ok(())
         })();
+        // a kept server whose definition or trust changed, or that is
+        // gone, stops; the others wait in the pool for their next use.
+        let peers = &self.peers;
+        self.pool.retain(self.id, |kept| {
+            result.is_ok() && peers.get(&kept.name).is_some_and(|p| same(&p.entry, kept))
+        });
         if let Err(error) = &result {
             self.problem = Some(error.to_string());
         }
@@ -137,13 +160,28 @@ impl Manager {
         let loaded = self.load();
         !self.closed && (!self.peers.is_empty() || loaded.is_err())
     }
-    fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<()> {
+    /// Connect to server `name` if it is not, and list its tools if they
+    /// are unknown or changed; returns whether it listed them.
+    fn ready(&mut self, name: &str, cancel: &AtomicBool) -> Result<bool> {
         check_cancel(cancel)?;
         let peer = self
             .peers
             .get_mut(name)
             .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
         self.config.revalidate(&peer.entry)?;
+        if !peer.attempted
+            && let Some(kept) = self.pool.take(self.id, name)
+        {
+            if same(&peer.entry, &kept.entry) {
+                peer.attempted = true;
+                peer.connection = Some(kept.connection);
+                // an HTTP server cannot say its list changed, so each
+                // turn lists it once again.
+                peer.tools = kept.tools.filter(|_| peer.entry.transport != "http");
+            } else {
+                self.pool.retire(self.id, kept.connection);
+            }
+        }
         // a server that exited between calls ran nothing of the next one,
         // so starting it again repeats nothing; an uncertain call already
         // left a failure that keeps it closed this turn.
@@ -152,7 +190,9 @@ impl Manager {
             && peer.connection.as_mut().is_some_and(Connection::exited)
         {
             peer.revived = true;
-            peer.connection = None;
+            if let Some(dead) = peer.connection.take() {
+                self.pool.retire(self.id, dead);
+            }
             peer.tools = None;
             peer.attempted = false;
         }
@@ -181,12 +221,15 @@ impl Manager {
             .as_mut()
             .ok_or_else(|| err("MCP connection unavailable"))?;
         connection.pending_notifications(cancel)?;
-        if peer.tools.is_none() || connection.dirty {
+        let listing = peer.tools.is_none() || connection.dirty;
+        if listing {
             connection.dirty = false;
+            // a failed listing leaves no list the server said is stale.
+            peer.tools = None;
             peer.tools = Some(catalog(connection, &peer.entry, cancel)?);
         }
         peer.last = None;
-        Ok(())
+        Ok(listing)
     }
     pub fn search(&mut self, query: &str, cancel: &AtomicBool) -> Result<Vec<Match>> {
         check_cancel(cancel)?;
@@ -320,7 +363,7 @@ impl Manager {
             .ok_or_else(|| err("MCP tool was not advertised; select it for the next request"))?
             .clone();
         self.load()?;
-        self.ready(&selected.entry.name, cancel)?;
+        let listed = self.ready(&selected.entry.name, cancel)?;
         self.config.revalidate(&selected.entry)?;
         let peer = self
             .peers
@@ -328,11 +371,19 @@ impl Manager {
             .expect("selected peer");
         let connection = peer.connection.as_mut().expect("ready connection");
         let server = &selected.entry.name;
-        let listed = catalog(connection, &peer.entry, cancel)
-            .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
-        let valid = listed.tools.get(&selected.remote) == Some(&selected.spec);
-        peer.tools = Some(listed);
-        if !valid {
+        let offers = |tools: &Option<Catalog>| {
+            tools.as_ref().and_then(|c| c.tools.get(&selected.remote)) == Some(&selected.spec)
+        };
+        // a stdio list stays until the server says it changed, and a call
+        // that finds its tool missing or different lists again to be
+        // sure. an HTTP server has no channel here to say so, and its
+        // calls list first as before.
+        if !listed && (peer.entry.transport == "http" || !offers(&peer.tools)) {
+            let listed = catalog(connection, &peer.entry, cancel)
+                .map_err(|e| err(format!("MCP server {server}: {e}; the call was not sent")))?;
+            peer.tools = Some(listed);
+        }
+        if !offers(&peer.tools) {
             return Err(err(format!(
                 "MCP server {server}: tool schema changed; inspect configuration and reselect the tool",
             )));
@@ -357,7 +408,9 @@ impl Manager {
                 "MCP server {server}: call failed: {reason}; outcome may be unknown, do not blindly repeat"
             ),
         };
-        peer.connection.take();
+        if let Some(closed) = peer.connection.take() {
+            self.pool.retire(self.id, closed);
+        }
         peer.failure = Some(format!(
             "MCP server {server}: connection closed after an earlier call failed; ev connects again next turn"
         ));
@@ -409,24 +462,42 @@ impl Manager {
         check_cancel(cancel)?;
         Ok(self.health())
     }
+    /// Stop every server of this manager before returning, and forget
+    /// the selections.
     pub fn close(&mut self) {
-        self.pause();
+        self.closed = true;
+        let connections = std::mem::take(&mut self.peers)
+            .into_values()
+            .filter_map(|p| p.connection)
+            .collect();
+        self.pool.close(self.id, connections);
         self.pending.clear();
         self.active.clear();
     }
-    /// End a turn: drop the connections and refuse calls until `renew`,
-    /// but keep the tools selected so far.
+    /// End a turn: refuse calls until `renew`, keep the tools selected so
+    /// far, and leave the started servers in the pool, which stops them
+    /// once idle for [`crate::idle::IDLE`]. Nothing waits here.
     pub fn pause(&mut self) {
         self.closed = true;
-        // signal every server first so they exit together, not one by one.
-        for connection in self
-            .peers
-            .values_mut()
-            .filter_map(|p| p.connection.as_mut())
-        {
-            connection.terminate();
+        for peer in std::mem::take(&mut self.peers).into_values() {
+            let Some(connection) = peer.connection else {
+                continue;
+            };
+            // a failed server connects again next turn, as its error says.
+            if peer.failure.is_some() {
+                self.pool.retire(self.id, connection);
+                continue;
+            }
+            self.pool.park(
+                self.id,
+                Kept {
+                    entry: peer.entry,
+                    connection,
+                    tools: peer.tools,
+                    used: Instant::now(),
+                },
+            );
         }
-        self.peers.clear();
     }
     /// Start the next turn: read the configuration again, and offer the
     /// tools selected so far while their servers stay usable. A model
@@ -443,6 +514,10 @@ impl Drop for Manager {
     fn drop(&mut self) {
         self.close();
     }
+}
+/// Whether a kept server still serves `entry`: what revalidation compares.
+fn same(entry: &Entry, kept: &Entry) -> bool {
+    entry.name == kept.name && entry.source == kept.source && entry.fingerprint == kept.fingerprint
 }
 fn catalog(connection: &mut Connection, entry: &Entry, cancel: &AtomicBool) -> Result<Catalog> {
     let mut tools = BTreeMap::new();
@@ -973,6 +1048,287 @@ done
         let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
         assert!(error.to_string().contains("closed"), "{error}");
     }
+    /// The stdio fixture, noting each start's pid in `pids` and each
+    /// listing in `lists`.
+    fn counted_server(dir: &std::path::Path) -> crate::Server {
+        let server = stdio_server(dir);
+        let script = dir.join("server.sh");
+        let body = fs::read_to_string(&script).unwrap().replace(
+            "*'\"method\":\"tools/list\"'*) printf",
+            &format!(
+                "*'\"method\":\"tools/list\"'*) echo >> '{}'; printf",
+                dir.join("lists").display()
+            ),
+        );
+        assert!(body.contains("lists"));
+        let pids = dir.join("pids");
+        fs::write(&script, format!("echo $$ >> '{}'\n{body}", pids.display())).unwrap();
+        server
+    }
+    fn lines(path: &std::path::Path) -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+    fn alive(pid: &str) -> bool {
+        let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+        nix::sys::signal::kill(pid, None).is_ok()
+    }
+    /// A pool of the test's own, so expiring it touches no other test.
+    fn own_pool() -> &'static Pool {
+        Box::leak(Box::new(Pool::new()))
+    }
+    #[test]
+    fn a_server_started_in_one_turn_serves_the_next_unlisted() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        for _ in 0..2 {
+            assert_eq!(
+                manager.call(&spec.name, &json!({}), &off).unwrap().text,
+                "observed"
+            );
+        }
+        let start = Instant::now();
+        manager.pause();
+        assert!(start.elapsed() < Duration::from_millis(20));
+        let pids = lines(&dir.path().join("pids"));
+        assert_eq!(pids.len(), 1);
+        assert!(alive(&pids[0]), "the turn's end stopped the server");
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")), pids);
+        // the selection listed it; the calls reused that list.
+        assert_eq!(lines(&dir.path().join("lists")).len(), 1);
+        manager.close();
+        assert!(!alive(&pids[0]));
+    }
+    #[test]
+    fn a_kept_server_stops_once_idle_and_starts_again_on_next_use() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), pool);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        let before = Instant::now();
+        manager.pause();
+        let ended = Instant::now();
+        // the clock is the test's: short of the idle time, then past it.
+        assert!(pool.expire(before).is_empty());
+        let expired = pool.expire(ended + crate::idle::IDLE);
+        assert_eq!(expired.len(), 1);
+        drop(expired);
+        let pids = lines(&dir.path().join("pids"));
+        assert!(!alive(&pids[0]));
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn past_the_cap_the_server_idle_longest_stops_first() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        for index in 0..crate::idle::MAX_IDLE {
+            config.save(&format!("s{index}"), server.clone()).unwrap();
+        }
+        let (other_dir, other) = fixture();
+        other.save("late", stdio_server(other_dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut full = Manager::with_pool(config, BTreeMap::new(), pool);
+        let mut late = Manager::with_pool(other, BTreeMap::new(), pool);
+        assert_eq!(
+            full.search("echo", &off).unwrap().len(),
+            crate::idle::MAX_IDLE
+        );
+        full.pause();
+        late.search("echo", &off).unwrap();
+        late.pause();
+        // the turn parked s0 first.
+        assert!(pool.take(full.id, "s0").is_none(), "s0 was kept");
+        for index in 1..crate::idle::MAX_IDLE {
+            assert!(pool.take(full.id, &format!("s{index}")).is_some());
+        }
+        assert!(pool.take(late.id, "late").is_some());
+    }
+    #[test]
+    fn a_kept_server_that_died_while_idle_starts_again_on_next_use() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.pause();
+        let pids = lines(&dir.path().join("pids"));
+        let pid = nix::unistd::Pid::from_raw(pids[0].parse().unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn a_changed_definition_retires_the_kept_server_without_waiting() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // a server that ignores the polite signal takes the whole grace period.
+        let body = fs::read_to_string(&script).unwrap();
+        fs::write(&script, format!("trap '' TERM\n{body}")).unwrap();
+        config.save("local", server.clone()).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config.clone(), BTreeMap::new(), own_pool());
+        manager.select("local", "echo", &off).unwrap();
+        manager.pause();
+        let old = lines(&dir.path().join("pids")).remove(0);
+        let mut changed = server;
+        changed.env.insert("CHANGED".into(), "1".into());
+        config.save("local", changed).unwrap();
+        manager.renew();
+        assert!(manager.available());
+        // the next turn did not wait for the old server to exit.
+        assert!(alive(&old));
+        manager.select("local", "echo", &off).unwrap();
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(&old) {
+            assert!(Instant::now() < until, "the old server was not stopped");
+            thread::sleep(Duration::from_millis(5));
+        }
+        manager.close();
+    }
+    #[test]
+    fn a_failed_listing_after_a_change_does_not_leave_the_old_list() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // at its first call the tool changes, and the first listing after
+        // that gets no reply.
+        let body = fs::read_to_string(&script).unwrap()
+            .replace(
+                "*'\"method\":\"tools/call\"'*) printf",
+                r#"*'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1; printf"#,
+            )
+            .replace(
+                "*'\"method\":\"tools/list\"'*) echo >> ",
+                "*'\"method\":\"tools/list\"'*) if [ -n \"$changed\" ] && [ -z \"$hung\" ]; then hung=1; echo >> lists.hung; continue; fi; echo >> ",
+            )
+            .replace("Echo useful text", r#"Echo '"${changed:+changed }"'text"#);
+        assert!(body.contains("hung=1"));
+        fs::write(&script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        // the server said its list changed before this reply.
+        manager.call(&spec.name, &json!({}), &off).unwrap();
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        // the list the server said changed is not trusted for the next call.
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("schema changed"), "{error}");
+        manager.close();
+    }
+    #[test]
+    fn close_waits_for_a_server_the_pool_is_still_stopping() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // it takes the whole grace period, and then SIGKILL.
+        let body = fs::read_to_string(&script).unwrap();
+        fs::write(&script, format!("trap '' TERM\n{body}")).unwrap();
+        config.save("local", server.clone()).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config.clone(), BTreeMap::new(), own_pool());
+        manager.select("local", "echo", &off).unwrap();
+        manager.pause();
+        let old = lines(&dir.path().join("pids")).remove(0);
+        let mut changed = server;
+        changed.env.insert("CHANGED".into(), "1".into());
+        config.save("local", changed).unwrap();
+        manager.renew();
+        // the changed server goes to the pool's thread to stop.
+        assert!(manager.available());
+        manager.close();
+        assert!(!alive(&old), "close returned before its server stopped");
+    }
+    #[test]
+    fn a_turn_that_uses_no_mcp_leaves_kept_servers_to_expire() {
+        let (dir, config) = fixture();
+        config.save("local", counted_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let pool = own_pool();
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), pool);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        manager.pause();
+        let ended = Instant::now();
+        // the next turn builds its model requests and calls nothing.
+        manager.renew();
+        assert!(manager.available());
+        assert_eq!(manager.definitions().len(), 1);
+        // while that turn runs, the server's idle time passes.
+        let expired = pool.expire(ended + crate::idle::IDLE);
+        assert_eq!(expired.len(), 1, "a turn that used no MCP kept the server");
+        drop(expired);
+        manager.pause();
+        manager.renew();
+        assert_eq!(
+            manager.call(&spec.name, &json!({}), &off).unwrap().text,
+            "observed"
+        );
+        assert_eq!(lines(&dir.path().join("pids")).len(), 2);
+        manager.close();
+    }
+    #[test]
+    fn a_cached_list_is_listed_again_when_the_server_says_it_changed() {
+        let (dir, config) = fixture();
+        let server = counted_server(dir.path());
+        let script = dir.path().join("server.sh");
+        // at its first call, the server changes the tool and says so.
+        let body = fs::read_to_string(&script).unwrap()
+            .replace(
+                "*'\"method\":\"tools/call\"'*) printf",
+                r#"*'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'; changed=1; printf"#,
+            )
+            .replace("Echo useful text", r#"Echo '"${changed:+changed }"'text"#);
+        assert!(body.contains("changed=1"));
+        fs::write(&script, body).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::with_pool(config, BTreeMap::new(), own_pool());
+        let spec = manager.select("local", "echo", &off).unwrap();
+        manager.definitions();
+        // the server said its list changed before this reply.
+        manager.call(&spec.name, &json!({}), &off).unwrap();
+        assert_eq!(lines(&dir.path().join("lists")).len(), 1);
+        let error = manager.call(&spec.name, &json!({}), &off).unwrap_err();
+        assert!(error.to_string().contains("schema changed"), "{error}");
+        assert_eq!(lines(&dir.path().join("lists")).len(), 2);
+        let spec = manager.select("local", "echo", &off).unwrap();
+        assert_eq!(spec.description, "Echo changed text");
+        manager.close();
+    }
     #[test]
     fn an_expired_http_session_is_initialized_again_for_the_listing() {
         let (_dir, config) = fixture();
@@ -1274,7 +1630,7 @@ done
         assert!(start.elapsed() < Duration::from_secs(1));
     }
     #[test]
-    fn pause_stops_servers_together_and_reaps_them() {
+    fn close_stops_servers_together_and_reaps_them() {
         let (dir, config) = fixture();
         let server = stdio_server(dir.path());
         let script = dir.path().join("server.sh");
@@ -1292,8 +1648,13 @@ done
                 .len(),
             8
         );
-        let start = Instant::now();
+        // servers kept between turns stop together too.
         manager.pause();
+        manager.renew();
+        assert!(manager.available());
+        manager.pause();
+        let start = Instant::now();
+        manager.close();
         let elapsed = start.elapsed();
         // one grace period for all, not one each.
         assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
@@ -1810,7 +2171,7 @@ done
         (address, seen)
     }
     #[test]
-    fn pause_ends_http_sessions_within_a_shared_bound() {
+    fn close_ends_http_sessions_within_a_shared_bound() {
         let (_dir, config) = fixture();
         let (quick, quick_seen) = session_server("quick", false);
         let (stuck, stuck_seen) = session_server("stuck", true);
@@ -1834,8 +2195,17 @@ done
                 .len(),
             3
         );
-        let start = Instant::now();
+        // a turn's end keeps them.
         manager.pause();
+        assert!(
+            quick_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| !r.starts_with("DELETE"))
+        );
+        let start = Instant::now();
+        manager.close();
         let elapsed = start.elapsed();
         // both stuck sessions share one bound rather than adding up.
         assert!(elapsed < Duration::from_millis(1800), "{elapsed:?}");

@@ -173,6 +173,10 @@ impl SessionView {
 
     /// What comments and the composer add to a row's shape.
     pub(super) fn comment_shape(&self, row: Row) -> u64 {
+        // every row of a layout asks, and most sessions have no comments.
+        if self.reviewing.composing.is_none() && self.reviewing.placement.is_empty() {
+            return 0;
+        }
         let Some(key) = row_key(row) else { return 0 };
         let composing = self
             .reviewing
@@ -272,6 +276,10 @@ impl SessionView {
         self.reviewing
             .comment_editor
             .update(cx, |editor, cx| editor.set_text(text, cx));
+        // the box is the conversation's, which a Changes tab may cover.
+        if self.presentation.managed && self.presentation.focus == super::pane::Focus::Changes {
+            cx.emit(super::PresentComment);
+        }
         self.focus_box(window, cx);
         self.relayout(false);
         cx.notify();
@@ -889,7 +897,7 @@ mod tests {
                 .collect();
             view.apply(batch, cx);
             view.replayed = true;
-            view.changing.open = true;
+            view.open_changes(cx);
             view
         });
         let spot = Spot {
@@ -919,7 +927,7 @@ mod tests {
         draw_comment(cx);
         assert!(cx.debug_bounds("comment-composer").is_some());
         view.update(cx, |view, cx| {
-            assert!(view.changing.open);
+            assert!(view.changing.open());
             assert_eq!(view.reviewing.composing.as_ref().unwrap().from, Some(12));
             view.add_comment(cx);
             assert_eq!(view.draft_count(), 1);
@@ -931,9 +939,15 @@ mod tests {
         });
         draw_comment(cx);
         cx.update(|window, cx| {
-            view.read_with(cx, |view, _| {
-                assert!(view.changing.open);
-                assert!(view.changing.focus.is_focused(window));
+            view.read_with(cx, |view, cx| {
+                assert!(view.changing.open());
+                assert!(
+                    view.changes_tab()
+                        .unwrap()
+                        .read(cx)
+                        .focus
+                        .is_focused(window)
+                );
             });
         });
     }

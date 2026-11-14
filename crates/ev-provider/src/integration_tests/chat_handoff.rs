@@ -101,6 +101,50 @@ fn run(
     (result, progress, fixture.finish())
 }
 #[test]
+fn a_call_reports_the_cache_counts_of_the_attempt_that_answered() {
+    let reported = |response: &Response| response.stats.cache.map(|cache| cache.reported);
+    // the first attempt counted cached input and broke off; the second
+    // answered without a count.
+    let cut = metered() + &delta(json!({"reasoning":"started"}), Value::Null);
+    let (result, _, requests) = run(vec![(200, cut), (200, finish())], false);
+    let response = result.unwrap();
+    assert_eq!((requests.len(), response.stats.retries), (2, 1));
+    // the usage sums both attempts; the report is of the answer alone.
+    assert_eq!(response.usage.cached_input_tokens, 4);
+    assert_eq!(reported(&response), Some(CacheReported::default()));
+    let (result, _, _) = run(vec![(200, metered() + &finish())], false);
+    assert_eq!(
+        reported(&result.unwrap()),
+        Some(CacheReported {
+            read: true,
+            write: false
+        })
+    );
+}
+#[test]
+fn a_usage_without_counts_after_one_with_them_keeps_what_was_reported() {
+    // explicit zeros, then a final usage of the same answer without them.
+    let counted = event(
+        json!({"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":null}],
+        "usage":{"prompt_tokens":17,"completion_tokens":9,
+            "prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}),
+    );
+    let last = event(
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":17,"completion_tokens":9}}),
+    );
+    let (result, _, requests) = run(vec![(200, counted + &last + "data: [DONE]\n\n")], false);
+    let response = result.unwrap();
+    assert_eq!((requests.len(), response.stats.retries), (1, 0));
+    assert_eq!(
+        response.stats.cache.map(|cache| cache.reported),
+        Some(CacheReported {
+            read: true,
+            write: true
+        })
+    );
+}
+#[test]
 fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     let fixture = Fixture::new(vec![
         (503, json!({"error":{"message":"busy"}}).to_string()),

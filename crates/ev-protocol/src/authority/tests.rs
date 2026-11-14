@@ -354,6 +354,67 @@ fn a_delegation_result_is_retained_clipped_for_the_model() {
 }
 
 #[test]
+fn a_delegation_result_names_the_owned_items_its_report_skips() {
+    let mut s = state();
+    let parent = "a".repeat(32);
+    start(&mut s);
+    // the model's copy of a delivery of `report`, from a child that owns
+    // `owns`, and the delivery the journal holds.
+    let mut read = |call: &str, owns: Value, report: &str| {
+        let child = crate::child_id(&parent, call);
+        let mut intent = json!({"action":"start","child":child,"call":call,"task":"work","permissions":"ask","status":"starting"});
+        if !owns.is_null() {
+            intent["owns"] = owns;
+        }
+        apply(&mut s, "delegation", "delegation", intent);
+        apply(
+            &mut s,
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":report}),
+        );
+        let delivery = format!("Subagent {child} on this machine (done):\n{report}");
+        apply(
+            &mut s,
+            "message",
+            "message",
+            json!({"role":"user","delegation":child,"text":delivery}),
+        );
+        (s.messages().last().unwrap().text.clone(), delivery)
+    };
+    let owns = json!(["question A", "question B"]);
+    let covered = "question A: done, it holds\nquestion B: partial, one case left";
+    let (model, delivery) = read("covered", owns.clone(), covered);
+    assert_eq!(model, delivery);
+    let (model, delivery) = read("skipped", owns.clone(), "question B: done");
+    assert_eq!(
+        model,
+        format!("{delivery}\n\n[owned items the report does not mention: \"question A\"]")
+    );
+    // the check is an exact match on the item's text.
+    let (model, delivery) = read("unlike", owns, "Question a: done\nquestion: done");
+    assert_eq!(
+        model,
+        format!(
+            "{delivery}\n\n[owned items the report does not mention: \"question A\", \"question B\"]"
+        )
+    );
+    // a child that owns nothing is read as before.
+    let (model, delivery) = read("unscoped", Value::Null, "anything");
+    assert_eq!(model, delivery);
+    // the line follows a clipped report too, and the stored state keeps
+    // the items it was started with.
+    let long = format!("question A: done\n{}", "x".repeat(9000));
+    let (model, _) = read("long", json!(["question A", "question C"]), &long);
+    assert!(
+        model.ends_with("after 8192]\n\n[owned items the report does not mention: \"question C\"]"),
+        "{model}"
+    );
+    let owned = &s.view.delegations.last().unwrap().owns;
+    assert_eq!(owned, &["question A", "question C"]);
+}
+
+#[test]
 fn model_history_retains_phase_and_opaque_replay() {
     let mut s = state();
     start(&mut s);

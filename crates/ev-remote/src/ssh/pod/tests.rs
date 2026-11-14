@@ -50,10 +50,16 @@ HOME="$d/home" PATH="$d/bin:$PATH" exec sh -c "$*"
                 "#!/bin/sh\ncase $1 in -s) cat '{d}/os' 2>/dev/null || echo Linux ;; *) PATH=${{PATH#*:}} exec uname \"$@\" ;; esac\n"
             ),
         );
-        // macOS has neither setsid nor flock; a session of its own and the
-        // lock matter on Linux, where the tests that need them run.
+        // macOS has neither setsid nor flock. The lock matters on Linux,
+        // where the tests that need it run. A session of its own matters
+        // here too: this machine's commands run in the ssh's process group,
+        // which ev kills once ssh exits, so the shim leaves it through perl,
+        // which macOS ships.
         for (tool, shim) in [
-            ("setsid", "#!/bin/sh\nexec \"$@\"\n"),
+            (
+                "setsid",
+                "#!/bin/sh\nexec perl -MPOSIX -e 'defined POSIX::setsid() or do { exit 0 if fork; POSIX::setsid() }; exec @ARGV or die \"setsid: $!\\n\"' \"$@\"\n",
+            ),
             ("flock", "#!/bin/sh\nexit 0\n"),
         ] {
             let found = Command::new("sh")

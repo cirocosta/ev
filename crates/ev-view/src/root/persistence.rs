@@ -17,9 +17,9 @@ mod recovery_lifecycle_tests;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Snapshot {
-    workbench: Workbench,
+    pub(super) workbench: Workbench,
     #[cfg_attr(test, serde(serialize_with = "tests::stalling"))]
-    surfaces: Vec<(Key, LocalState)>,
+    pub(super) surfaces: Vec<(Key, LocalState)>,
 }
 
 #[derive(Default)]
@@ -148,7 +148,7 @@ impl Root {
         cx.notify();
     }
 
-    fn restore_record(&mut self, restored: Restored<Snapshot>, cx: &mut Context<Self>) {
+    pub(super) fn restore_record(&mut self, restored: Restored<Snapshot>, cx: &mut Context<Self>) {
         let Restored {
             mut state,
             mut drafts,
@@ -246,7 +246,8 @@ impl Root {
         {
             match surface {
                 super::workbench::Surface::Session(key) => self.select(&key, &client, cx),
-                super::workbench::Surface::Terminal { .. } => self.activate_surface(&surface, cx),
+                super::workbench::Surface::Terminal { .. }
+                | super::workbench::Surface::Changes { .. } => self.activate_surface(&surface, cx),
                 super::workbench::Surface::File { .. } => {}
             }
         }

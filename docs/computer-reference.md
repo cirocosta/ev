@@ -59,12 +59,32 @@ begin again from `windows`.
 `windows` and `wait_window` return rows with `window` (the handle),
 `app`, `title`, `title_truncated`, and `bounds` (`x`, `y`, `width`,
 `height`). The result also has `evicted_windows`, `complete`,
-`truncated`, and `reason`.
+`truncated`, and `reason`. A `windows` result also has `listing`, an id
+for the set of windows it read.
+
+Two instances of one application share `app` and often `title`. The
+row's `pid` (the owning process) and `app_path` tell them apart.
+`app_path` is the app bundle on macOS when the process has one, else its
+executable; on Linux it is the executable that `/proc/<pid>/exe` names,
+also after a rebuild replaced the file. On Linux, `pid` is the process
+that owns the window's accessibility bus connection. A row omits either
+field when the platform does not report it, and omits `app_path` when it
+exceeds 1024 bytes or is not UTF-8.
 
 A session keeps at most 256 handles. Listing a new window when the table
 is full evicts the oldest handle and names it in `evicted_windows`. A
-listing reads at most 256 windows. `match` on `wait_window` is `exact`
-(the default) or `contains`, which ignores case.
+listing reads at most 256 windows. `wait_window` returns the windows that
+satisfy every filter it was given. `match` on `wait_window` is `exact`
+(the default) or `contains`, which ignores case; it applies to `app`,
+`title`, and `app_path`. `pid` compares exactly.
+
+`newer_than` takes a `listing` id and keeps only windows that listing
+did not read, such as the window of an application launched after it.
+Every window the listing read counts, including rows that the output
+limit left out. A session keeps the last four listings. An unknown or
+older listing fails with `STALE_REF`, and so does every listing after a
+helper reset, because the new helper gives every window a new native
+identity.
 
 Physical actions in window space compare the window's current bounds
 with the bounds from the last listing. After a window moves or resizes,

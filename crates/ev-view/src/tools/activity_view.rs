@@ -258,26 +258,31 @@ pub fn group_tally(calls: &[&ToolCallItem]) -> String {
     }
 }
 
+/// The noun an activity count gives a tool's calls, singular and plural.
+pub fn activity_noun(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "shell" => ("command", "commands"),
+        "read_file" => ("file read", "files read"),
+        "write_file" | "edit_file" => ("edit", "edits"),
+        "machines" => ("machine lookup", "machine lookups"),
+        "glob_files" | "grep_files" => ("search", "searches"),
+        "subagent" => ("subagent", "subagents"),
+        "codemode" => ("program", "programs"),
+        "skill" => ("skill", "skills"),
+        "memory" => ("memory action", "memory actions"),
+        "browser" => ("browser action", "browser actions"),
+        "mcp_search" => ("tool search", "tool searches"),
+        "mcp_select_tool" => ("tool selection", "tool selections"),
+        name if name.starts_with("mcp__") => ("MCP call", "MCP calls"),
+        _ => ("tool call", "tool calls"),
+    }
+}
+
 /// Noun-based activity counts, ordered by first appearance.
 pub fn activity_tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let mut groups: Vec<((&str, &str), usize)> = Vec::new();
     for name in names {
-        let nouns = match name {
-            "shell" => ("command", "commands"),
-            "read_file" => ("file read", "files read"),
-            "write_file" | "edit_file" => ("edit", "edits"),
-            "machines" => ("machine lookup", "machine lookups"),
-            "glob_files" | "grep_files" => ("search", "searches"),
-            "subagent" => ("subagent", "subagents"),
-            "codemode" => ("program", "programs"),
-            "skill" => ("skill", "skills"),
-            "memory" => ("memory action", "memory actions"),
-            "browser" => ("browser action", "browser actions"),
-            "mcp_search" => ("tool search", "tool searches"),
-            "mcp_select_tool" => ("tool selection", "tool selections"),
-            name if name.starts_with("mcp__") => ("MCP call", "MCP calls"),
-            _ => ("tool call", "tool calls"),
-        };
+        let nouns = activity_noun(name);
         if let Some((_, n)) = groups.iter_mut().find(|(key, _)| *key == nouns) {
             *n += 1;
         } else {

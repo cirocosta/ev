@@ -6,16 +6,21 @@ use ev_voice::realtime::{Credentials, TokenSource};
 use crate::{Error, Result, app::no_words, args::Args, paths::Paths};
 
 struct Auth(ev_provider::dictation::Subscription);
-impl Auth {
-    fn new(paths: &Paths) -> Result<Self> {
-        ev_provider::dictation::Subscription::new(
-            paths.config.clone(),
-            paths.codex.clone(),
-            std::env::vars().collect(),
-        )
-        .map(Self)
-        .map_err(|error| Error::Message(error.to_string()))
-    }
+
+/// The engine the dictation role selects, with its credentials if it has any.
+fn engine(paths: &Paths) -> Result<ev_voice::dictate::Engine> {
+    let policy = ev_provider::dictation::Policy::new(
+        paths.config.clone(),
+        paths.codex.clone(),
+        std::env::vars().collect(),
+    )
+    .map_err(|error| Error::Message(error.to_string()))?;
+    Ok(match policy.engine() {
+        ev_provider::dictation::Engine::Codex => ev_voice::dictate::Engine::Codex {
+            auth: Arc::new(Auth(ev_provider::dictation::Subscription::new(policy))),
+            endpoint: None,
+        },
+    })
 }
 
 impl TokenSource for Auth {
@@ -42,8 +47,7 @@ pub fn run(input: &[String], paths: &Paths) -> Result<()> {
     no_words(&args)?;
     let config = ev_voice::dictate::Config {
         input: args.has("input").then(|| args.get("input").into()),
-        endpoint: None,
-        auth: Arc::new(Auth::new(paths)?),
+        engine: engine(paths)?,
     };
     ev_voice::dictate::run_stdio(config).map_err(|error| Error::Message(error.to_string()))
 }
@@ -69,9 +73,7 @@ mod tests {
         let (mut config, revision) = store.config().unwrap();
         config.defaults.dictation.enabled = false;
         store.save(&revision, config).unwrap();
-        let error = Auth::new(&paths)
-            .err()
-            .expect("disabled role must be refused");
+        let error = engine(&paths).err().expect("disabled role must be refused");
         assert!(error.to_string().contains("disabled"));
         assert!(!paths.codex.exists());
     }
@@ -80,14 +82,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let codex_home = root.path().join("absent-codex");
-        let auth = Auth(
-            ev_provider::dictation::Subscription::new(
-                home,
-                codex_home,
-                std::collections::BTreeMap::default(),
-            )
-            .unwrap(),
-        );
+        let policy = ev_provider::dictation::Policy::new(
+            home,
+            codex_home,
+            std::collections::BTreeMap::default(),
+        )
+        .unwrap();
+        let auth = Auth(ev_provider::dictation::Subscription::new(policy));
         let error = auth
             .credentials_cancellable(true, &AtomicBool::new(true))
             .err()

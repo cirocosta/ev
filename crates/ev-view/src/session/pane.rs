@@ -20,6 +20,7 @@ pub(super) enum Focus {
     None,
     Session,
     File,
+    Changes,
 }
 
 pub(super) struct Presentation {
@@ -92,6 +93,21 @@ impl SessionView {
         if self.presentation.focus != focus {
             self.presentation.focus = focus;
             self.files.focus = focused;
+            cx.notify();
+        }
+    }
+
+    /// The workbench focused this session's Changes tab, or another.
+    pub(crate) fn set_changes_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let focus = if focused {
+            Focus::Changes
+        } else if self.presentation.focus == Focus::Changes {
+            Focus::None
+        } else {
+            self.presentation.focus
+        };
+        if self.presentation.focus != focus {
+            self.presentation.focus = focus;
             cx.notify();
         }
     }

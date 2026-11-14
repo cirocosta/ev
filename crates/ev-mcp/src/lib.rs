@@ -1,5 +1,6 @@
 //! Lazy native MCP clients with execution-host trust and turn-owned resources.
 mod config;
+mod idle;
 mod oauth;
 mod runtime;
 mod transport;

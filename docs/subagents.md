@@ -101,9 +101,9 @@ blockers, and verification. A report of 8 KiB or less arrives whole.
 | `starting` | Recorded; the child is not confirmed running yet |
 | `running` | The child accepted the task |
 | `unreachable` | The server cannot reach the child or the tree's root right now; it keeps trying |
-| `done` | The task's turn finished |
+| `done` | The task's turn finished, also when a stop request ended it early |
 | `error` | The launch or the task's turn failed |
-| `interrupted` | The task was stopped, discarded, or the child closed first |
+| `interrupted` | The task's turn was interrupted, as by a stop that got no report; the task was discarded; or the child closed first |
 
 ## The `subagent` tool
 
@@ -114,12 +114,14 @@ are mutually exclusive, as are `task` and `sessions`.
 | --- | --- |
 | `task` | Start a child with this task: 1 to 32768 bytes |
 | `session` | With no `task`: wait for that child. With `action: "stop"`: stop it |
+| `now` | With `action: "stop"`: interrupt the child at once |
 | `sessions` | With no `task`: wait for any of these children |
 | `action` | `stop`, or `models` to list provider, model, and effort choices |
 | `machine` | Run the new child on another machine, or list that machine's models |
 | `cwd` | Working directory of the new child |
 | `provider`, `model`, `effort` | Model settings of the new child |
 | `max_active_subagents` | Change the tree's limit, with a new task only |
+| `owns`, `excludes` | With a new task: what the child must answer, and what it must leave alone; see [Give a task a scope](#give-a-task-a-scope) |
 
 A wait covers the children that `session` and `sessions` name together.
 A call with no `task`, no `action`, and neither of them waits on every
@@ -142,9 +144,103 @@ child reports that child's status. Children on this machine and on
 others are awaited alike. Several `subagent` calls in one model response
 start children that run in parallel.
 
-`stop` interrupts the child's current turn. Wait, stop, and results
-belong to the session that started the child. Another session, including
-a grandparent, gets "session is not an owned delegation".
+Wait, stop, and results belong to the session that started the child.
+Another session, including a grandparent, gets "session is not an owned
+delegation".
+
+### Give a task a scope
+
+A new task can name the questions or deliverables the child owns, in
+`owns`, and what it must leave alone, in `excludes`. Each is a list of at
+most 16 items; an item is one line of 1 to 200 bytes once trimmed. Any
+other call that names a non-empty list fails. The server adds the lists
+to the end of the task text, after the 32768-byte limit is checked, in a
+fixed form:
+
+```text
+TASK
+
+You own these items: answer each one, or say why not.
+- question A
+- question B
+Leave these alone:
+- question E
+Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.
+```
+
+The parent's journal records this text as the task, so a child on this
+machine and one on another receive the same bytes. A task without either
+list reaches the child unchanged.
+
+The server does not parse the report. When the child's result arrives,
+the model's copy of it ends with one more line if the stored report does
+not contain the exact text of an owned item:
+
+```text
+[owned items the report does not mention: "question A"]
+```
+
+The check is a case-sensitive substring match, nothing more. A short
+item such as `A` occurs in almost any report, so give each item a
+distinct phrase. A mention does not prove an answer, and an item that
+occurs only in the middle of a report over 64 KiB, which the parent
+stores without its middle, counts as missing. The journal's delivery
+stays as before, without the line, so a client of any version folds it.
+
+### Stop a child
+
+A stop asks the child for a report before it interrupts the child, so
+the parent keeps what the child found:
+
+1. The server sends the child one message, as steering input: "Stop
+   request from your parent session: stop now and start nothing new. End
+   this turn with a short report of what is done, what is not, and where
+   the work is." The child reads it at its next step, after the model
+   call or the tool call that runs now. Tool calls that it had asked for
+   and not started are skipped.
+2. The stop call waits until the child's turn ends, for 30 seconds at
+   most. The child's answer is its report. It reaches the parent like
+   any result: at a safe turn boundary, clipped to 8 KiB, with the
+   status `done`.
+3. If the turn has not ended after 30 seconds, the server interrupts it.
+   The delegation ends with the status `interrupted`, and the parent
+   receives only what the child had answered before.
+
+The 30 seconds cover a model call in flight and the call that writes
+the report. A child in a long command does not read the request in that
+time, and is interrupted.
+
+The parent records the request in its journal before it sends it. If
+the parent's server restarts during the 30 seconds, the stop call ends
+with the parent's turn, and there is no grace left to wait for. Once the
+server loads the parent again and reaches a child on another machine
+that it asked to stop, and whose task has not ended, it interrupts that
+child once. Like any stop of a child on another machine, the interrupt
+names the turn of the child's task, so a later turn that started in the
+child is left alone. If that interrupt fails, the server logs the error
+and does not try again. A child on the same machine needs no interrupt: the
+restart ended its turn.
+
+`now: true` skips the request and interrupts at once. Use it for a child
+that must not run another step. Interrupting the parent's turn during
+the wait ends the wait and interrupts the child too. The request is
+bound to the child's running turn: a turn that ends without reading it,
+for any reason, withdraws it, so it never starts a new turn in the
+child.
+
+The result of the stop call says which of these happened:
+
+| Result | Meaning |
+| --- | --- |
+| `its turn ended after the stop request` | The child's turn ended within the 30 seconds. Its report arrives as the delegation's result, with the status the result names. |
+| `sent no report within 30 s of the stop request; interrupted` | The child kept working and was interrupted |
+| `interrupted with this turn, before it reported` | The parent's turn was interrupted during the wait |
+| `interrupted at once` | The call gave `now: true`, or the child could not be sent the request |
+| `stop requested` | The child ran no turn to ask: it was idle, or its task had finished. Nothing is sent to it. |
+
+A child on another machine is stopped the same way. If its server
+refuses the request, as a server too old to bind input to a turn does,
+the child is interrupted at once.
 
 The tool is not offered in pod sessions or with providers that run their
 own tools; see [Session tools](tools.md).
@@ -200,9 +296,10 @@ the parent's turn ends and when you detach your client. After a server
 restart, a parent that loads again resumes following its unfinished
 children.
 
-Interrupting the parent's turn does not stop its children. It pauses the
-delegations: finished results are held and do not start a new turn until
-you send the parent its next input.
+Interrupting the parent's turn does not stop its children, except a
+child whose stop that turn waits on. It pauses the delegations: finished
+results are held and do not start a new turn until you send the parent
+its next input.
 
 The server refuses to close a session while one of its children is
 unfinished: "subagent ID is STATUS; wait for it, stop it through its
@@ -264,6 +361,15 @@ lets ev run the tools.
 | `session_context` | Shows the latest model request of this session: instructions, tools, messages |
 
 Lists and reads return 10 items by default and 20 at most.
+
+Each record that `session_read` returns, and each message of
+`session_context`, has an `origin` that says who wrote it. A person's
+input is `human`. Input that no person wrote is `parent`, a parent
+session's task or stop request; `plan`, the wrapper of an accepted plan;
+`voice`, a voice assistant's delegation; `goal`, a goal's resume or
+continuation prompt; or `notification`, the text of a notification
+action such as Retry. Input journaled before ev recorded this reads as
+`human`.
 
 Mail is the only way a session writes to another one. A message holds at
 most 8 KiB of text, plus up to five excerpts of records the sender read

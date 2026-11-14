@@ -428,6 +428,8 @@ session mutex must never be held across slow work.
 | A turn | One worker thread per running turn, started by `run_turn` in [runtime.rs](../crates/ev-session/src/runtime.rs). Parallel read-only tool calls use scoped threads of that worker. |
 | Periodic work | One thread named `ev-background`, started by `Background::start` in [background.rs](../crates/ev-session/src/background.rs). It wakes 15 to 30 seconds after each pass, a wait it draws each time so that servers started together do not pass together. A pass unloads idle sessions, resumes bug reports, and runs the routines that call a model outside a turn: session labels, memory consolidation, and goal audits. |
 | Memory sync between servers | A second thread, `ev-memory-sync`, started only when the server has durable memory and can discover peers. |
+| A running shell | Two threads, started by `Process::spawn_tracked` in [shell.rs](../crates/ev-tools/src/shell.rs): `ev-shell-output` reads the merged output and `ev-shell-wait` waits for the command to exit. Each sleeps until its event: output, the exit, or a stop, which wakes the reader through a pipe. A quiet shell costs no wakeups. |
+| A stdio MCP server | One thread, `ev-mcp-read`, started by `Process::spawn` in [transport.rs](../crates/ev-mcp/src/transport.rs). It sleeps until the server writes or the connection stops, and while its queue is full, until a call reads from it. A call waiting for a reply or for room in the server's input checks its cancel flag every 25 ms, because that flag has no wake. |
 
 Constructing a `Manager` starts no periodic work; `ev serve` calls
 `Background::start`. A test that needs one background pass calls

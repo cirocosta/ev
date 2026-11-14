@@ -419,7 +419,9 @@ fn a_finished_command_never_fails_for_its_encoded_size() {
         ("shell", r"\377", 1_000_000),
     ] {
         let _ = std::fs::remove_file(&ran);
-        let command = format!("touch ran; head -c {size} /dev/zero | tr '\\0' '{byte}'; exit 3");
+        // BSD tr in a UTF-8 locale writes \377 as the two-byte U+00FF.
+        let command =
+            format!("touch ran; head -c {size} /dev/zero | LC_ALL=C tr '\\0' '{byte}'; exit 3");
         let arguments = if tool == "shell" {
             json!({"command":command})
         } else {
@@ -621,7 +623,13 @@ fn a_file_tools_error_starts_with_the_file() {
         (
             call("write_file", json!({"path":"a/under","content":"x"})),
             "a/under",
-            "File exists",
+            // macOS looks up the entry's stored name first and finds `a` is
+            // no directory; Linux gets to creating the parent, which exists.
+            if cfg!(target_os = "macos") {
+                "Not a directory"
+            } else {
+                "File exists"
+            },
         ),
     ] {
         let result = tools.execute(&run, &off);

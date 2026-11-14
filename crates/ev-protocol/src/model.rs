@@ -146,6 +146,34 @@ impl Usage {
     }
 }
 
+/// Whether a provider's answer carried its prompt cache counts. `Usage`
+/// holds a count the answer left out as zero; this tells the two apart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheReported {
+    /// The answer counted the input read from the cache.
+    pub read: bool,
+    /// The answer counted the input written to the cache.
+    pub write: bool,
+}
+
+/// How a request marked its prompt cache breakpoints; a mode from a
+/// newer server reads as `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Breakpoints {
+    /// The connection asks for none: its provider caches without them,
+    /// or not at all.
+    Unmarked,
+    /// The request marked them.
+    Marked,
+    /// The connection asks for them and its endpoint refused them, so
+    /// the request went without.
+    Refused,
+    #[serde(other)]
+    Other,
+}
+
 pub(crate) fn deserialize_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,

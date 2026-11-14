@@ -375,6 +375,14 @@ struct CallShape {
     retry_wait_ms: i64,
     #[serde(default)]
     usage: UsageShape,
+    #[serde(default)]
+    cache_reported: Option<crate::model::CacheReported>,
+    #[serde(default)]
+    images_left_out: Option<u64>,
+    #[serde(default)]
+    cache_breakpoints: Option<crate::model::Breakpoints>,
+    #[serde(default)]
+    record_end: Option<usize>,
 }
 /// `crate::Usage`, checked.
 #[derive(Default, Deserialize)]
@@ -491,6 +499,10 @@ fn lines_cover_every_field(
         retries: _,
         retry_wait_ms: _,
         usage: _,
+        cache_reported: _,
+        images_left_out: _,
+        cache_breakpoints: _,
+        record_end: _,
     } = call;
     let crate::Usage {
         input_tokens: _,
@@ -793,6 +805,15 @@ mod tests {
             ),
             record(json!({"role": "assistant", "run": {"duration_ms": 1}})),
             record(json!({"role": "assistant", "call": {"start": "yesterday"}})),
+            record(
+                json!({"role": "assistant", "text": "t", "call": {"model": "m", "start": time, "duration_ms": 9,
+                    "usage": {"input_tokens": 9}, "cache_reported": {"read": true, "write": false},
+                    "images_left_out": 4, "cache_breakpoints": "refused", "record_end": 3}}),
+            ),
+            record(
+                json!({"role": "assistant", "text": "t", "call": {"start": time,
+                    "cache_reported": {}, "cache_breakpoints": "later"}}),
+            ),
             record(json!({"role": null})),
             record(json!({"text": "no role"})),
         ];

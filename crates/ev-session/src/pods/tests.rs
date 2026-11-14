@@ -73,10 +73,14 @@ impl Pods for Fake {
         let workspace = self.workspace(pod);
         fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
         let socket = self.pod_dir(pod).join("sock");
-        std::thread::spawn(move || {
-            let _ = serve_socket(ev_tools::ToolSet::new(workspace, BTreeMap::new()), &socket);
+        let worker = std::thread::spawn(move || {
+            serve_socket(ev_tools::ToolSet::new(workspace, BTreeMap::new()), &socket)
         });
         while !self.pod_dir(pod).join("sock").exists() {
+            // a worker that cannot bind ends; waiting on would hang the test.
+            if worker.is_finished() {
+                return Err(format!("the fake worker ended: {:?}", worker.join()));
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let uid = new_id();
@@ -172,7 +176,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("ev-pods-{}", new_id()));
+        // a root under /tmp keeps each fake pod's socket within the 104
+        // bytes macOS allows; its own temp dir is too long.
+        let root = PathBuf::from(format!("/tmp/ev-pods-{}", new_id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir_all(root.join("state")).unwrap();
         let mut config = Config::new(root.join("state").join("sessions"));
@@ -1328,7 +1334,7 @@ fn pods_without_a_directory_record_and_see_the_volumes_path() {
     assert_eq!(pod.home, compute::HOME);
     assert_eq!(*session.toolset().directory(), cwd(&session));
     assert!(
-        crate::prompts::compose(&description, &[]).contains(&format!(
+        crate::prompts::compose(&description, &[], None).contains(&format!(
             "\n\nWorking directory: {}\n",
             cwd(&session).display()
         ))

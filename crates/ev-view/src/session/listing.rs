@@ -239,9 +239,7 @@ impl SessionView {
         self.rows.truncate(kept);
         self.rows.extend(rows);
         self.changing.forget_model();
-        if self.changing.open {
-            self.relayout_pane();
-        }
+        self.relayout_pane();
     }
 
     /// Live activity is transient: never replay it as conversation history.
@@ -406,6 +404,11 @@ impl SessionView {
     /// What the view draws over `row` beyond the transcript; a change must
     /// expire the row's cached height.
     fn overlay_shape(&self, row: Row) -> u64 {
+        // only comments land on a diff line or a test: asking the others
+        // too cost diff.relayout (9600 lines) 12% of its instructions.
+        if matches!(row, Row::Diff(_) | Row::Test(_)) {
+            return self.comment_shape(row);
+        }
         self.comment_shape(row)
             ^ self.verdict_shape(row)
             ^ self.voice_shape(row)

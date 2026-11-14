@@ -484,6 +484,7 @@ example.
 ## Related
 
 - [Getting started](getting-started.md): the server and a first session
+- [Prompt cache](prompt-cache.md): what a model call records about the cache
 - [ev decide](decide.md) and [Goals](goals.md): the `decisions` role in
   use
 - Source: [config.rs](../crates/ev-provider/src/config.rs),

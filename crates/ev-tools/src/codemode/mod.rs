@@ -327,16 +327,16 @@ pub fn arguments(arguments: &serde_json::Value) -> Result<Arguments<'_>, String>
     })
 }
 
-/// Built-in prompt text, or its replacement from the server's
+/// Built-in prompt text, or its replacement `name` in `lab`, the server's
 /// `EV_PROMPT_LAB` directory, so experiments compare variants without a rebuild.
-pub fn prompt_text(name: &str, builtin: &'static str) -> Cow<'static, str> {
-    std::env::var_os("EV_PROMPT_LAB")
-        .and_then(|directory| std::fs::read_to_string(Path::new(&directory).join(name)).ok())
+pub fn prompt_text(lab: Option<&Path>, name: &str, builtin: &'static str) -> Cow<'static, str> {
+    lab.and_then(|directory| std::fs::read_to_string(directory.join(name)).ok())
         .map_or(Cow::Borrowed(builtin), Cow::Owned)
 }
 
-pub fn spec() -> ToolSpec {
-    let description = prompt_text("codemode-tool.md", DESCRIPTION);
+/// The code mode tool; `lab` is as for [`prompt_text`].
+pub fn spec(lab: Option<&Path>) -> ToolSpec {
+    let description = prompt_text(lab, "codemode-tool.md", DESCRIPTION);
     ToolSpec {
         name: TOOL.into(),
         description: format!(

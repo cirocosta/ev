@@ -383,6 +383,19 @@ fn accessible_workflow_through_ev_tool_calls() {
     let listed = windows["windows"].as_array().unwrap();
     assert_eq!(listed.len(), 1);
     let window = listed[0]["window"].clone();
+    // the row names the fixture's own process, and that pid alone selects it.
+    let pid = state(&root, |_| true)["pid"].clone();
+    assert_eq!(listed[0]["pid"], pid);
+    assert!(listed[0]["app_path"].is_string(), "{}", listed[0]);
+    let by_pid = driver.call(json!({"action":"wait_window","pid":pid,"timeout_ms":30000}));
+    assert!(
+        by_pid["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["window"] == window),
+        "{by_pid}"
+    );
     if kind == "macos" {
         let row = driver.find(&window, "Row 0", Some("label"));
         let row = driver.call(json!({"action":"get","ref":row}));

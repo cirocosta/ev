@@ -92,34 +92,37 @@ impl Session {
             AppendClass::Normal,
         )?;
         let prompt = match action.as_str() {
-            "set" => Some(text(&change, "objective").to_owned()),
-            "resume" if owner.state.turn.is_none() && !owner.auditing => Some(format!(
-                "Resume working toward the goal: {}\n\nInspect the current state first; earlier turns may have done part of it. Verify completion before your final response.",
-                owner
-                    .state
-                    .view
-                    .goal
-                    .as_ref()
-                    .expect("goal applied")
-                    .objective
+            // a set queues the person's objective as it was typed.
+            "set" => Some((text(&change, "objective").to_owned(), "")),
+            "resume" if owner.state.turn.is_none() && !owner.auditing => Some((
+                format!(
+                    "Resume working toward the goal: {}\n\nInspect the current state first; earlier turns may have done part of it. Verify completion before your final response.",
+                    owner
+                        .state
+                        .view
+                        .goal
+                        .as_ref()
+                        .expect("goal applied")
+                        .objective
+                ),
+                ev_protocol::INPUT_FROM_GOAL,
             )),
             _ => None,
         };
-        if let Some(prompt) = prompt {
-            self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id))?;
+        if let Some((prompt, from)) = prompt {
+            self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
         }
         drop(owner);
         self.start_turn();
         Ok(())
     }
-    fn queue_goal(&self, owner: &mut Inner, text: String, id: &str) -> Result<()> {
-        self.append(
-            owner,
-            "input",
-            "input",
-            json!({"id":id,"text":Value::String(text),"mode":"queue"}),
-            AppendClass::Normal,
-        )
+    /// Queue a goal's prompt; `from` names who wrote it, as on an input.
+    fn queue_goal(&self, owner: &mut Inner, text: String, id: &str, from: &str) -> Result<()> {
+        let mut input = json!({"id":id,"text":Value::String(text),"mode":"queue"});
+        if !from.is_empty() {
+            input["from"] = from.into();
+        }
+        self.append(owner, "input", "input", input, AppendClass::Normal)
     }
     fn pause_goal(&self, owner: &mut Inner, reason: &str) -> Result<()> {
         let Some(goal) = owner.state.view.goal.as_ref() else {
@@ -271,7 +274,7 @@ impl Session {
                 .as_ref()
                 .map(|goal| goal.objective.clone())
                 .unwrap_or_default();
-            let _=self.queue_goal(&mut owner,format!("The goal changed while its earlier work was being reviewed. Work toward the current goal: {objective}. Inspect current state first and verify completion."),&new_id());
+            let _=self.queue_goal(&mut owner,format!("The goal changed while its earlier work was being reviewed. Work toward the current goal: {objective}. Inspect current state first and verify completion."),&new_id(),ev_protocol::INPUT_FROM_GOAL);
             return;
         }
         let mut verdict = match result {
@@ -317,7 +320,7 @@ impl Session {
                 "An independent completion auditor reviewed your last turn: {}. Keep working toward the goal: {objective}\n\nInspect the current state and complete the remaining work the goal asks for. Keep its scope and permission rules. Do not repeat tool effects without checking their outcome. If you are blocked, report the concrete blocker. Verify completion before your final response.",
                 verdict.reason
             );
-            let _ = self.queue_goal(&mut owner, prompt, &new_id());
+            let _ = self.queue_goal(&mut owner, prompt, &new_id(), ev_protocol::INPUT_FROM_GOAL);
         }
     }
 }

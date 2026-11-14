@@ -56,7 +56,7 @@ async fn served(root: &tempfile::TempDir, app: &crate::App, request: Create) -> 
     ));
     let client = Client::new(Endpoint::Socket(path), "terminal-test");
     let creating = client.clone();
-    tokio::task::spawn_blocking(move || creating.create_terminal(&request))
+    tokio::task::spawn_blocking(move || creating.create_terminal(&request, wire::Appearance::Dark))
         .await
         .unwrap()
         .unwrap();
@@ -104,7 +104,7 @@ async fn until_text(connection: &ev_client::TerminalConnection, text: &str) -> w
         }
     })
     .await
-    .unwrap()
+    .unwrap_or_else(|_| panic!("timed out waiting for {text}"))
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
@@ -152,26 +152,27 @@ async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
         let request = create(&id);
         let c = client.clone();
         let req = request.clone();
-        let info = tokio::task::spawn_blocking(move || c.create_terminal(&req))
-            .await
-            .unwrap()
-            .unwrap();
+        let info =
+            tokio::task::spawn_blocking(move || c.create_terminal(&req, wire::Appearance::Dark))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(info.cwd, root.path().to_string_lossy());
         let c = client.clone();
         let req = request.clone();
         assert_eq!(
-            tokio::task::spawn_blocking(move || c.create_terminal(&req))
+            tokio::task::spawn_blocking(move || c.create_terminal(&req, wire::Appearance::Dark))
                 .await
                 .unwrap()
                 .unwrap(),
             info
         );
-        let first = client.attach_terminal(&id).unwrap();
+        let first = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
         until_text(&first, "READY").await;
         first.input.send(Input::Text("one\n".into())).unwrap();
         let state = until_text(&first, "RESPONSE:one").await;
         drop(first);
-        let again = client.attach_terminal(&id).unwrap();
+        let again = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
         let baseline = until_text(&again, "RESPONSE:one").await;
         assert_eq!(baseline.base, 0);
         assert_ne!(baseline.attachment, state.attachment);
@@ -184,7 +185,7 @@ async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
             .await
             .unwrap()
             .unwrap();
-        let missing = client.attach_terminal(&id).unwrap();
+        let missing = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
         let error = tokio::time::timeout(Duration::from_secs(5), missing.frames.recv())
             .await
             .unwrap()
@@ -194,6 +195,78 @@ async fn socket_tcp_and_bearer_remote_upgrade_detach_restore_and_close() {
         assert!(app.terminals.handle(&id).is_err());
     }
     stop(app, [local, trusted, network]).await;
+}
+/// The next state that carries a palette.
+async fn until_colors(connection: &ev_client::TerminalConnection) -> wire::State {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match connection.frames.recv().await.unwrap().unwrap() {
+                wire::Frame::State(state) if !state.colors.is_empty() => return state,
+                wire::Frame::Error(error) => panic!("{error}"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_creator_and_the_controller_choose_the_colors_and_an_old_client_gets_dark() {
+    use wire::Appearance::{Dark, Light};
+    // the shell asks for its background before any viewer attaches, and
+    // prints the 24-byte answer without its escapes.
+    let (root, app) = fixture_with(
+        "stty raw -echo; printf '\\033]11;?\\007'; r=$(dd bs=1 count=24 2>/dev/null | tr -d '\\033\\007'); printf 'GOT:%s\\r\\n' \"$r\"; exec sleep 600",
+    );
+    let light = "a".repeat(32);
+    let (client, server) = served(&root, &app, create(&light)).await;
+    // the same creation naming another appearance is the same terminal:
+    // the appearance is not part of its identity.
+    let c = client.clone();
+    let request = create(&light);
+    tokio::task::spawn_blocking(move || c.create_terminal(&request, Light))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(app.terminals.registry.lock().unwrap().resources.len(), 1);
+
+    let id = "b".repeat(32);
+    let c = client.clone();
+    let request = create(&id);
+    tokio::task::spawn_blocking(move || c.create_terminal(&request, Light))
+        .await
+        .unwrap()
+        .unwrap();
+    // the shell asked before anything could change the appearance.
+    let viewer = client.attach_terminal(&id, Light).unwrap();
+    until_text(&viewer, "GOT:]11;rgb:f7f7/f6f6/f2f2").await;
+    drop(viewer);
+    let viewer = client.attach_terminal(&id, Light).unwrap();
+    assert_eq!(until_colors(&viewer).await.colors[1], 0x00f7_f6f2);
+    // a live change through the server's agreement reaches the owner.
+    viewer.input.send(Input::Appearance(Dark)).unwrap();
+    let change = until_colors(&viewer).await;
+    assert_eq!(change.colors[1], 0x0019_1919);
+    assert!(change.base != 0 && change.rows.is_empty());
+    // a takeover in light shows light at once.
+    let taken = client.attach_terminal(&id, Light).unwrap();
+    assert_eq!(until_colors(&taken).await.colors[1], 0x00f7_f6f2);
+    drop((viewer, taken));
+
+    // an older client names no appearance.
+    let old = "c".repeat(32);
+    let c = client.clone();
+    let body = serde_json::to_value(create(&old)).unwrap();
+    tokio::task::spawn_blocking(move || {
+        c.request_json_with_timeout("POST", "/v1/terminals", Some(&body), Duration::from_secs(5))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let viewer = client.attach_terminal(&old, Dark).unwrap();
+    until_text(&viewer, "GOT:]11;rgb:1919/1919/1919").await;
+    drop(viewer);
+    stop(app, [server]).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_archived_session_closes_its_terminals_and_takes_no_new_one() {
@@ -276,10 +349,11 @@ async fn malformed_handshake_never_fences_existing_controller() {
         .create(
             create(&id),
             std::env::temp_dir().to_string_lossy().into_owned(),
+            wire::Appearance::Dark,
         )
         .unwrap();
     let handle = app.terminals.handle(&id).unwrap();
-    let attachment = handle.attach().await.unwrap();
+    let attachment = handle.attach(wire::Appearance::Dark).await.unwrap();
     let response = crate::router(app.clone())
         .oneshot(
             Request::builder()
@@ -292,7 +366,7 @@ async fn malformed_handshake_never_fences_existing_controller() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     // the next successful attach advances by exactly one, not two.
-    let next = handle.attach().await.unwrap();
+    let next = handle.attach(wire::Appearance::Dark).await.unwrap();
     assert_eq!(next.epoch, attachment.epoch + 1);
     app.terminals.shutdown();
     app.sessions.shutdown().unwrap();
@@ -304,7 +378,11 @@ fn missing_cwd_has_no_fallback_and_close_is_idempotent() {
     let id = "2".repeat(32);
     assert!(
         manager
-            .create(create(&id), "/no/such/terminal-directory".into())
+            .create(
+                create(&id),
+                "/no/such/terminal-directory".into(),
+                wire::Appearance::Dark
+            )
             .is_err()
     );
     assert!(manager.handle(&id).is_err());
@@ -322,6 +400,7 @@ fn close_before_create_fences_even_an_unknown_identity() {
         .create(
             create(&id),
             std::env::temp_dir().to_string_lossy().into_owned(),
+            wire::Appearance::Dark,
         )
         .unwrap_err();
     assert_eq!(error.status, StatusCode::NOT_FOUND);
@@ -340,7 +419,7 @@ async fn an_exited_terminal_delivers_its_scrollback_and_status_to_a_later_viewer
     while !handle.exited.load(std::sync::atomic::Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let connection = client.attach_terminal(&id).unwrap();
+    let connection = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
     let (mut history, mut states) = (0, 0);
     let code = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -372,7 +451,7 @@ async fn terminal_loopback_perf() {
     let id = "4".repeat(32);
     let request = create(&id);
     let (client, server) = served(&root, &app, request).await;
-    let connection = client.attach_terminal(&id).unwrap();
+    let connection = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
     until_text(&connection, "READY").await;
     let mut times = Vec::new();
     let mut bytes = 0usize;
@@ -475,7 +554,7 @@ fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
     // closes one of them rather than being refused.
     for n in 0..TERMINALS {
         manager
-            .create(create(&format!("b{n:031x}")), cwd())
+            .create(create(&format!("b{n:031x}")), cwd(), wire::Appearance::Dark)
             .unwrap();
     }
     let exited = |manager: &Manager| {
@@ -487,7 +566,9 @@ fn fences_expire_and_an_exited_shell_gives_way_at_the_limit() {
         assert!(std::time::Instant::now() < until);
         std::thread::sleep(Duration::from_millis(10));
     }
-    manager.create(create(&"e".repeat(32)), cwd()).unwrap();
+    manager
+        .create(create(&"e".repeat(32)), cwd(), wire::Appearance::Dark)
+        .unwrap();
     assert_eq!(manager.registry.lock().unwrap().resources.len(), TERMINALS);
     // a session's terminals close with it.
     manager.close_session(&create("x").session);
@@ -507,6 +588,7 @@ fn closing_owners_still_count_toward_terminal_admission() {
     let result = manager.create(
         create(&"f".repeat(32)),
         std::env::temp_dir().to_string_lossy().into_owned(),
+        wire::Appearance::Dark,
     );
     manager.registry.lock().unwrap().closing.clear();
     assert_eq!(result.unwrap_err().status, StatusCode::CONFLICT);
@@ -519,10 +601,11 @@ async fn attachment_admission_is_bounded_without_fencing_existing_owner() {
         .create(
             create(&id),
             std::env::temp_dir().to_string_lossy().into_owned(),
+            wire::Appearance::Dark,
         )
         .unwrap();
     let handle = app.terminals.handle(&id).unwrap();
-    let old = handle.attach().await.unwrap();
+    let old = handle.attach(wire::Appearance::Dark).await.unwrap();
     let semaphore = &app.terminals.attachments;
     let permits: Vec<_> = (0..128)
         .map(|_| semaphore.clone().try_acquire_owned().unwrap())
@@ -542,7 +625,7 @@ async fn attachment_admission_is_bounded_without_fencing_existing_owner() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::CONFLICT);
-    let new = handle.attach().await.unwrap();
+    let new = handle.attach(wire::Appearance::Dark).await.unwrap();
     assert_eq!(new.epoch, old.epoch + 1);
     drop(permits);
     app.terminals.shutdown();
@@ -564,7 +647,11 @@ async fn terminal_flood_perf() {
         request.size.rows = 50;
         let start = std::time::Instant::now();
         app.terminals
-            .create(request, std::env::temp_dir().to_string_lossy().into_owned())
+            .create(
+                request,
+                std::env::temp_dir().to_string_lossy().into_owned(),
+                wire::Appearance::Dark,
+            )
             .unwrap();
         let handle = app.terminals.handle(&id).unwrap();
         while !handle.exited.load(std::sync::atomic::Ordering::Acquire) {
@@ -595,7 +682,7 @@ async fn terminal_flood_perf() {
         request.size.cols = 180;
         request.size.rows = 50;
         let (client, server) = served(&root, &app, request).await;
-        let connection = client.attach_terminal(&id).unwrap();
+        let connection = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
         until_text(&connection, "READY").await;
         let start = std::time::Instant::now();
         connection.input.send(Input::Text("\n".into())).unwrap();
@@ -740,14 +827,14 @@ async fn terminal_link_perf() {
         let mut request = create(&id);
         request.size.cols = 180;
         request.size.rows = 50;
-        tokio::task::spawn_blocking(move || c.create_terminal(&request))
+        tokio::task::spawn_blocking(move || c.create_terminal(&request, wire::Appearance::Dark))
             .await
             .unwrap()
             .unwrap();
         // a reattachment to a terminal with full scrollback.
         tokio::time::sleep(Duration::from_millis(500)).await;
         let start = std::time::Instant::now();
-        let connection = client.attach_terminal(&id).unwrap();
+        let connection = client.attach_terminal(&id, wire::Appearance::Dark).unwrap();
         let (mut first, mut history, mut bytes) = (None, 0, 0);
         let complete = tokio::time::timeout(Duration::from_secs(60), async {
             loop {

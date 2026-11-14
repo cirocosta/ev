@@ -563,7 +563,7 @@ fn outer_arguments_are_strict() {
         assert!(arguments(&serde_json::json!({"source":"1","attachments":policy})).is_err());
     }
     assert_eq!(
-        spec().parameters["properties"]["attachments"]["enum"],
+        spec(None).parameters["properties"]["attachments"]["enum"],
         serde_json::json!(["all", "last", "none"])
     );
 }

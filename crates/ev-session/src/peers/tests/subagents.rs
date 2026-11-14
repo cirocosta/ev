@@ -8,12 +8,12 @@ fn steer(text: &str) -> Input {
         ..input(text)
     }
 }
-fn child_of(parent: &Session, call: &str) -> String {
+pub(super) fn child_of(parent: &Session, call: &str) -> String {
     ev_protocol::child_id(&id_of(parent), call)
 }
 /// A reply that starts one child per model, each under its model's name
 /// and on its machine.
-fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
+pub(super) fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
     Message {
         role: "assistant".into(),
         tool_calls: models
@@ -27,13 +27,13 @@ fn spawn(cwd: &std::path::Path, models: &[(&str, &str)]) -> Message {
         ..Message::default()
     }
 }
-fn hold(script: &Script) {
+pub(super) fn hold(script: &Script) {
     script.release.store(false, Ordering::Release);
 }
-fn release(script: &Script) {
+pub(super) fn release(script: &Script) {
     script.release.store(true, Ordering::Release);
 }
-fn recorded(session: &Session, found: impl Fn(&Value) -> bool) -> Option<usize> {
+pub(super) fn recorded(session: &Session, found: impl Fn(&Value) -> bool) -> Option<usize> {
     session.events().iter().position(found)
 }
 fn finished(child: &str) -> impl Fn(&Value) -> bool {
@@ -770,4 +770,183 @@ fn a_report_over_the_bound_reaches_the_parent_clipped_with_its_handle() {
     assert!(read.iter().any(|m| m.text == clipped));
     assert!(read.iter().all(|m| !m.text.contains(&report)));
     manager.shutdown().unwrap();
+}
+
+/// The task a child started with `work`, owning questions A and B and
+/// leaving E alone, receives.
+const SCOPED_TASK: &str = "work
+
+You own these items: answer each one, or say why not.
+- question A
+- question B
+Leave these alone:
+- question E
+Begin your report with one line per owned item: the item exactly as given above, then done, partial, or not done, and a few words.";
+
+#[test]
+fn a_scoped_task_reaches_a_child_here_and_on_another_machine_alike() {
+    let directory = std::env::temp_dir().join(format!("ev-scoped-task-{}", new_id()));
+    fs::create_dir(&directory).unwrap();
+    let router = Arc::new(Router::default());
+    let machines = Arc::new(Machines::default());
+    let open = |name: &'static str| {
+        let root = directory.join(name);
+        fs::create_dir(&root).unwrap();
+        let mut config = config(&root, router.clone());
+        config.machine = Some(Arc::new(move || name.into()));
+        config.remote_children = Some(machines.clone());
+        let manager = Manager::open(config).unwrap();
+        lock(&machines.0).insert(name.into(), manager.clone());
+        manager
+    };
+    let near = open("near");
+    let far = open("far");
+    let script = |model: &str| lock(&router.0).entry(model.into()).or_default().clone();
+    let parent = near
+        .create(
+            &new_id(),
+            directory.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "lead".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let mut reply = spawn(
+        &directory,
+        &[("remote", "far"), ("local", ""), ("plain", "")],
+    );
+    for start in &mut reply.tool_calls[..2] {
+        start.arguments["owns"] = json!(["question A", " question B "]);
+        start.arguments["excludes"] = json!(["question E"]);
+    }
+    script("lead").reply(reply);
+    for (model, report) in [
+        ("remote", "question A: done, it holds"),
+        ("local", "question A: done\nquestion B: not done, no time"),
+        ("plain", "done"),
+    ] {
+        script(model).reply(Message {
+            role: "assistant".into(),
+            text: report.into(),
+            ..Message::default()
+        });
+    }
+    parent.submit("client", input("delegate")).unwrap();
+    wait(|| {
+        let owner = lock(&parent.inner);
+        let delegations = &owner.state.view.delegations;
+        delegations.len() == 3 && delegations.iter().all(|d| d.delivered)
+    });
+    let read = lock(&parent.inner).state.messages();
+    let events = parent.events();
+    let skipped = "\n\n[owned items the report does not mention: \"question B\"]";
+    for (model, manager, task, added) in [
+        ("remote", &far, SCOPED_TASK, skipped),
+        ("local", &near, SCOPED_TASK, ""),
+        ("plain", &near, "work", ""),
+    ] {
+        let child = child_of(&parent, model);
+        let received = &kinds(&manager.get(&child).unwrap(), "input")[0]["input"];
+        assert_eq!(text(received, "text"), task, "{model}");
+        let journal = events
+            .iter()
+            .find(|e| e["message"]["delegation"] == child)
+            .map(|e| text(&e["message"], "text"))
+            .unwrap();
+        let model_copy = read
+            .iter()
+            .find(|m| m.text.starts_with(&format!("Subagent {child} ")));
+        assert_eq!(
+            model_copy.unwrap().text,
+            format!("{journal}{added}"),
+            "{model}"
+        );
+        // a start that owns nothing records the intent it always did.
+        let intent = events.iter().find(|e| e["delegation"]["child"] == child);
+        let owns = intent.unwrap()["delegation"].get("owns").cloned();
+        assert_eq!(owns.is_none(), model == "plain", "{model}");
+    }
+    lock(&machines.0).clear();
+    far.shutdown().unwrap();
+    near.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn a_scope_needs_a_new_task_and_short_one_line_items() {
+    let fixture = Fixture::new();
+    let parent = fixture.session("idle", &new_id(), None);
+    let child = id_of(&fixture.child(&parent, "child", "child"));
+    let many: Vec<String> = (0..17).map(|n| format!("question {n}")).collect();
+    let scope = "a list of at most 16 one-line items of 1 to 200 bytes";
+    for (arguments, error) in [
+        (
+            json!({"session":child,"owns":["A"]}),
+            "owns and excludes require a new task",
+        ),
+        (
+            json!({"excludes":["A"]}),
+            "owns and excludes require a new task",
+        ),
+        (
+            json!({"action":"models","owns":["A"]}),
+            "owns and excludes require a new task",
+        ),
+        (json!({"task":"work","owns":"A"}), scope),
+        (json!({"task":"work","owns":[7]}), scope),
+        (json!({"task":"work","owns":["  "]}), scope),
+        (json!({"task":"work","excludes":["two\nlines"]}), scope),
+        (json!({"task":"work","owns":["x".repeat(201)]}), scope),
+        (json!({"task":"work","excludes":many}), scope),
+    ] {
+        let result = delegate(&parent, "bad", arguments.clone());
+        assert!(result.failed, "{arguments}");
+        assert!(result.text.contains(error), "{arguments}: {}", result.text);
+    }
+    // nothing was started.
+    assert_eq!(lock(&parent.inner).state.view.delegations.len(), 1);
+    // an empty list names nothing, and an item is measured trimmed. the
+    // child is finished first, so the wait returns at once.
+    parent
+        .append(
+            &mut lock(&parent.inner),
+            "delegation",
+            "delegation",
+            json!({"action":"update","child":child,"status":"done","text":"report"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    let early = delegate(
+        &parent,
+        "early",
+        json!({"session":child,"owns":[],"excludes":null}),
+    );
+    assert!(!early.failed, "{}", early.text);
+    let padded = format!(" {} ", "x".repeat(200));
+    let start = delegate(&parent, "padded", json!({"task":"work","owns":[padded]}));
+    assert!(!start.failed, "{}", start.text);
+    let owned = &lock(&parent.inner).state.view.delegations[1].owns;
+    assert_eq!(owned, &["x".repeat(200)]);
+}
+
+#[test]
+fn the_tool_schema_adds_owns_and_excludes() {
+    let spec = crate::delegation::subagent_spec();
+    for key in ["owns", "excludes"] {
+        let list = &spec.parameters["properties"][key];
+        assert_eq!(list["type"], "array", "{key}");
+        assert_eq!(list["maxItems"], 16, "{key}");
+        assert_eq!(
+            list["items"],
+            json!({"type":"string","minLength":1,"maxLength":200}),
+            "{key}"
+        );
+        assert!(spec.description.contains(key), "{}", spec.description);
+    }
+    assert_eq!(spec.parameters["required"], Value::Null);
 }

@@ -1,7 +1,9 @@
 //! Shared execution policy is independent of provider transport and UI rendering.
 use ev_protocol::authority::text;
 use ev_protocol::model::ToolSpec;
+use ev_tools::codemode::prompt_text;
 use serde_json::Value;
+use std::path::Path;
 
 const SYSTEM: &str = include_str!("../prompts/system.md");
 const NATIVE: &str = include_str!("../prompts/native.md");
@@ -25,12 +27,10 @@ fn read_only(session: &Value) -> bool {
 
 /// The instructions of a native request. `offered` is the tools that
 /// request offers: a section that instructs about a tool is left out when
-/// the tool is not among them.
-pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
+/// the tool is not among them. Files in `lab` replace built-in sections.
+pub(crate) fn compose(session: &Value, offered: &[ToolSpec], lab: Option<&Path>) -> String {
     let offers = |name: &str| offered.iter().any(|tool| tool.name == name);
-    let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
-        .trim_end()
-        .to_owned();
+    let mut result = prompt_text(lab, "system.md", SYSTEM).trim_end().to_owned();
     guarded(&mut result, NATIVE, offers);
     // a pod session's tools work in the pod's workspace.
     let cwd = crate::pods::pod_workspace(session);
@@ -78,13 +78,10 @@ pub(crate) fn compose(session: &Value, offered: &[ToolSpec]) -> String {
         section(&mut result, &text);
     }
     if offers(ev_protocol::CODEMODE_TOOL) {
-        section(
-            &mut result,
-            &ev_tools::codemode::prompt_text("codemode.md", CODEMODE),
-        );
+        section(&mut result, &prompt_text(lab, "codemode.md", CODEMODE));
     }
     if offers("memory") {
-        section(&mut result, MEMORY);
+        section(&mut result, &prompt_text(lab, "memory.md", MEMORY));
     }
     section(&mut result, SESSIONS);
     if let Some(captured) = session["instructions"].as_str() {
@@ -181,10 +178,8 @@ pub(crate) fn volume_inputs(session: &Value) -> Vec<ev_protocol::VolumeInput> {
     serde_json::from_value(session["volume"]["inputs"].clone()).unwrap_or_default()
 }
 
-pub(crate) fn compose_claude(session: &Value) -> String {
-    let mut result = ev_tools::codemode::prompt_text("system.md", SYSTEM)
-        .trim_end()
-        .to_owned();
+pub(crate) fn compose_claude(session: &Value, lab: Option<&Path>) -> String {
+    let mut result = prompt_text(lab, "system.md", SYSTEM).trim_end().to_owned();
     if let Some(cwd) = session["cwd"].as_str().filter(|cwd| !cwd.is_empty()) {
         result.push_str("\n\nWorking directory: ");
         result.push_str(cwd);
@@ -248,11 +243,11 @@ mod tests {
         let mut pod = root.clone();
         pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
         for (runtime, policy) in [
-            ("native root", compose(&root, &[])),
-            ("native child", compose(&child, &[])),
-            ("native pod root", compose(&pod, &[])),
-            ("hosted Claude root", compose_claude(&root)),
-            ("hosted Claude child", compose_claude(&child)),
+            ("native root", compose(&root, &[], None)),
+            ("native child", compose(&child, &[], None)),
+            ("native pod root", compose(&pod, &[], None)),
+            ("hosted Claude root", compose_claude(&root, None)),
+            ("hosted Claude child", compose_claude(&child, None)),
         ] {
             for required in [
                 "Answer the user's question first.",
@@ -292,10 +287,12 @@ mod tests {
     #[test]
     fn only_a_read_only_session_is_told_its_mode_and_only_once() {
         let session = |mode: &str| json!({"cwd":"/project","settings":{"permissions":mode}});
-        let native = |session: &Value| compose(session, &tools(&["subagent"]));
+        let native = |session: &Value| compose(session, &tools(&["subagent"]), None);
         for (runtime, compose) in [
             ("native", &native as &dyn Fn(&Value) -> String),
-            ("hosted Claude", &compose_claude),
+            ("hosted Claude", &|session: &Value| {
+                compose_claude(session, None)
+            }),
         ] {
             let policy = compose(&session("read-only"));
             assert_eq!(policy.matches("Read-only session:").count(), 1, "{runtime}");
@@ -311,10 +308,10 @@ mod tests {
         }
         // each runtime names the calls its own tools refuse.
         assert!(native(&session("read-only")).contains("running or stopping commands"));
-        assert!(compose_claude(&session("read-only")).contains("Read, Glob and Grep"));
+        assert!(compose_claude(&session("read-only"), None).contains("Read, Glob and Grep"));
         // a session that cannot delegate is told nothing of children.
         assert!(native(&session("read-only")).contains(READ_ONLY_CHILDREN));
-        assert!(!compose(&session("read-only"), &[]).contains(READ_ONLY_CHILDREN));
+        assert!(!compose(&session("read-only"), &[], None).contains(READ_ONLY_CHILDREN));
         assert!(!native(&session("ask")).contains(READ_ONLY_CHILDREN));
     }
 
@@ -332,10 +329,10 @@ mod tests {
             ] {
                 // a child returns its questions to the parent whatever it is offered.
                 let expected = tool != "ask" || !session["parent"].is_object();
-                let with = compose(&session, &tools(&all));
+                let with = compose(&session, &tools(&all), None);
                 assert_eq!(with.contains(section.trim()), expected, "{tool}");
                 // advice for a tool the request lacks costs its size for nothing.
-                let without = compose(&session, &tools(&rest));
+                let without = compose(&session, &tools(&rest), None);
                 assert!(!without.contains(section.trim()), "{tool}");
             }
         }
@@ -346,9 +343,9 @@ mod tests {
             json!({"cwd":"/project"}),
             json!({"cwd":"/project","parent":{"session":"parent"}}),
         ] {
-            let native = compose(&session, &[]);
+            let native = compose(&session, &[], None);
             assert_eq!(native.matches("## Native execution").count(), 1);
-            let hosted = compose_claude(&session);
+            let hosted = compose_claude(&session, None);
             assert!(hosted.contains("Use those native tools"));
             assert!(!hosted.contains("## Native execution"));
             for fragment in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY, SESSIONS] {
@@ -391,11 +388,11 @@ mod tests {
             "{markers:?}"
         );
         // with every guard open the section is the file less its guards.
-        let whole = compose(&session, &tools(&every));
+        let whole = compose(&session, &tools(&every), None);
         assert!(whole.contains(&unguarded(NATIVE)), "{whole}");
         assert!(!whole.contains("{{"), "{whole}");
         // with none open, what is left still reads as whole sentences.
-        let bare = compose(&session, &[]);
+        let bare = compose(&session, &[], None);
         for name in every {
             assert!(!bare.contains(&format!("`{name}`")), "{name}: {bare}");
         }
@@ -410,7 +407,7 @@ mod tests {
         }
         assert!(!bare.contains("{{") && !bare.contains("\n\n\n"), "{bare}");
         // a guard needs every tool it names.
-        let shell = compose(&session, &tools(&["shell", "edit_file"]));
+        let shell = compose(&session, &tools(&["shell", "edit_file"]), None);
         assert!(shell.contains("- Use `shell` for noninteractive commands"));
         assert!(shell.contains("keep unrelated changes out. For several changes to"));
         assert!(!shell.contains("`grep_files`"), "{shell}");
@@ -420,7 +417,10 @@ mod tests {
     fn children_return_decisions_to_parent_but_pod_roots_can_ask() {
         let child = json!({"cwd":"/project","parent":{"session":"parent"}});
         let offered = tools(&["ask", "subagent"]);
-        for policy in [compose(&child, &offered), compose_claude(&child)] {
+        for policy in [
+            compose(&child, &offered, None),
+            compose_claude(&child, None),
+        ] {
             assert!(policy.contains(CHILD.trim()));
             assert!(policy.contains("Do not ask the user questions."));
             assert!(!policy.contains(QUESTIONS.trim()));
@@ -430,12 +430,13 @@ mod tests {
                 ev_protocol::DELEGATION_REPORT_BOUND >> 10
             )));
         }
-        assert!(compose(&child, &offered).contains(SUBAGENTS.trim()));
-        assert!(!compose_claude(&child).contains(SUBAGENTS.trim()));
+        assert!(compose(&child, &offered, None).contains(SUBAGENTS.trim()));
+        assert!(!compose_claude(&child, None).contains(SUBAGENTS.trim()));
         // a pod offers no subagent tool.
         let pod = compose(
             &json!({"cwd":"/project","pod":{"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"}}),
             &tools(&["ask"]),
+            None,
         );
         assert!(pod.contains(QUESTIONS.trim()));
         assert!(!pod.contains(SUBAGENTS.trim()));
@@ -447,6 +448,7 @@ mod tests {
         let policy = compose(
             &json!({"cwd":"/project","parent":{"session":"parent"},"instructions":"Project rule","skills":[{"name":"review","location":"/skills/review/SKILL.md"}]}),
             &tools(&["subagent"]),
+            None,
         );
         assert!(policy.contains("You are a subagent"));
         assert!(policy.contains(SUBAGENTS.trim()));
@@ -461,12 +463,14 @@ mod tests {
         let pod = compose(
             &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi"}}),
             &[],
+            None,
         );
         assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
         assert!(pod.contains("run in a Kubernetes pod of your own"));
         let container = compose(
             &json!({"cwd":"/w","pod":{"provider":"docker","image":"rust:1","cpu":"8","memory":"12Gi"}}),
             &[],
+            None,
         );
         assert!(container.contains("run in a Docker container of your own"));
         assert!(container.contains("nothing outside the container changes"));
@@ -476,6 +480,7 @@ mod tests {
             &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi",
                 "workspace":"/home/dev/.ev/s/work"}}),
             &[],
+            None,
         );
         assert!(own.contains("\n\nWorking directory: /home/dev/.ev/s/work\n"));
         // a machine over SSH promises no isolation and no limits.
@@ -483,6 +488,7 @@ mod tests {
             &json!({"cwd":"/w","pod":{"provider":"ssh","image":"rust:1","cpu":"8",
                 "memory":"12Gi","workspace":"/home/dev/.cache/ev/pods/ev-s/work"}}),
             &[],
+            None,
         );
         assert!(machine.contains("run on a Linux machine reached over SSH"));
         assert!(machine.contains("Nothing isolates you"));
@@ -500,7 +506,7 @@ mod tests {
             {"name":"notes","directory":"/home/me/notes"},
             {"name":"seed","volume":"v","path":"data"},
         ]}});
-        for policy in [compose(&session, &[]), compose_claude(&session)] {
+        for policy in [compose(&session, &[], None), compose_claude(&session, None)] {
             assert!(
                 policy.contains(
                     "- /w/ev: https://github.com/cirocosta/ev initially created on branch ev/task/abc, \
@@ -531,6 +537,7 @@ mod tests {
             "image":"rust:1","cpu":"2","memory":"4Gi","workspace":"/home/dev/.ev/s/work"},
             "volume":{"handle":"h","inputs":[{"name":"ev","directory":"/home/me/ev"}]}}),
             &[],
+            None,
         );
         assert!(
             pod.contains("- /home/dev/.ev/s/work/ev: a copy of /home/me/ev"),
@@ -546,7 +553,7 @@ mod tests {
             {"name":"api","endpoint":"https://example.com/api.git","commit":"c1"},
             {"name":"seed","volume":"v"},
         ]}});
-        let policy = compose(&session, &[]);
+        let policy = compose(&session, &[], None);
         assert!(
             policy.contains("- /w/api: https://example.com/api.git initially created"),
             "{policy}"
@@ -561,7 +568,7 @@ mod tests {
             json!({"cwd":"/w","volume":{"handle":"h","inputs":[]}}),
         ] {
             assert!(
-                !compose(&session, &[]).contains("Workspace copies"),
+                !compose(&session, &[], None).contains("Workspace copies"),
                 "{session}"
             );
         }
@@ -583,6 +590,8 @@ mod tests {
                 ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
             ));
             std::fs::create_dir(&config.config_directory).unwrap();
+            // empty until a test writes a replacement there.
+            config.prompt_lab = Some(root.join("lab"));
             let manager = crate::Manager::open(config).unwrap();
             Self { root, manager }
         }
@@ -643,7 +652,7 @@ mod tests {
         // a root is offered every tool a section or a guard asks for, so a
         // renamed tool cannot silently take its advice away.
         let (_, root, offered) = &native[0];
-        let whole = compose(root, offered);
+        let whole = compose(root, offered, None);
         for section in [QUESTIONS, SUBAGENTS, CODEMODE, MEMORY] {
             assert!(whole.contains(section.trim()), "{section}");
         }
@@ -651,7 +660,7 @@ mod tests {
         // a pod has no host integrations and cannot delegate; its root can ask.
         for (kind, session, offered) in &native {
             if session["pod"].is_object() {
-                let prompt = compose(session, offered);
+                let prompt = compose(session, offered, None);
                 assert!(!prompt.contains(SUBAGENTS.trim()), "{kind}");
                 assert!(!prompt.contains("`browser`"), "{kind}");
                 assert!(prompt.contains(QUESTIONS.trim()), "{kind}");
@@ -672,13 +681,28 @@ mod tests {
                     .filter(|spec| spec.name != *tool)
                     .cloned()
                     .collect();
-                if compose(session, &without).contains(&quoted) {
+                if compose(session, &without, None).contains(&quoted) {
                     named.push(format!("native {kind} without {tool}"));
                 }
                 // Claude Code brings its own tools, so its request offers
                 // none of ev's; it does not run in a pod.
-                if !session["pod"].is_object() && compose_claude(session).contains(&quoted) {
+                if !session["pod"].is_object() && compose_claude(session, None).contains(&quoted) {
                     named.push(format!("hosted {kind} names {tool}"));
+                }
+            }
+        }
+        // a child is sent the stop request and a task's scope whatever its
+        // request offers, and the texts quote nothing: no word of them may
+        // be a tool's name.
+        for (what, request) in [
+            ("the stop request", crate::delegation::STOP_REQUEST),
+            ("a scope", crate::delegation::SCOPE_OWNS),
+            ("a scope", crate::delegation::SCOPE_EXCLUDES),
+            ("a scope", crate::delegation::SCOPE_REPORT),
+        ] {
+            for word in request.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                if registry.contains(word) {
+                    named.push(format!("{what} names {word}"));
                 }
             }
         }
@@ -725,11 +749,47 @@ mod tests {
     fn repository_text_holds_no_known_contradiction() {
         let server = Server::new();
         for (kind, session, offered) in server.native() {
-            let native = contradictions(&compose(&session, &offered));
+            let native = contradictions(&compose(&session, &offered, None));
             assert!(native.is_empty(), "native {kind}: {native:?}");
-            let hosted = contradictions(&compose_claude(&session));
+            let hosted = contradictions(&compose_claude(&session, None));
             assert!(hosted.is_empty(), "hosted {kind}: {hosted:?}");
         }
+        server.end();
+    }
+
+    #[test]
+    fn a_prompt_lab_replaces_its_sections_in_a_request() {
+        let server = Server::new();
+        let lab = server.root.join("lab");
+        std::fs::create_dir(&lab).unwrap();
+        for (name, text) in [
+            ("system.md", "LAB-SYSTEM"),
+            ("codemode.md", "LAB-CODEMODE"),
+            ("codemode-tool.md", "LAB-CODEMODE-TOOL"),
+            ("memory.md", "LAB-MEMORY"),
+        ] {
+            std::fs::write(lab.join(name), text).unwrap();
+        }
+        let session = server.session(json!({}));
+        let request = session.request(&crate::Settings::default(), &session.toolset());
+        let instructions = &request.instructions;
+        assert!(instructions.starts_with("LAB-SYSTEM\n\n"), "{instructions}");
+        assert!(
+            instructions.contains("\n\nLAB-CODEMODE\n\n"),
+            "{instructions}"
+        );
+        assert!(!instructions.contains(CODEMODE.trim()));
+        assert!(
+            instructions.contains("\n\nLAB-MEMORY\n\n"),
+            "{instructions}"
+        );
+        assert!(!instructions.contains(MEMORY.trim()));
+        let tool = request
+            .tools
+            .iter()
+            .find(|tool| tool.name == ev_protocol::CODEMODE_TOOL)
+            .unwrap();
+        assert!(tool.description.starts_with("LAB-CODEMODE-TOOL\n"));
         server.end();
     }
 

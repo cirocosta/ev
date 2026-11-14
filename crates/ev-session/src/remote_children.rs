@@ -1,5 +1,6 @@
 //! Outbound remote supervision uses the same client transport as the viewer.
 use crate::ErrorCode;
+use crate::delegation::stop_request;
 use crate::delegation::task::Task;
 use crate::{Result, SessionError, lock, valid_id};
 use ev_client::Client;
@@ -58,6 +59,16 @@ pub trait RemoteChildren: Send + Sync {
         Err(peers_unavailable())
     }
     fn decide(&self, handle: &RemoteHandle, decision: Decision, cancel: &AtomicBool) -> Result<()>;
+    /// Send the child the stop request, as steering input for the turn
+    /// of its task. False, with nothing sent, when that turn does not
+    /// run: the request would start one. Unavailable where the transport
+    /// cannot send it; the caller interrupts instead.
+    fn request_stop(&self, _handle: &RemoteHandle, _cancel: &AtomicBool) -> Result<bool> {
+        Err(peers_unavailable())
+    }
+    /// Interrupt the turn of the child's task, if it still runs; a later
+    /// turn is left alone. Its end withdraws a stop request it did not
+    /// read.
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()>;
     fn machines(&self, cancel: &AtomicBool) -> Result<Value>;
     /// Passive session summaries of one machine; never loads or wakes them.
@@ -545,6 +556,33 @@ impl RemoteChildren for RemotePool {
             .map_err(|error| remote_error(&error))?;
         check(cancel)
     }
+    fn request_stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<bool> {
+        let client = self.client(handle, cancel)?;
+        // an observation names the task's turn only while it runs.
+        let observed = self.observe(handle, cancel)?;
+        let Some(turn) = observed["turn"].as_str() else {
+            return Ok(false);
+        };
+        // a server older than the bound input refuses it, and the caller
+        // interrupts instead.
+        let request = stop_request(&handle.session, turn);
+        match client
+            .submit_with_timeout(&handle.session, &request, CALL_TIMEOUT)
+            .map_err(|error| remote_error(&error))
+        {
+            Ok(()) => Ok(true),
+            // refused because the turn ended meanwhile, and the request with
+            // it; another client's control is refused alike, and remains.
+            Err(error) if error.code == ErrorCode::Conflict => {
+                if self.observe(handle, cancel)?["turn"].as_str() == Some(turn) {
+                    Err(error)
+                } else {
+                    Ok(false)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
     fn stop(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<()> {
         let client = self.client(handle, cancel)?;
         let snapshot = self.observe(handle, cancel)?;
@@ -556,14 +594,26 @@ impl RemoteChildren for RemotePool {
                 "remote child is controlled by another client",
             ));
         }
-        let turn = snapshot["current_turn"].as_str().unwrap_or_default();
-        if snapshot["status"] == "closed" || turn.is_empty() {
+        // only the task's turn, which an observation names while it runs:
+        // a later turn in the child is not the task's to stop.
+        let Some(turn) = snapshot["turn"].as_str() else {
             return Ok(());
-        }
-        client
+        };
+        // naming the turn, the interrupt is refused if it ended meanwhile.
+        match client
             .child_interrupt(&handle.session, turn, CALL_TIMEOUT)
-            .map_err(|error| remote_error(&error))?;
-        check(cancel)
+            .map_err(|error| remote_error(&error))
+        {
+            Ok(()) => check(cancel),
+            Err(error) if error.code == ErrorCode::Conflict => {
+                if self.observe(handle, cancel)?["turn"].as_str() == Some(turn) {
+                    Err(error)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 fn check(cancel: &AtomicBool) -> Result<()> {
@@ -739,14 +789,18 @@ mod tests {
             ),
         ]
     }
-    fn serve(replies: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    /// Answer one request with each of `replies`; the head and the body
+    /// of each request.
+    fn serve(
+        replies: Vec<(u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, Value)>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let mut heads = Vec::new();
             for (status, body) in replies {
                 let (mut socket, _) = listener.accept().unwrap();
-                heads.push(request(&mut socket).0);
+                heads.push(request(&mut socket));
                 write!(
                     socket,
                     "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -812,7 +866,9 @@ mod tests {
             matches!(response, CoordinationResponse::Identity(identity) if identity.address.session == id)
         );
         assert!(
-            server.join().unwrap()[0].starts_with(&format!("POST /v1/sessions/{id}/coordination "))
+            server.join().unwrap()[0]
+                .0
+                .starts_with(&format!("POST /v1/sessions/{id}/coordination "))
         );
         // cancellation is checked before resolution or I/O.
         assert!(
@@ -862,7 +918,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict);
         let heads = server.join().unwrap();
-        assert!(heads[0].starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32))));
+        assert!(
+            heads[0]
+                .0
+                .starts_with(&format!("POST /v1/peers/{}/mail ", "a".repeat(32)))
+        );
 
         let page = json!({"machine":"worker","session":{"session":"c".repeat(32)}}).to_string();
         let (endpoint, server) = serve(vec![(200, page)]);
@@ -1098,9 +1158,132 @@ mod tests {
             Some(format!("{answer}\n\nprovider disconnected"))
         );
         // each read replays the journal from its start.
-        for head in server.join().unwrap() {
+        for (head, _) in server.join().unwrap() {
             assert!(head.contains("events?after=0 "), "{head}");
         }
+    }
+
+    /// A child whose task's turn runs: its handle and its records.
+    fn running_child() -> (RemoteHandle, Vec<Value>) {
+        let handle = fixture_handle();
+        let parent = json!({"session":"b".repeat(32),"call":"call","machine":"local-host"});
+        let events = awaiting_events(&handle.session, &parent, &task_id(&handle.session));
+        (handle, events)
+    }
+    #[test]
+    fn a_stop_request_is_steering_input_bound_to_the_turn_that_runs() {
+        let (handle, events) = running_child();
+        let cancel = AtomicBool::new(false);
+        let accepted = (200, "{}".to_owned());
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), accepted]);
+        assert!(pool(endpoint).request_stop(&handle, &cancel).unwrap());
+        let (head, sent) = &server.join().unwrap()[1];
+        assert!(
+            head.starts_with(&format!("POST /v1/sessions/{}/commands ", handle.session)),
+            "{head}"
+        );
+        // a server older than the bound input refuses the unknown field.
+        assert_eq!(
+            *sent,
+            json!({"type":"input.submit","id":crate::delegation::stop_id(&handle.session, "turn"),"mode":"steer","turn":"turn","text":crate::delegation::STOP_REQUEST})
+        );
+        // a task that ended is sent nothing: there is no turn to ask.
+        let mut ended = events.clone();
+        ended.extend(completed_events());
+        let (endpoint, server) = serve(vec![(200, stream(ended))]);
+        assert!(!pool(endpoint).request_stop(&handle, &cancel).unwrap());
+        assert_eq!(server.join().unwrap().len(), 1);
+        // a turn that ends before the request lands refuses it, and with no
+        // turn left there was none to ask.
+        let refusal =
+            json!({"error":"the turn this input steers is not running","code":"conflict"});
+        let (endpoint, server) = serve(vec![
+            (200, stream(events.clone())),
+            (409, refusal.to_string()),
+            (200, stream(completed_events())),
+        ]);
+        assert!(!pool(endpoint).request_stop(&handle, &cancel).unwrap());
+        assert_eq!(server.join().unwrap().len(), 3);
+        // a refusal while the turn still runs is the caller's to act on.
+        let refusal = json!({"error":"another client controls it","code":"not_controller"});
+        let (endpoint, server) = serve(vec![
+            (200, stream(events)),
+            (409, refusal.to_string()),
+            (200, stream(vec![])),
+        ]);
+        let error = pool(endpoint).request_stop(&handle, &cancel).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        server.join().unwrap();
+    }
+    #[test]
+    fn a_stop_sends_only_the_interrupt_even_with_a_request_queued() {
+        let (handle, mut events) = running_child();
+        let cancel = AtomicBool::new(false);
+        let accepted = || (200, "{}".to_owned());
+        let commands = |server: std::thread::JoinHandle<Vec<(String, Value)>>| {
+            let sent = server.join().unwrap().into_iter().skip(1);
+            sent.map(|(_, body)| body).collect::<Vec<_>>()
+        };
+        let interrupt = json!({"type":"turn.interrupt","expect":{"turn":"turn"}});
+        let (endpoint, server) = serve(vec![(200, stream(events.clone())), accepted()]);
+        pool(endpoint).stop(&handle, &cancel).unwrap();
+        assert_eq!(commands(server), std::slice::from_ref(&interrupt));
+        // the turn's end withdraws a request it did not read, on the child.
+        let request = stop_request(&handle.session, "turn");
+        events.push(event(7, "input", "input", json!(request)));
+        let (endpoint, server) = serve(vec![(200, stream(events)), accepted()]);
+        pool(endpoint).stop(&handle, &cancel).unwrap();
+        assert_eq!(commands(server), [interrupt]);
+    }
+
+    /// What follows the records of `completed_events`: another turn, which
+    /// is not the task's, has started.
+    fn later_turn() -> Vec<Value> {
+        vec![
+            event(11, "turn.start", "turn_start", json!({"id":"later"})),
+            event(
+                12,
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"later-call","name":"shell","arguments":{}}]}),
+            ),
+        ]
+    }
+    #[test]
+    fn a_stop_leaves_a_later_turn_alone_once_the_task_ended() {
+        let (handle, mut events) = running_child();
+        events.extend(completed_events());
+        events.extend(later_turn());
+        // only the observation: no interrupt is sent for the later turn.
+        let (endpoint, server) = serve(vec![(200, stream(events))]);
+        pool(endpoint)
+            .stop(&handle, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(server.join().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_stop_that_finds_the_task_ended_meanwhile_stops_nothing() {
+        let (handle, events) = running_child();
+        // the task's turn ends between the observation and the interrupt,
+        // which names that turn, so the child refuses it.
+        let refusal =
+            json!({"error":"the turn changed; reload before interrupting","code":"conflict"});
+        let mut ended = completed_events();
+        ended.extend(later_turn());
+        let (endpoint, server) = serve(vec![
+            (200, stream(events)),
+            (409, refusal.to_string()),
+            (200, stream(ended)),
+        ]);
+        pool(endpoint)
+            .stop(&handle, &AtomicBool::new(false))
+            .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests[1].1,
+            json!({"type":"turn.interrupt","expect":{"turn":"turn"}})
+        );
+        assert_eq!(requests.len(), 3);
     }
 
     #[test]

@@ -39,14 +39,14 @@ fn hidden_save_and_close_preserves_changes(cx: &mut ev_gui::TestAppContext) {
     view.update(cx, |v, cx| {
         v.save_and_close_file(cx);
         v.files.visible = false;
-        v.changing.open = true;
+        v.open_changes(cx);
         cx.notify();
     });
     cx.run_until_parked();
     worker.join().unwrap();
     view.read_with(cx, |v, _| {
         assert!(v.files.target.is_none());
-        assert!(v.changing.open, "save completion must not leave Changes");
+        assert!(v.changing.open(), "save completion must not leave Changes");
     });
 }
 

@@ -7,7 +7,7 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -122,6 +122,9 @@ struct State {
     ended: Option<Instant>,
     drained: bool,
     stop_reader: Option<Instant>,
+    /// Wakes the output reader for a stop; see [`stop_reader`]. The
+    /// reader closes it when it ends, so a finished shell keeps no pipe.
+    reader_wake: Option<PipeWriter>,
     // diagnostic recognition outlives each consumable presentation buffer.
     failure_output: FailureOutput,
 }
@@ -198,31 +201,43 @@ fn backgrounds(command: &str) -> bool {
 }
 
 /// How many live processes other than the leader are in `group`. The
-/// leader stays unreaped until stop, so the group cannot be probed by a
-/// signal; Linux lists members in `/proc`, elsewhere this is unknown.
+/// leader stays unreaped until stop and Linux finds its zombie with a
+/// signal probe, so Linux lists members in `/proc`; elsewhere the count is
+/// unknown.
 #[cfg(target_os = "linux")]
 fn live_members(group: Pid) -> Option<usize> {
-    let group = group.as_raw();
-    let named = group.to_string();
+    use rustix::fs::{Mode, OFlags, RawDir};
+    use std::mem::MaybeUninit;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let directory = rustix::fs::open("/proc", flags, Mode::empty()).ok()?;
+    // an eviction scans every process: names land in a stack buffer and
+    // getpgid builds no stat line, so only members cost a read.
+    let mut buffer = [MaybeUninit::uninit(); 8192];
+    let mut entries = RawDir::new(&directory, &mut buffer);
     let mut count = 0;
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
+    while let Some(entry) = entries.next() {
+        let Ok(entry) = entry else {
+            break;
+        };
+        let Some(pid) = std::str::from_utf8(entry.file_name().to_bytes())
+            .ok()
             .and_then(|n| n.parse::<i32>().ok())
         else {
             continue;
         };
+        let pid = Pid::from_raw(pid);
+        if pid == group || nix::unistd::getpgid(Some(pid)) != Ok(group) {
+            continue;
+        }
+        // a zombie keeps its group until it is reaped.
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             continue;
         };
         // the name may hold spaces and parentheses; fields follow the last.
-        let mut fields = stat
+        let state = stat
             .rsplit_once(") ")
-            .map_or("", |(_, rest)| rest)
-            .split(' ');
-        let (state, pgrp) = (fields.next(), fields.nth(1));
-        if pid != group && pgrp == Some(named.as_str()) && state != Some("Z") {
+            .and_then(|(_, rest)| rest.split(' ').next());
+        if state != Some("Z") {
             count += 1;
         }
     }
@@ -231,6 +246,24 @@ fn live_members(group: Pid) -> Option<usize> {
 #[cfg(not(target_os = "linux"))]
 fn live_members(_: Pid) -> Option<usize> {
     None
+}
+
+/// Whether a process other than the exited, unreaped leader is still live
+/// in `group`.
+#[cfg(target_os = "linux")]
+fn members_remain(group: Pid) -> bool {
+    live_members(group).is_some_and(|n| n > 0)
+}
+/// xnu's killpg skips zombies, so a probe with no signal succeeds only
+/// while a live member remains; with just the zombie leader it fails with
+/// EPERM.
+#[cfg(target_os = "macos")]
+fn members_remain(group: Pid) -> bool {
+    killpg(group, None).is_ok()
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn members_remain(_: Pid) -> bool {
+    false
 }
 
 /// Where a UTF-8 sequence that `bytes` ends before completing starts.
@@ -523,8 +556,7 @@ impl Drop for SpawnGuard {
         // keep the unreaped child until the final group signal, including
         // failure to create the waiter that normally owns that responsibility.
         let _ = killpg(self.pid, Signal::SIGKILL);
-        lock(&self.state.0).stop_reader = Some(Instant::now());
-        self.state.1.notify_all();
+        stop_reader(&self.state);
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -594,6 +626,7 @@ impl Process {
         let started_wall = chrono::Utc::now().into();
         let publication = Arc::new(Publication::default());
         let (reader, writer) = std::io::pipe()?;
+        let (woken, wake) = std::io::pipe()?;
         let child = Command::new(program("bash", directory, environment))
             .args(["-c", command])
             .current_dir(directory)
@@ -606,7 +639,14 @@ impl Process {
             .spawn()
             // a bad directory reads like a missing bash otherwise. The reason
             // comes first because a ledger line keeps only the start.
-            .map_err(|error| {
+            .map_err(|mut error| {
+                // macOS posix_spawn reports a cwd that is a file as ENOENT,
+                // which would name an existing file missing.
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::metadata(directory).is_ok_and(|m| !m.is_dir())
+                {
+                    error = nix::errno::Errno::ENOTDIR.into();
+                }
                 ToolError(format!(
                     "cannot start bash: {error}, cwd {}",
                     directory.display()
@@ -616,6 +656,7 @@ impl Process {
         let state = Arc::new((
             Mutex::new(State {
                 ends_line: true,
+                reader_wake: Some(wake),
                 ..State::default()
             }),
             Condvar::new(),
@@ -632,7 +673,7 @@ impl Process {
         provisional.reader = Some(
             thread::Builder::new()
                 .name("ev-shell-output".into())
-                .spawn(move || read_output(reader, &output_state))?,
+                .spawn(move || read_output(reader, &woken, &output_state))?,
         );
         let exit_state = state.clone();
         let gate = publication.clone();
@@ -804,15 +845,14 @@ impl Process {
             );
             // the rest of the group gets the same grace as the leader, whose
             // unreaped exit still anchors the group id.
-            while Instant::now() < deadline && live_members(self.pid).is_some_and(|n| n > 0) {
+            while Instant::now() < deadline && members_remain(self.pid) {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
         // descendants can survive the group leader; always signal the entire group.
         let _ = killpg(self.pid, Signal::SIGKILL);
         // an escaped descendant can retain the pipe; shutdown closes our reader.
-        lock(&self.state.0).stop_reader = Some(Instant::now());
-        self.state.1.notify_all();
+        stop_reader(&self.state);
         let threads = std::mem::take(&mut *lock(&self.threads));
         for thread in threads {
             let _ = thread.join();
@@ -831,23 +871,58 @@ impl Drop for Process {
     }
 }
 
-fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Condvar)) {
+/// How long the output reader keeps reading after a stop: the group's
+/// last output arrives within it, and an escaped descendant that keeps the
+/// pipe open cannot hold the reader past it.
+const READER_GRACE: Duration = Duration::from_millis(100);
+
+/// Tell the output reader to stop within [`READER_GRACE`].
+fn stop_reader(state: &(Mutex<State>, Condvar)) {
+    let mut stopping = lock(&state.0);
+    stopping.stop_reader = Some(Instant::now());
+    // the state is the truth; the byte wakes a reader asleep on a quiet
+    // pipe. without the pipe the reader has ended.
+    if let Some(wake) = &stopping.reader_wake {
+        let _ = (&*wake).write(&[0]);
+    }
+    drop(stopping);
+    state.1.notify_all();
+}
+
+/// Read the group's output until the pipe ends or [`stop_reader`] is
+/// called. Output and the wake end the reader's sleep, so a quiet pipe
+/// costs no wakeups.
+fn read_output(mut reader: PipeReader, woken: &PipeReader, output_state: &(Mutex<State>, Condvar)) {
     let mut buffer = vec![0; 32 << 10];
     loop {
-        if lock(&output_state.0)
-            .stop_reader
-            .is_some_and(|stopped| stopped.elapsed() >= Duration::from_millis(100))
-        {
-            break;
-        }
-        let mut descriptors = [PollFd::new(
-            reader.as_fd(),
-            PollFlags::POLLIN | PollFlags::POLLHUP,
-        )];
-        match poll(&mut descriptors, 100u16) {
+        let stopped = lock(&output_state.0).stop_reader;
+        let timeout = match stopped {
+            None => None,
+            Some(at) => {
+                let left = READER_GRACE.saturating_sub(at.elapsed());
+                if left.is_zero() {
+                    break;
+                }
+                // rounded up, so the grace ends in the wait and not in a spin.
+                Some(u16::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(u16::MAX))
+            }
+        };
+        let mut descriptors = [
+            PollFd::new(reader.as_fd(), PollFlags::POLLIN | PollFlags::POLLHUP),
+            PollFd::new(woken.as_fd(), PollFlags::POLLIN),
+        ];
+        // a stopping reader leaves out the wake, which stays readable.
+        let watched = if stopped.is_some() { 1 } else { 2 };
+        match poll(&mut descriptors[..watched], timeout) {
             Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
             Err(_) => break,
             Ok(_) => {}
+        }
+        if descriptors[0]
+            .revents()
+            .is_none_or(|events| events.is_empty())
+        {
+            continue;
         }
         match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -871,7 +946,10 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
             Err(_) => break,
         }
     }
-    lock(&output_state.0).drained = true;
+    let mut state = lock(&output_state.0);
+    state.drained = true;
+    state.reader_wake = None;
+    drop(state);
     output_state.1.notify_all();
 }
 
@@ -1352,6 +1430,45 @@ mod construction_tests {
             PathBuf::from("bash")
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn group_members_count_live_processes_but_not_zombies() {
+        let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
+        // the subshell never reaps its child, which stays a zombie member.
+        let process = Process::spawn(
+            "members".into(),
+            "(sleep 0 & echo $!; exec sleep 30) &",
+            Path::new("/"),
+            &environment,
+            Arc::default(),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut output = String::new();
+        while !output.ends_with('\n') {
+            assert!(Instant::now() < until, "no zombie pid in {output:?}");
+            let observed = process.observe(Duration::from_millis(50), &AtomicBool::new(false));
+            output.push_str(&observed.output);
+        }
+        let zombie = format!("/proc/{}/stat", output.trim());
+        let state = || {
+            let stat = std::fs::read_to_string(&zombie).unwrap_or_default();
+            stat.rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .map(str::to_owned)
+        };
+        while state().as_deref() != Some("Z") || process.running() {
+            assert!(Instant::now() < until, "member did not become a zombie");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // the zombie leader and the zombie member are not counted.
+        assert_eq!(live_members(process.pid), Some(1));
+        assert!(members_remain(process.pid));
+        process.stop(true);
+        let alone = completed_process("printf done; exit 7");
+        assert_eq!(live_members(alone.pid), Some(0));
+        assert!(!members_remain(alone.pid));
+    }
     #[test]
     fn waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader() {
         let root = tempfile::tempdir().unwrap();
@@ -1365,7 +1482,8 @@ mod construction_tests {
             Arc::default(),
             |_job| {
                 let until = Instant::now() + Duration::from_secs(2);
-                while !pid_file.exists() {
+                // the redirection creates the file before echo writes it.
+                while !std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
                     assert!(Instant::now() < until);
                     thread::sleep(Duration::from_millis(2));
                 }
@@ -1383,5 +1501,107 @@ mod construction_tests {
             nix::sys::signal::kill(Pid::from_raw(pid), None),
             Err(nix::errno::Errno::ESRCH)
         );
+    }
+
+    struct TracedReader {
+        state: Arc<(Mutex<State>, Condvar)>,
+        /// The reader thread's `/proc` status file.
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        status: PathBuf,
+        thread: JoinHandle<()>,
+    }
+    /// The output reader of `pipe` on a thread of its own.
+    fn traced_reader(pipe: PipeReader) -> TracedReader {
+        let (woken, wake) = std::io::pipe().unwrap();
+        let state = Arc::new((
+            Mutex::new(State {
+                reader_wake: Some(wake),
+                ..State::default()
+            }),
+            Condvar::new(),
+        ));
+        let output_state = state.clone();
+        let (task, named) = std::sync::mpsc::channel();
+        let thread = thread::spawn(move || {
+            // only linux has the link; elsewhere no test reads the status.
+            task.send(std::fs::read_link("/proc/thread-self").unwrap_or_default())
+                .unwrap();
+            read_output(pipe, &woken, &output_state);
+        });
+        let status = Path::new("/proc")
+            .join(named.recv().unwrap())
+            .join("status");
+        TracedReader {
+            state,
+            status,
+            thread,
+        }
+    }
+    /// The state once the reader has drained; a reader that never does
+    /// fails the test instead of hanging it.
+    fn drained(state: &(Mutex<State>, Condvar)) -> std::sync::MutexGuard<'_, State> {
+        let (state, timeout) = state
+            .1
+            .wait_timeout_while(lock(&state.0), Duration::from_secs(10), |s| !s.drained)
+            .unwrap();
+        assert!(!timeout.timed_out(), "the output reader did not end");
+        state
+    }
+    #[cfg(target_os = "linux")]
+    fn voluntary_switches(status: &Path) -> u64 {
+        let status = std::fs::read_to_string(status).unwrap();
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_quiet_output_reader_does_not_wake() {
+        let (pipe, writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        let before = voluntary_switches(&reader.status);
+        // a measurement window, not a wait for an event: it spans several
+        // of the reader's old 100 ms polls. one switch is the reader
+        // blocking for the first time.
+        thread::sleep(Duration::from_millis(350));
+        let woke = voluntary_switches(&reader.status) - before;
+        assert!(woke <= 1, "a reader of a quiet pipe woke {woke} times");
+        drop(writer);
+        drop(drained(&reader.state));
+        reader.thread.join().unwrap();
+    }
+    #[test]
+    fn output_arrives_in_order_and_a_closed_pipe_ends_the_reader() {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        writer.write_all(b"first\n").unwrap();
+        writer.write_all(b"second\n").unwrap();
+        drop(writer);
+        let state = drained(&reader.state);
+        assert_eq!(state.head, b"first\nsecond\n");
+        assert_eq!(state.newlines, 2);
+        drop(state);
+        reader.thread.join().unwrap();
+    }
+    #[test]
+    fn a_stop_ends_a_reader_whose_pipe_stays_open_and_keeps_its_output() {
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        let reader = traced_reader(pipe);
+        // an escaped descendant keeps `writer` open past the stop.
+        writer.write_all(b"last words").unwrap();
+        stop_reader(&reader.state);
+        let state = drained(&reader.state);
+        assert_eq!(state.head, b"last words");
+        assert!(
+            state.reader_wake.is_none(),
+            "an ended reader keeps its wake"
+        );
+        drop(state);
+        reader.thread.join().unwrap();
+        drop(writer);
     }
 }

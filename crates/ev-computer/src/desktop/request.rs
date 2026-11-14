@@ -58,7 +58,7 @@ impl Request {
             // release_input is strand recovery: it reads global held-input
             // state and takes no fields.
             "diagnostics" | "windows" | "release_input" => ("", ""),
-            "wait_window" => ("", "app title match"),
+            "wait_window" => ("", "app title match pid app_path newer_than"),
             "snapshot" => (
                 "window",
                 "root mode depth child_offset max_nodes projection",
@@ -144,6 +144,13 @@ impl Request {
                 if value.as_bool().is_none() {
                     return Err(Failure::invalid("unverified_drop must be a boolean"));
                 }
+            } else if key == "pid" {
+                if value
+                    .as_u64()
+                    .is_none_or(|n| !(1..=2_147_483_647).contains(&n))
+                {
+                    return Err(Failure::invalid("pid must be an integer in 1..2147483647"));
+                }
             } else if key == "child_offset" {
                 if value.as_u64().is_none_or(|n| n > 2_147_483_647) {
                     return Err(Failure::invalid(
@@ -176,6 +183,8 @@ impl Request {
                     .ok_or_else(|| Failure::invalid(format!("{key} must be a string")))?;
                 let cap = match key.as_str() {
                     "text" => 4096,
+                    // listings omit longer paths, so this cap admits every reported one.
+                    "app_path" => 1024,
                     "name" | "app" | "title" | "value" => 512,
                     _ => 128,
                 };
@@ -271,10 +280,13 @@ impl Request {
             return Err(Failure::invalid("subtree requires root"));
         }
         if action == "wait_window"
-            && request.string("app").is_empty()
-            && request.string("title").is_empty()
+            && !["app", "title", "pid", "app_path", "newer_than"]
+                .iter()
+                .any(|key| fields.contains_key(*key))
         {
-            return Err(Failure::invalid("wait_window requires app or title"));
+            return Err(Failure::invalid(
+                "wait_window requires app, title, pid, app_path, or newer_than",
+            ));
         }
         if action.starts_with("physical_")
             && action != "physical_type"
@@ -355,6 +367,6 @@ impl Request {
         .then(|| format!("computer {} on the shared desktop", self.action()))
     }
     pub fn schema() -> Value {
-        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string","description":"a retained @GENERATION:INDEX entry; on wait, ref polls this node each poll and excludes the search fields"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"value":{"type":"string","description":"wait with ref only: expected node value compared per poll with match (exact = equality, contains = case-insensitive substring); at most 512 UTF-8 bytes; never matches an omitted value (protected or over 4096 bytes)"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":MIN_POINTS,"maxItems":MAX_POINTS,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: true is consent to release without the same-window guard, for cross-window gestures; the down stays guarded and the result carries unverified_drop:true; macOS only; Linux rejects the field"}})
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string","description":"a retained @GENERATION:INDEX entry; on wait, ref polls this node each poll and excludes the search fields"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"pid":{"type":"integer","minimum":1,"maximum":2_147_483_647,"description":"wait_window only: a listed row's owning process"},"app_path":{"type":"string","description":"wait_window only: a listed row's app bundle or executable path, compared with match; at most 1024 UTF-8 bytes"},"newer_than":{"type":"string","description":"wait_window only: a listing id from windows; selects only windows that listing did not include"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"value":{"type":"string","description":"wait with ref only: expected node value compared per poll with match (exact = equality, contains = case-insensitive substring); at most 512 UTF-8 bytes; never matches an omitted value (protected or over 4096 bytes)"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":MIN_POINTS,"maxItems":MAX_POINTS,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: true is consent to release without the same-window guard, for cross-window gestures; the down stays guarded and the result carries unverified_drop:true; macOS only; Linux rejects the field"}})
     }
 }

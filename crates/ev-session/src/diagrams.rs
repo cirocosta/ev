@@ -87,7 +87,7 @@ impl Session {
                     let mut repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":block.index,"language":block.language,"attempt":attempt,"status":"requested","source":source,"diagnostic":clip(&diagnostic,4096)});
                     self.repair_event(repair.clone())?;
                     // a repair offers no tool, and its prompt instructs about none.
-                    let mut request = self.request_without_tools(settings);
+                    let (mut request, record_end) = self.request_without_tools(settings);
                     request.single_attempt = true;
                     request.max_output_tokens = Some(4096);
                     self.capture_prompt(&request, "diagram")?;
@@ -146,6 +146,7 @@ impl Session {
                         &response.stats,
                         response.usage,
                     );
+                    recorded["call"]["record_end"] = json!(record_end);
                     let replacement = self.record_with_sequence(recorded)?;
                     let checked = ev_validate::check(&ev_validate::Request {
                         version: ev_validate::VERSION,

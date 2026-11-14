@@ -74,6 +74,10 @@ pub struct InputCommand {
     pub mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<Box<str>>,
+    /// The running turn this steering input is for; see
+    /// [`crate::Input::turn`]. A server older than the field refuses it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implementation: Option<PlanImplementation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,14 +98,17 @@ impl From<InputCommand> for crate::Input {
             text: value.text,
             mode: value.mode,
             resume: value.resume,
+            turn: value.turn,
             implementation: value.implementation,
             review: value.review,
             attachments: value.attachments,
             voice: value.voice,
             compact: value.compact,
+            from: String::new(),
         }
     }
 }
+/// Leaves out `from`: the server that receives the command records it.
 impl From<&crate::Input> for InputCommand {
     fn from(value: &crate::Input) -> Self {
         Self {
@@ -109,6 +116,7 @@ impl From<&crate::Input> for InputCommand {
             text: value.text.clone(),
             mode: value.mode.clone(),
             resume: value.resume.clone(),
+            turn: value.turn.clone(),
             implementation: value.implementation.clone(),
             review: value.review.clone(),
             attachments: value.attachments.clone(),
@@ -326,5 +334,19 @@ mod tests {
         // an ordinary input does not spell the flag on the wire.
         let plain = serde_json::to_value(InputCommand::default()).unwrap();
         assert!(plain.get("compact").is_none());
+    }
+
+    #[test]
+    fn a_client_cannot_say_who_wrote_its_input() {
+        assert!(
+            decode(r#"{"type":"input.submit","id":"i","mode":"queue","text":"t","from":"parent"}"#)
+                .is_err()
+        );
+        let input = crate::Input {
+            from: crate::INPUT_FROM_PARENT.into(),
+            ..crate::Input::default()
+        };
+        let command = serde_json::to_value(InputCommand::from(&input)).unwrap();
+        assert!(command.get("from").is_none());
     }
 }

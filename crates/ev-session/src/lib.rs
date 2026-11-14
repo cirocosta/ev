@@ -87,6 +87,9 @@ pub struct Config {
     pub config_directory: PathBuf,
     pub user_home: PathBuf,
     pub build: String,
+    /// The server's `EV_PROMPT_LAB` directory, whose files replace built-in
+    /// prompt text; read from the environment once, here.
+    pub(crate) prompt_lab: Option<PathBuf>,
     pub(crate) claude_executable: Option<PathBuf>,
     pub(crate) bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
@@ -132,6 +135,7 @@ impl Config {
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
+            prompt_lab: std::env::var_os("EV_PROMPT_LAB").map(PathBuf::from),
             claude_executable: None,
             bugs: None,
         }
@@ -1820,6 +1824,13 @@ impl Session {
             .check_implementation()
             .map_err(SessionError::invalid)?;
         input.check_compact().map_err(SessionError::invalid)?;
+        input.check_turn().map_err(SessionError::invalid)?;
+        // a remote parent's task and stop request arrive over the wire,
+        // which carries no `from`, as this client. any client may take
+        // that name, so `parent` only ever lowers trust below a person's.
+        if client == remote_children::parent_client(&self.id()) {
+            input.from = ev_protocol::INPUT_FROM_PARENT.into();
+        }
         if input.implementation.is_some() {
             return self.implement_plan(client, &input);
         }
@@ -1881,6 +1892,14 @@ impl Session {
         {
             return Err(SessionError::conflict(
                 "this input resumes a turn that is not the paused one",
+            ));
+        }
+        // checked under the lock that ends a turn, so input bound to a turn
+        // is either queued before it ends, and withdrawn by its end, or
+        // refused here: it never waits to start a turn of its own.
+        if input.turn.is_some() && input.turn.as_deref() != owner.state.turn.as_deref() {
+            return Err(SessionError::conflict(
+                "the turn this input steers is not running",
             ));
         }
         self.append(
@@ -2700,6 +2719,8 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         // older servers recorded only the summary; review metadata is canonical.
         recorded.text.clone_from(&input.text);
     }
+    // the server sets `from`, and older servers recorded none.
+    recorded.from.clone_from(&input.from);
     if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",

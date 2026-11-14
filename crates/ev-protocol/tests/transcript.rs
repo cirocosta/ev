@@ -541,6 +541,75 @@ fn an_answer_that_does_not_fit_is_refused() {
 }
 
 #[test]
+fn a_call_without_cache_facts_reads_as_unknown_not_as_zero() {
+    use ev_protocol::model::{Breakpoints, CacheReported};
+    // a journal from before a call recorded them: its calls counted
+    // cached input, and still say nothing of what was reported.
+    let legacy = Transcript::from_events(&load("timed"));
+    let calls: Vec<_> = only_turn(&legacy)
+        .calls
+        .iter()
+        .filter_map(|c| c.call)
+        .collect();
+    assert_eq!(calls.len(), 5);
+    assert!(calls.iter().any(|c| c.usage.cached_input_tokens > 0));
+    for call in &calls {
+        assert_eq!(call.cache_reported, None);
+        assert_eq!(call.images_left_out, None);
+        assert_eq!(call.cache_breakpoints, None);
+        assert_eq!(call.record_end, None);
+    }
+    // a reported zero and a missing count hold the same usage; the
+    // record tells them apart, and reads a newer server's mode.
+    let call = |facts: &str| {
+        let line = format!(
+            r#"{{"seq":1,"time":"2026-11-02T10:00:00Z","type":"message","message":{{"role":"assistant","text":"t","call":{{"start":"2026-11-02T10:00:00Z","usage":{{"input_tokens":5,"output_tokens":1}}{facts}}}}}}}"#
+        );
+        event(&line).message.unwrap().call.unwrap()
+    };
+    let unknown = call("");
+    let zero = call(
+        r#","cache_reported":{"read":true,"write":false},"images_left_out":0,"cache_breakpoints":"marked","record_end":0"#,
+    );
+    let absent = call(
+        r#","cache_reported":{"read":false,"write":false},"images_left_out":4,"cache_breakpoints":"later","record_end":7"#,
+    );
+    assert_eq!(unknown.usage, zero.usage);
+    assert_eq!(zero.usage, absent.usage);
+    assert_eq!(unknown.cache_reported, None);
+    assert_eq!(
+        zero.cache_reported,
+        Some(CacheReported {
+            read: true,
+            write: false
+        })
+    );
+    assert_eq!(absent.cache_reported, Some(CacheReported::default()));
+    assert_eq!(
+        (zero.images_left_out, absent.images_left_out),
+        (Some(0), Some(4))
+    );
+    assert_eq!(
+        (zero.cache_breakpoints, absent.cache_breakpoints),
+        (Some(Breakpoints::Marked), Some(Breakpoints::Other))
+    );
+    assert_eq!((zero.record_end, absent.record_end), (Some(0), Some(7)));
+    // a call that says nothing writes nothing, as before.
+    let written = serde_json::to_string(&unknown).unwrap();
+    for field in [
+        "cache_reported",
+        "images_left_out",
+        "cache_breakpoints",
+        "record_end",
+    ] {
+        assert!(!written.contains(field), "{written}");
+    }
+    let written = serde_json::to_value(zero).unwrap();
+    assert_eq!(written["cache_reported"]["read"], true);
+    assert_eq!(written["images_left_out"], 0);
+}
+
+#[test]
 fn timed_steps_come_from_recorded_calls_and_runs() {
     use StepKind::{Model, Tool};
     let t = Transcript::from_events(&load("timed"));

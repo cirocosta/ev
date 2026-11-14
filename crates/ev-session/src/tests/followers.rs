@@ -138,7 +138,8 @@ impl Provider for FanoutTurn {
         }
         if let Some(rest) = self.model.strip_prefix("stopper:") {
             // the parent launches one child that holds a chord and a pointer
-            // button, then stops it once the child's call parks mid-flight.
+            // button, then stops it once the child's call parks mid-flight:
+            // at once, since held input must not wait out a stop's grace.
             let child = request
                 .messages
                 .iter()
@@ -186,7 +187,7 @@ impl Provider for FanoutTurn {
                     vec![ToolCall {
                         id: "stop".into(),
                         name: "subagent".into(),
-                        arguments: json!({"action": "stop", "session": child}),
+                        arguments: json!({"action": "stop", "session": child, "now": true}),
                     }],
                 ));
             }

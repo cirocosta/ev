@@ -1,19 +1,19 @@
 //! The Changes view of a session: the files it and its subagents changed,
 //! and the net diff or the steps of the file the reader picks.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use ev_gui::{
     AnyElement, Context, DragMoveEvent, ElementId, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement,
-    ScrollStrategy, Styled, UniformListScrollHandle, Window, div, list, prelude::*, px,
-    uniform_list,
+    ScrollStrategy, Styled, Subscription, UniformListScrollHandle, WeakEntity, Window, div, list,
+    prelude::*, px, uniform_list,
 };
 use ev_protocol::{Item, Transcript};
 
-use super::{Key, SessionView};
+use super::{Key, PresentChanges, PresentConversation, SessionView};
 use crate::cards;
 use crate::changes::{self, Changes, Net, Row};
 use crate::diff::{self, Diff};
@@ -34,48 +34,37 @@ pub enum PaneRow {
 /// many children it follows.
 type TotalsStamp = (u64, u64, usize);
 
-/// What the Changes view keeps.
+/// What the session keeps for Changes: data derived from its transcripts
+/// and its servers' answers, and the tab that shows them while it is open.
 pub struct Changing {
-    pub open: bool,
-    /// The file-list width, retained while this session is open.
-    file_width: f32,
     /// The changeset, built for the pane and dropped when a transcript changes.
     model: RefCell<Option<Rc<Changes>>>,
     /// Lines added and removed, with the [`SessionView::totals_stamp`]
     /// they were counted at: fold toggles relayout without new edits.
     totals: RefCell<Option<(TotalsStamp, (u64, u64))>>,
-    /// The file the pane shows, by its place in the changeset.
-    pub selected: usize,
-    /// Whether the pane shows the steps rather than the net diff.
-    pub steps: bool,
     /// What each session's server said of its files.
     pub nets: HashMap<(String, String), Net>,
     /// Net diffs laid out once, by machine, session, and path.
     net_diffs: RefCell<HashMap<(String, String, String), Rc<Diff>>>,
-    pub pane: ListState,
-    pub pane_rows: Vec<(PaneRow, u64)>,
-    pub scroll: UniformListScrollHandle,
-    pub focus: FocusHandle,
-    /// The pane takes the keys at the next frame, as when /changes opens it.
-    pub focus_pending: bool,
+    /// Counts the session's changes that may move the pane's rows; the
+    /// tab lays them out again when it draws at a newer count.
+    layout: Cell<u64>,
+    /// The file-list width, retained while this session is open.
+    file_width: f32,
+    /// The Changes tab, while it is open.
+    pub tab: Option<Entity<ChangesTab>>,
 }
 
 impl Changing {
-    pub fn new(cx: &mut Context<SessionView>) -> Self {
+    pub fn new() -> Self {
         Self {
-            open: false,
-            file_width: FILE_WIDTH,
-            focus_pending: false,
             model: RefCell::new(None),
             totals: RefCell::new(None),
-            selected: 0,
-            steps: false,
             nets: HashMap::new(),
             net_diffs: RefCell::default(),
-            pane: ListState::new(0, ListAlignment::Top, px(400.)),
-            pane_rows: Vec::new(),
-            scroll: UniformListScrollHandle::new(),
-            focus: cx.focus_handle(),
+            layout: Cell::new(0),
+            file_width: FILE_WIDTH,
+            tab: None,
         }
     }
 
@@ -89,6 +78,143 @@ impl Changing {
     /// stamp holds, as a fold toggle leaves it.
     pub fn forget_model(&self) {
         self.model.replace(None);
+    }
+
+    pub fn open(&self) -> bool {
+        self.tab.is_some()
+    }
+}
+
+/// The Changes tab: what the reader picked and where they are. It reads
+/// everything else from its session, so it holds no second copy.
+pub struct ChangesTab {
+    session: WeakEntity<SessionView>,
+    /// The session's layout count the rows were laid out at.
+    laid_out: Option<u64>,
+    /// Draws the tab again when its session changes.
+    _session: Subscription,
+    /// The file the pane shows, by its place in the changeset.
+    pub selected: usize,
+    /// Whether the pane shows the steps rather than the net diff.
+    pub steps: bool,
+    pane: ListState,
+    pane_rows: Vec<(PaneRow, u64)>,
+    scroll: UniformListScrollHandle,
+    pub focus: FocusHandle,
+    /// The pane takes the keys at the next frame, as when /changes opens it.
+    pub focus_pending: bool,
+}
+
+impl ChangesTab {
+    fn new(session: &Entity<SessionView>, cx: &mut Context<Self>) -> Self {
+        Self {
+            session: session.downgrade(),
+            laid_out: None,
+            _session: cx.observe(session, |_, _, cx| cx.notify()),
+            selected: 0,
+            steps: false,
+            pane: ListState::new(0, ListAlignment::Top, px(400.)),
+            pane_rows: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            focus_pending: false,
+        }
+    }
+
+    /// Picks a file, or moves by `delta` files; the list keeps it in view.
+    pub fn pick_file(&mut self, file: Option<usize>, delta: isize, cx: &mut Context<Self>) {
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
+        let session = session.read(cx);
+        let model = session.changes_model();
+        let next = file.unwrap_or_else(|| model.step(self.selected, delta));
+        if next != self.selected {
+            self.selected = next;
+            if let Some(row) = model.row_of(next) {
+                self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+            }
+            self.pane.reset(0);
+            self.pane_rows.clear();
+            self.relayout(session);
+            cx.notify();
+        }
+    }
+
+    pub fn set_steps(&mut self, steps: bool, cx: &mut Context<Self>) {
+        let Some(session) = self.session.upgrade() else {
+            return;
+        };
+        if self.steps != steps {
+            self.steps = steps;
+            self.pane.reset(0);
+            self.pane_rows.clear();
+            self.relayout(session.read(cx));
+            cx.notify();
+        }
+    }
+
+    /// Lays the pane's rows out again and measures only those that
+    /// changed, as the transcript does.
+    fn relayout(&mut self, session: &SessionView) {
+        self.laid_out = Some(session.changing.layout.get());
+        let model = session.changes_model();
+        let mut rows = Vec::new();
+        if let Some(file) = model.files.get(self.selected) {
+            if self.steps {
+                for (ix, step) in file.steps.iter().enumerate() {
+                    rows.push(PaneRow::StepHead(ix));
+                    let lines = session
+                        .step_diff(&model, *step)
+                        .map_or(0, |d| d.lines.len());
+                    rows.extend((0..lines).map(|line| PaneRow::StepLine(ix, line)));
+                }
+            } else if let Ok(Some((diff, _))) = session.net_diff_for(&model, self.selected) {
+                rows.extend((0..diff.lines.len()).map(PaneRow::Net));
+            }
+        }
+        let rows: Vec<(PaneRow, u64)> = rows
+            .into_iter()
+            .map(|row| (row, session.pane_shape(&model, self.selected, row)))
+            .collect();
+        let old = &self.pane_rows;
+        let (prefix, suffix) = crate::collections::common_ends(old, &rows);
+        if prefix + suffix != old.len() || old.len() != rows.len() {
+            self.pane
+                .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
+        }
+        self.pane_rows = rows;
+    }
+}
+
+impl ev_gui::Render for ChangesTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pending = std::mem::take(&mut self.focus_pending);
+        let tab = cx.entity();
+        let Some(session) = self.session.upgrade() else {
+            return div().into_any_element();
+        };
+        let view = session.read(cx);
+        // only while the workbench focuses it: a comment begun here moves
+        // the focus to its session's box first.
+        let focused =
+            view.changes_in_feed() || view.presentation.focus == super::pane::Focus::Changes;
+        if pending && focused {
+            self.focus.focus(window);
+        }
+        if self.laid_out != Some(view.changing.layout.get()) {
+            self.relayout(view);
+        }
+        // fills a workbench pane, and grows in a session's own column.
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(view.render_changes(self, &session, &tab))
+            .into_any_element()
     }
 }
 
@@ -106,50 +232,89 @@ impl ev_gui::Render for FileListResizing {
 }
 
 impl SessionView {
-    /// Shows or hides Changes without a window, as a command does; the pane
-    /// takes the keys at the next frame.
-    pub(super) fn switch_changes(&mut self, cx: &mut Context<Self>) {
-        if self.changing.open {
-            self.changing.open = false;
-            self.changing.forget();
-            self.sync_children(cx);
-            self.relayout_pane();
-            self.refocus = super::naming::Refocus::Box;
+    /// Opens the Changes tab, or asks it for the keys when it is open.
+    pub(crate) fn open_changes(&mut self, cx: &mut Context<Self>) -> Entity<ChangesTab> {
+        let tab = self.changes_view(cx);
+        tab.update(cx, |tab, cx| {
+            tab.focus_pending = true;
             cx.notify();
-            return;
+        });
+        tab
+    }
+
+    /// The Changes tab's view, made without taking the keys, as a restored
+    /// tab drawn out of focus needs; making it asks every session's server
+    /// for its net changes.
+    pub(crate) fn changes_view(&mut self, cx: &mut Context<Self>) -> Entity<ChangesTab> {
+        if let Some(tab) = &self.changing.tab {
+            return tab.clone();
         }
         if !self.presentation.managed {
             self.files.visible = false;
         }
-        self.changing.open = true;
+        let session = cx.entity();
+        let tab = cx.new(|cx| ChangesTab::new(&session, cx));
+        self.changing.tab = Some(tab.clone());
         self.changing.forget();
         self.sync_children(cx);
         self.fetch_nets(cx);
-        self.changing.focus_pending = true;
-        self.relayout_pane();
+        cx.notify();
+        tab
+    }
+
+    /// Closes the Changes tab; its picks go with it.
+    pub(crate) fn close_changes(&mut self, cx: &mut Context<Self>) {
+        if self.changing.tab.take().is_none() {
+            return;
+        }
+        self.changing.forget();
+        self.sync_children(cx);
+        if !self.presentation.managed {
+            self.refocus = super::naming::Refocus::Box;
+        }
         cx.notify();
     }
 
-    /// Shows or hides the Changes view; showing it asks every session's
-    /// server for its net changes.
+    /// Changes covers the transcript only in a session view of its own;
+    /// in the workbench it is a tab beside it.
+    pub(super) fn changes_in_feed(&self) -> bool {
+        !self.presentation.managed && self.changing.open()
+    }
+
+    /// Shows Changes without a window, as a command does; in the workbench
+    /// the tab opens or takes the keys, and on its own the view toggles.
+    pub(crate) fn switch_changes(&mut self, cx: &mut Context<Self>) {
+        if self.presentation.managed {
+            cx.emit(PresentChanges);
+        } else if self.changing.open() {
+            self.close_changes(cx);
+        } else {
+            self.open_changes(cx);
+        }
+    }
+
+    /// The bar button and Cmd-Shift-C: as [`Self::switch_changes`], and
+    /// closing the view on its own gives the keys back to the box.
     pub fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.attaching.markup.is_some() {
             return;
         }
-        if !self.presentation.managed {
-            self.files.visible = false;
-        }
-        self.changing.open = !self.changing.open;
-        self.changing.forget();
-        self.sync_children(cx);
-        if self.changing.open {
-            self.fetch_nets(cx);
-            self.changing.focus.focus(window);
-        } else {
+        let close = !self.presentation.managed && self.changing.open();
+        self.switch_changes(cx);
+        if close {
             self.focus_box(window, cx);
         }
-        self.relayout_pane();
-        cx.notify();
+    }
+
+    /// Esc in Changes, or a step's link: back to the transcript. On its
+    /// own the view closes; a tab stays and its session takes the keys.
+    fn leave_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presentation.managed {
+            cx.emit(PresentConversation);
+        } else {
+            self.close_changes(cx);
+            self.focus_box(window, cx);
+        }
     }
 
     /// The bar needs counts, not the pane's file paths and edit history.
@@ -266,66 +431,6 @@ impl SessionView {
         }
     }
 
-    /// Picks a file, or moves by `delta` files; the list keeps it in view.
-    pub fn pick_file(&mut self, file: Option<usize>, delta: isize, cx: &mut Context<Self>) {
-        let model = self.changes_model();
-        let next = file.unwrap_or_else(|| model.step(self.changing.selected, delta));
-        if next != self.changing.selected {
-            self.changing.selected = next;
-            if let Some(row) = model.row_of(next) {
-                self.changing
-                    .scroll
-                    .scroll_to_item(row, ScrollStrategy::Center);
-            }
-            self.changing.pane.reset(0);
-            self.changing.pane_rows.clear();
-            self.relayout_pane();
-            cx.notify();
-        }
-    }
-
-    pub fn set_steps(&mut self, steps: bool, cx: &mut Context<Self>) {
-        if self.changing.steps != steps {
-            self.changing.steps = steps;
-            self.changing.pane.reset(0);
-            self.changing.pane_rows.clear();
-            self.relayout_pane();
-            cx.notify();
-        }
-    }
-
-    /// j and k move through the files, Enter switches between the net
-    /// diff and the steps, and Esc goes back to the transcript.
-    pub(super) fn changes_key(
-        &mut self,
-        e: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if e.keystroke.modifiers.modified() {
-            return;
-        }
-        // the typed character, so that letters follow the layout.
-        let key = &e.keystroke;
-        let typed = match key.key.as_str() {
-            "down" | "up" | "enter" | "escape" => key.key.as_str(),
-            other => key.key_char.as_deref().unwrap_or(other),
-        };
-        match typed {
-            "j" | "down" => self.pick_file(None, 1, cx),
-            "k" | "up" => self.pick_file(None, -1, cx),
-            "enter" => self.set_steps(!self.changing.steps, cx),
-            "escape" => self.toggle_changes(window, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
-    /// The net diff of the picked file, laid out once.
-    fn net_diff(&self, model: &Changes) -> Result<Option<(Rc<Diff>, String)>, String> {
-        self.net_diff_for(model, self.changing.selected)
-    }
-
     /// The net diff of the file at `path`, when the server sent one.
     pub(super) fn net_diff_of(&self, path: &str) -> Option<Rc<Diff>> {
         let model = self.changes_model();
@@ -333,7 +438,7 @@ impl SessionView {
         Some(self.net_diff_for(&model, file).ok()??.0)
     }
 
-    fn net_diff_for(
+    pub(super) fn net_diff_for(
         &self,
         model: &Changes,
         file: usize,
@@ -364,7 +469,7 @@ impl SessionView {
     }
 
     /// The diff of a step: a call of the session or of a child.
-    fn step_diff(&self, model: &Changes, step: changes::Step) -> Option<Rc<Diff>> {
+    pub(super) fn step_diff(&self, model: &Changes, step: changes::Step) -> Option<Rc<Diff>> {
         let source = model.sources.get(step.source)?;
         let (t, key) = match source.call {
             None => (&self.transcript, Key::top(step.entry, step.item)),
@@ -379,42 +484,15 @@ impl SessionView {
         }
     }
 
-    /// Lays the pane's rows out again and measures only those that
-    /// changed, as the transcript does.
-    pub(super) fn relayout_pane(&mut self) {
-        if !self.changing.open {
-            return;
-        }
-        let model = self.changes_model();
-        let mut rows = Vec::new();
-        if let Some(file) = model.files.get(self.changing.selected) {
-            if self.changing.steps {
-                for (ix, step) in file.steps.iter().enumerate() {
-                    rows.push(PaneRow::StepHead(ix));
-                    let lines = self.step_diff(&model, *step).map_or(0, |d| d.lines.len());
-                    rows.extend((0..lines).map(|line| PaneRow::StepLine(ix, line)));
-                }
-            } else if let Ok(Some((diff, _))) = self.net_diff(&model) {
-                rows.extend((0..diff.lines.len()).map(PaneRow::Net));
-            }
-        }
-        let rows: Vec<(PaneRow, u64)> = rows
-            .into_iter()
-            .map(|row| (row, self.pane_shape(&model, row)))
-            .collect();
-        let old = &self.changing.pane_rows;
-        let (prefix, suffix) = crate::collections::common_ends(old, &rows);
-        if prefix + suffix != old.len() || old.len() != rows.len() {
-            self.changing
-                .pane
-                .splice(prefix..old.len() - suffix, rows.len() - prefix - suffix);
-        }
-        self.changing.pane_rows = rows;
+    /// Asks the open tab to lay its rows out again when it next draws.
+    pub(super) fn relayout_pane(&self) {
+        let layout = &self.changing.layout;
+        layout.set(layout.get().wrapping_add(1));
     }
 
     /// The spot of a pane row's line, where its comments show.
-    fn pane_spot(&self, model: &Changes, row: PaneRow) -> Option<(Spot, Option<String>)> {
-        let file = model.files.get(self.changing.selected)?;
+    fn pane_spot(model: &Changes, selected: usize, row: PaneRow) -> Option<(Spot, Option<String>)> {
+        let file = model.files.get(selected)?;
         match row {
             PaneRow::Net(line) => Some((
                 Spot {
@@ -441,8 +519,8 @@ impl SessionView {
         }
     }
 
-    fn pane_shape(&self, model: &Changes, row: PaneRow) -> u64 {
-        let Some((spot, _)) = self.pane_spot(model, row) else {
+    fn pane_shape(&self, model: &Changes, selected: usize, row: PaneRow) -> u64 {
+        let Some((spot, _)) = Self::pane_spot(model, selected, row) else {
             return 0;
         };
         let composing = self
@@ -455,17 +533,20 @@ impl SessionView {
     }
 
     /// The Changes view: the file list and the pane of the picked file.
-    pub(super) fn render_changes(&self, view: &Entity<Self>) -> AnyElement {
+    pub(super) fn render_changes(
+        &self,
+        tab: &ChangesTab,
+        view: &Entity<Self>,
+        tab_view: &Entity<ChangesTab>,
+    ) -> AnyElement {
         let model = self.changes_model();
-        let key_view = view.clone();
+        let (key_view, key_tab) = (view.clone(), tab_view.clone());
         let resizing = view.clone();
         let panel = div()
             .id("changes")
             .debug_selector(|| "session-changes".into())
-            .track_focus(&self.changing.focus)
-            .on_key_down(move |e, window, cx| {
-                key_view.update(cx, |v, cx| v.changes_key(e, window, cx));
-            })
+            .track_focus(&tab.focus)
+            .on_key_down(move |e, window, cx| changes_key(e, &key_view, &key_tab, window, cx))
             .on_drag_move(move |event: &DragMoveEvent<FileListResizing>, _, cx| {
                 if event.drag(cx).0 == resizing {
                     let room = f32::from(event.bounds.size.width) * 0.7;
@@ -507,22 +588,28 @@ impl SessionView {
             ).into_any_element();
         }
         panel
-            .child(self.file_list(&model, view))
-            .child(self.pane(&model, view))
+            .child(self.file_list(&model, tab, view, tab_view))
+            .child(self.pane(&model, tab, view, tab_view))
             .into_any_element()
     }
 
-    fn file_list(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
+    fn file_list(
+        &self,
+        model: &Rc<Changes>,
+        tab: &ChangesTab,
+        view: &Entity<Self>,
+        tab_view: &Entity<ChangesTab>,
+    ) -> AnyElement {
         let rows_model = Rc::clone(model);
-        let rows_view = view.clone();
+        let rows_view = tab_view.clone();
         let reset = view.clone();
-        let selected = self.changing.selected;
+        let selected = tab.selected;
         let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
             range
                 .map(|ix| file_row(&rows_model, ix, selected, &rows_view))
                 .collect::<Vec<_>>()
         })
-        .track_scroll(self.changing.scroll.clone())
+        .track_scroll(tab.scroll.clone())
         .size_full();
         div()
             .debug_selector(|| "changed-files".into())
@@ -561,22 +648,30 @@ impl SessionView {
             .into_any_element()
     }
 
-    fn pane(&self, model: &Rc<Changes>, view: &Entity<Self>) -> AnyElement {
-        let Some(file) = model.files.get(self.changing.selected) else {
+    fn pane(
+        &self,
+        model: &Rc<Changes>,
+        tab: &ChangesTab,
+        view: &Entity<Self>,
+        tab_view: &Entity<ChangesTab>,
+    ) -> AnyElement {
+        let Some(file) = model.files.get(tab.selected) else {
             return div().flex_1().into_any_element();
         };
         let mut notes = Vec::new();
-        if !self.changing.steps {
-            match self.net_diff(model) {
+        if !tab.steps {
+            match self.net_diff_for(model, tab.selected) {
                 Err(why) => notes.push(format!("No net diff: {why}")),
                 Ok(Some((_, note))) if !note.is_empty() => notes.push(note),
                 Ok(Some(_)) => {}
                 Ok(None) => notes.push(self.missing_net(model, file)),
             }
         }
-        let rows_view = view.clone();
-        let pane = list(self.changing.pane.clone(), move |ix, _, cx| {
-            rows_view.read(cx).pane_row(ix, &rows_view)
+        let (rows_view, rows_tab) = (view.clone(), tab_view.clone());
+        let pane = list(tab.pane.clone(), move |ix, _, cx| {
+            rows_view
+                .read(cx)
+                .pane_row(rows_tab.read(cx), ix, &rows_view)
         })
         .flex_1();
         div()
@@ -585,7 +680,7 @@ impl SessionView {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.pane_head(model, file, view))
+            .child(Self::pane_head(model, file, tab, view, tab_view))
             .children(notes.into_iter().map(|note| {
                 div()
                     .px_6()
@@ -618,10 +713,17 @@ impl SessionView {
         }
     }
 
-    fn pane_head(&self, model: &Changes, file: &changes::File, view: &Entity<Self>) -> AnyElement {
+    fn pane_head(
+        model: &Changes,
+        file: &changes::File,
+        tab: &ChangesTab,
+        view: &Entity<Self>,
+        tab_view: &Entity<ChangesTab>,
+    ) -> AnyElement {
+        let shown = tab.steps;
         let tab = |id: &'static str, label: &'static str, steps: bool| {
-            let view = view.clone();
-            let active = self.changing.steps == steps;
+            let tab_view = tab_view.clone();
+            let active = shown == steps;
             cards::clickable(id)
                 .px_2()
                 .py_0p5()
@@ -633,7 +735,7 @@ impl SessionView {
                 .when(!active, |b| {
                     b.text_color(theme::muted()).hover(|b| b.bg(theme::hover()))
                 })
-                .on_click(move |_, _, cx| view.update(cx, |v, cx| v.set_steps(steps, cx)))
+                .on_click(move |_, _, cx| tab_view.update(cx, |t, cx| t.set_steps(steps, cx)))
                 .child(label)
         };
         let who: Vec<&str> = file
@@ -696,17 +798,17 @@ impl SessionView {
             .into_any_element()
     }
 
-    fn pane_row(&self, ix: usize, view: &Entity<Self>) -> AnyElement {
+    fn pane_row(&self, tab: &ChangesTab, ix: usize, view: &Entity<Self>) -> AnyElement {
         let model = self.changes_model();
-        let Some(&(row, _)) = self.changing.pane_rows.get(ix) else {
+        let Some(&(row, _)) = tab.pane_rows.get(ix) else {
             return div().into_any_element();
         };
-        let Some(file) = model.files.get(self.changing.selected) else {
+        let Some(file) = model.files.get(tab.selected) else {
             return div().into_any_element();
         };
         let (diff, line, first, last) = match row {
             PaneRow::StepHead(step) => return self.step_head(&model, file, step, view),
-            PaneRow::Net(line) => match self.net_diff(&model) {
+            PaneRow::Net(line) => match self.net_diff_for(&model, tab.selected) {
                 Ok(Some((diff, _))) => {
                     let n = diff.lines.len();
                     (diff, line, line == 0, line + 1 == n)
@@ -725,7 +827,7 @@ impl SessionView {
                 (diff, line, line == 0, line + 1 == n)
             }
         };
-        let extra = match self.pane_spot(&model, row) {
+        let extra = match Self::pane_spot(&model, tab.selected, row) {
             Some((spot, path)) => self.pane_extra(ix, spot, path, view),
             None => diff::Extra::default(),
         };
@@ -768,6 +870,7 @@ impl SessionView {
                     view.update(cx, |v, cx| v.compose_at(spot, path, extend, window, cx));
                 }),
             )
+            .debug_selector(move || format!("changes-comment-{ix}"))
         };
         diff::Extra {
             button: Some(button),
@@ -806,7 +909,7 @@ impl SessionView {
             let (source_call, entry, item) = (who.and_then(|w| w.call), s.entry, s.item);
             move |_: &ev_gui::ClickEvent, window: &mut Window, cx: &mut ev_gui::App| {
                 view.update(cx, |v, cx| {
-                    v.toggle_changes(window, cx);
+                    v.leave_changes(window, cx);
                     match source_call {
                         None => v.jump((entry, item), cx),
                         Some(call) => v.jump(call, cx),
@@ -851,9 +954,37 @@ impl SessionView {
     }
 }
 
+/// j and k move through the files, Enter switches between the net diff
+/// and the steps, and Esc goes back to the transcript.
+fn changes_key(
+    e: &KeyDownEvent,
+    session: &Entity<SessionView>,
+    tab: &Entity<ChangesTab>,
+    window: &mut Window,
+    cx: &mut ev_gui::App,
+) {
+    if e.keystroke.modifiers.modified() {
+        return;
+    }
+    // the typed character, so that letters follow the layout.
+    let key = &e.keystroke;
+    let typed = match key.key.as_str() {
+        "down" | "up" | "enter" | "escape" => key.key.as_str(),
+        other => key.key_char.as_deref().unwrap_or(other),
+    };
+    match typed {
+        "j" | "down" => tab.update(cx, |t, cx| t.pick_file(None, 1, cx)),
+        "k" | "up" => tab.update(cx, |t, cx| t.pick_file(None, -1, cx)),
+        "enter" => tab.update(cx, |t, cx| t.set_steps(!t.steps, cx)),
+        "escape" => session.update(cx, |v, cx| v.leave_changes(window, cx)),
+        _ => return,
+    }
+    cx.stop_propagation();
+}
+
 /// A row of the file list: a group's machine and directory, or a file
 /// with its line counts.
-fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionView>) -> AnyElement {
+fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<ChangesTab>) -> AnyElement {
     let base = div()
         .w_full()
         .h(px(FILE_ROW))
@@ -929,6 +1060,29 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
 }
 
 #[cfg(test)]
+impl SessionView {
+    /// Applies session events as the feed does.
+    pub(crate) fn apply_events(&mut self, events: Vec<ev_protocol::Event>, cx: &mut Context<Self>) {
+        let batch = events
+            .into_iter()
+            .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
+            .collect();
+        self.apply(batch, cx);
+    }
+
+    /// The comments the composer's drafts hold.
+    pub(crate) fn draft_comments(&self) -> Vec<String> {
+        let drafts = &self.reviewing.drafts.comments;
+        drafts.iter().map(|c| c.comment.clone()).collect()
+    }
+
+    /// Keeps drafts in memory, not in the state directory.
+    pub(crate) fn forget_draft_file(&mut self) {
+        self.reviewing.drafts = crate::review::Drafts::load_from(None);
+    }
+}
+
+#[cfg(test)]
 mod empty_tests {
     use super::*;
     use ev_gui::TestAppContext;
@@ -965,7 +1119,7 @@ mod empty_tests {
     fn empty_changes_fills_the_panel_and_escape_returns_to_conversation(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut view = crate::session::closed_view("test", "session", cx);
-            view.changing.open = true;
+            view.open_changes(cx);
             view
         });
         for width in [1000., 600.] {
@@ -979,13 +1133,15 @@ mod empty_tests {
             );
             assert_eq!(panel.left(), empty.left());
         }
-        let focus = view.read_with(cx, |view, _| view.changing.focus.clone());
+        let focus = view.read_with(cx, |view, cx| {
+            view.changes_tab().unwrap().read(cx).focus.clone()
+        });
         cx.update(|window, _| window.focus(&focus));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(!view.read_with(cx, |view, _| view.changing.open));
+        assert!(!view.read_with(cx, |view, _| view.changing.open()));
         view.update(cx, |view, cx| {
-            view.changing.open = true;
+            view.open_changes(cx);
             let events = super::super::fixture::diff_session(1, 1)
                 .into_iter()
                 .map(|event| {
@@ -1017,12 +1173,12 @@ mod empty_tests {
 
         // the preferred width survives hiding Changes and a narrow window.
         view.update(cx, |view, cx| {
-            view.changing.open = false;
+            view.close_changes(cx);
             cx.notify();
         });
         cx.run_until_parked();
         view.update(cx, |view, cx| {
-            view.changing.open = true;
+            view.open_changes(cx);
             cx.notify();
         });
         cx.simulate_resize(ev_gui::size(px(500.), px(800.)));

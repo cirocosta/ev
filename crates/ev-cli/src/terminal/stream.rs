@@ -1,7 +1,7 @@
 //! One cancellable stream worker follows the selected session across switches.
 use super::{Completion, Envelope, Failure, Update};
 use ev_client::{Client, ConnectionStatus, Signal};
-use std::{ops::ControlFlow, sync::mpsc, time::Duration};
+use std::{ops::ControlFlow, sync::mpsc};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -84,7 +84,6 @@ async fn run(
                     },
                     &stop,
                 )
-                .await
                 .is_break()
                 {
                     return;
@@ -102,8 +101,7 @@ async fn run(
                             }),
                         },
                         &stop,
-                    )
-                    .await;
+                    );
                 }
                 tokio::select! {()=stop.cancelled()=>return,result=targets.changed()=>if result.is_err(){return}};
             }
@@ -136,8 +134,7 @@ async fn follow(
                             update: Update::Follow(signal),
                         },
                         &cancel,
-                    )
-                    .await)
+                    ))
                 }
             },
             move |connection| {
@@ -155,18 +152,21 @@ async fn follow(
         .await
 }
 
-async fn send(
+/// Hand `envelope` to the terminal loop, or stop once `cancel` is set.
+/// A full queue blocks this thread until the loop reads from it, which
+/// wakes the send, or exits, which ends it. The thread's runtime runs only
+/// this worker, which has nothing else to do until the loop catches up; a
+/// cancel or a new target is seen once the send returns, and the loop
+/// drops the stale update by its generation.
+fn send(
     sender: &mpsc::SyncSender<Envelope>,
-    mut envelope: Envelope,
+    envelope: Envelope,
     cancel: &CancellationToken,
 ) -> ControlFlow<()> {
-    loop {
-        match sender.try_send(envelope) {
-            Ok(()) => return ControlFlow::Continue(()),
-            Err(mpsc::TrySendError::Disconnected(_)) => return ControlFlow::Break(()),
-            Err(mpsc::TrySendError::Full(pending)) => envelope = pending,
-        }
-        tokio::select! {()=cancel.cancelled()=>return ControlFlow::Break(()),()=tokio::time::sleep(Duration::from_millis(5))=>{}}
+    if sender.send(envelope).is_err() || cancel.is_cancelled() {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
     }
 }
 
@@ -230,5 +230,82 @@ mod tests {
             ),
             "{signals:?}"
         );
+    }
+
+    fn keep_alive(generation: u64) -> Envelope {
+        Envelope {
+            generation,
+            update: Update::Follow(Signal::KeepAlive),
+        }
+    }
+    /// `send` of `envelope` on a thread of its own, which reports its
+    /// `/proc` status file and then the outcome.
+    fn sending(
+        updates: mpsc::SyncSender<Envelope>,
+        envelope: Envelope,
+    ) -> (std::path::PathBuf, std::thread::JoinHandle<ControlFlow<()>>) {
+        let (task, named) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // only linux has the link; elsewhere no test reads the status.
+            task.send(std::fs::read_link("/proc/thread-self").unwrap_or_default())
+                .unwrap();
+            send(&updates, envelope, &CancellationToken::new())
+        });
+        let status = std::path::Path::new("/proc")
+            .join(named.recv().unwrap())
+            .join("status");
+        (status, thread)
+    }
+    #[cfg(target_os = "linux")]
+    fn voluntary_switches(status: &std::path::Path) -> u64 {
+        std::fs::read_to_string(status)
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_send_to_a_full_queue_sleeps_until_it_drains() {
+        let (updates, received) = mpsc::sync_channel(1);
+        updates.try_send(keep_alive(1)).unwrap();
+        let (status, sender) = sending(updates, keep_alive(2));
+        let before = voluntary_switches(&status);
+        // a measurement window, not a wait for an event: it spans many of
+        // the old 5 ms retries. one switch is the send blocking.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let woke = voluntary_switches(&status) - before;
+        let order: Vec<_> = [received.recv(), received.recv()]
+            .map(|envelope| envelope.unwrap().generation)
+            .into();
+        assert_eq!(order, [1, 2]);
+        assert_eq!(sender.join().unwrap(), ControlFlow::Continue(()));
+        assert!(woke <= 1, "a send to a full queue woke {woke} times");
+    }
+    #[test]
+    fn a_closed_loop_ends_a_send_to_a_full_queue() {
+        let (updates, received) = mpsc::sync_channel(1);
+        updates.try_send(keep_alive(1)).unwrap();
+        let (_, sender) = sending(updates, keep_alive(2));
+        drop(received);
+        assert_eq!(sender.join().unwrap(), ControlFlow::Break(()));
+    }
+    #[test]
+    fn a_cancelled_follow_stops_after_its_send() {
+        let (updates, received) = mpsc::sync_channel(2);
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            send(&updates, keep_alive(1), &cancel),
+            ControlFlow::Continue(())
+        );
+        cancel.cancel();
+        assert_eq!(
+            send(&updates, keep_alive(2), &cancel),
+            ControlFlow::Break(())
+        );
+        drop(received);
     }
 }

@@ -186,9 +186,12 @@ conversation you used last.
 
 ## Tabs
 
-Every open conversation has a tab. Two other kinds of tab belong to a
-session and sit in its column: a terminal ([Terminal](terminal.md)) and
-a file ([Documents](documents.md)).
+Every open conversation has a tab. Three other kinds of tab belong to a
+session and open in the focused column: a terminal
+([Terminal](terminal.md)), a file ([Documents](documents.md)), and the
+session's Changes ([Panels](panels.md#changes)). A session has at most
+one Changes tab, titled `Changes: TITLE`; opening Changes again focuses
+it. Closing the conversation's tab also closes its Changes tab.
 
 | Action | Default key |
 | --- | --- |
@@ -199,8 +202,8 @@ a file ([Documents](documents.md)).
 | Close | Cmd-W |
 | Reopen the tab closed last | Cmd-Shift-T |
 
-Cmd-W closes the most specific thing in focus: a terminal or file tab
-first, then an open draft editor, then the conversation's tab. Closing a
+Cmd-W closes the most specific thing in focus: a terminal, file, or
+Changes tab first, then an open draft editor, then the conversation's tab. Closing a
 conversation's tab keeps the conversation. Closing a terminal tab ends
 that terminal. The viewer remembers the last 12 tabs you closed for
 **Reopen Closed Tab**.
@@ -261,8 +264,12 @@ session.
 | `view-fork-intents/` | Forks that are not finished yet, so that the viewer can retry them; see [Forks](forks.md). |
 
 The viewer saves the workbench within 750 ms of a change and restores it
-at the next launch. Terminal tabs are restored by identity. File tabs are
-not restored.
+at the next launch. Terminal tabs are restored by identity. A Changes tab
+is restored with its session's tab; one whose conversation tab is gone is
+dropped. It opens on its first file, as a new one does. File tabs are not
+restored. A workbench saved before Changes tabs existed loads unchanged.
+A viewer from before Changes tabs cannot read a workbench that holds one;
+it reports the record as unavailable, as described below.
 
 A draft larger than 64 KiB is stored as a recovery file instead of inline.
 After a restart the viewer reports `Oversized draft needs recovery`; open

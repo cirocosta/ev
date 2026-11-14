@@ -363,14 +363,14 @@ Every model call reports usage, and ev records it in the journal.
 | --- | --- |
 | `input_tokens` | Tokens the provider counted in the request |
 | `output_tokens` | Tokens the model produced |
-| `cached_input_tokens` | Input tokens the provider read from its prompt cache |
-| `cache_write_tokens` | Input tokens the provider wrote to its prompt cache, when it says |
+| `cached_input_tokens` | Input tokens the provider read from its prompt cache; left out when zero or not reported |
+| `cache_write_tokens` | Input tokens the provider wrote to its prompt cache; left out when zero or not reported |
 | `reasoning_tokens` | Output tokens spent on reasoning |
 | `cost_usd` | The cost in US dollars, when the provider reports one |
 
 | Where | What it holds |
 | --- | --- |
-| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, and retries |
+| `call.usage` of an assistant `message` event | One model call, with its model, start, duration, retries, and [what it says of the prompt cache](prompt-cache.md#what-a-call-records), which tells a zero from a count not reported |
 | `call.usage` of a finished `compact.attempt` event | One compaction attempt |
 | `usage` of a `turn.end` event | The sum for the turn: replies, compaction, and diagram repair |
 | `call` of an `observation` event | The model call that wrote a session label: its `model` and `usage` |
@@ -453,8 +453,7 @@ describes the journal.
 
 ## Try prompt changes without a rebuild
 
-This is for contributors who change ev's own prompt text. Set
-`EV_PROMPT_LAB` to a directory in the environment of the server:
+For contributors: start the server with `EV_PROMPT_LAB` set to a directory.
 
 ```sh
 mkdir -p /tmp/lab
@@ -467,12 +466,13 @@ EV_PROMPT_LAB=/tmp/lab ev serve
 | `system.md` | The first section of the system prompt |
 | `codemode.md` | The code mode section |
 | `codemode-tool.md` | The description of the code mode tool |
+| `memory.md` | The memory section |
+| `consolidate.txt` | The instructions of a memory consolidation run |
 
-A file that is missing or unreadable leaves the built-in text in place.
-The other sections cannot be replaced. ev reads the files each time it
-builds a request, so an edit applies to the next model call without a
-restart. Use a separate server with its own `EV_STATE` for such
-experiments; [CONTRIBUTING.md](../CONTRIBUTING.md) shows how.
+A missing or unreadable file leaves the built-in text; other sections
+cannot be replaced. ev reads the files for each model call, so an edit
+needs no restart. Use a separate server with its own `EV_STATE`, as
+[CONTRIBUTING.md](../CONTRIBUTING.md) shows.
 
 ## For contributors
 

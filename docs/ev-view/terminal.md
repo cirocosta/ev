@@ -101,8 +101,8 @@ running program selected, such as application cursor keys.
 
 A paste is wrapped in bracketed-paste markers when the program asked for
 them, and the server removes escape characters from pasted text first.
-While a terminal has focus, `cmd-shift-c` copies and does not toggle the
-Changes pane.
+While a terminal has focus, `cmd-shift-c` copies and does not open the
+Changes tab.
 
 Text you compose with an input method (for example an accented letter or
 Japanese text) is sent when you commit it. The composition preview is not
@@ -127,6 +127,42 @@ server restart.
 One viewer controls a terminal at a time. When a second viewer attaches to
 the same terminal, it takes control, and input from the earlier attachment
 is refused.
+
+## Light and dark colors
+
+The terminal uses the viewer's appearance: light colors when the viewer
+is light, dark colors when it is dark. `EV_VIEW_THEME` applies to the
+terminal in the same way it applies to the rest of the viewer. When the
+system appearance changes, each terminal that this viewer controls
+changes its colors at once. The shell does not restart, and the
+scrollback, selection, and scroll position stay the same. A tab that
+shows an error or an ended shell keeps its colors until it attaches
+again.
+
+The server keeps the colors, not the viewer. A program that asks the
+terminal for its foreground, background, or an ANSI color (OSC 10, 11,
+and 4) gets the color that the tab shows. The viewer sends its
+appearance when it creates or attaches to a terminal, so the login
+shell gets the correct answer when it starts.
+
+| Color | Follows the appearance |
+| --- | --- |
+| Default foreground, background, and cursor | Yes |
+| ANSI colors 0 to 15 | Yes |
+| The 256-color cube and gray ramp (16 to 255) | No |
+| Colors that a program sets with an escape sequence | No: the program's color stays until the program resets it, and the reset returns to the current appearance |
+| Explicit RGB text colors | No |
+
+The light ANSI colors come from the viewer's light theme. Colors 0 to 14
+have a contrast of at least 4.5:1 on the light background. Bright white
+(15) is a light gray that is less visible than the other colors.
+
+The viewer that controls the terminal sets its colors. If a second
+viewer takes control, the terminal uses the second viewer's appearance.
+A change from the first viewer, which lost control, is ignored. A
+program that keeps its own copy of the colors (some full-screen
+programs read them only when they start) changes only after it starts
+again. A server that is older than the viewer always uses dark colors.
 
 ## Limits
 
@@ -170,6 +206,11 @@ shell.
   [owner.rs](../../crates/ev-server/src/terminal/owner.rs), and
   [pty.rs](../../crates/ev-server/src/terminal/pty.rs): the server's
   registry, the thread that owns one PTY, and the shell process.
+- [projection.rs](../../crates/ev-server/src/terminal/projection.rs):
+  the rows and palette the server sends, and the light and dark default
+  colors. The light colors repeat roles of the viewer's light theme in
+  [theme.rs](../../crates/ev-view-ui/src/theme.rs); the server cannot
+  depend on that crate, so change both together.
 
 The session feed also shows the agent's own shell commands as cards. Those
 are a different component,

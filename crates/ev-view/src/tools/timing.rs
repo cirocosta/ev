@@ -15,32 +15,70 @@ fn span(result: &ToolResult) -> Option<(Time, Time)> {
 
 pub(crate) fn completed(result: Option<&ToolResult>) -> Option<String> {
     let (start, end) = span(result?)?;
-    Some(format((end - start).num_milliseconds()))
+    Some(Shown::of((end - start).num_milliseconds()).text())
 }
 
 pub(crate) fn group(calls: &[&ToolCallItem]) -> Option<String> {
-    let mut start = None;
-    let mut end = None;
+    let mut group = Group::default();
     for call in calls {
-        let (a, b) = span(call.result.as_ref()?)?;
-        start = Some(start.map_or(a, |s: Time| s.min(a)));
-        end = Some(end.map_or(b, |e: Time| e.max(b)));
+        group.add(call);
     }
-    Some(format((end? - start?).num_milliseconds()))
+    Some(group.shown()?.text())
 }
 
-fn format(ms: i64) -> String {
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else if ms < 60_000 {
-        let tenths = (ms + 50) / 100;
-        if tenths % 10 == 0 {
-            format!("{}s", tenths / 10)
-        } else {
-            format!("{}.{:01}s", tenths / 10, tenths % 10)
+/// The wall-clock span of a group's calls, taken a call at a time.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Group {
+    span: Option<(Time, Time)>,
+    /// a call without a completed run leaves the whole group untimed.
+    untimed: bool,
+}
+
+impl Group {
+    pub(crate) fn add(&mut self, call: &ToolCallItem) {
+        match call.result.as_ref().and_then(span) {
+            Some((a, b)) => {
+                self.span = Some(self.span.map_or((a, b), |(s, e)| (s.min(a), e.max(b))));
+            }
+            None => self.untimed = true,
         }
-    } else {
-        format!("{}m", ms / 60_000)
+    }
+
+    /// What the group's duration shows, once every call has run.
+    pub(crate) fn shown(self) -> Option<Shown> {
+        let (start, end) = self.span.filter(|_| !self.untimed)?;
+        Some(Shown::of((end - start).num_milliseconds()))
+    }
+}
+
+/// A duration at the precision its text has, so that a layout can tell
+/// whether the text changed without building it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Shown {
+    Millis(i64),
+    /// tenths of a second, under a minute.
+    Tenths(i64),
+    Minutes(i64),
+}
+
+impl Shown {
+    fn of(ms: i64) -> Self {
+        if ms < 1000 {
+            Self::Millis(ms)
+        } else if ms < 60_000 {
+            Self::Tenths((ms + 50) / 100)
+        } else {
+            Self::Minutes(ms / 60_000)
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Millis(ms) => format!("{ms}ms"),
+            Self::Tenths(tenths) if tenths % 10 == 0 => format!("{}s", tenths / 10),
+            Self::Tenths(tenths) => format!("{}.{:01}s", tenths / 10, tenths % 10),
+            Self::Minutes(minutes) => format!("{minutes}m"),
+        }
     }
 }
 
@@ -92,6 +130,17 @@ mod tests {
         r = result(1);
         r.run.as_mut().unwrap().start = chrono::DateTime::<chrono::Utc>::MAX_UTC.fixed_offset();
         assert_eq!(completed(Some(&r)), None);
+    }
+
+    /// a layout compares `Shown` where it used to hash the text: both
+    /// tell the same durations apart.
+    #[test]
+    fn shown_durations_differ_exactly_when_their_texts_do() {
+        let mut texts = std::collections::HashMap::new();
+        for ms in 0..130_000 {
+            let shown = Shown::of(ms);
+            assert_eq!(*texts.entry(shown.text()).or_insert(shown), shown, "{ms}");
+        }
     }
 
     #[test]

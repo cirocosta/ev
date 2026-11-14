@@ -32,7 +32,10 @@ impl SessionView {
                 .map(|line| serde_json::from_str(line).unwrap())
                 .collect();
         self.transcript = Transcript::from_events(&events);
-        self.changing.open = true;
+        // opening Changes would hide a file this fixture keeps.
+        let file = self.files.visible;
+        self.open_changes(cx);
+        self.files.visible = file;
         self.sync_children(cx);
         assert_eq!(self.children.len(), 1);
         let child = self.children.values_mut().next().unwrap();
@@ -723,9 +726,9 @@ impl SessionView {
             self.strip.open,
             // every child is followed only while Changes shows: a session
             // with many subagents would otherwise replay them all on open.
-            self.changing.open,
+            self.changing.open(),
         );
-        if !self.changing.open && !self.strip.open {
+        if !self.changing.open() && !self.strip.open {
             wanted.retain(|(_, link)| {
                 let machine = linked_machine(&link.machine, &self.machine);
                 !self
@@ -781,6 +784,14 @@ impl SessionView {
         self.markdown.borrow_mut().retain(|key, _| keep(key));
         self.refs.borrow_mut().retain(|key, _| keep(key));
         self.tool_views.retain(&keep);
+        // these keys are call-scoped: any item stands for its call.
+        self.tool_views.retain_sections(|call| {
+            keep(&Key {
+                call,
+                entry: 0,
+                item: 0,
+            })
+        });
         self.terminal_surfaces.retain(&keep);
     }
 

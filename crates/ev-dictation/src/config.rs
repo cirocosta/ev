@@ -1,5 +1,5 @@
 //! ev's dictation policy and credentials: `~/.ev` config, `~/.codex` login.
-use ev_voice::dictate::Config;
+use ev_voice::dictate::{Config, Engine};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -61,11 +61,18 @@ fn configure_at(
     codex: PathBuf,
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<Config, ev_voice::Error> {
-    let policy = ev_provider::dictation::Subscription::new(home, codex, environment)?;
+    let policy = ev_provider::dictation::Policy::new(home, codex, environment)?;
+    let engine = match policy.engine() {
+        ev_provider::dictation::Engine::Codex => Engine::Codex {
+            auth: Arc::new(CodexTokens(ev_provider::dictation::Subscription::new(
+                policy,
+            ))),
+            endpoint: None,
+        },
+    };
     Ok(Config {
         input: None,
-        endpoint: None,
-        auth: Arc::new(CodexTokens(policy)),
+        engine,
     })
 }
 
@@ -91,6 +98,19 @@ mod tests {
                 .to_string()
                 .contains("disabled")
         );
+        assert!(!codex.exists());
+    }
+
+    #[test]
+    fn default_settings_select_the_codex_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join("absent-codex");
+        let config =
+            configure_at(root.path().join("home"), codex.clone(), BTreeMap::default()).unwrap();
+        assert!(matches!(
+            config.engine,
+            Engine::Codex { endpoint: None, .. }
+        ));
         assert!(!codex.exists());
     }
 

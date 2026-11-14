@@ -212,6 +212,11 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
             .complete(&request, &AtomicBool::new(false), &mut |_| {})
             .unwrap();
         assert_eq!(response.message.text, "answer");
+        // the call that met the refusal was answered without them too.
+        assert_eq!(
+            response.stats.cache.map(|cache| cache.breakpoints),
+            Some(Breakpoints::Refused)
+        );
     }
     assert_eq!(count.load(Ordering::Acquire), 3);
     let requests: Vec<_> = handle
@@ -224,6 +229,55 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     // the refusal holds for the endpoint, also for the next provider.
     assert!(!requests[1].contains("cache_control"));
     assert!(!requests[2].contains("cache_control"));
+}
+#[test]
+fn a_call_reports_how_it_marked_breakpoints_and_the_images_it_left_out() {
+    let (address, handle, _) = server(vec![(200, finish()), (200, finish())]);
+    let mut config = chat::Config::new(
+        "router".into(),
+        "claude-sonnet-5".into(),
+        address,
+        Arc::new(|| Ok("fixture-key".into())),
+    );
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: "look".into(),
+            attachments: (0..12)
+                .map(|index| Attachment {
+                    r#ref: index.to_string(),
+                    name: format!("image{index}"),
+                    mime: "image/png".into(),
+                    size: 1,
+                    ..Attachment::default()
+                })
+                .collect(),
+            ..Message::default()
+        })],
+        blobs: Some(Arc::new(|_: &str| Ok(vec![1]))),
+        ..Request::default()
+    };
+    for (cache_control, vision, expected) in [
+        (false, None, (Breakpoints::Unmarked, 4)),
+        // a model without image input: every image is a note of its own.
+        (true, Some(false), (Breakpoints::Marked, 0)),
+    ] {
+        config.cache_control = cache_control;
+        config.vision = vision;
+        let response = chat::Chat::new(config.clone())
+            .unwrap()
+            .complete(&request, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        let cache = response.stats.cache.unwrap();
+        assert_eq!((cache.breakpoints, cache.images_left_out), expected);
+    }
+    let requests = handle.join().unwrap();
+    let notes = |request: &[u8]| {
+        String::from_utf8_lossy(request)
+            .matches("is left out of this request")
+            .count()
+    };
+    assert_eq!((notes(&requests[0]), notes(&requests[1])), (4, 0));
 }
 #[test]
 fn actual_http_stream_retries_report_status() {
@@ -1393,6 +1447,71 @@ fn codex_completion_retries_after_output() {
     let requests = handle.join().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1]);
+}
+#[test]
+fn codex_reports_the_cache_count_of_the_attempt_that_answered() {
+    let temp = tempfile::tempdir().unwrap();
+    let cut = event(json!({"type":"response.output_text.delta","delta":"started"}));
+    let done = event(
+        json!({"type":"response.completed","response":{"usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":0}},
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, handle, _) = server(vec![(200, cut), (200, done)]);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(response.stats.retries, 1);
+    // a count of zero is a count; Codex counts no cache writes.
+    assert_eq!(response.usage.cached_input_tokens, 0);
+    assert_eq!(
+        response.stats.cache.map(|cache| cache.reported),
+        Some(CacheReported {
+            read: true,
+            write: false
+        })
+    );
+    handle.join().unwrap();
+}
+#[test]
+fn codex_reports_the_images_it_left_out_and_marks_no_breakpoints() {
+    let temp = tempfile::tempdir().unwrap();
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, handle, _) = server(vec![(200, done)]);
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            attachments: (0..9)
+                .map(|index| Attachment {
+                    r#ref: index.to_string(),
+                    name: format!("image{index}"),
+                    mime: "image/png".into(),
+                    size: 1,
+                    ..Attachment::default()
+                })
+                .collect(),
+            ..Message::default()
+        })],
+        blobs: Some(Arc::new(|_: &str| Ok(vec![1]))),
+        ..Request::default()
+    };
+    let response = codex_fixture(&temp, &address)
+        .complete(&request, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(
+        response.stats.cache,
+        Some(Cache {
+            reported: CacheReported::default(),
+            images_left_out: 4,
+            breakpoints: Breakpoints::Unmarked,
+        })
+    );
+    let sent = handle.join().unwrap();
+    let notes = String::from_utf8_lossy(&sent[0])
+        .matches("is left out of this request")
+        .count();
+    assert_eq!(notes, 4);
 }
 #[test]
 fn codex_idle_timeout_bounds_headers_stream_and_error_body() {

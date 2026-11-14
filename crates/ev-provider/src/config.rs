@@ -67,6 +67,9 @@ fn remember(path: &Path, stamp: Stamp, config: &Config, revision: &str) {
     );
 }
 impl Store {
+    pub(crate) fn codex_home(&self) -> &Path {
+        &self.codex_home
+    }
     pub fn new(home: PathBuf, codex_home: PathBuf, environment: BTreeMap<String, String>) -> Self {
         Self {
             home,
