@@ -52,9 +52,15 @@ impl App {
             if quit_within(period(&mut jitter, interval))? {
                 return Ok(());
             }
-            let (after, now) = read()?;
-            redraw(&mut stdout, &render(&before, &after, now - at))?;
-            (before, at) = (after, now);
+            // a server that restarts or refuses for a while is shown, and
+            // the next reading compares with the last good one.
+            match read() {
+                Ok((after, now)) => {
+                    redraw(&mut stdout, &render(&before, &after, now - at))?;
+                    (before, at) = (after, now);
+                }
+                Err(error) => redraw(&mut stdout, &format!("ev top: {error}; trying again"))?,
+            }
         }
     }
 }
@@ -119,11 +125,18 @@ fn quit_within(period: Duration) -> Result<bool> {
     }
 }
 
-/// Draw `text` over the last frame, each line cut to the terminal's width.
+/// Draw `text` over the last frame, cut to the terminal's size.
 fn redraw(out: &mut impl Write, text: &str) -> std::io::Result<()> {
-    let width = terminal::size().map_or(usize::MAX, |(columns, _)| usize::from(columns));
+    draw(out, text, terminal::size().unwrap_or((u16::MAX, u16::MAX)))
+}
+
+/// Draw `text` from the top left of a `(columns, rows)` screen. A line
+/// past the last row would scroll the frame up, so the last row stays
+/// empty and the lines below it are left out.
+fn draw(out: &mut impl Write, text: &str, (columns, rows): (u16, u16)) -> std::io::Result<()> {
+    let width = usize::from(columns);
     queue!(out, cursor::MoveTo(0, 0))?;
-    for line in text.lines() {
+    for line in text.lines().take(usize::from(rows.saturating_sub(1))) {
         let end = line
             .char_indices()
             .nth(width)
@@ -135,6 +148,11 @@ fn redraw(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     }
     queue!(out, terminal::Clear(terminal::ClearType::FromCursorDown))?;
     out.flush()
+}
+
+/// The sum of `values`, which a malformed reading must not overflow.
+fn sum(values: &[u64]) -> u64 {
+    values.iter().fold(0, |total, n| total.saturating_add(*n))
 }
 
 /// What changed from `old` to `new` in a count that only grows while its
@@ -169,7 +187,7 @@ fn spent(old: Option<&Regimes>, new: &Regimes) -> [u64; 6] {
 
 /// Each regime's share of `spent`, in percent with one decimal.
 fn shares(spent: &[u64; 6]) -> String {
-    let total: u64 = spent.iter().sum();
+    let total = sum(spent);
     let mut out = String::new();
     for ns in spent {
         // u64 to f64 loses nothing a percentage shows.
@@ -180,27 +198,36 @@ fn shares(spent: &[u64; 6]) -> String {
     out
 }
 
-/// The counts recorded between two readings of one histogram.
+/// The counts recorded between two readings of one histogram. Other
+/// edges, or a bucket that went back, mean the counts started again.
 fn recorded(old: Option<&Histogram>, new: &Histogram) -> Vec<u64> {
     match old {
-        Some(old) if old.counts.len() == new.counts.len() && old.count <= new.count => old
-            .counts
-            .iter()
-            .zip(&new.counts)
-            .map(|(old, new)| grew(*old, *new))
-            .collect(),
+        Some(old)
+            if old.upper_ns == new.upper_ns
+                && old.counts.len() == new.counts.len()
+                && old
+                    .counts
+                    .iter()
+                    .zip(&new.counts)
+                    .all(|(old, new)| old <= new) =>
+        {
+            old.counts
+                .iter()
+                .zip(&new.counts)
+                .map(|(old, new)| new - old)
+                .collect()
+        }
         _ => new.counts.clone(),
     }
 }
 
 /// The bucket that holds percentile `p` of `counts`, if any were counted.
 fn percentile(counts: &[u64], p: u64) -> Option<usize> {
-    let count: u64 = counts.iter().sum();
     // the rank of the p-th percentile, from 1.
-    let rank = count.saturating_mul(p).div_ceil(100).max(1);
-    let mut seen = 0;
+    let rank = sum(counts).saturating_mul(p).div_ceil(100).max(1);
+    let mut seen = 0_u64;
     counts.iter().position(|n| {
-        seen += n;
+        seen = seen.saturating_add(*n);
         seen >= rank
     })
 }
@@ -224,7 +251,7 @@ fn tail(name: &str, old: Option<&Histogram>, new: &Histogram) -> String {
         "{name} p50 {} p99 {} ({})",
         bucket(&new.upper_ns, p50),
         bucket(&new.upper_ns, p99),
-        counts.iter().sum::<u64>()
+        sum(&counts)
     )
 }
 
@@ -267,10 +294,7 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         .filter(|(_, spent, _)| spent.iter().any(|ns| *ns > 0))
         .collect();
     // the busiest first.
-    busy.sort_by(|a, b| {
-        let total = |spent: &[u64; 6]| spent.iter().sum::<u64>();
-        total(&b.1).cmp(&total(&a.1)).then(a.0.cmp(b.0))
-    });
+    busy.sort_by(|a, b| sum(&b.1).cmp(&sum(&a.1)).then(a.0.cmp(b.0)));
     let _ = writeln!(
         out,
         "ev top: {} busy {} over {:.1}s",
@@ -304,7 +328,7 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
                 .checked_sub(1)
                 .and_then(|at| route.time.upper_ns.get(at).copied())
                 .unwrap_or(0);
-            (starts >= SLOW_NS).then(|| (p99, counts.iter().sum(), route))
+            (starts >= SLOW_NS).then(|| (p99, sum(&counts), route))
         })
         .collect();
     slow.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
@@ -340,7 +364,13 @@ fn render(old: &Timing, new: &Timing, elapsed: Duration) -> String {
         "SESSION", "MODEL", "TOOLS", "PERSON", "JOURNAL", "LOCK", "REST"
     );
     for (id, spent, worst) in busy {
-        let worst = worst.map(duration).unwrap_or_default();
+        // since the session loaded; 0 until its first record's sync, and
+        // none from a server that predates it.
+        let worst = match worst {
+            Some(0) => "-".to_owned(),
+            Some(ns) => duration(ns),
+            None => String::new(),
+        };
         let _ = writeln!(out, "{id:<34}{}  {worst}", shares(&spent));
     }
     out
@@ -516,6 +546,46 @@ mod tests {
         // no turn time: no total row and no session rows.
         assert!(!view.contains("all sessions"), "{view}");
         assert!(view.trim_end().ends_with("WORST SYNC"), "{view}");
+    }
+
+    #[test]
+    fn a_histogram_that_went_back_or_changed_edges_counts_from_zero() {
+        let old = histogram(&[(1, 5), (2, 5)]);
+        assert_eq!(
+            recorded(Some(&old), &histogram(&[(1, 7), (2, 9)]))[1..3],
+            [2, 4]
+        );
+        // a restarted server that has counted more in all, but less in one
+        // bucket, still started again.
+        let again = histogram(&[(1, 2), (2, 40)]);
+        assert_eq!(recorded(Some(&old), &again), again.counts);
+        let mut other = histogram(&[(1, 9), (2, 9)]);
+        other.upper_ns[0] = 512;
+        assert_eq!(recorded(Some(&old), &other), other.counts);
+    }
+
+    #[test]
+    fn a_session_before_its_first_record_sync_shows_a_dash() {
+        let new = Timing {
+            sessions: vec![session("fresh", regimes(10, 0, 0, 0), Some(0))],
+            ..Timing::default()
+        };
+        let view = render(&Timing::default(), &new, Duration::from_secs(1));
+        assert_eq!(row(&view, "fresh").expect(&view).1, "-");
+    }
+
+    #[test]
+    fn a_frame_fits_the_screen_without_scrolling() {
+        let text = (0..10)
+            .map(|n| format!("line {n} is long"))
+            .collect::<Vec<_>>();
+        let mut out = Vec::new();
+        draw(&mut out, &text.join("\n"), (6, 4)).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        // three rows of text, cut to six columns; the fourth stays empty.
+        assert_eq!(out.matches("\r\n").count(), 3, "{out:?}");
+        assert!(out.contains("line 2") && !out.contains("line 3"), "{out:?}");
+        assert!(!out.contains("line 0 "), "{out:?}");
     }
 
     #[test]

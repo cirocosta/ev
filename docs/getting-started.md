@@ -108,11 +108,13 @@ second (`--interval`, jittered by a quarter either way) and redraws a
 table from the difference between two readings. Each session with turn
 time in that interval gets a row: its shares of model, tools, a person,
 journal, lock waits and the rest, and its worst journal sync since it
-loaded, empty from a server that does not report it. Above the rows are
-the same shares for all sessions, the `journal_sync` and `lock_wait`
-p50 and p99 buckets, routes whose p99 starts at 67 ms or later, and the
-subscriber losses. Press q or Ctrl-C to quit. `--once`, or an output that
-is not a terminal, prints one table and exits.
+loaded: `-` before its first record's sync, and empty from a server that
+does not report it. Above the rows are the same shares for all sessions,
+the `journal_sync` and `lock_wait` p50 and p99 buckets, routes whose p99
+starts at 67 ms or later, and the subscriber losses. A failed reading is
+shown and tried again at the next period. Press q or Ctrl-C to quit.
+`--once`, or an output that is not a terminal, prints one table and
+exits.
 
 ### Where state and configuration live
 
