@@ -140,7 +140,8 @@ pub fn grow(list: &TestList, at: usize, words: u32) -> (TestList, Vec<Change>) {
 /// Prepares a row as a background quad, a hit region and wrapped text.
 /// Its estimate is deliberately off, so replacing it changes heights.
 pub struct TextPrepare {
-    pub log: Mutex<Vec<u64>>,
+    /// (row id, revision, width) of every prepare, in order.
+    pub log: Mutex<Vec<(u64, u32, u32)>>,
     /// Advanced by a millisecond-ish step per prepare, for budget tests.
     pub clock: Arc<AtomicU64>,
     pub step: Duration,
@@ -156,7 +157,7 @@ impl TextPrepare {
     }
 
     pub fn prepared(&self) -> Vec<u64> {
-        self.log.lock().unwrap().clone()
+        self.log.lock().unwrap().iter().map(|e| e.0).collect()
     }
 }
 
@@ -169,7 +170,10 @@ impl Prepare for TextPrepare {
     }
 
     fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {
-        self.log.lock().unwrap().push(row.id);
+        self.log
+            .lock()
+            .unwrap()
+            .push((row.id, row.rev, cx.width.to_bits()));
         let nanos = u64::try_from(self.step.as_nanos()).unwrap();
         self.clock.fetch_add(nanos, Ordering::SeqCst);
         let text = format!("w{:03} ", row.id % 1000).repeat(row.words as usize);
