@@ -21,7 +21,8 @@ message field reads **Plan ready**, click **Implement until verified**.
 
 **Plan mode is guidance for the model. It is not a sandbox and grants no
 permissions: the session's permission mode and approvals apply as
-before.**
+before.** A `read-only` session cannot save a plan draft, because the
+draft is a file the model writes.
 
 ## How it works
 
