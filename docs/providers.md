@@ -96,7 +96,7 @@ conversation.
 
 | Routine | What it does | When it runs |
 | --- | --- | --- |
-| Session labels | Reads the new records of an open top-level session and writes the AI title, description, summary, and milestones that the viewer shows for it | When a session has new activity, at most once a minute for each session |
+| Session labels | Reads the new records of an open top-level session and writes the AI title, description, summary, and milestones that the viewer shows for it | When a session has new activity, at most once a minute for each session; up to 4 runs at once while its label is behind a finished turn |
 | Memory consolidation | Proposes merges, rewrites, removals, and promotions of durable memory facts; see [Memory](memory.md) | When the facts of a scope changed, at most once every 6 hours for each scope |
 
 Each run is one request to the role's model, with a 45-second limit. The
@@ -104,6 +104,25 @@ server counts the runs of both routines, for all sessions, against the
 role's `budget` over the last 60 minutes: 120 by default. The count is
 kept in memory and starts again when the server restarts. A run that
 fails is tried again after 5 minutes.
+
+A label run reads the oldest records that the label does not cover yet,
+at most 32 records or 24,000 bytes, so after a burst of activity a label
+can be behind its session. While it is behind the final answer of a turn
+that ended, the model's account of that turn is not shown:
+
+- The briefing, which the hover card of the session shows, reads `A turn
+  finished after the activity summarized here. The summary is catching
+  up.`
+- The next step is empty.
+- The state comes from the session: `waiting` while a question or an
+  approval is open, `working` while a turn runs, and `done` otherwise.
+- The title, description, summary, and milestones stay as the model
+  wrote them.
+
+The scheduled routine then runs again at once for that session, at most
+4 runs in a row, until the label covers that answer. Each run reads
+records that no other run reads, and each counts against the budget.
+The **Refresh AI title and summary** button still makes one run.
 
 While the role is disabled, sessions keep the title taken from their
 first message, get no summary or milestones, and memory is not
