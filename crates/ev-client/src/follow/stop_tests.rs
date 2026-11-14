@@ -164,31 +164,43 @@ fn a_stop_wakes_a_wait() {
     assert!(!Stop::new().sleep(Duration::ZERO));
 }
 
-/// A stream out of sequence ends the follow with the error, where
-/// [`Client::follow`] reconnects, and closes its connection.
+/// A follow that ends after its first block, at the session's close or
+/// at a stream out of sequence, which ends it with the error where
+/// [`Client::follow`] reconnects, closes its connection, over TCP and a
+/// remote URL.
 #[test]
-fn a_stream_out_of_sequence_ends_the_follow() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let endpoint = Endpoint::Tcp(listener.local_addr().unwrap().to_string());
-    let seen = following(Client::new(endpoint, "follower"), Stop::new());
-    let mut skipped = accepted(listener.accept().unwrap().0);
-    open(&mut skipped, MESSAGE);
-    assert_eq!(next(&seen), "Connected");
-    assert_eq!(next(&seen), "1 message");
-    // a chunk after the first block, which the reader thread reads.
+fn a_follow_that_ends_closes_its_connection() {
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = tcp.local_addr().unwrap().to_string();
+    let remote = Endpoint::Remote {
+        url: format!("http://{address}"),
+        token: String::new(),
+    };
+    let close = "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
     let gap = "{\"seq\":3,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n";
-    write!(skipped, "{:x}\r\n{gap}\r\n", gap.len()).unwrap();
-    let ended = next(&seen);
-    assert_eq!(
-        ended,
-        format!(
-            "ended {:?}",
-            Err::<(), _>(Error::Decode("event 3 after 1".into()))
-        )
+    let skipped = format!(
+        "ended {:?}",
+        Err::<(), _>(Error::Decode("event 3 after 1".into()))
     );
-    // the follow that ended closes its connection, which no thread reads.
-    skipped.set_read_timeout(Some(WITHIN)).unwrap();
-    assert_eq!(skipped.read(&mut [0]).unwrap(), 0);
+    for endpoint in [Endpoint::Tcp(address), remote] {
+        for (last, ends) in [(close, ["2 close", "ended Ok(())"]), (gap, [&skipped, ""])] {
+            let seen = following(Client::new(endpoint.clone(), "follower"), Stop::new());
+            let mut stream = accepted(tcp.accept().unwrap().0);
+            stream.set_read_timeout(Some(WITHIN)).unwrap();
+            open(&mut stream, MESSAGE);
+            assert_eq!(next(&seen), "Connected", "{endpoint:?}");
+            assert_eq!(next(&seen), "1 message", "{endpoint:?}");
+            // a chunk after the first block, which the reader thread reads.
+            write!(stream, "{:x}\r\n{last}\r\n", last.len()).unwrap();
+            for end in ends.into_iter().filter(|end| !end.is_empty()) {
+                assert_eq!(next(&seen), end, "{endpoint:?}");
+            }
+            // the follow that ended closes its connection, which no
+            // thread reads any more.
+            let read = stream.read(&mut [0]);
+            assert!(matches!(read, Ok(0)), "{endpoint:?} {last}: {read:?}");
+        }
+    }
 }
 
 /// A stop ends a remote stream that stopped inside a line, which the
@@ -210,4 +222,33 @@ fn a_stop_ends_a_remote_stream_inside_a_line() {
     assert_eq!(next(&seen), "1 message");
     stop.stop();
     assert_eq!(next(&seen), "ended Ok(())");
+}
+
+/// A stop ends a connect that a listener with a full backlog holds.
+#[test]
+fn a_stop_ends_a_connect_to_a_full_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ev.sock");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    // a backlog of 0 queues one connection; the next connect waits.
+    let listener = runtime.block_on(async {
+        let listener = tokio::net::UnixSocket::new_stream().unwrap();
+        listener.bind(&socket).unwrap();
+        listener.listen(0).unwrap().into_std().unwrap()
+    });
+    let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    let stop = Stop::new();
+    let seen = following(
+        Client::new(Endpoint::Socket(socket), "follower"),
+        stop.clone(),
+    );
+    // most likely the follow now waits in its connect; a stop before it
+    // must end it all the same.
+    assert!(seen.recv_timeout(Duration::from_millis(100)).is_err());
+    stop.stop();
+    assert_eq!(next(&seen), "ended Ok(())");
+    drop(listener);
 }
