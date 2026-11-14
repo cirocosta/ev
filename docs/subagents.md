@@ -322,6 +322,14 @@ lets ev run the tools.
 
 Lists and reads return 10 items by default and 20 at most.
 
+Each record that `session_read` returns, and each message of
+`session_context`, has an `origin` that says who wrote it. A person's
+input is `human`. Input that no person wrote is `parent`, a parent
+session's task or stop request; `plan`, the wrapper of an accepted plan;
+`voice`, a voice assistant's delegation; or `notification`, the text of
+a notification action such as Retry. Input journaled before ev recorded
+this reads as `human`.
+
 Mail is the only way a session writes to another one. A message holds at
 most 8 KiB of text, plus up to five excerpts of records the sender read
 with `session_read`. Mail never wakes an idle session and never takes

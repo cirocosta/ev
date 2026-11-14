@@ -2354,10 +2354,14 @@ async fn a_retried_notification_action_runs_once() {
             .events()
             .iter()
             .filter(|e| e["type"] == "input")
-            .map(|e| e["input"]["id"].clone())
+            .map(|e| e["input"].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(inputs(&app), [json!(key)]);
+    let recorded = inputs(&app);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["id"], json!(key));
+    // a person chose the action, but the server wrote its text.
+    assert_eq!(recorded[0]["from"], "notification");
     let reused = request(app.clone(), "POST", &route, &act("failed", "dismiss", &key)).await;
     assert_eq!(reused.status(), StatusCode::CONFLICT);
     // the slot's next state offers the same action for something else.

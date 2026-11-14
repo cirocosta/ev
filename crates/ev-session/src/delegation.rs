@@ -560,6 +560,7 @@ pub(crate) fn stop_request(child: &str, turn: &str) -> Input {
         text: STOP_REQUEST.into(),
         mode: "steer".into(),
         turn: Some(turn.into()),
+        from: ev_protocol::INPUT_FROM_PARENT.into(),
         ..Default::default()
     }
 }
