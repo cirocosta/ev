@@ -92,26 +92,24 @@ impl Session {
             AppendClass::Normal,
         )?;
         let prompt = match action.as_str() {
-            "set" => Some(text(&change, "objective").to_owned()),
-            "resume" if owner.state.turn.is_none() && !owner.auditing => Some(format!(
-                "Resume working toward the goal: {}\n\nInspect the current state first; earlier turns may have done part of it. Verify completion before your final response.",
-                owner
-                    .state
-                    .view
-                    .goal
-                    .as_ref()
-                    .expect("goal applied")
-                    .objective
+            // a set queues the person's objective as it was typed.
+            "set" => Some((text(&change, "objective").to_owned(), "")),
+            "resume" if owner.state.turn.is_none() && !owner.auditing => Some((
+                format!(
+                    "Resume working toward the goal: {}\n\nInspect the current state first; earlier turns may have done part of it. Verify completion before your final response.",
+                    owner
+                        .state
+                        .view
+                        .goal
+                        .as_ref()
+                        .expect("goal applied")
+                        .objective
+                ),
+                ev_protocol::INPUT_FROM_GOAL,
             )),
             _ => None,
         };
-        if let Some(prompt) = prompt {
-            // a set queues the person's objective as it was typed.
-            let from = if action == "resume" {
-                ev_protocol::INPUT_FROM_GOAL
-            } else {
-                ""
-            };
+        if let Some((prompt, from)) = prompt {
             self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id), from)?;
         }
         drop(owner);

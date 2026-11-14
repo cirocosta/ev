@@ -204,11 +204,11 @@ fn a_resume_that_names_its_prompt_queues_it_once() {
         1
     );
     // the server wraps the objective in its own words.
-    let resumed = events
+    let delivered = events
         .iter()
         .find(|e| e["message"]["input"] == json!(input))
         .unwrap();
-    assert_eq!(crate::peers::origin(&resumed["message"]), "goal");
+    assert_eq!(crate::peers::origin(&delivered["message"]), "goal");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
