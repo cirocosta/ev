@@ -8,12 +8,17 @@ use crate::{Error, Result, app::no_words, args::Args, paths::Paths};
 struct Auth(ev_provider::dictation::Subscription);
 impl Auth {
     fn new(paths: &Paths) -> Result<Self> {
-        ev_provider::dictation::Subscription::new(
+        ev_provider::dictation::Policy::new(
             paths.config.clone(),
             paths.codex.clone(),
             std::env::vars().collect(),
         )
-        .map(Self)
+        .map(|policy| {
+            Self(ev_provider::dictation::Subscription::new(
+                policy,
+                paths.codex.clone(),
+            ))
+        })
         .map_err(|error| Error::Message(error.to_string()))
     }
 }
@@ -80,14 +85,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let codex_home = root.path().join("absent-codex");
-        let auth = Auth(
-            ev_provider::dictation::Subscription::new(
-                home,
-                codex_home,
-                std::collections::BTreeMap::default(),
-            )
-            .unwrap(),
-        );
+        let policy = ev_provider::dictation::Policy::new(
+            home,
+            codex_home.clone(),
+            std::collections::BTreeMap::default(),
+        )
+        .unwrap();
+        let auth = Auth(ev_provider::dictation::Subscription::new(
+            policy, codex_home,
+        ));
         let error = auth
             .credentials_cancellable(true, &AtomicBool::new(true))
             .err()
