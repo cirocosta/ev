@@ -14,12 +14,32 @@ use std::sync::Arc;
 
 use ev_protocol::Event;
 use tokio::sync::mpsc::Sender;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{DirectoryUpdate, SessionKey};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Signals a source received together, and when it received them. The
+/// folder measures how long state waited from `received`, so time spent
+/// queued in the channel counts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub signals: Vec<Signal>,
+    pub received: Instant,
+}
+
+impl Batch {
+    /// A batch received now.
+    pub fn now(signals: Vec<Signal>) -> Self {
+        Self {
+            signals,
+            received: Instant::now(),
+        }
+    }
+}
 
 /// What a followed session's stream reports.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,15 +78,20 @@ impl From<ev_client::Signal> for Signal {
 
 /// A source of sessions and of the directory.
 pub trait Source: Send + Sync + 'static {
-    /// Streams one session from `after`: batches of signals, until
-    /// cancelled. Reconnection is the source's job. Sending awaits when
-    /// the folder is behind.
+    /// Streams one session from `after`: batches of signals, each stamped
+    /// with when the source received it, until cancelled. Reconnection is
+    /// the source's job. Sending awaits when the folder is behind.
+    ///
+    /// A session that does not exist is reported with `Signal::Missing`;
+    /// the future may then return. The hub starts it again after a
+    /// backoff (a subagent call can show before its child session exists)
+    /// and publishes `Missing` only after about 20 s of that.
     fn follow(
         &self,
         session: SessionKey,
         after: u64,
         cancel: CancellationToken,
-        out: Sender<Vec<Signal>>,
+        out: Sender<Batch>,
     ) -> BoxFuture<'static, ()>;
 
     /// Streams directory changes: full listings and/or deltas, until
