@@ -224,8 +224,13 @@ subscriber; `dropped`, transient frames a full queue could not take;
 record or `live` frame; `reattached`, event streams that attached again
 to a loaded session within their response; and `deepest`, the most
 frames a stream found waiting in its queue when it read from it, or 1024
-once a queue was full. The total keeps the counts of sessions that have
-unloaded.
+once a queue was full. Each session row lists its subscriptions, by id,
+with the same counts of their own: there `sent` counts the frames the
+subscription's stream took, `removed` is 1 once the session removed it,
+and `reattached` counts its stream's attaches again before it. `publish`
+writes a subscription's own counts only when its queue is full; the
+stream writes the rest. The total keeps the counts of sessions that have
+gone, even while something still holds them.
 
 ## The life of a turn
 

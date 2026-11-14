@@ -300,9 +300,9 @@ async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
 /// What a viewer's stream sends when its subscription filled before the
 /// stream read any of it: 1024 control frames fill the queue, two more
 /// are dropped, and the next record removes it. The bytes run to the
-/// end of the attach after that, with the cursor before it and the
-/// journaled record it replays.
-async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<u8>) {
+/// end of the attach after that, with the cursor before it, the
+/// journaled record it replays, and the stream's body, still open.
+async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<u8>, Body) {
     let session = app.sessions.get(&session_id()).unwrap();
     let after = records(&journal(root)).len() as u64;
     let attached = app.sessions.attach(&session_id(), after).unwrap();
@@ -319,13 +319,13 @@ async fn slow_viewer(app: &App, root: &tempfile::TempDir) -> (Vec<u8>, u64, Vec<
     let mut body = follow(app.clone(), session_id(), attached).into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, 1).await;
-    (received, after, journaled.pop().unwrap())
+    (received, after, journaled.pop().unwrap(), body)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
     let (root, app, session) = fixture();
-    let (received, _, record) = slow_viewer(&app, &root).await;
+    let (received, _, record, body) = slow_viewer(&app, &root).await;
     let raw: Vec<&[u8]> = received.split_inclusive(|byte| *byte == b'\n').collect();
     let lines: Vec<Value> = raw
         .iter()
@@ -346,16 +346,15 @@ async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
     assert!(reason["seq"].is_null() && reason["time"].is_string());
     assert_eq!(raw[1026], record);
     assert_eq!(kinds[1027], "live");
-    let fanout = app
+    let row = app
         .sessions
         .timing()
         .sessions
         .into_iter()
         .find(|row| row.id == session_id())
-        .unwrap()
-        .fanout;
+        .unwrap();
     assert_eq!(
-        fanout,
+        row.fanout,
         ev_protocol::timing::Fanout {
             sent: 1024,
             dropped: 2,
@@ -364,6 +363,12 @@ async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
             deepest: 1024,
         }
     );
+    // the removed subscription went with its stream's attach again; the
+    // new one carries the stream's count of them.
+    assert_eq!(row.subscribers.len(), 1);
+    assert_eq!(row.subscribers[0].fanout.reattached, 1);
+    assert!(row.subscribers[0].passive);
+    drop(body);
     drop(session);
     app.sessions.shutdown().unwrap();
 }
@@ -371,7 +376,8 @@ async fn a_slow_viewer_is_told_why_before_it_attaches_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_knows_no_reason_follows_past_it() {
     let (root, app, session) = fixture();
-    let (received, after, _) = slow_viewer(&app, &root).await;
+    let (received, after, _, body) = slow_viewer(&app, &root).await;
+    drop(body);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {

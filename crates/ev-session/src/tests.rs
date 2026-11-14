@@ -923,7 +923,7 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
         for offset in 0..1026 {
             session.broadcast(&mut owner, delta(offset));
             quick.receiver.try_recv().unwrap();
-            quick.note_depth(1);
+            quick.note_read(1, 1);
             taken += 1;
         }
         // the slow queue took 1024 and dropped the last two.
@@ -956,14 +956,14 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
     assert!(slow.receiver.is_disconnected());
     assert_eq!(slow.behind(), Some(2));
     let resumed = session.subscribe_passive(1).unwrap();
-    resumed.note_reattach();
-    let fanout = manager
+    resumed.note_reattach(1);
+    let row = manager
         .timing()
         .sessions
         .into_iter()
         .find(|row| row.id == id)
-        .unwrap()
-        .fanout;
+        .unwrap();
+    let fanout = row.fanout;
     assert_eq!(
         fanout,
         ev_protocol::timing::Fanout {
@@ -974,6 +974,22 @@ fn a_slow_subscriber_is_counted_and_told_why_it_was_removed() {
             deepest: 1024,
         }
     );
+    // each subscriber's own counts tell which one fell behind.
+    let counts = |subscription: &Subscription| {
+        let listed = row.subscribers.iter().find(|s| s.id == subscription.id);
+        listed.map(|s| (s.passive, s.fanout.clone()))
+    };
+    let own = |sent, dropped, removed, reattached, deepest| ev_protocol::timing::Fanout {
+        sent,
+        dropped,
+        removed,
+        reattached,
+        deepest,
+    };
+    assert_eq!(row.subscribers.len(), 3);
+    assert_eq!(counts(&quick), Some((false, own(taken, 0, 0, 0, 1))));
+    assert_eq!(counts(&slow), Some((false, own(0, 2, 1, 0, 1024))));
+    assert_eq!(counts(&resumed), Some((true, own(0, 0, 0, 1, 0))));
     // the process total keeps a session's counts after it goes, though
     // a subscription still holds them.
     drop((slow, quick));

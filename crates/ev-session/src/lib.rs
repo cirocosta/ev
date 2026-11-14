@@ -1209,12 +1209,18 @@ impl Manager {
             .filter_map(|(id, session)| {
                 let turn = session.timing.read();
                 let fanout = session.fanout.read();
+                let subscribers: Vec<_> = lock(&session.subscribed)
+                    .iter()
+                    .map(|lag| lag.read())
+                    .collect();
                 (turn != ev_protocol::timing::Regimes::default()
-                    || fanout != ev_protocol::timing::Fanout::default())
+                    || fanout != ev_protocol::timing::Fanout::default()
+                    || !subscribers.is_empty())
                 .then(|| ev_protocol::timing::SessionTiming {
                     id: id.clone(),
                     turn,
                     fanout,
+                    subscribers,
                 })
             })
             .collect();
@@ -1355,6 +1361,8 @@ pub struct Session {
     fanout: Arc<timing::Fanout>,
     /// Keeps them in the process total; each subscription holds it too.
     counted: Arc<timing::Counted>,
+    /// Each subscription's own counts, listed without `inner`.
+    subscribed: Mutex<Vec<Arc<Lag>>>,
     config: Arc<Config>,
     tools: OnceLock<Arc<ev_tools::ToolSet>>,
     blob_lock: Mutex<()>,
@@ -1394,6 +1402,7 @@ const QUEUE: usize = 1024;
 #[cold]
 fn full(fanout: &timing::Fanout, lag: &Lag, must_deliver: bool, dropped: &mut u64) -> bool {
     fanout.deepest(QUEUE as u64);
+    timing::raise(&lag.deepest, QUEUE as u64);
     if must_deliver {
         lag.slow.store(true, Ordering::Release);
         timing::bump(&fanout.removed, 1);
@@ -1440,14 +1449,37 @@ impl Subscriber {
         }
     }
 }
-/// What a subscriber's full queue cost it, kept for its subscription
-/// after the session removes it.
+/// One subscription's own counts, kept for it after the session removes
+/// it. `publish` writes them only when the queue is full; its stream
+/// writes the rest.
 #[derive(Default)]
 struct Lag {
+    id: u64,
+    passive: bool,
     /// Transient frames the queue could not take; written under `inner`.
     missed: AtomicU64,
     /// Set before the session removes the subscriber for a full queue.
     slow: AtomicBool,
+    /// Frames its stream took from the queue.
+    sent: AtomicU64,
+    deepest: AtomicU64,
+    /// The stream's attaches again before this subscription.
+    reattached: AtomicU64,
+}
+impl Lag {
+    fn read(&self) -> ev_protocol::timing::SubscriberTiming {
+        ev_protocol::timing::SubscriberTiming {
+            id: self.id,
+            passive: self.passive,
+            fanout: ev_protocol::timing::Fanout {
+                sent: self.sent.load(Ordering::Relaxed),
+                dropped: self.missed.load(Ordering::Relaxed),
+                removed: u64::from(self.slow.load(Ordering::Relaxed)),
+                reattached: self.reattached.load(Ordering::Relaxed),
+                deepest: self.deepest.load(Ordering::Relaxed),
+            },
+        }
+    }
 }
 pub struct Subscription {
     /// Durable records after the cursor as journaled, one JSON line each.
@@ -1490,14 +1522,17 @@ impl Subscription {
         }
         Some(self.lag.missed.load(Ordering::Relaxed))
     }
-    /// Count `depth` frames taken from the queue at once toward the
-    /// deepest seen.
-    pub fn note_depth(&self, depth: u64) {
+    /// Count `taken` frames its stream took from the queue at a read
+    /// that found `depth` waiting.
+    pub fn note_read(&self, taken: u64, depth: u64) {
+        self.lag.sent.fetch_add(taken, Ordering::Relaxed);
+        timing::raise(&self.lag.deepest, depth);
         self.counted.fanout().deepest(depth);
     }
-    /// Count this subscription as a stream attaching again after its
-    /// previous one ended.
-    pub fn note_reattach(&self) {
+    /// Count this subscription as its stream's attach again after the
+    /// previous one ended, the stream's `count`th.
+    pub fn note_reattach(&self, count: u64) {
+        self.lag.reattached.store(count, Ordering::Relaxed);
         self.counted
             .fanout()
             .streams
@@ -1508,12 +1543,21 @@ impl Subscription {
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(session) = self.session.upgrade() {
-            let mut owner = lock(&session.inner);
-            owner.subscribers.remove(&self.id);
-            if !self.passive {
-                owner.active = std::time::Instant::now();
+            {
+                let mut owner = lock(&session.inner);
+                owner.subscribers.remove(&self.id);
+                if !self.passive {
+                    owner.active = std::time::Instant::now();
+                }
+                session.summary_changed();
             }
-            session.summary_changed();
+            let mut subscribed = lock(&session.subscribed);
+            if let Some(at) = subscribed
+                .iter()
+                .position(|lag| Arc::ptr_eq(lag, &self.lag))
+            {
+                subscribed.swap_remove(at);
+            }
         }
     }
 }
@@ -1566,6 +1610,7 @@ impl Session {
             timing: Arc::default(),
             fanout: fanout.clone(),
             counted: Arc::new(timing::Counted::new(fanout)),
+            subscribed: Mutex::default(),
             config: manager.config.clone(),
             tools: OnceLock::new(),
             blob_lock: Mutex::new(()),
@@ -1752,7 +1797,12 @@ impl Session {
         let (sender, receiver) = flume::bounded(QUEUE);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;
-        let lag = Arc::new(Lag::default());
+        let lag = Arc::new(Lag {
+            id,
+            passive,
+            ..Lag::default()
+        });
+        lock(&self.subscribed).push(lag.clone());
         owner.subscribers.insert(
             id,
             Subscriber {
