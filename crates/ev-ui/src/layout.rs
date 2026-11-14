@@ -127,20 +127,25 @@ fn fit(t: &mut Table, spans: &[Span], a: usize) {
             i = spans[k - 1].start as usize;
             continue;
         }
-        let (mut ci, mut cm) = content(t, i, a);
-        if t.hot[i].flags & (flag::CLIP | flag::SCROLL) != 0 {
-            cm = 0.0;
-        }
-        let style = t.style(i);
-        let (ps, pe) = style.padding.axis(a);
-        let sizing = style.sizing(a);
-        ci += ps + pe;
-        cm += ps + pe;
+        let sizing = t.style(i).sizing(a);
+        // a fixed or percent node does not look at its content
         let (intrinsic, min) = match sizing {
             Sizing::Fixed(v) => (v, v),
-            Sizing::Fit { min, max } => (clamp(ci, min, max), clamp(cm, min, max)),
-            Sizing::Grow { min, max, .. } => (clamp(ci, min, max), min),
             Sizing::Percent(_) => (0.0, 0.0),
+            Sizing::Fit { min, max } | Sizing::Grow { min, max, .. } => {
+                let (mut ci, mut cm) = content(t, i, a);
+                if t.hot[i].flags & (flag::CLIP | flag::SCROLL) != 0 {
+                    cm = 0.0;
+                }
+                let (ps, pe) = t.style(i).padding.axis(a);
+                ci += ps + pe;
+                cm += ps + pe;
+                if matches!(sizing, Sizing::Fit { .. }) {
+                    (clamp(ci, min, max), clamp(cm, min, max))
+                } else {
+                    (clamp(ci, min, max), min)
+                }
+            }
         };
         t.intrinsic[i][a] = intrinsic;
         t.min[i][a] = min;
@@ -500,7 +505,11 @@ fn position_tree(t: &mut Table, root: usize, scale: f32) {
             i = t.hot[i].end as usize;
             continue;
         }
-        position_children(t, i, scale);
+        // a node without children has nothing to place, unless it scrolls
+        // (its offset and content size are still set)
+        if t.hot[i].end as usize > i + 1 || t.hot[i].flags & flag::SCROLL != 0 {
+            position_children(t, i, scale);
+        }
         i += 1;
     }
 }
