@@ -1419,6 +1419,45 @@ mod construction_tests {
             PathBuf::from("bash")
         );
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn group_members_count_live_processes_but_not_zombies() {
+        let environment = BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]);
+        // the subshell never reaps its child, which stays a zombie member.
+        let process = Process::spawn(
+            "members".into(),
+            "(sleep 0 & echo $!; exec sleep 30) &",
+            Path::new("/"),
+            &environment,
+            Arc::default(),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut output = String::new();
+        while !output.ends_with('\n') {
+            assert!(Instant::now() < until, "no zombie pid in {output:?}");
+            let observed = process.observe(Duration::from_millis(50), &AtomicBool::new(false));
+            output.push_str(&observed.output);
+        }
+        let zombie = format!("/proc/{}/stat", output.trim());
+        let state = || {
+            let stat = std::fs::read_to_string(&zombie).unwrap_or_default();
+            stat.rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split(' ').next())
+                .map(str::to_owned)
+        };
+        while state().as_deref() != Some("Z") || process.running() {
+            assert!(Instant::now() < until, "member did not become a zombie");
+            thread::sleep(Duration::from_millis(1));
+        }
+        // the zombie leader and the zombie member are not counted.
+        assert_eq!(live_members(process.pid), Some(1));
+        assert!(members_remain(process.pid));
+        process.stop(true);
+        let alone = completed_process("printf done; exit 7");
+        assert_eq!(live_members(alone.pid), Some(0));
+        assert!(!members_remain(alone.pid));
+    }
     #[test]
     fn waiter_start_failure_kills_and_reaps_provisional_group_and_joins_reader() {
         let root = tempfile::tempdir().unwrap();
