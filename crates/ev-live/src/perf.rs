@@ -22,11 +22,11 @@ mod stream;
 
 /// Every case, with its p95 budget in microseconds.
 pub const CASES: &[Case] = &[
-    Case::new("live.slot.load", 1, slot_load),
+    Case::new("live.slot.load", 1, slot_load).zero_alloc(),
     Case::new("live.tree.push", 200, tree_push),
     Case::new("live.tree.edit_tail", 50, tree_edit_tail),
-    Case::new("live.tree.diff", 20, tree_diff),
-    Case::new("live.tree.diff_unshared", 5, tree_diff_unshared),
+    Case::new("live.tree.diff", 20, tree_diff).zero_alloc(),
+    Case::new("live.tree.diff_unshared", 5, tree_diff_unshared).zero_alloc(),
     Case::new("live.fold.batch", 2000, stream::fold_batch),
     Case::new("live.publish.open_turn", 20, stream::publish_open_turn),
     Case::new("live.replay.300k", 2_000_000, stream::replay_300k),
@@ -38,7 +38,7 @@ pub const CASES: &[Case] = &[
         directory_remove_parents,
     ),
     Case::new("live.directory.cycle", 5000, directory_cycle),
-    Case::new("live.hub.firehose", 100, stream::hub_firehose),
+    Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
 ];
 
 fn row(n: u64) -> Row {
