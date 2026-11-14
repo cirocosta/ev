@@ -108,7 +108,7 @@ sends it as an ordinary message. [Commands](commands.md) has the rules.
 | `/compact` | Compacts earlier messages to free the model's context. See [Context](../context.md#compact-on-demand). |
 | `/voice`, `/voice on`, `/voice mute`, `/voice unmute`, `/voice off` | Starts, mutes, or ends [voice](#voice). `/voice` alone is `/voice on`. |
 | `/fold`, `/unfold` | Folds or unfolds every turn in the feed. |
-| `/timeline`, `/changes`, `/files` | Shows or hides the timeline or Changes, or browses the workspace files. See [Panels](panels.md). |
+| `/timeline`, `/changes`, `/files` | Shows or hides the timeline, opens the Changes tab, or browses the workspace files. See [Panels](panels.md). |
 | `/search` | Searches this session's feed. |
 | `/fork [prompt]` | Composes a [fork](forks.md) from the last message. |
 | `/rename` | Renames the session. |
