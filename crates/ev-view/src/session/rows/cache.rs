@@ -28,6 +28,8 @@ pub(crate) struct ToolCache {
     /// The activity sections of the turns rows showed, kept across
     /// layouts; each layout checks a turn's before it reuses them.
     pub(super) sections: RefCell<super::activity::SectionMap>,
+    /// The entry the last layout started at and how many rows it had.
+    pub(super) rows: std::cell::Cell<(usize, usize)>,
 }
 
 impl ToolCache {
