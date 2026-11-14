@@ -61,11 +61,13 @@ fn configure_at(
     codex: PathBuf,
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<Config, ev_voice::Error> {
-    let policy = ev_provider::dictation::Subscription::new(home, codex, environment)?;
+    let policy = ev_provider::dictation::Policy::new(home, codex.clone(), environment)?;
     Ok(Config {
         input: None,
         endpoint: None,
-        auth: Arc::new(CodexTokens(policy)),
+        auth: Arc::new(CodexTokens(ev_provider::dictation::Subscription::new(
+            policy, codex,
+        ))),
     })
 }
 
