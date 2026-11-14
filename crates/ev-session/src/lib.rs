@@ -501,9 +501,11 @@ impl Manager {
         description: Value,
         environment: Vec<String>,
     ) -> Result<Arc<Session>> {
+        // noted after the first record, which lands before the generation
+        // moves: until then a listing reads the directory, and its test
+        // check knows the journal may still fold differently.
         let change = self.journal_change();
         let journal = Journal::create(&self.path(id))?;
-        change.note(id, true);
         let session = Session::new(self, journal, environment);
         {
             let mut owner = lock(&session.inner);
@@ -515,6 +517,7 @@ impl Manager {
                 AppendClass::Normal,
             )?;
         }
+        change.note(id, true);
         Ok(session)
     }
     /// The loaded session `id`, loading it if needed. The journal is read,
@@ -872,6 +875,12 @@ impl Manager {
     fn describe_journals_with(&self, fresh: bool) -> Result<(Arc<Vec<String>>, Described)> {
         let ids = self.journal_ids()?;
         let mut listing = lock(&self.listing);
+        // a change noted before this is marked before it: the marks and
+        // loads taken below hold it.
+        #[cfg(test)]
+        let generation = self.generation.load(Ordering::Acquire);
+        #[cfg(test)]
+        let changing = lock(&self.ids).changing;
         let started = Instant::now();
         let mut stamped = lock(&self.stamped);
         let trusted = stamped.at.is_some_and(|at| at.elapsed() < RESTAMP_EVERY);
@@ -887,8 +896,6 @@ impl Manager {
         // taken before any row is described: a change after this is noted
         // again, for the next listing.
         let marks = (!fresh).then(|| std::mem::take(&mut *lock(&self.marks)));
-        #[cfg(test)]
-        let generation = self.generation.load(Ordering::Acquire);
         let last = marks
             .as_ref()
             .filter(|marks| trusted && !marks.all)
@@ -920,12 +927,17 @@ impl Manager {
         }
         drop(stamped);
         // in tests, a listing that described only what changed is held to
-        // one that describes everything, unless something moved meanwhile.
+        // one that describes everything, unless something moved meanwhile:
+        // the generation, or a journal being created, whose records land
+        // before its first move.
         #[cfg(test)]
         if changed {
             let (full, _) =
                 self.describe_all(&ids, |id| !untrusted(id), &mut Shared::default(), None);
-            if self.generation.load(Ordering::Acquire) == generation {
+            if self.generation.load(Ordering::Acquire) == generation
+                && changing == 0
+                && lock(&self.ids).changing == 0
+            {
                 for ((id, part), full) in ids.iter().zip(&described).zip(&full) {
                     let same = match (part, full) {
                         (Ok((part, _)), Ok((full, _))) => part == full,
