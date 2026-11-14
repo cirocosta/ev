@@ -19,7 +19,9 @@ test_plist() {
     plutil -lint packaging/macos/Info.plist
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' packaging/macos/Info.plist)" = ev-launch ]
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' packaging/macos/Info.plist)" = dev.ev.view ]
-    pass 'bundle plist identity and executable'
+    # asking for speech permission crashes without this string.
+    [ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSSpeechRecognitionUsageDescription' packaging/macos/Info.plist)" ]
+    pass 'bundle plist identity, executable, and usage strings'
 }
 
 test_launcher() {

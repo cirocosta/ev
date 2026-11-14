@@ -12,6 +12,7 @@
     <key>CFBundleIconFile</key><string>ev.icns</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSMicrophoneUsageDescription</key><string>ev uses the microphone for voice input and computer-wide dictation.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>ev transcribes dictation on this Mac, without sending audio anywhere, when you choose the apple dictation engine.</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
