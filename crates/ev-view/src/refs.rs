@@ -49,7 +49,13 @@ fn matches_text(text: &str, mark: &Mark) -> bool {
         Some(rest) => rest.split_once('>').map(|(destination, _)| destination),
         None => tail.split_whitespace().next(),
     });
-    destination == Some(&format!("ev:{}/{}", mark.kind, mark.reference))
+    // compared in parts: formatting the ref to compare it whole cost
+    // refs.tips two allocations a mark.
+    destination
+        .and_then(|destination| destination.strip_prefix("ev:"))
+        .and_then(|rest| rest.strip_prefix(mark.kind.as_str()))
+        .and_then(|rest| rest.strip_prefix('/'))
+        == Some(mark.reference.as_str())
 }
 
 /// The call with `id`, by entry and item, searching from the end, since
@@ -238,6 +244,10 @@ mod tests {
             "[ran](ev:ref/sh12)",
             "[sh1](ev:ref/sh2)",
             "[ran](ev:ref/sh2 \"sh1\")",
+            "[ran](ev:refs/sh1)",
+            "[ran](ev:refsh1)",
+            "[ran](ev:ref/)",
+            "[ran](ref/sh1)",
         ] {
             let text = format!("It {link}.");
             let marks = [mark(&text, link, "sh1", &["c1"])];
