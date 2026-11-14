@@ -167,6 +167,13 @@ impl IdMap {
         }
     }
 
+    /// Grows the table once so that `more` inserts fit.
+    fn reserve(&mut self, more: usize) {
+        while (self.len + more) * 2 > self.slots.len() {
+            self.grow();
+        }
+    }
+
     fn grow(&mut self) {
         let bigger = vec![(0, 0); self.slots.len() * 2];
         let old = std::mem::replace(&mut self.slots, bigger);
@@ -291,6 +298,14 @@ impl Table {
         for (a, b) in self.labels.iter_mut().zip(&other.labels) {
             a.h = b.h;
         }
+    }
+
+    /// Makes room for `more` nodes: in the arrays, and in the id map, so
+    /// that the pushes of a copied range do not check for growth each.
+    pub fn reserve(&mut self, more: usize) {
+        self.hot.reserve(more);
+        self.decl.reserve(more);
+        self.map.reserve(more);
     }
 
     /// Stores a node's declaration; returns its index and the index of an
