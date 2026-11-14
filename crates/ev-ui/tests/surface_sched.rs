@@ -420,12 +420,43 @@ fn a_new_revision_keeps_the_old_chunk_and_height_until_it_arrives() {
     rig.frame(&mut surface, VIEW, Duration::ZERO);
     let grown_top = surface.row_top(6).unwrap();
     assert!(grown_top > next_top + 20.0, "the new height");
-    // inline within budget swaps in the same frame
+    // even with all the time there is, a row that has a chunk is not
+    // prepared on the UI thread: the pool does it
+    let inline = surface.stats().prepares_inline;
     let (again, changes) = grow(&grown, 4, 40);
     surface.set_rows(again, &changes);
     let layout = rig.frame(&mut surface, VIEW, BIG);
+    assert_eq!(layout.placeholders, 0);
+    assert!(layout.needs_frame, "waits for the pool");
+    assert_eq!(surface.stats().prepares_inline, inline);
+    assert_eq!(surface.row_top(6).unwrap(), grown_top, "at the old height");
+    pool.run_pending(usize::MAX);
+    let layout = rig.frame(&mut surface, VIEW, BIG);
     assert!(!layout.needs_frame);
     assert!(surface.row_top(6).unwrap() > grown_top + 20.0);
+}
+
+#[test]
+fn a_row_without_a_chunk_is_prepared_inline_but_a_new_revision_of_one_with_a_chunk_is_not() {
+    let mut rig = Rig::new();
+    let list = rows(60);
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Tail);
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let inline = surface.stats().prepares_inline;
+    // a stream tick: the tail grows and a row is appended
+    let (grown, mut changes) = grow(&list, 59, 10);
+    let (next, more) = insert(&grown, 60, vec![row(61, 0)]);
+    changes.extend(more);
+    surface.set_rows(next, &changes);
+    let layout = rig.frame(&mut surface, VIEW, BIG);
+    // only the new row, which has nothing to draw, was prepared inline
+    assert_eq!(surface.stats().prepares_inline, inline + 1);
+    assert_eq!(rig.prepare.prepared().last(), Some(&61));
+    assert_eq!(layout.placeholders, 0);
+    assert!(layout.needs_frame, "row 60 waits for its new revision");
 }
 
 #[test]

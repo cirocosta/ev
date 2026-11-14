@@ -68,7 +68,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         // the open ancestors of the first row: its predecessor and that
         // row's parents, root first, with the covers their children inherit
-        let mut open: Vec<(u8, u16)> = Vec::new();
+        let mut open = std::mem::take(&mut self.open);
+        open.clear();
         if start > 0 {
             let mut at = Some(start - 1);
             while let Some(i) = at {
@@ -89,5 +90,6 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             open.push((depth, cover + u16::from(folded.contains(&id))));
             cover
         });
+        self.open = open;
     }
 }
