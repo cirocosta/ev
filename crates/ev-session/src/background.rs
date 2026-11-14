@@ -25,6 +25,10 @@ const BATCH_BYTES: usize = 24_000;
 const CONTEXT_BYTES: usize = 64_000;
 const RESERVE_BYTES: u64 = 640 << 10;
 const COMPANION_INSTRUCTIONS: &str = include_str!("background/companion.txt");
+/// The briefing of a label whose batch ends before a finished turn's
+/// answer: the two facts the host holds, in place of the model's reading.
+const CATCHING_UP: &str =
+    "A turn finished after the activity summarized here. The summary is catching up.";
 
 type Policy = Arc<dyn Fn(&str) -> Result<(bool, usize)> + Send + Sync>;
 type Clock = Arc<dyn Fn() -> Time + Send + Sync>;
@@ -989,26 +993,39 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
 /// The label's state, with `waiting` decided by the session rather than by
 /// the companion's reading of a batch that may lag it: a session waits only
 /// on an open question or approval. A question asked in prose alone does
-/// not count; the ask tool records the ones that do.
-fn grounded_state(proposed: String, pending: bool, turn: bool) -> String {
-    match proposed.as_str() {
-        _ if pending => "waiting".into(),
-        "waiting" if turn => "working".into(),
-        "waiting" => "done".into(),
-        _ => proposed,
+/// not count; the ask tool records the ones that do. A batch `behind` a
+/// finished turn's answer read that turn as running, so the session
+/// decides its whole state.
+fn grounded_state(proposed: String, pending: bool, turn: bool, behind: bool) -> String {
+    if pending {
+        "waiting".into()
+    } else if behind || proposed == "waiting" {
+        if turn { "working" } else { "done" }.into()
+    } else {
+        proposed
     }
 }
 /// Publishes a proposed or saved observation; its state is grounded here,
 /// under the lock the append takes, so a retry cannot replay a stale one.
+/// A narrative written from a batch that ends before a finished turn's
+/// answer calls finished work pending, and is not published: the label
+/// says that it is catching up instead. The cursor still advances, so no
+/// batch is read twice.
 fn publish_observation(root: &Session, mut observation: Value) -> Result<Value> {
     let mut owner = lock(&root.inner);
     observation_eligible(&owner)?;
+    let behind = observation["through"].as_u64().unwrap_or_default() < owner.state.final_answer;
     let proposed = text(&observation["label"], "state").to_owned();
     observation["label"]["state"] = json!(grounded_state(
         proposed,
         owner.state.question.is_some() || owner.state.approval.is_some(),
         owner.state.turn.is_some(),
+        behind,
     ));
+    if behind {
+        observation["label"]["briefing"] = json!(CATCHING_UP);
+        observation["label"]["next"] = json!("");
+    }
     if owner
         .state
         .view
