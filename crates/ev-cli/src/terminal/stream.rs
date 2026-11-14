@@ -155,7 +155,9 @@ async fn follow(
 /// Hand `envelope` to the terminal loop, or stop once `cancel` is set.
 /// A full queue blocks this thread until the loop reads from it, which
 /// wakes the send, or exits, which ends it. The thread's runtime runs only
-/// this worker, which has nothing else to do until the loop catches up.
+/// this worker, which has nothing else to do until the loop catches up; a
+/// cancel or a new target is seen once the send returns, and the loop
+/// drops the stale update by its generation.
 fn send(
     sender: &mpsc::SyncSender<Envelope>,
     envelope: Envelope,
