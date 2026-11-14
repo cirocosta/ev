@@ -8,8 +8,8 @@ use tokio_util::sync::CancellationToken;
 const MAX_LINE: usize = crate::MAX_EVENT_LINE;
 // reuse ordinary split lines without retaining a one-off large record.
 const MAX_REUSED_LINE: usize = 64 << 10;
-const HEAD_WAIT: Duration = Duration::from_secs(30);
-const IDLE_WAIT: Duration = Duration::from_secs(45);
+pub(crate) const HEAD_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const IDLE_WAIT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -322,7 +322,7 @@ fn admit(head: &Head, after: u64, replay_boundary: &mut bool) -> Result<bool, Er
     }
     Ok(true)
 }
-async fn refusal(mut response: reqwest::Response) -> Result<Error, Error> {
+pub(crate) async fn refusal(mut response: reqwest::Response) -> Result<Error, Error> {
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
     while let Some(chunk) = tokio::time::timeout(IDLE_WAIT, response.chunk())
@@ -350,10 +350,10 @@ async fn refusal(mut response: reqwest::Response) -> Result<Error, Error> {
             .into(),
     })
 }
-fn network_error(error: reqwest::Error) -> Error {
+pub(crate) fn network_error(error: reqwest::Error) -> Error {
     Error::Io(io::Error::other(error.without_url()))
 }
-fn timeout_error() -> Error {
+pub(crate) fn timeout_error() -> Error {
     Error::Io(io::Error::new(
         io::ErrorKind::TimedOut,
         "remote event stream timed out",

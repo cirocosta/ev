@@ -1,0 +1,316 @@
+//! A transport shared by many calls and follows to one server: one
+//! `reqwest::Client` per endpoint, created once. The async calls here do
+//! what the blocking ones of [`crate::Client`] do, on the caller's
+//! runtime, so they can be cancelled by dropping them and never occupy a
+//! thread while they wait.
+//!
+//! A request opens its own connection (the client keeps no idle ones):
+//! a connection the server closed while it sat idle would otherwise fail
+//! the next request, and a command is not always safe to send again.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use ev_protocol::command::{self, Command};
+use ev_protocol::{Answer, Decision, Input};
+use tokio::sync::Semaphore;
+
+use crate::raw_follow::{network_error, timeout_error};
+use crate::{
+    Client, Endpoint, Error, HEAD_TIMEOUT, Info, Listed, Machine, SESSIONS, Server, SessionInfo,
+    commands, decide, discovery, encode, interrupt, refusal,
+};
+
+/// The most a listing may hold; the blocking client's 16 MiB would refuse
+/// the 50,000 sessions a busy server keeps.
+const MAX_LISTING: usize = 128 << 20;
+/// Bodies at least this large decode on the blocking pool, so a listing
+/// does not stall the runtime's workers.
+const DECODE_OFF_WORKER: usize = 256 << 10;
+/// How many follows may wait for a response head at once. A server's
+/// accept queue is short (128 on macOS); a burst of connects beyond it
+/// would be refused.
+const CONNECTING: usize = 64;
+
+pub(crate) struct Shared {
+    pub(crate) http: reqwest::Client,
+    pub(crate) origin: String,
+    pub(crate) token: String,
+    pub(crate) id: String,
+    pub(crate) connecting: Semaphore,
+}
+
+/// The connection state of one server, shared by every call and follow
+/// to it. Cloning is cheap.
+#[derive(Clone)]
+pub struct Transport {
+    pub(crate) shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transport")
+            .field("origin", &self.shared.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a request got back.
+struct Reply {
+    status: u16,
+    etag: Option<String>,
+    body: Bytes,
+}
+
+impl Client {
+    /// The shared transport of this client's server, for the async calls
+    /// and follows of [`Transport`]. Create it once per server and keep
+    /// it: it holds the HTTP client.
+    pub fn transport(&self) -> Result<Transport, Error> {
+        let builder = crate::raw_follow::builder().pool_max_idle_per_host(0);
+        let (builder, origin, token) = match self.endpoint() {
+            Endpoint::Socket(path) => (
+                builder.unix_socket(path.clone()),
+                "http://localhost".to_owned(),
+                String::new(),
+            ),
+            Endpoint::Tcp(address) => (builder, format!("http://{address}"), String::new()),
+            Endpoint::Remote { url, token } => (builder, url.clone(), token.clone()),
+        };
+        let http = builder.build().map_err(network_error)?;
+        Ok(Transport {
+            shared: Arc::new(Shared {
+                http,
+                origin,
+                token,
+                id: self.id().to_owned(),
+                connecting: Semaphore::new(CONNECTING),
+            }),
+        })
+    }
+}
+
+impl Transport {
+    /// The id sent as `X-Ev-Client`.
+    pub fn id(&self) -> &str {
+        &self.shared.id
+    }
+
+    pub(crate) fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let shared = &self.shared;
+        let request = shared
+            .http
+            .request(method, format!("{}{path}", shared.origin))
+            .header("X-Ev-Client", &shared.id);
+        if shared.token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(&shared.token)
+        }
+    }
+
+    /// Sends `request` and reads its whole answer, at most `limit` bytes,
+    /// inside `HEAD_TIMEOUT`.
+    async fn exchange(
+        &self,
+        request: reqwest::RequestBuilder,
+        limit: usize,
+    ) -> Result<Reply, Error> {
+        let work = async {
+            let mut response = request.send().await.map_err(network_error)?;
+            let status = response.status().as_u16();
+            let etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+                if body.len() + chunk.len() > limit {
+                    return Err(Error::Decode("response too large".into()));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(Reply {
+                status,
+                etag,
+                body: body.into(),
+            })
+        };
+        tokio::time::timeout(HEAD_TIMEOUT, work)
+            .await
+            .map_err(|_| timeout_error())?
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        path: &str,
+    ) -> Result<T, Error> {
+        let reply = self
+            .exchange(self.request(reqwest::Method::GET, path), 16 << 20)
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        decode_off_worker(path, reply.body).await
+    }
+
+    /// `GET /v1/info`.
+    pub async fn info(&self) -> Result<Info, Error> {
+        self.get_json("/v1/info").await
+    }
+
+    /// The machines of the tailnet, from the local server; `refresh` skips
+    /// the server's cache. A server without a tailnet refuses with
+    /// `not_found`.
+    pub async fn machines(&self, refresh: bool) -> Result<Vec<Machine>, Error> {
+        let path = if refresh {
+            "/v1/machines?refresh=true"
+        } else {
+            "/v1/machines"
+        };
+        let list: Option<Vec<Machine>> = self.get_json(path).await?;
+        Ok(list.unwrap_or_default())
+    }
+
+    /// Lists the sessions as [`Client::list_again`] does: `last` keeps the
+    /// answer and its `ETag`, a `304` costs no body, and the answer is the
+    /// same allocation as before when nothing changed. A listing that is
+    /// large decodes on the blocking pool.
+    pub async fn list_again(&self, last: &mut Listed) -> Result<Arc<Vec<SessionInfo>>, Error> {
+        let tag = last.tag.clone();
+        let mut request = self.request(reqwest::Method::GET, SESSIONS);
+        if let Some(tag) = &tag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
+        let mut reply = self.exchange(request, MAX_LISTING).await?;
+        if reply.status == 304 && tag.is_some() {
+            return Ok(last.sessions.clone());
+        }
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        let tag = reply.etag.take();
+        let decoded: Option<Vec<SessionInfo>> = decode_off_worker(SESSIONS, reply.body).await?;
+        let sessions = Arc::new(decoded.unwrap_or_default());
+        *last = match tag {
+            Some(_) => Listed {
+                tag,
+                sessions: sessions.clone(),
+            },
+            None => Listed::default(),
+        };
+        Ok(sessions)
+    }
+
+    /// Posts a command body once.
+    async fn post(&self, session: &str, body: &[u8]) -> Result<(), Error> {
+        let path = commands(session);
+        let request = self
+            .request(reqwest::Method::POST, &path)
+            .header("Content-Type", "application/json")
+            .body(body.to_vec());
+        let reply = self.exchange(request, 16 << 20).await?;
+        if reply.status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(reply.status, &reply.body))
+        }
+    }
+
+    /// Sends input. The server accepts an input id once, so a request that
+    /// failed in transit is sent again with the same id, up to three
+    /// times, as [`Client::submit`] does.
+    pub async fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
+        let body = encode(&Command::Input(input.into()))?;
+        let mut tries = 0u32;
+        loop {
+            match self.post(session, &body).await {
+                Err(Error::Io(_)) if tries < 2 => tries += 1,
+                Err(Error::Refused { status, .. })
+                    if tries < 2 && crate::follow::transient(status) =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(200) * tries).await;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    /// Takes control of a session; claiming again is harmless, so a cut
+    /// request is sent again as [`Client::claim`] does.
+    pub async fn claim(&self, session: &str) -> Result<(), Error> {
+        let body = encode(&Command::Claim(command::Empty {}))?;
+        let mut tries = 0u32;
+        loop {
+            match self.post(session, &body).await {
+                Err(Error::Io(_)) if tries < 2 => tries += 1,
+                result => return result,
+            }
+        }
+    }
+
+    /// Answers an approval, once: a lost answer is reported, not resent.
+    pub async fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
+        self.post(session, &encode(&decide(decision))?).await
+    }
+
+    /// Answers a question, once.
+    pub async fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
+        let answer = command::AnswerCommand {
+            question: answer.question.clone(),
+            answers: answer.answers.clone(),
+            reason: answer.reason.clone(),
+        };
+        self.post(session, &encode(&Command::Answer(answer))?).await
+    }
+
+    /// Stops a turn (empty `turn`: whichever runs), once.
+    pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
+        self.post(session, &encode(&interrupt(turn))?).await
+    }
+
+    /// The local server and the machines it knows, as [`crate::discover`]
+    /// finds them, asking `self`, the local server's transport, without
+    /// blocking a thread. `fresh` probes the tailnet again.
+    pub async fn discover(&self, local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
+        let info = self.info().await?;
+        self.discover_from(local, info, fresh).await
+    }
+
+    /// [`Transport::discover`] for a caller that has the local server's
+    /// `info` already, such as to name the machine of an API mismatch.
+    pub async fn discover_from(
+        &self,
+        local: &Client,
+        info: Info,
+        fresh: bool,
+    ) -> Result<Vec<Server>, Error> {
+        discovery::check_api(&info)?;
+        let machines = if fresh {
+            match self.machines(true).await {
+                Err(error) if error.code() == Some("not_found") => Vec::new(),
+                result => result?,
+            }
+        } else {
+            self.machines(false).await.unwrap_or_default()
+        };
+        Ok(discovery::servers_from(local, info, machines))
+    }
+}
+
+/// Decodes `body`, on the blocking pool when it is large.
+async fn decode_off_worker<T: serde::de::DeserializeOwned + Send + 'static>(
+    path: &str,
+    body: Bytes,
+) -> Result<T, Error> {
+    if body.len() < DECODE_OFF_WORKER {
+        return crate::decode(path, &body);
+    }
+    let owned = path.to_owned();
+    tokio::task::spawn_blocking(move || crate::decode(&owned, &body))
+        .await
+        .map_err(|error| Error::Decode(format!("{path}: decoding failed: {error}")))?
+}

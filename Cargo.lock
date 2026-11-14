@@ -1707,6 +1707,7 @@ dependencies = [
  "futures-util",
  "rcgen 0.14.10",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

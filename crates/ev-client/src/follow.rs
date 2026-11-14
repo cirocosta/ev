@@ -179,7 +179,7 @@ impl Client {
 }
 
 /// What a block of a stream's lines decodes into, line by line.
-enum Decoded {
+pub(crate) enum Decoded {
     Event(Box<Event>),
     /// A line this viewer cannot read, with the sequence it claims.
     Unreadable(Option<u64>, String),
@@ -193,7 +193,7 @@ enum Decoded {
 
 /// Blocks of whole lines from at least this many bytes are decoded on
 /// several threads: a long replay arrives faster than one decodes it.
-const PARALLEL_BYTES: usize = 256 << 10;
+pub(crate) const PARALLEL_BYTES: usize = 256 << 10;
 
 /// About how many bytes of lines one thread decodes at a time.
 const PART_BYTES: usize = 128 << 10;
@@ -387,7 +387,7 @@ fn parallelism() -> usize {
 
 /// Decodes the lines of `block`: with one decoder while each event sits
 /// alone on its line, then line by line.
-fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
+pub(crate) fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
     if block.len() > crate::MAX_EVENT_LINE
         && block
             .split_inclusive(|byte| *byte == b'\n')
@@ -423,7 +423,7 @@ fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
 /// Delivers one decoded line, and returns whether the follow stops.
 /// While `boundary` holds, a persisted line up to `after` is skipped; the
 /// first one past it ends the boundary.
-fn deliver_decoded(
+pub(crate) fn deliver_decoded(
     line: Decoded,
     after: &mut u64,
     boundary: &mut bool,
