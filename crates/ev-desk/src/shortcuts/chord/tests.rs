@@ -1,0 +1,178 @@
+use super::*;
+
+fn parse(text: &str) -> Chord {
+    Chord::parse(text).unwrap_or_else(|error| panic!("{text}: {error}"))
+}
+
+#[test]
+fn parses_the_file_form_and_writes_it_back() {
+    for text in [
+        "cmd-q",
+        "cmd-shift-p",
+        "ctrl-alt-left",
+        "ctrl-`",
+        "cmd-,",
+        "alt-cmd-=",
+        "alt-cmd--",
+        "alt-cmd-]",
+        "ctrl-alt-cmd-right",
+        "enter",
+        "escape",
+        "shift-enter",
+        "f5",
+        "cmd-1",
+        "cmd-shift-[",
+        "fn-f1",
+    ] {
+        assert_eq!(parse(text).canonical(), text);
+    }
+}
+
+#[test]
+fn modifier_order_and_aliases_are_normalized() {
+    assert_eq!(parse("shift-cmd-K").canonical(), "cmd-shift-k");
+    assert_eq!(parse("Option-Command-Left").canonical(), "alt-cmd-left");
+    assert_eq!(
+        parse("control-alt-shift-super-x").canonical(),
+        "ctrl-alt-cmd-shift-x"
+    );
+    assert_eq!(parse("cmd-alt-shift-left"), parse("shift-alt-cmd-left"));
+    assert_eq!(parse("esc").canonical(), "escape");
+    assert_eq!(parse("cmd-return").canonical(), "cmd-enter");
+    assert_eq!(parse("  cmd-k  ").canonical(), "cmd-k");
+    assert_eq!(parse("cmd-p"), parse("CMD-P"));
+}
+
+#[test]
+fn the_dash_and_modifier_named_keys_parse() {
+    let minus = parse("cmd--");
+    assert_eq!(minus.key, Key::Char('-'));
+    assert!(minus.modifiers.cmd);
+    assert_eq!(parse("-").key, Key::Char('-'));
+    assert_eq!(parse("cmd-alt--").key, Key::Char('-'));
+}
+
+#[test]
+fn errors_carry_the_user_facing_text() {
+    assert_eq!(
+        Chord::parse("cmd-k cmd-s"),
+        Err(ChordError::NotOneKeystroke)
+    );
+    assert_eq!(Chord::parse(""), Err(ChordError::NotOneKeystroke));
+    assert_eq!(Chord::parse("cmd-shift"), Err(ChordError::OnlyModifiers));
+    assert_eq!(Chord::parse("ctrl"), Err(ChordError::OnlyModifiers));
+    assert_eq!(
+        Chord::parse("cmd-"),
+        Err(ChordError::UnknownKey("cmd-".into()))
+    );
+    assert_eq!(
+        Chord::parse("cmd-f13"),
+        Err(ChordError::UnknownKey("f13".into()))
+    );
+    assert_eq!(
+        Chord::parse("cmd-ab"),
+        Err(ChordError::UnknownKey("ab".into()))
+    );
+    assert_eq!(
+        ChordError::NotOneKeystroke.to_string(),
+        "Use one keystroke, not a chord."
+    );
+    assert_eq!(
+        ChordError::OnlyModifiers.to_string(),
+        "Press a key, not only a modifier."
+    );
+}
+
+#[test]
+fn display_matches_the_documented_names() {
+    let shown = |text: &str| parse(text).to_string();
+    assert_eq!(shown("cmd-shift-c"), "Cmd-Shift-C");
+    assert_eq!(shown("cmd-alt-shift-r"), "Cmd-Alt-Shift-R");
+    assert_eq!(shown("ctrl-alt-cmd-right"), "Cmd-Ctrl-Alt-Right");
+    assert_eq!(shown("ctrl-`"), "Ctrl-`");
+    assert_eq!(shown("cmd-,"), "Cmd-,");
+    assert_eq!(shown("escape"), "Esc");
+    assert_eq!(shown("cmd-enter"), "Cmd-Enter");
+    assert_eq!(shown("cmd-alt-="), "Cmd-Alt-=");
+    assert_eq!(shown("cmd-pagedown"), "Cmd-PageDown");
+    assert_eq!(shown("f12"), "F12");
+}
+
+#[test]
+fn physical_keys_map_to_us_characters() {
+    assert_eq!(
+        Physical::from_code("KeyK").map(Physical::us_char),
+        Some('k')
+    );
+    assert_eq!(
+        Physical::from_code("Digit7").map(Physical::us_char),
+        Some('7')
+    );
+    assert_eq!(
+        Physical::from_code("BracketLeft").map(Physical::us_char),
+        Some('[')
+    );
+    assert_eq!(
+        Physical::from_code("Backquote").map(Physical::us_char),
+        Some('`')
+    );
+    for bad in [
+        "", "Key", "Keyk", "KeyKK", "Digit10", "Digitx", "Enter", "F1",
+    ] {
+        assert_eq!(Physical::from_code(bad), None, "{bad}");
+    }
+}
+
+fn mods(cmd: bool, shift: bool) -> Modifiers {
+    Modifiers {
+        cmd,
+        shift,
+        ..Modifiers::NONE
+    }
+}
+
+#[test]
+fn candidates_cover_layouts_and_shift_folding() {
+    // a Cyrillic layout: Cmd-K types 'к' but the key is physical K.
+    let cyrillic = KeyEvent {
+        modifiers: mods(true, false),
+        character: Some('к'),
+        physical: Physical::from_code("KeyK"),
+        ..KeyEvent::default()
+    };
+    let chords = cyrillic.candidates();
+    assert_eq!(chords[0], Chord::char(mods(true, false), 'к'));
+    assert!(chords.contains(&parse("cmd-k")));
+    // upper case from caps lock still finds the lowercase binding.
+    let caps = KeyEvent {
+        modifiers: mods(true, false),
+        character: Some('K'),
+        ..KeyEvent::default()
+    };
+    assert_eq!(caps.candidates(), [parse("cmd-k")]);
+    // Cmd-Shift-] types '}' on a US layout.
+    let brace = KeyEvent {
+        modifiers: mods(true, true),
+        character: Some('}'),
+        physical: Physical::from_code("BracketRight"),
+        ..KeyEvent::default()
+    };
+    let chords = brace.candidates();
+    assert!(chords.contains(&parse("cmd-shift-}")));
+    assert!(chords.contains(&parse("cmd-shift-]")));
+    assert!(chords.contains(&parse("cmd-}")));
+    assert!(!chords.contains(&parse("cmd-]")));
+    // shift stays for letters: Cmd-Shift-K is not Cmd-K.
+    let shifted = KeyEvent {
+        modifiers: mods(true, true),
+        character: Some('K'),
+        ..KeyEvent::default()
+    };
+    assert_eq!(shifted.candidates(), [parse("cmd-shift-k")]);
+    let enter = KeyEvent {
+        modifiers: mods(true, false),
+        named: Some(Named::Enter),
+        ..KeyEvent::default()
+    };
+    assert_eq!(enter.candidates(), [parse("cmd-enter")]);
+}
