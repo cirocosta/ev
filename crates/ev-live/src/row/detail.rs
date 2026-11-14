@@ -1,0 +1,346 @@
+//! The detail rows under a tool line: output chunks, diff chunks, and
+//! test results. A detail row is small: at most 40 lines. A result's
+//! text is cut at 20,000 bytes, as the product's expanded result is, and
+//! a last row says how many characters remain.
+
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+// row counts, byte offsets and line numbers of one row or one turn fit in
+// 32 bits: a transcript string is far smaller than 4 GiB.
+
+use std::sync::Arc;
+
+use ev_protocol::{DiffFacts, TEST_FAIL, TEST_SKIP, TestFacts};
+
+use super::Piece;
+use super::model::{
+    CaseStatus, DiffChunk, DiffKind, DiffLine, Fold, OutputChunk, OutputKind, RowBody, TestCaseRow,
+    TestFileRow, TestsHead,
+};
+use super::tools::{count_tests, plural};
+
+/// The most bytes of a result's text that rows carry.
+pub const CAP: usize = 20_000;
+/// Lines of the preview chunk, and of every later one.
+pub const PREVIEW_LINES: usize = 15;
+pub const CHUNK_LINES: usize = 40;
+/// A case that ran this long shows how long it took.
+const SLOW_CASE_MS: i64 = 100;
+
+/// Key spaces of one item's detail rows, so their ids never meet.
+const OUTPUT: u64 = 1 << 32;
+const COMMAND: u64 = 2 << 32;
+const TRUNCATED: u64 = 3 << 32;
+const DIFF: u64 = 4 << 32;
+const TESTS: u64 = 5 << 32;
+
+fn text_piece(key: u64, depth: u8, body: RowBody) -> Piece {
+    Piece {
+        key,
+        depth,
+        fold: Fold::None,
+        body,
+    }
+}
+
+#[allow(clippy::naive_bytecount)] // a fixed block: a loop the compiler vectorizes
+fn count_newlines(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b == b'\n').count()
+}
+
+/// The newlines of a block of 64 bytes.
+fn count_block(block: &[u8; 64]) -> usize {
+    block.iter().map(|&b| usize::from(b == b'\n')).sum()
+}
+
+/// The place of the `n`th newline (from 1) at or after `from`. A result
+/// has hundreds of lines and a chunk ends every 40, so blocks of 64 bytes
+/// are counted whole (a loop the compiler vectorizes) and only the block
+/// that holds the newline is walked.
+fn nth_newline(bytes: &[u8], from: usize, mut n: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(Ok(block)) = bytes.get(at..at + 64).map(<&[u8; 64]>::try_from) {
+        let seen = count_block(block);
+        if seen >= n {
+            break;
+        }
+        n -= seen;
+        at += 64;
+    }
+    for (i, &b) in bytes[at..].iter().enumerate() {
+        if b == b'\n' {
+            n -= 1;
+            if n == 0 {
+                return Some(at + i);
+            }
+        }
+    }
+    None
+}
+
+/// The rows of `text`: chunks of at most 15, then 40 lines, then the
+/// count of characters left out past the cap. Returns the number of lines
+/// the rows carry.
+pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> u64 {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    if text.is_empty() {
+        return 0;
+    }
+    let mut cut = text.len().min(CAP);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let source: Arc<str> = text[..cut].into();
+    let base = if kind == OutputKind::Command {
+        COMMAND
+    } else {
+        OUTPUT
+    };
+    let mut from = 0usize;
+    let mut line = 1u32;
+    let mut index = 0u64;
+    loop {
+        let limit = if index == 0 {
+            PREVIEW_LINES
+        } else {
+            CHUNK_LINES
+        };
+        // the chunk ends before the newline that closes its last line.
+        let (end, last, lines) = match nth_newline(source.as_bytes(), from, limit) {
+            Some(at) => (at, false, limit),
+            None => (
+                source.len(),
+                true,
+                count_newlines(&source.as_bytes()[from..]) + 1,
+            ),
+        };
+        let lines = u32::try_from(lines).unwrap_or(u32::MAX);
+        out.push(text_piece(
+            base + index,
+            depth,
+            RowBody::Output(OutputChunk {
+                kind,
+                source: Arc::clone(&source),
+                range: from as u32..end as u32,
+                first_line: line,
+                lines,
+                preview: index == 0,
+                more: index > 0,
+                remaining: 0,
+            }),
+        ));
+        line += lines;
+        index += 1;
+        if last {
+            break;
+        }
+        from = end + 1;
+    }
+    let lines = u64::from(line - 1);
+    if cut < text.len() {
+        let remaining = text[cut..].chars().count() as u64;
+        out.push(text_piece(
+            TRUNCATED,
+            depth,
+            RowBody::Output(OutputChunk {
+                kind: OutputKind::Truncated,
+                source: Arc::from(""),
+                range: 0..0,
+                first_line: line,
+                lines: 0,
+                preview: false,
+                more: true,
+                remaining,
+            }),
+        ));
+    }
+    lines
+}
+
+/// The lines of a diff, as rows of at most 40: hunk headers, then each
+/// line with its old and new numbers.
+pub fn diff(path: &str, facts: &DiffFacts, depth: u8, out: &mut Vec<Piece>) {
+    let path: Arc<str> = path.into();
+    let mut chunk = ChunkBuilder::new(&path);
+    for hunk in &facts.hunks {
+        let header = if hunk.section.is_empty() {
+            format!(
+                "@@ -{},{} +{},{} @@",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
+            )
+        } else {
+            format!(
+                "@@ -{},{} +{},{} @@ {}",
+                hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section
+            )
+        };
+        chunk.line(DiffKind::Hunk, 0, 0, &header, out, depth);
+        // a range starts at its first line; an empty side is not read.
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        for line in &hunk.lines {
+            let (marker, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
+            match marker {
+                "-" => {
+                    chunk.line(DiffKind::Removed, old, 0, rest, out, depth);
+                    old += 1;
+                }
+                "+" => {
+                    chunk.line(DiffKind::Added, 0, new, rest, out, depth);
+                    new += 1;
+                }
+                _ => {
+                    chunk.line(DiffKind::Context, old, new, rest, out, depth);
+                    old += 1;
+                    new += 1;
+                }
+            }
+        }
+    }
+    chunk.finish(facts.more, out, depth);
+}
+
+/// A diff built from the call's own arguments, for a log that recorded
+/// no hunks: the old lines removed, the new lines added.
+pub fn replacement_diff(path: &str, old: &str, new: &str, depth: u8, out: &mut Vec<Piece>) {
+    let path: Arc<str> = path.into();
+    let mut chunk = ChunkBuilder::new(&path);
+    for line in old.lines() {
+        chunk.line(DiffKind::Removed, 0, 0, line, out, depth);
+    }
+    for line in new.lines() {
+        chunk.line(DiffKind::Added, 0, 0, line, out, depth);
+    }
+    chunk.finish(0, out, depth);
+}
+
+struct ChunkBuilder<'a> {
+    path: &'a Arc<str>,
+    text: String,
+    lines: Vec<DiffLine>,
+    index: u64,
+}
+
+impl<'a> ChunkBuilder<'a> {
+    fn new(path: &'a Arc<str>) -> Self {
+        Self {
+            path,
+            text: String::new(),
+            lines: Vec::new(),
+            index: 0,
+        }
+    }
+
+    fn line(
+        &mut self,
+        kind: DiffKind,
+        old: u64,
+        new: u64,
+        text: &str,
+        out: &mut Vec<Piece>,
+        depth: u8,
+    ) {
+        if self.lines.len() == CHUNK_LINES {
+            self.finish(0, out, depth);
+        }
+        let start = self.text.len() as u32;
+        self.text.push_str(text);
+        self.lines.push(DiffLine {
+            kind,
+            old: u32::try_from(old).unwrap_or(u32::MAX),
+            new: u32::try_from(new).unwrap_or(u32::MAX),
+            range: start..self.text.len() as u32,
+        });
+    }
+
+    fn finish(&mut self, omitted: u64, out: &mut Vec<Piece>, depth: u8) {
+        if self.lines.is_empty() && self.index > 0 {
+            return;
+        }
+        let chunk = DiffChunk {
+            path: Arc::clone(self.path),
+            text: std::mem::take(&mut self.text).into(),
+            lines: std::mem::take(&mut self.lines).into(),
+            more: self.index > 0,
+            omitted,
+        };
+        out.push(text_piece(DIFF + self.index, depth, RowBody::Diff(chunk)));
+        self.index += 1;
+    }
+}
+
+/// The rows of a test run: a head, a row per file, a row per case.
+pub fn tests(facts: &TestFacts, depth: u8, out: &mut Vec<Piece>) {
+    let totals = facts.totals;
+    let label = if totals.failed == 0 {
+        format!("Ran {}", plural(totals.tests, "test", "tests"))
+    } else {
+        format!("Ran {}", count_tests(totals.tests, totals.failed))
+    };
+    out.push(Piece {
+        key: TESTS,
+        depth,
+        fold: if totals.failed > 0 {
+            Fold::Open
+        } else {
+            Fold::Closed
+        },
+        body: RowBody::Tests(TestsHead {
+            runner: facts.runner.as_str().into(),
+            total: totals.tests,
+            passed: totals.passed,
+            failed: totals.failed,
+            skipped: totals.skipped,
+            label: label.into(),
+        }),
+    });
+    for (f, file) in facts.files.iter().enumerate() {
+        let failed = file.failed() as u64;
+        let key = TESTS + 1 + ((f as u64) << 16);
+        out.push(Piece {
+            key,
+            depth: depth + 1,
+            fold: match (file.cases.is_empty(), failed > 0) {
+                (true, _) => Fold::None,
+                (false, true) => Fold::Open,
+                (false, false) => Fold::Closed,
+            },
+            body: RowBody::TestFile(TestFileRow {
+                name: file.file.as_str().into(),
+                is_path: file.file.starts_with('/')
+                    || matches!(facts.runner.as_str(), "pytest" | "jest" | "vitest"),
+                failed: failed > 0,
+                summary: count_tests(file.tests.max(file.cases.len() as u64), failed).into(),
+                cases: u32::try_from(file.cases.len()).unwrap_or(u32::MAX),
+            }),
+        });
+        for (c, case) in file.cases.iter().enumerate() {
+            out.push(Piece {
+                key: key + 1 + c as u64,
+                depth: depth + 2,
+                fold: Fold::None,
+                body: RowBody::TestCase(TestCaseRow {
+                    name: case.name.as_str().into(),
+                    status: match case.status.as_str() {
+                        TEST_FAIL => CaseStatus::Fail,
+                        TEST_SKIP => CaseStatus::Skip,
+                        _ => CaseStatus::Pass,
+                    },
+                    duration_ms: (case.duration_ms >= SLOW_CASE_MS)
+                        .then(|| u64::try_from(case.duration_ms).unwrap_or(0)),
+                    message: case_message(case).into(),
+                    location: case.location.as_str().into(),
+                }),
+            });
+        }
+    }
+}
+
+/// Why a case failed, without the location it starts with when the
+/// location shows on its own.
+fn case_message(case: &ev_protocol::TestCase) -> String {
+    let text = case.message.trim_end();
+    let text = match text.strip_prefix(case.location.as_str()) {
+        Some(rest) if !case.location.is_empty() => rest.strip_prefix(':').unwrap_or(rest),
+        _ => text,
+    };
+    text.trim_start().to_string()
+}

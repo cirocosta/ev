@@ -63,9 +63,9 @@ fn fixtures() -> Vec<(String, Vec<Event>)> {
     out
 }
 
-fn rows_of(rows: &Tree<Row>) -> Vec<(RowId, u8, &RowBody)> {
+fn rows_of(rows: &Tree<Row>) -> Vec<(RowId, u8, ev_live::Fold, &RowBody)> {
     rows.iter()
-        .map(|row| (row.id, row.depth, &*row.body))
+        .map(|row| (row.id, row.depth, row.fold, &*row.body))
         .collect()
 }
 
@@ -151,13 +151,21 @@ fn delegation_journal(first: &str, second: &str) -> Vec<Event> {
     ])
 }
 
+/// The output of each tool call: the text of its output rows.
 fn tool_outputs(rows: &Tree<Row>) -> Vec<String> {
-    rows.iter()
-        .filter_map(|row| match &*row.body {
-            RowBody::Tool { output, .. } => Some(output.as_deref().unwrap_or("").to_owned()),
-            _ => None,
-        })
-        .collect()
+    let mut outputs: Vec<String> = Vec::new();
+    for row in rows {
+        match &*row.body {
+            RowBody::Tool(_) => outputs.push(String::new()),
+            RowBody::Output(chunk) => {
+                if let Some(last) = outputs.last_mut() {
+                    last.push_str(chunk.text());
+                }
+            }
+            _ => {}
+        }
+    }
+    outputs
 }
 
 #[test]
@@ -224,7 +232,17 @@ fn mail_journal() -> (Vec<Event>, usize) {
 fn notes(rows: &Tree<Row>) -> Vec<String> {
     rows.iter()
         .filter_map(|row| match &*row.body {
-            RowBody::Note { text } => Some(text.to_string()),
+            RowBody::Note(note) => Some(note.text.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The approvals of the rows as `tool decision`.
+fn approvals(rows: &Tree<Row>) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Approval(a) => Some(format!("{} {:?}", a.tool, a.decision)),
             _ => None,
         })
         .collect()
@@ -234,15 +252,16 @@ fn notes(rows: &Tree<Row>) -> Vec<String> {
 fn a_mail_delivery_updates_the_note_that_arrived_before_the_turn() {
     let (events, delivery) = mail_journal();
     let whole = same_every_way("mail", &events);
-    assert_eq!(notes(&whole.rows), ["peer mail (delivered)"]);
+    let who = format!("Mail from session {}", "b".repeat(12));
+    assert_eq!(notes(&whole.rows), std::slice::from_ref(&who));
 
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&events[..delivery]));
     let before = snap(&mut folder);
-    assert_eq!(notes(&before.rows), ["peer mail"]);
+    assert_eq!(notes(&before.rows), [format!("{who} (not delivered yet)")]);
     folder.apply(signals(&events[delivery..=delivery]));
     let after = snap(&mut folder);
-    assert_eq!(notes(&after.rows), ["peer mail (delivered)"]);
+    assert_eq!(notes(&after.rows), [who]);
     let mut regions = Vec::new();
     after
         .rows
@@ -286,15 +305,15 @@ fn approval_journal() -> Vec<Event> {
 fn a_decision_updates_its_approval_row_wherever_it_is() {
     let events = approval_journal();
     let whole = same_every_way("approval", &events);
-    assert_eq!(notes(&whole.rows), ["approval: bash denied"]);
+    assert_eq!(approvals(&whole.rows), ["bash Denied"]);
     let mut folder = Folder::new(Arc::from("s"));
     folder.apply(signals(&events[..events.len() - 1]));
     let before = snap(&mut folder);
-    assert_eq!(notes(&before.rows), ["approval: bash pending"]);
+    assert_eq!(approvals(&before.rows), ["bash Pending"]);
     let id = before
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Note { .. }))
+        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     folder.apply(signals(&events[events.len() - 1..]));
@@ -302,7 +321,7 @@ fn a_decision_updates_its_approval_row_wherever_it_is() {
     let now = after
         .rows
         .iter()
-        .find(|r| matches!(&*r.body, RowBody::Note { .. }))
+        .find(|r| matches!(&*r.body, RowBody::Approval(_)))
         .map(|r| (r.id, r.rev))
         .expect("approval row");
     assert_eq!(now.0, id.0, "the same row");
@@ -335,7 +354,7 @@ fn the_stream_rev_never_falls_when_a_note_lands_before_it() {
     let first = snap(&mut folder);
     let tail = first.rows.iter().last().expect("stream row").clone();
     assert!(tail.rev > 0);
-    assert!(matches!(&*tail.body, RowBody::Stream { .. }));
+    assert!(matches!(&*tail.body, RowBody::Text(block) if block.live));
     // two notes (items) land before the tail, then it grows.
     folder.apply(signals(&[
         raw(3, "voice", json!({"action":"start","by":"a"})),
@@ -408,14 +427,15 @@ fn ids_are_unique_when_two_turns_reuse_segment_and_call_ids() {
     let thinking = whole
         .rows
         .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Thinking { .. }))
+        .filter(|r| matches!(&*r.body, RowBody::Thinking(_)))
         .count();
     let tools = whole
         .rows
         .iter()
-        .filter(|r| matches!(&*r.body, RowBody::Tool { .. }))
+        .filter(|r| matches!(&*r.body, RowBody::Tool(_)))
         .count();
-    assert_eq!((thinking, tools), (2, 4), "{:?}", rows_of(&whole.rows));
+    // the `ask` calls show as their questions, not as calls.
+    assert_eq!((thinking, tools), (2, 2), "{:?}", rows_of(&whole.rows));
 }
 
 #[test]

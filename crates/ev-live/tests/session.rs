@@ -171,9 +171,9 @@ async fn a_busy_stream_publishes_at_most_once_per_interval_and_never_lags_it() {
     // the last text must show within one interval of going quiet.
     until("the final stream text", || {
         let snap = h.slot.load();
-        snap.rows
-            .iter()
-            .any(|r| matches!(&*r.body, RowBody::Stream { text } if text.len() == 200))
+        snap.rows.iter().any(
+            |r| matches!(&*r.body, RowBody::Text(block) if block.live && block.text.len() == 200),
+        )
     })
     .await;
     let publishes = h.slot.generation() - 1;
@@ -298,7 +298,7 @@ async fn a_reset_keeps_showing_the_rows_until_the_replay_arrives() {
     until("the replay again", || h.slot.load().status == Status::Live).await;
     let snap = h.slot.load();
     assert_eq!((snap.seq, snap.events), (10, 10));
-    assert_eq!(snap.rows.len(), 7);
+    assert_eq!(snap.rows.len(), 12, "the shell fixture's rows");
     assert!(!snap.closed, "the new replay did not close it");
     h.stop().await;
 }

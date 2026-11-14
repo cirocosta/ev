@@ -1,6 +1,6 @@
 //! How many text bytes a follow holds twice: once in the transcript (the
-//! fold's `String`s) and once in the rows (`Arc<str>`). The rich feed
-//! model will want one copy; this puts a number on what that saves.
+//! fold's `String`s) and once in the rows (`Arc<str>`). This puts a
+//! number on what one shared copy would save.
 //! `cargo test -p ev-live --release --test duplicate_text -- --ignored
 //! --nocapture` measures the 300,000-event firehose replay.
 
@@ -12,16 +12,22 @@ use ev_protocol::{Entry, Item, Transcript};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// The text the rows hold: user and assistant messages, thinking, tool
-/// output, the stream tail.
+/// The text the rows hold: text blocks and output chunks (a result's
+/// chunks share one source, counted once).
 fn row_text_bytes(rows: &Tree<ev_live::Row>) -> usize {
+    let mut sources: Vec<*const u8> = Vec::new();
     rows.iter()
         .map(|row| match &*row.body {
-            RowBody::User { text }
-            | RowBody::Assistant { text }
-            | RowBody::Thinking { text }
-            | RowBody::Stream { text } => text.len(),
-            RowBody::Tool { output, .. } => output.as_ref().map_or(0, |o| o.len()),
+            RowBody::Text(block) => block.text.len(),
+            RowBody::Output(chunk) => {
+                let at = chunk.source.as_ptr();
+                if sources.contains(&at) {
+                    0
+                } else {
+                    sources.push(at);
+                    chunk.source.len()
+                }
+            }
             _ => 0,
         })
         .sum()
@@ -86,7 +92,6 @@ fn fixtures_hold_their_text_twice() {
             .to_string_lossy()
             .into_owned();
         let (rows, transcript) = report(&name, &mut folder);
-        assert_eq!(rows, transcript, "{name}: the rows copy every text");
         rows_total += rows;
         transcript_total += transcript;
     }
@@ -120,5 +125,5 @@ async fn a_300k_firehose_replay_holds_its_text_twice() {
     cancel.cancel();
     task.await.expect("task");
     let (rows, transcript) = report("300,000-event replay", &mut folder);
-    assert_eq!(rows, transcript);
+    assert!(rows > 0 && transcript > 0);
 }

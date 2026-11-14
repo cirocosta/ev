@@ -1,0 +1,276 @@
+//! The rows that are not items of a turn: a turn's head and end, a setup
+//! or a note between turns, and the rows of the notes, memory recalls and
+//! questions items carry.
+
+use std::sync::Arc;
+
+use ev_protocol::{EndReason, Entry, Note, Query, Recall, Setup, Transcript, Turn};
+
+use super::hints;
+use super::model::{
+    MemoryFact, MemoryRow, NoteKind, NoteRow, QueryOption, QueryRow, RowBody, SetupLine,
+    SetupState, TurnEndRow, TurnHead, TurnState,
+};
+use super::tools;
+
+pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> QueryRow {
+    QueryRow {
+        question: query.question.as_str().into(),
+        hint: query.hint.as_str().into(),
+        multiple: query.multiple,
+        options: query
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, option)| QueryOption {
+                title: option.title.as_str().into(),
+                description: option.description.as_str().into(),
+                recommended: option.recommended,
+                chosen: reply.is_some_and(|r| r.options.contains(&i)),
+            })
+            .collect(),
+        answer: reply
+            .map(|reply| query.describe(reply))
+            .unwrap_or_default()
+            .into(),
+    }
+}
+
+pub(super) fn clip(text: &str, chars: usize) -> String {
+    if text.len() <= chars {
+        return text.to_owned();
+    }
+    match text.char_indices().nth(chars) {
+        Some((at, _)) => format!("{}...", &text[..at]),
+        None => text.to_owned(),
+    }
+}
+
+pub(super) fn memory_row(recall: &Recall) -> MemoryRow {
+    const SHOWN: usize = 20;
+    MemoryRow {
+        label: plural_memories(recall.facts.len()).into(),
+        facts: recall
+            .facts
+            .iter()
+            .take(SHOWN)
+            .map(|fact| MemoryFact {
+                level: fact.level.as_str().into(),
+                text: clip(&fact.text, 200).into(),
+            })
+            .collect(),
+        more: recall.facts.len().saturating_sub(SHOWN) as u64 + recall.more as u64,
+    }
+}
+
+pub(super) fn plural_memories(n: usize) -> String {
+    format!("Recalled {}", tools::plural(n, "memory", "memories"))
+}
+
+pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> NoteRow {
+    NoteRow {
+        kind,
+        text: text.into(),
+        detail: detail.into(),
+    }
+}
+
+pub(super) fn mode_label(transition: ev_protocol::ModeTransition) -> &'static str {
+    use ev_protocol::ModeTransition::{
+        GoalCleared, GoalPaused, GoalReplaced, GoalResumed, GoalStarted, GoalVerified, PlanEntered,
+        PlanExited, PlanImplemented,
+    };
+    match transition {
+        PlanEntered => "Entered Plan mode",
+        PlanExited => "Left Plan mode",
+        PlanImplemented { goal: true } => "Plan accepted - Goal started",
+        PlanImplemented { goal: false } => "Plan accepted for implementation",
+        GoalStarted => "Goal started",
+        GoalReplaced => "Goal replaced",
+        GoalPaused => "Goal paused",
+        GoalResumed => "Goal resumed",
+        GoalVerified => "Goal verified",
+        GoalCleared => "Goal cleared",
+    }
+}
+
+pub(super) fn diagram_title(status: &str) -> &'static str {
+    match status {
+        "requested" => "Diagram needs correction - fixing automatically",
+        "corrected" => "Diagram corrected automatically",
+        "stopped" => "Diagram could not be corrected automatically",
+        "unavailable" => "Diagram validation unavailable",
+        "interrupted" => "Diagram correction interrupted",
+        "resolved" => "Diagram needs correction",
+        _ => "Diagram repair update",
+    }
+}
+
+/// A note in the product's words. `turn` resolves a diagram repair's
+/// status.
+pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
+    match note_ {
+        Note::ModeTransition { transition, .. } => {
+            note(NoteKind::Mode, mode_label(*transition), "")
+        }
+        Note::PeerMail {
+            mail, delivered, ..
+        } => {
+            let from = hints::atom(&mail.from.session);
+            let state = if *delivered {
+                ""
+            } else {
+                " (not delivered yet)"
+            };
+            note(
+                NoteKind::Mail,
+                format!("Mail from session {}{state}", short(&from)),
+                &clip(&mail.text, 400),
+            )
+        }
+        Note::PeerMailHistory { text, .. } => note(NoteKind::Mail, "Mail", &clip(text, 400)),
+        Note::ForkCreated { fork, .. } => {
+            note(NoteKind::Fork, format!("Created fork: {}", fork.title), "")
+        }
+        Note::ForkOrigin { origin, .. } => {
+            note(NoteKind::Fork, format!("Forked from {}", origin.title), "")
+        }
+        Note::DiagramRepair(repair) => {
+            let status = match turn {
+                Some(turn) => turn.diagram_repair_status(repair),
+                None if repair.status == "requested" => "interrupted",
+                None => &repair.status,
+            };
+            note(
+                NoteKind::Diagram,
+                diagram_title(status),
+                &format!(
+                    "Attempt {} · {} block {}\n{}",
+                    repair.attempt, repair.language, repair.block, repair.diagnostic
+                ),
+            )
+        }
+        Note::Discard { text, reason, .. } => note(
+            NoteKind::Discard,
+            format!("Discarded {text:?}: {reason}"),
+            "",
+        ),
+        Note::CompactRequested { .. } => {
+            note(NoteKind::CompactRequested, ev_protocol::COMPACT_LABEL, "")
+        }
+        Note::Compact { .. } => note(
+            NoteKind::Compact,
+            "Earlier messages compacted for the model",
+            "",
+        ),
+        Note::FileEdit { edit, .. } => note(
+            NoteKind::FileEdit,
+            format!(
+                "Human edit by {}: {} (+{}, -{})",
+                edit.client,
+                hints::workspace_path(&edit.edit.path, cwd),
+                edit.edit.added,
+                edit.edit.removed
+            ),
+            "",
+        ),
+        Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
+        Note::Voice { voice, .. } => note(
+            NoteKind::Voice,
+            match voice.action.as_str() {
+                ev_protocol::VOICE_START => "Voice started".to_owned(),
+                ev_protocol::VOICE_END => "Voice ended".to_owned(),
+                _ => voice.text.clone(),
+            },
+            "",
+        ),
+        Note::Error(err) => note(NoteKind::Error, format!("Could not read {err}"), ""),
+    }
+}
+
+pub(super) fn short(id: &str) -> &str {
+    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
+}
+
+/// The head row of a turn.
+pub fn turn_head(transcript: &Transcript, entry: usize, turn: &Turn) -> RowBody {
+    let state = match &turn.end {
+        None => TurnState::Running,
+        Some((_, end)) => end_state(&end.status),
+    };
+    let prompt = turn.prompt().unwrap_or_default();
+    let first = prompt
+        .lines()
+        .find(|l| !l.trim_ascii().is_empty())
+        .unwrap_or_default();
+    RowBody::Turn(TurnHead {
+        number: u32::try_from(transcript.turn_number(entry)).unwrap_or(u32::MAX),
+        start: turn.start,
+        state,
+        prompt: clip(first.trim_ascii(), 160).into(),
+    })
+}
+
+pub(super) fn end_state(status: &str) -> TurnState {
+    match status {
+        "interrupted" | "cancelled" | "canceled" => TurnState::Interrupted,
+        "error" | "failed" => TurnState::Failed,
+        _ => TurnState::Done,
+    }
+}
+
+/// The end row of a turn that ended.
+pub fn turn_end(turn: &Turn) -> Option<RowBody> {
+    let (time, end) = turn.end.as_ref()?;
+    let worked = (*time - turn.start).num_milliseconds();
+    let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
+        .then_some(end.connection.as_str());
+    let label = match missing {
+        Some(connection) => format!("No API key for connection {connection}"),
+        None => format!("Worked for {}", tools::duration(worked)),
+    };
+    // a failed compaction and a missing key say their error elsewhere.
+    let error = (!end.error.is_empty() && end.reason != EndReason::Compaction && missing.is_none())
+        .then_some(end.error.as_str());
+    Some(RowBody::TurnEnd(TurnEndRow {
+        state: end_state(&end.status),
+        label: label.into(),
+        worked_ms: worked,
+        input_tokens: end.usage.input_tokens,
+        output_tokens: end.usage.output_tokens,
+        cost_usd: tools::cost(end.usage.cost_usd).map(|_| end.usage.cost_usd),
+        error: error.map(Into::into),
+        missing_key: missing.map(Into::into),
+    }))
+}
+
+/// The row of an entry that is not a turn.
+pub fn plain_entry(entry: &Entry, cwd: &str) -> Option<RowBody> {
+    match entry {
+        Entry::Setup(setup) => Some(setup_line(setup)),
+        Entry::Note(n) => Some(RowBody::Note(note_row(n, None, cwd))),
+        Entry::Turn(_) => None,
+    }
+}
+
+pub(super) fn setup_line(setup: &Setup) -> RowBody {
+    RowBody::Setup(SetupLine {
+        cwd: setup.path.as_str().into(),
+        repository: setup.repository.as_str().into(),
+        branch: setup.branch.as_str().into(),
+        state: if setup.failed {
+            SetupState::Failed
+        } else if setup.end.is_some() {
+            SetupState::Ready
+        } else {
+            SetupState::Pending
+        },
+        error: setup
+            .error
+            .as_ref()
+            .map(|e| format!("{}: {}", e.phase, e.message).into()),
+    })
+}
+
+#[cfg(test)]
+mod tests;

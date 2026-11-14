@@ -1,0 +1,543 @@
+//! The rows of one item of a turn (a message, a thinking segment, a tool
+//! call, an approval, a question, a note). Rows are built as [`Piece`]s: depths are relative to the
+//! item, and ids come from the item's id and a part key, so the derive
+//! step decides absolute depths and revisions.
+
+use std::sync::Arc;
+
+use ev_protocol::{Item, ToolCallItem, Turn};
+
+use super::blocks;
+use super::detail;
+use super::entries::{memory_row, note_row, query_row};
+use super::groups::Contrib;
+use super::hints;
+use super::markdown;
+use super::model::{
+    ApprovalRow, ChildRef, Decision, Fold, OutputKind, PlanRow, PlanStep, QueryRow, QuestionRow,
+    QuestionState, Role, RowBody, StepStatus, TextBlock, ThinkingHead, ThinkingState, ToolLine,
+    ToolState,
+};
+use super::tools;
+use super::{Kind, Piece, RowId, mix, text_key};
+
+/// How an item takes part in a run of activity.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// A tool call or a thinking segment: a member of a run.
+    Run,
+    /// Shows nothing and does not end a run (a later `plan` call).
+    Hidden,
+    /// Ends a run.
+    Barrier,
+}
+
+/// What a turn's items are built from.
+pub struct Cx<'a> {
+    pub turn: &'a Turn,
+    pub key: u64,
+    pub cwd: &'a str,
+}
+
+/// An item's rows and what the layout needs to know of it.
+pub struct Built {
+    pub id: RowId,
+    pub class: Class,
+    pub pieces: Vec<Piece>,
+    pub contrib: Contrib,
+    /// A run call's hint, which its group's head repeats while it runs.
+    pub hint: Option<Arc<str>>,
+    /// For an answer: which model call it is.
+    pub call: usize,
+}
+
+impl Built {
+    fn new(id: RowId, class: Class, pieces: Vec<Piece>) -> Self {
+        Self {
+            id,
+            class,
+            pieces,
+            contrib: Contrib::default(),
+            hint: None,
+            call: 0,
+        }
+    }
+}
+
+/// The id of the assistant message that is the `call`th of its turn, and
+/// of the stream text before it.
+pub fn model_id(turn_key: u64, call: usize) -> RowId {
+    RowId::of(
+        Kind::Model,
+        turn_key ^ (call as u64).wrapping_mul(0xff51_afd7_ed55_8ccd),
+    )
+}
+
+fn piece(key: u64, depth: u8, fold: Fold, body: RowBody) -> Piece {
+    Piece {
+        key,
+        depth,
+        fold,
+        body,
+    }
+}
+
+/// Text blocks as pieces; `first` is the part key of the first.
+pub fn text_pieces(blocks: Vec<TextBlock>, first: u64, depth: u8, out: &mut Vec<Piece>) {
+    for (at, block) in blocks.into_iter().enumerate() {
+        out.push(piece(
+            first + at as u64,
+            depth,
+            Fold::None,
+            RowBody::Text(block),
+        ));
+    }
+}
+
+fn is_plan(item: &Item) -> bool {
+    matches!(item, Item::Tool(tool) if tool.is_plan())
+}
+
+fn first_plan(turn: &Turn) -> Option<usize> {
+    turn.items.iter().position(is_plan)
+}
+
+/// Whether the turn shows the question of an `ask` call, which then has
+/// no row of its own.
+fn shown_as_question(turn: &Turn, item: &Item) -> bool {
+    let Item::Tool(tool) = item else { return false };
+    tool.call.name == "ask"
+        && turn.items.iter().any(
+            |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
+        )
+}
+
+/// How item `at` takes part in a run.
+pub fn classify(turn: &Turn, at: usize) -> Class {
+    match &turn.items[at] {
+        Item::Thinking { text, .. } => {
+            if text.trim().is_empty() {
+                Class::Barrier
+            } else {
+                Class::Run
+            }
+        }
+        item @ Item::Tool(tool) => {
+            if tool.is_plan() {
+                // the plan's row stands in for the first call; later calls
+                // update it and show nothing.
+                if turn.plan().is_none() || first_plan(turn) == Some(at) {
+                    Class::Barrier
+                } else {
+                    Class::Hidden
+                }
+            } else if tool.call.name == "session_send" || shown_as_question(turn, item) {
+                Class::Barrier
+            } else {
+                Class::Run
+            }
+        }
+        _ => Class::Barrier,
+    }
+}
+
+/// The rows of item `at`. `call` is the next model call an answer will
+/// meet, kept by a caller that walks the items in order; `None` finds the
+/// call from the end. `prev` is the item's old head row, whose texts a
+/// rebuild shares.
+#[allow(clippy::too_many_lines)] // one arm per kind of item
+pub fn build(
+    cx: &Cx<'_>,
+    at: usize,
+    call: Option<&mut usize>,
+    known_call: Option<usize>,
+    prev: Option<&RowBody>,
+) -> Built {
+    let turn = cx.turn;
+    match &turn.items[at] {
+        Item::User { seq, text, .. } => {
+            let id = RowId::of(Kind::User, *seq);
+            let mut pieces = Vec::new();
+            text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, &mut pieces);
+            Built::new(id, Class::Barrier, pieces)
+        }
+        Item::Assistant {
+            text, interrupted, ..
+        } => {
+            let n = match (known_call, call) {
+                (Some(n), _) => n,
+                (None, Some(cursor)) => next_call(turn, at, cursor),
+                (None, None) => turn
+                    .calls
+                    .iter()
+                    .rposition(|c| c.item == Some(at))
+                    .unwrap_or(turn.calls.len()),
+            };
+            let id = model_id(cx.key, n);
+            let mut blocks = markdown::parse(text, Role::Answer).blocks;
+            if *interrupted && let Some(last) = blocks.last_mut() {
+                last.interrupted = true;
+            }
+            let mut pieces = Vec::with_capacity(blocks.len());
+            text_pieces(blocks, 0, 0, &mut pieces);
+            let mut built = Built::new(id, Class::Barrier, pieces);
+            built.call = n;
+            built
+        }
+        Item::Thinking {
+            segment,
+            text,
+            duration_ms,
+            ended,
+            truncated,
+            interrupted,
+        } => {
+            let id = RowId::of(Kind::Thinking, mix(cx.key, text_key(segment)));
+            let state = if *interrupted {
+                ThinkingState::Interrupted
+            } else if *ended {
+                ThinkingState::Done
+            } else {
+                ThinkingState::Live
+            };
+            let label = match (state, duration_ms) {
+                (ThinkingState::Interrupted, _) => "Thought (interrupted)".to_owned(),
+                (ThinkingState::Live, _) => "Thinking...".to_owned(),
+                (ThinkingState::Done, Some(ms)) if *ms < 1000 => format!("Thought for {ms}ms"),
+                (ThinkingState::Done, Some(ms)) => format!("Thought for {}s", ms / 1000),
+                (ThinkingState::Done, None) => "Thought".to_owned(),
+            };
+            let mut pieces = vec![piece(
+                0,
+                0,
+                Fold::Closed,
+                RowBody::Thinking(ThinkingHead {
+                    state,
+                    duration_ms: *duration_ms,
+                    truncated: *truncated,
+                    label: label.into(),
+                }),
+            )];
+            let blocks = markdown::parse(text, Role::Thinking).blocks;
+            if blocks.is_empty() {
+                pieces[0].fold = Fold::None;
+            }
+            text_pieces(blocks, 1, 1, &mut pieces);
+            let class = classify(turn, at);
+            let mut built = Built::new(id, class, pieces);
+            if class == Class::Run {
+                built.contrib = Contrib::thought(!*ended);
+            }
+            built
+        }
+        Item::Tool(tool) => build_tool(cx, at, tool, prev),
+        Item::Approval {
+            approval, decision, ..
+        } => {
+            let (decision, reason) = match decision {
+                None => (Decision::Pending, ""),
+                Some(d) if d.approved => (Decision::Approved, d.reason.as_str()),
+                Some(d) => (Decision::Denied, d.reason.as_str()),
+            };
+            Built::new(
+                RowId::of(Kind::Approval, mix(cx.key, text_key(&approval.id))),
+                Class::Barrier,
+                vec![piece(
+                    0,
+                    0,
+                    Fold::None,
+                    RowBody::Approval(ApprovalRow {
+                        tool: approval.tool.as_str().into(),
+                        effect: approval.effect.as_str().into(),
+                        required: approval.required,
+                        decision,
+                        reason: reason.into(),
+                    }),
+                )],
+            )
+        }
+        Item::Question {
+            question, answer, ..
+        } => {
+            let queries: Vec<QueryRow> = question
+                .questions
+                .iter()
+                .enumerate()
+                .map(|(i, query)| query_row(query, answer.as_ref().and_then(|a| a.answers.get(i))))
+                .collect();
+            let (state, reason) = match answer {
+                None => (QuestionState::Pending, ""),
+                Some(a) if a.answers.is_empty() => (QuestionState::Withdrawn, a.reason.as_str()),
+                Some(_) => (QuestionState::Answered, ""),
+            };
+            Built::new(
+                RowId::of(Kind::Question, mix(cx.key, text_key(&question.id))),
+                Class::Barrier,
+                vec![piece(
+                    0,
+                    0,
+                    Fold::None,
+                    RowBody::Question(QuestionRow {
+                        state,
+                        queries,
+                        reason: reason.into(),
+                    }),
+                )],
+            )
+        }
+        Item::Memory { recall, .. } => Built::new(
+            RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
+            Class::Barrier,
+            vec![piece(0, 0, Fold::None, RowBody::Memory(memory_row(recall)))],
+        ),
+        Item::Note(note) => Built::new(
+            RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
+            Class::Barrier,
+            vec![piece(
+                0,
+                0,
+                Fold::None,
+                RowBody::Note(note_row(note, Some(cx.turn), cx.cwd)),
+            )],
+        ),
+    }
+}
+
+/// The call of `turn` that an answer at item `at` is, walking in order.
+fn next_call(turn: &Turn, at: usize, cursor: &mut usize) -> usize {
+    while *cursor < turn.calls.len() && turn.calls[*cursor].item != Some(at) {
+        *cursor += 1;
+    }
+    let found = *cursor;
+    *cursor += 1;
+    found
+}
+
+/// One tool call: its line, and under it the child session, the diff or
+/// the test results, and the output.
+#[allow(clippy::too_many_lines)] // the line and each kind of detail under it
+fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody>) -> Built {
+    let call = &tool.call;
+    let result = tool.result.as_ref();
+    let id = RowId::of(Kind::Tool, mix(cx.key, text_key(&call.id)));
+    let class = classify(cx.turn, at);
+    let facts = result.and_then(tools::facts);
+    let (state, reason) = tools::state(call, result);
+    let ok = tools::succeeded(result);
+
+    // the plan's row stands in for the first plan call.
+    if class == Class::Barrier
+        && tool.is_plan()
+        && let Some(plan) = cx.turn.plan().filter(|_| first_plan(cx.turn) == Some(at))
+    {
+        let running = cx.turn.end.is_none();
+        let steps: Vec<PlanStep> = plan
+            .steps
+            .iter()
+            .map(|step| PlanStep {
+                text: step.text.as_str().into(),
+                status: match step.status.as_str() {
+                    ev_protocol::STEP_DONE => StepStatus::Done,
+                    ev_protocol::STEP_IN_PROGRESS => StepStatus::InProgress,
+                    _ => StepStatus::Pending,
+                },
+            })
+            .collect();
+        let body = RowBody::Plan(PlanRow {
+            title: plan.title.as_str().into(),
+            goal: plan.goal.as_str().into(),
+            done: u32::try_from(plan.done()).unwrap_or(u32::MAX),
+            steps,
+        });
+        let fold = if running { Fold::Open } else { Fold::Closed };
+        return Built::new(id, class, vec![piece(0, 0, fold, body)]);
+    }
+    if class == Class::Hidden
+        || (tool.call.name == "ask"
+            && class == Class::Barrier
+            && shown_as_question(cx.turn, &cx.turn.items[at]))
+    {
+        return Built::new(id, class, Vec::new());
+    }
+
+    // name and hint rarely change: a rebuild shares the old ones, unless
+    // the hint reads the result.
+    let shared = match prev {
+        Some(RowBody::Tool(line)) if !matches!(call.name.as_str(), "edit_file" | "write_file") => {
+            Some((Arc::clone(&line.name), Arc::clone(&line.hint)))
+        }
+        _ => None,
+    };
+    let (name, hint) =
+        shared.unwrap_or_else(|| (call.name.as_str().into(), hints::shared_hint(tool, cx.cwd)));
+
+    let (added, removed) = tools::changes(call, result);
+    let mut details: Vec<Piece> = Vec::with_capacity(8);
+    let mut open = Fold::Closed;
+    if let Some(child) = &tool.child {
+        let sub = facts.and_then(|f| f.subagent.as_ref());
+        details.push(piece(
+            1 << 40,
+            1,
+            Fold::None,
+            RowBody::Child(ChildRef {
+                key: child.session.as_str().into(),
+                machine: child.machine.as_str().into(),
+                task: hints::atom(tools::argument(call, "task")).into(),
+                status: sub
+                    .map(|s| s.status.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| result.map(|r| child_status(&r.text)))
+                    .unwrap_or("running")
+                    .into(),
+            }),
+        ));
+    }
+    let mut output_lines = facts
+        .and_then(|f| f.shell.as_ref())
+        .map(|s| s.output_lines)
+        .filter(|n| *n > 0);
+    let mut tests = None;
+    let mut shown_output = true;
+    if let Some(result) = result {
+        let diff_tool = matches!(call.name.as_str(), "edit_file" | "write_file");
+        if ok.is_some() && diff_tool {
+            let path = tools::argument(call, "path");
+            if let Some(diff) = facts.and_then(|f| f.diff.as_ref()) {
+                detail::diff(&diff.path, diff, 1, &mut details);
+                if inside(path, cx.cwd) {
+                    open = Fold::Open;
+                }
+                shown_output = false;
+            } else if call.name == "edit_file" {
+                let (old, new) = (
+                    tools::argument(call, "old_string"),
+                    tools::argument(call, "new_string"),
+                );
+                detail::replacement_diff(path, old, new, 1, &mut details);
+                if inside(path, cx.cwd) {
+                    open = Fold::Open;
+                }
+                shown_output = false;
+            }
+        }
+        if let Some(t) = ok.and(facts).and_then(|f| f.tests.as_ref())
+            && call.name == "shell"
+            && t.totals.tests > 0
+        {
+            detail::tests(t, 1, &mut details);
+            tests = Some((t.totals.tests, t.totals.failed));
+            if t.totals.failed > 0 {
+                open = Fold::Open;
+            }
+        }
+        if matches!(call.name.as_str(), "shell" | "experiment")
+            && tools::argument(call, "command").contains('\n')
+            && matches!(tools::argument(call, "action"), "" | "run")
+        {
+            detail::output(
+                OutputKind::Command,
+                tools::argument(call, "command"),
+                1,
+                &mut details,
+            );
+        }
+        if shown_output {
+            let observed;
+            let text = if matches!(call.name.as_str(), "shell" | "experiment") {
+                observed = tools::shell_output(result);
+                observed.as_deref().unwrap_or(&result.text)
+            } else {
+                result.text.as_str()
+            };
+            // a one-line failure is already in the line's reason.
+            // so is a delegation's one-line status.
+            let echoed = (reason.is_some()
+                || (tool.child.is_some() && text.starts_with("subagent ")))
+                && text.len() <= 800
+                && !text.trim().contains('\n')
+                && text.trim().chars().count() <= 200;
+            if !echoed {
+                let lines = detail::output(OutputKind::Result, text, 1, &mut details);
+                if output_lines.is_none() && lines > 0 {
+                    output_lines = Some(lines);
+                }
+            }
+        }
+    }
+    let fold = if details.is_empty() { Fold::None } else { open };
+    let duration_ms = result.map(|r| {
+        r.run
+            .map_or_else(
+                || (r.time - tool.time).num_milliseconds(),
+                |run| run.duration_ms,
+            )
+            .max(0)
+            .cast_unsigned()
+    });
+    let line = ToolLine {
+        name,
+        verb: tools::verb(call, result),
+        hint: Arc::clone(&hint),
+        state,
+        reason: reason.as_deref().map(Into::into),
+        duration_ms,
+        output_lines,
+        added,
+        removed,
+        tests,
+    };
+    let mut pieces = Vec::with_capacity(1 + details.len());
+    pieces.push(piece(0, 0, fold, RowBody::Tool(line)));
+    pieces.extend(details);
+    let mut built = Built::new(id, class, pieces);
+    if class == Class::Run {
+        let skipped = result.is_some_and(|r| r.skipped);
+        let mut contrib = Contrib::call(
+            &call.name,
+            tools::argument(call, "action"),
+            ok.is_some(),
+            skipped,
+        );
+        contrib.failed = tools::failed(state);
+        contrib.live = matches!(state, ToolState::Running | ToolState::Background);
+        contrib.added = added;
+        contrib.removed = removed;
+        contrib.tests = facts
+            .filter(|_| call.name == "shell")
+            .and_then(|f| f.tests.as_ref())
+            .map_or((0, 0), |t| (t.totals.tests, t.totals.failed));
+        built.contrib = contrib;
+        built.hint = Some(hint);
+    }
+    built
+}
+
+/// The status word of a delegation's result: `subagent ID on M: done in
+/// 5s` is `done`, and a status line stands for itself.
+fn child_status(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default();
+    let status = match line
+        .strip_prefix("subagent ")
+        .and_then(|l| l.split_once(": "))
+    {
+        Some((_, rest)) => rest,
+        None => line,
+    };
+    status.split([' ', ',', '(']).next().unwrap_or_default()
+}
+
+/// Whether a path lies in the session's directory: a relative one does.
+fn inside(path: &str, cwd: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    if !path.starts_with('/') {
+        return true;
+    }
+    let cwd = cwd.trim_end_matches('/');
+    !cwd.is_empty()
+        && path
+            .strip_prefix(cwd)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}

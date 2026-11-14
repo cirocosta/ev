@@ -21,6 +21,7 @@ ev-client.workspace = true
 ev-gauge = { workspace = true, optional = true }
 ev-protocol.workspace = true
 parking_lot = "0.12"
+pulldown-cmark.workspace = true
 rustc-hash = "2.1"
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }

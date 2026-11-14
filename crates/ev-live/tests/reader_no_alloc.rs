@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_gauge::alloc::{Counting, installed, thread_counts};
-use ev_live::{Row, RowBody, RowId, SessionSnap, Slot, Status, Tree, Wakes};
+use ev_live::row::{NoteKind, NoteRow};
+use ev_live::{Fold, Row, RowBody, RowId, SessionSnap, Slot, Status, Tree, Wakes};
 
 #[global_allocator]
 static ALLOC: Counting = Counting;
@@ -16,7 +17,12 @@ fn row(id: u64, text: &str) -> Row {
         id: RowId(id),
         rev: 0,
         depth: 1,
-        body: Arc::new(RowBody::Note { text: text.into() }),
+        fold: Fold::None,
+        body: Arc::new(RowBody::Note(NoteRow {
+            kind: NoteKind::Close,
+            text: text.into(),
+            detail: "".into(),
+        })),
     }
 }
 
@@ -33,7 +39,7 @@ fn snapshot(rows: Tree<Row>) -> Arc<SessionSnap> {
 
 fn body_len(row: &Row) -> usize {
     match &*row.body {
-        RowBody::Note { text } => text.len(),
+        RowBody::Note(note) => note.text.len(),
         _ => 0,
     }
 }
