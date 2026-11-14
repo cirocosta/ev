@@ -33,36 +33,87 @@ impl App {
         };
         let client = self.connect(args.get("remote"))?;
         let mut jitter = Jitter::new();
-        let read = || -> Result<(Timing, Instant)> {
-            let mut timing = client.timing()?;
-            timing.sessions.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-            Ok((timing, Instant::now()))
-        };
-        let (mut before, mut at) = read()?;
+        let (mut before, mut at) = read(&client)?;
         let mut stdout = std::io::stdout();
         if args.flag("once") || !stdout.is_terminal() {
             std::thread::sleep(period(&mut jitter, interval));
-            let (after, now) = read()?;
+            let (after, now) = read(&client)?;
             stdout.write_all(render(&before, &after, now - at).as_bytes())?;
             return Ok(());
         }
         let _screen = Screen::enter()?;
-        redraw(&mut stdout, "ev top: waiting for a second reading")?;
-        loop {
-            if quit_within(period(&mut jitter, interval))? {
-                return Ok(());
+        let mut frame = "ev top: waiting for a second reading".to_owned();
+        redraw(&mut stdout, &frame)?;
+        // readings and keys each wait on their own thread, so a reading
+        // the server holds does not hold q or Ctrl-C. Quitting returns
+        // with a request still out; the process exits, which closes it.
+        let (send, updates) = std::sync::mpsc::channel();
+        let keys = send.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(period(&mut jitter, interval));
+                let reading = read(&client)
+                    .map(Box::new)
+                    .map_err(|error| error.to_string());
+                if send.send(Update::Reading(reading)).is_err() {
+                    return;
+                }
             }
-            // a server that restarts or refuses for a while is shown, and
-            // the next reading compares with the last good one.
-            match read() {
-                Ok((after, now)) => {
-                    redraw(&mut stdout, &render(&before, &after, now - at))?;
+        });
+        std::thread::spawn(move || {
+            loop {
+                let update = match event::read() {
+                    Ok(Event::Key(key)) if quits(&key) => Update::Quit,
+                    Ok(Event::Resize(..)) => Update::Resize,
+                    Ok(_) => continue,
+                    Err(error) => Update::Failed(error),
+                };
+                let last = !matches!(update, Update::Resize);
+                if keys.send(update).is_err() || last {
+                    return;
+                }
+            }
+        });
+        for update in updates {
+            match update {
+                Update::Quit => return Ok(()),
+                Update::Failed(error) => return Err(error.into()),
+                Update::Resize => {}
+                Update::Reading(Ok(reading)) => {
+                    let (after, now) = *reading;
+                    frame = render(&before, &after, now - at);
                     (before, at) = (after, now);
                 }
-                Err(error) => redraw(&mut stdout, &format!("ev top: {error}; trying again"))?,
+                // a server that restarts or refuses for a while is shown,
+                // and the next reading compares with the last good one.
+                Update::Reading(Err(error)) => frame = format!("ev top: {error}; trying again"),
             }
+            redraw(&mut stdout, &frame)?;
         }
+        Ok(())
     }
+}
+
+/// What the live view waits on.
+enum Update {
+    Reading(std::result::Result<Box<(Timing, Instant)>, String>),
+    Resize,
+    Quit,
+    Failed(std::io::Error),
+}
+
+/// One reading, its sessions by id, and when it came.
+fn read(client: &ev_client::Client) -> Result<(Timing, Instant)> {
+    let mut timing = client.timing()?;
+    timing.sessions.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+    Ok((timing, Instant::now()))
+}
+
+/// Whether `key` is q or Ctrl-C, which raw mode delivers as a key.
+fn quits(key: &event::KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && (matches!(key.code, KeyCode::Char('q' | 'Q'))
+            || key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
 /// `--interval` in seconds, such as `2` or `0.5`.
@@ -104,24 +155,6 @@ impl Drop for Screen {
             terminal::LeaveAlternateScreen
         );
         let _ = terminal::disable_raw_mode();
-    }
-}
-
-/// Wait `period`, or less when q or Ctrl-C asks to quit; true then.
-fn quit_within(period: Duration) -> Result<bool> {
-    let deadline = Instant::now() + period;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || !event::poll(left)? {
-            return Ok(false);
-        }
-        if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-            && (matches!(key.code, KeyCode::Char('q' | 'Q'))
-                || key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
-        {
-            return Ok(true);
-        }
     }
 }
 
