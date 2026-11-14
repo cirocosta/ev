@@ -7,7 +7,7 @@ use std::time::Duration;
 
 /// A source of jittered delays: one splitmix64 step per delay, with no
 /// allocation or system call. It is not for secrets.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Jitter(u64);
 
 impl Jitter {
