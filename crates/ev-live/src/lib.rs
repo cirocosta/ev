@@ -16,8 +16,8 @@ mod supervise;
 pub mod tree;
 
 pub use directory::{
-    Directory, DirectorySnap, DirectoryUpdate, Interner, SessionKey, SessionStatus, Summary,
-    SummaryChange,
+    Directory, DirectorySnap, DirectoryUpdate, Interner, MachineSnap, MachineStatus, SessionKey,
+    SessionStatus, Summary, SummaryChange,
 };
 pub use firehose::{Firehose, Params};
 pub use hub::{Config, Hub, Retired};

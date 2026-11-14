@@ -30,6 +30,12 @@ pub const CASES: &[Case] = &[
     Case::new("live.replay.300k", 2_000_000, stream::replay_300k),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),
+    Case::new(
+        "live.directory.remove_parents",
+        5000,
+        directory_remove_parents,
+    ),
+    Case::new("live.directory.cycle", 5000, directory_cycle),
     Case::new("live.hub.firehose", 100, stream::hub_firehose),
 ];
 
@@ -130,12 +136,26 @@ fn tree_diff(run: &mut Run) {
     );
 }
 
+/// The machine every perf listing is of: one machine's full listing is
+/// what a relist replaces.
+fn machine() -> Arc<str> {
+    "alpha".into()
+}
+
 fn directory_listing(sessions: usize) -> Vec<Summary> {
-    Firehose::new(Params {
+    let machine = machine();
+    let mut listing = Firehose::new(Params {
         sessions,
         ..Params::default()
     })
-    .summaries()
+    .summaries();
+    for summary in &mut listing {
+        summary.key.machine = Arc::clone(&machine);
+        if let Some(parent) = &mut summary.parent {
+            parent.machine = Arc::clone(&machine);
+        }
+    }
+    listing
 }
 
 /// Changes `count` sessions of a listing, spread over it, and returns
@@ -161,13 +181,13 @@ fn touch(listing: &mut [Summary], round: usize, count: usize) -> Vec<Summary> {
 fn directory_relist(run: &mut Run) {
     let mut listing = directory_listing(50_000);
     let mut directory = Directory::new();
-    directory.relist(&listing);
+    directory.relist(&machine(), &listing);
     let mut published = directory.snapshot();
     let mut regions = 0;
     for round in 0..40 {
         touch(&mut listing, round, 500);
         let next = run.sample(|| {
-            directory.relist(&listing);
+            directory.relist(&machine(), &listing);
             directory.snapshot()
         });
         regions = 0;
@@ -186,13 +206,75 @@ fn directory_relist(run: &mut Run) {
 fn directory_apply(run: &mut Run) {
     let mut listing = directory_listing(50_000);
     let mut directory = Directory::new();
-    directory.relist(&listing);
+    directory.relist(&machine(), &listing);
     let mut published = directory.snapshot();
     for round in 0..300 {
         let changes: Vec<SummaryChange> = touch(&mut listing, round, 10)
             .into_iter()
             .map(SummaryChange::Upsert)
             .collect();
+        published = run.sample(|| {
+            directory.apply(&changes);
+            directory.snapshot()
+        });
+    }
+    black_box(published);
+}
+
+/// 200 removals of sessions that have children, in one batch of 50,000
+/// sessions: the children become roots. The parents come back between
+/// samples, which are not timed.
+fn directory_remove_parents(run: &mut Run) {
+    let listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    let named: rustc_hash::FxHashSet<&crate::directory::SessionKey> =
+        listing.iter().filter_map(|s| s.parent.as_ref()).collect();
+    let parents: Vec<&Summary> = listing
+        .iter()
+        .filter(|s| named.contains(&s.key))
+        .step_by(7)
+        .take(200)
+        .collect();
+    assert_eq!(parents.len(), 200, "enough parents");
+    let removals: Vec<SummaryChange> = parents
+        .iter()
+        .map(|s| SummaryChange::Remove(s.key.clone()))
+        .collect();
+    let restores: Vec<SummaryChange> = parents
+        .iter()
+        .map(|s| SummaryChange::Upsert((*s).clone()))
+        .collect();
+    let mut published = directory.snapshot();
+    for _ in 0..20 {
+        published = run.sample(|| {
+            directory.apply(&removals);
+            directory.snapshot()
+        });
+        directory.apply(&restores);
+    }
+    black_box(published);
+}
+
+/// 100 updates spread over 50,000 sessions while a parent cycle is
+/// present, in one batch.
+fn directory_cycle(run: &mut Run) {
+    let mut listing = directory_listing(50_000);
+    // sessions 10 and 20 name each other as parent.
+    let (a, b) = (listing[10].key.clone(), listing[20].key.clone());
+    listing[10].parent = Some(b);
+    listing[20].parent = Some(a);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    let mut published = directory.snapshot();
+    for round in 0..100 {
+        let mut changes: Vec<SummaryChange> = touch(&mut listing, round, 99)
+            .into_iter()
+            .map(SummaryChange::Upsert)
+            .collect();
+        // and one member of the cycle itself.
+        listing[10].updated_ms += 1_000;
+        changes.push(SummaryChange::Upsert(listing[10].clone()));
         published = run.sample(|| {
             directory.apply(&changes);
             directory.snapshot()

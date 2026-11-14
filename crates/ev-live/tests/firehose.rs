@@ -97,10 +97,19 @@ async fn the_directory_lists_everything_then_changes_at_its_rate() {
     let (tx, mut rx) = mpsc::channel(8);
     let cancel = CancellationToken::new();
     let task = tokio::spawn(firehose.watch(cancel.clone(), tx));
-    let Some(DirectoryUpdate::Listing(listing)) = rx.recv().await else {
-        panic!("a listing first");
-    };
-    assert_eq!(listing.len(), 1000);
+    // one listing per machine, together every session once.
+    let mut listed = std::collections::HashSet::new();
+    let mut machines = Vec::new();
+    for _ in 0..3 {
+        let Some(DirectoryUpdate::Listing { machine, sessions }) = rx.recv().await else {
+            panic!("a listing per machine first");
+        };
+        assert!(sessions.iter().all(|s| s.key.machine == machine));
+        listed.extend(sessions.into_iter().map(|s| s.key));
+        machines.push(machine);
+    }
+    assert_eq!(listed.len(), 1000);
+    assert_eq!(machines.len(), 3);
     let started = Instant::now();
     let mut changes = 0u64;
     while started.elapsed() < Duration::from_millis(500) {

@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Directory, SessionKey, Summary, sibling_order};
 use crate::tree::Tree;
@@ -16,6 +16,7 @@ impl Directory {
     /// place so unchanged runs keep their nodes.
     pub(super) fn reorder(&mut self) {
         self.reorders += 1;
+        self.stale_order = false;
         let target = self.sorted();
         sync(&mut self.rows, &target);
     }
@@ -34,29 +35,35 @@ impl Directory {
             .zip(0u32..)
             .map(|(summary, at)| (&summary.key, at))
             .collect();
+        let mut parent: Vec<u32> = (0u32..)
+            .zip(&all)
+            .map(|(at, summary)| {
+                summary
+                    .parent
+                    .as_ref()
+                    .and_then(|key| index.get(key))
+                    .copied()
+                    .filter(|parent| *parent != at)
+                    .unwrap_or(NONE)
+            })
+            .collect();
+        let (cycles, cut) = break_cycles(&all, &mut parent);
         // children as linked lists in sorted order.
         let n = all.len();
         let (mut first, mut last, mut next) = (vec![NONE; n], vec![NONE; n], vec![NONE; n]);
         let mut roots = Vec::new();
-        for (at, summary) in (0u32..).zip(&all) {
-            let parent = summary
-                .parent
-                .as_ref()
-                .and_then(|key| index.get(key))
-                .copied()
-                .filter(|parent| *parent != at);
-            match parent {
-                Some(parent) => {
-                    let parent = parent as usize;
-                    if last[parent] == NONE {
-                        first[parent] = at;
-                    } else {
-                        next[last[parent] as usize] = at;
-                    }
-                    last[parent] = at;
-                }
-                None => roots.push(at),
+        for (at, parent) in (0u32..).zip(&parent) {
+            if *parent == NONE {
+                roots.push(at);
+                continue;
             }
+            let parent = *parent as usize;
+            if last[parent] == NONE {
+                first[parent] = at;
+            } else {
+                next[last[parent] as usize] = at;
+            }
+            last[parent] = at;
         }
         let mut walk = Walk {
             all: &all,
@@ -70,8 +77,8 @@ impl Directory {
         for root in roots {
             walk.from(root);
         }
-        // what no root reaches is a parent cycle: the sorted order makes
-        // its first member a root.
+        // a chain deeper than 255 can leave rows no root reaches; they
+        // become roots in sorted order.
         for at in 0..all.len() {
             walk.from(u32::try_from(at).unwrap_or(NONE));
         }
@@ -81,8 +88,53 @@ impl Directory {
                 entry.summary = moved;
             }
         }
+        self.cycles = cycles;
+        self.cut = cut;
         out
     }
+}
+
+/// Finds the parent cycles (each session has at most one parent, so the
+/// graph is a set of trees and cycles with trees hanging off them), breaks
+/// each at its member with the smallest key by making it a root, and
+/// returns the members and the members it cut.
+fn break_cycles(
+    all: &[Arc<Summary>],
+    parent: &mut [u32],
+) -> (FxHashSet<SessionKey>, FxHashSet<SessionKey>) {
+    let (mut cycles, mut cut) = (FxHashSet::default(), FxHashSet::default());
+    // 0 unvisited, 1 on the current path, 2 done.
+    let mut state = vec![0u8; all.len()];
+    let mut path: Vec<u32> = Vec::new();
+    for start in 0..all.len() {
+        if state[start] != 0 {
+            continue;
+        }
+        path.clear();
+        let mut at = u32::try_from(start).unwrap_or(NONE);
+        while at != NONE && state[at as usize] == 0 {
+            state[at as usize] = 1;
+            path.push(at);
+            at = parent[at as usize];
+        }
+        if at != NONE && state[at as usize] == 1 {
+            // the path from `at` on is a cycle.
+            let from = path.iter().position(|member| *member == at).unwrap_or(0);
+            let members = &path[from..];
+            if let Some(&breaker) = members
+                .iter()
+                .min_by(|a, b| all[**a as usize].key.cmp(&all[**b as usize].key))
+            {
+                parent[breaker as usize] = NONE;
+                cut.insert(all[breaker as usize].key.clone());
+            }
+            cycles.extend(members.iter().map(|m| all[*m as usize].key.clone()));
+        }
+        for member in &path {
+            state[*member as usize] = 2;
+        }
+    }
+    (cycles, cut)
 }
 
 /// A depth-first walk over the children lists.

@@ -197,10 +197,25 @@ impl Source for Firehose {
         let rate = self.params.summary_changes_per_sec;
         let mut rng = Rng::new(self.params.seed ^ 0xd1ec);
         Box::pin(async move {
-            let listing = DirectoryUpdate::Listing(summaries.clone());
-            tokio::select! {
-                () = cancel.cancelled() => return,
-                sent = out.send(listing) => if sent.is_err() { return },
+            // one listing per machine, as a source that asks each machine
+            // would send.
+            for machine in MACHINES {
+                let sessions: Vec<Summary> = summaries
+                    .iter()
+                    .filter(|s| &*s.key.machine == machine)
+                    .cloned()
+                    .collect();
+                if sessions.is_empty() {
+                    continue;
+                }
+                let listing = DirectoryUpdate::Listing {
+                    machine: Arc::clone(&sessions[0].key.machine),
+                    sessions,
+                };
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    sent = out.send(listing) => if sent.is_err() { return },
+                }
             }
             if rate <= 0.0 || summaries.is_empty() {
                 cancel.cancelled().await;

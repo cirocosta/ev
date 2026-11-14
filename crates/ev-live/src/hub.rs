@@ -34,7 +34,6 @@ use crate::session::{self, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
 use crate::supervise::{CHANNEL, supervise};
-use crate::tree::Tree;
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -136,13 +135,7 @@ impl Hub {
             .enable_all()
             .build()
             .unwrap_or_else(|e| panic!("ev-live: cannot start the runtime: {e}"));
-        let empty = DirectorySnap {
-            rows: Tree::new(),
-            running: 0,
-            waiting: 0,
-            total: 0,
-            generation: 0,
-        };
+        let empty = DirectorySnap::empty();
         let inner = Arc::new(Inner {
             handle: runtime.handle().clone(),
             source,
@@ -346,11 +339,17 @@ async fn directory_task(
                     }
                     return;
                 };
-                // a listing is rare and whole, so it shows at once.
-                let urgent = matches!(update, DirectoryUpdate::Listing(_));
+                // a listing and a machine's state are rare and matter, so
+                // they show at once.
+                let urgent = !matches!(update, DirectoryUpdate::Changes(_));
                 match update {
-                    DirectoryUpdate::Listing(listing) => directory.relist(&listing),
+                    DirectoryUpdate::Listing { machine, sessions } => {
+                        directory.relist(&machine, &sessions);
+                    }
                     DirectoryUpdate::Changes(changes) => directory.apply(&changes),
+                    DirectoryUpdate::Machine { machine, status } => {
+                        directory.machine(&machine, status);
+                    }
                 }
                 dirty = true;
                 let now = Instant::now();
