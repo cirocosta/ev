@@ -37,6 +37,7 @@ use crate::session::{self, Folder, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
 use crate::supervise::{CHANNEL, supervise};
+use crate::terminal::TerminalSource;
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -128,6 +129,16 @@ struct Inner {
     garbage: Garbage,
     tasks: TaskTracker,
     cancel: CancellationToken,
+    /// Where terminals come from, once the application sets it.
+    terminals: std::sync::OnceLock<Arc<dyn TerminalSource>>,
+}
+
+/// What a terminal's task takes from the hub (see `terminal`).
+pub(crate) struct TerminalRuntime {
+    pub(crate) source: Option<Arc<dyn TerminalSource>>,
+    pub(crate) wakes: Wakes,
+    pub(crate) interval: Duration,
+    pub(crate) cancel: CancellationToken,
 }
 
 /// The runtime and the UI's handle to it.
@@ -168,6 +179,7 @@ impl Hub {
             },
             tasks: TaskTracker::new(),
             cancel: CancellationToken::new(),
+            terminals: std::sync::OnceLock::new(),
         });
         let (tx, rx) = mpsc::channel(CHANNEL);
         let watch = inner.source.watch(inner.cancel.clone(), tx);
@@ -192,6 +204,24 @@ impl Hub {
             runtime: Some(runtime),
             inner,
         }
+    }
+
+    pub(crate) fn terminal_slot(&self) -> &std::sync::OnceLock<Arc<dyn TerminalSource>> {
+        &self.inner.terminals
+    }
+
+    pub(crate) fn terminal_runtime(&self) -> TerminalRuntime {
+        TerminalRuntime {
+            source: self.inner.terminals.get().cloned(),
+            wakes: self.inner.wakes.clone(),
+            interval: self.inner.config.publish_interval,
+            cancel: self.inner.cancel.clone(),
+        }
+    }
+
+    /// Runs `task` on the hub's runtime, under its tracker.
+    pub(crate) fn spawn_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.inner.tasks.spawn_on(task, &self.inner.handle);
     }
 
     /// The directory of every session.

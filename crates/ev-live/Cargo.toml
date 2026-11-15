@@ -16,6 +16,7 @@ perf = ["dep:ev-gauge"]
 # publishes: arc-swap gives a lock-free, allocation-free load that never
 # waits on the publisher (a Mutex<Arc> would make the UI wait on it).
 arc-swap = "1"
+async-channel.workspace = true
 chrono.workspace = true
 ev-client.workspace = true
 ev-gauge = { workspace = true, optional = true }
@@ -33,6 +34,9 @@ ev-gauge.workspace = true
 tokio = { version = "1", features = ["test-util", "net", "io-util", "signal"] }
 # the fake ev server of the source's tests keeps its socket in a temp dir.
 tempfile = "3"
+# the fake terminal server speaks WebSocket.
+tokio-tungstenite = "0.28"
+futures-util = { version = "0.3", features = ["sink"] }
 
 [lints]
 workspace = true
