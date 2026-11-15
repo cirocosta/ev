@@ -127,3 +127,31 @@ fn a_claim_that_failed_keeps_the_draft_says_why_and_sends_no_save() {
         "the button stays for another try"
     );
 }
+
+#[test]
+fn a_claim_that_holds_while_the_tab_is_hidden_still_sends_the_save() {
+    let (mut rig, bus) = refused_for_control();
+    bus.hold(true);
+    click(&mut rig, "Take control to save");
+    bus.await_entered(1);
+    // away to the session while the claim is out
+    rig.desk().activate_tab(0);
+    rig.pump();
+    assert!(rig.desk().file_tabs().shown.is_none());
+    let before = rig.desk().documents_consumed();
+    bus.hold(false);
+    rig.settle("the claim's answer is consumed", |desk| {
+        desk.documents_consumed() > before
+    });
+    rig.settle("the save is sent without showing the tab", |_| {
+        bus.file_calls().len() == 3
+    });
+    assert!(rig.desk().file_tabs().shown.is_none(), "still hidden");
+    assert_eq!(
+        bus.file_calls()[2]
+            .1
+            .as_ref()
+            .map(|(text, v)| (text.as_str(), v.as_str())),
+        Some(("Xabc\n", "v1"))
+    );
+}

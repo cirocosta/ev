@@ -263,9 +263,14 @@ impl Desk {
             return;
         };
         let answered = tab.host.answer(ticket, answer);
+        // what the answer queued (the save a claim retries, a reload) goes
+        // out now: a hidden tab is not shown, so nothing else would send it
+        let queued = tab.host.pump();
         tab.describe();
         if answered == Answered::Applied(Step::Close) {
             self.file_tabs.closing.push((serial, true));
+        } else if queued == Step::Close {
+            self.file_tabs.closing.push((serial, false));
         }
         self.documents_consumed += 1;
         self.again = true;
