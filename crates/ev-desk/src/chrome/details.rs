@@ -24,6 +24,7 @@ use ev_ui::{
     Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
 };
 
+use super::metrics::{LINE_12, LINE_13};
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, slots};
 
@@ -413,7 +414,12 @@ pub(super) struct Look {
 
 impl Look {
     pub(super) fn new(styles: &Styles) -> Self {
-        let text = styles.row_title;
+        // the old viewer leaves a line's height unset: 1.618 of the size
+        let line = |style: TextStyle, height: f32| TextStyle {
+            line_height: height,
+            ..style
+        };
+        let text = line(styles.row_title, LINE_13);
         Self {
             text,
             muted: ink(&text, slot::TEXT_DIM),
@@ -421,9 +427,9 @@ impl Look {
                 font: styles.turn_title.font,
                 ..text
             },
-            note: styles.faint,
-            small: styles.small,
-            head: styles.turn_title,
+            note: line(styles.faint, LINE_12),
+            small: line(styles.small, LINE_12),
+            head: line(styles.turn_title, LINE_12),
             faint13: ink(&text, slots::FAINT),
         }
     }

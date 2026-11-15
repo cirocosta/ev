@@ -552,7 +552,14 @@ fn section_with(
     ui.container(Id::new(title), &column, |ui| {
         let header = Style::row()
             .size(Sizing::GROW, Sizing::Fixed(24.0))
-            .padding(Edges::xy(8.0, 0.0))
+            // the old title sits half a point lower in its 24: measured
+            // against its captures, one device pixel at 2x
+            .padding(Edges {
+                left: 8.0,
+                right: 8.0,
+                top: 1.0,
+                bottom: 0.0,
+            })
             .radius(6.0)
             .align(Align::Start, Align::Center);
         toggled = ui
@@ -826,8 +833,25 @@ fn plan_body(
     }
 }
 
-/// The facts the session used, and "Remember something".
+/// The facts the session used, and "Remember something": the old memory
+/// panel is one block with its own 4-point gap (`gap_1`), not the
+/// section's 6.
 fn memory(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    rows: &Rows,
+    all: &mut bool,
+    edit: &mut Editor,
+    out: &mut Out,
+) {
+    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
+    ui.container(Id::new("memory"), &column, |ui| {
+        memory_rows(ui, look, marks, rows, all, edit, out);
+    });
+}
+
+fn memory_rows(
     ui: &mut Ui,
     look: &Look,
     marks: &mut Vec<Mark>,

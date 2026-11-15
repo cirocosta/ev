@@ -1,4 +1,4 @@
-//! Sizes of the composer's parts, as the old viewer sets them
+//! Sizes of the composer's parts and the details panel's lines, as the old viewer sets them
 //! (`ev-view/src/composer.rs`). Kept apart from `theme` so the numbers of
 //! the composer have one home.
 
@@ -20,3 +20,10 @@ pub const CONTROLS: f32 = 28.0;
 pub const CONTROLS_GAP: f32 = 8.0;
 /// Send's and Stop's height.
 pub const BUTTON: f32 = 30.0;
+
+/// The details panel's lines: the old viewer leaves a line's height unset,
+/// which is 1.618 of the text size, unrounded, so that rows add up to its
+/// pitch (the window's theme rounds, and drifts a pixel per row).
+pub const LINE_13: f32 = 21.034_44;
+/// See [`LINE_13`], for 12-point text.
+pub const LINE_12: f32 = 19.416_41;
