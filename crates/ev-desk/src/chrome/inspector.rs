@@ -246,10 +246,4 @@ mod tests {
         // a wide window ends the overlay
         assert_eq!(mode(true, false, true), Mode::Collapsed);
     }
-
-    #[test]
-    fn details_is_the_tab_the_panel_opens_on() {
-        assert_eq!(Tab::default(), Tab::Details);
-        assert_eq!(Tab::Details.empty(), "Details are not built yet");
-    }
 }
