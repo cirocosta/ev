@@ -520,6 +520,12 @@ enum Pose {
     FileConflict,
     /// A file the server will not serve as text.
     FileBinary,
+    /// The draft editor open on a message, NORMAL mode.
+    DraftOpen,
+    /// The same with a line typed: INSERT mode and the dirty mark.
+    DraftInsert,
+    /// The same after a save refused because the box changed.
+    DraftConflict,
     /// The palette open on its suggestions.
     Palette,
     /// The palette with `toggle` typed.
@@ -593,7 +599,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 99] = [
+const SHOTS: [Shot; 103] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -793,7 +799,14 @@ const SHOTS: [Shot; 99] = [
         false,
         Pose::Terminal(Scene::Two),
     ),
+    shot("110-draft-open-light", CALM, false, Pose::DraftOpen),
+    shot("111-draft-open-dark", CALM, true, Pose::DraftOpen),
+    shot("112-draft-insert-dirty-dark", CALM, true, Pose::DraftInsert),
+    shot("113-draft-conflict-dark", CALM, true, Pose::DraftConflict),
 ];
+
+/// The message the draft poses edit.
+const DRAFT_TEXT: &str = "Please make the greeting read the name from an argument first,\nand fall back to standard input when none is given.\n\nShow me the diff before you run the tests.";
 
 /// The file the poses open.
 const FILE_TEXT: &str = "use std::io;\n\n/// Reads a name and greets it.\nfn main() -> io::Result<()> {\n    let mut name = String::new();\n    io::stdin().read_line(&mut name)?;\n    let greeting = format!(\"hello, {}\", name.trim());\n    println!(\"{greeting}\");\n    Ok(())\n}\n";
@@ -1157,6 +1170,15 @@ impl Auto {
             Pose::FileBinary => {
                 desk.show_files(&["crates", "app"]);
                 desk.stage_file("crates/app/logo.png", "", crate::file_tabs::Staged::Binary);
+            }
+            Pose::DraftOpen => {
+                desk.stage_draft(DRAFT_TEXT, crate::draft_editor::Staged::Normal);
+            }
+            Pose::DraftInsert => {
+                desk.stage_draft(DRAFT_TEXT, crate::draft_editor::Staged::Insert);
+            }
+            Pose::DraftConflict => {
+                desk.stage_draft(DRAFT_TEXT, crate::draft_editor::Staged::Conflict);
             }
             Pose::Palette => desk.toggle_palette(crate::palette::Scope::All),
             Pose::InboxOpen => desk.open_inbox(),

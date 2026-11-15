@@ -344,3 +344,61 @@ impl Desk {
                 .is_some_and(|draft| draft.host.editor().wants_frame())
     }
 }
+
+/// What a screenshot shows of a draft editor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// The draft as loaded, NORMAL mode.
+    Normal,
+    /// A line typed in INSERT mode: the editor is dirty.
+    Insert,
+    /// A save refused because the box changed meanwhile.
+    Conflict,
+}
+
+impl Desk {
+    /// Opens the active session's draft editor on `text` and gives it what
+    /// the composer would, without waiting for the next frame: a
+    /// screenshot's pose. A conflict is made the real way, by changing the
+    /// box and saving, so its words are the adapter's own.
+    pub fn stage_draft(&mut self, text: &str, staged: Staged) {
+        use ev_edit::doc::Cx;
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.composer.draft = None;
+            tab.data.composer.field.set_text(text);
+        }
+        self.open_draft();
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let composer = &mut tab.data.composer;
+        let Some(draft) = composer.draft.as_mut() else {
+            return;
+        };
+        // the answer the composer queued is taken now; the one that
+        // reaches the inbox later is out of date and is dropped
+        let ticket = draft.host.newest_ticket();
+        let loaded = crate::document::Loaded {
+            text: composer.field.text().to_owned(),
+            version: Some(composer.field.revision().to_string()),
+            head: None,
+        };
+        draft.host.answer(ticket, Answer::Loaded(Ok(loaded)));
+        let editor = draft.host.editor_mut();
+        if staged != Staged::Normal {
+            let cx = Cx::default();
+            let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('o'))
+                .with_text("o");
+            editor.document_mut().key(&key, &cx);
+            let typed = ev_host::TextEvent::Commit("Keep the tests passing.".into());
+            editor.document_mut().text_event(&typed, &cx);
+        }
+        if staged == Staged::Conflict {
+            composer.field.insert(" (edited in the box)");
+            draft.host.editor_mut().save(false);
+            draft.host.pump();
+            draft.serve(&mut composer.field);
+        }
+        self.again = true;
+    }
+}
