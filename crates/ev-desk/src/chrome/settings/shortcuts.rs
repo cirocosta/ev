@@ -49,6 +49,8 @@ pub struct Out {
     pub reset_all: bool,
     /// Escape in the search field.
     pub escaped: bool,
+    /// The search changed: the rows it matches are worked out again.
+    pub searched: bool,
 }
 
 /// A 26 point button of a row; a disabled one is only text.
@@ -272,6 +274,7 @@ pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, search: &mut TextFieldS
         let style = super::super::start::field_style(ui, styles);
         let field = ui.text_field(Id::new("search"), search, "Search shortcuts", &style);
         out.escaped = field.escaped;
+        out.searched = field.changed;
         if super::super::start::button(ui, styles, Id::new("reload"), "Retry / Reload", false)
             && !facts.busy
         {

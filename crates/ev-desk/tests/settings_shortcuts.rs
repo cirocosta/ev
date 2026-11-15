@@ -235,3 +235,32 @@ fn an_invalid_file_says_why_and_offers_nothing_to_edit_over_it() {
     rig.cmd(',', code::COMMA);
     assert!(rig.desk().settings_open());
 }
+
+#[test]
+fn the_search_matches_names_ids_and_keys_and_says_when_nothing_does() {
+    let mut w = world(None);
+    let rig = &mut w.rig;
+    open_tab(rig);
+    assert!(rig.rect_of("Record Quit").is_some());
+    rig.click_label("Search shortcuts");
+    // by name
+    rig.type_text("toggle side");
+    assert!(rig.rect_of("Record Toggle Sidebar").is_some());
+    assert!(rig.rect_of("Record Quit").is_none());
+    // by ID, and by key
+    for (query, shown, hidden) in [
+        ("app.quit", "Record Quit", "Record Toggle Sidebar"),
+        ("cmd-q", "Record Quit", "Record Open Settings"),
+    ] {
+        rig.key(Key::char('a'), Modifiers::META, code::A);
+        rig.type_text(query);
+        assert!(rig.rect_of(shown).is_some(), "{query}");
+        assert!(rig.rect_of(hidden).is_none(), "{query}");
+    }
+    rig.key(Key::char('a'), Modifiers::META, code::A);
+    rig.type_text("zzzz");
+    assert!(
+        rig.rect_of("No shortcuts match your search.").is_some(),
+        "the old viewer's words"
+    );
+}
