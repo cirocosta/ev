@@ -149,7 +149,11 @@ fn a_cut_handoff_keeps_its_pending_row_and_a_refused_one_loses_it() {
         panic!("failed");
     };
     assert!(error.is_uncertain(), "{error}");
-    wait_for("the row", || !slot.load().pending.is_empty());
+    // the outcome is told before the snapshot that marks the row: wait
+    // for the mark, not for the row the send had already put there
+    wait_for("the row marked uncertain", || {
+        slot.load().pending.iter().any(|row| row.uncertain)
+    });
     let rows = slot.load().pending.clone();
     assert_eq!(rows.len(), 1, "the server may hold it: {rows:?}");
     assert_eq!(&*rows[0].id, "in-5");
