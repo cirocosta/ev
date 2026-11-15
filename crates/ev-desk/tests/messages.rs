@@ -1,0 +1,306 @@
+//! Long messages are cut: a prompt by its lines, an older answer by its
+//! height (`docs/ev-view/feed.md`, "Messages").
+
+mod common;
+
+use common::{Rig, journal, more_turns};
+use ev_desk::feed::hit::Hit;
+use ev_live::RowBody;
+use ev_live::row::model::Role;
+use ev_ui::Click;
+use ev_ui::surface::SurfaceHit;
+
+/// `(index, id)` of the text rows of `role`.
+fn text_rows(rig: &mut Rig, role: Role) -> Vec<(usize, u64)> {
+    let feed = rig.desk().feed().expect("feed");
+    feed.snapshot()
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(&*r.body, RowBody::Text(t) if t.role == role))
+        .map(|(at, r)| (at, r.id.0))
+        .collect()
+}
+
+fn folded(rig: &mut Rig, id: u64) -> bool {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface()
+        .is_folded(id)
+}
+
+fn click_control(rig: &mut Rig, index: usize) {
+    let id = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .row(index)
+        .expect("row")
+        .id
+        .0;
+    let click = Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Clip.id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    };
+    rig.desk().feed_click(&click);
+    rig.nudge();
+}
+
+fn lines(n: usize) -> String {
+    (1..=n)
+        .map(|k| format!("line {k}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_prompt_of_ten_lines_is_cut_to_six_and_one_of_nine_is_not() {
+    for (count, cut) in [(9, false), (10, true), (30, true)] {
+        let mut rig = Rig::with_journal(&journal(&[(&lines(count), "ok")]));
+        let rows = text_rows(&mut rig, Role::User);
+        assert_eq!(rows.len(), 1, "one block of {count} lines");
+        let clip = rig
+            .desk()
+            .feed()
+            .expect("feed")
+            .clip_of(rows[0].1)
+            .map(|c| c.kind);
+        match (cut, clip) {
+            (false, None) => {}
+            (
+                true,
+                Some(ev_desk::feed::clip::ClipKind::Cut {
+                    lines: shown,
+                    hidden,
+                }),
+            ) => {
+                assert_eq!(shown, 6, "the preview shows 6 lines");
+                assert_eq!(
+                    hidden,
+                    u32::try_from(count - 6).expect("small"),
+                    "N lines more"
+                );
+            }
+            (cut, clip) => panic!("{count} lines: cut {cut}, clip {clip:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_prompt_of_several_paragraphs_is_cut_inside_the_block_that_holds_the_sixth_line() {
+    // paragraphs of 3 lines, a blank line between: lines 1-3, 5-7, 9-11
+    let text = ["a\nb\nc", "d\ne\nf", "g\nh\ni"].join("\n\n");
+    let mut rig = Rig::with_journal(&journal(&[(&text, "ok")]));
+    let rows = text_rows(&mut rig, Role::User);
+    assert_eq!(rows.len(), 3);
+    let feed = rig.desk().feed().expect("feed");
+    let kinds: Vec<_> = rows.iter().map(|&(_, id)| feed.clip_of(id)).collect();
+    assert!(kinds[0].is_none(), "the first paragraph shows whole");
+    // the 6th line is the 2nd of the second paragraph (lines 5, 6, 7)
+    let second = kinds[1].expect("the cut row");
+    assert!(matches!(
+        second.kind,
+        ev_desk::feed::clip::ClipKind::Cut {
+            lines: 2,
+            hidden: 5
+        }
+    ));
+    assert_eq!(
+        kinds[2].map(|c| c.kind),
+        Some(ev_desk::feed::clip::ClipKind::Tail)
+    );
+}
+
+#[test]
+fn show_more_opens_the_whole_prompt_and_show_less_folds_it_again() {
+    let mut rig = Rig::with_journal(&journal(&[(&lines(20), "ok")]));
+    let (at, id) = text_rows(&mut rig, Role::User)[0];
+    assert!(folded(&mut rig, id), "a cut prompt starts folded");
+    click_control(&mut rig, at);
+    assert!(!folded(&mut rig, id), "Show more opens it");
+    assert!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .folds()
+            .expanded
+            .contains(&id)
+    );
+    click_control(&mut rig, at);
+    assert!(folded(&mut rig, id), "Show less folds it again");
+    assert!(
+        !rig.desk()
+            .feed()
+            .expect("feed")
+            .folds()
+            .expanded
+            .contains(&id)
+    );
+}
+
+#[test]
+fn the_tail_of_a_cut_prompt_is_hidden_until_it_opens() {
+    let text = ["a\nb\nc", "d\ne\nf", "g\nh\ni"].join("\n\n");
+    let mut rig = Rig::with_journal(&journal(&[(&text, "ok")]));
+    let rows = text_rows(&mut rig, Role::User);
+    let (cut_at, cut) = rows[1];
+    let tail = rows[2].1;
+    assert!(folded(&mut rig, cut), "the cut row folds the tail");
+    // a click on the last row's control (when open) finds the cut row
+    assert_eq!(
+        rig.desk().feed().expect("feed").cut_row(rows[2].0),
+        Some(cut_at)
+    );
+    click_control(&mut rig, cut_at);
+    assert!(!folded(&mut rig, cut));
+    let feed = rig.desk().feed().expect("feed");
+    let surface = feed.view().surface();
+    assert!(surface.row_rect(tail).is_some());
+}
+
+/// An answer of `n` paragraphs, each a line of 40 characters.
+fn paragraphs(n: usize) -> String {
+    (1..=n)
+        .map(|k| format!("paragraph {k} with a line of some length"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn to_top(rig: &mut Rig) {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface_mut()
+        .scroll_to_top();
+    rig.nudge();
+    rig.nudge();
+}
+
+fn clip_kind(rig: &mut Rig, id: u64) -> Option<ev_desk::feed::clip::ClipKind> {
+    rig.desk().feed().expect("feed").clip_of(id).map(|c| c.kind)
+}
+
+#[test]
+fn an_older_tall_answer_is_cut_and_the_latest_answer_is_always_whole() {
+    let long = paragraphs(30);
+    let mut rig = Rig::with_journal(&journal(&[
+        ("first", &long),
+        ("second", "short"),
+        ("third", &long),
+    ]));
+    to_top(&mut rig);
+    let answers = text_rows(&mut rig, Role::Answer);
+    assert_eq!(answers.len(), 61, "30 + 1 + 30 paragraphs");
+    let older = &answers[..30];
+    let latest = &answers[31..];
+    // the older answer is taller than 240 px: a preview, then a fold
+    let cut_at = older
+        .iter()
+        .position(|&(_, id)| {
+            matches!(
+                clip_kind(&mut rig, id),
+                Some(ev_desk::feed::clip::ClipKind::Cut { .. })
+            )
+        })
+        .expect("a cut row");
+    assert!(cut_at < 29, "rows follow the cut");
+    assert!(folded(&mut rig, older[cut_at].1));
+    for &(_, id) in &older[cut_at + 1..] {
+        assert_eq!(
+            clip_kind(&mut rig, id),
+            Some(ev_desk::feed::clip::ClipKind::Tail)
+        );
+    }
+    // the latest answer is shown in full
+    for &(_, id) in latest {
+        assert_eq!(
+            clip_kind(&mut rig, id),
+            None,
+            "the latest answer is not cut"
+        );
+    }
+    // the short answer in between fits and is not cut either
+    assert_eq!(clip_kind(&mut rig, answers[30].1), None);
+}
+
+#[test]
+fn view_more_opens_an_older_answer_and_view_less_folds_it_again() {
+    let long = paragraphs(30);
+    let mut rig = Rig::with_journal(&journal(&[("first", &long), ("second", &long)]));
+    to_top(&mut rig);
+    let answers = text_rows(&mut rig, Role::Answer);
+    let older = &answers[..30];
+    let (cut_at, cut_id) = older
+        .iter()
+        .find(|&&(_, id)| {
+            matches!(
+                clip_kind(&mut rig, id),
+                Some(ev_desk::feed::clip::ClipKind::Cut { .. })
+            )
+        })
+        .copied()
+        .expect("a cut row");
+    let head = older[0].1;
+    assert!(folded(&mut rig, cut_id));
+    click_control(&mut rig, cut_at);
+    assert!(!folded(&mut rig, cut_id), "View more opens the answer");
+    assert!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .folds()
+            .expanded
+            .contains(&head)
+    );
+    // "View less" is on the last row and finds the cut row
+    let last = older[29].0;
+    assert_eq!(rig.desk().feed().expect("feed").cut_row(last), Some(cut_at));
+    click_control(&mut rig, last);
+    assert!(folded(&mut rig, cut_id), "View less folds it again");
+}
+
+#[test]
+fn an_answer_that_was_the_latest_stays_open_when_a_newer_one_arrives() {
+    let long = paragraphs(30);
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("first", &long)]));
+    to_top(&mut rig);
+    let first = text_rows(&mut rig, Role::Answer);
+    assert!(
+        first
+            .iter()
+            .all(|&(_, id)| clip_kind(&mut rig, id).is_none())
+    );
+    bus.append(&more_turns(1, &[("second", &long)]));
+    rig.settle("the second answer is in", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot()
+                .rows
+                .iter()
+                .filter(|r| matches!(&*r.body, RowBody::Text(t) if t.role == Role::Answer))
+                .count()
+                == 60
+        })
+    });
+    to_top(&mut rig);
+    // the first answer is cut now, and open: the reader was reading it
+    let cut = first
+        .iter()
+        .find(|&&(_, id)| {
+            matches!(
+                clip_kind(&mut rig, id),
+                Some(ev_desk::feed::clip::ClipKind::Cut { .. })
+            )
+        })
+        .copied()
+        .expect("the former latest answer has a View less");
+    assert!(!folded(&mut rig, cut.1), "it stays as the reader had it");
+}

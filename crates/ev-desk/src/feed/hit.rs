@@ -26,6 +26,9 @@ pub enum Hit {
     OpenSettings,
     /// Moves the keyboard to the composer, where a question is answered.
     Composer,
+    /// "Show more", "Show less", "View more" or "View less": opens or
+    /// closes the message the row is part of.
+    Clip,
 }
 
 const KIND_SHIFT: u32 = 32;
@@ -41,6 +44,7 @@ impl Hit {
             Self::OpenFile => (5, 0),
             Self::OpenSettings => (6, 0),
             Self::Composer => (7, 0),
+            Self::Clip => (8, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -59,6 +63,7 @@ impl Hit {
             5 => Self::OpenFile,
             6 => Self::OpenSettings,
             7 => Self::Composer,
+            8 => Self::Clip,
             _ => return None,
         })
     }
@@ -79,6 +84,7 @@ mod tests {
             Hit::OpenFile,
             Hit::OpenSettings,
             Hit::Composer,
+            Hit::Clip,
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");

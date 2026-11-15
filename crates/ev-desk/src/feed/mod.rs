@@ -6,12 +6,13 @@
 //! knows what a row looks like (and the only one to rewrite when the
 //! row model changes).
 
+pub mod clip;
 pub mod copy;
 pub mod hit;
 pub mod model;
 pub mod paint;
 pub mod view;
 
-pub use model::{FeedList, FeedRow, Folds};
+pub use model::{FeedList, FeedRow, FoldAt, Folds};
 pub use paint::FeedPrepare;
 pub use view::{FeedTab, Restore, short};

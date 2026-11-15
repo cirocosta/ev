@@ -27,10 +27,13 @@ use std::ops::Range;
 use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::text::{Align as TextAlign, StyleRun, TextStyle};
+use ev_live::RowBody;
 use ev_live::row::model::{Align, BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
+use super::message::lines_end;
 use super::{Canvas, LABEL, lined, lines_guess, tint};
+use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
@@ -44,6 +47,8 @@ const LIST_INDENT: f32 = 18.0;
 const MARKER: f32 = 20.0;
 /// The most lines of a diagram's source that a row draws.
 const DIAGRAM_LINES: usize = 60;
+/// The height of the control that opens or closes a cut message.
+const CONTROL: f32 = 24.0;
 
 /// The style of a span over `base`.
 pub fn span_style(st: &Styles, base: TextStyle, style: SpanStyle) -> TextStyle {
@@ -175,10 +180,15 @@ pub fn estimate(st: &Styles, row: &FeedRow, b: &TextBlock, width: f32) -> f32 {
     let per = body.size * 0.52;
     let line = body.line_height;
     let tail = if b.interrupted { LABEL } else { 0.0 };
+    let control = if control(row).is_some() { CONTROL } else { 0.0 };
     let h = match &b.kind {
         BlockKind::Paragraph => {
             (if user { 0.0 } else { 8.0 })
-                + lines_guess(&b.text, w - f32::from(b.indent) * LIST_INDENT, per) * line
+                + lines_guess(
+                    &b.text[..shown_end(row, b)],
+                    w - f32::from(b.indent) * LIST_INDENT,
+                    per,
+                ) * line
         }
         BlockKind::Heading(_) => 34.0,
         BlockKind::Code { first_line, .. } => {
@@ -219,7 +229,39 @@ pub fn estimate(st: &Styles, row: &FeedRow, b: &TextBlock, width: f32) -> f32 {
     } else {
         0.0
     };
-    h + tail + ends
+    h + tail + ends + control
+}
+
+/// The bytes of the block that a closed cut row shows: a prompt's first
+/// lines. Every other row shows all of its text.
+fn shown_end(row: &FeedRow, b: &TextBlock) -> usize {
+    match row.clip() {
+        Some(clip) if !row.open() => match clip.kind {
+            ClipKind::Cut { lines, .. } if lines != u32::MAX => lines_end(&b.text, lines),
+            _ => b.text.len(),
+        },
+        _ => b.text.len(),
+    }
+}
+
+/// The words of the control a row of a cut message carries, if it does:
+/// "Show more (N lines)" or "View more" under the cut row while it is
+/// closed, "Show less" or "View less" under the last row while it is
+/// open.
+pub fn control(row: &FeedRow) -> Option<String> {
+    let clip = row.clip()?;
+    let prompt = matches!(row.body(), RowBody::Text(b) if b.role == Role::User);
+    match clip.kind {
+        ClipKind::Cut { hidden, .. } if !row.open() => Some(if prompt {
+            format!("Show more ({hidden} lines)")
+        } else {
+            "View more".to_owned()
+        }),
+        _ if row.open() && clip.last => {
+            Some(if prompt { "Show less" } else { "View less" }.to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// Paints one block; returns the row's height.
@@ -243,7 +285,13 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         (0.0, 0.0)
     };
     let y = top_edge + top_pad;
-    let mut body = Body { x, w, y, bubble };
+    let mut body = Body {
+        x,
+        w,
+        y,
+        bubble,
+        end: shown_end(c.row, b),
+    };
     let used = match &b.kind {
         BlockKind::Paragraph => paragraph(c, b, base, &mut body),
         BlockKind::Heading(level) => heading(c, b, base, *level, &mut body),
@@ -263,6 +311,18 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         BlockKind::Image { url } => image(c, b, url, &body),
         BlockKind::Diagram { lang } => diagram(c, b, lang, &body),
     };
+    let mut used = used;
+    if let Some(words) = control(c.row) {
+        // the control sits under the text, inside the bubble
+        let at = y + used + 2.0;
+        let width = c.width(&words, tint(st.small, slots::LINK)) + 8.0;
+        c.label(&words, tint(st.small, slots::LINK), x, at + 2.0);
+        c.hit(
+            Rect::new(x - 4.0, at, width + 4.0, CONTROL - 2.0),
+            Hit::Clip,
+        );
+        used += CONTROL;
+    }
     let mut bottom = y + used + bottom_pad;
     if b.interrupted {
         c.label(
@@ -287,6 +347,9 @@ struct Body {
     w: f32,
     y: f32,
     bubble: bool,
+    /// The bytes of a paragraph that show: a cut prompt shows its first
+    /// lines.
+    end: usize,
 }
 
 fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) -> f32 {
@@ -297,7 +360,7 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
         c,
         b,
         base,
-        0..b.text.len(),
+        0..body.end,
         at,
         body.w - indent,
         TextAlign::Start,
