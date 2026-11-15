@@ -482,7 +482,8 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
     // a feed message shows the alt text of an image, not the picture
     assert!(image.has_text("alt text") && !image.has_text("https://example.com/i.png"));
     let (_, code) = by(&|k| matches!(k, BlockKind::Code { .. }));
-    assert!(code.has_text("rust") && code.has_text("fn main"));
+    // the old viewer shows no language label in a feed
+    assert!(code.has_text("fn main") && !code.has_text("rust"));
 }
 
 #[test]
@@ -616,7 +617,7 @@ fn inline_code_gets_a_tinted_run_background() {
 }
 
 #[test]
-fn code_chunks_join_and_the_first_names_its_language() {
+fn code_chunks_join_and_fit_their_text_with_no_language_label() {
     let bench = Bench::new();
     let row = find(|r| {
         matches!(r.body(), RowBody::Text(t)
@@ -629,12 +630,16 @@ fn code_chunks_join_and_the_first_names_its_language() {
     let BlockKind::Code { lang, .. } = &block.kind else {
         unreachable!()
     };
-    assert!(painted.has_text(lang), "{:?}", painted.texts());
+    assert!(!painted.has_text(lang), "{:?}", painted.texts());
+    // the box is as wide as its longest line plus 12 points on each side,
+    // not the column
     assert!(
         painted
             .back
             .iter()
-            .any(|q| q.rect().w > 600.0 && q.corner_radius() > 0.0)
+            .any(|q| q.rect().w > 24.0 && q.rect().w < 600.0 && q.corner_radius() > 0.0),
+        "{:?}",
+        painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
     );
 }
 

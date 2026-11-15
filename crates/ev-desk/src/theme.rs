@@ -48,6 +48,8 @@ pub mod slots {
     pub const ON_ATTENTION: u8 = 31;
     /// The fill behind inline code: the text color at 7 percent.
     pub const CODE_TINT: u8 = 32;
+    /// The ink of code in a block: the old `code`.
+    pub const CODE_TEXT: u8 = 33;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -89,7 +91,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (FOCUS, 0x3567_adff),
             (slots::FAINT, 0xa3a0_99ff),
             (slots::BUBBLE, 0xeceb_e6ff),
-            (slots::CODE_BG, 0xece8_e2ff),
+            (slots::CODE_BG, 0xecea_e4ff),
             (slots::RUNNING, 0x2d8a_4eff),
             (slots::WAITING, 0xb074_26ff),
             (slots::QUESTION, 0x2f6f_dfff),
@@ -99,7 +101,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 10] {
+fn more(dark: bool) -> [(u8, u32); 11] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -112,6 +114,7 @@ fn more(dark: bool) -> [(u8, u32); 10] {
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
             (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::CODE_TINT, 0xe8e6_e112),
+            (slots::CODE_TEXT, 0xe2dd_d0ff),
         ]
     } else {
         [
@@ -125,6 +128,7 @@ fn more(dark: bool) -> [(u8, u32); 10] {
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
             (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::CODE_TINT, 0x2a29_2612),
+            (slots::CODE_TEXT, 0x3634_30ff),
         ]
     }
 }

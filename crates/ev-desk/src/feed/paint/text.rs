@@ -50,6 +50,9 @@ const ITEM_GAP: f32 = 3.5;
 /// The width of a quote's bar, and of the space after it.
 const QUOTE_BAR: f32 = 2.0;
 const QUOTE_PAD: f32 = 12.0;
+/// Space inside a code block, above and below its text, and beside it.
+const CODE_PAD_Y: f32 = 8.0;
+const CODE_PAD_X: f32 = 12.0;
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
@@ -368,7 +371,12 @@ pub fn estimate(
         }
         BlockKind::Code { first_line, .. } => {
             let lines = lines_guess(&b.text, w - 24.0, 7.2);
-            lines * CODE_LINE + if *first_line == 1 { 44.0 } else { 6.0 }
+            lines * CODE_LINE
+                + if *first_line == 1 {
+                    2.0 * (GAP + CODE_PAD_Y)
+                } else {
+                    0.0
+                }
         }
         BlockKind::ListItem { level, .. } => {
             let room = w - f32::from(*level) * LIST_INDENT - MARKER;
@@ -582,45 +590,33 @@ fn heading(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut
     top + h + GAP
 }
 
-fn code(c: &mut Canvas, b: &TextBlock, lang: &str, first_line: u32, body: &mut Body) -> f32 {
+fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut Body) -> f32 {
     let st = c.st;
     let first = first_line <= 1;
     let last = c.row.next() != Next::CodeMore;
     let tinted = !body.bubble;
-    let top_margin = if first && tinted { 6.0 } else { 0.0 };
-    let header = if first && !lang.is_empty() {
-        22.0
-    } else if first {
-        10.0
-    } else {
-        0.0
-    };
+    // the old viewer's box has 8 points above and below the text and none
+    // for a language: it does not show one in a feed
+    let top_margin = if first && tinted { GAP } else { 0.0 };
+    let header = if first { CODE_PAD_Y } else { 0.0 };
     let text = b.text.trim_end_matches('\n');
-    let origin = Point::new(body.x + 12.0, body.y + top_margin + header);
-    let style = lined(st.mono, CODE_LINE);
-    let h = match c.row.found() {
-        Some(found) => {
-            let runs = super::mark(vec![run(text, style)], 0, found);
-            c.put_runs((text, &runs), origin, Some(body.w - 24.0), None)
-                .height
-        }
-        None => c.put(text, style, origin, Some(body.w - 24.0)),
+    let origin = Point::new(body.x + CODE_PAD_X, body.y + top_margin + header);
+    let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
+    let runs = match c.row.found() {
+        Some(found) => super::mark(vec![run(text, style)], 0, found),
+        None => vec![run(text, style)],
     };
-    let bottom_pad = if last { 10.0 } else { 0.0 };
+    let placed = c.put_runs((text, &runs), origin, Some(body.w - 2.0 * CODE_PAD_X), None);
+    let h = placed.height;
+    let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;
     if tinted {
-        let rect = Rect::new(body.x, body.y + top_margin, body.w, box_h);
+        // the box fits its longest line, up to the column
+        let w = (placed.lines.size.w + 2.0 * CODE_PAD_X).min(body.w);
+        let rect = Rect::new(body.x, body.y + top_margin, w, box_h);
         c.block_bg(rect, slots::CODE_BG, 8.0, first, last);
     }
-    if first && !lang.is_empty() {
-        c.label(
-            lang,
-            tint(st.small, slots::FAINT),
-            body.x + 12.0,
-            body.y + top_margin + 5.0,
-        );
-    }
-    top_margin + box_h + if last && tinted { 6.0 } else { 0.0 }
+    top_margin + box_h + if last && tinted { GAP } else { 0.0 }
 }
 
 fn list_item(
