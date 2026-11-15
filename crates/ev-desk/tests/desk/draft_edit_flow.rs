@@ -165,7 +165,9 @@ fn editing_through_the_split_ends_in_the_composer_with_exactly_the_text() {
     // yank, then put what was yanked at the end of another line
     keys(&mut rig, "gg0vey");
     assert_eq!(clipboard(&rig).as_deref(), Some("two"));
-    keys(&mut rig, "Gk$p");
+    // the final newline ends the last line: there is no empty line
+    // after it for `G` to land on
+    keys(&mut rig, "G$p");
     assert_eq!(
         draft(&mut rig),
         "two THREE\nseven five nine\nfour ive sixtwo\n"
