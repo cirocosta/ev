@@ -70,7 +70,7 @@ pub struct TermTab {
     focus: bool,
     /// The grid had the keyboard in the last frame.
     focused: bool,
-    /// The reader asked to reconnect and the server has not answered.
+    /// The snapshot's `style_revision` the grid's colors were set for.
     colors_for: u64,
 }
 
@@ -139,7 +139,7 @@ impl TermTab {
             self.refused = None;
         }
         self.snap = next;
-        if self.colors_for != self.snap.style_revision || self.colors_for == 0 {
+        if self.colors_for != self.snap.style_revision {
             self.colors_for = self.snap.style_revision;
             self.view.set_colors(grid_colors(&self.snap));
         }
@@ -283,6 +283,7 @@ impl TermTabs {
             session: session.clone(),
             handle,
             note: note_of(&snap),
+            colors_for: snap.style_revision,
             snap,
             seen,
             view: GridView::from_context(Id::new("grid"), cx, style()),
@@ -290,7 +291,6 @@ impl TermTabs {
             refused: None,
             focus: false,
             focused: false,
-            colors_for: 0,
         };
         tab.view.set_colors(grid_colors(&tab.snap));
         self.list.push(tab);
