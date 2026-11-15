@@ -291,6 +291,11 @@ make desk-perf-baseline    # record a new baseline
 make desk-check desk-test  # format, clippy, tests
 ```
 
+A new integration test is a new module of the combined binary:
+`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
+`desk/main.rs`, in alphabetical order. Only a test that needs its own
+process is a separate target.
+
 The window tests are one integration binary, `crates/ev-desk/tests/desk/`,
 with one module per topic (`chrome`, `composer`, `file_save`, and so on).
 A test binary links the whole application, so a binary per file cost

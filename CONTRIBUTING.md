@@ -160,6 +160,13 @@ load, so repeat a flagged row before acting. A cost stated in a code
 comment names the bench case that produced it, so it can be measured
 again.
 
+A new integration test of `ev-desk` is a new module of the combined binary:
+`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
+`crates/ev-desk/tests/desk/main.rs`, in alphabetical order. The same holds for
+`ev-ui` (`tests/ui/`) and `ev-live` (`tests/live/`). Only a test that needs
+its own process (a global allocator, an allocation trap, a re-run of the test
+binary) is a separate target, and it says why in its first lines.
+
 ```sh
 make fmt check test
 make test-short
