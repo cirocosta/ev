@@ -95,12 +95,24 @@ pub struct Out {
     pub drag: Option<(f32, bool)>,
     /// What the reader did in the Details tab.
     pub details: super::details::Out,
+    /// What the reader did in the Files tab, and whether it asks for a
+    /// reload.
+    pub files: super::files::Out,
+    pub files_refresh: bool,
 }
 
 /// What the Prompt and Details tabs show.
 pub struct Pages<'a> {
     pub prompt: Option<&'a mut super::prompt::Page>,
     pub body: Option<Body<'a>>,
+    pub files: Option<FilesBody<'a>>,
+}
+
+/// The workspace tree the Files tab shows.
+pub struct FilesBody<'a> {
+    pub tree: &'a mut super::files::Tree,
+    pub machine: &'a str,
+    pub running: bool,
 }
 
 /// The session the Details tab shows.
@@ -120,7 +132,11 @@ pub fn panel(
     marks: &mut Vec<Mark>,
     pages: Pages,
 ) -> Out {
-    let Pages { prompt, mut body } = pages;
+    let Pages {
+        prompt,
+        mut body,
+        mut files,
+    } = pages;
     let t = ui.theme();
     let (surface, border) = (t.surface, t.border);
     let mut out = Out::default();
@@ -199,6 +215,13 @@ pub fn panel(
                     if let Some(b) = body.as_mut() {
                         out.details =
                             super::details::show(ui, styles, marks, b.details, b.snap, &b.context);
+                    }
+                }
+                (Tab::Files, _) if files.is_some() => {
+                    if let Some(f) = files.as_mut() {
+                        let look = super::details::Look::new(styles);
+                        (out.files, out.files_refresh) =
+                            super::files::show(ui, &look, marks, f.tree, f.machine, f.running);
                     }
                 }
                 _ => ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true),

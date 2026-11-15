@@ -82,9 +82,11 @@ pub enum Icon {
     Circle,
     /// Refreshes the AI summary.
     RefreshCw,
+    /// A line of the file list that says something went wrong.
+    CircleAlert,
 }
 
-const SOURCES: [(Icon, &str); 30] = [
+const SOURCES: [(Icon, &str); 31] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -144,6 +146,10 @@ const SOURCES: [(Icon, &str); 30] = [
     (
         Icon::RefreshCw,
         include_str!("../assets/icons/refresh-cw.svg"),
+    ),
+    (
+        Icon::CircleAlert,
+        include_str!("../assets/icons/circle-alert.svg"),
     ),
 ];
 

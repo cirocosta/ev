@@ -8,6 +8,7 @@ pub mod composer;
 pub mod controls;
 pub mod details;
 pub mod empty;
+pub mod files;
 pub mod header;
 pub mod inspector;
 pub mod message;

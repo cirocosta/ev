@@ -27,7 +27,7 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Outcome, View, show};
-use crate::chrome::details::{self, Details};
+use crate::chrome::details;
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
@@ -288,16 +288,17 @@ impl Desk {
             .tabs
             .active_tab()
             .map(|t| (t.key.clone(), std::sync::Arc::clone(t.data.snapshot())));
-        if let Some((key, _)) = &shown
-            && !self.details.contains_key(key)
-        {
-            self.details.insert(key.clone(), Details::default());
-        }
-        if self.inspector_tab == inspector::Tab::Details
-            && let Some((key, _)) = &shown
-            && let Some(details) = self.details.get_mut(key)
-        {
-            details.list(&self.wiring.directory().load(), key);
+        if let Some((key, _)) = &shown {
+            let dir = self.wiring.directory().load();
+            // made when the tab is first seen; the Details body is
+            // declared for any tab, so its state always exists
+            let details = self.details.entry(key.clone()).or_default();
+            if self.inspector_tab == inspector::Tab::Details {
+                details.list(&dir, key);
+            }
+            if self.inspector_tab == inspector::Tab::Files {
+                self.files.entry(key.clone()).or_default();
+            }
         }
         let now = crate::zone::now((self.clock)());
         let body = shown.as_ref().and_then(|(key, snap)| {
@@ -307,7 +308,18 @@ impl Desk {
                 context: details::Context { key, now },
             })
         });
-        let pages = inspector::Pages { prompt, body };
+        let files = shown.as_ref().and_then(|(key, snap)| {
+            Some(inspector::FilesBody {
+                tree: self.files.get_mut(key)?,
+                machine: &key.machine,
+                running: snap.running,
+            })
+        });
+        let pages = inspector::Pages {
+            prompt,
+            body,
+            files,
+        };
         if overlay {
             // over the right of the session, which keeps its width
             let height = ui.input().size.h;
@@ -340,10 +352,17 @@ impl Desk {
                 pages,
             );
         }
-        self.details_clip = out.details.marks;
+        self.details_clip = out.details.marks.or(out.files.marks);
         if let Some((key, _)) = &shown {
             self.details_out(ui, key, &mut out.details);
+            self.files_out(key, &mut out);
         }
+        self.panel_acts(ui, &out);
+    }
+
+    /// What the reader did in the panel's chrome: its tab, its toggle and
+    /// the drag of its edge.
+    fn panel_acts(&mut self, ui: &Ui, out: &inspector::Out) {
         if let Some(tab) = out.tab {
             self.inspector_tab = tab;
             self.again = true;
@@ -563,8 +582,10 @@ impl Desk {
     /// scroll area.
     fn paint_marks(&mut self, cx: &mut PaintCx) {
         let clip = self.details_clip.filter(|_| {
-            self.inspector_tab == inspector::Tab::Details
-                && self.panel_mode() != inspector::Mode::Collapsed
+            matches!(
+                self.inspector_tab,
+                inspector::Tab::Details | inspector::Tab::Files
+            ) && self.panel_mode() != inspector::Mode::Collapsed
         });
         self.icons.paint_clipped(cx, &self.marks, clip);
     }

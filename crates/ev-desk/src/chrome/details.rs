@@ -367,7 +367,7 @@ pub(super) struct Look {
 }
 
 impl Look {
-    fn new(styles: &Styles) -> Self {
+    pub(super) fn new(styles: &Styles) -> Self {
         let text = styles.row_title;
         Self {
             text,

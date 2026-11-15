@@ -88,6 +88,29 @@ impl Source for Staged {
         })
     }
 
+    fn list_dir(
+        &self,
+        _session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_live::DirectoryListing, ev_live::RequestError>> {
+        Box::pin(async move { Ok(workspace(&path)) })
+    }
+
+    fn file_status(
+        &self,
+        _session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_live::DirectoryStatus, ev_live::RequestError>> {
+        let entries = match path.as_str() {
+            "crates/app" => HashMap::from([
+                ("main.rs".to_owned(), "M".to_owned()),
+                ("notes.md".to_owned(), "?".to_owned()),
+            ]),
+            _ => HashMap::new(),
+        };
+        Box::pin(async move { Ok(ev_live::DirectoryStatus { path, entries }) })
+    }
+
     fn blob(
         &self,
         _session: SessionKey,
@@ -142,6 +165,46 @@ fn models() -> ev_live::Models {
                 efforts: None,
             },
         ],
+    }
+}
+
+/// A small workspace the Files tab lists in the screenshots: folders
+/// first, git status on some names, and one folder whose status comes in
+/// a second request.
+fn workspace(path: &str) -> ev_live::DirectoryListing {
+    let entry = |name: &str, directory: bool, git: &str| ev_live::FileEntry {
+        name: name.into(),
+        directory,
+        git_status: git.into(),
+    };
+    let (entries, git_deferred) = match path {
+        "" => (
+            vec![
+                entry("crates", true, "M"),
+                entry("docs", true, ""),
+                entry("scripts", true, ""),
+                entry("Cargo.toml", false, "M"),
+                entry("README.md", false, ""),
+                entry("deploy.sh", false, "A"),
+            ],
+            false,
+        ),
+        "crates" => (vec![entry("app", true, "M"), entry("lib", true, "")], false),
+        "crates/app" => (
+            vec![
+                entry("main.rs", false, ""),
+                entry("notes.md", false, ""),
+                entry("util.rs", false, ""),
+            ],
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    ev_live::DirectoryListing {
+        path: path.into(),
+        entries,
+        truncated: false,
+        git_deferred,
     }
 }
 

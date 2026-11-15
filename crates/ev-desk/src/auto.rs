@@ -466,6 +466,8 @@ enum Pose {
     Details,
     /// The same with every section open.
     DetailsOpen,
+    /// The Files tab with `crates` and `crates/app` opened.
+    Files,
 }
 
 struct Shot {
@@ -484,7 +486,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 71] = [
+const SHOTS: [Shot; 73] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -611,6 +613,8 @@ const SHOTS: [Shot; 71] = [
         true,
         Pose::DetailsOpen,
     ),
+    shot("72-files-tab-light", DETAILED, false, Pose::Files),
+    shot("73-files-tab-dark", DETAILED, true, Pose::Files),
 ];
 
 #[derive(Default)]
@@ -929,6 +933,7 @@ impl Auto {
         match pose {
             Pose::Plain | Pose::Waiting => {}
             Pose::Details => desk.show_details(),
+            Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::DetailsOpen => {
                 desk.show_details();
                 desk.unfold_details(&["Files", "Linked sessions", "Skills"]);
