@@ -107,8 +107,6 @@ pub struct FeedTab {
     /// rows arrive: nothing saved a position and the reader has not
     /// scrolled.
     placing: bool,
-    /// The anchor the placing set, to tell the reader's scroll from it.
-    placed: Option<Anchor>,
     /// How many rows of the feed placing has read, in all.
     place_reads: u64,
     /// A row to scroll to in the next frame (a link to a shell run).
@@ -209,7 +207,6 @@ impl FeedTab {
             composer: Composer::restored(&restore.draft, &restore.attachments),
             inline_open: std::collections::HashSet::new(),
             placing: restore.anchor.is_none(),
-            placed: None,
             place_reads: 0,
             reveal: None,
             end_below: false,
@@ -424,13 +421,10 @@ impl FeedTab {
         if !self.placing || self.restore.is_some() {
             return;
         }
-        if self
-            .placed
-            .is_some_and(|a| self.view.surface().anchor() != a)
-        {
-            self.placing = false;
-            return;
-        }
+        // the reader's scroll ends placing where it happens (the wheel,
+        // the keys, a jump, a search): the surface's own re-anchoring is
+        // not one, a view clamped to the end of the rows that have
+        // arrived so far moves its anchor to another row
         // the data plane keeps the first row of the newest user message as
         // it derives rows, so placing reads no row of the feed; a feed
         // with no user message places at its first row
@@ -443,7 +437,6 @@ impl FeedTab {
         if let Some(id) = id {
             let anchor = Anchor::Row { id, offset: 0.0 };
             self.view.scroll_to(cx, anchor);
-            self.placed = Some(anchor);
         }
         if self.snap.status == Status::Live && id.is_some() {
             self.placing = false;
