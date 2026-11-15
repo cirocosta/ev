@@ -217,7 +217,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     /// Like [`SurfaceView::declare`], with the node's size.
     pub fn declare_sized(&mut self, ui: &mut Ui, width: Sizing, height: Sizing) -> ViewResponse {
         self.full = ui.scoped(self.id);
-        let response = ui.reserve(self.id, Role::List, width, height);
+        let response = ui.reserve_with(self.id, Role::List, width, height, crate::NO_RING);
         let view_height = response.rect().map_or(0.0, |r| r.h);
         let mut click_at = None;
         for e in ui.events() {

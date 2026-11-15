@@ -192,9 +192,13 @@ impl Ui<'_> {
             self.core.scroll_offset(full)
         };
         let style = style.clip();
-        let at = self
-            .core
-            .open(&Self::spec(id, Role::None, flag::SCROLL, &style, ""));
+        let at = self.core.open(&Self::spec(
+            id,
+            Role::None,
+            flag::SCROLL | flag::NO_RING,
+            &style,
+            "",
+        ));
         if let Some(s) = self.core.table.scroll_of_mut(at) {
             s.offset = offset;
         }

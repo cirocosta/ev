@@ -119,3 +119,36 @@ fn down_in_the_palette_moves_a_visible_row_fill() {
     assert_eq!(second.len(), 1, "{second:?}");
     assert!(second[0].y > first[0].y + 10.0, "{first:?} then {second:?}");
 }
+
+#[test]
+fn no_ring_is_drawn_around_a_whole_surface_the_feed_the_editor_the_files_tree() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    let key = rig.desk().sidebar().key_at(0).expect("a session");
+    rig.desk().open_session(&key);
+    rig.ready();
+    let rings = |rig: &Rig| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .map(|(instance, _)| instance)
+            .filter(|i| {
+                i.border_width() > 0.0
+                    && i.border_paint() == Paint::indexed(ev_ui::slot::FOCUS)
+                    && i.rect().w > 400.0
+                    && i.rect().h > 300.0
+            })
+            .count()
+    };
+    // the keyboard in the feed after a click on it
+    rig.click(700.0, 300.0);
+    rig.pump();
+    assert_eq!(rings(&rig), 0, "the feed");
+    // and in the Files tree, which a view takes the keyboard into
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.pump();
+    assert_eq!(rings(&rig), 0, "the Files tree");
+}

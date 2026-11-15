@@ -1129,7 +1129,13 @@ impl Editor {
                 self.want_focus = false;
                 ui.focus(self.id);
             }
-            response = Some(ui.reserve(self.id, Role::TextField, Sizing::GROW, Sizing::GROW));
+            response = Some(ui.reserve_with(
+                self.id,
+                Role::TextField,
+                Sizing::GROW,
+                Sizing::GROW,
+                ev_ui::NO_RING,
+            ));
             if focused {
                 self.inform_input_method(ui, metrics);
             }
@@ -1151,8 +1157,15 @@ impl Editor {
                 ui.label(Id::new("r"), &self.footer.right, &caption, false);
             });
         });
-        let response = response
-            .unwrap_or_else(|| ui.reserve(self.id, Role::TextField, Sizing::GROW, Sizing::GROW));
+        let response = response.unwrap_or_else(|| {
+            ui.reserve_with(
+                self.id,
+                Role::TextField,
+                Sizing::GROW,
+                Sizing::GROW,
+                ev_ui::NO_RING,
+            )
+        });
         self.node_rect = response.rect();
         response
     }
