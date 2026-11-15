@@ -970,6 +970,13 @@ impl Hub {
         });
     }
 
+    /// Whether some machine is being asked for its projects by
+    /// [`Hub::refresh_projects`]: a list of projects that is still
+    /// loading says so.
+    pub fn projects_asking(&self) -> bool {
+        !self.inner.catalogs.lock().asking.is_empty()
+    }
+
     /// Follows the notifications `machine`'s server raises and keeps
     /// them in [`Hub::notifications`], until the returned
     /// [`NotificationsWatch`] is stopped or dropped or the hub shuts
