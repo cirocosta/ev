@@ -25,14 +25,29 @@ const SCAN_EVERY: Duration = Duration::from_secs(1);
 pub(crate) struct Pending {
     pub(crate) id: String,
     pub(crate) exact: bool,
+    /// The only machine that may list it: a link names one, a second
+    /// launch does not.
+    pub(crate) machine: Option<String>,
     pub(crate) until: Time,
 }
 
+/// One session to find: its id (whole when `exact`, else a prefix) and
+/// the machine it must be on, when one is named.
+pub(crate) type Want = (String, bool, Option<String>);
+
 /// The sessions the directory lists for the ids: the first match of each.
-pub(crate) fn find(snap: &DirectorySnap, wants: &[(String, bool)]) -> Vec<SessionKey> {
+pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
     let mut found: Vec<Option<SessionKey>> = vec![None; wants.len()];
     for summary in &snap.rows {
-        for ((id, exact), slot) in wants.iter().zip(&mut found) {
+        for ((id, exact, machine), slot) in wants.iter().zip(&mut found) {
+            // a machine's own entries only: another machine's session with
+            // the same prefix is not the one the link names
+            if machine
+                .as_deref()
+                .is_some_and(|m| *summary.key.machine != *m)
+            {
+                continue;
+            }
             let hit = if *exact {
                 *summary.key.id == **id
             } else {
@@ -660,12 +675,18 @@ impl Desk {
 
     /// Waits for a machine to list the session `id` names.
     pub(crate) fn want(&mut self, id: &str, exact: bool) {
+        self.want_on(None, id, exact);
+    }
+
+    /// [`Desk::want`] on one machine only, when `machine` is given.
+    pub(crate) fn want_on(&mut self, machine: Option<&str>, id: &str, exact: bool) {
         if id.is_empty() {
             return;
         }
         self.pending.push(Pending {
             id: id.to_owned(),
             exact,
+            machine: machine.map(str::to_owned),
             until: Time::default(),
         });
         // armed at the next frame, which knows the time
@@ -773,10 +794,10 @@ impl Desk {
         self.scan_gen = generation;
         self.scan_after = now + SCAN_EVERY;
         self.scanning = true;
-        let wants: Vec<(String, bool)> = self
+        let wants: Vec<Want> = self
             .pending
             .iter()
-            .map(|p| (p.id.clone(), p.exact))
+            .map(|p| (p.id.clone(), p.exact, p.machine.clone()))
             .collect();
         let (slot, inbox, waker) = (
             self.wiring.directory().clone(),
