@@ -109,3 +109,49 @@ fn a_shell_that_exits_with_a_status_is_not_asked_to_close_again() {
         desk.terms().closing() == 0
     });
 }
+
+#[test]
+fn a_resize_the_queue_refused_is_sent_again_when_there_is_room() {
+    let (mut rig, _source) = rig();
+    open_terminal(&mut rig);
+    rig.settle("the shell has the grid's size", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            let (cols, rows) = t.view().size_cells();
+            let size = t.snapshot().size;
+            cols > 80 && (size.cols, size.rows) == (cols, rows)
+        })
+    });
+    // fill the queue with work that takes the shell a while (pastes of
+    // 16 KiB), so that it is still full when the next frame wants to
+    // tell the size
+    let big = "x".repeat(16 * 1024);
+    let mut full = false;
+    for _ in 0..100_000 {
+        let sent = rig.desk().terms().shown_tab().map(|t| t.send_text(&big));
+        if matches!(sent, Some(Err(InputRefused::Full))) {
+            full = true;
+            break;
+        }
+    }
+    assert!(full, "the queue never filled");
+    // the window is made narrower: the grid has a new size to tell, and
+    // the queue refuses it
+    let window = rig.window;
+    rig.script.resize(window, (700.0, 500.0), 2.0);
+    rig.pump();
+    let (cols, rows) = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .expect("shown")
+        .view()
+        .size_cells();
+    // once the shell has taken the queue, the size arrives without any
+    // further resize of the window
+    rig.settle("the shell has the new size", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            let size = t.snapshot().size;
+            (size.cols, size.rows) == (cols, rows)
+        })
+    });
+}

@@ -514,16 +514,20 @@ impl TermTab {
         }
         let size = (response.cols, response.rows);
         if size.0 > 0 && self.told != Some(size) {
-            self.told = Some(size);
             let (cell_width, cell_height) = self.view.metrics().map_or((0, 0), |m| {
                 (device(m.cell_w, m.scale), device(m.line_h, m.scale))
             });
-            let _ = self.handle.resize(Size {
+            // told only when the data plane took it: a refused size is
+            // offered again by the next frame
+            let sent = self.handle.resize(Size {
                 cols: size.0,
                 rows: size.1,
                 cell_width,
                 cell_height,
             });
+            if sent.is_ok() {
+                self.told = Some(size);
+            }
         }
     }
 }
