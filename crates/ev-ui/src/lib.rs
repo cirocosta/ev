@@ -32,6 +32,7 @@ extern crate self as ev_ui;
 mod context;
 mod core;
 mod driver;
+mod dump;
 mod geometry;
 pub mod grid;
 mod id;

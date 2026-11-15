@@ -374,6 +374,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
         Geometry::new(&self.core.prev)
     }
 
+    /// The frame on screen as JSON, for measuring layout from outside
+    /// the process: every node's rectangle, padding, gap and, for text,
+    /// its baseline. The format is described in the `dump` module. It
+    /// walks the whole table, so call it for a screenshot or a test,
+    /// never from a frame.
+    pub fn layout_json(&self) -> String {
+        let mut out = String::new();
+        crate::dump::write(&self.core.prev, &self.core.texts, self.scale.0, &mut out);
+        out
+    }
+
     /// Drops every cache the frame pipeline keeps to avoid work: shaped
     /// text, retained chunks, reused layouts and paint hashes, and the
     /// copies `Ui::cached` would make. Interaction, retained state and
