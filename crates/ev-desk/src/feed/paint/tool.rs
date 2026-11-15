@@ -13,7 +13,10 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
 
-use super::{ACTIVITY_BOTTOM, ACTIVITY_TOP, Canvas, LABEL, LINE, fmt, tint};
+use super::{
+    ACTIVITY_BOTTOM, ACTIVITY_TOP, Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt,
+    tint,
+};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::icons::Icon;
@@ -36,13 +39,6 @@ pub fn height(row: &FeedRow) -> f32 {
     top + LINE + bottom
 }
 
-/// The width of the chevron's and the mark's columns: a 12 point icon
-/// and 2, a 14 point icon and 6.
-const CHEVRON: f32 = 14.0;
-const MARK: f32 = 20.0;
-/// The old viewer's icon sizes.
-const CHEVRON_ICON: f32 = 12.0;
-const MARK_ICON: f32 = 14.0;
 /// Between the groups at the right of a line (`ml_3`).
 const GAP: f32 = 12.0;
 
@@ -112,8 +108,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let (top, bottom) = margins(c.row);
-    c.rule_top = top;
-    c.rule_bottom = bottom;
     let text = top + (LINE - LABEL) / 2.0;
     if c.row.foldable() {
         let chevron = if c.row.open() {
@@ -123,19 +117,20 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         };
         c.icon(
             chevron,
-            Point::new(x, top + (LINE - CHEVRON_ICON) / 2.0),
-            CHEVRON_ICON,
+            Point::new(x, top + (LINE - GUTTER_CHEVRON) / 2.0),
+            GUTTER_CHEVRON,
             slots::FAINT,
         );
     }
     let (icon, ink) = mark(&line.name, line.state);
     c.icon(
         icon,
-        Point::new(x + CHEVRON, top + (LINE - MARK_ICON) / 2.0),
-        MARK_ICON,
+        Point::new(x + GUTTER_CHEVRON, top + (LINE - GUTTER_ICON) / 2.0),
+        GUTTER_ICON,
         ink,
     );
-    let at = x + CHEVRON + MARK;
+    // the icons hang in the gutter; the text starts one level in
+    let at = x + LEVEL;
 
     // the words at the right: how it ended, the time, the lines changed
     let mut timing = Vec::with_capacity(2);
@@ -218,15 +213,13 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let (top, bottom) = margins(c.row);
-    c.rule_top = top;
-    c.rule_bottom = bottom;
     let y = top + (LINE - LABEL) / 2.0;
     let (glyph, color) = match &*child.status {
-        "running" => ("\u{25CF}", slot::TEXT_DIM),
-        "done" | "completed" => ("\u{2713}", slots::FAINT),
-        "failed" | "error" => ("\u{2715}", slots::FAILED),
-        "interrupted" | "cancelled" => ("\u{25A0}", slots::WAITING),
-        _ => ("\u{25CB}", slots::FAINT),
+        "running" => (Icon::Loader, slot::TEXT_DIM),
+        "done" | "completed" => (Icon::Check, slots::FAINT),
+        "failed" | "error" => (Icon::X, slots::FAILED),
+        "interrupted" | "cancelled" => (Icon::Square, slots::WAITING),
+        _ => (Icon::Circle, slots::FAINT),
     };
     // the chevron says whether the child's rows are open below the row
     let chevron = if c.row.inline() {
@@ -236,17 +229,22 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     };
     c.icon(
         chevron,
-        Point::new(x, top + (LINE - CHEVRON_ICON) / 2.0),
-        CHEVRON_ICON,
+        Point::new(x, top + (LINE - GUTTER_CHEVRON) / 2.0),
+        GUTTER_CHEVRON,
         slots::FAINT,
     );
-    c.label(glyph, tint(st.small, color), x + CHEVRON, y);
+    c.icon(
+        glyph,
+        Point::new(x + GUTTER_CHEVRON, top + (LINE - GUTTER_ICON) / 2.0),
+        GUTTER_ICON,
+        color,
+    );
     let pill_w = c.width("Open", st.small) + 20.0;
     let pill = Rect::new(right - pill_w, top, pill_w, LINE);
     c.framed(pill, slot::SURFACE, slot::BORDER, 6.0);
     c.label("Open", tint(st.small, slots::LINK), pill.x + 10.0, y);
     c.hit(pill, Hit::OpenChild);
-    let mut at = x + 2.0 * CHEVRON + 2.0;
+    let mut at = x + LEVEL;
     let status = if child.machine.is_empty() {
         child.status.to_string()
     } else {
@@ -255,7 +253,11 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     let status_w = c.width(&status, st.faint);
     let room = (pill.x - at - status_w - 24.0).max(40.0);
     let task = c.fit(&child.task, st.muted, room);
-    at += c.label(&task, tint(st.muted, slot::TEXT_DIM), at, y) + 12.0;
+    let used = c.label(&task, tint(st.muted, slot::TEXT_DIM), at, y);
+    // a child with no task starts its status on the text edge
+    if used > 0.0 {
+        at += used + 12.0;
+    }
     c.label(&status, st.faint, at, y);
     top + LINE + bottom
 }

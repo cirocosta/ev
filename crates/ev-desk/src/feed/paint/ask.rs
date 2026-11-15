@@ -21,7 +21,7 @@ use ev_live::row::{
 };
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, chevron, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
 use crate::chrome::controls::{Kind, Look, State, look};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
@@ -31,8 +31,9 @@ const PAD: f32 = 14.0;
 const SETTLED: f32 = 30.0;
 /// The height of an approval's line, settled or waiting.
 const LINE: f32 = 24.0;
-/// How far the effect and the buttons sit in from the row's edge.
-pub const INDENT: f32 = 22.0;
+/// How far the effect and the buttons sit in from the row's edge: one
+/// level.
+pub const INDENT: f32 = LEVEL;
 /// The lines of the effect that show before "Show all".
 const EFFECT_LINES: usize = 4;
 /// The height of the "Show all" link's line.
@@ -207,7 +208,7 @@ fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> 
     let st = c.st;
     y += c.put(&query.question, st.body, Point::new(x, y), Some(w));
     if query.answer.is_empty() {
-        c.label("(no answer)", st.faint, x + 14.0, y + 1.0);
+        c.label("(no answer)", st.faint, x, y + 1.0);
     } else {
         let used = c.put(
             &format!("\u{2192} {}", query.answer),
@@ -243,7 +244,7 @@ pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
             c.label(&text, tint(st.title, slot::TEXT_DIM), x, 8.0);
             let mut y = SETTLED;
             for query in &q.queries {
-                y = answer_line(c, query, x + 14.0, y - 4.0, w - 14.0);
+                y = answer_line(c, query, x + LEVEL, y - 4.0, w - LEVEL);
             }
             y
         }
@@ -252,7 +253,7 @@ pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
             // asked, and that the answer is written in the composer
             let top = (LINE - LABEL) / 2.0;
             let first = x + INDENT;
-            c.label("?", tint(st.small, slots::FAINT), x + 6.0, top);
+            c.label("?", tint(st.small, slots::FAINT), x, top);
             let asked = match q.queries.len() {
                 1 => "Asked 1 question".to_owned(),
                 n => format!("Asked {n} questions"),
@@ -281,14 +282,9 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let open = !foldable || c.row.open();
     let top = 8.0;
     if foldable {
-        c.label(
-            chevron(c.row.open()),
-            tint(st.mono_dim, slots::FAINT),
-            x,
-            top,
-        );
+        c.gutter_chevron(c.row.open(), x, (top, LABEL));
     }
-    let mut at = x + if foldable { 16.0 } else { 0.0 };
+    let mut at = x + LEVEL;
     let title = if plan.title.is_empty() {
         "Plan"
     } else {
@@ -308,8 +304,8 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
         y += c.put(
             &plan.goal,
             st.faint,
-            Point::new(x + 16.0, y - 4.0),
-            Some(w - 16.0),
+            Point::new(x + LEVEL, y - 4.0),
+            Some(w - LEVEL),
         ) + 2.0;
     }
     for step in &plan.steps {
@@ -319,13 +315,19 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
             StepStatus::Pending => ("\u{25CB}", slots::FAINT),
         };
         let line = crate::feed::paint::lined(tint(st.body, color), st.body.line_height);
-        c.put(glyph, line, Point::new(x + 16.0, y), None);
+        c.put(glyph, line, Point::new(x + LEVEL, y), None);
         let style = if step.status == StepStatus::Done {
             st.muted
         } else {
             st.body
         };
-        y += c.put(&step.text, style, Point::new(x + 36.0, y), Some(w - 36.0)) + 4.0;
+        let indent = LEVEL + 20.0;
+        y += c.put(
+            &step.text,
+            style,
+            Point::new(x + indent, y),
+            Some(w - indent),
+        ) + 4.0;
     }
     y + 8.0
 }

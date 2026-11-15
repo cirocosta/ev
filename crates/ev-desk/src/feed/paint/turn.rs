@@ -18,7 +18,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::{TurnEndRow, TurnHead, TurnState};
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, fmt, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, fmt, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::icons::Icon;
 use crate::theme::slots;
@@ -60,7 +60,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
         12.0,
         slots::FAINT,
     );
-    let mut at = x + 14.0;
+    let mut at = x + LEVEL;
     let title = format!("Turn {}", head.number);
     at += c.label(&title, st.turn_title, at, text) + 8.0;
     let time = crate::zone::local(head.start, "%H:%M");

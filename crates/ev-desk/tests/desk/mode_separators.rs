@@ -122,9 +122,9 @@ fn each_mode_change_is_its_words_set_into_a_rule() {
             !texts.iter().any(|t| t == "\u{2022}"),
             "{word}: no bullet before the words"
         );
-        // a 24 point stub, then the rest of the column
+        // a 16 point stub, then the rest of the column
         assert_eq!(lines.len(), 2, "{word}: {lines:?}");
-        assert!((lines[0].w - 24.0).abs() < 0.01, "{word}: {lines:?}");
+        assert!((lines[0].w - 16.0).abs() < 0.01, "{word}: {lines:?}");
         assert!(lines[1].w > 100.0, "{word}: {lines:?}");
     }
 }

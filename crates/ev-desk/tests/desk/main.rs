@@ -45,6 +45,7 @@ mod feed_above;
 mod feed_catch_up;
 mod feed_follow;
 mod feed_place_replay;
+mod feed_scale;
 mod file_close_button;
 mod file_conflict_keeps;
 mod file_conflict_notice;

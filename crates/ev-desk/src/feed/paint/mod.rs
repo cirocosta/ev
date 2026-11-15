@@ -63,11 +63,15 @@ use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, size};
 
-/// Indentation of one nesting level, in logical pixels.
-pub const INDENT: f32 = 16.0;
-/// What the old viewer indents an activity by: 20 points for the gutter
-/// rule of the column and for each level of a group.
-pub const ACTIVITY_INDENT: f32 = 20.0;
+/// One nesting level, and the gutter its icons hang in: a row's text
+/// starts one level after its origin, and what is nested under it starts
+/// there. Every line of the feed starts at 0, 24 or 48 from the column.
+pub const LEVEL: f32 = 24.0;
+/// The sides of the icons that hang in a level's gutter: the chevron at
+/// the level's origin, the mark beside it, 2 points of air before the
+/// text.
+pub const GUTTER_CHEVRON: f32 = 10.0;
+pub const GUTTER_ICON: f32 = 12.0;
 /// The height of the one-line rows of an activity (a tool call, a group
 /// header): the old viewer's `call_line`.
 pub const LINE: f32 = 24.0;
@@ -212,10 +216,6 @@ pub struct Canvas<'a, 'b> {
     /// Quads that go over the block's own background, which a painter
     /// puts down last (see [`Canvas::quad_over`]).
     over: Vec<(Rect, u8, f32)>,
-    /// Where the gutter rule of an activity starts and how much of the
-    /// row's end it leaves out.
-    pub rule_top: f32,
-    pub rule_bottom: f32,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -234,8 +234,6 @@ impl<'a, 'b> Canvas<'a, 'b> {
             col_left,
             col_w,
             over: Vec::new(),
-            rule_top: 0.0,
-            rule_bottom: 0.0,
         }
     }
 
@@ -336,6 +334,22 @@ impl<'a, 'b> Canvas<'a, 'b> {
             self.put(text, style, Point::new(right - width, y), None);
         }
         width
+    }
+
+    /// A fold chevron in the gutter of the level whose origin is `x`,
+    /// centered on a line of `line` points that starts at `top`.
+    pub fn gutter_chevron(&mut self, open: bool, x: f32, (top, line): (f32, f32)) {
+        let icon = if open {
+            crate::icons::Icon::ChevronDown
+        } else {
+            crate::icons::Icon::ChevronRight
+        };
+        self.icon(
+            icon,
+            Point::new(x, top + (line - GUTTER_CHEVRON) / 2.0),
+            GUTTER_CHEVRON,
+            crate::theme::slots::FAINT,
+        );
     }
 
     /// A rectangle in palette color `slot`.
@@ -448,26 +462,11 @@ impl<'a, 'b> Canvas<'a, 'b> {
         (height * scale - 0.01).ceil() / scale
     }
 
-    /// The chunk: draws the indent guides and ends the row at `height`
-    /// (rounded up to whole device pixels: the old viewer's lines are
-    /// fractional, 20.25 points, and a row that rounded to whole points
-    /// would drift from it).
+    /// The chunk: ends the row at `height` (rounded up to whole device
+    /// pixels: the old viewer's lines are fractional, 20.25 points, and a
+    /// row that rounded to whole points would drift from it).
     pub fn finish(self, height: f32) -> Prepared {
         let height = self.snap(height).max(1.0);
-        // the old viewer hangs every activity from one rule at the left
-        // edge of the column
-        if is_activity(self.row.body()) {
-            let top = self.rule_top.min(height);
-            self.cx.builder.back(Instance::quad(
-                Rect::new(
-                    self.col_left,
-                    top,
-                    1.0,
-                    (height - top - self.rule_bottom).max(0.0),
-                ),
-                Paint::indexed(slot::BORDER),
-            ));
-        }
         let chunk = self
             .cx
             .builder
@@ -476,14 +475,34 @@ impl<'a, 'b> Canvas<'a, 'b> {
     }
 }
 
-/// The indentation of a row: nothing for the turn and its items, one
-/// step for each level below.
+/// The origin of a row: nothing for the turn and its items, one level
+/// for each nesting below (a group's rows, and a call's output under it).
+/// A row whose text starts one level after its origin stops at one level
+/// and the rest at two, so no text starts past 48: a call nested deeper
+/// than a group, and the file and case rows of a test run, share the
+/// last edge.
 pub fn indent_of(row: &FeedRow) -> f32 {
-    if is_activity(row.body()) {
-        f32::from(row.nesting().max(1)) * ACTIVITY_INDENT
+    let deepest = if hangs_icons(row.body()) {
+        LEVEL
     } else {
-        f32::from(row.nesting().saturating_sub(1)) * INDENT
-    }
+        2.0 * LEVEL
+    };
+    (f32::from(row.nesting().saturating_sub(1)) * LEVEL).min(deepest)
+}
+
+/// Whether the row's icons hang in the gutter before its origin's text
+/// (a call, a group, a thinking head, a memory recall), which then
+/// starts one level after the origin.
+fn hangs_icons(body: &RowBody) -> bool {
+    matches!(
+        body,
+        RowBody::Tool(_)
+            | RowBody::Child(_)
+            | RowBody::Group(_)
+            | RowBody::Thinking(_)
+            | RowBody::Memory(_)
+            | RowBody::Plan(_)
+    )
 }
 
 /// Whether the old viewer draws the row as part of an activity: under a

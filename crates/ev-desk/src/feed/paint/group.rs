@@ -14,7 +14,7 @@ use ev_live::row::GroupHead;
 use ev_ui::slot;
 
 use super::tool::{margins, right_side};
-use super::{Canvas, LABEL, LINE, fmt, tint};
+use super::{Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::icons::Icon;
 use crate::theme::slots;
@@ -26,8 +26,6 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
     let (top, bottom) = margins(c.row);
-    c.rule_top = top;
-    c.rule_bottom = bottom;
     let text = top + (LINE - LABEL) / 2.0;
     let chevron = if c.row.open() {
         Icon::ChevronDown
@@ -36,8 +34,8 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     };
     c.icon(
         chevron,
-        Point::new(x, top + (LINE - 12.0) / 2.0),
-        12.0,
+        Point::new(x, top + (LINE - GUTTER_CHEVRON) / 2.0),
+        GUTTER_CHEVRON,
         slots::FAINT,
     );
     let ink = if head.running {
@@ -49,11 +47,11 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     };
     c.icon(
         Icon::ChartGantt,
-        Point::new(x + 14.0, top + (LINE - 14.0) / 2.0),
-        14.0,
+        Point::new(x + GUTTER_CHEVRON, top + (LINE - GUTTER_ICON) / 2.0),
+        GUTTER_ICON,
         ink,
     );
-    let mut at = x + 34.0;
+    let mut at = x + LEVEL;
     at += c.label(&head.label, tint(st.faint, slot::TEXT_DIM), at, text) + 8.0;
     if head.thoughts > 0 && head.calls > 0 {
         let words = fmt::count(u64::from(head.thoughts), "thought", "thoughts");

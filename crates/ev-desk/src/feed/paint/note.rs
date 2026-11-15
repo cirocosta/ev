@@ -9,7 +9,7 @@ use ev_live::row::{
 };
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, chevron, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::theme::slots;
 
@@ -73,15 +73,20 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         + c.put(
             &n.text,
             text_style,
-            Point::new(x + 18.0, top),
-            Some(w - 18.0),
+            Point::new(x + LEVEL, top),
+            Some(w - LEVEL),
         );
     if counts {
         super::tool::right_side(c, ("", 0), "", n.lines, (c.right(), top));
     }
     if !n.detail.is_empty() {
         y += 2.0;
-        y += c.put(&n.detail, st.faint, Point::new(x + 18.0, y), Some(w - 18.0));
+        y += c.put(
+            &n.detail,
+            st.faint,
+            Point::new(x + LEVEL, y),
+            Some(w - LEVEL),
+        );
     }
     y + 6.0
 }
@@ -90,7 +95,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
 /// the column, a 24 point stub of the rule before it and the rest after,
 /// 8 points of air around the words.
 fn rule_note(c: &mut Canvas, text: &str) -> f32 {
-    const STUB: f32 = 24.0;
+    const STUB: f32 = 16.0;
     const AIR: f32 = 8.0;
     let st = c.st;
     let (x, right) = (c.left, c.right());
@@ -111,19 +116,9 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
     let foldable = c.row.foldable();
     let open = !foldable || c.row.open();
     if foldable {
-        c.label(
-            chevron(c.row.open()),
-            tint(st.mono_dim, slots::FAINT),
-            x,
-            5.0,
-        );
+        c.gutter_chevron(c.row.open(), x, (5.0, LABEL));
     }
-    c.label(
-        &m.label,
-        tint(st.title, slot::TEXT_DIM),
-        x + if foldable { 16.0 } else { 0.0 },
-        5.0,
-    );
+    c.label(&m.label, tint(st.title, slot::TEXT_DIM), x + LEVEL, 5.0);
     if foldable {
         c.hit(Rect::new(x - 4.0, 0.0, w + 8.0, HEAD), Hit::Fold);
     }
@@ -132,16 +127,17 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
         return y;
     }
     for fact in &m.facts {
-        let level = c.label(&fact.level, st.mono_dim, x + 16.0, y);
+        let level = c.label(&fact.level, st.mono_dim, x + LEVEL, y);
+        let indent = LEVEL + 8.0 + level.max(44.0);
         y += c.put(
             &fact.text,
             st.muted,
-            Point::new(x + 24.0 + level.max(44.0), y - 1.0),
-            Some(w - 24.0 - level.max(44.0)),
+            Point::new(x + indent, y - 1.0),
+            Some(w - indent),
         ) + 4.0;
     }
     if m.more > 0 {
-        c.label(&format!("+{} more", m.more), st.faint, x + 16.0, y);
+        c.label(&format!("+{} more", m.more), st.faint, x + LEVEL, y);
         y += 20.0;
     }
     y + 6.0
@@ -179,14 +175,9 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
     if foldable {
-        c.label(
-            chevron(c.row.open()),
-            tint(st.mono_dim, slots::FAINT),
-            x,
-            5.0,
-        );
+        c.gutter_chevron(c.row.open(), x, (5.0, LABEL));
     }
-    let mut at = x + 16.0;
+    let mut at = x + LEVEL;
     if t.state == ThinkingState::Live {
         c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 5.0);
         at += 15.0;

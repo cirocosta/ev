@@ -36,8 +36,9 @@ use crate::feed::search::Found;
 use crate::text::run;
 use crate::theme::{BUBBLE_LINE, CODE_LINE, Styles, slots};
 
-/// Space inside a user's bubble, left and right.
-const BUBBLE_PAD: f32 = 14.0;
+/// Space inside a user's bubble, left and right: the reading bleed, so
+/// the text lands on the column's edge and the box reaches past it.
+const BUBBLE_PAD: f32 = crate::theme::bleed::READING;
 /// How much of the column a prompt's bubble may take: the old viewer's
 /// `max_w(relative(0.9))`.
 const BUBBLE_REACH: f32 = 0.9;
@@ -48,10 +49,10 @@ const BUBBLE_TOP: f32 = 16.0;
 const BUBBLE_BOTTOM: f32 = 5.0;
 /// A bubble's corner radius, as the old viewer's `rounded_lg`.
 const BUBBLE_RADIUS: f32 = 8.0;
-/// Indentation of a nested list item: the old viewer's marker column.
-const LIST_INDENT: f32 = 22.0;
-/// The width of a list marker's column.
-const MARKER: f32 = 22.0;
+/// Indentation of a nested list item: one level.
+const LIST_INDENT: f32 = super::LEVEL;
+/// The width of a list marker's column: the marker hangs in the gutter.
+const MARKER: f32 = super::LEVEL;
 /// Half the old viewer's 10 points between two blocks of an answer: a
 /// block is a row here, and each row keeps half of the gap on each side.
 const GAP: f32 = 5.0;
@@ -62,7 +63,7 @@ const QUOTE_BAR: f32 = 2.0;
 const QUOTE_PAD: f32 = 12.0;
 /// Space inside a code block, above and below its text, and beside it.
 const CODE_PAD_Y: f32 = 8.0;
-const CODE_PAD_X: f32 = 12.0;
+const CODE_PAD_X: f32 = crate::theme::bleed::READING;
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
@@ -352,7 +353,7 @@ pub fn estimate(
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
-        width * BUBBLE_REACH - 2.0 * BUBBLE_PAD
+        width * BUBBLE_REACH - BUBBLE_PAD
     } else {
         width
     })
@@ -379,13 +380,13 @@ pub fn estimate(
             if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
         {
             if row.source() {
-                36.0 + lines_guess(&b.text, w - 24.0, 7.2) * CODE_LINE
+                36.0 + lines_guess(&b.text, w - CODE_PAD_X, 7.2) * CODE_LINE
             } else {
                 visual::estimate_svg(b, w)
             }
         }
         BlockKind::Code { first_line, .. } => {
-            let lines = lines_guess(&b.text, w - 24.0, 7.2);
+            let lines = lines_guess(&b.text, w - CODE_PAD_X, 7.2);
             lines * CODE_LINE
                 + if *first_line == 1 {
                     2.0 * (GAP + CODE_PAD_Y)
@@ -513,7 +514,9 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     };
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
     let reach = if bubble { c.w * BUBBLE_REACH } else { c.w };
-    let (x, w) = (c.left + inset, reach - 2.0 * inset);
+    // the text is on the column's edge and the bubble reaches one bleed
+    // beyond it; the box ends where its reach does
+    let (x, w) = (c.left, reach - inset);
     let base = base_style(&st, b.role);
     let top_edge = margin_top;
     // the old viewer keeps a prompt's blank line as a line of its own,
@@ -597,7 +600,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             Some((natural, 1)) if first && last => (natural + 2.0 * inset).min(reach),
             _ => reach,
         };
-        let rect = Rect::new(c.left, top_edge, width, bottom - top_edge);
+        let rect = Rect::new(c.left - inset, top_edge, width, bottom - top_edge);
         c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
     }
     c.flush();
@@ -678,20 +681,20 @@ fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut 
     let top_margin = if first && tinted { GAP } else { 0.0 };
     let header = if first { CODE_PAD_Y } else { 0.0 };
     let text = b.text.trim_end_matches('\n');
-    let origin = Point::new(body.x + CODE_PAD_X, body.y + top_margin + header);
+    let origin = Point::new(body.x, body.y + top_margin + header);
     let style = lined(tint(st.mono, slots::CODE_TEXT), CODE_LINE);
     let runs = match c.row.found() {
         Some(found) => super::mark(vec![run(text, style)], 0, found),
         None => vec![run(text, style)],
     };
-    let placed = c.put_runs((text, &runs), origin, Some(body.w - 2.0 * CODE_PAD_X), None);
+    let placed = c.put_runs((text, &runs), origin, Some(body.w - CODE_PAD_X), None);
     let h = placed.height;
     let bottom_pad = if last { CODE_PAD_Y } else { 0.0 };
     let box_h = header + h + bottom_pad;
     if tinted {
         // the box fits its longest line, up to the column
-        let w = (placed.lines.size.w + 2.0 * CODE_PAD_X).min(body.w);
-        let rect = Rect::new(body.x, body.y + top_margin, w, box_h);
+        let w = (placed.lines.size.w + 2.0 * CODE_PAD_X).min(body.w + CODE_PAD_X);
+        let rect = Rect::new(body.x - CODE_PAD_X, body.y + top_margin, w, box_h);
         c.block_bg_under(mark, rect, slots::CODE_BG, 8.0, (first, last));
     }
     top_margin + box_h + if last && tinted { GAP } else { 0.0 }

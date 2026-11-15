@@ -673,28 +673,35 @@ fn code_chunks_join_and_fit_their_text_with_no_language_label() {
 }
 
 #[test]
-fn a_call_is_a_24_point_line_with_svg_icons_under_the_activity_rule() {
+fn a_call_is_a_24_point_line_with_icons_in_the_gutter_of_its_level() {
     let bench = Bench::new();
     let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
     let painted = bench.paint(&nested, 780.0, 1.0);
     // the old `call_line` is 24 points, with no space around it in a group
     assert!((painted.height - 24.0).abs() < 0.01, "{}", painted.height);
-    // a chevron or a mark are vector icons: 12 and 14 points square
-    let sides: Vec<f32> = painted
+    // a chevron and a mark are vector icons of 10 and 12 points that hang
+    // in the 24 point gutter of the call's level, one level (24) in from
+    // the column's edge (48) for a call in a group
+    let icons: Vec<(f32, f32)> = painted
         .fore
         .iter()
-        .filter(|i| i.glyph_slot().is_some() && i.rect().w >= 12.0 && i.rect().w <= 14.0)
-        .map(|i| i.rect().w)
+        .filter(|i| i.glyph_slot().is_some() && i.rect().w <= 12.0)
+        .map(|i| (i.rect().x, i.rect().w))
         .collect();
-    assert!(sides.contains(&14.0), "the tool's mark: {sides:?}");
-    // the rule of the activity hangs from the column's left edge, and the
-    // line starts 20 points per level in
-    let rule = painted
-        .back
-        .iter()
-        .find(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h > 20.0)
-        .expect("the activity's rule");
-    assert!((rule.rect().x - 48.0).abs() < 0.01, "{:?}", rule.rect());
+    assert!(
+        icons.contains(&(48.0 + 24.0, 10.0)),
+        "the chevron: {icons:?}"
+    );
+    assert!(
+        icons.contains(&(48.0 + 24.0 + 10.0, 12.0)),
+        "the mark: {icons:?}"
+    );
+    // no rule hangs beside the rows: the indentation carries the structure
+    assert!(
+        painted.back.iter().all(|q| q.rect().w > 2.0),
+        "{:?}",
+        painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
     let top = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 1 && !r.open());
     // a lone call has the old gaps to the prose around it: 13 above, 19 below
     assert!((bench.paint(&top, 780.0, 1.0).height - (13.0 + 24.0 + 19.0)).abs() < 0.01);
@@ -747,21 +754,14 @@ fn a_long_result_offers_the_full_output_and_joined_chunks_have_one_block() {
 }
 
 #[test]
-fn a_result_has_a_left_rule_and_no_fill() {
+fn a_result_has_no_rule_and_no_fill() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::Output(o) if o.preview && o.lines >= 15));
     let painted = bench.paint(&row, 780.0, 1.0);
     assert!(
-        painted
-            .back
-            .iter()
-            .any(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h > 20.0),
-        "the rule: {:?}",
+        painted.back.is_empty(),
+        "no rule and no filled block: {:?}",
         painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
-    );
-    assert!(
-        painted.back.iter().all(|q| q.rect().w < 2.0),
-        "nothing but the rule: no filled block"
     );
 }
 
@@ -912,7 +912,7 @@ fn a_group_header_shows_its_label_failures_and_folds() {
 }
 
 #[test]
-fn nested_rows_indent_and_carry_an_indent_guide() {
+fn nested_rows_indent_one_level_and_carry_no_guide() {
     let bench = Bench::new();
     let nested = find(|r| r.nesting() >= 2 && matches!(r.body(), RowBody::Tool(_)));
     let top = find(|r| r.nesting() == 1 && matches!(r.body(), RowBody::Tool(_)));
@@ -925,7 +925,7 @@ fn nested_rows_indent_and_carry_an_indent_guide() {
             .iter()
             .any(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h >= p.height - 0.5)
     };
-    assert!(guide(&a) && !guide(&b));
+    assert!(!guide(&a) && !guide(&b));
     let x = |p: &Painted| {
         p.chunk
             .texts()
@@ -2068,7 +2068,7 @@ fn the_closing_note_is_text_set_into_a_rule() {
     let painted = bench.paint(&note, 780.0, 1.0);
     assert!(painted.has_text("Session closed"));
     assert!(!painted.has_text("\u{25A0}"), "no square before the words");
-    // two hairlines in the column: a 24 point stub, then the rest
+    // two hairlines in the column: a 16 point stub, then the rest
     let mut lines: Vec<_> = painted
         .back
         .iter()
@@ -2078,9 +2078,9 @@ fn the_closing_note_is_text_set_into_a_rule() {
         .collect();
     lines.sort_by(|a, b| a.x.total_cmp(&b.x));
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!((lines[0].w - 24.0).abs() < 0.01, "{lines:?}");
-    // the words sit 8 points in from the stub, the rest of the rule
-    // after them fills the column
+    assert!((lines[0].w - 16.0).abs() < 0.01, "{lines:?}");
+    // the words sit 8 points in from the stub, so they start on the
+    // 24 point edge; the rest of the rule after them fills the column
     assert!(lines[1].x > lines[0].x + lines[0].w + 8.0, "{lines:?}");
     assert!(lines[1].w > 100.0, "{lines:?}");
 }
