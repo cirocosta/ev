@@ -279,6 +279,47 @@ impl Rig {
     }
 }
 
+/// A finished session of one turn for each `(prompt, answer)`: what the
+/// fixture source replays.
+pub fn journal(turns: &[(&str, &str)]) -> String {
+    let head = serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}});
+    format!("{head}\n{}", more_turns(0, turns))
+}
+
+/// The events of `turns` that follow the first `done` turns of a
+/// [`journal`].
+pub fn more_turns(done: usize, turns: &[(&str, &str)]) -> String {
+    use serde_json::json;
+    let mut lines = Vec::new();
+    let mut seq = 1 + 5 * done;
+    for (n, (prompt, answer)) in turns.iter().enumerate() {
+        let n = done + n;
+        let (input, turn) = (format!("i{n}"), format!("t{n}"));
+        let mut push = |kind: &str, body: serde_json::Value| {
+            seq += 1;
+            let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            lines.push(line.to_string());
+        };
+        push(
+            "input",
+            json!({"id": input, "text": prompt, "mode": "queue"}),
+        );
+        push("turn.start", json!({"id": turn}));
+        push(
+            "message",
+            json!({"role": "user", "text": prompt, "input": input}),
+        );
+        push("message", json!({"role": "assistant", "text": answer}));
+        push(
+            "turn.end",
+            json!({"id": turn, "status": "done", "usage": {"input_tokens": 10, "output_tokens": 5}}),
+        );
+    }
+    lines.join("\n")
+}
+
 /// The key of session `n` of the rig's firehose.
 pub fn key_of(rig: &Rig, n: usize) -> SessionKey {
     rig.firehose.key(n).expect("session").clone()
@@ -313,6 +354,8 @@ pub struct Fixture {
     pub controller: String,
     /// While set, commands wait before they are answered.
     pub hold: Arc<std::sync::atomic::AtomicBool>,
+    /// Events the server records after the replay: `Bus::append` fills it.
+    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
 }
 
 impl Fixture {
@@ -327,6 +370,7 @@ impl Fixture {
             refusals: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
+            later: Arc::default(),
         }
     }
 }
@@ -341,6 +385,7 @@ impl ev_live::Source for Fixture {
     ) -> ev_live::BoxFuture<'static, ()> {
         let events = self.events.clone();
         let controller = self.controller.clone();
+        let later = Arc::clone(&self.later);
         Box::pin(async move {
             let mut signals = vec![ev_live::Signal::Connected];
             signals.extend(
@@ -354,7 +399,21 @@ impl ev_live::Source for Fixture {
             .expect("live");
             signals.push(ev_live::Signal::Event(Box::new(live)));
             let _ = out.send(ev_live::Batch::now(signals)).await;
-            cancel.cancelled().await;
+            // what the server records from now on
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
+                if !more.is_empty() {
+                    let signals = more
+                        .into_iter()
+                        .map(|e| ev_live::Signal::Event(Box::new(e)))
+                        .collect();
+                    let _ = out.send(ev_live::Batch::now(signals)).await;
+                }
+            }
         })
     }
 
@@ -391,9 +450,18 @@ pub struct Bus {
     pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
 }
 
 impl Bus {
+    /// Has the server record `lines` (one event of JSON each) now.
+    pub fn append(&self, lines: &str) {
+        let events = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("an event"));
+        self.later.lock().expect("later").extend(events);
+    }
+
     /// The commands received so far.
     pub fn sent(&self) -> Vec<ev_live::Command> {
         self.commands.lock().expect("commands").clone()
@@ -436,6 +504,7 @@ impl Rig {
             hold: Arc::clone(&fixture.hold),
             commands: Arc::clone(&fixture.commands),
             refusals: Arc::clone(&fixture.refusals),
+            later: Arc::clone(&fixture.later),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.open = vec![SessionKey::new("alpha", "fixture")];

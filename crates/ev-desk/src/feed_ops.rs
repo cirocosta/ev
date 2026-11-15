@@ -35,6 +35,13 @@ impl Desk {
                 let head = tab.data.head_of_chunks(index);
                 self.toggle_fold(head);
             }
+            Hit::Clip => {
+                // the control sits on the cut row (closed) or on the last
+                // row (open): both answer for the message's cut row
+                if let Some(cut) = tab.data.cut_row(index) {
+                    self.toggle_fold(cut);
+                }
+            }
             Hit::Link(span) => {
                 if let RowBody::Text(block) = &*row.body
                     && let Some(url) = block

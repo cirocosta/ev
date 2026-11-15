@@ -1,0 +1,192 @@
+//! Which messages of the feed are cut, and where.
+//!
+//! A prompt's cut follows from its text, so it is made when its rows
+//! arrive ([`FeedTab::recut`]). An answer's cut follows from heights, so
+//! it is made after a paint that laid out rows of the answer
+//! ([`FeedTab::judge_answers`]); the latest answer is never cut, and an
+//! answer that was the latest while the reader was here stays open (the
+//! reader may be in the middle of it) with its "View less" control.
+//!
+//! A cut is the surface's fold on the message's cut row, with the rows
+//! after it one level deeper (see `clip`); both go through one
+//! `set_rows` and one `mirror`, so the surface and the records agree.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use ev_live::Status;
+use ev_live::row::model::Role;
+use ev_ui::surface::Change;
+
+use super::FeedTab;
+use crate::feed::clip::{Clip, Clips};
+use crate::feed::paint::message::{self, SCAN};
+
+/// The most answers laid out in one frame that are judged.
+const JUDGE_PER_FRAME: usize = 12;
+
+/// The merged ranges of the indices in `changed`, which come in order.
+fn ranges(changed: &[usize]) -> Vec<Change> {
+    let mut out: Vec<Change> = Vec::new();
+    for &at in changed {
+        match out.last_mut() {
+            Some(last) if last.new.end == at => {
+                last.new.end += 1;
+                last.old.end += 1;
+            }
+            _ => out.push(Change {
+                old: at..at + 1,
+                new: at..at + 1,
+            }),
+        }
+    }
+    out
+}
+
+impl FeedTab {
+    /// Makes the cuts that follow from the text of the messages among
+    /// the rows `touched` (indices of the snapshot shown): a prompt is
+    /// cut by its lines, and an answer that changed is no longer judged
+    /// until it is laid out again.
+    pub(super) fn recut(&mut self, touched: &[Range<usize>]) {
+        let mut want: Vec<(usize, u64, Option<Clip>)> = Vec::new();
+        for range in touched {
+            let mut at = range.start;
+            while at < range.end.min(self.list.rows().len()) {
+                let Some((message, role)) = message::message_at(self.list.rows(), at) else {
+                    at += 1;
+                    continue;
+                };
+                at = message.end;
+                let entries = if role == Role::User {
+                    message::prompt_clips(self.list.rows(), message.clone())
+                } else {
+                    // the cut of an answer comes from heights: start over
+                    // when its rows changed
+                    let ids: Vec<u64> = self
+                        .list
+                        .rows()
+                        .range(message.clone())
+                        .map(|r| r.id.0)
+                        .collect();
+                    for id in &ids {
+                        self.judged.remove(id);
+                    }
+                    message::answer_clips(&ids, None, false)
+                };
+                for (offset, (id, clip)) in entries.into_iter().enumerate() {
+                    if self.list.clips().get(id).copied() != clip {
+                        want.push((message.start + offset, id, clip));
+                    }
+                }
+            }
+        }
+        self.apply_clips(&want);
+    }
+
+    /// Cuts the answers that rows in view belong to, from the heights the
+    /// surface has for them. Returns whether it changed anything.
+    pub(super) fn judge_answers(&mut self, width: f32) -> bool {
+        let Some(layout) = self.view.layout() else {
+            return false;
+        };
+        // heights of rows still waiting for a prepare are guesses
+        if layout.placeholders > 0 || layout.needs_frame {
+            return false;
+        }
+        let view = layout.rows_in_view.clone();
+        let width = width.to_bits();
+        let mut want: Vec<(usize, u64, Option<Clip>)> = Vec::new();
+        let mut judged = 0;
+        let mut at = view.start;
+        while at < view.end.min(self.list.rows().len()) && judged < JUDGE_PER_FRAME {
+            let Some(row) = self.list.rows().get(at) else {
+                break;
+            };
+            let id = row.id.0;
+            if message::role_of(&row.body) != Some(Role::Answer)
+                || self.judged.get(&id) == Some(&width)
+            {
+                at += 1;
+                continue;
+            }
+            let Some((message, _)) = message::message_at(self.list.rows(), at) else {
+                at += 1;
+                continue;
+            };
+            let ids: Vec<u64> = self
+                .list
+                .rows()
+                .range(message.clone())
+                .map(|r| r.id.0)
+                .collect();
+            let head = ids[0];
+            let surface = self.view.surface();
+            let cut = if Some(head) == self.latest {
+                None
+            } else {
+                message::answer_cut(
+                    ids.iter()
+                        .take(SCAN)
+                        .map(|&id| surface.row_rect(id).map_or(0.0, |r| r.h)),
+                )
+            };
+            let entries = message::answer_clips(&ids, cut, self.sticky.contains(&head));
+            for (offset, (id, clip)) in entries.into_iter().enumerate() {
+                self.judged.insert(id, width);
+                if self.list.clips().get(id).copied() != clip {
+                    want.push((message.start + offset, id, clip));
+                }
+            }
+            judged += 1;
+            at = message.end;
+        }
+        !want.is_empty() && {
+            self.apply_clips(&want);
+            true
+        }
+    }
+
+    /// Notes which answer is the latest.
+    pub(super) fn track_latest(&mut self) {
+        let rows = self.list.rows();
+        let latest = (0..rows.len())
+            .rev()
+            .take(SCAN)
+            .find(|&at| {
+                rows.get(at)
+                    .is_some_and(|r| message::role_of(&r.body) == Some(Role::Answer))
+            })
+            .and_then(|at| message::message_at(rows, at))
+            .and_then(|(message, _)| rows.get(message.start).map(|r| r.id.0));
+        if latest == self.latest {
+            return;
+        }
+        // an answer the reader was reading stays as it is while they are
+        // here: it is judged again, and kept open
+        if let Some(previous) = self.latest.filter(|_| self.snap.status == Status::Live) {
+            self.sticky.insert(previous);
+        }
+        self.judged.clear();
+        self.latest = latest;
+    }
+
+    /// Sets the clips of the rows in `want` (index, id, clip) and tells
+    /// the surface.
+    fn apply_clips(&mut self, want: &[(usize, u64, Option<Clip>)]) {
+        if want.is_empty() {
+            return;
+        }
+        let mut clips: Clips = (**self.list.clips()).clone();
+        for &(_, id, clip) in want {
+            clips.set(id, clip);
+        }
+        self.list = self.list.with_clips(Arc::new(clips));
+        let indices: Vec<usize> = want.iter().map(|w| w.0).collect();
+        let changes = ranges(&indices);
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &changes);
+        self.mirror(&changes);
+    }
+}

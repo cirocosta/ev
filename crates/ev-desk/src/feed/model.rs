@@ -27,6 +27,8 @@ use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
 
+use super::clip::{Clip, ClipKind, Clips};
+
 /// Lines of an output chunk that can be followed by another: the
 /// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
 const FULL_PREVIEW: u32 = 15;
@@ -116,6 +118,7 @@ pub struct FeedRow {
     default: Fold,
     prev_user: bool,
     next: Next,
+    clip: Option<Clip>,
 }
 
 impl FeedRow {
@@ -160,16 +163,45 @@ impl FeedRow {
         self.next
     }
 
+    /// The row's place in a cut message, when it is in one.
+    pub fn clip(&self) -> Option<&Clip> {
+        self.clip.as_ref()
+    }
+
+    /// The id the reader's fold of this row is keyed by: the row's own,
+    /// except for the cut row of a message, which answers for the
+    /// message's first row.
+    pub fn fold_key(&self) -> u64 {
+        match &self.clip {
+            Some(clip) if matches!(clip.kind, ClipKind::Cut { .. }) => clip.head,
+            _ => self.row.id.0,
+        }
+    }
+
     /// A row built outside a list, for painters' tests.
     pub fn standalone(row: LiveRow, open: bool, prev_user: bool, next: Next) -> Self {
-        let default = default_fold(&row, next, false);
+        let default = default_fold(&row, next, false, None);
         Self {
             row,
             open,
             default,
             prev_user,
             next,
+            clip: None,
         }
+    }
+
+    /// A row in a cut message, for painters' tests.
+    #[must_use]
+    pub fn clipped(mut self, clip: Clip, open: bool) -> Self {
+        self.default = if matches!(clip.kind, ClipKind::Cut { .. }) {
+            Fold::Closed
+        } else {
+            Fold::None
+        };
+        self.open = open;
+        self.clip = Some(clip);
+        self
     }
 }
 
@@ -181,8 +213,16 @@ impl FeedRow {
 /// and the first chunk of a result that goes on defaults to closed
 /// (closed hides the chunks after it). When the model carries both
 /// defaults of a group this is where to read them.
-pub fn default_fold(row: &LiveRow, next: Next, compact: bool) -> Fold {
+pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip>) -> Fold {
     match &*row.body {
+        // the cut row of a message folds the tail that follows it
+        _ if clip.is_some_and(|c| matches!(c.kind, ClipKind::Cut { .. })) => {
+            if clip.is_some_and(|c| c.open_by_default) {
+                Fold::Open
+            } else {
+                Fold::Closed
+            }
+        }
         RowBody::Group(_) if row.fold != Fold::None => {
             if compact {
                 Fold::Closed
@@ -213,19 +253,48 @@ impl Row for FeedRow {
 
     fn rev(&self) -> u32 {
         // the data plane raises `rev` whenever a body changes; the fold
-        // state and the chunks ahead are more bits of what the painter
-        // draws
-        self.row.rev.wrapping_mul(32)
+        // state, the chunks ahead and the cut are more bits of what the
+        // painter draws
+        let rev = self.row.rev.wrapping_mul(32)
             | u32::from(self.open)
             | (u32::from(self.prev_user) << 1)
-            | ((self.next as u32) << 2)
+            | ((self.next as u32) << 2);
+        match &self.clip {
+            None => rev,
+            Some(clip) => {
+                let (kind, lines, hidden) = match clip.kind {
+                    ClipKind::Cut { lines, hidden } => (1u32, lines, hidden),
+                    ClipKind::Tail => (2, 0, 0),
+                };
+                let bits =
+                    kind | (u32::from(clip.last) << 2) | (u32::from(clip.open_by_default) << 3);
+                rev.wrapping_mul(0x9E37_79B1)
+                    ^ bits.wrapping_mul(0x85EB_CA6B)
+                    ^ lines.wrapping_mul(0xC2B2_AE35)
+                    ^ hidden.rotate_left(13)
+            }
+        }
     }
 
     fn depth(&self) -> u8 {
+        let tail = matches!(&self.clip, Some(c) if c.kind == ClipKind::Tail);
         self.row
             .depth
-            .saturating_add(u8::from(hidden_chunk(&self.row.body)))
+            .saturating_add(u8::from(hidden_chunk(&self.row.body) || tail))
     }
+}
+
+/// The fold of a row, as the surface and the reader's record see it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FoldAt {
+    /// The row the surface folds.
+    pub id: u64,
+    /// What the reader's choice is keyed by (see [`FeedRow::fold_key`]).
+    pub key: u64,
+    /// What the row folds to by default.
+    pub default: Fold,
+    /// Whether it is open under the reader's folds.
+    pub open: bool,
 }
 
 /// A session's rows and the folds of the reader.
@@ -235,6 +304,8 @@ pub struct FeedList {
     folds: Arc<Folds>,
     /// The viewer-wide Compact setting: groups default to closed.
     compact: bool,
+    /// The messages that are cut.
+    clips: Arc<Clips>,
 }
 
 impl FeedList {
@@ -244,6 +315,7 @@ impl FeedList {
             rows,
             folds,
             compact: false,
+            clips: Arc::default(),
         }
     }
 
@@ -252,18 +324,30 @@ impl FeedList {
     pub fn with_rows(&self, rows: Tree<LiveRow>) -> Self {
         Self {
             rows,
-            folds: Arc::clone(&self.folds),
-            compact: self.compact,
+            ..self.clone()
         }
+    }
+
+    /// The same rows with other messages cut.
+    #[must_use]
+    pub fn with_clips(&self, clips: Arc<Clips>) -> Self {
+        Self {
+            clips,
+            ..self.clone()
+        }
+    }
+
+    /// The messages that are cut.
+    pub fn clips(&self) -> &Arc<Clips> {
+        &self.clips
     }
 
     /// The same rows and folds under another Compact setting.
     #[must_use]
     pub fn with_compact(&self, compact: bool) -> Self {
         Self {
-            rows: self.rows.clone(),
-            folds: Arc::clone(&self.folds),
             compact,
+            ..self.clone()
         }
     }
 
@@ -286,9 +370,8 @@ impl FeedList {
     #[must_use]
     pub fn with_folds(&self, folds: Folds) -> Self {
         Self {
-            rows: self.rows.clone(),
             folds: Arc::new(folds),
-            compact: self.compact,
+            ..self.clone()
         }
     }
 
@@ -304,32 +387,77 @@ impl FeedList {
         } else {
             (Some(first), around.next()?)
         };
-        let next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
-        let default = default_fold(row, next, self.compact);
+        let mut next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
+        let clip = self.clips.get(row.id.0).copied();
+        let default = default_fold(row, next, self.compact, clip.as_ref());
+        // a row of a cut message is open when the message is
+        let open = match &clip {
+            Some(c) => self.folds.is_open(c.head, c.default()),
+            None => self.folds.is_open(row.id.0, default),
+        };
+        // a cut row that is closed ends its message: its bubble closes
+        if matches!(&clip, Some(c) if matches!(c.kind, ClipKind::Cut { .. })) && !open {
+            next = Next::Other;
+        }
         Some(FeedRow {
-            open: self.folds.is_open(row.id.0, default),
+            open,
             default,
             prev_user: prev.is_some_and(|p| Next::of(&p.body) == Next::User),
             next,
+            clip,
             row: row.clone(),
         })
     }
 
-    /// The default fold of the row at `index`.
-    pub fn default_at(&self, index: usize) -> Option<(u64, Fold)> {
+    /// The rows a click on the row at `index` changes: the row, and for
+    /// the cut row of a message the rest of the message, whose last row
+    /// carries "Show less" while it is open.
+    pub fn span_at(&self, index: usize) -> std::ops::Range<usize> {
+        let mut end = index + 1;
+        let cut = self
+            .rows
+            .get(index)
+            .and_then(|r| self.clips.get(r.id.0))
+            .is_some_and(|c| matches!(c.kind, ClipKind::Cut { .. }));
+        while cut
+            && self
+                .rows
+                .get(end)
+                .and_then(|r| self.clips.get(r.id.0))
+                .is_some_and(|c| c.kind == ClipKind::Tail)
+        {
+            end += 1;
+        }
+        index..end
+    }
+
+    /// The index of the cut row of the message the row at `index` is in,
+    /// when it is in a cut message.
+    pub fn cut_of(&self, index: usize) -> Option<usize> {
+        let mut at = index;
+        loop {
+            let clip = self.clips.get(self.rows.get(at)?.id.0)?;
+            match clip.kind {
+                ClipKind::Cut { .. } => return Some(at),
+                ClipKind::Tail => at = at.checked_sub(1)?,
+            }
+        }
+    }
+
+    /// The fold of the row at `index`, when it can fold.
+    pub fn fold_at(&self, index: usize) -> Option<FoldAt> {
         let row = self.feed_row(index)?;
-        Some((row.row_id(), row.default))
+        (row.default != Fold::None).then(|| FoldAt {
+            id: row.row_id(),
+            key: row.fold_key(),
+            default: row.default,
+            open: row.open,
+        })
     }
 
-    /// Whether the row is open under the reader's folds.
-    pub fn is_open(&self, id: u64, default: Fold) -> bool {
-        self.folds.is_open(id, default)
-    }
-
-    /// The row at `index` when it can fold: its id and default.
-    pub fn foldable_at(&self, index: usize) -> Option<(u64, Fold)> {
-        self.default_at(index)
-            .filter(|&(_, fold)| fold != Fold::None)
+    /// Whether the key is open under the reader's folds.
+    pub fn is_open(&self, key: u64, default: Fold) -> bool {
+        self.folds.is_open(key, default)
     }
 }
 

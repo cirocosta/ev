@@ -7,6 +7,7 @@
 //! | [`tool`] | `Tool`, `Child` |
 //! | [`detail`] | `Output`, `Diff`, `Tests`, `TestFile`, `TestCase` |
 //! | [`group`] | `Group` |
+//! | [`message`] | The rows of one prompt or answer together |
 //! | [`ask`] | `Approval`, `Question`, `Plan` |
 //! | [`note`] | `Note`, `Memory`, `Setup`, `Thinking` |
 //!
@@ -31,6 +32,7 @@ pub mod ask;
 pub mod detail;
 pub mod fmt;
 pub mod group;
+pub mod message;
 pub mod note;
 pub mod text;
 pub mod tool;

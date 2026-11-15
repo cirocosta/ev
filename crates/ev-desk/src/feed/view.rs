@@ -27,16 +27,18 @@
 use std::sync::Arc;
 
 use ev_live::row::model::Role;
-use ev_live::{Fold, Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
+use ev_live::{Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
 use crate::theme::Styles;
+
+mod cuts;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
@@ -68,6 +70,14 @@ pub struct FeedTab {
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
     restore: Option<Anchor>,
+    /// The first row of the latest answer: never cut.
+    latest: Option<u64>,
+    /// First rows of answers that were the latest while the reader was
+    /// here: they start open.
+    sticky: FxHashSet<u64>,
+    /// The answers' rows that were judged, with the width they were
+    /// judged at.
+    judged: FxHashMap<u64, u32>,
     /// Folds of groups that the records kept from the other Compact
     /// setting: each is dropped when its row arrives.
     stale: FxHashSet<u64>,
@@ -154,6 +164,9 @@ impl FeedTab {
                 .anchor
                 .map(|(id, offset)| Anchor::Row { id, offset }),
             stale,
+            latest: None,
+            sticky: FxHashSet::default(),
+            judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
             draft: restore.draft.clone(),
@@ -169,6 +182,9 @@ impl FeedTab {
             new: 0..tab.list.rows().len(),
         }];
         tab.mirror(&all);
+        tab.track_latest();
+        let all = tab.list.rows().len();
+        tab.recut(std::slice::from_ref(&(0..all)));
         // nothing is on screen yet: the surface lays out at its first
         // paint, and the tab's first frame is asked for by whoever opens it
         tab.settle_restore(&mut NoFrame);
@@ -183,13 +199,18 @@ impl FeedTab {
         for change in changes {
             // a diff's first chunk depends on the row after it
             for index in change.new.start.saturating_sub(1)..change.new.end {
-                let Some((id, default)) = self.list.default_at(index) else {
+                let Some(fold) = self.list.fold_at(index) else {
+                    // a row that cannot fold (any more) hides nothing
+                    if let Some(row) = self.list.rows().get(index)
+                        && self.view.surface().is_folded(row.id.0)
+                    {
+                        self.view.surface_mut().set_folded(row.id.0, false);
+                    }
                     continue;
                 };
-                let folded = default != Fold::None && !self.list.is_open(id, default);
                 let surface = self.view.surface_mut();
-                if surface.is_folded(id) != folded {
-                    surface.set_folded(id, folded);
+                if surface.is_folded(fold.id) == fold.open {
+                    surface.set_folded(fold.id, !fold.open);
                 }
             }
         }
@@ -289,6 +310,9 @@ impl FeedTab {
                 .set_rows(self.list.clone(), &self.changes);
             let changes = std::mem::take(&mut self.changes);
             self.mirror(&changes);
+            self.track_latest();
+            let touched: Vec<_> = changes.iter().map(|c| c.new.clone()).collect();
+            self.recut(&touched);
             self.changes = changes;
         }
         self.glance_title = Arc::clone(&next.title);
@@ -421,7 +445,8 @@ impl FeedTab {
                 surface.scroll_to(anchor);
             }
         }
-        changed
+        // answers that were laid out may be taller than their preview
+        self.judge_answers(view.w) || changed
     }
 
     /// The scroll anchor, for the records: the recorded one while it
@@ -458,9 +483,7 @@ impl FeedTab {
             };
             if row.depth < depth {
                 depth = row.depth;
-                if let Some((rid, default)) = self.list.foldable_at(at)
-                    && !self.list.is_open(rid, default)
-                {
+                if self.list.fold_at(at).is_some_and(|f| !f.open) {
                     self.toggle(at);
                 }
             }
@@ -471,6 +494,16 @@ impl FeedTab {
     /// The row at `index` of the snapshot the view shows.
     pub fn row(&self, index: usize) -> Option<ev_live::Row> {
         self.list.rows().get(index).cloned()
+    }
+
+    /// The row's place in a cut message, if it is in one.
+    pub fn clip_of(&self, id: u64) -> Option<super::clip::Clip> {
+        self.list.clips().get(id).copied()
+    }
+
+    /// The index of the cut row of the message the row at `index` is in.
+    pub fn cut_row(&self, index: usize) -> Option<usize> {
+        self.list.cut_of(index)
     }
 
     /// The index of the first chunk of the result the chunk at `index`
@@ -489,10 +522,20 @@ impl FeedTab {
         at
     }
 
+    /// The message the row at `index` is in: its rows and its role.
+    pub fn message(&self, index: usize) -> Option<(std::ops::Range<usize>, Role)> {
+        super::paint::message::message_at(self.list.rows(), index)
+    }
+
+    /// What copying the message of `range` puts on the clipboard.
+    pub fn message_source(&self, range: std::ops::Range<usize>, role: Role) -> String {
+        super::paint::message::source(self.list.rows(), range, role)
+    }
+
     /// Whether the row at `index` is an activity group that is closed.
     pub fn is_closed_group(&self, index: usize) -> bool {
-        self.list.foldable_at(index).is_some_and(|(id, default)| {
-            !self.list.is_open(id, default)
+        self.list.fold_at(index).is_some_and(|fold| {
+            !fold.open
                 && self
                     .list
                     .rows()
@@ -553,15 +596,22 @@ impl FeedTab {
     /// Toggles the fold of the row at `index` when it can fold; returns
     /// the row's id and whether it is open now.
     pub fn toggle(&mut self, index: usize) -> Option<(u64, bool)> {
-        let (id, default) = self.list.foldable_at(index)?;
-        let open = !self.list.is_open(id, default);
-        let folds = self.list.folds().with(id, default, open)?;
+        let fold = self.list.fold_at(index)?;
+        let open = !fold.open;
+        let folds = self.list.folds().with(fold.key, fold.default, open)?;
         self.list = self.list.with_folds(folds);
         let surface = self.view.surface_mut();
         // the row draws again (its chevron), the rows under it come or go
-        surface.set_rows(self.list.clone(), &[one(index)]);
-        surface.set_folded(id, !open);
-        Some((id, open))
+        let span = self.list.span_at(index);
+        surface.set_rows(
+            self.list.clone(),
+            &[Change {
+                old: span.clone(),
+                new: span,
+            }],
+        );
+        surface.set_folded(fold.id, !open);
+        Some((fold.key, open))
     }
 
     /// Rewrites the tab's title from the one the snapshot gave, when that

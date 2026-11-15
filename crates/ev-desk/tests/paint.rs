@@ -750,3 +750,98 @@ fn the_same_row_at_the_same_width_is_the_same_chunk() {
     let list = fixtures().remove(0).1;
     let _ = opened(&list, &row);
 }
+
+/// `list` with the rows of `cuts` (id, kind) cut, all of one message
+/// that starts at row 1; the last of them is the message's last.
+fn cut(list: &FeedList, cuts: &[(u64, ev_desk::feed::clip::ClipKind)]) -> FeedList {
+    let mut clips = ev_desk::feed::clip::Clips::default();
+    for (n, &(id, kind)) in cuts.iter().enumerate() {
+        clips.set(
+            id,
+            Some(ev_desk::feed::clip::Clip {
+                kind,
+                head: 1,
+                last: n + 1 == cuts.len(),
+                open_by_default: false,
+            }),
+        );
+    }
+    list.with_clips(Arc::new(clips))
+}
+
+#[test]
+fn a_cut_prompt_paints_six_lines_and_show_more_and_an_open_one_ends_with_show_less() {
+    use ev_desk::feed::clip::ClipKind;
+    let bench = Bench::new();
+    let text = (1..=12)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let blocks = ev_live::row::internals::plain(&text, Role::User).blocks;
+    assert_eq!(blocks.len(), 1);
+    let list = cut(
+        &list_of(blocks),
+        &[(
+            1,
+            ClipKind::Cut {
+                lines: 6,
+                hidden: 6,
+            },
+        )],
+    );
+    let closed = bench.paint(&list.get(0).expect("row"), 780.0, 1.0);
+    assert!(closed.has_text("line 6"), "{:?}", closed.texts());
+    assert!(
+        !closed.has_text("line 7"),
+        "only the first 6 lines: {:?}",
+        closed.texts()
+    );
+    assert!(
+        closed.has_text("Show more (6 lines)"),
+        "{:?}",
+        closed.texts()
+    );
+    assert!(closed.can_hit(Hit::Clip));
+    let mut folds = Folds::default();
+    folds.expanded.insert(1);
+    let open = bench.paint(&list.with_folds(folds).get(0).expect("row"), 780.0, 1.0);
+    assert!(open.has_text("line 12"), "{:?}", open.texts());
+    assert!(open.has_text("Show less") && !open.has_text("Show more"));
+    assert!(open.can_hit(Hit::Clip));
+    assert!(open.height > closed.height, "the whole prompt is taller");
+}
+
+#[test]
+fn a_cut_answer_says_view_more_under_the_cut_row_and_view_less_under_the_last() {
+    use ev_desk::feed::clip::ClipKind;
+    let bench = Bench::new();
+    let list = markdown("one\n\ntwo\n\nthree", Role::Answer);
+    assert_eq!(list.len(), 3);
+    let list = cut(
+        &list,
+        &[
+            (
+                2,
+                ClipKind::Cut {
+                    lines: u32::MAX,
+                    hidden: 0,
+                },
+            ),
+            (3, ClipKind::Tail),
+        ],
+    );
+    let closed = bench.paint(&list.get(1).expect("row"), 780.0, 1.0);
+    assert!(closed.has_text("View more"), "{:?}", closed.texts());
+    assert!(closed.can_hit(Hit::Clip));
+    let mut folds = Folds::default();
+    folds.expanded.insert(1);
+    let open = list.with_folds(folds);
+    let cut_row = bench.paint(&open.get(1).expect("row"), 780.0, 1.0);
+    assert!(
+        !cut_row.has_text("View") && !cut_row.can_hit(Hit::Clip),
+        "not the last row"
+    );
+    let tail = bench.paint(&open.get(2).expect("row"), 780.0, 1.0);
+    assert!(tail.has_text("View less"), "{:?}", tail.texts());
+    assert!(tail.can_hit(Hit::Clip));
+}
