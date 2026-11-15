@@ -15,6 +15,14 @@
 //! that text. `Published` keeps what was sent, by offsets, so the next
 //! frame can tell that nothing changed without building a string.
 //!
+//! A masked field tells the host bullets and no text: one bullet per
+//! grapheme cluster of the same window, and the selection and the
+//! offsets of `Compose` and `CommitReplacing` count those bullets (one
+//! UTF-16 unit each). A range of bullets maps back to the cluster
+//! boundaries of the real text (`bullet_to_byte`), so a replacement the
+//! host names edits the bytes the reader sees marked. Marked text is
+//! published as bullets too.
+//!
 //! The offsets the host sends refer to the text of the last description.
 //! When the content has changed since (earlier events of the same frame),
 //! they are read against the current text, which is right for text under
@@ -25,6 +33,7 @@ use std::ops::Range;
 use ev_draw::geom::Rect;
 use ev_draw::text::Affinity;
 use ev_host::{TextEvent, TextInput};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::edit::{Edit, Kind};
 use super::{Cx, Published, TextFieldState};
@@ -59,6 +68,22 @@ pub(super) fn utf16_to_byte(text: &str, at: usize) -> usize {
         units += c.len_utf16();
     }
     text.len()
+}
+
+/// The byte offset of the start of cluster `at` in `text`; the end of the
+/// text past the last cluster.
+pub(super) fn bullet_to_byte(text: &str, at: usize) -> usize {
+    text.grapheme_indices(true)
+        .nth(at)
+        .map_or(text.len(), |(i, _)| i)
+}
+
+/// The number of clusters before byte offset `at` of `text`: the offset
+/// of that place in the bullets a masked field publishes.
+pub(super) fn byte_to_bullet(text: &str, at: usize) -> usize {
+    text.grapheme_indices(true)
+        .take_while(|&(i, _)| i < at)
+        .count()
 }
 
 /// The UTF-16 offset of byte offset `at` in `text`.
@@ -106,8 +131,15 @@ impl TextFieldState {
             _ => (self.buf.text.as_str(), 0),
         };
         let (from, to) = (from.min(to), from.max(to));
-        let lo = (base + utf16_to_byte(text, from)).min(self.buf.len());
-        let hi = (base + utf16_to_byte(text, to)).min(self.buf.len());
+        let to_byte = |at: usize| {
+            if self.masked {
+                bullet_to_byte(text, at)
+            } else {
+                utf16_to_byte(text, at)
+            }
+        };
+        let lo = (base + to_byte(from)).min(self.buf.len());
+        let hi = (base + to_byte(to)).min(self.buf.len());
         let lo = floor(&self.buf.text, lo);
         lo..floor(&self.buf.text, hi).max(lo)
     }
@@ -244,6 +276,13 @@ impl TextFieldState {
                 floor(&self.buf.text, (head + AROUND).min(len)),
             )
         };
+        // a window of a masked field starts and ends between clusters, so
+        // that its bullets count whole ones
+        let (base, end) = if self.masked {
+            (self.buf.snap(base), self.buf.snap(end))
+        } else {
+            (base, end)
+        };
         let now = Published {
             rect,
             base,
@@ -270,6 +309,24 @@ impl TextFieldState {
         }
         let text = &self.buf.text[base..end];
         // the rectangle of the start of the selection
+        let (shown, selection) = if self.masked {
+            (
+                // one bullet per cluster, never the text
+                std::iter::repeat_n(super::view::BULLET, text.graphemes(true).count()).collect(),
+                (
+                    byte_to_bullet(text, now.anchor - base),
+                    byte_to_bullet(text, now.head - base),
+                ),
+            )
+        } else {
+            (
+                text.to_owned(),
+                (
+                    byte_to_utf16(text, now.anchor - base),
+                    byte_to_utf16(text, now.head - base),
+                ),
+            )
+        };
         let input = TextInput {
             rect: ev_host::Rect {
                 x: rect.x,
@@ -277,11 +334,8 @@ impl TextFieldState {
                 width: rect.w,
                 height: rect.h,
             },
-            text: text.to_owned(),
-            selection: (
-                byte_to_utf16(text, now.anchor - base),
-                byte_to_utf16(text, now.head - base),
-            ),
+            text: shown,
+            selection,
         };
         self.published = Some(now);
         Publish::New(input)

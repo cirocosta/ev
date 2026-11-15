@@ -48,6 +48,18 @@
 //! `TextInput` and the host takes it by value; that is the one allocation
 //! of such a frame.
 //!
+//! # Masked mode
+//!
+//! [`TextFieldState::set_masked`] makes a field for a secret. Where the
+//! text could leave the process, a masked field gives bullets or nothing:
+//! the shaped glyphs and the layout dump (one bullet per grapheme
+//! cluster), the input method's surrounding text and marked text
+//! (bullets, see `ime`), the clipboard (Copy and Cut do nothing), the
+//! accessibility tree (it carries labels only: the paragraph label of a
+//! masked field is its bullets, and a value exposed in the future must
+//! be bullets too). The owner keeps the text and the undo history in the
+//! state until it calls [`TextFieldState::clear`].
+//!
 //! Limits: left-to-right text; a single paragraph of tens of kilobytes is
 //! shaped whole on each keystroke (see `view`); the inside of a
 //! composition may select inside a grapheme cluster, as the input method
@@ -255,6 +267,8 @@ pub struct TextFieldState {
     work: view::Work,
     scratch: Vec<Rect>,
     line_rects: Vec<Rect>,
+    /// The field is a secret: see [`TextFieldState::set_masked`].
+    masked: bool,
 }
 
 impl TextFieldState {
@@ -319,9 +333,48 @@ impl TextFieldState {
         self.buf.text.is_empty()
     }
 
-    /// Empties the field and forgets the undo history.
+    /// Empties the field and forgets the undo history, so that undo and
+    /// redo bring nothing back. The owner of a secret calls it when the
+    /// field is dismissed and after the secret was used. It drops the
+    /// text and the history; it does not overwrite their memory, and
+    /// nothing here claims that it does.
     pub fn clear(&mut self) {
         self.set_text("");
+    }
+
+    /// Turns the masked mode on or off. A masked field is for a secret
+    /// such as an API key:
+    ///
+    /// - it paints one bullet per grapheme cluster, shapes only bullets
+    ///   (so the glyphs, the layout dump and the accessibility tree never
+    ///   hold the text), and keeps the map from each bullet to its
+    ///   cluster, so the caret, the selection, pointer hits and every
+    ///   motion and deletion work on the real text and land on cluster
+    ///   boundaries of it;
+    /// - Copy and Cut do nothing: the clipboard is not written, and Cut
+    ///   does not delete either. Paste, typing and the other edits work;
+    /// - the input method is told one bullet per cluster as the
+    ///   surrounding text, never the text, and the offsets it sends back
+    ///   are read as bullets (see `ime`);
+    /// - word motions and double click still follow the real text's
+    ///   words, which shows where its spaces and punctuation are.
+    ///
+    /// Switching the mode shapes the field again. The text and the undo
+    /// history are kept: [`TextFieldState::text`], `selected_text` and
+    /// the undo steps stay reachable by the owner, which must not log
+    /// them.
+    pub fn set_masked(&mut self, masked: bool) {
+        if self.masked != masked {
+            self.masked = masked;
+            // the published description and the layout both change
+            self.published = None;
+            self.bump(self.clock);
+        }
+    }
+
+    /// Whether the field is masked.
+    pub fn is_masked(&self) -> bool {
+        self.masked
     }
 
     /// A number that rises on every change of the content, the marked
@@ -728,7 +781,9 @@ impl Ui<'_> {
             role: Role::None,
             flags: 0,
             style: &Style::default(),
-            label: "",
+            // bullets for a masked paragraph, nothing otherwise: never
+            // the text, so the layout dump has no secret to write
+            label: &p.shown,
             anchor: None,
             modal: false,
             clip_to: None,
@@ -840,6 +895,7 @@ impl TextFieldState {
             &cx.style.text,
             cx.width,
             cx.shaper,
+            self.masked,
         );
         self.work.shaped += w.shaped;
         self.work.wrapped += w.wrapped;

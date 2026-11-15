@@ -116,3 +116,23 @@ fn extending_the_selection_allocates_only_the_text_input() {
     }
     assert!(most <= 2, "{most}");
 }
+
+#[test]
+fn a_steady_masked_frame_allocates_nothing() {
+    let mut f = Field::new();
+    f.state.borrow_mut().set_masked(true);
+    warm(&mut f);
+    for round in 0..20 {
+        f.rig.send(Event::Visibility(true));
+        let (n, drawn) = allocations(|| f.rig.frame());
+        assert!(drawn);
+        assert_eq!(n, 0, "round {round}: a steady masked frame allocated");
+    }
+    // the caret in its off half too
+    f.rig.script.advance(std::time::Duration::from_millis(520));
+    for _ in 0..5 {
+        f.rig.send(Event::Visibility(true));
+        let (n, _) = allocations(|| f.rig.frame());
+        assert_eq!(n, 0);
+    }
+}

@@ -28,7 +28,14 @@ use ev_draw::geom::{Point, Rect};
 use ev_draw::text::{Affinity, Lines, Shaped, Shaper, StyleRun, TextStyle, shape};
 use rustc_hash::FxHasher;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::buffer::Buffer;
+
+/// What a masked field shows for each grapheme cluster.
+pub(crate) const BULLET: char = '\u{2022}';
+/// The bytes of one bullet: the unit of a masked paragraph's shaped text.
+const BULLET_LEN: usize = BULLET.len_utf8();
 
 /// One paragraph, shaped and wrapped.
 pub(crate) struct Para {
@@ -44,6 +51,52 @@ pub(crate) struct Para {
     pub height: f32,
     /// Names these glyphs and lines: a new number whenever either changes.
     pub generation: u64,
+    /// Empty for a plain paragraph. For a masked one, the byte offset in
+    /// the paragraph of each grapheme cluster and then of its end: entry
+    /// `k` is where bullet `k` stands for. The shaped text is the bullets
+    /// alone, so the offsets of its glyphs and lines are in bullets (three
+    /// bytes each) and go through this table to reach the real text.
+    map: Vec<u32>,
+    /// The bullets a masked paragraph shows, empty for a plain one: its
+    /// label, which is what the layout dump writes for it.
+    pub shown: String,
+}
+
+impl Para {
+    /// A byte offset of the paragraph's real text as an offset of its
+    /// shaped text: the start of the bullet of the cluster it is in.
+    fn shaped_at(&self, real: usize) -> u32 {
+        if self.map.is_empty() {
+            return u32::try_from(real).unwrap_or(u32::MAX);
+        }
+        let k = self
+            .map
+            .partition_point(|&b| b as usize <= real)
+            .saturating_sub(1);
+        u32::try_from(k * BULLET_LEN).unwrap_or(u32::MAX)
+    }
+
+    /// The offset of the paragraph's real text that an offset of its
+    /// shaped text stands for.
+    fn real_at(&self, shaped: u32) -> usize {
+        if self.map.is_empty() {
+            return shaped as usize;
+        }
+        let k = (shaped as usize / BULLET_LEN).min(self.map.len() - 1);
+        self.map[k] as usize
+    }
+}
+
+/// Writes one bullet per grapheme cluster of `body` into `shown` and the
+/// cluster starts into `map` (see `Para::map`).
+fn mask(body: &str, shown: &mut String, map: &mut Vec<u32>) {
+    shown.clear();
+    map.clear();
+    for (at, _) in body.grapheme_indices(true) {
+        map.push(u32::try_from(at).unwrap_or(u32::MAX));
+        shown.push(BULLET);
+    }
+    map.push(u32::try_from(body.len()).unwrap_or(u32::MAX));
 }
 
 /// What the last `ensure` did, for the frame counters.
@@ -57,6 +110,7 @@ struct Built {
     rev: u64,
     style: TextStyle,
     width: Option<f32>,
+    masked: bool,
 }
 
 /// The paragraphs of a field's text.
@@ -122,10 +176,16 @@ impl Layout {
     }
 
     /// Whether the paragraphs are those of `rev` at this width and style.
-    pub fn is_current(&self, rev: u64, style: &TextStyle, width: Option<f32>) -> bool {
-        self.built
-            .as_ref()
-            .is_some_and(|b| b.rev == rev && b.style == *style && same_width(b.width, width))
+    pub fn is_current(
+        &self,
+        rev: u64,
+        style: &TextStyle,
+        width: Option<f32>,
+        masked: bool,
+    ) -> bool {
+        self.built.as_ref().is_some_and(|b| {
+            b.rev == rev && b.style == *style && same_width(b.width, width) && b.masked == masked
+        })
     }
 
     fn generation(&mut self) -> u64 {
@@ -166,8 +226,52 @@ impl Layout {
         shape(shaper, text, &runs[..n])
     }
 
+    /// A paragraph's glyphs, with its map and bullets when it is masked.
+    fn shape_body(
+        shaper: &dyn Shaper,
+        body: &str,
+        comp: Option<(usize, usize)>,
+        style: &TextStyle,
+        masked: bool,
+    ) -> (Shaped, Vec<u32>, String) {
+        if masked {
+            Self::shape_masked(shaper, body, comp, style)
+        } else {
+            (
+                Self::shape_para(shaper, body, comp, style),
+                Vec::new(),
+                String::new(),
+            )
+        }
+    }
+
+    /// The same for a masked paragraph: the bullets are shaped, and the
+    /// marked range moves to the bullets of its clusters.
+    fn shape_masked(
+        shaper: &dyn Shaper,
+        body: &str,
+        comp: Option<(usize, usize)>,
+        style: &TextStyle,
+    ) -> (Shaped, Vec<u32>, String) {
+        let mut shown = String::new();
+        let mut map = Vec::new();
+        mask(body, &mut shown, &mut map);
+        let bullet_of = |real: usize, up: bool| {
+            let k = map
+                .partition_point(|&b| b as usize <= real)
+                .saturating_sub(1);
+            let exact = map.get(k).is_some_and(|&b| b as usize == real);
+            (k + usize::from(up && !exact)) * BULLET_LEN
+        };
+        let comp = comp.map(|(a, b)| (bullet_of(a, false), bullet_of(b, true)));
+        (Self::shape_para(shaper, &shown, comp, style), map, shown)
+    }
+
     /// Brings the paragraphs up to date with the buffer. Returns what it
-    /// shaped and wrapped; nothing when nothing changed.
+    /// shaped and wrapped; nothing when nothing changed. A new style or
+    /// mask shapes every paragraph again.
+    // the steps of one pass over the paragraphs, in order
+    #[allow(clippy::too_many_lines)]
     pub fn ensure(
         &mut self,
         buf: &Buffer,
@@ -175,12 +279,16 @@ impl Layout {
         style: &TextStyle,
         width: Option<f32>,
         shaper: &dyn Shaper,
+        masked: bool,
     ) -> Work {
-        if self.is_current(rev, style, width) {
+        if self.is_current(rev, style, width, masked) {
             return Work::default();
         }
         let mut work = Work::default();
-        let restyled = self.built.as_ref().is_none_or(|b| b.style != *style);
+        let restyled = self
+            .built
+            .as_ref()
+            .is_none_or(|b| b.style != *style || b.masked != masked);
         let rewrap = self
             .built
             .as_ref()
@@ -226,7 +334,7 @@ impl Layout {
                 let (lo, hi) = (c.start.max(start), c.end.min(start + len));
                 (lo < hi).then_some((lo - start, hi - start))
             });
-            let glyphs = Self::shape_para(shaper, body, rel, style);
+            let (glyphs, map, shown) = Self::shape_body(shaper, body, rel, style, masked);
             let mut lines = Lines::default();
             glyphs.wrap(width, &mut lines);
             work.shaped += 1;
@@ -240,6 +348,8 @@ impl Layout {
                 top: 0.0,
                 height: 0.0,
                 generation: self.generation(),
+                map,
+                shown,
             });
         }
         // where the first unchanged paragraph after the change sat
@@ -280,6 +390,7 @@ impl Layout {
             rev,
             style: *style,
             width,
+            masked,
         });
         work
     }
@@ -330,7 +441,7 @@ impl Layout {
         let Some(p) = self.paras.get(self.para_of(at)) else {
             return Rect::new(0.0, 0.0, 1.0, 0.0);
         };
-        let local = u32::try_from(at.saturating_sub(p.start)).unwrap_or(u32::MAX);
+        let local = p.shaped_at(at.saturating_sub(p.start));
         let r = p.lines.caret(&p.shaped, local, affinity);
         Rect::new(r.x, r.y + p.top, r.w, r.h)
     }
@@ -348,14 +459,14 @@ impl Layout {
         let (local, affinity) = p
             .lines
             .index_at(&p.shaped, Point::new(point.x, point.y - p.top));
-        (p.start + local as usize, affinity)
+        (p.start + p.real_at(local), affinity)
     }
 
     /// The visual line holding `at`: its paragraph and its number in it.
     fn locate(&self, at: usize, affinity: Affinity) -> Option<(usize, usize)> {
         let k = self.para_of(at);
         let p = self.paras.get(k)?;
-        let local = at.saturating_sub(p.start);
+        let local = p.shaped_at(at.saturating_sub(p.start)) as usize;
         let lines = &p.lines.lines;
         let mut j = lines
             .partition_point(|l| l.bytes.start as usize <= local)
@@ -379,7 +490,7 @@ impl Layout {
         let p = &self.paras[k];
         let line = &p.lines.lines[j];
         if !end {
-            return (p.start + line.bytes.start as usize, Affinity::Downstream);
+            return (p.start + p.real_at(line.bytes.start), Affinity::Downstream);
         }
         let wrapped = p
             .lines
@@ -391,7 +502,7 @@ impl Layout {
         } else {
             Affinity::Downstream
         };
-        (p.start + line.bytes.end as usize, side)
+        (p.start + p.real_at(line.bytes.end), side)
     }
 
     /// One visual line up or down at `x`; `None` past the first or last
@@ -424,7 +535,7 @@ impl Layout {
         let (local, affinity) = p
             .lines
             .index_at(&p.shaped, Point::new(x, line.top + line.height / 2.0));
-        Some((p.start + local as usize, affinity))
+        Some((p.start + p.real_at(local), affinity))
     }
 
     /// Replaces `out` with the rectangles that `range` covers in the
@@ -447,16 +558,14 @@ impl Layout {
             if range.end <= p.start || range.start > end {
                 continue;
             }
-            let lo = u32::try_from(range.start.max(p.start) - p.start).unwrap_or(u32::MAX);
-            let hi = u32::try_from(range.end.min(end) - p.start).unwrap_or(u32::MAX);
+            let lo = p.shaped_at(range.start.max(p.start) - p.start);
+            let hi = p.shaped_at(range.end.min(end) - p.start);
             p.lines.selection(&p.shaped, lo..hi, one);
             out.extend(one.iter().map(|r| Rect::new(r.x, r.y + p.top, r.w, r.h)));
             if range.end > end && range.start <= end {
-                let last = p.lines.caret(
-                    &p.shaped,
-                    u32::try_from(p.len).unwrap_or(u32::MAX),
-                    Affinity::Downstream,
-                );
+                let last = p
+                    .lines
+                    .caret(&p.shaped, p.shaped_at(p.len), Affinity::Downstream);
                 out.push(Rect::new(last.x, last.y + p.top, newline, last.h));
             }
         }
@@ -493,20 +602,20 @@ mod tests {
     fn an_edit_reshapes_only_its_paragraph() {
         let mut layout = Layout::default();
         let text = "alpha\nbeta\ngamma\ndelta";
-        let work = layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper);
+        let work = layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper, false);
         assert_eq!(work.shaped, 4);
         let edited = "alpha\nbeta!\ngamma\ndelta";
-        let work = layout.ensure(&buf(edited), 2, &style(), Some(200.0), &FixedShaper);
+        let work = layout.ensure(&buf(edited), 2, &style(), Some(200.0), &FixedShaper, false);
         assert_eq!(work.shaped, 1);
         let starts: Vec<usize> = layout.paras().iter().map(|p| p.start).collect();
         assert_eq!(starts, vec![0, 6, 12, 18]);
         // a newline splits one paragraph in two: two are shaped
         let split = "alpha\nbe\nta!\ngamma\ndelta";
-        let work = layout.ensure(&buf(split), 3, &style(), Some(200.0), &FixedShaper);
+        let work = layout.ensure(&buf(split), 3, &style(), Some(200.0), &FixedShaper, false);
         assert_eq!(work.shaped, 2);
         assert_eq!(layout.paras().len(), 5);
         // a new width wraps again and shapes nothing
-        let work = layout.ensure(&buf(split), 3, &style(), Some(20.0), &FixedShaper);
+        let work = layout.ensure(&buf(split), 3, &style(), Some(20.0), &FixedShaper, false);
         assert_eq!(work.shaped, 0);
         assert_eq!(work.wrapped, 5);
         assert!(layout.height() > 5.0 * 14.0);
@@ -516,7 +625,7 @@ mod tests {
     fn an_edit_keeps_the_unchanged_paragraphs_in_place() {
         let mut layout = Layout::default();
         let text = "alpha\nbeta\ngamma\ndelta";
-        layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper);
+        layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper, false);
         let table = layout.paras().as_ptr();
         let shaped: Vec<_> = layout
             .paras()
@@ -529,6 +638,7 @@ mod tests {
             &style(),
             Some(200.0),
             &FixedShaper,
+            false,
         );
         assert_eq!(layout.paras().as_ptr(), table, "the vector was kept");
         for k in [0, 2, 3] {
@@ -560,9 +670,10 @@ mod tests {
                 &style(),
                 Some(60.0),
                 &FixedShaper,
+                false,
             );
             let mut fresh = Layout::default();
-            fresh.ensure(&buf(text), 1, &style(), Some(60.0), &FixedShaper);
+            fresh.ensure(&buf(text), 1, &style(), Some(60.0), &FixedShaper, false);
             let table = |l: &Layout| -> Vec<(usize, usize, f32, f32)> {
                 l.paras()
                     .iter()
@@ -579,7 +690,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut marked = buf("ab\ncdefgh");
         marked.comp = Some(5..7);
-        layout.ensure(&marked, 1, &style(), Some(200.0), &FixedShaper);
+        layout.ensure(&marked, 1, &style(), Some(200.0), &FixedShaper, false);
         let underlined = |p: &Para| -> Vec<bool> {
             let glyphs = p.shaped.glyphs();
             glyphs
@@ -594,7 +705,7 @@ mod tests {
         );
         // ending the composition shapes that paragraph again, plain
         marked.comp = None;
-        let work = layout.ensure(&marked, 2, &style(), Some(200.0), &FixedShaper);
+        let work = layout.ensure(&marked, 2, &style(), Some(200.0), &FixedShaper, false);
         assert_eq!(work.shaped, 1);
         assert!(underlined(&layout.paras()[1]).iter().all(|u| !u));
     }
@@ -603,7 +714,14 @@ mod tests {
     fn geometry_follows_the_wraps() {
         let mut layout = Layout::default();
         // 6 px per character: 5 characters fit in 30 px
-        layout.ensure(&buf("aaaa bbbb\ncc"), 1, &style(), Some(30.0), &FixedShaper);
+        layout.ensure(
+            &buf("aaaa bbbb\ncc"),
+            1,
+            &style(),
+            Some(30.0),
+            &FixedShaper,
+            false,
+        );
         let (line_end, side) = layout.line_edge(0, Affinity::Downstream, true);
         assert_eq!((line_end, side), (5, Affinity::Upstream));
         let up = layout.caret(5, Affinity::Upstream);

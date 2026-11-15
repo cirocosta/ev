@@ -249,6 +249,9 @@ impl TextFieldState {
                 let len = self.buf.len();
                 self.set_selection(0, len, Affinity::Downstream, now, false);
             }
+            // a masked field never gives its text away: Copy and Cut do
+            // nothing at all (Cut deletes nothing either)
+            Cmd::Copy | Cmd::Cut if self.masked => {}
             Cmd::Copy => {
                 if !self.buf.range().is_empty() {
                     out.copy = Some(self.selected_text().to_owned());
