@@ -49,7 +49,7 @@ the old viewer). These workflows are missing as a whole:
 | Composer mentions | Not built |
 | Changes tab, file preview, file editor | Not built. `ev-edit` exists; the application does not use it |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
-| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting), typing an API key (no masked field), a guard on quitting with unsaved edits |
+| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting), typing an API key (no masked field) |
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Not built, except goal controls in Details |
 | Canvas, dictation, voice | Not built |
@@ -81,8 +81,8 @@ both directions with no parse error.
 | `view-workbench/workbench.json` | Reads and writes the old envelope, keeps unknown fields, adds a `sessions` key | Yes |
 | `view-layout.json` | Reads and writes the old fields | Yes |
 | `view-seen.json` | Reads and writes | Yes |
-| `settings.json` (`EV_HOME`) | Reads and writes the form by the old rules, keeps unknown fields and number digits, renames a temporary file over it | Yes |
-| `view-shortcuts.json` | Reads and writes, only the changed bindings, in the old format | Yes |
+| `settings.json` (`EV_HOME`) | Reads and writes the form by the old rules, keeps unknown fields and number digits, renames a temporary file over it, keeps the file's mode, refuses a symlink | Yes |
+| `view-shortcuts.json` | Reads and writes the overrides as read plus the changes, in the old format; refuses to write through a symlink and keeps the file's mode | Yes |
 | `view-placement.json`, `view-reviews/`, `view-fork-intents/`, `recovery/` | Does not touch them | Yes, by not touching |
 | `logs/view.log` | Appends panics | Yes |
 
