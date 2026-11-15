@@ -36,6 +36,9 @@ tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
+# the real server, started in process on a socket of a temp directory, so
+# the follow path is run against its own router and not a fake one.
+ev-server = { path = "../ev-server" }
 # private temp directories that clean up after a failed test.
 tempfile = "3"
 # the terminal demo and its tests join the data plane to the toolkit.
@@ -44,6 +47,9 @@ ev-gauge.workspace = true
 ev-host.workspace = true
 ev-ui.workspace = true
 png = "0.18"
+# the real-server tests run their own runtime and sockets.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [lints]
 workspace = true
