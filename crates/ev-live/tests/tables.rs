@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_live::row::internals::parse;
-use ev_live::row::{Align, BlockKind, Role, TableShape};
+use ev_live::row::{Align, BlockKind, Role, TableShape, numeric_cell};
 use ev_live::{Folder, RowBody, SessionSnap, Signal};
 use serde_json::{Value, json};
 
@@ -53,6 +53,53 @@ fn two_tables_do_not_share_a_shape() {
     assert!(Arc::ptr_eq(&shapes[2], &shapes[3]));
     assert_eq!(shapes[0].columns[0].width, 1);
     assert_eq!(shapes[2].columns[0].width, 4);
+}
+
+#[test]
+fn numbers_read_as_the_old_viewer_reads_them() {
+    for yes in [
+        "12", "-3.5", "1,024", "$40", "12%", "2.5x", "340 ms", "1.2GB",
+    ] {
+        assert!(numeric_cell(yes), "{yes}");
+    }
+    for no in ["v1", "abc", "12 apples", "-", "", "1.2.3a b"] {
+        assert!(!numeric_cell(no), "{no}");
+    }
+}
+
+#[test]
+fn a_column_is_numeric_when_its_body_cells_are_numbers_or_blank() {
+    let src = "| name | n | m | blank | w |\n|--|--|:--|--|--:|\n\
+               | a | 12 | 1 | - | 1 |\n\
+               | b |  | 2 | n/a | x |\n\
+               | c | $4 | 3 |  | 2 |\n";
+    let shape = &shapes(src)[0];
+    let flags: Vec<bool> = shape.columns.iter().map(|c| c.numeric).collect();
+    // the header is not a body cell; a column of blanks has no number;
+    // alignment as written does not decide it.
+    assert_eq!(flags, [false, true, true, false, false]);
+    let aligns: Vec<Align> = shape.columns.iter().map(|c| c.align).collect();
+    assert_eq!(
+        aligns,
+        [
+            Align::None,
+            Align::None,
+            Align::Left,
+            Align::None,
+            Align::Right
+        ]
+    );
+    assert_eq!(&*shape.heads[0], "name");
+    assert_eq!(&*shape.widest[0], "a", "ties keep the first");
+    assert_eq!(&*shape.widest[1], "12");
+}
+
+#[test]
+fn a_cell_that_makes_a_column_not_numeric_changes_the_shape() {
+    let numbers = &shapes("| n |\n|--|\n| 1 |\n| 2 |\n")[0];
+    let word = &shapes("| n |\n|--|\n| 1 |\n| two |\n")[0];
+    assert!(numbers.columns[0].numeric && !word.columns[0].numeric);
+    assert_ne!(**numbers, **word);
 }
 
 fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
