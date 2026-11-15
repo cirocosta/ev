@@ -373,29 +373,73 @@ fn a_deletion_goes_leaves_first_and_keeps_a_parent_whose_child_stays() {
     );
 }
 
-#[test]
-fn a_deletion_checks_the_plan_against_the_directory_again() {
+fn resumed(d: &ev_live::DirectorySnap) -> bool {
+    d.session(&SessionKey::new("alpha", "p"))
+        .is_some_and(|s| s.status == SessionStatus::Idle)
+}
+
+/// A plan for `p` and its subagent `c`, then a listing that is
+/// `change` of the first one.
+fn replanned(targets: &[&str], change: impl Fn(&mut Vec<Summary>)) -> (Rig, DeletePlan, usize) {
     let archived = vec![
         session("p", SessionStatus::Closed, None),
         session("c", SessionStatus::Closed, Some("p")),
     ];
-    // after the plan, the parent is resumed and a new subagent appears
     let mut later = archived.clone();
-    later[0].status = SessionStatus::Idle;
-    later.push(session("new", SessionStatus::Idle, Some("p")));
+    change(&mut later);
+    let total = later.len();
     let rig = rig(archived, later, false);
     rig.directory("the sessions", |d| d.total == 2);
-    let plan = rig.plan(&["p"]).expect("a plan");
-    assert_eq!(ids(&plan.targets), ["c", "p"]);
+    let plan = rig.plan(targets).expect("a plan");
+    (rig, plan, total)
+}
+
+fn refuse_after_the_listing_changes(
+    targets: &[&str],
+    change: impl Fn(&mut Vec<Summary>),
+    seen: impl Fn(&ev_live::DirectorySnap) -> bool,
+    words: &str,
+) {
+    let (rig, plan, _) = replanned(targets, change);
     rig.later.notify_one();
-    rig.directory("the new listing", |d| d.total == 3);
+    // the change itself, not a count: the listing may differ in content only
+    rig.directory("the new listing", seen);
     let report = rig.delete(plan);
     assert_eq!(ids(&report.removed), Vec::<&str>::new());
-    assert_eq!(
-        report.refused.as_deref(),
-        Some("An archived session was resumed; refresh and confirm again")
-    );
+    assert_eq!(report.refused.as_deref(), Some(words));
     assert_eq!(rig.calls(), Vec::<String>::new(), "nothing was deleted");
+}
+
+#[test]
+fn a_deletion_is_refused_when_a_target_was_resumed() {
+    refuse_after_the_listing_changes(
+        &["p"],
+        |l| l[0].status = SessionStatus::Idle,
+        resumed,
+        "An archived session was resumed; refresh and confirm again",
+    );
+}
+
+#[test]
+fn a_deletion_is_refused_when_a_new_subagent_appeared_under_a_target() {
+    refuse_after_the_listing_changes(
+        &["p"],
+        |l| l.push(session("new", SessionStatus::Closed, Some("p"))),
+        |d| d.total == 3,
+        "A new subagent appeared; no sessions deleted. Refresh and confirm again",
+    );
+}
+
+#[test]
+fn a_deletion_is_refused_when_the_parent_of_a_target_went_live() {
+    // only the subagent is deleted: its parent is closed at the plan,
+    // and resumed after it
+    refuse_after_the_listing_changes(
+        &["c"],
+        |l| l[0].status = SessionStatus::Idle,
+        resumed,
+        "Archive the parent session before deleting its subagent",
+    );
 }
 
 #[test]
