@@ -74,6 +74,7 @@ mod inline;
 mod links;
 mod list_focus;
 mod menu_focus;
+mod message_chip;
 mod messages;
 mod mode_separators;
 mod open_lookup;
