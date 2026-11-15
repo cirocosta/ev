@@ -48,6 +48,8 @@ fn lists() -> Vec<(String, FeedList)> {
         .collect()
 }
 
+// gutter and line numbers are small whole counts
+#[allow(clippy::cast_possible_truncation)]
 #[test]
 fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
     let heap = Arc::new(HeapBlocks::new());
