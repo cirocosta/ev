@@ -19,6 +19,7 @@ use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, NullPresenter, Paint
 
 pub type Build = Box<dyn FnMut(&mut Ui)>;
 pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
+pub type StartFn = Box<dyn FnMut(&mut EventCx)>;
 pub type CommandFn = Box<dyn FnMut(&mut EventCx, &Command)>;
 
 /// An application that builds with a closure and records what the driver
@@ -31,7 +32,10 @@ pub struct TestApp {
     pub wakes: u32,
     pub wake_result: bool,
     pub builds: u32,
+    pub on_start: Option<StartFn>,
     pub on_command: Option<CommandFn>,
+    /// `builds` as `App::start` saw it, per call.
+    pub starts: Vec<u32>,
 }
 
 impl App for TestApp {
@@ -53,6 +57,13 @@ impl App for TestApp {
     fn wake(&mut self) -> bool {
         self.wakes += 1;
         self.wake_result
+    }
+
+    fn start(&mut self, cx: &mut EventCx) {
+        self.starts.push(self.builds);
+        if let Some(start) = &mut self.on_start {
+            start(cx);
+        }
     }
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
@@ -116,7 +127,9 @@ pub fn driver_shaped(
         wakes: 0,
         wake_result: false,
         builds: 0,
+        on_start: None,
         on_command: None,
+        starts: Vec::new(),
     };
     Driver::new(
         app,

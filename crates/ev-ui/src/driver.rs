@@ -96,6 +96,11 @@ pub trait App {
         false
     }
 
+    /// Runs once, after the window exists and before the first frame, with
+    /// the host in reach: install menus here (`cx.host().set_menus`),
+    /// focus a node, or ask for a first frame.
+    fn start(&mut self, _cx: &mut EventCx) {}
+
     /// A menu item (`Command::Menu(id)`), a timer, or a system request
     /// (`QuitRequested`, `Reopen`, `OpenUrls`). The context reaches the
     /// host, so a quit request can flush state and then call
@@ -109,8 +114,8 @@ pub trait App {
     fn captured(&mut self, _tag: u64, _capture: &Capture) {}
 }
 
-/// What `App::event` and `App::command` can do besides reading what they
-/// were given.
+/// What `App::start`, `App::event` and `App::command` can do besides
+/// reading what they were given.
 pub struct EventCx<'a> {
     host: &'a mut dyn Host,
     window: WindowId,
@@ -242,6 +247,8 @@ pub struct Driver<A: App, P: Presenter> {
     arena: Arena,
     options: WindowOptions,
     window: Option<WindowId>,
+    /// `App::start` ran.
+    started: bool,
     core: Core,
     painter: Painter,
     frozen: Vec<bool>,
@@ -285,6 +292,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             arena,
             options,
             window: None,
+            started: false,
             core: Core::new(theme),
             painter: Painter::new(),
             frozen: Vec::new(),
@@ -451,6 +459,20 @@ impl<A: App, P: Presenter> Driver<A, P> {
             return false;
         };
         self.with_cx(host, window, |app, cx| app.event(cx, target, event))
+    }
+
+    /// Calls `App::start` once, as soon as the window exists. Whoever
+    /// opens the window (`Handler::start`, or an owner that adopted one)
+    /// reaches this through the first callback.
+    fn ensure_started(&mut self, host: &mut dyn Host) {
+        if self.started {
+            return;
+        }
+        let Some(window) = self.window else {
+            return;
+        };
+        self.started = true;
+        self.with_cx(host, window, A::start);
     }
 
     /// Hands the application what nobody consumed, and empties the queue.
@@ -819,12 +841,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
 impl<A: App, P: Presenter> Handler for Driver<A, P> {
     fn start(&mut self, host: &mut dyn Host) {
         self.window = Some(host.open_window(self.options.clone()));
+        self.ensure_started(host);
     }
 
     fn event(&mut self, host: &mut dyn Host, window: WindowId, event: Event) {
         if self.window != Some(window) {
             return;
         }
+        // an adopted window never passed through `start`
+        self.ensure_started(host);
         match &event {
             Event::Frame(time) => self.run_frame(host, time),
             Event::Resized { size, scale } => {
@@ -868,12 +893,14 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
     }
 
     fn wake(&mut self, host: &mut dyn Host) {
+        self.ensure_started(host);
         if self.app.wake() {
             self.want(host);
         }
     }
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
+        self.ensure_started(host);
         if command == Command::Timer(FRAME_TIMER) {
             self.timer = None;
             self.want(host);
