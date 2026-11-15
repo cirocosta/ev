@@ -876,4 +876,47 @@ mod tests {
             assert_eq!((sel.r, sel.g, sel.b), (accent.r, accent.g, accent.b));
         }
     }
+
+    /// `top` composited over the opaque `under`.
+    fn over(top: Rgba, under: Rgba) -> Rgba {
+        let a = f64::from(top.a) / 255.0;
+        let mix = |t: u8, u: u8| (f64::from(t) * a + f64::from(u) * (1.0 - a)).round() as u8;
+        Rgba::new(
+            mix(top.r, under.r),
+            mix(top.g, under.g),
+            mix(top.b, under.b),
+            255,
+        )
+    }
+
+    #[test]
+    fn every_syntax_color_reads_through_a_find_match_and_the_selection() {
+        use ev_edit::highlight::Role;
+        use ev_edit::palette::{role_slot, slot as edit};
+        for dark in [false, true] {
+            let p = palette(dark);
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            let body = at(edit::BODY);
+            let find = over(at(edit::FIND_MATCH), body);
+            let selected = over(at(edit::SELECTION), body);
+            let both = over(at(edit::SELECTION), find);
+            let mut misses = Vec::new();
+            for role in Role::ALL {
+                let ink = at(role_slot(role));
+                for (name, ground) in [("find", find), ("selection", selected), ("both", both)] {
+                    let ratio = contrast(ink, ground);
+                    if ratio < 3.0 {
+                        misses.push(format!("{role:?} on {name}: {ratio:.2}"));
+                    }
+                }
+            }
+            // the active match is an opaque outline that shows on the body
+            assert_eq!(at(edit::FIND_ACTIVE).a, 255);
+            assert!(
+                contrast(at(edit::FIND_ACTIVE), body) >= 3.0,
+                "outline dark={dark}"
+            );
+            assert!(misses.is_empty(), "dark={dark}: {misses:#?}");
+        }
+    }
 }

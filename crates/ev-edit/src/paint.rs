@@ -346,13 +346,17 @@ impl Editor {
             if m.start >= hi || drawn > 2000 {
                 break;
             }
-            let paint = if Some(i) == active {
-                Paint::indexed(pslot::FIND_ACTIVE)
-            } else {
-                Paint::indexed(pslot::FIND_MATCH)
-            };
+            let paint = Paint::indexed(pslot::FIND_MATCH);
+            let is_active = Some(i) == active;
             self.view.range_rects(buf, m, |r| {
                 frame.mid(Instance::quad(r, paint).radius(2.0), flat);
+                if is_active {
+                    // an outline, not a fill: the text keeps its contrast
+                    let ring = Instance::quad(r, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
+                        .radius(2.0)
+                        .border(1.5, Paint::indexed(pslot::FIND_ACTIVE));
+                    frame.mid(ring, flat);
+                }
             });
         }
     }

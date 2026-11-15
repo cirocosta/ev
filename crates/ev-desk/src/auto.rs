@@ -543,6 +543,8 @@ enum Pose {
     FileInsert,
     /// The same after a save the server refused as stale.
     FileConflict,
+    /// A find over numbers and a constant.
+    FileFind,
     /// A file the server will not serve as text.
     FileBinary,
     /// The draft editor open on a message, NORMAL mode.
@@ -634,7 +636,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 119] = [
+const SHOTS: [Shot; 121] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -904,10 +906,16 @@ const SHOTS: [Shot; 119] = [
         true,
         Pose::SidebarSearch,
     ),
+    shot("162-find-numbers-light", DETAILED, false, Pose::FileFind),
+    shot("163-find-numbers-dark", DETAILED, true, Pose::FileFind),
 ];
 
 /// The message the draft poses edit.
 const DRAFT_TEXT: &str = "Please make the greeting read the name from an argument first,\nand fall back to standard input when none is given.\n\nShow me the diff before you run the tests.";
+
+/// The file the find pose opens: numbers and a constant that hold the
+/// query.
+const FIND_TEXT: &str = "const LIMIT_40: u32 = 4096;\n\nfn main() {\n    let first = 400;\n    let total = LIMIT_40 + first;\n    println!(\"{total} {}\", 1400);\n}\n";
 
 /// The file the poses open.
 const FILE_TEXT: &str = "use std::io;\n\n/// Reads a name and greets it.\nfn main() -> io::Result<()> {\n    let mut name = String::new();\n    io::stdin().read_line(&mut name)?;\n    let greeting = format!(\"hello, {}\", name.trim());\n    println!(\"{greeting}\");\n    Ok(())\n}\n";
@@ -1268,6 +1276,14 @@ impl Auto {
                     "crates/app/main.rs",
                     FILE_TEXT,
                     crate::file_tabs::Staged::Insert,
+                );
+            }
+            Pose::FileFind => {
+                desk.show_files(&["crates", "app"]);
+                desk.stage_file(
+                    "crates/app/main.rs",
+                    FIND_TEXT,
+                    crate::file_tabs::Staged::Find,
                 );
             }
             Pose::FileConflict => {

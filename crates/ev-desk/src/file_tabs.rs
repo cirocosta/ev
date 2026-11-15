@@ -514,6 +514,8 @@ pub enum Staged {
     Conflict,
     /// A file the server will not serve as text.
     Binary,
+    /// The file as loaded with a find for `40` open and on its first match.
+    Find,
 }
 
 impl Desk {
@@ -557,6 +559,11 @@ impl Desk {
             editor.document_mut().key(&key, &cx);
             let typed = ev_host::TextEvent::Commit("// reviewed\n".into());
             editor.document_mut().text_event(&typed, &cx);
+        }
+        if staged == Staged::Find {
+            let doc = editor.document_mut();
+            doc.open_find_bar();
+            doc.set_find_query("40");
         }
         if staged == Staged::Conflict {
             editor.files.save_failed(Some("conflict"), "");

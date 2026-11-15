@@ -35,9 +35,11 @@ pub mod slot {
     pub const CURRENT_LINE: u8 = BASE + 19;
     /// The selection.
     pub const SELECTION: u8 = BASE + 20;
-    /// Find matches.
+    /// Find matches: a fill light enough for every syntax color to read
+    /// through, alone and under the selection.
     pub const FIND_MATCH: u8 = BASE + 21;
-    /// The active find match.
+    /// The outline of the active find match: opaque, so the match the
+    /// reader is on shows without a fill over its text.
     pub const FIND_ACTIVE: u8 = BASE + 22;
     /// The caret and the cursor block.
     pub const CARET: u8 = BASE + 23;
@@ -77,9 +79,9 @@ fn colors(dark: bool) -> Vec<(u8, u32)> {
             (slot::GUTTER_ACTIVE, 0xc0c5_ccff),
             (slot::GUTTER_BG, 0x1b1a_19ff),
             (slot::CURRENT_LINE, 0xffff_ff0d),
-            (slot::SELECTION, 0xdca5_5c47),
-            (slot::FIND_MATCH, 0xdca5_5c59),
-            (slot::FIND_ACTIVE, 0xdca5_5cd9),
+            (slot::SELECTION, 0xdca5_5c29),
+            (slot::FIND_MATCH, 0xdca5_5c1f),
+            (slot::FIND_ACTIVE, 0xdca5_5cff),
             (slot::CARET, 0xe8e6_e1ff),
             (slot::GIT_ADDED, 0x4cc3_8aff),
             (slot::GIT_MODIFIED, 0x8ab4_f8ff),
@@ -107,9 +109,9 @@ fn colors(dark: bool) -> Vec<(u8, u32)> {
             (slot::GUTTER_ACTIVE, 0x3a3f_47ff),
             (slot::GUTTER_BG, 0xf7f6_f2ff),
             (slot::CURRENT_LINE, 0x0000_0009),
-            (slot::SELECTION, 0x9a62_1833),
-            (slot::FIND_MATCH, 0x9a62_1859),
-            (slot::FIND_ACTIVE, 0x9a62_18d9),
+            (slot::SELECTION, 0x9a62_1829),
+            (slot::FIND_MATCH, 0x9a62_181f),
+            (slot::FIND_ACTIVE, 0x9a62_18ff),
             (slot::CARET, 0x2a29_26ff),
             (slot::GIT_ADDED, 0x1f9d_63ff),
             (slot::GIT_MODIFIED, 0x3567_adff),
