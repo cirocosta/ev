@@ -71,6 +71,8 @@ pub struct Facts<'a> {
     /// children it follows, which the summary does not carry (see
     /// `docs/ev-desk/parity.md`).
     pub edits: Option<EditTotals>,
+    /// The project of the session, for the breadcrumb.
+    pub project: &'a str,
     /// The bell's count as text: empty for none, `9+` past nine.
     pub badge: &'a str,
     /// The notification panel, when it is open.
@@ -339,8 +341,12 @@ fn crumbs(ui: &mut Ui, styles: &Styles, title: &str, facts: &Facts, marks: &mut 
         .clip();
     ui.container(Id::new("crumbs"), &row, |ui| {
         if shows_project(facts) {
-            let project = crate::sidebar::PROJECT;
-            ui.label(Id::new("crumb-project"), project, &styles.crumb, false);
+            ui.label(
+                Id::new("crumb-project"),
+                facts.project,
+                &styles.crumb,
+                false,
+            );
             // the separator: 6 points of space, a 12-point chevron, 6 more
             let sep = Style::row()
                 .size(Sizing::Fixed(24.0), Sizing::Fixed(12.0))

@@ -115,6 +115,7 @@ macro_rules! facts {
                 .active_tab()
                 .filter(|_| !($s.settings_open || $s.start.is_some()))
                 .map(|tab| tab.data.snapshot().summary.edits),
+            project: &$s.crumb_project,
             badge: crate::inbox::badge($s.notices.unread()),
             inbox: $s.notices.open.then_some(&$s.notices.view),
         }

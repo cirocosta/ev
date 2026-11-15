@@ -172,14 +172,18 @@ impl Notices {
 
     /// Follows the notifications of each machine the directory lists, and
     /// stops following those it no longer lists.
-    pub fn follow(&mut self, hub: &Hub, machines: &[Arc<str>]) {
+    /// Returns the machines it started following.
+    pub fn follow(&mut self, hub: &Hub, machines: &[Arc<str>]) -> Vec<Arc<str>> {
         self.watches.retain(|name, _| machines.contains(name));
+        let mut started = Vec::new();
         for name in machines {
             if !self.watches.contains_key(name) {
                 self.watches
                     .insert(Arc::clone(name), hub.watch_notifications(name));
+                started.push(Arc::clone(name));
             }
         }
+        started
     }
 
     /// Builds the cards when the panel is open and what they show moved.
