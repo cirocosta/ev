@@ -209,6 +209,14 @@ impl Providers {
                 }
             }
             Err(error) if error.conflict => CONFLICT.clone_into(&mut self.status),
+            // the server may have acted: a plain failure would be a lie,
+            // and the next Save would conflict with what it did
+            Err(error) if error.uncertain => {
+                self.status = format!(
+                    "{}. The change may have been saved; Reload to see what this machine holds. Your edits stay until you do.",
+                    error.message
+                );
+            }
             Err(error) => self.status = error.to_string(),
         }
     }
