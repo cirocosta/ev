@@ -121,7 +121,7 @@ view-perf-baseline:
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
 
 # ev-desk replaces the viewer crates; see docs/ev-desk/README.md.
-DESK_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge
+DESK_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-edit ev-fonts ev-raster
 DESK_PACKAGES := $(addprefix -p ,$(DESK_CRATES))
 
 desk:

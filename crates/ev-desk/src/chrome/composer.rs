@@ -40,9 +40,16 @@
 //! panel of [`answer`](crate::chrome::answer): its picks and words are
 //! kept until the answer is accepted. The message draft stays in the box.
 //!
-//! Later tasks, not built: slash commands and their chips, attachments and
-//! images, the modes (search, comment, fork, plan, goal), mentions,
-//! review comments, the draft editor, and voice.
+//! **Slash commands and pickers.** The box offers slash commands as chips
+//! ([`Slash`]; `crate::slash_ops` runs them) and the model and effort
+//! pickers stage a change that the next send carries
+//! ([`picker`](crate::chrome::picker)). A command the viewer cannot run
+//! yet says `... is not built yet`.
+//!
+//! Not built: attachments and images (the data plane has `Hub::upload`
+//! and `Command::Submit` with attachments, and nothing here uses them),
+//! the comment, fork and plan modes, mentions, review comments, the draft
+//! editor, and voice.
 
 use std::collections::HashSet;
 use std::sync::Arc;

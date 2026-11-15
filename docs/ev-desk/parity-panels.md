@@ -8,11 +8,11 @@ other parts of the old panels area have their own pages:
 and [canvas and dictation](parity-canvas.md). How to read the columns is
 in [Parity](parity.md).
 
-At this commit the notification inbox exists (`ev-live` follows each
-machine's notifications and the window draws the bell and its panel);
-the rest of these pages do not. Every other row is `Missing` except
-where noted. Two panes (inspector, timeline) need the
-window that is on a branch, but no part of them is there.
+At this commit the inspector's Details and Files tabs and the
+notification inbox are in the tree (`ev-live` follows each machine's
+notifications and the window draws the bell and its panel). Every other
+row is `Missing` except where noted: the machine page, connecting,
+Settings, archives, Changes and the timeline have no screen.
 
 ## Machine page, connecting, projects
 
