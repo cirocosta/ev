@@ -180,3 +180,70 @@ fn a_question_that_cannot_be_answered_says_why() {
     assert!(answer.is_err());
     hub.shutdown();
 }
+
+fn fixture(name: &str) -> Vec<Event> {
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(path)
+        .expect("fixture")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect()
+}
+
+fn transcript_of(
+    hub: &Hub,
+    key: &SessionKey,
+    row: RowId,
+) -> Result<ev_live::ShellTranscript, RequestError> {
+    let (tx, rx) = mpsc::channel();
+    hub.shell_transcript(key, row, move |answer| {
+        let _ = tx.send(answer);
+    });
+    rx.recv_timeout(Duration::from_secs(10)).expect("an answer")
+}
+
+#[test]
+fn a_shell_transcript_is_the_command_with_every_recorded_observation() {
+    let hub = hub(fixture("continuous-shell"));
+    let key = SessionKey::new("m", "s");
+    let snap = live(&hub, &key);
+    // the call that started the process is the first `Tool` row with a
+    // surface; its transcript is the command and every observation.
+    let started = snap
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Tool(t) if t.process.is_some() => Some(r.id),
+            _ => None,
+        })
+        .expect("the call that started a process");
+    let copy = transcript_of(&hub, &key, started).expect("a transcript");
+    assert_eq!(copy.command, "cargo test -p terminal-study -- --nocapture");
+    assert!(
+        copy.transcript
+            .starts_with("$ cargo test -p terminal-study -- --nocapture\n   Compiling")
+    );
+    assert!(copy.transcript.contains("test synthetic::case_15 ... ok"));
+    assert!(copy.transcript.contains("scroll_anchor ... FAILED"));
+    // the original result is that call's own text, not the process's.
+    let original = copy.result.expect("the call has a result");
+    assert!(original.contains("Compiling terminal-study"));
+    assert!(!original.contains("case_15"));
+    assert!(copy.arguments.contains("\"action\": \"run\""));
+
+    // a row that is not a call says so.
+    let turn = snap
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, RowBody::Turn(_)))
+        .map(|r| r.id)
+        .unwrap();
+    assert_eq!(
+        transcript_of(&hub, &key, turn).unwrap_err().to_string(),
+        "that row is not a call"
+    );
+    hub.shutdown();
+}

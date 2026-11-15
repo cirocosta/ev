@@ -586,6 +586,25 @@ impl Folder {
         crate::query::turn_prompt(&self.transcript, entry)
     }
 
+    /// The command and output of the shell call whose `Tool` row is
+    /// `row`, as the product copies them.
+    ///
+    /// # Errors
+    /// When `row` is not a call's row of this session.
+    pub fn shell_transcript(
+        &self,
+        row: RowId,
+    ) -> Result<crate::query::ShellTranscript, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        let at = self
+            .index
+            .tool_of(&self.transcript, row)
+            .ok_or_else(|| RequestError::new("that row is not a call"))?;
+        crate::query::shell_transcript(&self.transcript, at)
+    }
+
     /// The transcript entry of the turn whose head row is `head`.
     fn entry_of_turn(&self, head: RowId) -> Result<usize, RequestError> {
         if self.stale {

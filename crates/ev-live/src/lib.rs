@@ -24,7 +24,7 @@ pub use directory::{
 };
 pub use firehose::{Firehose, Params};
 pub use hub::{Blobs, Config, Hub, Retired};
-pub use query::{PromptRevision, TurnPrompt};
+pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, OUTCOMES, Outcome, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
     SubmitMode,
