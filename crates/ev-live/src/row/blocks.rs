@@ -60,6 +60,17 @@ pub(super) fn block(
     }
 }
 
+/// The one row of a message of one line (no line break), or `None` when
+/// it is blank: what [`plain`] makes of it, without its two lists.
+pub fn plain_line(src: &str, role: Role) -> Option<TextBlock> {
+    debug_assert!(!src.contains('\n'));
+    let line = src.strip_suffix('\r').unwrap_or(src);
+    if line.trim_ascii().is_empty() && line.trim().is_empty() {
+        return None;
+    }
+    Some(block(role, BlockKind::Paragraph, 0, line, Vec::new()))
+}
+
 /// The rows of a user message: plain text, paragraphs split at blank
 /// lines, single newlines kept.
 pub fn plain(src: &str, role: Role) -> Parsed {

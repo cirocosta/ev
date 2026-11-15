@@ -2,6 +2,7 @@
 //! or a note between turns, and the rows of the notes, memory recalls and
 //! questions items carry.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ev_protocol::{EndReason, Entry, Note, Query, Recall, Setup, Transcript, Turn};
@@ -37,12 +38,17 @@ pub(super) fn query_row(query: &Query, reply: Option<&ev_protocol::Reply>) -> Qu
 }
 
 pub(super) fn clip(text: &str, chars: usize) -> String {
+    clipped(text, chars).into_owned()
+}
+
+/// [`clip`], borrowing the text when it fits.
+fn clipped(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
     if text.len() <= chars {
-        return text.to_owned();
+        return text.into();
     }
     match text.char_indices().nth(chars) {
-        Some((at, _)) => format!("{}...", &text[..at]),
-        None => text.to_owned(),
+        Some((at, _)) => format!("{}...", &text[..at]).into(),
+        None => text.into(),
     }
 }
 
@@ -207,7 +213,7 @@ pub fn turn_head(transcript: &Transcript, entry: usize, turn: &Turn) -> RowBody 
         number: u32::try_from(transcript.turn_number(entry)).unwrap_or(u32::MAX),
         start: turn.start,
         state,
-        prompt: clip(first.trim_ascii(), 160).into(),
+        prompt: clipped(first.trim_ascii(), 160).as_ref().into(),
     })
 }
 
@@ -225,16 +231,23 @@ pub fn turn_end(turn: &Turn) -> Option<RowBody> {
     let worked = (*time - turn.start).num_milliseconds();
     let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
         .then_some(end.connection.as_str());
-    let label = match missing {
-        Some(connection) => format!("No API key for connection {connection}"),
-        None => format!("Worked for {}", tools::duration(worked)),
+    let mut short = tools::Label::new();
+    let label: Arc<str> = match missing {
+        Some(connection) => format!("No API key for connection {connection}").into(),
+        None if write!(short, "Worked for ")
+            .and_then(|()| tools::write_duration(&mut short, worked))
+            .is_ok() =>
+        {
+            short.as_str().into()
+        }
+        None => format!("Worked for {}", tools::duration(worked)).into(),
     };
     // a failed compaction and a missing key say their error elsewhere.
     let error = (!end.error.is_empty() && end.reason != EndReason::Compaction && missing.is_none())
         .then_some(end.error.as_str());
     Some(RowBody::TurnEnd(TurnEndRow {
         state: end_state(&end.status),
-        label: label.into(),
+        label,
         worked_ms: worked,
         input_tokens: end.usage.input_tokens,
         output_tokens: end.usage.output_tokens,
