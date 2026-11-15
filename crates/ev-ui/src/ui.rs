@@ -392,11 +392,11 @@ impl Ui<'_> {
         self.core.cursor = Some(cursor);
     }
 
-    /// The events since the last frame (pointer events that changed
-    /// something, wheel, keys, text, files, appearance) in arrival order.
-    /// A widget that handles one calls [`UiEvent::consume`]; the
-    /// application gets the rest in `App::event` after the build, except
-    /// pointer events.
+    /// The events since the last frame (every pointer button down and up,
+    /// moves that changed something, wheel, keys, text, files,
+    /// appearance) in arrival order. A widget that handles one calls
+    /// [`UiEvent::consume`]; the application gets the rest in
+    /// `App::event` after the build, except pointer moves.
     pub fn events(&self) -> impl Iterator<Item = &UiEvent> {
         self.core.events.iter()
     }

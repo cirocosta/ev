@@ -69,6 +69,15 @@ pub fn right_up(x: f32, y: f32) -> Event {
     pointer(PointerKind::Up, x, y, Some(Button::Right), 1)
 }
 
+/// The middle button is `Other(2)` on the host.
+pub fn middle_down(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Down, x, y, Some(Button::Other(2)), 1)
+}
+
+pub fn middle_up(x: f32, y: f32) -> Event {
+    pointer(PointerKind::Up, x, y, Some(Button::Other(2)), 1)
+}
+
 fn key(state: KeyState, key: Key, modifiers: Modifiers) -> Event {
     Event::Key(KeyEvent {
         state,

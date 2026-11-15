@@ -29,8 +29,12 @@ pub struct KeyPress {
 
 /// One event of the frame, in arrival order. A widget that uses it calls
 /// [`UiEvent::consume`]; what is still unconsumed after the build goes to
-/// `App::event` (pointer events do not: their meaning is in the
-/// responses).
+/// `App::event`. Of the pointer events, every button down and up is
+/// listed, with its button and the node under the pointer (`None` over
+/// nothing interactive); the toolkit marks consumed the primary ones that
+/// pressed or released an interactive node, whose meaning is in the
+/// responses. Moves are not listed unless they changed interaction state,
+/// and never reach `App::event`.
 #[derive(Clone, Debug)]
 pub struct UiEvent {
     /// The host's event.
@@ -153,6 +157,8 @@ pub struct Response {
     pub double_clicked: bool,
     /// The secondary button went down and up on this node.
     pub secondary_clicked: bool,
+    /// The middle button went down and up on this node.
+    pub middle_clicked: bool,
     /// The node holds keyboard focus.
     pub focused: bool,
     /// The press on this node became a drag: the pointer moved more than
@@ -199,6 +205,12 @@ impl Response {
     /// The node was clicked with the secondary button.
     pub fn secondary_clicked(&self) -> bool {
         self.secondary_clicked
+    }
+
+    /// The node was clicked with the middle button (button number 2 of
+    /// the host, `Button::Other(2)`).
+    pub fn middle_clicked(&self) -> bool {
+        self.middle_clicked
     }
 
     /// The node holds keyboard focus.
