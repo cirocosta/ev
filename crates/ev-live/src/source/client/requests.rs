@@ -61,11 +61,17 @@ pub(super) async fn run(
 
 async fn send(transport: &Transport, session: &str, command: &Command) -> Result<(), Error> {
     match command {
-        Command::Submit { text, id, mode } => {
+        Command::Submit {
+            text,
+            id,
+            mode,
+            attachments,
+        } => {
             let input = Input {
                 id: id.clone(),
                 text: text.clone(),
                 mode: mode.name().into(),
+                attachments: attachments.clone(),
                 ..Input::default()
             };
             transport.submit(session, &input).await
@@ -89,21 +95,6 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
                 reason: String::new(),
             };
             transport.answer(session, &answer).await
-        }
-        Command::SubmitAttached {
-            text,
-            id,
-            mode,
-            attachments,
-        } => {
-            let input = Input {
-                id: id.clone(),
-                text: text.clone(),
-                mode: mode.name().into(),
-                attachments: attachments.clone(),
-                ..Input::default()
-            };
-            transport.submit(session, &input).await
         }
         Command::Discard { input } => transport.discard(session, input).await,
         Command::Configure {

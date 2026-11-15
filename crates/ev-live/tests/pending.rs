@@ -94,6 +94,7 @@ impl Rig {
                 text: text.into(),
                 id: id.into(),
                 mode,
+                attachments: Vec::new(),
             },
         )
     }

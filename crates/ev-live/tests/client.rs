@@ -740,6 +740,7 @@ fn commands_reach_the_server_with_their_bodies() {
             text: "hello".into(),
             id: input.into(),
             mode: ev_live::SubmitMode::Steer,
+            attachments: Vec::new(),
         },
         Command::Decide {
             approval: "a1".into(),
@@ -793,6 +794,7 @@ fn submit(text: &str, id: &str) -> Command {
         text: text.into(),
         id: id.into(),
         mode: ev_live::SubmitMode::Steer,
+        attachments: Vec::new(),
     }
 }
 
@@ -906,6 +908,7 @@ fn a_cut_submit_is_sent_again_with_the_same_input_id() {
             text: "again".into(),
             id: input.into(),
             mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
         },
     );
     let bodies = server.commands(&id(1));

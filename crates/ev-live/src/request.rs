@@ -51,11 +51,15 @@ const KEPT_ERRORS: usize = 256;
 /// What the UI asks of a session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Sends input; the server accepts an input `id` once.
+    /// Sends input; the server accepts an input `id` once. The
+    /// `attachments` are images the server already holds
+    /// ([`Hub::upload`](crate::Hub::upload) made them): empty for text
+    /// alone. An input of images only shows their count as its text.
     Submit {
         text: String,
         id: String,
         mode: SubmitMode,
+        attachments: Vec<ev_protocol::Attachment>,
     },
     /// Decides the approval that waits.
     Decide {
@@ -89,18 +93,6 @@ pub enum Command {
         provider: String,
         model: String,
         effort: String,
-    },
-    /// Sends input with images the server already holds ([`Hub::upload`]
-    /// made them): what the old composer sends once its chips are
-    /// uploaded. It is [`Command::Submit`] otherwise: the same rules,
-    /// the same "Sending" row. An input of images only shows its count
-    /// as its text. To upload and send in one step, with a typed error
-    /// when an upload fails, use [`Hub::submit_images`].
-    SubmitAttached {
-        text: String,
-        id: String,
-        mode: SubmitMode,
-        attachments: Vec<ev_protocol::Attachment>,
     },
     /// Sets the session's title, its description, or both, as the
     /// details panel's editor does: `None` keeps a field and `Some("")`
@@ -189,15 +181,6 @@ pub struct Image {
     /// The content type, such as `image/png`.
     pub mime: String,
     pub bytes: Arc<[u8]>,
-}
-
-/// An input with images to upload first: see [`Hub::submit_images`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Submission {
-    pub text: String,
-    pub id: String,
-    pub mode: SubmitMode,
-    pub images: Vec<Image>,
 }
 
 /// Why an image did not upload.
@@ -656,9 +639,7 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
 /// the removal of a discard.
 pub(crate) fn undo(command: &Command) -> Option<Local> {
     match command {
-        Command::Submit { id, .. } | Command::SubmitAttached { id, .. } => {
-            Some(Local::Unsent(id.clone()))
-        }
+        Command::Submit { id, .. } => Some(Local::Unsent(id.clone())),
         Command::Discard { input } => Some(Local::Kept(input.clone())),
         _ => None,
     }

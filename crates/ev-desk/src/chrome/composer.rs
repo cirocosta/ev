@@ -85,7 +85,12 @@ pub fn command(text: String, id: String, mode: Send) -> Command {
         Send::Steer => SubmitMode::Steer,
         Send::Queue => SubmitMode::Queue,
     };
-    Command::Submit { text, id, mode }
+    Command::Submit {
+        text,
+        id,
+        mode,
+        attachments: Vec::new(),
+    }
 }
 
 /// How the product names a controlling client: by what it is, never by
@@ -1740,7 +1745,8 @@ mod tests {
                 Command::Submit {
                     text: "hi".into(),
                     id: "id1".into(),
-                    mode: wire
+                    mode: wire,
+                    attachments: Vec::new(),
                 }
             );
         }

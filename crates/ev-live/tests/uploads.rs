@@ -1,6 +1,7 @@
-//! Images on a submitted input: the upload request and the input that
-//! names the images, on the wire; and a failed upload that fails the
-//! submit and sends no input.
+//! Images on a submitted input: `Hub::upload` makes each attachment as
+//! its chip is added, and one `Command::Submit` carries them. The upload
+//! request and the input that names the images, on the wire; and a
+//! failed upload that leaves no input to send.
 
 #[path = "support/fake_server.rs"]
 mod fake_server;
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use ev_live::{
     Attachment, ClientConfig, ClientSource, Command, Config, Hub, Image, Outcome, RequestId,
-    SessionKey, Source, Status, Submission, SubmitMode, UploadError, Wakes,
+    SessionKey, Source, Status, SubmitMode, UploadError, Wakes,
 };
 use fake_server::{FakeServer, Fault};
 use serde_json::json;
@@ -101,16 +102,21 @@ fn uploaded(hub: &Hub, key: &SessionKey, image: Image) -> (Result<Attachment, Up
     (answer, sent.load(Ordering::SeqCst))
 }
 
-fn submitted(
-    hub: &Hub,
-    key: &SessionKey,
-    submission: Submission,
-) -> Result<RequestId, UploadError> {
-    let (tx, rx) = mpsc::channel();
-    hub.submit_images(key, submission, move |answer| {
-        let _ = tx.send(answer);
-    });
-    rx.recv_timeout(Duration::from_secs(10)).expect("an answer")
+/// Uploads each image in turn, as the composer does when a chip is added.
+fn chips(hub: &Hub, key: &SessionKey, images: Vec<Image>) -> Vec<Attachment> {
+    images
+        .into_iter()
+        .map(|image| uploaded(hub, key, image).0.expect("uploaded"))
+        .collect()
+}
+
+fn submit(id: &str, text: &str, attachments: Vec<Attachment>) -> Command {
+    Command::Submit {
+        text: text.into(),
+        id: id.into(),
+        mode: SubmitMode::Queue,
+        attachments,
+    }
 }
 
 #[test]
@@ -141,7 +147,7 @@ fn attachments_ride_on_the_input_and_the_pending_row_counts_them() {
     let (second, _) = uploaded(&hub, &key, image("b.png", 20));
     let id = hub.request(
         &key,
-        Command::SubmitAttached {
+        Command::Submit {
             text: String::new(),
             id: "input-1".into(),
             mode: SubmitMode::Steer,
@@ -170,27 +176,45 @@ fn attachments_ride_on_the_input_and_the_pending_row_counts_them() {
 }
 
 #[test]
-fn submit_images_uploads_in_order_and_then_sends_one_input() {
-    let (server, hub, key, _slot) = rig();
-    let submission = Submission {
-        text: "look".into(),
-        id: "input-2".into(),
-        mode: SubmitMode::Queue,
-        images: vec![image("one.png", 5), image("two.png", 7)],
-    };
-    let id = submitted(&hub, &key, submission).expect("sent");
+fn an_input_of_text_alone_shows_its_text_and_carries_no_attachments() {
+    let (server, hub, key, slot) = rig();
+    let id = hub.request(&key, submit("input-0", "", Vec::new()));
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
-    let order: Vec<(String, String)> = server
+    wait_for("the sending row", || !slot.load().pending.is_empty());
+    assert_eq!(&*slot.load().pending[0].text, "", "no images to count");
+    assert!(
+        server
+            .seen_where("POST", "/v1/sessions/s1/blobs")
+            .is_empty()
+    );
+    let id = hub.request(&key, submit("input-0b", "just words", Vec::new()));
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let bodies = server.commands("s1");
+    assert_eq!(bodies[1]["text"], "just words");
+    assert!(
+        bodies[1]["attachments"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{}",
+        bodies[1]
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn chips_upload_in_order_and_one_submit_names_them() {
+    let (server, hub, key, _slot) = rig();
+    let attachments = chips(&hub, &key, vec![image("one.png", 5), image("two.png", 7)]);
+    let id = hub.request(&key, submit("input-2", "look", attachments));
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let order: Vec<String> = server
         .seen()
         .into_iter()
         .filter(|s| s.method == "POST")
-        .map(|s| (s.method, s.path))
+        .map(|s| s.path)
         .collect();
     assert_eq!(
-        order
-            .iter()
-            .map(|(_, path)| path.as_str())
-            .collect::<Vec<_>>(),
+        order,
         [
             "/v1/sessions/s1/blobs",
             "/v1/sessions/s1/blobs",
@@ -209,20 +233,12 @@ fn submit_images_uploads_in_order_and_then_sends_one_input() {
     hub.shutdown();
 }
 
-fn two_images(id: &str) -> Submission {
-    Submission {
-        text: "look".into(),
-        id: id.into(),
-        mode: SubmitMode::Queue,
-        images: vec![image("big.png", 7), image("three.png", 9)],
-    }
-}
-
 #[test]
-fn a_failed_upload_fails_the_submit_and_sends_no_input() {
+fn a_failed_upload_leaves_nothing_to_send_and_a_retry_goes_through() {
     let (server, hub, key, slot) = rig();
     server.fault([Fault::Refuse(413, "too_large")]);
-    let error = submitted(&hub, &key, two_images("input-3")).unwrap_err();
+    let (answer, _) = uploaded(&hub, &key, image("big.png", 7));
+    let error = answer.unwrap_err();
     let UploadError::Failed { name, reason } = &error else {
         panic!("a refusal is a failure: {error:?}");
     };
@@ -233,13 +249,13 @@ fn a_failed_upload_fails_the_submit_and_sends_no_input() {
         error.to_string(),
         format!("Could not upload big.png: {reason}")
     );
-    // the second image was not uploaded and no input was sent.
-    assert_eq!(server.seen_where("POST", "/v1/sessions/s1/blobs").len(), 1);
+    // no input was sent: the session sees nothing.
     assert_eq!(server.commands("s1"), Vec::<serde_json::Value>::new());
     assert!(slot.load().pending.is_empty(), "no sending row");
     assert_eq!(hub.requests().load().pending(&key), 0);
-    // the same draft, with the same input id, goes through next time.
-    let id = submitted(&hub, &key, two_images("input-3")).expect("sent");
+    // the chip uploads again, and the input goes out with it.
+    let attachments = chips(&hub, &key, vec![image("big.png", 7)]);
+    let id = hub.request(&key, submit("input-3", "look", attachments));
     assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
     assert_eq!(server.commands("s1")[0]["id"], "input-3");
     hub.shutdown();
@@ -278,8 +294,9 @@ fn a_server_without_the_route_says_to_update_it() {
 #[test]
 fn a_session_that_is_not_open_fails_the_command_after_the_uploads() {
     let (_server, hub, key, _slot) = rig();
+    let attachments = chips(&hub, &key, vec![image("big.png", 7), image("three.png", 9)]);
     hub.close(&key);
-    let id = submitted(&hub, &key, two_images("input-5")).expect("the uploads worked");
+    let id = hub.request(&key, submit("input-5", "look", attachments));
     let Outcome::Failed(error) = outcome(&hub, &key, id) else {
         panic!("a closed session fails the command");
     };

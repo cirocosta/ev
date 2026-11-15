@@ -301,9 +301,15 @@ impl Desk {
                 if let Some((text, id)) = first {
                     // the tab's follow opened with the session
                     let mode = SubmitMode::Queue;
-                    self.wiring
-                        .hub()
-                        .request(&key, Command::Submit { text, id, mode });
+                    self.wiring.hub().request(
+                        &key,
+                        Command::Submit {
+                            text,
+                            id,
+                            mode,
+                            attachments: Vec::new(),
+                        },
+                    );
                 }
             }
             Err(why) => {
