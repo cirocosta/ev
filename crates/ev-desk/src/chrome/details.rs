@@ -126,12 +126,30 @@ pub struct Details {
 
 impl Details {
     /// What the tab's layout depends on besides the snapshot.
-    fn shape(&self) -> (Option<Field>, usize, bool) {
+    fn shape(&self) -> (Option<Field>, usize, bool, u64) {
         (
             self.edit.open.as_ref().map(|e| e.field),
             self.sections.closed.len(),
             self.sections.all_memory(),
+            self.sections.moves(),
         )
+    }
+
+    /// Reads the rows of the calls the panel lists from the data plane
+    /// and takes what it answered; see `State::poll_calls`.
+    pub fn poll_calls(&mut self, hub: &ev_live::Hub, key: &SessionKey, waker: &ev_host::Waker) {
+        self.sections.poll_calls(hub, key, waker);
+    }
+
+    /// Whether the data plane answered a read of the calls' rows that the
+    /// next frame takes.
+    pub fn answers_waiting(&self) -> bool {
+        self.sections.answers_waiting()
+    }
+
+    /// The row of the feed a click on a call asked to show, once.
+    pub fn take_jump(&mut self) -> Option<u64> {
+        self.sections.take_jump()
     }
 
     /// A change of the goal is on its way (`busy`), or came back with
@@ -158,9 +176,10 @@ impl Details {
     /// Reads the session's directory from the listing `dir` when that is
     /// a newer one than the last read.
     pub fn list(&mut self, dir: &ev_live::DirectorySnap, key: &SessionKey) {
-        if self.listed.0 == dir.generation && dir.generation != 0 {
+        if self.listed.0 == dir.generation && dir.generation != 0 && !self.sections.titles_stale() {
             return;
         }
+        self.sections.retitle(dir);
         let cwd = dir
             .session(key)
             .map(|s| Arc::clone(&s.cwd))
@@ -411,6 +430,8 @@ pub(super) struct Look {
     pub(super) head: TextStyle,
     /// 13 points, faint.
     pub(super) faint13: TextStyle,
+    /// 12 points, monospace and muted: a shell call's line.
+    pub(super) mono: TextStyle,
 }
 
 impl Look {
@@ -432,6 +453,7 @@ impl Look {
             small: line(styles.small, LINE_12),
             head: line(styles.turn_title, LINE_12),
             faint13: ink(&text, slots::FAINT),
+            mono: ink(&line(styles.mono, LINE_12), slot::TEXT_DIM),
         }
     }
 }
@@ -516,7 +538,7 @@ pub fn show(
                 &mut details.sections,
                 &mut details.edit,
                 snap,
-                cwd,
+                (cwd.0, cwd.1, &cx.key.machine),
                 &mut out,
             );
         });

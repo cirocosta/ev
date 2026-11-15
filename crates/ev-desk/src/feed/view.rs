@@ -522,6 +522,16 @@ impl FeedTab {
         self.view.jump_to_latest(cx);
     }
 
+    /// Shows the row `id` (a call a list of the details panel names):
+    /// scrolls the minimum that reveals it, unfolding the rows above it,
+    /// and leaves a place the feed was waiting to restore. Nothing
+    /// happens for a row the feed does not have.
+    pub fn jump_to_row(&mut self, id: u64, cx: &mut impl FrameRequest) {
+        self.restore = None;
+        self.placing = false;
+        self.view.reveal(cx, id);
+    }
+
     /// Opens every folded row above the row at `index` that hides it (the
     /// group and the call it sits under), as a click on each would, and
     /// returns the row's id. For scripted views and screenshots.

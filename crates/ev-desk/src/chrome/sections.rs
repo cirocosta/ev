@@ -7,13 +7,15 @@
 //! Each section's text is formatted when the `Arc`s it reads change
 //! (`facts`, `summary`, `plan`) and kept in [`Rows`].
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ev_draw::color::Paint;
+use ev_host::Waker;
 use ev_live::summary::{Activity, Touch};
-use ev_live::{SessionKey, SessionSnap};
+use ev_live::{Hub, SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::details::{Editor, Field, GoalAct, Look, Out, address, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
@@ -24,6 +26,11 @@ pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
 
 /// The skills one group lists before it counts the rest.
 const SKILLS_SHOWN: usize = 50;
+
+/// The calls of a tool listed when it opens, and how many more each
+/// "Show more" lists.
+const CALLS_SHOWN: usize = 40;
+const CALLS_MORE: usize = 400;
 
 /// The facts of memory listed before "Show more".
 const MEMORY_SHOWN: usize = 40;
@@ -37,6 +44,16 @@ pub struct State {
     pub refreshing: bool,
     /// How the last change of the goal stands.
     pub goal: GoalChange,
+    /// The tools whose calls are listed, with how many.
+    calls: FxHashMap<Arc<str>, usize>,
+    /// The row of the feed a call's click asked to show.
+    jump: Option<u64>,
+    /// Changes of what the calls list shows or asks, for the rows and for
+    /// a frame to follow a click or an answer.
+    moves: u64,
+    /// The lines of the calls listed, each read once from its row.
+    hints: FxHashMap<u64, Hint>,
+    ask: Ask,
     rows: Rows,
 }
 
@@ -48,7 +65,111 @@ impl State {
 
     /// Opens the section titled `title`.
     pub fn unfold(&mut self, title: &str) {
+        // `calls:NAME` lists the calls of the tool NAME: a screenshot's pose
+        if let Some(tool) = title.strip_prefix("calls:") {
+            self.calls.insert(tool.into(), CALLS_SHOWN);
+            self.moves += 1;
+        }
         self.closed.retain(|t| *t != title);
+    }
+
+    /// What a click on the calls changed, counted.
+    pub(super) fn moves(&self) -> u64 {
+        self.moves
+            + u64::from(self.jump.is_some())
+            + u64::from(self.rows.titles_stale)
+            + u64::from(self.ask.dirty)
+    }
+
+    pub(super) fn answers_waiting(&self) -> bool {
+        self.ask.shelf.ready.load(Ordering::Acquire)
+    }
+
+    /// Takes the answers of the data plane to the rows of the calls
+    /// listed, reads each line from its row, and asks again when what was
+    /// listed or the session moved since the last ask. One ask is out at
+    /// a time; an answer that is not the last ask's is dropped.
+    pub(super) fn poll_calls(&mut self, hub: &Hub, key: &SessionKey, waker: &Waker) {
+        let answers = self.ask.shelf.take();
+        for (ticket, answer) in answers {
+            let Some((_, asked)) = self.ask.sent.take_if(|(sent, _)| *sent == ticket) else {
+                continue;
+            };
+            if let Ok(rows) = answer {
+                self.read_hints(&asked, rows);
+            }
+        }
+        if self.ask.sent.is_some() || !self.ask.dirty || self.rows.wanted.is_empty() {
+            return;
+        }
+        self.ask.dirty = false;
+        self.ask.ticket += 1;
+        let (number, mailbox) = (self.ask.ticket, Arc::clone(&self.ask.shelf));
+        let wanted = self.rows.wanted.clone();
+        let at = wanted.iter().map(|w| w.at).collect();
+        self.ask.sent = Some((number, wanted));
+        let waker = waker.clone();
+        hub.call_rows(key, at, move |answer| {
+            mailbox.put(number, answer.map_err(|e| e.to_string()), &waker);
+        });
+    }
+
+    /// Formats the line of each row once: a row whose revision the cache
+    /// holds is not read again.
+    fn read_hints(&mut self, asked: &[Wanted], rows: Vec<Option<ev_live::Row>>) {
+        let mut changed = false;
+        for (call, row) in asked.iter().zip(rows) {
+            let Some(row) = row else { continue };
+            let ev_live::RowBody::Tool(line) = &*row.body else {
+                continue;
+            };
+            if self
+                .hints
+                .get(&call.at.row.0)
+                .is_some_and(|h| h.rev == row.rev)
+            {
+                continue;
+            }
+            let text = ev_live::row::scoped_hint(
+                &call.tool,
+                &line.hint,
+                call.own.as_deref(),
+                call.scope.as_deref(),
+            );
+            let text: Arc<str> = text.as_ref().into();
+            self.hints
+                .insert(call.at.row.0, Hint { rev: row.rev, text });
+            changed = true;
+        }
+        self.moves += u64::from(changed);
+    }
+
+    pub(super) fn take_jump(&mut self) -> Option<u64> {
+        self.jump.take()
+    }
+
+    /// Whether a linked session's title may be read from the directory
+    /// now, and is not.
+    pub(super) fn titles_stale(&self) -> bool {
+        self.rows.titles_stale
+    }
+
+    /// Reads the titles of the linked sessions from the directory, each
+    /// by a lookup, as the old panel did from the viewer's titles. A
+    /// session the directory does not list, or lists without a title,
+    /// shows the first 12 characters of its id.
+    pub(super) fn retitle(&mut self, dir: &ev_live::DirectorySnap) {
+        for child in &mut self.rows.children {
+            let title = dir
+                .session(&child.key)
+                .map(|s| Arc::clone(&s.title))
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| child.key.id.chars().take(12).collect::<String>().into());
+            if child.title != title {
+                child.title = title;
+            }
+        }
+        self.rows.titles_stale = false;
     }
 }
 
@@ -59,6 +180,11 @@ impl Default for State {
             all_memory: false,
             refreshing: false,
             goal: GoalChange::default(),
+            calls: FxHashMap::default(),
+            jump: None,
+            moves: 0,
+            hints: FxHashMap::default(),
+            ask: Ask::default(),
             rows: Rows::default(),
         }
     }
@@ -83,11 +209,85 @@ struct SkillGroup {
     more: String,
 }
 
+/// The line of a call as its row gave it, and the row's revision.
+struct Hint {
+    rev: u32,
+    text: Arc<str>,
+}
+
+/// A listed call, with what the panel's line needs of the summary.
+#[derive(Clone)]
+struct Wanted {
+    at: ev_live::summary::CallAt,
+    tool: Arc<str>,
+    own: Option<Arc<str>>,
+    scope: Option<Arc<str>>,
+}
+
+/// Where the rows of the listed calls stand: whether to ask for them, the
+/// ask that is out, and where the answers are left.
+#[derive(Default)]
+struct Ask {
+    /// The calls listed changed, or the session did since the last ask.
+    dirty: bool,
+    /// The last session snapshot `dirty` was judged on.
+    seq: u64,
+    ticket: u64,
+    sent: Option<(u64, Vec<Wanted>)>,
+    shelf: Arc<Shelf>,
+}
+
+type Answer = Result<Vec<Option<ev_live::Row>>, String>;
+
+/// The answers of the data plane, which come from a runtime thread.
+#[derive(Default)]
+struct Shelf {
+    ready: AtomicBool,
+    answers: Mutex<Vec<(u64, Answer)>>,
+}
+
+impl Shelf {
+    fn put(&self, ticket: u64, answer: Answer, waker: &Waker) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((ticket, answer));
+        self.ready.store(true, Ordering::Release);
+        waker.wake();
+    }
+
+    fn take(&self) -> Vec<(u64, Answer)> {
+        if !self.ready.swap(false, Ordering::Acquire) {
+            return Vec::new();
+        }
+        std::mem::take(&mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
 struct ChildRow {
-    title: String,
+    title: Arc<str>,
     detail: String,
-    machine: Arc<str>,
-    id: Arc<str>,
+    key: SessionKey,
+}
+
+/// A tool with how often it ran and, once opened, its calls.
+struct ToolRow {
+    name: Arc<str>,
+    label: String,
+    count: String,
+    /// The calls are listed.
+    open: bool,
+    calls: Vec<CallRow>,
+    /// "Show more" and how many it lists, or empty.
+    more: String,
+}
+
+struct CallRow {
+    hint: Arc<str>,
+    time: String,
+    failed: bool,
+    /// The call's row in the feed.
+    row: u64,
 }
 
 struct MemoryRow {
@@ -102,6 +302,8 @@ struct Key {
     summary: usize,
     plan: usize,
     cwd: usize,
+    /// What the calls list shows.
+    calls: u64,
 }
 
 /// The formatted text of the sections.
@@ -116,11 +318,15 @@ struct Rows {
     memory: Vec<MemoryRow>,
     percent: String,
     tools_count: String,
-    tools: Vec<(String, String)>,
+    tools: Vec<ToolRow>,
+    /// The calls the tools list, to read their rows.
+    wanted: Vec<Wanted>,
     files_count: String,
     files: Vec<FileRow>,
     children_count: String,
     children: Vec<ChildRow>,
+    /// The linked sessions' titles are to be read again.
+    titles_stale: bool,
     skills_count: String,
     skills: Vec<SkillGroup>,
 }
@@ -186,15 +392,21 @@ pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
 }
 
 impl Rows {
-    fn update(&mut self, snap: &SessionSnap, cwd: &str, cwd_key: usize) {
+    fn update(
+        &mut self,
+        snap: &SessionSnap,
+        (cwd, cwd_key, machine): (&str, usize, &Arc<str>),
+        calls: (&FxHashMap<Arc<str>, usize>, u64, &FxHashMap<u64, Hint>),
+    ) -> bool {
         let key = Key {
             facts: address(&snap.facts),
             summary: address(&snap.summary),
             plan: snap.plan.as_ref().map_or(0, address),
             cwd: cwd_key,
+            calls: calls.1,
         };
         if self.key == Some(key) {
-            return;
+            return false;
         }
         self.key = Some(key);
         let facts = &*snap.facts;
@@ -239,10 +451,15 @@ impl Rows {
             duration(total)
         );
         self.tools_count = count(summary.tools.len());
+        self.wanted.clear();
+        let wanted = &mut self.wanted;
         self.tools = summary
             .tools
             .iter()
-            .map(|(name, n)| (ev_live::row::tool_label(name), n.to_string()))
+            .map(|(name, n)| {
+                let shown = calls.0.get(name).copied();
+                tool_row(summary, (name, *n), shown, (calls.2, &mut *wanted))
+            })
             .collect();
         self.files_count = count(summary.files.len());
         self.files = summary
@@ -262,23 +479,90 @@ impl Rows {
             })
             .collect();
         self.children_count = count(summary.children.len());
-        self.children = summary
-            .children
-            .iter()
-            .map(|c| ChildRow {
-                title: c.id.chars().take(12).collect(),
-                detail: if c.machine.is_empty() {
-                    c.status.to_string()
-                } else {
-                    format!("{} \u{b7} {}", c.machine, c.status)
-                },
-                machine: Arc::clone(&c.machine),
-                id: Arc::clone(&c.id),
-            })
-            .collect();
+        self.children = link_rows(summary, machine, std::mem::take(&mut self.children));
+        self.titles_stale = !self.children.is_empty();
         let catalog = &facts.skills;
         self.skills_count = count(catalog.skills.len());
         self.skills = skill_groups(&catalog.root, &catalog.skills);
+        true
+    }
+}
+
+/// The rows of the linked sessions. The titles read from the directory
+/// carry over from `previous`; a new link waits for the next read.
+fn link_rows(
+    summary: &ev_live::summary::SessionSummary,
+    machine: &Arc<str>,
+    previous: Vec<ChildRow>,
+) -> Vec<ChildRow> {
+    let known: FxHashMap<SessionKey, Arc<str>> =
+        previous.into_iter().map(|c| (c.key, c.title)).collect();
+    summary
+        .children
+        .iter()
+        .map(|c| {
+            let key = c.key(machine);
+            ChildRow {
+                title: known
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| c.id.chars().take(12).collect::<String>().into()),
+                detail: if key.machine == *machine {
+                    c.status.to_string()
+                } else {
+                    format!("{} \u{b7} {}", key.machine, c.status)
+                },
+                key,
+            }
+        })
+        .collect()
+}
+
+/// A tool's row, with the first `shown` of its calls when it is open.
+/// A call's line is the one its row gave (`hints`), the tool's label until
+/// the row has answered; the calls listed are added to `wanted`.
+fn tool_row(
+    summary: &ev_live::summary::SessionSummary,
+    (name, n): (&Arc<str>, u32),
+    shown: Option<usize>,
+    (hints, wanted): (&FxHashMap<u64, Hint>, &mut Vec<Wanted>),
+) -> ToolRow {
+    let all = summary.calls_of(name);
+    let listed = shown.map_or(0, |shown| all.map_or(0, |all| shown.min(all.len())));
+    let label = ev_live::row::tool_label(name);
+    let fallback: Arc<str> = label.as_str().into();
+    let calls: Vec<CallRow> = all
+        .into_iter()
+        .flat_map(|all| all.iter_from(0).take(listed))
+        .map(|call| {
+            wanted.push(Wanted {
+                at: call.at(),
+                tool: Arc::clone(name),
+                own: call.own.clone(),
+                scope: call.scope.clone(),
+            });
+            CallRow {
+                hint: hints
+                    .get(&call.row.0)
+                    .map_or_else(|| Arc::clone(&fallback), |h| Arc::clone(&h.text)),
+                time: crate::zone::local(call.time, "%H:%M"),
+                failed: call.failed,
+                row: call.row.0,
+            }
+        })
+        .collect();
+    let rest = all.map_or(0, ev_live::summary::ToolCalls::len) - calls.len();
+    ToolRow {
+        name: Arc::clone(name),
+        label,
+        count: n.to_string(),
+        open: shown.is_some(),
+        more: if rest > 0 && shown.is_some() {
+            format!("Show {} more", rest.min(CALLS_MORE))
+        } else {
+            String::new()
+        },
+        calls,
     }
 }
 
@@ -330,16 +614,25 @@ pub(super) fn show(
     state: &mut State,
     edit: &mut Editor,
     snap: &SessionSnap,
-    cwd: (&str, usize),
+    place: (&str, usize, &Arc<str>),
     out: &mut Out,
 ) {
-    state.rows.update(snap, cwd.0, cwd.1);
+    let rebuilt = state
+        .rows
+        .update(snap, place, (&state.calls, state.moves, &state.hints));
+    // the rows of the calls listed are read again when the list or the
+    // session changed; a frame follows (the tab's shape), which asks
+    if !state.rows.wanted.is_empty() && (rebuilt || state.ask.seq != snap.seq) {
+        state.ask.dirty = true;
+    }
+    state.ask.seq = snap.seq;
     let State {
         closed,
         all_memory,
         rows,
         refreshing,
         goal: change,
+        ..
     } = state;
     let mut refresh = Refresh {
         pending: *refreshing,
@@ -432,8 +725,27 @@ pub(super) fn show(
         &rows.memory_count,
         |ui, marks| memory(ui, look, marks, rows, all_memory, edit, out),
     );
-    let State { closed, rows, .. } = state;
-    later(ui, look, marks, closed, rows, snap, out);
+    let State {
+        closed,
+        rows,
+        calls,
+        jump,
+        moves,
+        ..
+    } = state;
+    let calls = CallsState {
+        shown: calls,
+        jump,
+        moves,
+    };
+    later(ui, look, marks, closed, rows, (snap, calls), out);
+}
+
+/// What the tools' calls change in the tab's state.
+struct CallsState<'a> {
+    shown: &'a mut FxHashMap<Arc<str>, usize>,
+    jump: &'a mut Option<u64>,
+    moves: &'a mut u64,
 }
 
 /// The sections after Memory: Activity, Linked sessions, Tools, Files
@@ -444,7 +756,7 @@ fn later(
     marks: &mut Vec<Mark>,
     closed: &mut FxHashSet<&'static str>,
     rows: &Rows,
-    snap: &SessionSnap,
+    (snap, mut calls): (&SessionSnap, CallsState),
     out: &mut Out,
 ) {
     if !snap.summary.bar.segments.is_empty() {
@@ -471,7 +783,7 @@ fn later(
             closed,
             "Tools",
             &rows.tools_count,
-            |ui, _| tools(ui, look, rows),
+            |ui, marks| tools(ui, look, marks, rows, &mut calls),
         );
     }
     if !rows.files.is_empty() {
@@ -965,26 +1277,107 @@ fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &
             },
         );
         if clicked {
-            out.child = Some(SessionKey {
-                machine: Arc::clone(&child.machine),
-                id: Arc::clone(&child.id),
-            });
+            out.child = Some(child.key.clone());
         }
     }
 }
 
-/// Each tool with how often it ran.
-fn tools(ui: &mut Ui, look: &Look, rows: &Rows) {
-    for (at, (label, n)) in rows.tools.iter().enumerate() {
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(24.0))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("tool").with(at as u64), &row, |ui| {
-            ui.label_truncating(Id::new("t"), label, &look.muted, Truncate::End);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            ui.label(Id::new("n"), n, &look.faint13, false);
+/// Each tool with how often it ran; a click lists its calls, and a call
+/// shows its place in the feed.
+fn tools(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, calls: &mut CallsState) {
+    for (at, tool) in rows.tools.iter().enumerate() {
+        let column = Style::column().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("tool").with(at as u64), &column, |ui| {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(24.0))
+                .radius(6.0)
+                .align(Align::Start, Align::Center);
+            let toggled = ui
+                .clickable(Id::new("head"), Role::Button, &tool.label, &row, |ui, _| {
+                    let chevron = if tool.open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    glyph(ui, marks, Id::new("c"), chevron, 12.0, slots::FAINT);
+                    ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+                    ui.label_truncating(Id::new("t"), &tool.label, &look.muted, Truncate::End);
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                    ui.label(Id::new("n"), &tool.count, &look.faint13, false);
+                })
+                .clicked();
+            if toggled {
+                if tool.open {
+                    calls.shown.remove(&tool.name);
+                } else {
+                    calls.shown.insert(Arc::clone(&tool.name), CALLS_SHOWN);
+                }
+                *calls.moves += 1;
+            }
+            if tool.open {
+                call_rows(ui, look, tool, calls);
+            }
         });
     }
+}
+
+/// The calls of an open tool, each a line that shows its row, and
+/// "Show more" when the list goes on.
+fn call_rows(ui: &mut Ui, look: &Look, tool: &ToolRow, calls: &mut CallsState) {
+    let inset = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            left: 18.0,
+            ..Edges::default()
+        });
+    ui.container(Id::new("calls"), &inset, |ui| {
+        let shell = matches!(&*tool.name, "shell" | "experiment");
+        for (at, call) in tool.calls.iter().enumerate() {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(24.0))
+                .radius(6.0)
+                .align(Align::Start, Align::Center);
+            let hint = match (call.failed, shell) {
+                (true, _) => ink(&look.small, slots::FAILED),
+                (false, true) => look.mono,
+                (false, false) => look.small,
+            };
+            let clicked = ui
+                .clickable(
+                    Id::new("call").with(at as u64),
+                    Role::Button,
+                    &call.hint,
+                    &row,
+                    |ui, _| {
+                        ui.label_truncating(Id::new("h"), &call.hint, &hint, Truncate::End);
+                        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                        ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                        ui.label(Id::new("w"), &call.time, &look.note, false);
+                    },
+                )
+                .clicked();
+            if clicked {
+                *calls.jump = Some(call.row);
+            }
+        }
+        if !tool.more.is_empty() {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(24.0))
+                .radius(6.0)
+                .align(Align::Start, Align::Center);
+            let more = ui
+                .clickable(Id::new("more"), Role::Button, &tool.more, &row, |ui, _| {
+                    ui.label(Id::new("l"), &tool.more, &look.note, false);
+                })
+                .clicked();
+            if more {
+                if let Some(shown) = calls.shown.get_mut(&tool.name) {
+                    *shown += CALLS_MORE;
+                }
+                *calls.moves += 1;
+            }
+        }
+    });
 }
 
 /// The files the session touched: where, and what was done.

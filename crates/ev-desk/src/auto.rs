@@ -474,6 +474,9 @@ enum Pose {
     Details,
     /// The same with every section open.
     DetailsOpen,
+    /// The Details tab with Linked sessions and Tools open, and the calls
+    /// of the most used tool listed.
+    DetailsCalls,
     /// The Files tab with `crates` and `crates/app` opened.
     Files,
     /// The palette open on its suggestions.
@@ -502,7 +505,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 80] = [
+const SHOTS: [Shot; 81] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -628,6 +631,12 @@ const SHOTS: [Shot; 80] = [
         DETAILED_GOAL,
         true,
         Pose::DetailsOpen,
+    ),
+    shot(
+        "76-details-calls-light",
+        DETAILED,
+        false,
+        Pose::DetailsCalls,
     ),
     shot("72-files-tab-light", DETAILED, false, Pose::Files),
     shot("73-files-tab-dark", DETAILED, true, Pose::Files),
@@ -977,6 +986,20 @@ impl Auto {
             Pose::DetailsOpen => {
                 desk.show_details();
                 desk.unfold_details(&["Files", "Linked sessions", "Skills"]);
+            }
+            Pose::DetailsCalls => {
+                desk.show_details();
+                let tool = desk.feed().and_then(|f| {
+                    f.snapshot()
+                        .summary
+                        .tools
+                        .first()
+                        .map(|(name, _)| name.to_string())
+                });
+                let calls = tool.map(|name| format!("calls:{name}"));
+                let mut titles = vec!["Linked sessions", "Tools"];
+                titles.extend(calls.as_deref());
+                desk.unfold_details(&titles);
             }
             Pose::PromptPage => {
                 let turn = desk.feed().and_then(|f| {

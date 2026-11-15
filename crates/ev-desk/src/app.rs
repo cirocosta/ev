@@ -775,6 +775,13 @@ impl Desk {
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             if shown == Some(at) {
                 tab.data.sync(hub, ui);
+                if let Some(details) = self.details.get_mut(&tab.key) {
+                    details.poll_calls(hub, &tab.key, &self.cx.waker);
+                    // a call the details panel listed was clicked
+                    if let Some(id) = details.take_jump() {
+                        tab.data.jump_to_row(id, ui);
+                    }
+                }
                 // the matches a worker found, and the folds opening a
                 // match changed
                 opened |= tab.data.frame_search(ui);
@@ -1230,6 +1237,11 @@ impl App for Desk {
             .palette
             .as_ref()
             .is_some_and(crate::palette::Palette::ready);
+        // rows of the calls the details panel listed came back
+        frame |= self
+            .details
+            .values()
+            .any(crate::chrome::details::Details::answers_waiting);
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {
