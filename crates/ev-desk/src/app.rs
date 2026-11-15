@@ -203,6 +203,9 @@ pub struct Desk {
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
+    /// The chevron of the jump button, which floats: it draws in the
+    /// float's layer (`App::paint_float`).
+    pub(crate) jump_mark: Option<(Id, Mark)>,
     /// What the reader did in the toolbar this frame.
     pub(crate) toolbar_acts: Vec<Act>,
     /// The tabs visited, for Back and Forward.
@@ -409,6 +412,7 @@ impl Desk {
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
+            jump_mark: None,
             toolbar_acts: Vec::with_capacity(4),
             history: History::default(),
             ever_opened: false,
@@ -1111,6 +1115,14 @@ impl App for Desk {
 
     fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_surfaces(cx);
+    }
+
+    fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {
+        if let Some((id, mark)) = &self.jump_mark
+            && *id == float
+        {
+            self.icons.paint(cx, std::slice::from_ref(mark));
+        }
     }
 
     fn wake(&mut self) -> bool {

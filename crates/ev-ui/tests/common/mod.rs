@@ -19,6 +19,7 @@ use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, NullPresenter, Paint
 
 pub type Build = Box<dyn FnMut(&mut Ui)>;
 pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
+pub type PaintFloatFn = Box<dyn FnMut(&mut PaintCx, Id)>;
 pub type StartFn = Box<dyn FnMut(&mut EventCx)>;
 pub type CommandFn = Box<dyn FnMut(&mut EventCx, &Command)>;
 
@@ -27,6 +28,7 @@ pub type CommandFn = Box<dyn FnMut(&mut EventCx, &Command)>;
 pub struct TestApp {
     pub build: Build,
     pub paint: Option<PaintFn>,
+    pub paint_float: Option<PaintFloatFn>,
     pub events: Vec<(Option<Id>, Event)>,
     pub commands: Vec<Command>,
     pub wakes: u32,
@@ -47,6 +49,12 @@ impl App for TestApp {
     fn paint(&mut self, cx: &mut PaintCx) {
         if let Some(paint) = &mut self.paint {
             paint(cx);
+        }
+    }
+
+    fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {
+        if let Some(paint) = &mut self.paint_float {
+            paint(cx, float);
         }
     }
 
@@ -122,6 +130,7 @@ pub fn driver_shaped(
     let app = TestApp {
         build,
         paint: None,
+        paint_float: None,
         events: Vec::new(),
         commands: Vec::new(),
         wakes: 0,
