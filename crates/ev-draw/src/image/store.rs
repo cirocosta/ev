@@ -61,9 +61,6 @@ impl LoadCtx<'_> {
             let changed = table.map.get_mut(&self.key).is_some_and(|entry| {
                 let changed = entry.size != Some((width, height));
                 entry.size = Some((width, height));
-                if changed {
-                    entry.generation += 1;
-                }
                 changed
             });
             if changed {
@@ -144,7 +141,6 @@ struct Entry {
     failed: Option<Arc<str>>,
     /// The clock when it was last drawn or asked for.
     used: AtomicU64,
-    generation: u64,
     watched: bool,
     pinned: bool,
 }
@@ -159,7 +155,6 @@ impl Entry {
             decoded: None,
             failed: None,
             used: AtomicU64::new(used),
-            generation: 0,
             watched: false,
             pinned: false,
         }
@@ -470,7 +465,6 @@ impl Shared {
                         entry.kind = Kind::Failed;
                         entry.failed = Some(reason.into());
                         entry.loader = None;
-                        entry.generation += 1;
                         table.changed_watched(key);
                     }
                     self.load_failures.fetch_add(1, Ordering::Relaxed);
@@ -518,7 +512,6 @@ impl Shared {
             entry.decoded = Some(Arc::clone(pixels));
         }
         entry.used.store(now, Ordering::Relaxed);
-        entry.generation += 1;
         if moved {
             table.changed_watched(key);
         }
@@ -827,16 +820,6 @@ impl ImageStore {
     /// value it last saw in `App::wake`.
     pub fn generation(&self) -> u64 {
         self.shared().generation.load(Ordering::Acquire)
-    }
-
-    /// Rises each time `key` becomes ready, fails, or learns its size.
-    pub fn generation_of(&self, key: ImageKey) -> u64 {
-        self.shared()
-            .table
-            .read()
-            .map
-            .get(&key)
-            .map_or(0, |e| e.generation)
     }
 
     /// Asks to be told when a row that placed `key` must be prepared

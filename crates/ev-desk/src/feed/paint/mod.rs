@@ -271,11 +271,6 @@ impl<'a, 'b> Canvas<'a, 'b> {
         self.shape(text, &[run(text, style)]).width()
     }
 
-    /// The advance of one character of the monospace font.
-    pub fn mono_advance(&self) -> f32 {
-        self.width("0", self.st.mono).max(1.0)
-    }
-
     /// `text` cut to `max` pixels with an ellipsis.
     pub fn fit<'t>(&self, text: &'t str, style: TextStyle, max: f32) -> Cow<'t, str> {
         ellipsize(self.shapes, self.cx.shaper, text, style, max)
