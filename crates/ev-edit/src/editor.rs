@@ -1220,8 +1220,12 @@ impl Editor {
         let busy = self.files.operation != Operation::Idle;
         let mut pressed = None;
         ui.container(NOTICE, &style, |ui| {
-            ui.label(Id::new("text"), &self.files.notice, &caption, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            // the words take the room the buttons leave and wrap in it: a
+            // long notice (a conflict's advice) must not push them away
+            let words = Style::row().width(Sizing::grow_between(0.0, f32::INFINITY));
+            ui.container(Id::new("words"), &words, |ui| {
+                ui.label(Id::new("text"), &self.files.notice, &caption, true);
+            });
             if !busy {
                 for (i, (label, control)) in buttons.iter().enumerate() {
                     if ui.button(Id::new("b").with(i as u64), label).clicked() {
@@ -1232,6 +1236,9 @@ impl Editor {
         });
         if let Some(c) = pressed {
             self.apply(c);
+            // the question or the notice this button changed is drawn by
+            // the next frame, which nothing else would ask for
+            ui.request_frame();
             if c == Control::KeepEditing {
                 ui.focus(self.id);
             }

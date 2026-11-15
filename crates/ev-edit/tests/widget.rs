@@ -497,3 +497,50 @@ fn ranges_below_the_first_line_in_view_get_their_own_rows() {
         }
     }
 }
+
+#[test]
+fn a_long_notice_wraps_and_keeps_its_buttons_inside_the_editor() {
+    let mut rig = Rig::new("a.txt", "abc\n", 600.0, 300.0);
+    rig.editor_mut().files.save_failed(
+        Some("conflict"),
+        "the file changed on the server since it was loaded and nothing was written",
+    );
+    rig.nudge();
+    rig.settle();
+    let geometry = rig.script.handler().geometry();
+    let found: Vec<_> = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|n| n.label() == "Reload from disk" || n.label() == "Copy draft")
+        .map(|n| n.rect())
+        .collect();
+    assert!(!found.is_empty(), "the recovery buttons are declared");
+    for rect in found {
+        assert!(
+            rect.x >= 0.0 && rect.x + rect.w <= 600.0,
+            "a button hangs out of the editor: {rect:?}"
+        );
+    }
+}
+
+#[test]
+fn a_notice_button_shows_its_question_without_another_input() {
+    let mut rig = Rig::new("a.txt", "abc\n", 600.0, 300.0);
+    rig.press('i');
+    rig.commit("x");
+    rig.editor_mut()
+        .files
+        .save_failed(Some("conflict"), "the file changed");
+    rig.nudge();
+    rig.settle();
+    let find = |rig: &Rig, label: &str| {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|n| n.label() == label)
+            .map(|n| n.rect())
+    };
+    let reload = find(&rig, "Reload from disk").expect("the button");
+    rig.click(reload.x + reload.w / 2.0, reload.y + reload.h / 2.0);
+    // no more input: the frame the click caused must show the question
+    assert!(find(&rig, "Discard draft").is_some(), "the question is up");
+}
