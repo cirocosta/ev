@@ -35,25 +35,26 @@ pub(crate) struct Pending {
 /// the machine it must be on, when one is named.
 pub(crate) type Want = (String, bool, Option<String>);
 
+/// Whether `key` is the session `want` names: a machine's own entries
+/// only when one is named (another machine's session with the same prefix
+/// is not the one a link names), and the id whole or as a prefix.
+fn names((id, exact, machine): &Want, key: &SessionKey) -> bool {
+    if machine.as_deref().is_some_and(|m| *key.machine != *m) {
+        return false;
+    }
+    if *exact {
+        *key.id == **id
+    } else {
+        key.id.starts_with(id.as_str())
+    }
+}
+
 /// The sessions the directory lists for the ids: the first match of each.
 pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
     let mut found: Vec<Option<SessionKey>> = vec![None; wants.len()];
     for summary in &snap.rows {
-        for ((id, exact, machine), slot) in wants.iter().zip(&mut found) {
-            // a machine's own entries only: another machine's session with
-            // the same prefix is not the one the link names
-            if machine
-                .as_deref()
-                .is_some_and(|m| *summary.key.machine != *m)
-            {
-                continue;
-            }
-            let hit = if *exact {
-                *summary.key.id == **id
-            } else {
-                summary.key.id.starts_with(id.as_str())
-            };
-            if hit && slot.is_none() {
+        for (want, slot) in wants.iter().zip(&mut found) {
+            if names(want, &summary.key) && slot.is_none() {
                 *slot = Some(summary.key.clone());
             }
         }
@@ -771,6 +772,13 @@ impl Desk {
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
                 Mail::Found(keys) => {
                     self.scanning = false;
+                    // what was found is no longer waited for: a wait that
+                    // outlived its session would open it again at every
+                    // change of the directory until it expired
+                    self.pending.retain(|p| {
+                        let want = (p.id.clone(), p.exact, p.machine.clone());
+                        !keys.iter().any(|key| names(&want, key))
+                    });
                     for key in keys {
                         self.open_session(&key);
                     }

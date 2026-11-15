@@ -87,7 +87,7 @@ impl Source for Machines {
     }
 }
 
-fn rig(beta_listed: bool) -> Rig {
+fn rig(beta_listed: bool) -> (Rig, Arc<AtomicBool>) {
     let flag = Arc::new(AtomicBool::new(beta_listed));
     let setup = Setup::new(Arc::new(Machines {
         beta_listed: Arc::clone(&flag),
@@ -99,12 +99,12 @@ fn rig(beta_listed: bool) -> Rig {
     let mut rig = Rig::with_setup(setup, firehose);
     let rows = if beta_listed { 2 } else { 1 };
     rig.settle("the listing", move |desk| desk.sidebar().len() == rows);
-    rig
+    (rig, flag)
 }
 
 #[test]
 fn a_machine_that_has_not_listed_the_child_is_waited_for_not_replaced() {
-    let mut rig = rig(false);
+    let (mut rig, _) = rig(false);
     rig.desk().open_child("beta", "abc");
     rig.nudge();
     assert!(rig.desk().tabs().is_empty(), "nothing of alpha opened");
@@ -121,11 +121,34 @@ fn a_machine_that_has_not_listed_the_child_is_waited_for_not_replaced() {
 
 #[test]
 fn a_listed_child_is_found_on_its_machine_not_first_in_the_directory() {
-    let mut rig = rig(true);
+    let (mut rig, _) = rig(true);
     rig.desk().open_child("beta", "abc");
     rig.settle("beta's session opens", |desk| desk.active_key().is_some());
     assert_eq!(
         rig.desk().active_key(),
         Some(&SessionKey::new("beta", "abc-real"))
     );
+}
+
+#[test]
+fn a_child_listed_later_by_its_machine_opens_when_it_arrives() {
+    let (mut rig, beta_listed) = rig(false);
+    rig.desk().open_child("beta", "abc");
+    rig.nudge();
+    // the window waits, and alpha's lookalike is not taken in the meantime
+    assert!(rig.desk().wants("abc"));
+    assert!(rig.desk().tabs().is_empty());
+    // beta lists it now: the wait ends in its own session, with no new
+    // request from the reader
+    beta_listed.store(true, Ordering::SeqCst);
+    // beta's listing is in the directory (the barrier), and the clock
+    // passes the one second a search of the directory waits for
+    rig.settle("beta's listing arrived", |desk| desk.sidebar().len() == 2);
+    rig.script.advance(std::time::Duration::from_secs(2));
+    rig.settle("beta's session opens", |desk| desk.active_key().is_some());
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("beta", "abc-real"))
+    );
+    assert!(!rig.desk().wants("abc"), "nothing is waited for any more");
 }
