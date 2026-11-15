@@ -96,10 +96,13 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
         let prompt = c.fit(&head.prompt, st.thought, room);
         c.label(&prompt, st.thought, from, text);
     }
-    // a click folds, except on "Prompt"; it has nothing to open yet
+    // a click folds, except on "Prompt", which opens the turn's whole
+    // prompt in the right panel
     let height = top + ROW;
     let rect = Rect::new(0.0, 0.0, prompt_edge, height);
     c.hit(rect, Hit::Fold);
+    let pill = Rect::new(prompt_edge, 0.0, (c.right() - prompt_edge).max(0.0), height);
+    c.hit(pill, Hit::Prompt);
     height
 }
 

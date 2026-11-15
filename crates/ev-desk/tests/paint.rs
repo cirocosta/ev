@@ -1014,25 +1014,32 @@ fn a_cut_answer_says_view_more_under_the_cut_row_and_view_less_under_the_last() 
 }
 
 #[test]
-fn a_turn_header_has_a_dim_prompt_control_that_does_not_fold_the_turn() {
+fn a_turn_header_has_a_dim_prompt_control_that_opens_the_prompt_and_does_not_fold() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::Turn(_)));
     let painted = bench.paint(&row, 780.0, 1.0);
     assert!(painted.has_text("Prompt"), "{:?}", painted.texts());
     // a click on the header folds; the control at its right edge is not a
-    // region of the fold, and has none of its own until the model carries
-    // the instructions and the prompt
-    assert!(painted.can_hit(Hit::Fold));
+    // region of the fold: it opens the turn's whole prompt
     let column_right = 780.0 - ev_desk::theme::size::INSET;
+    let at = |x: f32| painted.chunk.hit(Point::new(x, 20.0));
+    assert_eq!(at(column_right - 120.0), Some(Hit::Fold.id()));
+    assert_eq!(at(column_right - 20.0), Some(Hit::Prompt.id()));
+    // one boundary: the fold is everything left of the control
+    let hits: Vec<Option<u64>> = (0..780u16).map(|x| at(f32::from(x) + 0.5)).collect();
+    let first = hits
+        .iter()
+        .position(|hit| *hit == Some(Hit::Prompt.id()))
+        .expect("the control");
     assert!(
-        painted
-            .chunk
-            .hit(Point::new(column_right - 120.0, 20.0))
-            .is_some()
+        hits[..first]
+            .iter()
+            .all(|hit| *hit != Some(Hit::Prompt.id()))
     );
-    assert_eq!(
-        painted.chunk.hit(Point::new(column_right - 20.0, 20.0)),
-        None
+    assert!(
+        hits[first..]
+            .iter()
+            .all(|hit| hit.is_none() || *hit == Some(Hit::Prompt.id()))
     );
 }
 

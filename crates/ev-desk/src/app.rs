@@ -357,6 +357,17 @@ fn store_of(cx: &Context, images: Option<ImageStore>) -> ImageStore {
     }
 }
 
+/// The window's inbox, fed by the launches a second process hands over:
+/// they arrive on the listener's thread and are handled on the window's.
+fn inbox_of(cx: &Context, owner: Option<&mut Owner>) -> Arc<Inbox> {
+    let inbox = Arc::new(Inbox::default());
+    if let Some(owner) = owner {
+        let (inbox, waker) = (Arc::clone(&inbox), cx.waker.clone());
+        let _ = owner.forward(move |request| inbox.push(Mail::Request(request), &waker));
+    }
+    inbox
+}
+
 impl Desk {
     /// The window, with the data plane started, the records applied, and
     /// the command line handled.
@@ -382,13 +393,7 @@ impl Desk {
         let wiring = Wiring::new(source, cx.waker.clone(), config.clone());
         let pictures = Arc::new(Pictures::new(store_of(cx, images), fetch_of(&wiring)));
         pictures.set_dark(dark);
-        let inbox = Arc::new(Inbox::default());
-        if let Some(owner) = owner.as_mut() {
-            let (inbox, waker) = (Arc::clone(&inbox), cx.waker.clone());
-            // second launches arrive on the listener's thread; they are
-            // handled on this one, from the inbox
-            let _ = owner.forward(move |request| inbox.push(Mail::Request(request), &waker));
-        }
+        let inbox = inbox_of(cx, owner.as_mut());
         let mut desk = Desk {
             cx: cx.clone(),
             wiring,
