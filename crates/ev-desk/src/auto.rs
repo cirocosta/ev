@@ -89,6 +89,8 @@ enum Staging {
     Detailed,
     /// The same, with a goal.
     DetailedGoal,
+    /// An answer with tables.
+    Tabled,
 }
 
 impl World {
@@ -136,6 +138,7 @@ impl World {
                 Staging::Prompted => one(crate::staged::prompted(), idle),
                 Staging::Detailed => one(crate::staged::detailed(false), idle),
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
+                Staging::Tabled => one(crate::staged::tabled(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -257,6 +260,11 @@ const DETAILED: World = World {
 /// The same with a goal.
 const DETAILED_GOAL: World = World {
     staged: Staging::DetailedGoal,
+    ..MESSAGES
+};
+/// An answer with tables.
+const TABLED: World = World {
+    staged: Staging::Tabled,
     ..MESSAGES
 };
 /// A session that asks two questions.
@@ -486,7 +494,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 73] = [
+const SHOTS: [Shot; 75] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -615,6 +623,8 @@ const SHOTS: [Shot; 73] = [
     ),
     shot("72-files-tab-light", DETAILED, false, Pose::Files),
     shot("73-files-tab-dark", DETAILED, true, Pose::Files),
+    shot("74-tables-light", TABLED, false, Pose::Plain),
+    shot("75-tables-dark", TABLED, true, Pose::Plain),
 ];
 
 #[derive(Default)]
