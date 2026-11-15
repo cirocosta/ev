@@ -380,6 +380,21 @@ impl Painter {
             frame.mid(quad, slot);
             self.emitted += 1;
         }
+        // a list or menu item with the keyboard shows it as a fill, never
+        // as a ring
+        if theme.focus_ring == FocusRing::Keyboard
+            && inter.focus_visible
+            && let Some(i) = inter
+                .focus
+                .and_then(|id| table.find(id))
+                .filter(|&i| mine(i) && !table.has(i, flag::NO_RING))
+                .filter(|&i| matches!(table.decl[i].role, Role::ListItem | Role::MenuItem))
+            && let Some((rect, slot)) = self.local(env, i)
+        {
+            let quad = Instance::quad(rect, theme.row_focus).radius(table.style(i).radius);
+            frame.mid(quad, slot);
+            self.emitted += 1;
+        }
         let focused = inter
             .focus
             .and_then(|id| table.find(id))

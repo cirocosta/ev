@@ -65,6 +65,9 @@ pub struct Theme {
     pub press: Paint,
     /// Ring around the focused node.
     pub focus: Paint,
+    /// The fill of a list item or menu item that has the keyboard, drawn
+    /// instead of a ring when [`FocusRing::Keyboard`] is on.
+    pub row_focus: Paint,
     /// Body text.
     pub body: TextStyle,
     /// Secondary, smaller text.
@@ -122,6 +125,7 @@ impl Theme {
             hover: indexed(slot::HOVER),
             press: indexed(slot::PRESS),
             focus: indexed(slot::FOCUS),
+            row_focus: indexed(slot::PRESS),
             body: text(regular, 13.0, 18.0, slot::TEXT),
             caption: text(regular, 11.0, 15.0, slot::TEXT_DIM),
             heading: text(bold, 15.0, 20.0, slot::TEXT),
