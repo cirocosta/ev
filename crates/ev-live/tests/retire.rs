@@ -1,6 +1,6 @@
 //! What `Hub::retire` does while the runtime frees slower than the UI
-//! retires: the UI thread never frees a snapshot, and the backlog stays
-//! within `RETIRE_BACKLOG`. A held `stall_retirement` stands for a runtime
+//! retires: the queue stays within `RETIRE_BACKLOG`, the caller releases
+//! a handle only past it, and the runtime drains the rest. A held `stall_retirement` stands for a runtime
 //! that is busy elsewhere, so the overload does not depend on timing.
 
 use std::sync::Arc;
@@ -36,39 +36,32 @@ fn runtime_freed(hub: &Hub, count: u64) -> RetireStats {
 }
 
 #[test]
-fn an_overload_is_queued_for_the_runtime_and_never_freed_by_the_caller() {
-    let hub = hub();
-    let snap = Arc::new(SessionSnap::connecting("s".into()));
-    // as many as the list holds: all of them wait for the runtime.
-    let count = RETIRE_BACKLOG;
-    let stall = hub.stall_retirement();
-    for _ in 0..count {
-        hub.retire(Arc::clone(&snap));
-    }
-    let stats = hub.retire_stats();
-    assert_eq!(stats.caller_frees, 0, "the caller freed a snapshot");
-    assert_eq!(stats.peak_backlog, count);
-    drop(stall);
-    let stats = runtime_freed(&hub, count as u64);
-    assert_eq!(stats.caller_frees, 0);
-    assert_eq!(Arc::strong_count(&snap), 1);
-}
-
-#[test]
-fn the_backlog_never_exceeds_its_bound() {
+fn a_stalled_runtime_queues_to_the_bound_then_the_caller_frees_and_all_drains() {
     let hub = hub();
     let snap = Arc::new(SessionSnap::connecting("s".into()));
     let extra = 5;
     let stall = hub.stall_retirement();
-    for _ in 0..RETIRE_BACKLOG + extra {
+
+    // as many as the list holds: all of them wait for the runtime.
+    for _ in 0..RETIRE_BACKLOG {
         hub.retire(Arc::clone(&snap));
     }
     let stats = hub.retire_stats();
+    assert_eq!(stats.caller_frees, 0, "the caller freed a snapshot");
     assert_eq!(stats.peak_backlog, RETIRE_BACKLOG);
-    // a runtime that frees nothing across the whole bound is wedged:
-    // only then does the caller free, and it is counted.
+
+    // past the bound the caller releases the handle, and it is counted;
+    // the queue does not grow.
+    for _ in 0..extra {
+        hub.retire(Arc::clone(&snap));
+    }
+    let stats = hub.retire_stats();
     assert_eq!(stats.caller_frees, extra as u64);
+    assert_eq!(stats.peak_backlog, RETIRE_BACKLOG);
+
+    // the runtime comes back and takes everything that was queued.
     drop(stall);
-    runtime_freed(&hub, RETIRE_BACKLOG as u64);
+    let stats = runtime_freed(&hub, RETIRE_BACKLOG as u64);
+    assert_eq!(stats.caller_frees, extra as u64);
     assert_eq!(Arc::strong_count(&snap), 1);
 }
