@@ -56,6 +56,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.palette_files_50k", 4000, palette_files_50k),
     Case::new("desk.palette_steady", 1500, palette_steady).zero_alloc(),
     Case::new("desk.palette_keystroke", 2000, palette_keystroke),
+    Case::new("desk.terminal_busy", 1000, terminal_busy),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -519,6 +520,57 @@ fn stream(run: &mut Run) {
             std::thread::sleep(Duration::from_millis(2));
             bench.nudge();
             bench.sample(run, &mut sums);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.terminal_busy`: a terminal tab on a full-screen program that
+/// redraws every line 60 times a second (the synthetic shell's `top`). A
+/// sample is the frame that follows one of its publishes: the window takes
+/// the snapshot and the grid builds the lines that changed, which is all
+/// of them. The shell's bytes are parsed on the data plane's runtime, so
+/// none of that is in the sample.
+fn terminal_busy(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        sessions: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| quiet(d));
+        bench.desk().open_terminal();
+        bench.settle(&mut |d| {
+            d.terms()
+                .shown_tab()
+                .is_some_and(|t| t.snapshot().status.is_live() && t.focused())
+        });
+        bench.text("top\n");
+        let published = |bench: &mut dyn Bench| {
+            bench
+                .desk()
+                .terms()
+                .shown_tab()
+                .map_or(0, crate::term_tabs::TermTab::published)
+        };
+        let mut seen = published(bench);
+        // the first frames of a screen build what later frames reuse
+        for n in 0..SAMPLES + 20 {
+            let started = Instant::now();
+            while published(bench) == seen && started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            seen = published(bench);
+            bench.nudge();
+            if n < 20 {
+                bench.frame();
+            } else {
+                bench.sample(run, &mut sums);
+            }
+        }
+        if let Some(tab) = bench.desk().terms().shown_tab() {
+            run.note("lines_built", tab.view().stats().built as f64);
         }
         finish(bench, run, &sums);
     });

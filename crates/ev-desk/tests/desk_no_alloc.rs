@@ -411,6 +411,69 @@ fn home() -> Rig {
     rig
 }
 
+/// A terminal tab on a synthetic shell that ran `program`, live and
+/// drawn, its output on the screen.
+fn terminal(program: &str, marker: &str) -> (Rig, std::sync::Arc<ev_live::SyntheticTerminals>) {
+    let (mut setup, firehose) = ev_desk::showcase::setup(calm(), 1);
+    let source = ev_live::SyntheticTerminals::new();
+    setup.terminals = Some(source.clone());
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    rig.key(
+        ev_host::Key::char('`'),
+        ev_host::Modifiers::CTRL,
+        ev_host::code::BACKQUOTE,
+    );
+    rig.settle("the shell is live", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().status.is_live() && t.focused())
+    });
+    rig.type_text(program);
+    rig.enter(false);
+    rig.settle("the program printed", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().lines().any(|l| l.text.contains(marker)))
+    });
+    // the first frames of a screen build its lines, once
+    for _ in 0..30 {
+        rig.nudge();
+    }
+    (rig, source)
+}
+
+fn terminal_with_colors() -> Rig {
+    terminal("colors", "text text").0
+}
+
+fn terminal_lost() -> Rig {
+    let (mut rig, source) = terminal("echo steady", "steady");
+    let id = rig.desk().terms().shown_tab().expect("shown").id().clone();
+    source.drop_connection(&id, "connection reset");
+    rig.settle("lost", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| matches!(t.snapshot().status, ev_live::terminal::Status::Lost(_)))
+    });
+    assert!(rig.center_of("Reconnect").is_some());
+    rig
+}
+
+fn terminal_on_a_signal() -> Rig {
+    let (mut rig, _source) = terminal("echo steady", "steady");
+    rig.type_text("kill");
+    rig.enter(false);
+    rig.settle("the signal", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().status == ev_live::terminal::Status::Exited)
+    });
+    assert!(rig.center_of("exited on a signal").is_some());
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -441,6 +504,9 @@ states! {
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle");
+    a_terminal_tab_with_a_screen_of_colors_allocates_nothing => terminal_with_colors();
+    a_terminal_tab_that_lost_its_connection_allocates_nothing => terminal_lost();
+    a_terminal_tab_whose_shell_died_on_a_signal_allocates_nothing => terminal_on_a_signal();
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail
