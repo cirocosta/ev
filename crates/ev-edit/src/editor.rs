@@ -959,8 +959,7 @@ impl Editor {
             if let Some(rev) = self.changes.poll()
                 && let Some(it) = self.doc.buf.changes_since(rev)
             {
-                let list: Vec<Change> = it.copied().collect();
-                for ch in &list {
+                for ch in it {
                     self.changes.apply(ch);
                 }
             }

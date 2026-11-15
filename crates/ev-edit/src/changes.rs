@@ -120,14 +120,7 @@ impl Changes {
         }
         let l1 = (ch.line + ch.removed_lines).min(self.markers.len() - 1);
         let first = self.markers[ch.line];
-        let mut new = vec![
-            Marker {
-                kind: Kind::Added,
-                deleted: false
-            };
-            ch.inserted_lines + 1
-        ];
-        new[0] = Marker {
+        let head = Marker {
             kind: if first.kind == Kind::Unchanged {
                 Kind::Modified
             } else {
@@ -135,12 +128,23 @@ impl Changes {
             },
             deleted: first.deleted,
         };
-        if ch.removed_lines > ch.inserted_lines {
-            // lines vanished: mark the line where they were
-            if let Some(last) = new.last_mut() {
-                last.deleted = true;
-            }
-        }
+        // lines vanished: the last new line marks where they were
+        let vanished = ch.removed_lines > ch.inserted_lines;
+        let count = ch.inserted_lines + 1;
+        // an exact-size iterator: `splice` moves the tail once and makes
+        // no list of its own
+        let new = (0..count).map(|k| {
+            let mut marker = if k == 0 {
+                head
+            } else {
+                Marker {
+                    kind: Kind::Added,
+                    deleted: false,
+                }
+            };
+            marker.deleted |= vanished && k + 1 == count;
+            marker
+        });
         self.markers.splice(ch.line..=l1, new);
     }
 
