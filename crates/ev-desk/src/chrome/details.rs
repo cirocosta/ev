@@ -133,6 +133,17 @@ impl Details {
         )
     }
 
+    /// A change of the goal is on its way (`busy`), or came back with
+    /// `error` to show; see [`State`](super::sections::State).
+    pub fn set_goal(&mut self, busy: bool, error: Option<String>) {
+        self.sections.goal = super::sections::GoalChange { busy, error };
+    }
+
+    /// Whether a change of the goal is on its way.
+    pub fn goal_busy(&self) -> bool {
+        self.sections.goal.busy
+    }
+
     /// A refresh of the label runs, or ended.
     pub fn set_refreshing(&mut self, on: bool) {
         self.sections.refreshing = on;

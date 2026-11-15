@@ -8,7 +8,7 @@ use ev_live::{Command, Fate, GoalCommand, RequestId, SessionKey};
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::details::{Field, GoalAct, Out};
+use crate::chrome::details::{Details, Field, GoalAct, Out};
 use crate::wiring::{Mail, Remember};
 
 /// A save that was sent and has not come back.
@@ -20,6 +20,12 @@ pub(crate) struct Save {
     pub generation: u64,
     /// The text that was sent.
     pub sent: String,
+}
+
+/// A change of the goal that was sent and has not come back.
+pub(crate) struct GoalSent {
+    pub key: SessionKey,
+    pub request: RequestId,
 }
 
 /// What a person recognizes a save by: the start of its text.
@@ -60,7 +66,18 @@ impl Desk {
                 GoalAct::Resume => GoalCommand::Resume,
                 GoalAct::Clear => GoalCommand::Clear,
             };
-            self.wiring.hub().request(key, Command::Goal(goal));
+            // one change at a time: the buttons are off while it is out
+            if !self.details.get(key).is_some_and(Details::goal_busy) {
+                let request = self.wiring.hub().request(key, Command::Goal(goal));
+                if let Some(d) = self.details.get_mut(key) {
+                    d.set_goal(true, None);
+                }
+                self.goal_sent.push(GoalSent {
+                    key: key.clone(),
+                    request,
+                });
+                self.again = true;
+            }
         }
         if std::mem::take(&mut out.refresh) {
             self.refresh_label(key);
@@ -72,6 +89,49 @@ impl Desk {
             self.open_child(&child.machine, &child.id);
         }
         self.settle_saves();
+        self.settle_goals();
+    }
+
+    /// Follows the changes of the goal that were sent: the goal itself
+    /// changes when its event arrives in the journal, so an acceptance
+    /// only turns the buttons on again. A failure is shown in the Goal
+    /// section, and so is an outcome the hub dropped unread.
+    fn settle_goals(&mut self) {
+        if self.goal_sent.is_empty() {
+            return;
+        }
+        let hub = self.wiring.hub();
+        let requests = Arc::clone(&self.requests);
+        let details = &mut self.details;
+        self.goal_sent.retain(|sent| {
+            let (busy, error, acknowledge) = match requests.fate(&sent.key, sent.request) {
+                Fate::Waiting => return true,
+                Fate::Accepted => (false, None, true),
+                Fate::Failed(error) => (
+                    false,
+                    Some(format!("Could not change the goal: {error}")),
+                    true,
+                ),
+                // pause, resume and clear repeat to the same end
+                Fate::Unknown => (
+                    false,
+                    Some(
+                        "The result of changing the goal is unknown. Check the goal \
+                         above; the buttons work again."
+                            .to_owned(),
+                    ),
+                    false,
+                ),
+            };
+            if let Some(d) = details.get_mut(&sent.key) {
+                d.set_goal(busy, error);
+            }
+            if acknowledge {
+                hub.acknowledge(&sent.key, sent.request);
+            }
+            false
+        });
+        self.again = true;
     }
 
     /// Sends the text of an editor: a title or description to the
