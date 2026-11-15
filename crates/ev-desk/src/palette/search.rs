@@ -15,6 +15,7 @@ pub(crate) fn fold(text: &str) -> String {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Query {
     pub text: String,
     tokens: Vec<String>,

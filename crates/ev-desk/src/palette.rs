@@ -5,20 +5,30 @@
 //! items, the ranking, the selection and what Enter means. `view` draws
 //! it as a modal layer and `palette_ops` carries out what it chose.
 //!
-//! The palette holds no live data: the window builds its items when it
-//! opens and again whenever the directory moves, and keeps the selected
-//! target through a refresh. A target that a refresh removed disarms
-//! Enter until the reader selects another row.
+//! The palette keeps its items per session, from the directory's change
+//! list: a generation builds the items of the sessions that changed and
+//! shares the rest by `Arc`. A scope that does not search the sessions
+//! builds none. Matching and ordering run on a worker (`rank`), and the
+//! rows on screen stay until the list for the new query is in. The
+//! selected target survives a refresh; a target that a refresh removed
+//! disarms Enter until the reader selects another row.
 
+mod rank;
 pub mod search;
 mod view;
 
-use ev_live::SessionKey;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use ev_host::Waker;
+use ev_live::{Change, DirectorySnap, MachineSnap, SessionKey, SessionStatus, Summary, Tree};
 use ev_ui::TextFieldState;
+use rustc_hash::FxHashMap;
 
 use crate::keys::Action;
 pub use view::{Out, declare};
 
+use rank::{Corpus, Job, Ranked, Ranker};
 use search::{Query, Rank};
 
 /// The rows shown at once.
@@ -75,6 +85,22 @@ fn built() {
     BUILT.with(|count| count.set(count.get() + 1));
 }
 
+/// How a session's status reads in its context line.
+fn status_word(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Idle => "idle",
+        SessionStatus::Running => "running",
+        SessionStatus::Approval => "approval",
+        SessionStatus::Question => "question",
+        SessionStatus::Closed => "closed",
+    }
+}
+
+/// A session's id cut to the length the old viewer shows.
+fn short(id: &str) -> &str {
+    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
+}
+
 /// A row of the list.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -90,9 +116,11 @@ pub struct Item {
     key: String,
     /// What Enter does.
     pub target: Target,
-    /// Current and archived sessions stay searchable but are not
-    /// suggestions.
+    /// Archived sessions stay searchable but are not suggestions (the
+    /// open session is not one either: the search knows which that is).
     pub hide_default: bool,
+    /// A session that a parent started.
+    pub worker: bool,
 }
 
 impl Item {
@@ -108,6 +136,7 @@ impl Item {
             detail,
             target,
             hide_default: false,
+            worker: false,
         }
     }
 
@@ -124,7 +153,35 @@ impl Item {
             context,
             target: Target::Session(key),
             hide_default: false,
+            worker: false,
         }
+    }
+
+    /// The item of a listed session.
+    pub(crate) fn of_summary(summary: &Summary) -> Self {
+        let label = if summary.title.trim().is_empty() {
+            short(&summary.key.id).to_owned()
+        } else {
+            summary.title.to_string()
+        };
+        let project = summary
+            .project
+            .as_deref()
+            .unwrap_or(crate::sidebar::PROJECT);
+        let detail = format!("{project} \u{b7} {}", summary.key.machine);
+        let worker = summary.parent.is_some();
+        let mut context = format!("{detail} \u{b7} {}", status_word(summary.status));
+        if worker {
+            context.push_str(" \u{b7} worker");
+        }
+        for part in [&*summary.cwd, &*summary.key.id] {
+            context.push('\n');
+            context.push_str(part);
+        }
+        let mut item = Self::session(label, detail, context, summary.key.clone());
+        item.hide_default = summary.status == SessionStatus::Closed;
+        item.worker = worker;
+        item
     }
 
     /// A file of the workspace.
@@ -140,6 +197,7 @@ impl Item {
             key: search::fold(&path),
             target: Target::File(path),
             hide_default: false,
+            worker: false,
         }
     }
 
@@ -280,21 +338,31 @@ pub enum Return {
 }
 
 /// The palette that is open.
+// the switches are independent: a list wanted, a key waiting, the focus
+#[allow(clippy::struct_excessive_bools)]
 pub struct Palette {
-    items: Vec<Item>,
-    /// All ranked indices, not just the visible ten.
-    shown: Vec<usize>,
-    scored: Vec<(Rank, usize)>,
-    defaults: [Vec<usize>; 4],
+    /// The items of each group, as the window knows them now.
+    catalog: Catalog,
+    /// What is on screen: the newest list the worker finished.
+    ranked: Arc<Ranked>,
+    ranker: Ranker,
     selected: Option<usize>,
     /// A removed target disarms Enter until explicit navigation or
     /// editing.
     disarmed: bool,
     scope: Scope,
     effective_scope: Scope,
-    parsed: Query,
-    /// The text the list was last filtered for.
+    /// The query the list is wanted for.
+    wanted: Arc<Query>,
+    /// The text the list was last asked for.
     text: String,
+    /// A new query or scope waits for its list: the selection starts
+    /// over when it arrives, and Enter waits for it.
+    fresh: bool,
+    /// Enter came while the list was not yet for the query.
+    enter_queued: bool,
+    /// How recently each session was used.
+    recent: Arc<FxHashMap<SessionKey, usize>>,
     /// The query field.
     pub query: TextFieldState,
     /// The session the palette was opened over: the palette closes when
@@ -304,36 +372,104 @@ pub struct Palette {
     pub files: Files,
     /// The first row in view.
     top: usize,
-    /// The generation of the directory the sessions were taken from.
-    pub directory: u64,
     /// Where the keyboard returns to.
     pub back: Return,
     /// The query field takes the keyboard in the next frame.
     pub focus: bool,
 }
 
+/// The items the palette searches, and the directory they were built
+/// from.
+struct Catalog {
+    sessions: Tree<Arc<Item>>,
+    /// The generation and rows the session items stand for: none until
+    /// the first build lands.
+    seen: Option<(u64, Tree<Arc<Summary>>)>,
+    /// A build of the session items is the worker's.
+    building: bool,
+    others: Arc<[Arc<Item>]>,
+    machines: Option<Arc<[MachineSnap]>>,
+    files: Arc<[Arc<Item>]>,
+    /// The paths the file items were asked for.
+    file_paths: usize,
+    /// The newest corpus, until something changes.
+    corpus: Option<Arc<Corpus>>,
+    /// Scratch for the directory's change list.
+    changes: Vec<Change>,
+}
+
+/// The most session items the UI thread builds for one directory
+/// generation: a bigger change is the worker's.
+const UI_BUILD_MAX: usize = 64;
+
+impl Catalog {
+    fn corpus(&mut self) -> Arc<Corpus> {
+        let (sessions, others, files) = (&self.sessions, &self.others, &self.files);
+        Arc::clone(self.corpus.get_or_insert_with(|| {
+            Arc::new(Corpus::new(
+                sessions.clone(),
+                Arc::clone(others),
+                Arc::clone(files),
+            ))
+        }))
+    }
+}
+
+/// The sessions, the others and the files, in that order.
+type Groups = (Tree<Arc<Item>>, Arc<[Arc<Item>]>, Arc<[Arc<Item>]>);
+
+fn group(items: Vec<Item>) -> Groups {
+    let (mut sessions, mut others, mut files) = (Vec::new(), Vec::new(), Vec::new());
+    for item in items {
+        let item = Arc::new(item);
+        match item.scope() {
+            Scope::Sessions => sessions.push(item),
+            Scope::Files => files.push(item),
+            _ => others.push(item),
+        }
+    }
+    (sessions.into_iter().collect(), others.into(), files.into())
+}
+
 impl Palette {
-    /// A palette over `items` in `scope`.
-    pub fn new(mut items: Vec<Item>, scope: Scope) -> Self {
-        // stable file indices let listing refreshes leave file results
-        // untouched
-        items.sort_by_key(|item| item.scope() != Scope::Files);
+    /// A palette over `items` in `scope`, for a test: nothing wakes the
+    /// window when a list is done.
+    pub fn new(items: Vec<Item>, scope: Scope) -> Self {
+        let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+        Self::with_waker(waker, items, scope)
+    }
+
+    /// A palette over `items` in `scope` whose worker wakes the window
+    /// through `waker`.
+    pub fn with_waker(waker: Waker, items: Vec<Item>, scope: Scope) -> Self {
+        let (sessions, others, files) = group(items);
         let mut palette = Self {
-            items,
-            shown: Vec::new(),
-            scored: Vec::new(),
-            defaults: std::array::from_fn(|_| Vec::new()),
+            catalog: Catalog {
+                sessions,
+                seen: None,
+                building: false,
+                others,
+                machines: None,
+                file_paths: files.len(),
+                files,
+                corpus: None,
+                changes: Vec::new(),
+            },
+            ranked: Arc::new(Ranked::empty()),
+            ranker: Ranker::new(waker),
             selected: None,
             disarmed: false,
             scope,
             effective_scope: scope,
-            parsed: Query::new(""),
+            wanted: Arc::new(Query::new("")),
             text: String::new(),
+            fresh: false,
+            enter_queued: false,
+            recent: Arc::default(),
             query: TextFieldState::new(),
             context: None,
             files: Files::NotRequested,
             top: 0,
-            directory: 0,
             back: Return::Nowhere,
             focus: true,
         };
@@ -348,24 +484,25 @@ impl Palette {
         self.effective_scope
     }
 
-    /// The parsed query, for highlights.
+    /// The parsed query of the list on screen, for highlights.
     pub(crate) fn parsed(&self) -> &Query {
-        &self.parsed
+        &self.ranked.query
     }
 
     /// How many rows the list has.
     pub fn len(&self) -> usize {
-        self.shown.len()
+        self.ranked.order.len()
     }
 
     /// Whether the list is empty.
     pub fn is_empty(&self) -> bool {
-        self.shown.is_empty()
+        self.ranked.order.is_empty()
     }
 
     /// The row at `row` of the list.
     pub fn row(&self, row: usize) -> Option<&Item> {
-        self.shown.get(row).map(|&i| &self.items[i])
+        let at = *self.ranked.order.get(row)?;
+        self.ranked.corpus.item(at).map(|item| &**item)
     }
 
     /// The selected row's place.
@@ -383,9 +520,21 @@ impl Palette {
         self.disarmed
     }
 
-    /// The text the list was filtered for.
+    /// The text the list is for: what was last asked for, which the
+    /// rows show once the worker has answered.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether the rows on screen are for the text asked for last.
+    pub fn current(&self) -> bool {
+        !self.fresh
+    }
+
+    /// Items the UI thread built for this palette's thread so far: see
+    /// [`built_here`].
+    pub fn built_off_thread(&self) -> u64 {
+        self.ranker.built()
     }
 
     /// Asks for the files when the scope needs them and none were asked:
@@ -404,8 +553,100 @@ impl Palette {
     /// The identity of the selected row.
     pub fn selected_target(&self) -> Option<Target> {
         self.selected
-            .and_then(|at| self.shown.get(at))
-            .map(|&i| self.items[i].target.clone())
+            .and_then(|at| self.row(at))
+            .map(|item| item.target.clone())
+    }
+
+    /// Whether the scope searches the sessions: a scope that does not
+    /// builds and refreshes none of their items.
+    fn wants_sessions(&self) -> bool {
+        matches!(self.effective_scope, Scope::All | Scope::Sessions)
+    }
+
+    /// How recently each session was used, for the order of
+    /// suggestions and of equal matches.
+    pub(crate) fn set_recent(&mut self, recent: FxHashMap<SessionKey, usize>) {
+        self.recent = Arc::new(recent);
+    }
+
+    /// Whether the session items fall behind `generation` of the
+    /// directory and the scope has use for them.
+    pub(crate) fn sessions_behind(&self, generation: u64) -> bool {
+        self.wants_sessions()
+            && !self.catalog.building
+            && self
+                .catalog
+                .seen
+                .as_ref()
+                .is_none_or(|(seen, _)| *seen != generation)
+    }
+
+    /// Brings the session items to `snap`: the sessions that changed
+    /// since the generation they stand for are built again and the
+    /// others stay as they are. The first time, and after a change
+    /// too big for this thread, the worker builds them.
+    pub(crate) fn sync_sessions(&mut self, snap: &DirectorySnap) {
+        if !self.sessions_behind(snap.generation) {
+            return;
+        }
+        let catalog = &mut self.catalog;
+        let Some((seen, rows)) = &catalog.seen else {
+            catalog.building = true;
+            self.ranker.build(snap.generation, snap.rows.clone());
+            self.adopt();
+            return;
+        };
+        let mut changes = std::mem::take(&mut catalog.changes);
+        snap.changes_since(*seen, rows, &mut changes);
+        let touched: usize = changes.iter().map(|c| c.new.len()).sum();
+        if touched > UI_BUILD_MAX {
+            catalog.building = true;
+            catalog.changes = changes;
+            self.ranker.build(snap.generation, snap.rows.clone());
+            self.adopt();
+            return;
+        }
+        // from the last region to the first, so the indices of the
+        // ones before stay what the list gave
+        for change in changes.iter().rev() {
+            let items = snap
+                .rows
+                .range(change.new.clone())
+                .map(|summary| Arc::new(Item::of_summary(summary)))
+                .collect::<Vec<_>>();
+            catalog.sessions.splice(change.old.clone(), items);
+        }
+        changes.clear();
+        catalog.changes = changes;
+        catalog.seen = Some((snap.generation, snap.rows.clone()));
+        catalog.corpus = None;
+        self.request(false);
+    }
+
+    /// Whether the machines the items name are not these.
+    pub(crate) fn machines_differ(&self, machines: &Arc<[MachineSnap]>) -> bool {
+        self.catalog
+            .machines
+            .as_ref()
+            .is_none_or(|known| !Arc::ptr_eq(known, machines))
+    }
+
+    /// The machines' items, which replace the ones there were.
+    pub(crate) fn set_machines(&mut self, machines: &Arc<[MachineSnap]>, items: Vec<Item>) {
+        let mut others: Vec<Arc<Item>> = self
+            .catalog
+            .others
+            .iter()
+            .filter(|item| item.scope() != Scope::Machines)
+            .cloned()
+            .collect();
+        others.extend(items.into_iter().map(Arc::new));
+        self.catalog.others = others.into();
+        self.catalog.machines = Some(Arc::clone(machines));
+        self.catalog.corpus = None;
+        if self.effective_scope != Scope::Files {
+            self.request(false);
+        }
     }
 
     /// Takes new candidates without silently substituting another Enter
@@ -416,36 +657,19 @@ impl Palette {
                 .iter()
                 .all(|item| (item.scope() == Scope::Files) == files)
         );
-        let file_count = self
-            .items
-            .partition_point(|item| item.scope() == Scope::Files);
+        let (sessions, others, new_files) = group(items);
+        if files {
+            self.catalog.file_paths = new_files.len();
+            self.catalog.files = new_files;
+        } else {
+            self.catalog.sessions = sessions;
+            self.catalog.others = others;
+        }
+        self.catalog.corpus = None;
         if !files && self.effective_scope == Scope::Files {
-            self.items.truncate(file_count);
-            self.items.extend(items);
             return;
         }
-        let selected = self.selected_target();
-        if files {
-            self.items.splice(..file_count, items);
-        } else {
-            self.items.truncate(file_count);
-            self.items.extend(items);
-        }
-        let text = self.text.clone();
-        self.rank(&text, false);
-        self.selected = if let Some(target) = selected {
-            let found = self
-                .shown
-                .iter()
-                .position(|&i| self.items[i].target == target);
-            self.disarmed |= found.is_none();
-            found
-        } else if self.disarmed {
-            None
-        } else {
-            (!self.shown.is_empty()).then_some(0)
-        };
-        self.keep_in_view();
+        self.request(false);
     }
 
     /// The workspace's files came in, or did not.
@@ -459,99 +683,146 @@ impl Palette {
         }
     }
 
-    /// Filters for `query` and selects the first row.
+    /// The workspace's files came in as paths: the worker makes their
+    /// items. A listing with no new path changes nothing.
+    pub fn set_file_paths(&mut self, files: Result<Vec<String>, String>) {
+        match files {
+            Ok(paths) => {
+                self.files = Files::Ready;
+                if paths.len() == self.catalog.file_paths && self.catalog.file_paths > 0 {
+                    return;
+                }
+                self.catalog.file_paths = paths.len();
+                self.ranker.files(paths);
+                self.adopt();
+            }
+            Err(error) => self.files = Files::Failed(error),
+        }
+    }
+
+    /// Filters for `query` and selects the first row once the list for
+    /// it is in: the rows on screen stay until then.
     pub fn filter(&mut self, query: &str) {
         query.clone_into(&mut self.text);
-        self.rank(query, true);
-        self.disarmed = false;
-        self.selected = (!self.shown.is_empty()).then_some(0);
-        self.top = 0;
-        self.keep_in_view();
+        let (scope, query) = scoped_query(query);
+        self.effective_scope = scope.unwrap_or(self.scope);
+        self.wanted = Arc::new(Query::new(query));
+        self.request(true);
     }
 
-    fn rank(&mut self, text: &str, restrict: bool) {
-        let (scope, query) = scoped_query(text);
-        let effective_scope = scope.unwrap_or(self.scope);
-        let parsed = Query::new(query);
-        // with unchanged candidates and scope, a strict normalized suffix
-        // only strengthens the last token or adds requirements; empty
-        // suggestions exclude targets that nonempty queries must search
-        // again
-        let narrow = restrict
-            && effective_scope == self.effective_scope
-            && !self.parsed.text.is_empty()
-            && parsed.text.len() > self.parsed.text.len()
-            && parsed.text.starts_with(&self.parsed.text);
-        self.effective_scope = effective_scope;
-        self.parsed = parsed;
-        let empty = self.parsed.text.is_empty();
-        let candidates = self.items.iter().enumerate().filter(|(_, item)| {
-            let scope = item.scope();
-            let included = if self.effective_scope == Scope::All {
-                scope != Scope::Files
-            } else {
-                scope == self.effective_scope
-            };
-            included && !(empty && item.hide_default)
-        });
-        if empty {
-            self.shown.clear();
-            self.shown.extend(candidates.map(|(i, _)| i));
-            if self.effective_scope == Scope::All {
-                self.balance_defaults();
-            }
+    /// Asks the worker for the list of the wanted query over the
+    /// catalog, and takes it when it is already done. `fresh`: a new
+    /// query, not a refresh of the same one.
+    fn request(&mut self, fresh: bool) {
+        self.fresh |= fresh;
+        let corpus = self.catalog.corpus();
+        let keep = if self.fresh {
+            None
         } else {
-            self.scored.clear();
-            if narrow {
-                self.scored.extend(self.shown.iter().filter_map(|&i| {
-                    let item = &self.items[i];
-                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
-                }));
-            } else {
-                self.scored.extend(candidates.filter_map(|(i, item)| {
-                    search::rank(&item.name_key, &item.key, &self.parsed).map(|rank| (rank, i))
-                }));
+            self.selected_target()
+        };
+        self.ranker.rank(Job {
+            corpus,
+            scope: self.effective_scope,
+            query: Arc::clone(&self.wanted),
+            context: self.context.clone(),
+            recent: Arc::clone(&self.recent),
+            prev: Some(Arc::clone(&self.ranked)),
+            keep,
+        });
+        self.adopt();
+    }
+
+    /// Whether a result waits for [`Palette::poll`].
+    pub fn ready(&self) -> bool {
+        self.ranker.ready()
+    }
+
+    /// Takes what the worker finished: session items to build lists
+    /// over, files, and the newest list. Returns whether the rows or the
+    /// selection changed.
+    pub fn poll(&mut self) -> bool {
+        self.adopt()
+    }
+
+    /// Blocks until the worker has nothing to do, and takes what it
+    /// did: for a test or a harness that cannot go on without the list.
+    pub fn settle(&mut self) -> bool {
+        let mut changed = false;
+        loop {
+            self.ranker.wait_idle();
+            let adopted = self.adopt();
+            changed |= adopted;
+            if !adopted && !self.ranker.ready() {
+                return changed;
             }
-            self.scored.sort_unstable();
-            self.shown.clear();
-            self.shown.extend(self.scored.iter().map(|&(_, i)| i));
         }
     }
 
-    /// The suggestions of an empty All query: one of each kind in turn,
-    /// the common actions and commands first.
-    fn balance_defaults(&mut self) {
-        let buckets = &mut self.defaults;
-        for bucket in buckets.iter_mut() {
-            bucket.clear();
+    fn adopt(&mut self) -> bool {
+        let Some(taken) = self.ranker.take() else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(built) = taken.build {
+            let catalog = &mut self.catalog;
+            catalog.sessions = built.items;
+            catalog.seen = Some((built.generation, built.rows));
+            catalog.building = false;
+            catalog.corpus = None;
+            // the list was for fewer items: ask again; the directory
+            // may have moved on, which the next frame finds
+            self.request(false);
+            changed = true;
         }
-        for &i in &self.shown {
-            let bucket = match self.items[i].scope() {
-                Scope::Sessions => 0,
-                Scope::Actions => 1,
-                Scope::Commands => 2,
-                Scope::Machines => 3,
-                _ => continue,
+        if let Some(files) = taken.files {
+            self.catalog.files = files;
+            self.catalog.corpus = None;
+            if self.effective_scope == Scope::Files || self.fresh {
+                self.request(false);
+            }
+            changed = true;
+        }
+        if let Some((seq, ranked)) = taken.rank
+            && seq == self.ranker.wanted()
+        {
+            self.show(ranked);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Puts a finished list on screen, and the selection with it.
+    fn show(&mut self, ranked: Ranked) {
+        let before = self.selected_target();
+        let found = if ranked.kept == before {
+            ranked.kept_at
+        } else {
+            before.as_ref().and_then(|target| {
+                ranked.order.iter().position(|&at| {
+                    ranked
+                        .corpus
+                        .item(at)
+                        .is_some_and(|item| item.target == *target)
+                })
+            })
+        };
+        self.ranked = Arc::new(ranked);
+        if std::mem::take(&mut self.fresh) {
+            self.disarmed = false;
+            self.selected = (!self.ranked.order.is_empty()).then_some(0);
+            self.top = 0;
+        } else {
+            self.selected = if before.is_some() {
+                self.disarmed |= found.is_none();
+                found
+            } else if self.disarmed {
+                None
+            } else {
+                (!self.ranked.order.is_empty()).then_some(0)
             };
-            buckets[bucket].push(i);
         }
-        for bucket in &mut buckets[1..3] {
-            bucket.sort_by_key(|&i| self.items[i].suggestion_priority());
-        }
-        self.shown.clear();
-        let mut offset = 0;
-        loop {
-            let before = self.shown.len();
-            for bucket in buckets.iter() {
-                if let Some(&i) = bucket.get(offset) {
-                    self.shown.push(i);
-                }
-            }
-            if before == self.shown.len() {
-                break;
-            }
-            offset += 1;
-        }
+        self.keep_in_view();
     }
 
     /// Scrolls the least that shows the selected row.
@@ -565,15 +836,15 @@ impl Palette {
         } else if selected >= self.top + SHOWN {
             self.top = selected + 1 - SHOWN;
         }
-        self.top = self.top.min(self.shown.len().saturating_sub(SHOWN));
+        self.top = self.top.min(self.len().saturating_sub(SHOWN));
     }
 
     /// Up (negative) and Down: the selection wraps around.
     pub fn move_by(&mut self, delta: isize) {
-        if self.shown.is_empty() {
+        if self.is_empty() {
             return;
         }
-        let n = self.shown.len().cast_signed();
+        let n = self.len().cast_signed();
         let at = self
             .selected
             .map_or(if delta < 0 { 0 } else { -1 }, usize::cast_signed);
@@ -584,25 +855,34 @@ impl Palette {
 
     /// Scrolls the list by `rows` without moving the selection.
     pub fn scroll_by(&mut self, rows: isize) {
-        let most = self.shown.len().saturating_sub(SHOWN);
+        let most = self.len().saturating_sub(SHOWN);
         self.top = self.top.saturating_add_signed(rows).min(most);
     }
 
-    /// The target Enter or Tab runs: none when nothing is selected, and
-    /// none after a refresh removed the selected row.
-    pub fn enter(&self) -> Option<Target> {
+    /// The target Enter or Tab runs: none when nothing is selected, none
+    /// after a refresh removed the selected row, and none until the
+    /// list is for the query: Enter then waits for it (see
+    /// [`Palette::take_queued_enter`]).
+    pub fn enter(&mut self) -> Option<Target> {
+        if self.fresh {
+            self.enter_queued = true;
+            return None;
+        }
         if self.disarmed {
             return None;
         }
         self.selected_target()
     }
 
+    /// Whether an Enter waited for the list and the list is in.
+    pub fn take_queued_enter(&mut self) -> bool {
+        !self.fresh && std::mem::take(&mut self.enter_queued)
+    }
+
     /// Selects the row of `target` and returns it, for a click.
     pub fn pick(&mut self, target: &Target) -> Option<Target> {
-        let row = self
-            .shown
-            .iter()
-            .position(|&i| self.items[i].target == *target)?;
+        let row =
+            (0..self.len()).find(|&at| self.row(at).is_some_and(|item| item.target == *target))?;
         self.selected = Some(row);
         self.disarmed = false;
         self.selected_target()
@@ -640,15 +920,19 @@ impl Palette {
                 Files::Ready => {}
             }
         }
+        if self.fresh {
+            return "Searching...";
+        }
         "No matches. Try a shorter query or another scope."
     }
 
     /// Why the selected row matched, for the footer.
     pub fn reason(&self, item: &Item) -> &'static str {
-        if self.parsed.text.is_empty() {
+        if self.ranked.query.text.is_empty() {
             "Suggested destination"
         } else {
-            search::rank(&item.name_key, &item.key, &self.parsed).map_or("Match", Rank::reason)
+            search::rank(&item.name_key, &item.key, &self.ranked.query)
+                .map_or("Match", Rank::reason)
         }
     }
 }
