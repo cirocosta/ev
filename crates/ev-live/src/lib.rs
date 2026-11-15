@@ -22,7 +22,7 @@ pub use directory::{
     SessionStatus, Summary, SummaryChange,
 };
 pub use firehose::{Firehose, Params};
-pub use hub::{Config, Hub, Retired};
+pub use hub::{Blobs, Config, Hub, Retired};
 pub use request::{
     Command, OUTCOMES, Outcome, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
     SubmitMode,

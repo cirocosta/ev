@@ -366,21 +366,24 @@ impl Hub {
     /// attachment names) and calls `done` with its bytes, or with why it
     /// could not, from a runtime thread. It never blocks the caller, and
     /// `done` must not block either. A blob is not a command: it has no
-    /// request id and changes no outcome.
+    /// request id and changes no outcome. To load from a thread that
+    /// cannot borrow the hub, take [`Hub::blobs`].
     pub fn blob(
         &self,
         session: &SessionKey,
         reference: &str,
         done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
     ) {
-        let inner = &self.inner;
-        let load = inner.source.blob(session.clone(), Arc::from(reference));
-        inner.tasks.spawn_on(
-            async move {
-                done(load.await);
-            },
-            &inner.handle,
-        );
+        self.blobs().load(session, reference, done);
+    }
+
+    /// A handle that loads blobs like [`Hub::blob`] and can be kept and
+    /// used from any thread, such as a loader of images. After the hub
+    /// shuts down a load drops its `done` without calling it.
+    pub fn blobs(&self) -> Blobs {
+        Blobs {
+            inner: Arc::clone(&self.inner),
+        }
     }
 
     /// Drops the outcome of command `id` of `session` from
@@ -449,6 +452,31 @@ impl Hub {
             let _ = runtime.block_on(async { tokio::time::timeout(grace, tasks.wait()).await });
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
+    }
+}
+
+/// Loads blobs for any thread; see [`Hub::blobs`].
+#[derive(Clone)]
+pub struct Blobs {
+    inner: Arc<Inner>,
+}
+
+impl Blobs {
+    /// Like [`Hub::blob`].
+    pub fn load(
+        &self,
+        session: &SessionKey,
+        reference: &str,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
+        let inner = &self.inner;
+        let load = inner.source.blob(session.clone(), Arc::from(reference));
+        inner.tasks.spawn_on(
+            async move {
+                done(load.await);
+            },
+            &inner.handle,
+        );
     }
 }
 
