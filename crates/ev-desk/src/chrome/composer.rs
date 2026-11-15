@@ -522,6 +522,11 @@ impl Composer {
         self.deciding = Some(id);
     }
 
+    /// Whether a stop is on its way: the button reads "Stopping".
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.is_some()
+    }
+
     /// Whether the decision of an approval is on its way.
     pub fn is_deciding(&self) -> bool {
         self.deciding.is_some()
@@ -552,14 +557,22 @@ impl Composer {
                     hub.acknowledge(session, *id);
                     false
                 }
-                // acknowledged or dropped for the bound
-                None => false,
+                // not published yet, or dropped for the bound: only a
+                // dropped outcome is gone, an unpublished one will come
+                None => !requests.evicted(session, *id),
             });
         self.observe_discards(hub, requests, session);
-        if let Some(id) = self.stopping
-            && !matches!(requests.outcome(session, id), Some(Answer::Pending))
-        {
-            self.stopping = None;
+        if let Some(id) = self.stopping {
+            // an id the hub has not published yet is still on its way:
+            // "stopping" holds until the outcome is read or was dropped
+            let waits = match requests.outcome(session, id) {
+                Some(Answer::Pending) => true,
+                Some(_) => false,
+                None => !requests.evicted(session, id),
+            };
+            if !waits {
+                self.stopping = None;
+            }
         }
         if let Some(id) = self.deciding {
             match requests.outcome(session, id) {
@@ -672,10 +685,14 @@ impl Composer {
                 hub.acknowledge(session, *id);
                 false
             }
-            None => {
+            // not published yet: it will be. Dropped for the bound: the
+            // result is unknown, so nothing is claimed, but the guard
+            // goes and the control works again
+            None if requests.evicted(session, *id) => {
                 self.discarding.remove(input);
                 false
             }
+            None => true,
         });
         self.discards = waiting;
     }

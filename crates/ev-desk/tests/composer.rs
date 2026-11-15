@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Bus, Rig};
+use ev_desk::chrome::composer::{Composer, Discard};
 use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
@@ -1053,4 +1054,122 @@ fn the_closed_line_starts_at_the_reading_column_with_no_bar() {
         .filter_map(|i| geometry.node(i))
         .any(|n| n.label() == "This session is closed" && n.rect().w > 400.0);
     assert!(!bar, "the label is its text's width, not a bar");
+}
+
+// A command's id can be read from the hub before the hub has published
+// anything about it: that is "not known yet", not "finished".
+
+/// Polls the hub's published outcomes until `id` has one that `want`
+/// accepts; returns the snapshot.
+fn published(
+    rig: &mut Rig,
+    key: &SessionKey,
+    id: ev_live::RequestId,
+    what: &str,
+    want: impl Fn(Option<&ev_live::Outcome>) -> bool,
+) -> std::sync::Arc<ev_live::Requests> {
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    loop {
+        let snap = requests.load();
+        if want(snap.outcome(key, id)) {
+            return snap;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "waiting for {what}: {:?}",
+            snap.outcome(key, id)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// `command` is sent while the source holds commands, and the composer
+/// follows its id (`track`) and is read (`followed`) at three moments:
+/// with a snapshot of the hub from before the request, while the command
+/// waits, and after it failed. The hub must then see the outcome
+/// acknowledged: the composer read it once.
+fn follow(
+    command: Command,
+    track: impl Fn(&mut Composer, ev_live::RequestId),
+    followed: Option<fn(&Composer) -> bool>,
+) -> Composer {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = SessionKey::new("alpha", "fixture");
+    bus.hold(true);
+    bus.stall_stops(true);
+    let before = rig.desk().hub().requests().load();
+    let id = rig.desk().hub().request(&key, command);
+    let mut composer = Composer::new("");
+    track(&mut composer, id);
+    composer.observe(rig.desk().hub(), &before, &key);
+    assert!(
+        followed.is_none_or(|f| f(&composer)),
+        "an unpublished id is still followed"
+    );
+    let pending = published(&mut rig, &key, id, "it to wait", |o| {
+        matches!(o, Some(ev_live::Outcome::Pending))
+    });
+    composer.observe(rig.desk().hub(), &pending, &key);
+    assert!(
+        followed.is_none_or(|f| f(&composer)),
+        "a waiting id is still followed"
+    );
+    bus.refuse("boom");
+    bus.stall_stops(false);
+    bus.hold(false);
+    let failed = published(&mut rig, &key, id, "it to fail", |o| {
+        matches!(o, Some(ev_live::Outcome::Failed(_)))
+    });
+    composer.observe(rig.desk().hub(), &failed, &key);
+    assert!(
+        followed.is_none_or(|f| !f(&composer)),
+        "a failed id is not followed"
+    );
+    published(&mut rig, &key, id, "the acknowledgement", |o| o.is_none());
+    composer
+}
+
+#[test]
+fn a_discard_the_hub_has_not_published_yet_stays_followed_until_it_fails() {
+    // the fake source refuses a discard of an input it never recorded at
+    // once; a stop that it holds stands in: the composer follows any id
+    let composer = follow(
+        Command::Interrupt {
+            turn: String::new(),
+        },
+        |composer, id| {
+            assert_eq!(composer.discard("i1", &["i1"], false), Discard::Dispatch);
+            composer.discard_sent(id, "i1");
+        },
+        Some(|composer| composer.discarding("i1")),
+    );
+    assert_eq!(
+        composer.error(),
+        Some("Could not remove pending input: boom")
+    );
+}
+
+#[test]
+fn a_stop_the_hub_has_not_published_yet_keeps_reading_stopping() {
+    follow(
+        Command::Interrupt {
+            turn: String::new(),
+        },
+        |composer, id| composer.stop_sent(id),
+        Some(Composer::is_stopping),
+    );
+}
+
+#[test]
+fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
+    // a loose id has no state of its own: the acknowledgement at the end
+    // of `follow` is the proof that it was followed to its outcome
+    follow(
+        Command::Interrupt {
+            turn: String::new(),
+        },
+        |composer, id| composer.loose(id),
+        None,
+    );
 }
