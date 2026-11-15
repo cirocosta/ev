@@ -102,3 +102,8 @@ fn the_editor_shows_no_line_for_the_final_newline() {
     assert_eq!(lines, Some(2));
     assert_eq!(text(&mut rig), "a\nb\n");
 }
+
+#[test]
+fn a_one_line_crlf_file_is_saved_with_crlf_for_the_added_line() {
+    assert_eq!(saved_bytes("a\r\n", "Go"), "a\r\n# edited in ev-view\r\n");
+}
