@@ -93,6 +93,8 @@ impl Desk {
             Hit::OpenSettings => self.settings_open = true,
             Hit::Decide(approved) => self.decide(approved),
             Hit::Composer => {
+                tab.data.composer.form.message_mode = false;
+                tab.data.composer.form.refocus();
                 tab.data.composer.focus();
                 self.again = true;
             }
@@ -200,30 +202,29 @@ impl Desk {
             }
         };
         if let Some(queue) = out.submitted {
-            match question {
-                Some(question) => {
-                    composer::answer_in_words(composer, hub, &key, question);
-                }
-                None => {
-                    composer.submit(hub, &key, (mode(queue), snap.closed));
-                }
-            }
+            composer.submit(hub, &key, (mode(queue), snap.closed));
         }
         if out.take_control {
             composer.take_control_and_send(hub, &key, mode(false));
         }
-        if let (Some(index), Some(question)) = (out.option, question) {
-            composer::pick(composer, hub, &key, question, index);
+        if let Some(question) = question {
+            let at = composer.form.step();
+            if let (Some(index), Some(query)) = (out.answer.option, question.questions.get(at)) {
+                composer.form.pick(query, index);
+            }
+            if let Some(delta) = out.answer.step
+                && let Some(replies) = composer.form.go(delta, question.questions.len())
+            {
+                composer.send_answer(hub, &key, question, replies);
+            }
+            if out.answer.message_mode {
+                composer.form.message_mode = true;
+                composer.focus();
+            }
         }
-        if out.send_picked
-            && let Some(question) = question
-        {
-            composer::send_picked(composer, hub, &key, question);
+        if out.resume {
+            composer.form.message_mode = false;
         }
-        if out.back {
-            composer::back(composer);
-        }
-
         if out.pick != crate::chrome::picker::Out::default() {
             composer.apply_pick(out.pick.clone());
         }
