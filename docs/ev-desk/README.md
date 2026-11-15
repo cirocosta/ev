@@ -301,7 +301,7 @@ the old viewer's numbers are in the baseline's note.
 | `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
 | `ev-live` | Slots, the row tree, the directory, follows, the hub, and the firehose are present, with a simple row model. The `ev-client` source and requests are not |
 | `ev-ui` | Present: the toolkit, surfaces, the prepare pool, and the gallery window |
-| `ev-desk` | Present: the window, the sidebar, tabs, the feed with painters for every row of the model, the composer (send, steer and queue, stop, approvals, questions, control, drafts), records, and the `showcase` and `perf` commands. Not built: search, comments, slash commands, attachments, mentions, panels, terminal, settings, and diagrams and images in answers |
+| `ev-desk` | Present: the window frame (toolbar, sidebar, right panel), tabs, the feed with painters for every row of the model (merged shell surfaces, attachments with image loading and a preview, Mermaid and SVG pictures, typed links, search), the composer (send, steer and queue, stop, approvals, questions, control, drafts, a closed session's line), records, and the `showcase` and `perf` commands. The showcase takes 49 poses and the paired capture of `dense-feed`, `recorded-multiturn` and `composer-empty` runs. Not built: comments, slash commands, mentions, the composer's model and effort pickers, the panels' content, terminal, settings, and the file preview. Known visual gaps: the image preview modal draws its panel and picture wrongly (`38-preview-dark`) |
 
 ## Related
 
