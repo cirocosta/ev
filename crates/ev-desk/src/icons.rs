@@ -324,10 +324,10 @@ impl Icons {
         let px = (size * scale).round().max(1.0) as u32;
         let glyph = self.slot(icon, px);
         #[allow(clippy::cast_precision_loss)] // a few dozen pixels
-        let side = px as f32 / scale;
-        let x = ((area.x + (area.w - side) / 2.0) * scale).round() / scale;
-        let y = ((area.y + (area.h - side) / 2.0) * scale).round() / scale;
-        let instance = Instance::glyph(Rect::new(x, y, side, side), glyph, Paint::indexed(ink));
+        let edge = px as f32 / scale;
+        let x = ((area.x + (area.w - edge) / 2.0) * scale).round() / scale;
+        let y = ((area.y + (area.h - edge) / 2.0) * scale).round() / scale;
+        let instance = Instance::glyph(Rect::new(x, y, edge, edge), glyph, Paint::indexed(ink));
         cx.frame().mid(instance, at);
     }
 
