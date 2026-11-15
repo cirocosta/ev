@@ -410,6 +410,10 @@ impl<A: Adapter> Host<A> {
 
     fn apply(&mut self, file: &Loaded) {
         self.retry = None;
+        // the file is replaced: what was out was for the old one, and its
+        // answer is dropped as stale instead of waiting for it
+        self.saving = None;
+        self.claiming = None;
         self.editor.open(
             self.adapter.name(),
             &file.text,
@@ -509,6 +513,12 @@ impl<A: Adapter> Host<A> {
         // the editor starts one save at a time; a second `:w` while one is
         // out never reaches here, and this keeps it so.
         if self.saving.is_some() {
+            // never silence: the editor waits for an answer to this one
+            self.editor.save_failed(
+                &request,
+                Some("save failed"),
+                "another save of this file is still out",
+            );
             return;
         }
         if request.version.is_none() && self.adapter.versioned() {
@@ -892,7 +902,7 @@ mod tests {
         deliver(&mut host, &posted);
         port.send(Answer::Saved(Ok(Some("v6".into()))));
         let answered = deliver(&mut host, &posted);
-        assert_eq!(answered, [Answered::Applied(Step::Stay)]);
+        assert_eq!(answered, [Answered::Stale]);
         assert_eq!(text(&host), "other\n");
         assert_eq!(host.editor().files.version.as_deref(), Some("v5"));
     }
@@ -1000,5 +1010,42 @@ mod tests {
         assert!(host.editor().dialog().is_some());
         host.editor_mut().apply(Control::Discard);
         assert_eq!(host.pump(), Step::Close);
+    }
+
+    #[test]
+    fn a_reload_while_a_save_is_out_does_not_leave_the_tab_saving_forever() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        assert!(host.saving());
+        host.start();
+        loaded(&log, Ok(file("other\n", "v5")));
+        deliver(&mut host, &posted);
+        assert!(!host.saving(), "the replaced file has no save out");
+        // the old save's answer is for a file that is gone
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Ok(Some("v6".into()))));
+        deliver(&mut host, &posted);
+        assert_eq!(host.editor().files.version.as_deref(), Some("v5"));
+        type_text(&mut host, "Y");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        assert_eq!(log.lock().unwrap().saves.len(), 1, "a new save goes out");
+    }
+
+    #[test]
+    fn a_save_that_cannot_start_answers_with_a_failure_not_silence() {
+        let (mut host, log, _posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        // the editor thinks nothing is out while the host still holds one
+        host.editor_mut().files.operation = Operation::Idle;
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        assert_eq!(log.lock().unwrap().saves.len(), 1);
+        assert!(host.editor().files.notice.contains("still out"));
+        assert_eq!(host.editor().files.operation, Operation::Idle);
     }
 }
