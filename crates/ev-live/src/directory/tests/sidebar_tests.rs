@@ -33,8 +33,12 @@ fn detail(rows: &Tree<SidebarRow>) -> Vec<String> {
         .zip(shape(rows))
         .map(|(row, text)| {
             format!(
-                "{text} {} {} {:?} {}",
-                row.folded, row.hidden.count, row.hidden.strongest, row.hidden.newest_ms
+                "{text} {} {} {:?} {} {}",
+                row.folded,
+                row.hidden.count,
+                row.hidden.strongest,
+                row.hidden.newest_ms,
+                row.descendants
             )
         })
         .collect()
@@ -50,6 +54,7 @@ fn left_out(rows: &Tree<Arc<Summary>>, shown: &Tree<SidebarRow>, hide_closed: bo
         .filter_map(|row| row.session().map(|s| s.key.clone()))
         .collect();
     let mut totals: FxHashMap<SessionKey, Hidden> = FxHashMap::default();
+    let mut below: FxHashMap<SessionKey, u32> = FxHashMap::default();
     // the ancestors of the next session: (depth, key, shown), and the
     // depth below which sessions are gone with a closed one
     let mut chain: Vec<(u8, SessionKey, bool)> = Vec::new();
@@ -66,6 +71,11 @@ fn left_out(rows: &Tree<Arc<Summary>>, shown: &Tree<SidebarRow>, hide_closed: bo
             gone_below = Some(s.depth);
         }
         let on = listed.contains(&s.key);
+        if !gone {
+            for (_, owner, _) in &chain {
+                *below.entry(owner.clone()).or_default() += 1;
+            }
+        }
         if !gone
             && !on
             && let Some((_, owner, _)) = chain.iter().rev().find(|c| c.2)
@@ -80,8 +90,12 @@ fn left_out(rows: &Tree<Arc<Summary>>, shown: &Tree<SidebarRow>, hide_closed: bo
             let s = row.session()?;
             let h = totals.get(&s.key).copied().unwrap_or_default();
             Some(format!(
-                "{} {} {:?} {}",
-                s.key.id, h.count, h.strongest, h.newest_ms
+                "{} {} {:?} {} {}",
+                s.key.id,
+                h.count,
+                h.strongest,
+                h.newest_ms,
+                below.get(&s.key).copied().unwrap_or(0)
             ))
         })
         .collect()
@@ -95,8 +109,8 @@ fn reported(shown: &Tree<SidebarRow>) -> Vec<String> {
             let s = row.session()?;
             let h = row.hidden;
             Some(format!(
-                "{} {} {:?} {}",
-                s.key.id, h.count, h.strongest, h.newest_ms
+                "{} {} {:?} {} {}",
+                s.key.id, h.count, h.strongest, h.newest_ms, row.descendants
             ))
         })
         .collect()
@@ -542,11 +556,15 @@ fn a_folded_parent_shows_no_children_and_says_what_they_hold() {
         (row.hidden.count, row.hidden.strongest, row.hidden.newest_ms),
         (1, Attention::Quiet, 47)
     );
+    // `a`, `g`, `b`, `c` shown and `d` left out; `a` holds `g`
+    assert_eq!(row.descendants, 5);
+    assert_eq!(open.shown.get(1).expect("a").descendants, 1);
     directory.fold_children(&p, true);
     let folded = directory.snapshot();
     assert_eq!(shape(&folded.shown), ["0 p 4"], "no children, no view more");
     let row = folded.shown.get(0).expect("p");
     assert!(row.folded);
+    assert_eq!(row.descendants, 5, "folding does not change the count");
     // a, b, c, d and g: the running grandchild is the strongest
     assert_eq!(
         (row.hidden.count, row.hidden.strongest, row.hidden.newest_ms),
