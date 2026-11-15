@@ -11,7 +11,9 @@
 //! One tab per file: the identity is the machine, the workspace (the
 //! session's directory, so two sessions of one workspace share a tab) and
 //! the path with its `.` segments removed (an absolute path stays
-//! absolute: it is another file than the same words under the workspace).
+//! absolute: it is another file than the same words under the workspace,
+//! and it is keyed without the workspace, being one file from all of them).
+//! A `..` is not collapsed: the server follows links before it applies one.
 //! The server does not report the path it resolves a link to, so two names
 //! of one file through a link are
 //! two tabs: the version check still refuses the second save over the
@@ -137,6 +139,28 @@ impl FileTabs {
     }
 }
 
+/// Which file `path` is on `machine`, for a session whose workspace is
+/// `cwd`. An absolute path is the same file from every workspace (the
+/// server joins it to the workspace and an absolute path wins), so it is
+/// keyed by the machine and the path alone.
+///
+/// A `..` is left in the path: the server resolves it on the file system
+/// after following links, so `a/../b` is `b` only when `a` is no link,
+/// which the viewer cannot know. Two spellings of one file stay two tabs;
+/// the version check still refuses the second save over the first.
+fn identity_of(machine: &Arc<str>, cwd: &Arc<str>, path: String) -> Identity {
+    let root = if path.starts_with('/') {
+        Arc::from("")
+    } else {
+        Arc::clone(cwd)
+    };
+    Identity {
+        machine: Arc::clone(machine),
+        root,
+        path,
+    }
+}
+
 /// The path without the segments that name nothing. A path that starts
 /// at the root keeps its `/`: the server reads `/tmp/x` as that file, not
 /// as `tmp/x` of the workspace, so the two are two files and two tabs.
@@ -161,18 +185,14 @@ impl Desk {
         if path.is_empty() {
             return;
         }
-        let root: Arc<str> = self
+        let cwd: Arc<str> = self
             .tabs
             .find(session)
             .and_then(|at| self.tabs.get(at))
             .map(|tab| Arc::clone(&tab.data.snapshot().facts.cwd))
             .filter(|cwd| !cwd.is_empty())
             .unwrap_or_else(|| Arc::clone(&session.id));
-        let identity = Identity {
-            machine: Arc::clone(&session.machine),
-            root,
-            path,
-        };
+        let identity = identity_of(&session.machine, &cwd, path);
         let found = self
             .file_tabs
             .iter()
@@ -501,7 +521,19 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::normalized;
+    use super::{identity_of, normalized};
+    use std::sync::Arc;
+
+    #[test]
+    fn an_absolute_path_is_one_file_from_every_workspace() {
+        let machine: Arc<str> = Arc::from("m");
+        let (one, two): (Arc<str>, Arc<str>) = (Arc::from("/w/one"), Arc::from("/w/two"));
+        let abs = |cwd: &Arc<str>| identity_of(&machine, cwd, "/tmp/x.txt".into());
+        assert_eq!(abs(&one), abs(&two));
+        let rel = |cwd: &Arc<str>| identity_of(&machine, cwd, "x.txt".into());
+        assert_ne!(rel(&one), rel(&two), "a relative path is the workspace's");
+        assert_ne!(abs(&one), rel(&one));
+    }
 
     #[test]
     fn dots_and_doubled_slashes_go_and_a_root_stays() {
