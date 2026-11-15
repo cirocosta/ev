@@ -1552,7 +1552,7 @@ mod demo {
 
         fn event(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
-        fn command(&mut self, _command: Command) {}
+        fn command(&mut self, _cx: &mut EventCx, _command: Command) {}
 
         fn captured(&mut self, tag: u64, capture: &Capture) {
             if let Some(sink) = &mut self.sink {
