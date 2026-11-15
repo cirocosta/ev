@@ -4,8 +4,7 @@
 //! when the server's `discard` event arrives. Through a real hub and the
 //! production source against a fake server.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

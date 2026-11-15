@@ -1,8 +1,7 @@
 //! The composer's pickers: the models a machine offers, cached briefly,
 //! and `Command::Configure`, which obeys the rules of every command.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

@@ -3,8 +3,7 @@
 //! request and the input that names the images, on the wire; and a
 //! failed upload that leaves no input to send.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};

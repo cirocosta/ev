@@ -1,8 +1,7 @@
 //! Starting a session: the request the new-session pages make, over the
 //! fake server's wire.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

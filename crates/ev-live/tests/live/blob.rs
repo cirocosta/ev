@@ -3,8 +3,7 @@
 //! machine (a fake ev server here), the firehose generates a picture,
 //! and a source with no blobs refuses.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

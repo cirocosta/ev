@@ -2,8 +2,7 @@
 //! production source: the facts a row holds, the nested rows with their
 //! "View more", and a filter computed on the runtime.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

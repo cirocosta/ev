@@ -2,8 +2,7 @@
 //! description, the goal's changes, a refresh of the label, and where the
 //! journal is.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

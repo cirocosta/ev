@@ -2,8 +2,7 @@
 //! child is open in a parent and releases it after, sharing the follow
 //! with a tab, against a fake server.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::time::Duration;

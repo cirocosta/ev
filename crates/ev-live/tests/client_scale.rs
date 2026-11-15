@@ -1,6 +1,10 @@
 //! Process-wide effects of the production source: threads, descriptors,
 //! and tasks. These run in a test binary of their own, one test at a
 //! time, because another test's sockets and threads would count too.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! counts the threads and descriptors of the process, which other tests
+//! would change.
 
 #[path = "support/fake_server.rs"]
 mod fake_server;

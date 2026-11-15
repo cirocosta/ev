@@ -1,6 +1,11 @@
 //! The terminal data plane against the synthetic source: lifecycle,
 //! restore, close, reconnect, input order, resize, bursts, and the
 //! tasks left behind. The wire is tested in `terminal_wire.rs`.
+//!
+//! This is its own test target, not a module of the combined binary:
+//! the burst test samples snapshots while 100,000 lines stream and
+//! asserts how many lines changed between two samples, so it fails when
+//! other tests starve its sampling thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

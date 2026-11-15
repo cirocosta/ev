@@ -1,5 +1,9 @@
 //! The reader side of a frame allocates nothing: the UI thread reads
 //! slots, rows, and diffs in steady state without touching the heap.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
 use std::hint::black_box;
 use std::sync::Arc;

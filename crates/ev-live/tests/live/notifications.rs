@@ -2,8 +2,7 @@
 //! and its reconnects, the snapshot it publishes, and the two requests
 //! that answer through callbacks.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

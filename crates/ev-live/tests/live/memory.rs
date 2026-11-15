@@ -2,8 +2,7 @@
 //! machine's or a project's, a person's adds and changes, the history of
 //! a fact, and the proposals of consolidation.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

@@ -1,8 +1,7 @@
 //! The Files tab's requests: a directory of the session's workspace and
 //! its git status, on the wire, and the bound on how many run at once.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;

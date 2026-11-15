@@ -3,8 +3,7 @@
 //! `ev-client` terminal API: what the viewer asks of a server, in what
 //! order, and what it shows of what the server sends.
 
-#[path = "support/fake_terminal.rs"]
-mod fake_terminal;
+use crate::fake_terminal;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

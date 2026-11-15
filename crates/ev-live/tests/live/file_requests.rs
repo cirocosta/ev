@@ -2,8 +2,7 @@
 //! text and its version, the save's version check, the typed refusals,
 //! and a lost connection.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;
