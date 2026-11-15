@@ -324,33 +324,33 @@ of the session, so every viewer shows them at their anchors.
 
 - [transcript.rs](../../crates/ev-protocol/src/transcript.rs): `Transcript`
   folds events into entries, turns, and items.
-- [rows.rs](../../crates/ev-view/src/session/rows.rs): the `Row` enum and
+- [rows.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/rows.rs): the `Row` enum and
   which rows the transcript shows;
-  [activity.rs](../../crates/ev-view/src/session/rows/activity.rs) holds
+  [activity.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/rows/activity.rs) holds
   the grouping rules and
-  [folds.rs](../../crates/ev-view/src/session/rows/folds.rs) the saved
+  [folds.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/rows/folds.rs) the saved
   disclosures and their defaults.
-- [cards.rs](../../crates/ev-view/src/cards.rs): the cards for turns,
+- [cards.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/cards.rs): the cards for turns,
   messages, tool calls, approvals, and thinking.
-  [group_summary.rs](../../crates/ev-view/src/cards/group_summary.rs)
-  labels group headers; [labels.rs](../../crates/ev-view/src/tools/labels.rs)
+  [group_summary.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/cards/group_summary.rs)
+  labels group headers; [labels.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/tools/labels.rs)
   holds the verbs.
-- [terminal.rs](../../crates/ev-view/src/terminal.rs) and
-  [session/terminal.rs](../../crates/ev-view/src/session/terminal.rs):
-  shell output. [diff.rs](../../crates/ev-view/src/diff.rs): diffs.
-  [question.rs](../../crates/ev-view/src/question.rs): question rows.
-- [listing.rs](../../crates/ev-view/src/session/listing.rs): layout and
+- [terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/terminal.rs) and
+  [session/terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/terminal.rs):
+  shell output. [diff.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/diff.rs): diffs.
+  [question.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/question.rs): question rows.
+- [listing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/listing.rs): layout and
   reading position;
-  [folding.rs](../../crates/ev-view/src/session/folding.rs): toggles and
+  [folding.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/folding.rs): toggles and
   Compact, whose saved setting lives in
-  [layout.rs](../../crates/ev-view/src/layout.rs). A group is collapsed
+  [layout.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/layout.rs). A group is collapsed
   when Compact differs from its entry in the folds' exception set.
-- [search_ui.rs](../../crates/ev-view/src/session/search_ui.rs) and
-  [search.rs](../../crates/ev-view/src/session/search.rs): search.
-- [review.rs](../../crates/ev-view/src/review.rs),
-  [reviewing.rs](../../crates/ev-view/src/session/reviewing.rs), and
-  [comments.rs](../../crates/ev-view/src/comments.rs): comments.
+- [search_ui.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/search_ui.rs) and
+  [search.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/search.rs): search.
+- [review.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/review.rs),
+  [reviewing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/reviewing.rs), and
+  [comments.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/comments.rs): comments.
 
-Use the [Feed showcase](showcase.md) to compare card states without
-running a model, and read [Viewer internals](architecture.md) before you
+Use the [Feed showcase](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/docs/ev-view/showcase.md) to compare card states without
+running a model, and read [Viewer internals](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/docs/ev-view/architecture.md) before you
 change how rows are laid out.

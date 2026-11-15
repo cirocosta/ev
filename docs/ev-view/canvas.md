@@ -119,18 +119,18 @@ flattened image.
 
 ## For contributors
 
-- [annotation.rs](../../crates/ev-view/src/annotation.rs): the `Editor`
+- [annotation.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/annotation.rs): the `Editor`
   entity and its `Toolbar`: tools, keys, drags, zoom, undo history, and
   painting.
-- [geometry.rs](../../crates/ev-view/src/annotation/geometry.rs): shapes,
+- [geometry.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/annotation/geometry.rs): shapes,
   tools, colors, weights, the limits above, and `Source::export`, which
   rasterizes the marks onto the image.
-- [text.rs](../../crates/ev-view/src/annotation/text.rs): label
+- [text.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/annotation/text.rs): label
   measurement and rendering.
-- [annotating.rs](../../crates/ev-view/src/session/annotating.rs): how a
+- [annotating.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/annotating.rs): how a
   session view opens the canvas, starts a blank sheet, uploads the result,
   and replaces or adds the chip.
-- [attaching.rs](../../crates/ev-view/src/session/attaching.rs): the
+- [attaching.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/attaching.rs): the
   attachment chips and the image preview that hosts the canvas.
-- [images.rs](../../crates/ev-view-document/src/images.rs): how an image
+- [images.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/images.rs): how an image
   is scaled and encoded before upload.

@@ -1,12 +1,12 @@
 # ev-desk architecture
 
-ev-desk is the clean-slate replacement of ev's desktop viewer and of the
-UI framework under it. It replaces `ev-gui`, `ev-gui-layout`,
-`ev-gui-macros`, `ev-view`, `ev-view-ui`, `ev-view-document`,
-`ev-view-editor`, and `ev-view-terminal`. It shares no code with them.
-The crate `ev-desk` builds the binary `ev-view`, which `ev view`, the
-app bundle and the `ev-view` wrapper start. The eight old crates are
-deleted in stages; their binary is `ev-view-old` until then.
+ev-desk is ev's desktop viewer and the UI stack under it. It replaced
+the old viewer (`ev-view` and its four libraries) and the old framework
+(`ev-gui` and its two crates), which were deleted from the tree; it
+shares no code with them. The crate `ev-desk` builds the binary
+`ev-view`, which `ev view`, the app bundle and the `ev-view` wrapper
+start. [Transition](transition.md) says what was removed, what does not
+work yet, and how to go back.
 
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.

@@ -1,10 +1,14 @@
 # ev-desk perf records
 
 [desk-baseline.json](desk-baseline.json) is the baseline that
-`make desk-perf` compares with. [ev-desk architecture](../docs/ev-desk/README.md#measuring-ev-gauge)
+`make view-perf` compares with. [ev-desk architecture](../docs/ev-desk/README.md#measuring-ev-gauge)
 explains the harness and the cases.
 
 ## Reference: the viewer that ev-desk replaces
+
+The old viewer was removed from the tree. These numbers are a historical
+record measured at the commit they name. Run the new viewer's cases with
+`make view-perf` against [desk-baseline.json](desk-baseline.json).
 
 These are the old viewer's numbers (`ev-view perf`, crates `ev-view` and
 `ev-gui`) at a3bb2252 on an Apple M4 Pro, macOS 26.7, measured at a

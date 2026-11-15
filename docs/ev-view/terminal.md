@@ -188,16 +188,16 @@ shell.
 
 ## For contributors
 
-- [lib.rs](../../crates/ev-view-terminal/src/lib.rs): the `Terminal`
+- [lib.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/lib.rs): the `Terminal`
   entity. It turns keys, text, pastes, and resizes into `Intent` values
   and holds the local selection and scroll position.
-- [screen.rs](../../crates/ev-view-terminal/src/screen.rs): the viewer's
+- [screen.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/screen.rs): the viewer's
   replica of the server's screen, built from row updates.
-- [element.rs](../../crates/ev-view-terminal/src/element.rs): painting
+- [element.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/element.rs): painting
   and mouse handling.
-- [actions.rs](../../crates/ev-view-terminal/src/actions.rs): the copy and
+- [actions.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-terminal/src/actions.rs): the copy and
   paste bindings of the `Terminal` key context.
-- [root/terminal.rs](../../crates/ev-view/src/root/terminal.rs): how the
+- [root/terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/terminal.rs): how the
   viewer creates, attaches, restores, and closes terminals, and the tab
   body with its status line.
 - [terminal.rs](../../crates/ev-protocol/src/terminal.rs): the wire types
@@ -209,9 +209,9 @@ shell.
 - [projection.rs](../../crates/ev-server/src/terminal/projection.rs):
   the rows and palette the server sends, and the light and dark default
   colors. The light colors repeat roles of the viewer's light theme in
-  [theme.rs](../../crates/ev-view-ui/src/theme.rs); the server cannot
+  [theme.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/theme.rs); the server cannot
   depend on that crate, so change both together.
 
 The session feed also shows the agent's own shell commands as cards. Those
 are a different component,
-[terminal.rs](../../crates/ev-view/src/terminal.rs); see [Feed](feed.md).
+[terminal.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/terminal.rs); see [Feed](feed.md).

@@ -14,7 +14,7 @@ those rules protect.
 
 ## Crate map
 
-The workspace has 26 crates under `crates/`. The `ev` binary is `ev-cli`:
+The workspace has 27 crates under `crates/`. The `ev` binary is `ev-cli`:
 it holds the terminal client and also links `ev-server`, so `ev serve`
 runs the server from the same executable.
 
@@ -22,8 +22,7 @@ runs the server from the same executable.
 flowchart TD
     cli["ev-cli (the ev binary)"] --> server["ev-server"]
     cli --> client["ev-client"]
-    view["ev-view and ev-view-*"] --> client
-    view --> gui["ev-gui"]
+    desk["ev-desk (the ev-view binary)"] --> client
     server --> session["ev-session"]
     session --> work["ev-tools, ev-provider, ev-store, ev-remote"]
     session --> protocol["ev-protocol"]
@@ -47,14 +46,12 @@ flowchart TD
 | Providers | `ev-provider` | Model transports, machine credentials, and the Claude Code adapter. |
 | Remote and VM | `ev-remote` | Worker bundles, SSH workers, pods, and tailnet discovery. |
 | | `ev-vm` | Firecracker process and private disk lifecycle on Linux. |
-| Viewer | `ev-view` | The macOS viewer application. |
-| | `ev-view-document` | Markdown, images, diagrams, and file previews. |
-| | `ev-view-editor` | The file editor. |
-| | `ev-view-terminal` | The remote terminal presentation. |
-| | `ev-view-ui` | Shared controls, theme, and instrumentation. |
-| UI framework | `ev-gui` | ev's own UI framework. |
-| | `ev-gui-layout` | Flexbox and block layout for `ev-gui`. |
-| | `ev-gui-macros` | Procedural macros for `ev-gui`. |
+| Viewer | `ev-desk` | The macOS viewer application, whose binary is named `ev-view`: window, sidebar, tabs, feed, composer, panels, and policy. |
+| | `ev-ui` | The toolkit: frame scheduling, layout, widgets, focus and key dispatch, virtual lists. |
+| | `ev-live` | The viewer's data plane: connections, follows, folding, the row model, and snapshots. It never draws. |
+| | `ev-draw`, `ev-host` | Text shaping, display chunks, and the Metal and headless renderers; the OS layer (run loop, windows, input, clipboard). |
+| | `ev-raster`, `ev-fonts` | Image, SVG, and Mermaid rasterizing for worker threads; the bundled IBM Plex fonts as bytes. |
+| | `ev-gauge`, `ev-edit` | The perf harness (cases, counting allocator, baselines); the text buffer, highlighting, and editor widget, not used by `ev-desk` yet. |
 | Diagrams | `ev-mermaid` | Mermaid diagrams parsed and laid out into a plain scene. |
 | | `ev-visuals` | Preparation of a bounded SVG subset. |
 | | `ev-validate` | Validation of the diagram fences in a Markdown message, without a window. |
@@ -66,17 +63,20 @@ and fails when a crate reaches an ev crate outside its allowed set:
 | --- | --- |
 | `ev-protocol` | none |
 | `ev-client` | `ev-protocol` |
-| `ev-gui` | `ev-gui-*` only |
-| `ev-view-ui` | `ev-mermaid`, `ev-gui*` |
-| `ev-view-editor`, `ev-view-terminal` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
-| `ev-view-document` | `ev-view-editor`, `ev-view-ui`, `ev-client`, `ev-protocol`, `ev-mermaid`, `ev-visuals`, `ev-validate`, `ev-gui*` |
+| `ev-gauge`, `ev-fonts` | none |
+| `ev-raster` | `ev-mermaid`, `ev-visuals` |
+| `ev-draw` | `ev-gauge`, `ev-raster`, `ev-fonts`, `ev-mermaid`, `ev-visuals` |
+| `ev-host` | `ev-gauge` |
+| `ev-ui` | `ev-draw`, `ev-host`, `ev-gauge`, `ev-raster`, `ev-mermaid`, `ev-visuals` |
+| `ev-live` | `ev-client`, `ev-protocol`, `ev-gauge` |
+| `ev-edit` | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-dictation` | `ev-voice`, `ev-provider`, `ev-protocol` |
 
-The consequence is that a client never links server code, and the reusable
-viewer crates never link the application. `ev-session` does depend on
-`ev-client`, because a session on one server can run child sessions on
-another. See [Viewer overview](ev-view/README.md) and
-[UI framework overview](ev-gui/README.md) for those two subtrees, and
+`ev-desk` has no rule and may depend on any crate. A client never links
+server code, `ev-live` never links drawing code, and the reusable viewer
+crates never link the application. `ev-session` does depend on `ev-client`,
+because a session on one server can run child sessions on another. See [ev-desk architecture](ev-desk/README.md) for how the
+viewer is built, [Viewer overview](ev-view/README.md) for what it does, and
 [Diagrams](diagrams.md) for the last group.
 
 ## The session model
@@ -487,7 +487,7 @@ voluntary context switches per event.
 
 | To change | Start in | Then |
 | --- | --- | --- |
-| Add a core tool | [schemas.rs](../crates/ev-tools/src/schemas.rs) for its schema, [lib.rs](../crates/ev-tools/src/lib.rs) for `effect`, `read_policy`, and execution | [labels.rs](../crates/ev-view/src/tools/labels.rs) for the viewer's verb; [Tools](tools.md) |
+| Add a core tool | [schemas.rs](../crates/ev-tools/src/schemas.rs) for its schema, [lib.rs](../crates/ev-tools/src/lib.rs) for `effect`, `read_policy`, and execution | [tools.rs](../crates/ev-live/src/row/tools.rs) for the viewer's verb; [Tools](tools.md) |
 | Add an optional tool (browser, desktop, MCP) | `ToolExtension` in [lib.rs](../crates/ev-tools/src/lib.rs) and [integrations.rs](../crates/ev-tools/src/integrations.rs) | `toolset` in [runtime.rs](../crates/ev-session/src/runtime.rs), which assembles a session's tools |
 | Add a session command | `Command` in [command.rs](../crates/ev-protocol/src/command.rs) | `command` in [sessions.rs](../crates/ev-server/src/sessions.rs), a `Session` method in [lib.rs](../crates/ev-session/src/lib.rs), and [HTTP API commands](http-api-commands.md) |
 | Add an event type | The type name and payload field in [event.rs](../crates/ev-protocol/src/event.rs) | `apply_with` in [state.rs](../crates/ev-protocol/src/state.rs), `validate` in [authority.rs](../crates/ev-protocol/src/authority.rs), and `fold` in [transcript.rs](../crates/ev-protocol/src/transcript.rs) |
@@ -496,5 +496,5 @@ voluntary context switches per event.
 | Change the turn loop | `run_loop` in [runtime.rs](../crates/ev-session/src/runtime.rs) | [tests.rs](../crates/ev-session/src/tests.rs) and [Tests](#tests) |
 | Add a provider adapter | `Provider` in [lib.rs](../crates/ev-provider/src/lib.rs) | [Providers](#providers) on this page |
 | Change recovery | `Session::recover` and `repair_storage` in [lib.rs](../crates/ev-session/src/lib.rs) | The fault tests in [journal.rs](../crates/ev-session/src/journal.rs) |
-| Change the viewer | [Viewer internals](ev-view/architecture.md) | [Build, test, and measure the viewer](ev-view/development.md) |
+| Change the viewer | [ev-desk architecture](ev-desk/README.md): design rules, crates, and threads | [Build, test, and measure](ev-desk/README.md#measuring-ev-gauge); [ev-live tool verbs](../crates/ev-live/src/row/tools.rs) |
 | Change diagram rendering | [Diagrams](diagrams.md) | |

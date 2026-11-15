@@ -6,9 +6,9 @@ work. This guide applies to human and agent contributors. Read the
 [README](README.md) first for what ev is and how to build it. Run commands
 from the repository root.
 
-Read [Viewer overview](docs/ev-view/README.md) for the viewer's crate
+Read [ev-desk architecture](docs/ev-desk/README.md) for the viewer's crate
 boundaries; [check-crates.sh](scripts/check-crates.sh) enforces the protocol,
-client, viewer, and ev-gui dependency rules.
+client, and viewer dependency rules.
 
 ## Approach a change
 
@@ -48,8 +48,8 @@ update each affected surface:
    setup in [Computer control reference](docs/computer-reference.md). Together,
    these pages form the guide. Delivery semantics belong in the guide, not the
    tool description.
-4. The verbs in `crates/ev-view/src/tools/labels.rs` when adding or renaming an
-   action.
+4. The verbs in [tools.rs](crates/ev-live/src/row/tools.rs) when adding or
+   renaming an action.
 5. A contradiction sweep across all these surfaces. No surviving sentence may
    contradict the new behavior. For example, replace "verify focus yourself"
    when expected-focus window guards land; do not leave the old instruction
@@ -168,18 +168,18 @@ make view-check view-test
 
 `make check` runs formatting, crate-boundary checks, and strict clippy
 across all targets and features. `make test` covers the entire workspace.
-`test-short` skips all five viewer crates (`ev-view`, `ev-view-document`,
-`ev-view-editor`, `ev-view-terminal`, and `ev-view-ui`); it does not replace
-the full gate. `view-check` and `view-test` select all five crates. Focused
-iteration uses Cargo:
+`test-short` skips the nine viewer crates (`ev-desk`, `ev-ui`, `ev-live`,
+`ev-host`, `ev-draw`, `ev-gauge`, `ev-raster`, `ev-fonts`, and `ev-edit`); it
+does not replace the full gate. `view-check` and `view-test` select the same
+nine crates. Focused iteration uses Cargo:
 
 ```sh
 cargo test -p ev-session
 cargo test -p ev-client
 cargo test -p ev-voice
-cargo test -p ev-view-ui --lib -- --nocapture
-cargo test -p ev-view-editor --lib -- --nocapture
-cargo test -p ev-view-document --lib -- --nocapture
+cargo test -p ev-live --lib -- --nocapture
+cargo test -p ev-ui --lib -- --nocapture
+cargo test -p ev-desk -- --nocapture
 ```
 
 For the native computer helper and the Swift test fixtures, use [SwiftFormat
@@ -194,18 +194,20 @@ make swift-fmt swift-check SWIFTFORMAT=/path/to/swiftformat
 `make shell-fmt` formats the shell scripts with shfmt; `make shell-check`
 reports unformatted scripts without changing them.
 
-`cargo test -p ev-view` does not run dependency unit tests. Run `make view-test`
-for the complete viewer gate. Follow the one-way viewer dependencies in the
-[Viewer dependency
-direction](docs/ev-view/README.md#viewer-dependency-direction): application to
-document, editor, terminal, and UI; document to editor and UI; editor and
-terminal to UI. Keep session and card policy in the application, not reusable
+`cargo test -p ev-desk` does not run dependency unit tests. Run `make view-test`
+for the complete viewer gate. Follow the one-way dependencies in
+[ev-desk architecture](docs/ev-desk/README.md#crates): `ev-live` never
+draws, `ev-draw` and `ev-host` do not know each other, and `ev-ui` joins
+them. Keep session and card policy in the application, not reusable
 components.
 
-When changing feed rows, cards, or styling, use the synthetic
-[Feed showcase](docs/ev-view/showcase.md) on macOS with
-`cargo run -p ev-view -- showcase`. It helps compare states, widths, and
-appearances without running tools or models. Use it alongside headless tests.
+When changing feed rows, cards, or styling, use the synthetic showcase on
+macOS with `cargo run -p ev-desk -- showcase` (`make view` builds the same
+binary as `ev-view`, so `ev-view showcase` also works). It helps compare
+states, widths, and appearances without running tools or models, and
+`showcase --auto` takes numbered poses; see
+[ev-desk architecture](docs/ev-desk/README.md#status). Use it alongside
+headless tests.
 
 Test what can break: durable state, recovery, authorization, concurrency,
 cancellation, resource cleanup, and client and server integration. Prefer
@@ -234,8 +236,7 @@ cross-compilation do not prove live behavior on another OS.
 ## Performance
 
 Keep UI rendering responsive and idle clients idle. Do not perform blocking I/O
-or repeatedly scan full histories in rendering paths. Route viewer animations
-through `ev_view_ui::perf::animate`. Caches are derived data, never an
+or repeatedly scan full histories in rendering paths. Caches are derived data, never an
 independent authority.
 
 Compare the same workload before and after on the same machine and build
@@ -259,11 +260,11 @@ slots even when individual frames are fast. Keep post-input clock activity
 bounded, and do not present unchanged scenes on fixed-refresh displays merely to
 keep the clock running.
 
-Include the performance table in the PR, plus any `UNVERIFIED` line that
-`make view-perf` prints. That line lists cases that ran slower while the
-machine was busy, so the gate only warned; rerun them on a quiet machine.
-The warning and rerun command come from `unverified` in
-[bench.rs](crates/ev-view/src/bench.rs). Do not raise budgets to hide a
+Include the performance table in the PR. The harness is `ev-gauge`; the
+cases are in [perf.rs](crates/ev-desk/src/perf.rs) and in the `perf.rs` of
+each viewer crate (for example [ev-live](crates/ev-live/src/perf.rs) and
+[ev-ui](crates/ev-ui/src/perf.rs)). Do not raise budgets to hide a
 regression. `make view-perf-baseline` changes the expected baseline only
-for an intentional, explained change. The baseline remains at
-[perf-baseline.json](perf-baseline.json).
+for an intentional, explained change. The baseline is
+[desk-baseline.json](perf/desk-baseline.json); [perf/README.md](perf/README.md)
+keeps the old viewer's numbers as a historical record.

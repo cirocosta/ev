@@ -376,42 +376,42 @@ offers **Zoom** and **Show in transcript**. **Subagent details: on** or
 
 All paths are under `crates/ev-view/src/`.
 
-- [machine.rs](../../crates/ev-view/src/machine.rs),
-  [projects.rs](../../crates/ev-view/src/projects.rs),
-  [processes.rs](../../crates/ev-view/src/processes.rs),
-  [activity.rs](../../crates/ev-view/src/activity.rs): the machine page
+- [machine.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/machine.rs),
+  [projects.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/projects.rs),
+  [processes.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/processes.rs),
+  [activity.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/activity.rs): the machine page
   and its sections.
-- [connect_machine.rs](../../crates/ev-view/src/connect_machine.rs): SSH
+- [connect_machine.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/connect_machine.rs): SSH
   discovery, verification, and setup.
-- [work_project_manager.rs](../../crates/ev-view/src/work_project_manager.rs)
-  and [root/project.rs](../../crates/ev-view/src/root/project.rs): the
+- [work_project_manager.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/work_project_manager.rs)
+  and [root/project.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/project.rs): the
   project catalog and moving a conversation.
-- [memory.rs](../../crates/ev-view/src/memory.rs): the memory panel for
+- [memory.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/memory.rs): the memory panel for
   all three scopes.
-- [settings.rs](../../crates/ev-view/src/settings.rs) with
-  [store.rs](../../crates/ev-view/src/settings/store.rs),
-  [providers.rs](../../crates/ev-view/src/settings/providers.rs), and
-  [workers.rs](../../crates/ev-view/src/settings/workers.rs).
-- [notify.rs](../../crates/ev-view/src/notify.rs): the inbox, toasts, and
+- [settings.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/settings.rs) with
+  [store.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/settings/store.rs),
+  [providers.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/settings/providers.rs), and
+  [workers.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/settings/workers.rs).
+- [notify.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/notify.rs): the inbox, toasts, and
   notification center.
-- [archives.rs](../../crates/ev-view/src/archives.rs) and
-  [archive_review.rs](../../crates/ev-view/src/archive_review.rs): the
+- [archives.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/archives.rs) and
+  [archive_review.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/archive_review.rs): the
   library and the review page.
-  [root/archive_review.rs](../../crates/ev-view/src/root/archive_review.rs)
+  [root/archive_review.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/archive_review.rs)
   sends the archive requests, children first;
-  [root/delete.rs](../../crates/ev-view/src/root/delete.rs) plans,
+  [root/delete.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/delete.rs) plans,
   confirms, and sends deletions; and
-  [root/project_archive.rs](../../crates/ev-view/src/root/project_archive.rs)
+  [root/project_archive.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/project_archive.rs)
   archives a project.
-- [changes.rs](../../crates/ev-view/src/changes.rs),
-  [session/changing.rs](../../crates/ev-view/src/session/changing.rs),
-  [diff.rs](../../crates/ev-view/src/diff.rs),
-  [review.rs](../../crates/ev-view/src/review.rs), and
-  [comments.rs](../../crates/ev-view/src/comments.rs): the changeset,
+- [changes.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/changes.rs),
+  [session/changing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/changing.rs),
+  [diff.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/diff.rs),
+  [review.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/review.rs), and
+  [comments.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/comments.rs): the changeset,
   diffs, and review comments.
-- [inspector.rs](../../crates/ev-view/src/inspector.rs) and
-  [timeline.rs](../../crates/ev-view/src/timeline.rs).
-- [root/session_filters.rs](../../crates/ev-view/src/root/session_filters.rs):
+- [inspector.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/inspector.rs) and
+  [timeline.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/timeline.rs).
+- [root/session_filters.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/session_filters.rs):
   the sidebar menu that opens most of these pages, and
-  [root/open.rs](../../crates/ev-view/src/root/open.rs): the `Page` enum
+  [root/open.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/open.rs): the `Page` enum
   that hosts them.

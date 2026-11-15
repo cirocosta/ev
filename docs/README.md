@@ -49,7 +49,7 @@ The viewer is ev's macOS app. Start with the
 
 | Guide | What it covers |
 | --- | --- |
-| [Viewer overview](ev-view/README.md) | Installing and launching the viewer, a tour of the window, and its crates. |
+| [Viewer overview](ev-view/README.md) | Installing and launching the viewer, a tour of the window, and its crates. Some workflows are not built yet; see [transition](ev-desk/transition.md). |
 | [Workspace](ev-view/workspace.md) | The sidebar, projects, tabs, columns, and what persists between launches. |
 | [Feed](ev-view/feed.md) | How a session shows as rows and cards, with search, copy, and review comments. |
 | [Composer](ev-view/composer.md) | The message input: send, steer, queue, attachments, questions, and voice. |
@@ -79,9 +79,7 @@ change must follow and the checks to run.
 | --- | --- |
 | [Architecture](architecture.md) | The crate map, the session model, the life of a turn, and recovery. |
 | [Diagrams](diagrams.md) | Which Mermaid and SVG render in a message, and the crates that do it. |
-| [ev-desk architecture](ev-desk/README.md) | The clean-slate viewer that replaces `ev-view` and `ev-gui`: design rules, crates, threads, and perf cases. |
-| [ev-desk parity](ev-desk/parity.md) | The matrix of old behavior, new implementation, tests, and captures that gates deleting `ev-view`. |
-| [Viewer architecture](ev-view/architecture.md) | How server events reach a row and how requests go back. |
-| [Developing the viewer](ev-view/development.md) | Build, test, measure, package, and sign the viewer. |
-| [Feed showcase](ev-view/showcase.md) | A synthetic feed for styling work, with no server or model. |
-| [ev-gui overview](ev-gui/README.md) | ev's UI framework: the mental model and a reading order for its guides. |
+| [ev-desk architecture](ev-desk/README.md) | How the viewer is built: design rules, crates, threads, and how to build, test, and measure it. |
+| [ev-desk parity](ev-desk/parity.md) | The matrix of the old viewer's behavior against the new implementation, tests, and captures. |
+| [ev-desk transition](ev-desk/transition.md) | The workflows this documentation describes that the new viewer does not build yet. |
+| [ev-desk smoke test](ev-desk/smoke.md) | The scripts that check the viewer the way a branch tester uses it. |

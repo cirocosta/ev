@@ -293,5 +293,5 @@ raise it, change `budget` in the `decisions` assignment; see
   fold, [audit.rs](../crates/ev-provider/src/audit.rs) for the evidence
   and the verdict,
   [commands.rs](../crates/ev-cli/src/terminal/commands.rs) for the
-  terminal client, and [inspector.rs](../crates/ev-view/src/inspector.rs)
-  for the viewer's goal controls
+  terminal client, and [inspector.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/inspector.rs)
+  for the previous viewer's goal controls

@@ -271,14 +271,14 @@ and `/goal clear` still work on an existing goal. See
 
 ## Source
 
-- [model.rs](../../crates/ev-view/src/shortcuts/model.rs): the shortcut
+- [model.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/model.rs): the shortcut
   catalog, the fixed keys, and validation.
-- [store.rs](../../crates/ev-view/src/shortcuts/store.rs): the shortcuts
+- [store.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/store.rs): the shortcuts
   file.
-- [editor.rs](../../crates/ev-view-ui/src/editor.rs): text editing keys.
-- [palette.rs](../../crates/ev-view/src/root/palette.rs) and
-  [search.rs](../../crates/ev-view/src/root/palette/search.rs): the
+- [editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/editor.rs): text editing keys.
+- [palette.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/palette.rs) and
+  [search.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/palette/search.rs): the
   palette and its ranking.
-- [commands.rs](../../crates/ev-view/src/commands.rs): slash commands.
-- [window_keys.rs](../../crates/ev-view/src/root/window_keys.rs): what
+- [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/commands.rs): slash commands.
+- [window_keys.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/window_keys.rs): what
   each window action runs.

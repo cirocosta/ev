@@ -142,31 +142,28 @@ the composer's core. The `Model only` rows are data that nothing draws
 yet. Most of the panels area is not there. The first visual comparisons
 are the feed's looks and the workspace frame.
 
-## The adoption gate
+## What the matrix is for now
 
-The old viewer and its eight crates stay until all of this holds:
+The old viewer was deleted before the matrix was complete: its owner
+chose one codebase over keeping two until full parity. The matrix did
+not gate that deletion and does not gate anything. It stays as the
+record of what the product does at the [reference](reference) commit
+and of what the new viewer does today, row by row; [Transition](transition.md)
+lists the workflows that are missing as a whole.
 
-1. Every row is done, or the owner has recorded a decision on it in
-   Notes. Full agreed parity is feature and visual parity.
-2. The refinement pass is done: the differences that the captures found
-   are fixed or accepted, one by one.
-3. A matched real-window workload runs on a lower-end M-series MacBook:
-   the same transcript and the same features in both viewers, the same
-   window size and display settings. ev-desk holds 60 FPS for the whole
-   run with no dropped frame. The perf cases in
+Three checks from the earlier plan are still wanted and not done:
+
+1. A refinement pass over the differences the captures found, one by
+   one.
+2. A matched real-window workload on a lower-end M-series MacBook: the
+   same transcript and features in both viewers, the same window size
+   and display settings. The perf cases in
    [the architecture](README.md#measuring-ev-gauge) say what each case
-   measures; this gate is the end-to-end check on real hardware.
-4. The old viewer is kept until adoption, and these are verified:
-   - Rollback: the old viewer starts and works after the new one ran.
-     The records already carry a test for this
-     (`ev-desk/src/record/compat.rs`), but not for a whole session of
-     use.
-   - Persisted state: the records the old viewer wrote load in the new
-     one and the reverse, with no loss (layout, seen, workbench,
-     placement, shortcuts, drafts, fork intents).
-   - Packaging: the app bundle, its launcher, the signing identity (so
-     that Accessibility and Microphone grants survive) and the minimum
-     macOS version (14 for ev-desk, 13.0 for the old bundle) are decided.
+   measures; this is the end-to-end check on real hardware.
+3. Persisted state over a whole session of use. A scripted round trip
+   (old viewer, new viewer, old viewer again on one state directory)
+   passed for tabs and drafts; reviews, fork intents and the recovery
+   directory were judged from the code only.
 
 ## Area pages
 

@@ -302,26 +302,26 @@ say into any app.
 
 ## For contributors
 
-- [composer.rs](../../crates/ev-view/src/composer.rs): the presentation:
+- [composer.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/composer.rs): the presentation:
   `Mode`, `Control`, the chips, pickers, footer, and send button. It
   holds no state of its own.
-- [composing.rs](../../crates/ev-view/src/session/composing.rs): the
+- [composing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/composing.rs): the
   behavior: `SessionView::send`, slash command dispatch in
   `execute_command`, and the waiting rows.
-- [commands.rs](../../crates/ev-view/src/commands.rs): the slash command
+- [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/commands.rs): the slash command
   catalog and its suggestions.
-- [steering.rs](../../crates/ev-view/src/session/steering.rs): control,
+- [steering.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/steering.rs): control,
   stopping, and approval decisions.
-- [attaching.rs](../../crates/ev-view/src/session/attaching.rs): image
+- [attaching.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/attaching.rs): image
   chips and uploads; preparation is in
-  [images.rs](../../crates/ev-view-document/src/images.rs).
-- [asking.rs](../../crates/ev-view/src/session/asking.rs) and
-  [question.rs](../../crates/ev-view/src/question.rs): the answer form.
-- [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs): the draft
-  editor. [new_session.rs](../../crates/ev-view/src/new_session.rs):
+  [images.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/images.rs).
+- [asking.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/asking.rs) and
+  [question.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/question.rs): the answer form.
+- [draft_editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/draft_editor.rs): the draft
+  editor. [new_session.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/new_session.rs):
   mentions.
-- [voicing.rs](../../crates/ev-view/src/session/voicing.rs) and
-  [voice.rs](../../crates/ev-view/src/voice.rs): voice.
-- [editor.rs](../../crates/ev-view-ui/src/editor.rs): the text field and
+- [voicing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/voicing.rs) and
+  [voice.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/voice.rs): voice.
+- [editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-ui/src/editor.rs): the text field and
   its editing keys; the rebindable composer keys are in
-  [model.rs](../../crates/ev-view/src/shortcuts/model.rs).
+  [model.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/shortcuts/model.rs).

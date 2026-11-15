@@ -232,10 +232,10 @@ or cleared.
   `planning_switch_ready`, and the events that clear a presented plan.
 - [context.rs](../../crates/ev-session/src/context.rs): the planning
   instructions the model receives.
-- [session/planning.rs](../../crates/ev-view/src/session/planning.rs)
+- [session/planning.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/planning.rs)
   (ev-view): the Plan line, the recheck, and the implement request.
-- [inspector.rs](../../crates/ev-view/src/inspector.rs) and
-  [judging.rs](../../crates/ev-view/src/session/judging.rs):
+- [inspector.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/inspector.rs) and
+  [judging.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/judging.rs):
   the goal controls and verdicts in the feed.
 - The Decisions role resolves to the judge in `ev-provider`; start from
   `goals_available` in [goals.rs](../../crates/ev-session/src/goals.rs).

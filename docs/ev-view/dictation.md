@@ -224,7 +224,7 @@ ev dictate --stdio --input note.wav
   role policy and engine choice shared by the viewer and the CLI.
 - [dictate.rs](../../crates/ev-cli/src/dictate.rs): the `ev dictate`
   command.
-- [dictate.rs](../../crates/ev-view/src/dictate.rs): how the viewer hosts
+- [dictate.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/dictate.rs): how the viewer hosts
   the crate and applies the setting.
 
 Run `ev-view dictation-preview` to see the capsule with synthetic data: it

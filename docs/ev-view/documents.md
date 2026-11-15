@@ -209,25 +209,25 @@ says `1 MB`). Binary files and larger files do not open.
 
 ## For contributors
 
-- [markdown.rs](../../crates/ev-view-document/src/markdown.rs): the parser
+- [markdown.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/markdown.rs): the parser
   from Markdown to `Block` values, link classification, and block
   rendering. Tables, images, HTML tables, and front matter are in its
   submodules.
-- [diagram.rs](../../crates/ev-view-document/src/diagram.rs) and
-  [svg.rs](../../crates/ev-view-document/src/svg.rs): Mermaid layout and
+- [diagram.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/diagram.rs) and
+  [svg.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/svg.rs): Mermaid layout and
   SVG rasterization on workers, with their caches.
-- [file_preview.rs](../../crates/ev-view-document/src/file_preview.rs):
+- [file_preview.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview.rs):
   the preview entity and its limits.
-- [resources.rs](../../crates/ev-view-document/src/file_preview/resources.rs)
-  and [web.rs](../../crates/ev-view-document/src/file_preview/web.rs):
+- [resources.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview/resources.rs)
+  and [web.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/file_preview/web.rs):
   image source resolution and the public-only downloader.
-- [images.rs](../../crates/ev-view-document/src/images.rs): decoding and
+- [images.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-document/src/images.rs): decoding and
   scaling of attached and previewed images.
-- [file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs): the
+- [file_editor.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-editor/src/file_editor.rs): the
   editor entity and its key bindings;
-  [commands.rs](../../crates/ev-view-editor/src/file_editor/buffer/commands.rs)
+  [commands.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view-editor/src/file_editor/buffer/commands.rs)
   holds the Vim grammar.
-- [files.rs](../../crates/ev-view/src/session/files.rs): opening, loading,
+- [files.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/files.rs): opening, loading,
   saving, and closing a file for a session, and every notice quoted above.
 - [files.rs](../../crates/ev-session/src/files.rs): the server side of
   file reads and versioned saves.

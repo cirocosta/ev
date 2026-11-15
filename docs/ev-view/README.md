@@ -6,6 +6,10 @@ happens, and lets you send messages, answer approvals and questions, and
 start new sessions. A session is one unit of agent work; the ev server owns
 it, so closing a tab or quitting the viewer does not stop it.
 
+The viewer was rewritten. Some workflows that this documentation
+describes are not built yet; [transition](../ev-desk/transition.md) lists
+them and [parity](../ev-desk/parity.md) gives the detail.
+
 The smallest working example, after `make install` on macOS:
 
 ```sh
@@ -19,8 +23,7 @@ window, and, for contributors, the crates that make it up.
 
 On this branch the viewer is the crate `ev-desk`, which builds the binary
 `ev-view` (see [ev-desk](../ev-desk/README.md)); the install paths and
-commands below are unchanged. The previous implementation builds as
-`ev-view-old` until it is deleted, and `make install` does not install it.
+commands below are unchanged. The previous implementation is deleted.
 
 On macOS, `make install` builds the release `ev` command-line interface
 (CLI) and the viewer, and installs three things:
@@ -62,7 +65,7 @@ Finder or the Dock. Both paths run the same code.
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
-| `ev view showcase` | Opens a synthetic feed on generated sessions (the previous implementation's [feed showcase](showcase.md) describes the old one). It needs no server. |
+| `ev view showcase` | Opens a synthetic feed on generated sessions (see [ev-desk](../ev-desk/README.md)). It needs no server. |
 
 `ev view DIR` prints the session it created or resumed, for example:
 
@@ -181,75 +184,38 @@ session in focus.
 
 ## Crate map
 
-This section is for contributors. The viewer is one application crate on
-top of four reusable viewer crates and ev's UI framework.
+This section is for contributors. The viewer is the application crate
+`ev-desk`, built on eight crates of its own.
 
 | Crate | Role | Start reading at |
 | --- | --- | --- |
-| `ev-view` | The application: window, sidebar, tabs, session views, cards, settings, and every policy about sessions. | [main.rs](../../crates/ev-view/src/main.rs), [root.rs](../../crates/ev-view/src/root.rs), [session.rs](../../crates/ev-view/src/session.rs) |
-| `ev-view-document` | Markdown, images, SVG, diagrams, and file preview, with their loading. | [lib.rs](../../crates/ev-view-document/src/lib.rs) |
-| `ev-view-editor` | The file editor and its syntax highlighting. | [lib.rs](../../crates/ev-view-editor/src/lib.rs) |
-| `ev-view-terminal` | Presentation of a remote terminal: screen, viewport, selection. | [lib.rs](../../crates/ev-view-terminal/src/lib.rs) |
-| `ev-view-ui` | Shared controls, the text input, icons, theme, and performance instrumentation. | [lib.rs](../../crates/ev-view-ui/src/lib.rs) |
-| `ev-gui` | The UI framework: app, windows, elements, layout, text, key dispatch. It depends on `ev-gui-layout` and `ev-gui-macros`. | [lib.rs](../../crates/ev-gui/src/lib.rs) |
+| `ev-desk` | The application: window, sidebar, tabs, feed, composer, panels, and policy. It builds the binary `ev-view`. | [main.rs](../../crates/ev-desk/src/main.rs), [app.rs](../../crates/ev-desk/src/app.rs), [window.rs](../../crates/ev-desk/src/window.rs) |
+| `ev-ui` | The toolkit: frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input. | [lib.rs](../../crates/ev-ui/src/lib.rs) |
+| `ev-live` | The data plane: connections, follows, folding, the row model, Markdown blocks, snapshots. | [lib.rs](../../crates/ev-live/src/lib.rs) |
+| `ev-draw` | Geometry, text shaping, display chunks, frames, and the Metal and headless renderers. | [lib.rs](../../crates/ev-draw/src/lib.rs) |
+| `ev-host` | The OS: run loop, windows, input, clipboard, menus, and a scripted host for tests. | [lib.rs](../../crates/ev-host/src/lib.rs) |
+| `ev-raster` | Image decoding, static SVG, and Mermaid rasterizing. | [lib.rs](../../crates/ev-raster/src/lib.rs) |
+| `ev-fonts` | The bundled IBM Plex Sans and Mono files. | [lib.rs](../../crates/ev-fonts/src/lib.rs) |
+| `ev-gauge` | The perf harness: cases, allocation and instruction counts, baseline comparison. | [lib.rs](../../crates/ev-gauge/src/lib.rs) |
+| `ev-edit` | The text buffer, syntax highlighting, and the editor widget. `ev-desk` does not use it yet. | [lib.rs](../../crates/ev-edit/src/lib.rs) |
 
-`ev-view` also uses `ev-client` to talk to servers and `ev-protocol` for
-wire types and the `Transcript` that folds a session's events into what
-the viewer draws. On macOS it links `ev-dictation`.
+`ev-desk` also uses `ev-client` to talk to servers and `ev-protocol` for
+wire types and the `Transcript` that folds a session's events (through
+`ev-live`). The dependency rules between these crates are in
+[ev-desk](../ev-desk/README.md#crates) and
+[check-crates.sh](../../scripts/check-crates.sh) enforces them, as part of
+`make check`.
 
 The launch path crosses three places:
 [view.rs](../../crates/ev-cli/src/view.rs) in the CLI resolves directory
-launches, [main.rs](../../crates/ev-view/src/main.rs) parses the viewer's
+launches, [main.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/main.rs) parses the viewer's
 own arguments and builds the menu bar, and
-[instance.rs](../../crates/ev-view/src/instance.rs) hands a second launch
+[instance.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/instance.rs) hands a second launch
 to the running viewer. [install.sh](../../packaging/macos/install.sh)
 writes the app bundle and the `ev-view` wrapper.
 
-## Viewer dependency direction
-
-Dependencies between the viewer crates point one way, from the application
-down to the framework. A crate never depends on a crate above it.
-
-```mermaid
-flowchart TD
-    A["ev-view (application)"] --> D["ev-view-document"]
-    A --> E["ev-view-editor"]
-    A --> T["ev-view-terminal"]
-    A --> U["ev-view-ui"]
-    D --> E
-    D --> U
-    E --> U
-    T --> U
-    U --> G["ev-gui"]
-```
-
-[check-crates.sh](../../scripts/check-crates.sh) enforces this with
-`cargo tree`. For each crate it lists the ev crates the crate may reach,
-through normal, build, and dev dependencies with all features on, and
-fails on any other `ev-` crate:
-
-| Crate | ev crates it may depend on |
-| --- | --- |
-| `ev-view-ui` | `ev-mermaid`, `ev-gui*` |
-| `ev-view-editor` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
-| `ev-view-terminal` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
-| `ev-view-document` | `ev-view-editor`, `ev-view-ui`, `ev-client`, `ev-protocol`, `ev-mermaid`, `ev-visuals`, `ev-validate`, `ev-gui*` |
-| `ev-gui` | `ev-gui*` only (`ev-gui-layout`, `ev-gui-macros`) |
-
-The script does not check `ev-view` itself; the application may depend on
-all of the above. The same script also keeps `ev-protocol`, `ev-client`,
-and `ev-dictation` free of server and GUI crates.
-
-Two consequences follow. The editor and the terminal cannot see the
-document crate or each other, so anything they share belongs in
-`ev-view-ui`. And none of the reusable crates can see `ev-view`, so
-session and card policy stays in the application. `make check` runs the
-script through its `check-modules` target.
-
 ## Related
 
-- [Viewer architecture](architecture.md): how the application is built.
-- [Viewer development](development.md): build, test, and measure it.
-- [Feed showcase](showcase.md): a synthetic feed for visual checks.
-- [ev-gui](../ev-gui/README.md): the UI framework.
+- [ev-desk architecture](../ev-desk/README.md): how the viewer is built, and how to build, test, and measure it.
+- [Parity](../ev-desk/parity.md) and [transition](../ev-desk/transition.md): what the new viewer has not built yet.
 - [Getting started](../getting-started.md): the server and a first session.

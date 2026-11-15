@@ -290,7 +290,7 @@ Platform differences to expect:
 - [macos.rs](../crates/ev-computer/src/desktop/macos.rs) with the Swift
   helper in [assets](../crates/ev-computer/assets), and
   [linux.rs](../crates/ev-computer/src/desktop/linux.rs).
-- [labels.rs](../crates/ev-view/src/tools/labels.rs): the wording the
+- [tools.rs](../crates/ev-live/src/row/tools.rs): the wording the
   viewer shows for each action.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): the surfaces to update together
   when the tool changes.

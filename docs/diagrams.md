@@ -28,8 +28,8 @@ flowchart LR
     V --> ME["ev-mermaid"]
     V --> VI["ev-visuals"]
     S["ev-session"] -->|"check, then repair"| V
-    D["ev-view-document"] -->|"draw"| ME
-    D -->|"draw"| VI
+    D["ev-raster"] -->|"rasterize"| ME
+    D -->|"rasterize"| VI
 ```
 
 | Crate | Role |
@@ -106,8 +106,8 @@ width, a height, and a flat list of items: rectangles, paths made of line
 and cubic segments, and single lines of text. Items carry no colors. Each
 fill, stroke, and text names a `Role`, such as `Canvas`, `Text`, `Line`,
 `Surface`, or `Border`, and the painter maps roles to its theme: the
-viewer does this in `diagram` in
-[theme.rs](../crates/ev-view-ui/src/theme.rs).
+viewer does this in
+[diagram.rs](../crates/ev-raster/src/diagram.rs).
 
 The graph layout, edge routing, and shapes are ported from
 [Pele](https://github.com/obsidianmd/pele); see the crate's
@@ -257,18 +257,14 @@ A provider error, or a block whose source is over 2 MiB, gives
 usage. Every attempt stays in the journal, and the viewer shows each one
 as a note in its turn.
 
-In the viewer, [markdown.rs](../crates/ev-view-document/src/markdown.rs)
-turns closed fences into diagram and SVG blocks. For Mermaid, the block is
-parsed when the message is parsed, a worker lays it out with the
-application's fonts the first time it is drawn, and later frames paint
-the cached scene. A diagram wider than the column is scaled down to no
-less than 75 percent, and past that it scrolls sideways; see
-[diagram.rs](../crates/ev-view-document/src/diagram.rs). A diagram that
-does not parse shows its source with the reason below it, as
-`mermaid: <error>`. For SVG, a worker validates and rasterizes the image,
-and the result shows at most 600 logical pixels tall; see
-[svg.rs](../crates/ev-view-document/src/svg.rs). Both panels can switch
-between the drawing and its source.
+In the viewer, [diagram.rs](../crates/ev-raster/src/diagram.rs) lays a
+Mermaid block out on a worker with the viewer's fonts and rasterizes it
+in tiles, only those near the view. A diagram that does not parse shows
+its source with the reason. [svg.rs](../crates/ev-raster/src/svg.rs)
+validates and rasterizes an SVG block on a worker, and the result shows at
+most 600 logical pixels tall. Two behaviors of the previous viewer are not
+built yet: scaling a wide diagram to 75 percent before it scrolls
+sideways, and switching a block between the drawing and its source.
 
 ## Related
 

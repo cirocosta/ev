@@ -193,15 +193,15 @@ or removed a request, a retry reports that it is no longer pending.
 - [sessions.rs](../../crates/ev-server/src/sessions.rs): the
   `POST /v1/sessions/{id}/forks` handler; see
   [HTTP API routes](../http-api-routes.md).
-- [forking.rs](../../crates/ev-view/src/session/forking.rs): the fork
+- [forking.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/forking.rs): the fork
   icon and the fork from a message.
-- [fork_composer.rs](../../crates/ev-view/src/session/fork_composer.rs):
+- [fork_composer.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/fork_composer.rs):
   Fork mode, its retry rules, and image transfer.
-- [fork_intents.rs](../../crates/ev-view/src/fork_intents.rs): the
+- [fork_intents.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/fork_intents.rs): the
   pending requests on disk;
-  [fork_recovery.rs](../../crates/ev-view/src/root/fork_recovery.rs): the
+  [fork_recovery.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/fork_recovery.rs): the
   Recovery Drafts rows.
-- [open.rs](../../crates/ev-view/src/root/open.rs): where a created fork
+- [open.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/root/open.rs): where a created fork
   opens. The provenance links are drawn in
-  [drawing.rs](../../crates/ev-view/src/session/drawing.rs) and
-  [bar.rs](../../crates/ev-view/src/session/bar.rs).
+  [drawing.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/drawing.rs) and
+  [bar.rs](https://github.com/cirocosta/ev/blob/144c5067db7de602f8f910b010565f7d159c3669/crates/ev-view/src/session/bar.rs).
