@@ -55,6 +55,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.touch();
         }
         self.absorb();
+        #[cfg(feature = "perf")]
+        {
+            self.schedule_time = Duration::ZERO;
+        }
         if self.viewport.is_empty() {
             return self.collapse();
         }
@@ -78,7 +82,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         let (visible, placeholders, unready) = self.survey();
         self.present();
+        #[cfg(feature = "perf")]
+        let started = std::time::Instant::now();
         self.schedule(0);
+        #[cfg(feature = "perf")]
+        {
+            self.schedule_time = started.elapsed();
+        }
         self.warm_dirty = false;
         // the sweep judges chunks against the window of this layout: after a
         // snapshot that moved rows, the window of the last one is off by
@@ -177,7 +187,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 self.install(&cursor, result.height, result.held);
             } else {
                 self.stats.stale_results += 1;
-                self.spent.push(result.held);
+                self.batch.spent.push(result.held);
             }
         }
         self.done = done;
@@ -194,7 +204,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let entry = self.index.edit(cursor, Some(height), Some(true));
         if let Some(old) = entry.held.replace(held) {
             Self::forget(&mut self.stats, &old);
-            self.spent.push(old);
+            self.batch.spent.push(old);
         }
         self.touch();
     }
@@ -342,7 +352,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 });
             match kept {
                 Some(k) => from = k + 1,
-                None => self.spent.push(held),
+                None => self.batch.spent.push(held),
             }
         }
         self.shown_spare = old;

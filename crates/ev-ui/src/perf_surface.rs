@@ -39,6 +39,8 @@ pub const CASES: &[Case] = &[
     Case::new("surface.scroll_cold", 2500, scroll_cold),
     Case::new("surface.append", 40, append),
     Case::new("surface.resize", 2500, resize),
+    Case::new("surface.resize_reversal_w1", 3000, resize_reversal_w1),
+    Case::new("surface.resize_reversal_w4", 3000, resize_reversal_w4),
     Case::new("surface.fold", 60, fold),
     Case::new("surface.set_rows_big", 200, set_rows_big),
     Case::new("surface.index", 5, index),
@@ -388,6 +390,72 @@ fn resize(run: &mut Run) {
     run.note(
         "rows_reprepared_per_frame",
         prepared as f64 / f64::from(frames),
+    );
+}
+
+fn resize_reversal_w1(run: &mut Run) {
+    resize_reversal(run, 1);
+}
+
+fn resize_reversal_w4(run: &mut Run) {
+    resize_reversal(run, 4);
+}
+
+/// The nearest-rank percentile of `values`, which it sorts.
+fn percentile(values: &mut [u64], pct: usize) -> u64 {
+    values.sort_unstable();
+    let rank = (pct * values.len()).div_ceil(100).max(1);
+    values.get(rank - 1).copied().unwrap_or(0)
+}
+
+/// The width changes every frame (every job in flight is stale) while the
+/// scroll direction alternates every 10 frames (the rows to prepare
+/// change sides). Beside the frame, it records per frame what the
+/// scheduler phase took, how many times the UI thread took the pool's
+/// queue lock, and how long it waited for it.
+fn resize_reversal(run: &mut Run, workers: usize) {
+    let mut env = Env::new(base_list(), workers);
+    env.anchor_at(150_000, 0.0);
+    env.frame(Duration::from_secs(10));
+    let frames = 300u32;
+    let (mut sched, mut locks, mut waits) = (Vec::new(), Vec::new(), Vec::new());
+    let mut direction = 1.0;
+    for i in 0..frames {
+        if i % 10 == 0 {
+            direction = -direction;
+        }
+        env.surface.scroll_by(direction * 400.0);
+        env.view = Rect {
+            w: 600.0 + f32::from((i % 200) as u16),
+            ..VIEW
+        };
+        let (acquired, waited) = env.pool.ui_lock_counts();
+        run.sample(|| env.frame(BUDGET));
+        let (acquired_after, waited_after) = env.pool.ui_lock_counts();
+        sched.push(env.surface.schedule_time().as_nanos() as u64);
+        locks.push(acquired_after - acquired);
+        waits.push(waited_after - waited);
+    }
+    let micros = |nanos: u64| nanos as f64 / 1000.0;
+    run.note("sched_p99_us", micros(percentile(&mut sched, 99)));
+    run.note(
+        "sched_max_us",
+        micros(sched.iter().copied().max().unwrap_or(0)),
+    );
+    run.note(
+        "lock_acquisitions_mean",
+        locks.iter().sum::<u64>() as f64 / f64::from(frames),
+    );
+    run.note("lock_acquisitions_p99", percentile(&mut locks, 99) as f64);
+    run.note(
+        "lock_acquisitions_max",
+        locks.last().copied().unwrap_or(0) as f64,
+    );
+    run.note("lock_hold_max_us", micros(env.pool.ui_lock_hold_max()));
+    run.note("lock_wait_p99_us", micros(percentile(&mut waits, 99)));
+    run.note(
+        "lock_wait_max_us",
+        micros(waits.last().copied().unwrap_or(0)),
     );
 }
 

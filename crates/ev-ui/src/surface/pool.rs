@@ -62,6 +62,35 @@ pub(super) struct Submission {
     pub prio: u32,
     pub target: Arc<dyn Target>,
     pub token: u32,
+    /// Queued only if this cancel of the same batch succeeded: a job that
+    /// takes the place of one that moves up the queue.
+    pub replaces: Option<u32>,
+}
+
+/// The most operations (cancels and submissions) one acquisition of the
+/// queue lock covers. A batch longer than this takes the lock again, so
+/// that the workers, which pop under the same lock, get in between and
+/// a hold stays short (a cancel flips a flag, a submission pushes on a
+/// heap: a few microseconds in all).
+pub(super) const BATCH_OPS: usize = 256;
+
+/// What a surface asks of the pool in one layout: the jobs to cancel, the
+/// jobs to queue, and the chunks to free. Its vectors keep their capacity
+/// between layouts, so a steady frame allocates nothing.
+#[derive(Default)]
+pub(super) struct Batch {
+    /// Handles to cancel.
+    pub cancels: Vec<Handle>,
+    /// Out: whether each of `cancels` was cancelled (false: it already
+    /// runs, and its result will arrive).
+    pub cancelled: Vec<bool>,
+    /// Jobs to queue, after the cancels.
+    pub jobs: Vec<Submission>,
+    /// Out: the handle of each of `jobs`; `NO_HANDLE` for one that was
+    /// not queued because the cancel it replaces failed.
+    pub handles: Vec<Handle>,
+    /// Chunks for the workers to free.
+    pub spent: Vec<HeldBox>,
 }
 
 /// Names a queued job; stale once the job ran or left the queue.
@@ -136,6 +165,48 @@ impl Queue {
         free.push(slot);
     }
 
+    /// Cancels a job that has not started.
+    fn cancel(&mut self, handle: Handle) -> bool {
+        if handle == NO_HANDLE {
+            return false;
+        }
+        #[allow(clippy::cast_possible_truncation)] // the halves of the handle
+        let (slot, generation) = (handle as u32, (handle >> 32) as u32);
+        let Some(s) = self.slots.get_mut(slot as usize) else {
+            return false;
+        };
+        if s.generation != generation || s.cancelled || s.job.is_none() {
+            return false;
+        }
+        s.cancelled = true;
+        s.job = None;
+        self.dead += 1;
+        true
+    }
+
+    /// Queues a job and returns its handle.
+    fn push(&mut self, job: Submission) -> Handle {
+        self.seq += 1;
+        let slots = &mut self.slots;
+        let slot = self.free.pop().unwrap_or_else(|| {
+            slots.push(Slot {
+                generation: 0,
+                cancelled: false,
+                job: None,
+            });
+            u32::try_from(slots.len() - 1).unwrap_or(u32::MAX)
+        });
+        let s = &mut self.slots[slot as usize];
+        s.job = Some((job.target, job.token));
+        let queued = handle(slot, s.generation);
+        self.heap.push(Entry {
+            prio: job.prio,
+            seq: self.seq,
+            slot,
+        });
+        queued
+    }
+
     fn pop(&mut self) -> Option<(Arc<dyn Target>, u32)> {
         while let Some(entry) = self.heap.pop() {
             let slot = &mut self.slots[entry.slot as usize];
@@ -176,6 +247,30 @@ pub(super) struct Shared {
     pub arena: Arena,
     pub wake: Arc<dyn Fn() + Send + Sync>,
     inline_builder: Mutex<ChunkBuilder>,
+    /// What the UI thread's calls (`submit`, `cancel`) took of the queue
+    /// lock: acquisitions, and nanoseconds spent waiting for it. For the
+    /// perf cases.
+    #[cfg(feature = "perf")]
+    ui_lock: LockCount,
+}
+
+/// A count of lock acquisitions and the time spent waiting for them.
+#[cfg(feature = "perf")]
+#[derive(Default)]
+struct LockCount {
+    acquisitions: std::sync::atomic::AtomicU64,
+    wait_nanos: std::sync::atomic::AtomicU64,
+    /// The longest the lock was held by one acquisition of a batch.
+    hold_max_nanos: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(feature = "perf")]
+impl LockCount {
+    fn note_hold(&self, held: std::time::Duration) {
+        let nanos = u64::try_from(held.as_nanos()).unwrap_or(u64::MAX);
+        self.hold_max_nanos
+            .fetch_max(nanos, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -183,47 +278,74 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    /// Queues `jobs`, leaving the vector empty with its capacity, appends
-    /// their handles to `handles` in order, and hands `spent` chunks to
-    /// the workers to free.
-    pub fn submit(
-        &self,
-        jobs: &mut Vec<Submission>,
-        handles: &mut Vec<Handle>,
-        spent: &mut Vec<HeldBox>,
-    ) {
-        if jobs.is_empty() && spent.is_empty() {
+    /// The queue lock, taken by the UI thread: under the `perf` feature
+    /// the acquisition and the wait for it are counted.
+    fn ui_locked(&self) -> MutexGuard<'_, Queue> {
+        #[cfg(feature = "perf")]
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let start = std::time::Instant::now();
+            let guard = locked(&self.queue);
+            let waited = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.ui_lock.acquisitions.fetch_add(1, Relaxed);
+            self.ui_lock.wait_nanos.fetch_add(waited, Relaxed);
+            guard
+        }
+        #[cfg(not(feature = "perf"))]
+        locked(&self.queue)
+    }
+
+    /// Carries out a batch: cancels `cancels`, queues `jobs` and hands
+    /// `spent` chunks to the workers to free, taking the queue lock once
+    /// per [`BATCH_OPS`] operations (once for a typical frame). The
+    /// vectors of the batch come back empty, except `cancelled` and
+    /// `handles`, which answer `cancels` and `jobs`, in order.
+    pub fn apply(&self, batch: &mut Batch) {
+        batch.cancelled.clear();
+        batch.handles.clear();
+        if batch.cancels.is_empty() && batch.jobs.is_empty() && batch.spent.is_empty() {
             return;
         }
-        let mut guard = locked(&self.queue);
-        let q = &mut *guard;
-        if q.dead > 64 && q.dead * 2 > q.heap.len() {
-            q.compact();
+        let queued = !batch.jobs.is_empty();
+        let mut cancels = batch.cancels.drain(..).peekable();
+        let mut jobs = batch.jobs.drain(..).peekable();
+        loop {
+            let mut guard = self.ui_locked();
+            #[cfg(feature = "perf")]
+            let held = std::time::Instant::now();
+            let q = &mut *guard;
+            if q.dead > 64 && q.dead * 2 > q.heap.len() {
+                q.compact();
+            }
+            q.grave.append(&mut batch.spent);
+            let mut budget = BATCH_OPS;
+            while budget > 0
+                && let Some(handle) = cancels.next()
+            {
+                batch.cancelled.push(q.cancel(handle));
+                budget -= 1;
+            }
+            // a job waits for the cancels, which all came first
+            while budget > 0
+                && let Some(job) = jobs.next()
+            {
+                let skipped = job
+                    .replaces
+                    .is_some_and(|k| !batch.cancelled.get(k as usize).copied().unwrap_or(false));
+                batch
+                    .handles
+                    .push(if skipped { NO_HANDLE } else { q.push(job) });
+                budget -= 1;
+            }
+            let done = cancels.peek().is_none() && jobs.peek().is_none();
+            #[cfg(feature = "perf")]
+            self.ui_lock.note_hold(held.elapsed());
+            drop(guard);
+            if done {
+                break;
+            }
         }
-        q.grave.append(spent);
-        let any = !jobs.is_empty();
-        for job in jobs.drain(..) {
-            q.seq += 1;
-            let slots = &mut q.slots;
-            let slot = q.free.pop().unwrap_or_else(|| {
-                slots.push(Slot {
-                    generation: 0,
-                    cancelled: false,
-                    job: None,
-                });
-                u32::try_from(slots.len() - 1).unwrap_or(u32::MAX)
-            });
-            let s = &mut q.slots[slot as usize];
-            s.job = Some((job.target, job.token));
-            handles.push(handle(slot, s.generation));
-            q.heap.push(Entry {
-                prio: job.prio,
-                seq: q.seq,
-                slot,
-            });
-        }
-        drop(guard);
-        if any {
+        if queued {
             self.wake_workers.notify_all();
         } else {
             self.wake_workers.notify_one();
@@ -233,22 +355,7 @@ impl Shared {
     /// Cancels a job that has not started. False when it already runs (or
     /// ran): its result will arrive.
     pub fn cancel(&self, handle: Handle) -> bool {
-        if handle == NO_HANDLE {
-            return false;
-        }
-        let mut q = locked(&self.queue);
-        #[allow(clippy::cast_possible_truncation)] // the halves of the handle
-        let (slot, generation) = (handle as u32, (handle >> 32) as u32);
-        let Some(s) = q.slots.get_mut(slot as usize) else {
-            return false;
-        };
-        if s.generation != generation || s.cancelled || s.job.is_none() {
-            return false;
-        }
-        s.cancelled = true;
-        s.job = None;
-        q.dead += 1;
-        true
+        self.ui_locked().cancel(handle)
     }
 
     fn run(&self, target: &dyn Target, token: u32, builder: &mut ChunkBuilder) {
@@ -338,6 +445,8 @@ impl Pool {
             arena,
             wake,
             inline_builder: Mutex::new(ChunkBuilder::new()),
+            #[cfg(feature = "perf")]
+            ui_lock: LockCount::default(),
         });
         let threads = (0..threads)
             .map(|_| {
@@ -372,6 +481,28 @@ impl Pool {
             ran += 1;
         }
         ran
+    }
+
+    /// How many times the UI thread's calls took the queue lock, and the
+    /// nanoseconds they waited for it, since the pool started.
+    #[cfg(feature = "perf")]
+    pub(crate) fn ui_lock_counts(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let count = &self.shared.ui_lock;
+        (
+            count.acquisitions.load(Relaxed),
+            count.wait_nanos.load(Relaxed),
+        )
+    }
+
+    /// The longest one acquisition of a batch held the queue lock, in
+    /// nanoseconds, since the pool started.
+    #[cfg(feature = "perf")]
+    pub(crate) fn ui_lock_hold_max(&self) -> u64 {
+        self.shared
+            .ui_lock
+            .hold_max_nanos
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Jobs waiting to run, not counting cancelled ones.
@@ -419,15 +550,18 @@ mod tests {
             prio,
             target: Arc::clone(log) as Arc<dyn Target>,
             token,
+            replaces: None,
         }
     }
 
-    fn submit(pool: &Pool, mut jobs: Vec<Submission>) -> Vec<Handle> {
-        let mut handles = Vec::new();
-        pool.shared()
-            .submit(&mut jobs, &mut handles, &mut Vec::new());
-        assert!(jobs.is_empty());
-        handles
+    fn submit(pool: &Pool, jobs: Vec<Submission>) -> Vec<Handle> {
+        let mut batch = Batch {
+            jobs,
+            ..Batch::default()
+        };
+        pool.shared().apply(&mut batch);
+        assert!(batch.jobs.is_empty());
+        batch.handles
     }
 
     #[test]
@@ -479,6 +613,60 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_replaces_another_is_queued_only_if_the_cancel_worked() {
+        let (s, a, r) = parts();
+        let pool = Pool::inline(s, a, r);
+        let log = Arc::new(Log::default());
+        let handles = submit(&pool, vec![job(5, &log, 1), job(5, &log, 2)]);
+        // job 1 runs, so its cancel fails; job 2 waits, so its cancel works
+        assert_eq!(pool.run_pending(1), 1);
+        let again = |token, k| Submission {
+            replaces: Some(k),
+            ..job(0, &log, token)
+        };
+        let mut batch = Batch {
+            cancels: vec![handles[0], handles[1]],
+            jobs: vec![again(3, 0), again(4, 1)],
+            ..Batch::default()
+        };
+        pool.shared().apply(&mut batch);
+        assert_eq!(batch.cancelled, vec![false, true]);
+        assert_eq!(batch.handles[0], NO_HANDLE, "its cancel failed");
+        assert_ne!(batch.handles[1], NO_HANDLE);
+        assert_eq!(pool.queued(), 1);
+        assert_eq!(pool.run_pending(10), 1);
+        assert_eq!(*locked(&log.0), vec![1, 4]);
+    }
+
+    #[test]
+    fn a_long_batch_is_carried_out_whole_in_order() {
+        let (s, a, r) = parts();
+        let pool = Pool::inline(s, a, r);
+        let log = Arc::new(Log::default());
+        let n = 3 * u32::try_from(BATCH_OPS).unwrap_or(256) + 7;
+        let first = submit(&pool, (0..n).map(|i| job(1, &log, i)).collect());
+        // cancel every second one and queue as many again, in one batch
+        let cancels: Vec<Handle> = first.iter().copied().step_by(2).collect();
+        let mut batch = Batch {
+            cancelled: Vec::new(),
+            jobs: (0..n).map(|i| job(0, &log, n + i)).collect(),
+            cancels,
+            ..Batch::default()
+        };
+        let cancelled = batch.cancels.len();
+        pool.shared().apply(&mut batch);
+        assert_eq!(batch.cancelled.len(), cancelled);
+        assert!(batch.cancelled.iter().all(|&c| c));
+        assert_eq!(batch.handles.len(), n as usize);
+        assert!(batch.handles.iter().all(|&h| h != NO_HANDLE));
+        assert!(batch.cancels.is_empty() && batch.jobs.is_empty());
+        assert_eq!(pool.run_pending(usize::MAX), n as usize + n as usize / 2);
+        // the new jobs have the higher priority and go first, in order
+        let ran = locked(&log.0).clone();
+        assert_eq!(ran[..n as usize], (n..2 * n).collect::<Vec<_>>()[..]);
+    }
+
+    #[test]
     fn cancelled_jobs_do_not_pile_up_in_the_heap() {
         let (s, a, r) = parts();
         let pool = Pool::inline(s, a, r);
@@ -520,6 +708,7 @@ mod tests {
         let target: Arc<dyn Target> = Arc::new(Count(Arc::clone(&done)));
         let jobs: Vec<Submission> = (0..50)
             .map(|i| Submission {
+                replaces: None,
                 prio: i,
                 target: Arc::clone(&target),
                 token: i,
