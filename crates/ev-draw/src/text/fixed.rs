@@ -1,9 +1,11 @@
 //! The headless text backend: fixed metrics, so layout is exact in tests.
 
+use std::cell::RefCell;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::chars::{char_width, cluster_width, is_emoji};
-use super::{FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
+use super::{FontError, FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
 use crate::atlas::{Bitmap, GlyphKey};
 
 const ASCENT: f32 = 0.8;
@@ -12,20 +14,41 @@ const DESCENT: f32 = 0.2;
 const NARROW: f32 = 0.6;
 const WIDE: f32 = 1.2;
 
+thread_local! {
+    /// What `register` was given on this thread, for tests: `FixedShaper`
+    /// is a unit value, so the record lives beside it, and a thread of a
+    /// test sees only its own calls.
+    static REGISTERED: RefCell<Vec<&'static [u8]>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A deterministic [`Shaper`]. Every font has ascent 0.8 and descent 0.2.
 /// A character of display width 1 advances 0.6 times the size, a wide one
 /// (CJK, emoji) 1.2 times, a combining mark 0. There is one glyph per
 /// grapheme cluster, and its glyph id is the cluster's first character.
 /// Rasterizing fills a box of the advance's size; spaces and marks leave
 /// the bitmap empty.
+/// It accepts registered fonts and ignores them; [`FixedShaper::registered`]
+/// lists the calls.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FixedShaper;
+
+impl FixedShaper {
+    /// The data given to `register` on this thread, in order.
+    pub fn registered() -> Vec<&'static [u8]> {
+        REGISTERED.with_borrow(Clone::clone)
+    }
+}
 
 impl Shaper for FixedShaper {
     /// Encodes the request in the id (weight in hundreds, then the slant),
     /// so equal requests give equal ids and the family is ignored.
     fn font(&self, _family: &str, weight: u16, italic: bool) -> FontId {
         FontId((weight / 100).min(9) << 1 | u16::from(italic))
+    }
+
+    fn register(&self, bytes: &'static [u8]) -> Result<(), FontError> {
+        REGISTERED.with_borrow_mut(|calls| calls.push(bytes));
+        Ok(())
     }
 
     fn metrics(&self, _font: FontId) -> FontMetrics {
@@ -144,6 +167,21 @@ mod tests {
         FixedShaper.rasterize(key(0x1F600), &mut emoji);
         assert!(emoji.color);
         assert_eq!(emoji.data.len(), usize::from(emoji.width) * 10 * 4);
+    }
+
+    #[test]
+    fn registering_is_accepted_and_recorded() {
+        static A: [u8; 2] = [1, 2];
+        static B: [u8; 1] = [3];
+        assert_eq!(FixedShaper::registered().len(), 0);
+        assert_eq!(FixedShaper.register(&A), Ok(()));
+        assert_eq!(FixedShaper.register(&B), Ok(()));
+        assert_eq!(FixedShaper::registered(), vec![&A[..], &B[..]]);
+        // the family still maps by request alone
+        assert_eq!(
+            FixedShaper.font("IBM Plex Sans", 400, false),
+            FixedShaper.font("x", 400, false)
+        );
     }
 
     #[test]

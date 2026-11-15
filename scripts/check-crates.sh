@@ -27,9 +27,10 @@ check_crate ev-gauge gauge 'ev-gauge'
 check_crate ev-fonts fonts 'ev-fonts'
 # ev-raster holds the image codecs, resvg and the diagram rasterizer, apart
 # from ev-draw, which draws only pixels it is given; ev-draw reaches it only
-# through dev-dependencies (its tests and the decode perf case).
+# through dev-dependencies (its tests and the decode perf case); the
+# font registration tests load the bundled faces from ev-fonts.
 check_crate ev-raster raster 'ev-raster|ev-mermaid|ev-visuals'
-check_crate ev-draw draw 'ev-draw|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
+check_crate ev-draw draw 'ev-draw|ev-gauge|ev-raster|ev-fonts|ev-mermaid|ev-visuals'
 check_crate ev-host host 'ev-host|ev-gauge'
 # ev-ui reaches ev-raster (and what it needs) only for its images demo.
 check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
