@@ -30,12 +30,25 @@
 //!   the text and the editor's notice says why; a version conflict also
 //!   keeps the server's file, which "Reload from disk" then shows without
 //!   asking again.
+//! - Clean or dirty is `ev-edit`'s decision, not a comparison of texts.
+//!   A save request carries the editor's `SaveToken`, which names the
+//!   buffer's state and revision at the moment it was sent;
+//!   `Editor::save_succeeded` marks that token saved. Edits made while
+//!   the save was out change the buffer's revision, so the buffer stays
+//!   dirty, while the version the answer brought is the base of the
+//!   next save. The host sends the text once and keeps only the token,
+//!   the generation and the close flag.
+//! - A versioned document (the default) is never saved without a version:
+//!   a load or save answer that brings none is not taken.
+//! - What the reader may do after a failure (reload, claim control) is
+//!   the adapter's: [`Adapter::actions`]. The button labels are
+//!   `ev-edit`'s.
 //! - Highlighting, decoding and the rope stay in `ev-edit`'s own threads.
 
 use std::sync::Arc;
 
 use ev_edit::editor::{EditEnv, Editor, EditorEvent};
-use ev_edit::session::{Operation, SaveRequest};
+use ev_edit::session::{Operation, Recovery, SaveRequest};
 use ev_ui::{Id, Ui};
 
 /// A document as the adapter read it.
@@ -76,6 +89,25 @@ pub enum SaveFailure {
         code: Option<String>,
         message: String,
     },
+}
+
+/// What the reader may do after a failure, as the adapter allows it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Actions {
+    /// Read the document again, dropping the draft after asking.
+    pub reload: bool,
+    /// Claim control of what the document belongs to, then save.
+    pub claim: bool,
+}
+
+impl Default for Actions {
+    /// What a file offers: reload, and claim control of its session.
+    fn default() -> Self {
+        Self {
+            reload: true,
+            claim: true,
+        }
+    }
 }
 
 /// What an adapter answers.
@@ -128,6 +160,16 @@ pub trait Adapter {
     /// says so here.
     fn versioned(&self) -> bool {
         true
+    }
+
+    /// What the reader may do after a failure. The host does what an
+    /// action says only when the adapter offers it. The labels of the
+    /// buttons are `ev-edit`'s (`FileState::recovery_buttons`), which the
+    /// host cannot reword: an adapter that offers neither action has no
+    /// use for them, and the draft editor's adapter (issue 855) gets its
+    /// own words there.
+    fn actions(&self) -> Actions {
+        Actions::default()
     }
 
     /// Starts claiming control of what the document belongs to. A
@@ -303,7 +345,7 @@ impl<A: Adapter> Host<A> {
     fn loaded(&mut self, result: Result<Loaded, LoadFailure>) {
         let result = match result {
             Ok(file) if self.adapter.versioned() && file.version.is_none() => Err(
-                LoadFailure::Failed("the server gave no version to save against".into()),
+                LoadFailure::Failed("no version was given to save against".into()),
             ),
             other => other,
         };
@@ -344,7 +386,7 @@ impl<A: Adapter> Host<A> {
         let result = match result {
             // taking it would let the next save name no version
             Ok(None) if self.adapter.versioned() => Err(SaveFailure::Uncertain(
-                "the save was accepted but the server gave no new version; reload before saving again"
+                "the save was accepted but no new version was given; reload before saving again"
                     .into(),
             )),
             other => other,
@@ -361,12 +403,12 @@ impl<A: Adapter> Host<A> {
                         self.conflict = now;
                         (
                             Some("conflict".to_owned()),
-                            "the file changed on the server".to_owned(),
+                            "the document changed since it was loaded".to_owned(),
                         )
                     }
                     SaveFailure::Control => (
                         Some("not_controller".to_owned()),
-                        "another client controls this session".to_owned(),
+                        "another client has control".to_owned(),
                     ),
                     SaveFailure::Uncertain(message) => {
                         (Some("saved_uncertain".to_owned()), message)
@@ -374,6 +416,10 @@ impl<A: Adapter> Host<A> {
                     SaveFailure::Refused { code, message } => (code, message),
                 };
                 self.editor.save_failed(request, code.as_deref(), &message);
+                if !self.adapter.actions().claim && self.editor.files.recovery == Recovery::Control
+                {
+                    self.editor.files.recovery = Recovery::Available;
+                }
             }
         }
         Step::Stay
@@ -388,6 +434,9 @@ impl<A: Adapter> Host<A> {
                 EditorEvent::Changed => {}
                 EditorEvent::Save(request) => self.send(request),
                 EditorEvent::Close => step = Step::Close,
+                EditorEvent::Reload if !self.adapter.actions().reload => {
+                    self.editor.files.notice = "This document cannot be reloaded.".into();
+                }
                 EditorEvent::Reload => match self.conflict.take() {
                     // the server's file is already in hand
                     Some(file) => {
@@ -396,6 +445,10 @@ impl<A: Adapter> Host<A> {
                     }
                     None => self.start(),
                 },
+                EditorEvent::TakeControl if !self.adapter.actions().claim => {
+                    // not offered: nothing is claimed and the draft stays
+                    self.editor.files.recovery = Recovery::Available;
+                }
                 EditorEvent::TakeControl => {
                     let port = self.port();
                     self.claiming = Some(port.ticket);
@@ -822,6 +875,72 @@ mod tests {
         deliver(&mut host, &posted);
         assert_eq!(host.editor().files.operation, Operation::Idle);
         assert_eq!(text(&host), "Xabc\n");
+    }
+
+    #[test]
+    fn an_adapter_that_offers_no_claim_never_takes_control() {
+        struct NoClaim(Test);
+        impl Adapter for NoClaim {
+            fn name(&self) -> &'static str {
+                "draft"
+            }
+            fn load(&mut self, port: Port) {
+                self.0.load(port);
+            }
+            fn save(&mut self, port: Port, text: String, version: Option<String>) {
+                self.0.save(port, text, version);
+            }
+            fn claim(&mut self, port: Port) {
+                self.0.claim(port);
+            }
+            fn actions(&self) -> Actions {
+                Actions {
+                    claim: false,
+                    ..Actions::default()
+                }
+            }
+        }
+        let heap = Arc::new(HeapBlocks::new());
+        let env = EditEnv {
+            shaper: Arc::new(FixedShaper) as Arc<dyn Shaper>,
+            atlas: Atlas::default(),
+            arena: Arena::new(heap, 1 << 16),
+            waker: None,
+        };
+        let log = Arc::new(Mutex::new(Log::default()));
+        let posted: Posted = Arc::default();
+        let sink = Arc::clone(&posted);
+        let reply: Poster =
+            Arc::new(move |ticket, answer| sink.lock().unwrap().push((ticket, answer)));
+        let mut host = Host::new(NoClaim(Test(Arc::clone(&log))), Id::new("doc"), env, reply);
+        host.start();
+        let port = log.lock().unwrap().loads.pop().unwrap();
+        port.send(Answer::Loaded(Ok(file("abc\n", "v1"))));
+        let all: Vec<_> = posted.lock().unwrap().drain(..).collect();
+        for (ticket, answer) in all {
+            host.answer(ticket, answer);
+        }
+        type_text_in(host.editor_mut(), "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Err(SaveFailure::Control)));
+        let all: Vec<_> = posted.lock().unwrap().drain(..).collect();
+        for (ticket, answer) in all {
+            host.answer(ticket, answer);
+        }
+        let labels: Vec<_> = host
+            .editor()
+            .files
+            .recovery_buttons()
+            .into_iter()
+            .map(|(_, control)| control)
+            .collect();
+        assert!(!labels.contains(&Control::TakeControl), "{labels:?}");
+        host.editor_mut().apply(Control::TakeControl);
+        assert_eq!(host.pump(), Step::Stay);
+        assert!(log.lock().unwrap().claims.is_empty(), "nothing was claimed");
+        assert!(host.dirty());
     }
 
     #[test]
