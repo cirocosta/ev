@@ -146,6 +146,16 @@ impl Registry {
         (beacon.generation != seen).then(|| (known.transport.clone(), beacon.generation))
     }
 
+    /// A blocking client for `machine`, for the calls that have no async
+    /// form: run it on the blocking pool.
+    pub(super) fn client(&self, machine: &str) -> Option<Client> {
+        self.state
+            .lock()
+            .machines
+            .get(machine)
+            .map(|known| known.client.clone())
+    }
+
     /// The names of the machines held.
     pub(super) fn names(&self) -> Vec<Arc<str>> {
         self.state.lock().machines.keys().cloned().collect()

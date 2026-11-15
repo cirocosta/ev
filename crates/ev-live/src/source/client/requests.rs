@@ -99,3 +99,37 @@ fn message(error: &Error) -> String {
         other => other.to_string(),
     }
 }
+
+/// The bytes of a blob the session keeps. `ev-client`'s call blocks, so it
+/// runs on the blocking pool and the runtime's workers stay free. The
+/// blob is shared, not copied, from here on.
+pub(super) async fn blob(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    reference: Arc<str>,
+) -> Result<Arc<[u8]>, RequestError> {
+    // both go into a URL path: only the characters of an id and of a hash
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !plain(&session.id) || !plain(&reference) {
+        return Err(RequestError::new("that is not a blob reference"));
+    }
+    let mut known = inner.registry.client(&session.machine);
+    if known.is_none() {
+        // a machine the first discovery has not named yet
+        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+        known = inner.registry.client(&session.machine);
+    }
+    let client = known
+        .ok_or_else(|| RequestError::new(&format!("machine {} is not known", session.machine)))?;
+    let id = session.id.to_string();
+    let bytes = tokio::task::spawn_blocking(move || client.blob(&id, &reference))
+        .await
+        .map_err(|_| RequestError::new("the blob load was cancelled"))?
+        .map_err(|error| RequestError::new(&message(&error)))?;
+    Ok(Arc::from(bytes))
+}

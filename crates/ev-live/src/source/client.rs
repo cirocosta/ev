@@ -184,6 +184,14 @@ impl Source for ClientSource {
         Box::pin(requests::run(Arc::clone(&self.inner), session, command))
     }
 
+    fn blob(
+        &self,
+        session: SessionKey,
+        reference: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        Box::pin(requests::blob(Arc::clone(&self.inner), session, reference))
+    }
+
     fn watch(
         &self,
         cancel: CancellationToken,

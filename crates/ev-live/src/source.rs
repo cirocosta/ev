@@ -113,6 +113,20 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source sends no commands")) })
     }
 
+    /// Fetches the bytes of the blob `reference` (the hex SHA-256 an
+    /// attachment names) of `session`. The future never blocks a runtime
+    /// worker: a source whose client call blocks runs it on the blocking
+    /// pool. A source that holds no blobs keeps this default, which
+    /// refuses.
+    fn blob(
+        &self,
+        session: SessionKey,
+        reference: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        let _ = (session, reference);
+        Box::pin(async { Err(RequestError::new("this source holds no blobs")) })
+    }
+
     /// Streams directory changes: full listings and/or deltas, until
     /// cancelled.
     fn watch(
