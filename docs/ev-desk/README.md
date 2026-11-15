@@ -16,31 +16,29 @@ contract that the code is built to.
 One window shows thousands of sessions, several of them open in tabs,
 each receiving fast streams of events and tool calls. The viewer must
 hold the display's refresh rate (120 Hz) through all of it, and an input
-must reach the screen in the next refresh.
-
-The old viewer does its work on the main thread: it folds events, builds
-rows, parses Markdown, shapes text, rebuilds an element tree for each
-frame, and encodes the whole scene again for each present. Each step was
-tuned, but each one grows with the data.
+must reach the screen in the next refresh. The old viewer folds events,
+builds rows, parses Markdown, shapes text and rebuilds its element tree
+on the main thread; each step was tuned, and each one grows with the
+data.
 
 ## Design rules
 
-1. **The UI thread pays for pixels, not for data.** Work whose cost grows
-   with events, sessions, or text length runs on other threads. A frame's
-   cost grows only with what is in view.
+1. **The UI thread pays for pixels, not for data.** Work that grows with
+   events, sessions, or text length runs on other threads; a frame's cost
+   grows only with what is in view.
 2. **State flows as snapshots, not as queues.** A producer publishes its
-   newest immutable snapshot. The UI thread reads the newest one at the
-   start of a frame. A burst of 10,000 events costs the UI thread one
-   pointer load, and the UI can never fall behind a producer.
+   newest immutable snapshot and the UI thread reads the newest at the
+   start of a frame: a burst of 10,000 events costs one pointer load, and
+   the UI never falls behind a producer.
 3. **Retain what did not change.** A row's drawing is an immutable
-   display chunk, built once per (content, width) and kept on the GPU.
-   Scrolling changes offsets; it does not rebuild or upload rows.
+   display chunk, built once per (content, width) and kept on the GPU;
+   scrolling changes offsets and rebuilds nothing.
 4. **A steady frame allocates nothing.** Per-frame memory comes from
    arenas and retained buffers. The perf gate counts allocations.
 5. **An idle window draws nothing.** A frame is drawn only for input, a
    new snapshot of something in view, or a running animation.
-6. **Every claim has a perf case.** A cost stated in a comment or in this
-   page names the case that measures it.
+6. **Every claim has a perf case.** A cost stated in a comment or here
+   names the case that measures it.
 
 ## Crates
 
@@ -69,23 +67,11 @@ its tests run on Linux. `ev-draw` and `ev-host` do not know each other;
 `ev-ui` joins a host window to a renderer.
 [check-crates.sh](../../scripts/check-crates.sh) enforces the table.
 
-Unsafe code is denied in the workspace. Only these modules allow it,
-each a binding to the OS behind a safe interface: `ev_host::mac`,
-`ev_draw::metal`, `ev_draw::text::coretext`, and `ev_gauge::alloc` and
-`ev_gauge::cpu`.
+Unsafe code is denied in the workspace except in these bindings to the
+OS, each behind a safe interface: `ev_host::mac`, `ev_draw::metal`,
+`ev_draw::text::coretext`, `ev_gauge::alloc` and `ev_gauge::cpu`.
 
 ## Threads
-
-```mermaid
-flowchart LR
-    S["servers"] -->|"NDJSON streams"| IO["live runtime"]
-    IO -->|"snapshots"| PUB["published slots"]
-    PUB --> UI["UI thread"]
-    PUB --> PREP["prepare pool"]
-    PREP -->|"display chunks"| UI
-    UI -->|"frame"| GPU["Metal"]
-    UI -->|"requests"| IO
-```
 
 | Thread | Work | Never |
 | --- | --- | --- |
@@ -108,21 +94,19 @@ the UI thread.
 
 **Watching and following are different jobs.** The viewer *watches*
 every session through the **directory**: one snapshot of the summaries
-of all sessions on all machines, sorted and nested. It is rebuilt on the
+of all sessions on all machines, sorted and nested, rebuilt on the
 runtime, so 50,000 sessions cost the UI thread only the rows in view.
-The viewer *follows* a session, which means it keeps the session's
-`Transcript`, only for open tabs, the children those tabs show inline,
-and a few recently closed tabs. A follow is an async task, not a thread.
+It *follows* a session, keeping its `Transcript`, only for open tabs, the
+children they show inline, and a few recently closed tabs. A follow is an
+async task, not a thread.
 
-Each follow is one task: read, decode, fold with
-`ev_protocol::Transcript` (the fold stays the single authority), then
-update the session's rows from what the fold touched. Long replays
-decode on a blocking pool so they do not stall other follows. The task
-publishes at most once per display refresh.
-
-A session snapshot holds everything a frame needs, so the UI never reads
-a transcript: the rows, the streamed text, status, controller, pending
-approvals and questions, the plan, totals, and connection state.
+Each follow is one task: read, decode, fold with `ev_protocol::Transcript`
+(the fold stays the single authority), then update the session's rows
+from what the fold touched, publishing at most once per display refresh.
+Long replays decode on a blocking pool so they do not stall other
+follows. A session snapshot holds everything a frame needs (rows,
+streamed text, status, controller, pending approvals and questions, the
+plan, totals, connection state), so the UI never reads a transcript.
 
 **Rows** are a persistent tree: nodes of up to 32 children behind
 `Arc`s, each with a count. A new snapshot shares every node that did not
@@ -137,22 +121,21 @@ keeps its id when the recorded message replaces it, and a row that
 changes kind keeps its id.
 
 Sources are a trait: `watch` yields directory changes and `follow`
-yields batches of signals. The production source is `ev-client`. Today
-it watches by polling the listing with an entity tag; a server route
-that streams summary changes per machine will replace the poll without
-a change above the trait. The `firehose` source generates sessions and
-events in process at a chosen rate, for perf cases and the showcase.
+yields batches of signals. The production source is `ev-client`, which
+watches by polling the listing with an entity tag until a streaming
+route replaces the poll without a change above the trait. The `firehose`
+source generates sessions and events in process, for perf cases.
 
 ## Drawing (`ev-draw`)
 
 One **instance** format draws everything: a rectangle with a fill, a
-corner radius, a border, and an optional glyph or image from the atlas.
-A row's paint order is therefore just the order of its instances.
+corner radius, a border, and an optional glyph or image from the atlas,
+so a row's paint order is the order of its instances.
 
 A **chunk** is an immutable run of instances in local coordinates, with
-its hit regions and text layouts beside it. It has two sublayers: `back`
+its hit regions and text layouts beside it, in two sublayers: `back`
 (backgrounds) and `fore` (text and icons). Its instances live in a
-GPU-resident **arena** that prepare threads write into directly. A range
+GPU-resident **arena** that prepare threads write into directly; a range
 is freed only after the last frame that used it has left the GPU.
 
 Instances name things indirectly, so retained chunks survive change:
@@ -167,32 +150,26 @@ A **frame** is an ordered list of layers, an index list, and a slot
 table. For each chunk in view the UI thread appends its instance range
 and a slot to the current layer; `Frame::layer` starts a new layer above
 all earlier ones, so a menu, a dialog, or a button can paint over
-content below it. Slots are frame-global. The order is, for each layer
-from the bottom: its `back` ranges, its transient `mid` instances
-(selection, hover), its `fore` ranges, its transient `over` instances
-(carets, focus rings). Rows of one list never overlap, so one layer is
-enough for them; everything in a higher layer is above everything in a
-lower one, whatever its segment, so a focus ring in the feed stays under
-a menu. The renderer draws each layer's non-empty segments in turn, one
-instanced draw call per segment (and per arena block it spans); every
-atlas page is bound at once, so paint order stays exact. Nothing is
-sorted or flattened. The index list is laid out layer by layer and kept
-while the span lists and the layer boundaries are the same, so when the
-same rows stay in view a scroll step writes only the slot table. The
-scroll offset is latched into the slot table just before the frame is
-committed.
+content below it. Slots are frame-global. Within a layer the order is its
+`back` ranges, its transient `mid` instances (selection, hover), its
+`fore` ranges, its transient `over` instances (carets, focus rings);
+everything in a higher layer is above everything in a lower one, so a
+focus ring in the feed stays under a menu. The renderer draws each
+layer's non-empty segments in turn, one instanced draw call per segment
+(and per arena block it spans), with every atlas page bound at once;
+nothing is sorted or flattened. The index list is kept while the span
+lists and the layer boundaries are the same, so when the same rows stay
+in view a scroll step writes only the slot table, whose scroll offset is
+latched just before the frame is committed.
 
 **Text** is shaped in two steps on the prepare pool: shaping, which does
 not depend on width and is cached with the row, and line breaking for a
 width. A resize therefore only breaks lines again. Glyphs rasterize into
 a shared CPU atlas on the thread that needs them; the renderer uploads
-changed regions when it renders a frame, after the frame's chunks are
-chosen and before the draw, and the UI thread never waits
-on an atlas lock. A headless text backend with fixed metrics makes
-layout deterministic in tests.
-
-Renderers: `metal` draws; `null` validates and counts (draws, instances,
-bytes uploaded) for tests and for cases that need no GPU.
+changed regions before the draw, and the UI thread never waits on an
+atlas lock. A headless text backend with fixed metrics makes layout
+deterministic in tests. Renderers: `metal` draws; `null` validates and
+counts (draws, instances, bytes uploaded) for tests and GPU-free cases.
 
 ## Toolkit (`ev-ui`)
 
@@ -205,18 +182,17 @@ tooltips. No element objects, boxed closures, or solver exist.
 
 Every node has a stable id, a role, and a label. After a frame, the
 **geometry table** keeps each node's id, role, label, and rectangle
-until the next frame. Input is dispatched against it, because it is what
-was on screen. Drag and drop, the text input client, and accessibility
-read it between frames. Widget state lives in a retained table by id.
+until the next frame; input is dispatched against it, because it is what
+was on screen, and drag and drop, the text input client, and
+accessibility read it too. Widget state lives in a retained table by id.
 
 Content that can grow without bound (a feed, the sidebar) is a
-**surface**: a virtual list over a snapshot. It keeps a height index, an
+**surface**: a virtual list over a snapshot, with a height index, an
 anchor, the folds, and the chunks of rows near the view. An anchor is
-either the tail or a (row id, offset within the row) pair; when its row
-disappears, the nearest surviving row takes over. New snapshots, new
-heights, and resizes never move the reader, and no correction pass
-exists. The editor and the terminal are not surfaces: each has its own
-retained model that the UI thread edits.
+the tail or a (row id, offset within the row) pair; when its row
+disappears, the nearest surviving row takes over. New snapshots, heights,
+and resizes never move the reader. The editor and the terminal are not
+surfaces: each has its own retained model that the UI thread edits.
 
 **Prepare** turns a row's content into its height and chunk for a width.
 It is a pure function that the application supplies. The rules:
@@ -226,10 +202,11 @@ It is a pure function that the application supplies. The rules:
 - A row in view with no chunk (a click that unfolds a card) is prepared
   on the UI thread within a budget of 2 ms per frame.
 - A row whose new revision is not ready draws its previous chunk.
+- A surface that is not shown (a background tab) prepares its rows around
+  its anchor ahead (`Surface::warm`), behind every shown surface's jobs.
 - A resize re-breaks only rows near the view; other rows keep an
   estimated height until the reader approaches them.
-- A row never takes longer than the budget: a large diff or tool output
-  is many rows of a few lines each.
+- A row never takes longer than the budget: big content is many rows.
 
 ## Host (`ev-host`)
 
@@ -238,23 +215,41 @@ one handler and gives other threads a `Waker` that posts one coalesced
 wake to the main run loop. Wakes and the frame clock run in the common
 run loop modes, so menus, sheets, and a live resize do not stop frames.
 Its scripted host runs the same handler with a virtual clock and no OS,
-on Linux too.
+on Linux too. The frame clock is a `CADisplayLink` from the view (macOS
+14, which ev-desk needs). The renderer acquires the drawable itself, as
+the last step before it encodes the pass. When the clock is idle, the
+first request draws at once. During a user's live resize each frame is
+presented inside the resize transaction; a program's own `set_size` gets
+ordinary frames, because transaction frames sent in one turn use up the
+layer's two drawables.
 
-The frame clock is a `CADisplayLink` from the view, which macOS 14
-added, so ev-desk needs macOS 14. The renderer acquires the drawable
-itself, as the last step before it encodes the pass. When the clock is
-idle, the first request draws at once and does not wait for a tick.
-During a live resize each frame is presented inside the resize
-transaction.
+`gallery --latency --lead-ms=N --drawables=N` measures input to screen
+with wheel events, 120 a second (one at a random point of each 8.3 ms
+slot), made as `CGEvent`s and handed to the view from the main queue
+(`CGEventPostToPid` delivered nothing to a window the real pointer was
+not over, so the window server's delivery is not measured). Latency is
+from an event's OS timestamp to the `presentedTime` of its frame. Apple
+M4 Pro, 120 Hz, 180 events per run, 4 or 5 runs a row (ms; p50 is the
+median of the runs' p50, with their range):
 
-Measured from a stimulus to the presented frame, on an Apple M4 Pro at
-120 Hz (`host_demo latency`): about 29 ms for a frame on the clock, 22 ms
-for the immediate frame after idle, and 24 ms with the frame delayed to
-4 ms before the refresh (`frame_lead`), which samples input later. A
-`CAMetalDisplayLink` presented every frame 42 ms after its callback,
-whatever its settings, which is why the host does not use it. With the
-layer's display sync off, the system reports about 3 ms; no one has
-checked that number with a camera, so it is an option, not the default.
+| Frame lead | 2 drawables: p50 (range), p95, max | 3 drawables: p50 (range), p95, max |
+| --- | --- | --- |
+| none | 32.0 (26.9-34.5), 36.5, 39.3 | 34.8 (32.0-44.0), 39.6, 49.2; 60 of 970 frames late |
+| 3 ms | 33.9 (26.4-38.2), 38.1, 43.2 | 41.1 (34.4-46.7), 45.9, 51.8 |
+| 4 ms | 37.5 (31.2-39.5), 41.6, 43.9 | 38.5 (26.3-42.2), 43.0, 47.6 |
+| 5 ms | 32.6 (27.2-38.2), 36.5, 43.0 | 36.6 (34.9-43.3), 41.1, 49.3 |
+| 6 ms | 31.4 (28.4-40.5), 35.5, 45.7 | 37.2 (30.8-41.1), 41.5, 46.6; 26 of 971 late |
+
+Runs of one configuration differ by more than the configurations do. At
+120 frames a second both drawables are always in flight, so a frame waits
+for one to be released for most of a refresh (the render phase's median
+is 6 to 8 ms with two drawables), by an amount that depends on the run's
+phase. No lead beat none, a third drawable cost about 4 ms and some late
+frames, and no two-drawable run missed a refresh. The default is no lead
+and two drawables. A `CAMetalDisplayLink` presented every frame 42 ms
+after its callback, whatever its settings, so the host does not use it.
+With the layer's display sync off, the system reports about 3 ms; no one
+has checked that with a camera, so it is an option, not the default.
 
 ## Measuring (`ev-gauge`)
 
@@ -283,25 +278,22 @@ The cases that state the goal:
 | `desk.idle` | Background traffic, nothing in view changes | Wakes and frames (zero), CPU |
 | `desk.memory` | 5,000 sessions | Resident and GPU memory |
 
-Cases also report deterministic counters: draw calls, bytes uploaded,
-and chunks built. The old viewer's numbers for the loads it can run, on
-the same machine, are kept in the baseline's note as the reference.
+Cases also report counters (draw calls, bytes uploaded, chunks built);
+the old viewer's numbers are in the baseline's note.
 
 ## Status
 
 | Part | State |
 | --- | --- |
-| Crate skeletons, dependency check, make targets | Present |
 | `ev-gauge` | Present; no instruction counts on Linux |
 | `ev-draw` | Present: the headless core, the CoreText backend, and the Metal renderer. Right-to-left text is not laid out correctly |
 | `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
 | `ev-live` | Slots, the row tree, the directory, follows, the hub, and the firehose are present, with a simple row model. The `ev-client` source and requests are not |
-| `ev-ui` | In review: the toolkit core and surfaces exist on a branch |
+| `ev-ui` | Present: the toolkit, surfaces, the prepare pool, and the gallery window |
 | `ev-desk` | Planned |
 
 ## Related
 
-- [Viewer overview](../ev-view/README.md): the viewer that ev-desk
-  replaces, and its features.
+- [Viewer overview](../ev-view/README.md): the viewer ev-desk replaces.
 - [Architecture](../architecture.md): the server side of the events.
 - [Contributing](../../CONTRIBUTING.md): the rules for a change.
