@@ -74,6 +74,11 @@ pub const CASES: &[Case] = &[
     Case::new("live.client.listing_50k", 30_000, client::listing_50k),
     Case::new("live.markdown.parse", 60, derive::markdown_parse),
     Case::new(
+        "live.markdown.table_2000",
+        3000,
+        derive::markdown_table_2000,
+    ),
+    Case::new(
         "live.markdown.stream_delta",
         30,
         derive::markdown_stream_delta,

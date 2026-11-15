@@ -20,6 +20,7 @@ use std::hash::Hasher;
 use rustc_hash::FxHasher;
 
 mod blocks;
+mod candidates;
 mod derive;
 mod detail;
 mod dump;

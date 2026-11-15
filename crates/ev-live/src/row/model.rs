@@ -202,6 +202,15 @@ pub struct TableColumn {
     pub chars: u32,
 }
 
+/// A body cell a painter measures to size its column: its text and its
+/// inline styles over that text (a code span sets a cell in the
+/// monospaced face).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub text: Arc<str>,
+    pub spans: Arc<[Span]>,
+}
+
 /// The shape of one table, shared by all its [`BlockKind::TableRow`]
 /// rows so a painter lays the columns out from the whole table, not from
 /// one row. Two shapes are equal when their columns are: `rows` is left
@@ -221,12 +230,27 @@ pub struct TableShape {
     /// The header cell of each column, which the old viewer sets in a
     /// heavier face and measures too.
     pub heads: Vec<Arc<str>>,
+    /// Per column, the body cells that can be the widest in points,
+    /// widest in display columns first: see the `candidates` module for
+    /// why they bound the error of measuring only these. A painter
+    /// measures each in the faces its spans give and takes the largest.
+    /// Empty for a column with no body cell.
+    pub candidates: Vec<Arc<[Candidate]>>,
     pub rows: u32,
+    /// Set on the shape of a table's last row only (a copy of the shape
+    /// the other rows share): the old viewer draws no rule after the
+    /// last row. Being part of the shape, it also gives the row that
+    /// stopped being last a new revision when the table grows.
+    pub last: bool,
 }
 
 impl PartialEq for TableShape {
     fn eq(&self, other: &Self) -> bool {
-        self.columns == other.columns && self.widest == other.widest && self.heads == other.heads
+        self.columns == other.columns
+            && self.widest == other.widest
+            && self.heads == other.heads
+            && self.candidates == other.candidates
+            && self.last == other.last
     }
 }
 

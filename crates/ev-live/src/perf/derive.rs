@@ -95,6 +95,26 @@ pub(super) fn markdown_parse(run: &mut Run) {
     }
 }
 
+/// A table of 2,000 rows of four columns, a third of the cells in
+/// inline code, parsed whole: measuring the columns (their widths, and
+/// the candidates a painter measures) is a single pass over the cells,
+/// so it costs a fixed few microseconds per cell.
+pub(super) fn markdown_table_2000(run: &mut Run) {
+    let mut text = String::from("| name | path | note | n |\n|--|--|--|--:|\n");
+    for n in 0..2000 {
+        let _ = writeln!(
+            text,
+            "| item {n} | `src/dir{}/file{n}.rs` | {} words here | {n} |",
+            n % 17,
+            "some".repeat(1 + n % 5)
+        );
+    }
+    for _ in 0..30 {
+        let parsed = run.sample(|| parse(black_box(&text), Role::Answer));
+        black_box(parsed);
+    }
+}
+
 /// A folder whose open turn holds a user message, with `text` of an
 /// answer streamed into it up to `bytes`.
 fn streaming(text: &str, bytes: usize) -> (Folder, Events, usize) {

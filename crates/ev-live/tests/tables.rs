@@ -1,6 +1,8 @@
 //! A table's rows share one shape: the alignment and the widest cell of
 //! each column, so a painter lays the columns out from the whole table.
 
+#![allow(clippy::cast_possible_truncation, clippy::format_push_string)] // test sizes are tiny
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +27,9 @@ fn every_row_shares_the_widest_cells_of_its_columns() {
     let src = "| name | n |\n|:--|--:|\n| a | 1 |\n| widest cell | 12345 |\n";
     let shapes = shapes(src);
     assert_eq!(shapes.len(), 3);
-    assert!(shapes.iter().all(|s| Arc::ptr_eq(s, &shapes[0])));
+    // the rows above the last share one shape; the last has a copy
+    assert!(Arc::ptr_eq(&shapes[0], &shapes[1]));
+    assert!(shapes[2].last && !shapes[0].last);
     let shape = &shapes[0];
     assert_eq!(shape.rows, 3);
     assert_eq!(shape.columns.len(), 2);
@@ -49,8 +53,9 @@ fn two_tables_do_not_share_a_shape() {
     let src = "| a |\n|--|\n| 1 |\n\ntext\n\n| bbbb |\n|--|\n| 2 |\n";
     let shapes = shapes(src);
     assert_eq!(shapes.len(), 4);
-    assert!(Arc::ptr_eq(&shapes[0], &shapes[1]));
-    assert!(Arc::ptr_eq(&shapes[2], &shapes[3]));
+    // each table's last row has its own copy
+    assert!(!shapes[0].last && shapes[1].last && shapes[3].last);
+    assert!(!Arc::ptr_eq(&shapes[2], &shapes[0]) && !shapes[2].last);
     assert_eq!(shapes[0].columns[0].width, 1);
     assert_eq!(shapes[2].columns[0].width, 4);
 }
@@ -143,23 +148,183 @@ fn a_growing_table_bumps_its_rows_only_when_a_column_maximum_changes() {
         offset += text.len();
         folder.snapshot(Duration::ZERO)
     };
-    let first = table_rows(&stream(&mut folder, "| name | n |\n|--|--|\n| a | 1 |\n"));
-    assert_eq!(first.len(), 2);
-    // a row that changes no maximum leaves the rows above it as they were.
+    let head = "| name | n |\n|--|--|\n";
+    let rows = "| a | 1 |\n| bb | 11 |\n| ccc | 111 |\n| dddd | 1111 |\n| eeeee | 11111 |\n";
+    let first = table_rows(&stream(&mut folder, &format!("{head}{rows}")));
+    assert_eq!(first.len(), 6);
+    // a row that changes no maximum and is no candidate (four wider
+    // cells hold the places) leaves the rows above it as they were,
+    // except the one that was last.
     let second = table_rows(&stream(&mut folder, "| b | 2 |\n"));
-    assert_eq!(second.len(), 3);
+    assert_eq!(second.len(), 7);
     // (only the last row of a stream is live: it loses the mark when a row follows.)
-    for (old, new) in first[..1].iter().zip(&second) {
+    for (old, new) in first[..5].iter().zip(&second) {
         assert_eq!((old.0, old.1), (new.0, new.1), "row kept its revision");
     }
-    assert_eq!(second[2].2.rows, 3);
+    assert!(first[5].2.last && !second[5].2.last && second[6].2.last);
+    assert_eq!(second[6].2.rows, 7);
     // a wider cell changes the shape of every row.
     let third = table_rows(&stream(&mut folder, "| much wider | 3 |\n"));
-    assert_eq!(third.len(), 4);
+    assert_eq!(third.len(), 8);
     for (old, new) in second[..2].iter().zip(&third) {
         assert_eq!(old.0, new.0, "ids are stable");
         assert!(new.1 > old.1, "revision rises when a maximum changes");
     }
     assert_eq!(third[0].2.columns[0].width, 10);
-    assert!(third.iter().all(|r| Arc::ptr_eq(&r.2, &third[0].2)));
+    assert!(third[..7].iter().all(|r| Arc::ptr_eq(&r.2, &third[0].2)));
+}
+
+use ev_live::row::SpanStyle;
+use unicode_width::UnicodeWidthChar;
+
+/// The points of `text` when a character of code takes `mono` per
+/// display column and any other takes `plain`.
+fn points(text: &str, spans: &[ev_live::row::Span], (plain, mono): (f32, f32)) -> f32 {
+    text.char_indices()
+        .map(|(at, ch)| {
+            let code = spans
+                .iter()
+                .any(|s| s.style.has(SpanStyle::CODE) && s.range.contains(&(at as u32)));
+            f32::from(u8::try_from(ch.width().unwrap_or(0)).unwrap())
+                * if code { mono } else { plain }
+        })
+        .sum()
+}
+
+fn body_cells(src: &str) -> Vec<Vec<(String, f32, f32)>> {
+    // per column: every body cell's columns of prose and of code
+    let mut columns: Vec<Vec<(String, f32, f32)>> = Vec::new();
+    for block in &parse(src, Role::Answer).blocks {
+        let BlockKind::TableRow { cells, header, .. } = &block.kind else {
+            continue;
+        };
+        if *header {
+            continue;
+        }
+        columns.resize(columns.len().max(cells.len()), Vec::new());
+        for (at, cell) in cells.iter().enumerate() {
+            let text = &block.text[cell.start as usize..cell.end as usize];
+            // measured by the test's own rule, not the crate's
+            let code: f32 = text
+                .char_indices()
+                .filter(|(i, _)| {
+                    block.spans.iter().any(|s| {
+                        s.style.has(SpanStyle::CODE) && s.range.contains(&(cell.start + *i as u32))
+                    })
+                })
+                .map(|(_, c)| f32::from(u8::try_from(c.width().unwrap_or(0)).unwrap()))
+                .sum();
+            let all: f32 = text
+                .chars()
+                .map(|c| f32::from(u8::try_from(c.width().unwrap_or(0)).unwrap()))
+                .sum();
+            columns[at].push((text.to_owned(), all - code, code));
+        }
+    }
+    columns
+}
+
+#[test]
+fn a_shorter_cell_of_code_is_a_candidate_though_it_is_not_the_widest_by_columns() {
+    // "local, production dump" has 22 columns; the code cell 15: in a
+    // face where code takes 1.4 times a column, 15 columns are wider.
+    let src = "| a |\n|--|\n| local, production dump |\n| `make dump-prod` |\n| x |\n";
+    let shape = &shapes(src)[0];
+    assert_eq!(&*shape.widest[0], "local, production dump");
+    let found: Vec<&str> = shape.candidates[0].iter().map(|c| &*c.text).collect();
+    assert_eq!(found, ["local, production dump", "make dump-prod", "x"]);
+    let code = &shape.candidates[0][1];
+    assert_eq!(code.spans.len(), 1);
+    assert_eq!(code.spans[0].range, 0..14);
+    assert!(code.spans[0].style.has(SpanStyle::CODE));
+}
+
+#[test]
+fn a_column_keeps_four_by_columns_and_the_frontier_of_prose_and_code() {
+    let mut src = String::from("| a |\n|--|\n");
+    // eight prose cells of 10..17 columns, then a code cell of 9
+    for n in 10..18 {
+        src.push_str(&format!("| {} |\n", "w".repeat(n)));
+    }
+    src.push_str("| `cccccccc9` |\n");
+    let shape = &shapes(&src)[0];
+    let texts: Vec<&str> = shape.candidates[0].iter().map(|c| &*c.text).collect();
+    // the four widest, and the code cell no prose cell dominates
+    assert_eq!(texts.len(), 5, "{texts:?}");
+    assert_eq!(texts[0].len(), 17);
+    assert!(texts.contains(&"cccccccc9"));
+    assert!(!texts.iter().any(|t| t.len() == 12));
+}
+
+#[test]
+fn the_same_text_in_code_is_another_candidate() {
+    let src = "| a |\n|--|\n| same words |\n| `same words` |\n";
+    let shape = &shapes(src)[0];
+    assert_eq!(shape.candidates[0].len(), 2);
+}
+
+#[test]
+fn candidates_hold_the_widest_cell_in_points_for_any_ratio_of_faces() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut worst = 1.0_f32;
+    for case in 0..300 {
+        let rows = 2 + next(30);
+        let mut src = String::from("| h | g |\n|--|--|\n");
+        for _ in 0..rows {
+            let mut cell = || {
+                let mut text = String::new();
+                for _ in 0..=next(3) {
+                    let word = "ab".repeat(1 + next(6) as usize);
+                    if next(3) == 0 {
+                        text.push_str(&format!("`{word}` "));
+                    } else {
+                        text.push_str(&format!("{word} "));
+                    }
+                }
+                text.trim().to_owned()
+            };
+            let (a, b) = (cell(), cell());
+            src.push_str(&format!("| {a} | {b} |\n"));
+        }
+        let shape = &shapes(&src)[0];
+        let all = body_cells(&src);
+        for ratio in [0.7_f32, 0.85, 1.0, 1.2, 1.4, 1.7] {
+            let face = (1.0, ratio);
+            for (column, cells) in all.iter().enumerate() {
+                let want = cells
+                    .iter()
+                    .map(|(_, plain, code)| plain + code * ratio)
+                    .fold(0.0, f32::max);
+                let got = shape.candidates[column]
+                    .iter()
+                    .map(|c| points(&c.text, &c.spans, face))
+                    .fold(0.0, f32::max);
+                worst = worst.min(got / want);
+                assert!(
+                    got >= want * 0.97,
+                    "case {case} column {column} ratio {ratio}: {got} against {want}\n{src}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_last_row_of_a_table_is_marked_last() {
+    let src = "| a |\n|--|\n| 1 |\n| 2 |\n| 3 |\n";
+    let shapes = shapes(src);
+    assert_eq!(shapes.len(), 4);
+    let last: Vec<bool> = shapes.iter().map(|s| s.last).collect();
+    assert_eq!(last, [false, false, false, true]);
+    // the rows above still share one shape, the last one's is a copy
+    assert!(Arc::ptr_eq(&shapes[0], &shapes[1]) && Arc::ptr_eq(&shapes[1], &shapes[2]));
+    assert_eq!(shapes[2].columns, shapes[3].columns);
+    // a table of a header alone ends at the header
+    assert!(self::shapes("| a |\n|--|\n")[0].last);
 }
