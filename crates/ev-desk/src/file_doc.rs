@@ -122,6 +122,7 @@ pub fn saved(answer: Result<Arc<FileContent>, SaveError>) -> Result<Option<Strin
         }),
         Err(SaveError::NotController) => Err(SaveFailure::Control),
         Err(SaveError::Uncertain(message)) => Err(SaveFailure::Uncertain(message.to_string())),
+        Err(SaveError::Unconfirmed(message)) => Err(SaveFailure::Unconfirmed(message.to_string())),
         Err(SaveError::Refused { code, message }) => Err(SaveFailure::Refused {
             code: Some(code.to_string()),
             message: message.to_string(),

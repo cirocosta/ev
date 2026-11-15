@@ -83,8 +83,11 @@ pub enum SaveFailure {
     Conflict { now: Option<Loaded> },
     /// Another client controls the session.
     Control,
-    /// The save may have happened; it was not sent again.
+    /// The save may have happened (a cut connection, an answer that is
+    /// not the server's); it was not sent again.
     Uncertain(String),
+    /// The server says it replaced the file and could not confirm it.
+    Unconfirmed(String),
     /// Refused, or not sent, with the server's code if it gave one.
     Refused {
         code: Option<String>,
@@ -457,7 +460,9 @@ impl<A: Adapter> Host<A> {
                         Some("not_controller".to_owned()),
                         "another client has control".to_owned(),
                     ),
-                    SaveFailure::Uncertain(message) => {
+                    // no code: the editor then says the outcome is unknown
+                    SaveFailure::Uncertain(message) => (None, message),
+                    SaveFailure::Unconfirmed(message) => {
                         (Some("saved_uncertain".to_owned()), message)
                     }
                     SaveFailure::Refused { code, message } => (code, message),

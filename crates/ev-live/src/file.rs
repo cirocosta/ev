@@ -70,9 +70,12 @@ pub enum SaveError {
     /// when it could not be read again (deleted, or unsupported now).
     Conflict { server: Option<Arc<FileContent>> },
     /// The save may or may not have happened: the connection was lost,
-    /// the answer could not be read, or the server replaced the file but
-    /// could not confirm it. It was not sent again.
+    /// the answer could not be read, or a proxy answered in the server's
+    /// place. It was not sent again.
     Uncertain(Arc<str>),
+    /// The server's own word (`saved_uncertain`): it replaced the file
+    /// but could not confirm it. This one is known to have happened.
+    Unconfirmed(Arc<str>),
     /// Another client controls the session.
     NotController,
     /// The server refused with this code and these words (`invalid` for
@@ -93,7 +96,9 @@ impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Conflict { .. } => f.write_str("the file changed on the server"),
-            Self::Uncertain(message) | Self::Refused { message, .. } => f.write_str(message),
+            Self::Uncertain(message)
+            | Self::Unconfirmed(message)
+            | Self::Refused { message, .. } => f.write_str(message),
             Self::NotController => f.write_str("another client controls this session"),
             Self::Failed(error) => error.fmt(f),
         }
@@ -135,7 +140,7 @@ pub(crate) fn save_error(error: &Error) -> SaveError {
     match (error, error.code()) {
         (_, Some("conflict")) => SaveError::Conflict { server: None },
         (_, Some("not_controller")) => SaveError::NotController,
-        (_, Some("saved_uncertain")) => SaveError::Uncertain(message),
+        (_, Some("saved_uncertain")) => SaveError::Unconfirmed(message),
         // everything that can fail after the request left may hide a save
         // that happened: the connection, a body that is no file (the
         // server answered 200 and the client could not read it), and the
@@ -228,6 +233,10 @@ mod tests {
         assert!(matches!(
             save_error(&refused("conflict", "file changed")),
             SaveError::Conflict { server: None }
+        ));
+        assert!(matches!(
+            save_error(&refused("saved_uncertain", "could not confirm")),
+            SaveError::Unconfirmed(_)
         ));
         assert_eq!(
             save_error(&refused("not_controller", "x")),
