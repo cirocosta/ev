@@ -22,7 +22,7 @@
 
 use std::sync::Arc;
 
-use ev_live::row::model::{BlockKind, OutputKind, Role};
+use ev_live::row::model::{BlockKind, DiffChunk, DiffKind, OutputKind, Role, ToolState};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -187,6 +187,10 @@ pub struct FeedRow {
     /// How far a diagram wider than its column is scrolled sideways, in
     /// points.
     pan: f32,
+    /// Where a finished file change starts in the new file: the first
+    /// changed line of its diff, which follows the call. The old viewer
+    /// shows it after the path.
+    edit_line: Option<u32>,
 }
 
 impl FeedRow {
@@ -235,6 +239,20 @@ impl FeedRow {
     #[must_use]
     pub fn with_before(mut self, before: Before) -> Self {
         self.before = before;
+        self
+    }
+
+    /// The line of the new file where a finished edit starts, for the
+    /// call that made it.
+    pub fn edit_line(&self) -> Option<u32> {
+        self.edit_line
+    }
+
+    /// The same row for a file change that starts at `line`, for
+    /// painters' tests.
+    #[must_use]
+    pub fn with_edit_line(mut self, line: u32) -> Self {
+        self.edit_line = Some(line);
         self
     }
 
@@ -300,6 +318,7 @@ impl FeedRow {
             bump: 0,
             source: false,
             pan: 0.0,
+            edit_line: None,
         }
     }
 
@@ -397,6 +416,50 @@ pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip
     }
 }
 
+/// The line of the new file where the change of a finished `edit_file` or
+/// `write_file` call starts, read from the first diff chunk that follows
+/// the call, as the old viewer reads the call's hunks: the first hunk's
+/// start (a hunk that adds nothing starts one line on), counted on over
+/// context lines, up to the first line added or removed. A diff the
+/// server did not number (a replacement built from the call) starts at 1.
+fn edit_line(call: &LiveRow, after: Option<&LiveRow>) -> Option<u32> {
+    let RowBody::Tool(tool) = &*call.body else {
+        return None;
+    };
+    if !matches!(&*tool.name, "edit_file" | "write_file")
+        || tool.state != ToolState::Done
+        || tool.hint.is_empty()
+    {
+        return None;
+    }
+    let RowBody::Diff(diff) = &*after?.body else {
+        return None;
+    };
+    Some(first_changed_line(diff).unwrap_or(1))
+}
+
+fn first_changed_line(diff: &DiffChunk) -> Option<u32> {
+    let mut at = 1;
+    for line in diff.lines.iter() {
+        match line.kind {
+            DiffKind::Hunk => {
+                // "@@ -a,b +c,d @@": the new side's start and length
+                let text = diff.line_text(line);
+                let (start, length) = text
+                    .split(" +")
+                    .nth(1)
+                    .and_then(|s| s.split(" @@").next())
+                    .map(|s| s.split_once(',').unwrap_or((s, "1")))
+                    .and_then(|(c, d)| Some((c.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))?;
+                at = if length == 0 { start + 1 } else { start };
+            }
+            DiffKind::Context => at = line.new.saturating_add(1),
+            DiffKind::Added | DiffKind::Removed => return Some(at.max(1)),
+        }
+    }
+    None
+}
+
 /// Later chunks of a result sit one level deeper for the surface.
 fn hidden_chunk(body: &RowBody) -> bool {
     match body {
@@ -419,6 +482,10 @@ impl Row for FeedRow {
             | u32::from(self.open)
             | ((self.before as u32) << 1)
             | ((self.next as u32) << 4);
+        let rev = match self.edit_line {
+            Some(line) => rev.wrapping_mul(0x9E37_79B1) ^ line,
+            None => rev,
+        };
         let rev = match &self.call {
             Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
             None => rev,
@@ -664,7 +731,8 @@ impl FeedList {
             .range(index.saturating_sub(1)..index.saturating_add(2));
         let first = around.next()?;
         let row = if index == 0 { first } else { around.next()? };
-        let mut next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
+        let after = around.next();
+        let mut next = after.map_or(Next::Other, |r| Next::of(&r.body));
         let clip = self.clips.get(row.id.0).copied();
         let mut default = default_fold(row, next, self.compact, clip.as_ref());
         if self.history_folded && matches!(&*row.body, RowBody::Turn(_)) {
@@ -702,6 +770,7 @@ impl FeedList {
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),
+            edit_line: edit_line(row, after),
             row: row.clone(),
         })
     }
@@ -849,6 +918,52 @@ pub fn one(index: usize) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn diff(lines: &[(DiffKind, u32, u32, &str)]) -> DiffChunk {
+        let mut text = String::new();
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|&(kind, old, new, t)| {
+                let start = u32::try_from(text.len()).expect("small");
+                text.push_str(t);
+                ev_live::row::model::DiffLine {
+                    kind,
+                    old,
+                    new,
+                    range: start..u32::try_from(text.len()).expect("small"),
+                }
+            })
+            .collect();
+        DiffChunk {
+            path: "f.go".into(),
+            text: text.into(),
+            lines: lines.into(),
+            more: false,
+            omitted: 0,
+        }
+    }
+
+    #[test]
+    fn the_first_changed_line_counts_from_the_hunk_over_its_context() {
+        use DiffKind::{Added, Context, Hunk, Removed};
+        // a removal after two lines of context: the third line
+        let d = diff(&[
+            (Hunk, 0, 0, "@@ -10,4 +10,3 @@"),
+            (Context, 10, 10, "a"),
+            (Context, 11, 11, "b"),
+            (Removed, 12, 0, "c"),
+        ]);
+        assert_eq!(first_changed_line(&d), Some(12));
+        // a hunk that adds nothing starts one line on
+        let d = diff(&[(Hunk, 0, 0, "@@ -5,2 +4,0 @@ fn f"), (Removed, 5, 0, "x")]);
+        assert_eq!(first_changed_line(&d), Some(5));
+        // an addition has its own number
+        let d = diff(&[(Hunk, 0, 0, "@@ -1,1 +1,2 @@"), (Added, 0, 1, "x")]);
+        assert_eq!(first_changed_line(&d), Some(1));
+        // a header that does not read gives nothing to count from
+        let d = diff(&[(Hunk, 0, 0, "@@ nonsense"), (Added, 0, 7, "x")]);
+        assert_eq!(first_changed_line(&d), None);
+    }
 
     #[test]
     fn folds_keep_only_what_differs_from_the_default() {
