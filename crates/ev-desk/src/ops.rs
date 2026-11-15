@@ -13,6 +13,7 @@ use crate::app::Desk;
 use crate::feed::{FeedTab, Restore};
 use crate::instance::Request;
 use crate::keys::Action;
+use crate::views::{Body, Entry, strip};
 use crate::wiring::Mail;
 
 /// How long a second launch's id is waited for, listed or not.
@@ -206,6 +207,59 @@ impl Desk {
         self.set_projects(list);
     }
 
+    /// The place of the strip on screen: the view shown, else the active
+    /// conversation.
+    fn strip_current(&self) -> Option<Entry> {
+        match self.views.shown {
+            Some(serial) => Some(Entry::View(serial)),
+            None => self.tabs.active().map(Entry::Tab),
+        }
+    }
+
+    /// Shows a place of the strip.
+    pub(crate) fn show_entry(&mut self, entry: Entry) {
+        match entry {
+            Entry::Tab(at) => {
+                self.tabs.activate(at);
+                self.activate_current();
+            }
+            Entry::View(serial) => match self.views.get(serial).map(|view| &view.body) {
+                Some(Body::File(_)) => self.show_file(serial),
+                Some(Body::Terminal(_)) => self.show_terminal(serial),
+                None => {}
+            },
+        }
+    }
+
+    /// Next Tab and Previous Tab: the strip, views included, wrapping.
+    fn step_strip(&mut self, forward: bool) {
+        let count = strip(&self.tabs, &self.views).count();
+        let at = self
+            .strip_current()
+            .and_then(|now| strip(&self.tabs, &self.views).position(|e| e == now));
+        let (Some(at), true) = (at, count > 1) else {
+            return;
+        };
+        let to = if forward { at + 1 } else { at + count - 1 } % count;
+        let entry = strip(&self.tabs, &self.views).nth(to);
+        if let Some(entry) = entry {
+            self.show_entry(entry);
+        }
+    }
+
+    /// Cmd-`n` (from 1): the nth place of the strip for 1 to 8, the last
+    /// for 9.
+    fn go_strip(&mut self, n: usize) {
+        let entry = match n {
+            0 => None,
+            9.. => strip(&self.tabs, &self.views).last(),
+            _ => strip(&self.tabs, &self.views).nth(n - 1),
+        };
+        if let Some(entry) = entry {
+            self.show_entry(entry);
+        }
+    }
+
     /// Shows the tab at `index`.
     pub fn activate_tab(&mut self, index: usize) {
         self.tabs.activate(index);
@@ -311,19 +365,9 @@ impl Desk {
                     self.open_session(&key);
                 }
             }
-            Action::NextTab => {
-                self.tabs.next();
-                self.activate_current();
-            }
-            Action::PreviousTab => {
-                self.tabs.previous();
-                self.activate_current();
-            }
-            Action::GoTab(n) => {
-                if self.tabs.activate_nth(usize::from(n)) {
-                    self.activate_current();
-                }
-            }
+            Action::NextTab => self.step_strip(true),
+            Action::PreviousTab => self.step_strip(false),
+            Action::GoTab(n) => self.go_strip(usize::from(n)),
             Action::Settings => self.settings_open = true,
             Action::NewSession => self.open_home(),
             Action::NewDirectory => self.open_directory_page(),

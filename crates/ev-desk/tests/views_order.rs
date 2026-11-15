@@ -5,9 +5,10 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Rig, calm, key_of};
+use common::{Rig, calm, digit, key_of};
 use ev_desk::showcase;
 use ev_desk::views::{Entry, strip};
+use ev_host::{Key, Modifiers, code};
 use ev_live::SyntheticTerminals;
 use ev_live::terminal::Status;
 
@@ -74,4 +75,40 @@ fn a_view_sits_after_its_conversation_and_a_live_shell_blocks_its_close() {
         "the oldest live shell"
     );
     assert_eq!(rig.desk().notice(), Some(ev_desk::ops::CLOSE_BLOCKED));
+}
+
+#[test]
+fn the_tab_keys_walk_the_strip_views_included() {
+    let (mut rig, _source) = rig();
+    let (one, two) = (key_of(&rig, 0), key_of(&rig, 1));
+    rig.desk().open_session(&one);
+    rig.desk().new_terminal();
+    live(&mut rig);
+    let term = rig.desk().terms().shown.expect("a terminal");
+    rig.desk().open_session(&two);
+    // strip: conversation one, its terminal, conversation two (active)
+    let shown = |rig: &mut Rig| match rig.desk().views().shown {
+        Some(serial) => Entry::View(serial),
+        None => Entry::Tab(rig.desk().tabs().active().expect("active")),
+    };
+    let next = Modifiers::META | Modifiers::SHIFT;
+    rig.key(Key::char(']'), next, code::RIGHT_BRACKET);
+    assert_eq!(shown(&mut rig), Entry::Tab(0), "next wraps to the first");
+    rig.key(Key::char(']'), next, code::RIGHT_BRACKET);
+    assert_eq!(shown(&mut rig), Entry::View(term), "then the view");
+    rig.key(Key::char(']'), next, code::RIGHT_BRACKET);
+    assert_eq!(shown(&mut rig), Entry::Tab(1));
+    rig.key(Key::char('['), next, code::LEFT_BRACKET);
+    assert_eq!(shown(&mut rig), Entry::View(term), "previous steps back");
+
+    // Cmd-1 to Cmd-9 count the strip, and 9 is the last place
+    let (c, hw) = digit(1);
+    rig.cmd(c, hw);
+    assert_eq!(shown(&mut rig), Entry::Tab(0));
+    let (c, hw) = digit(2);
+    rig.cmd(c, hw);
+    assert_eq!(shown(&mut rig), Entry::View(term));
+    let (c, hw) = digit(9);
+    rig.cmd(c, hw);
+    assert_eq!(shown(&mut rig), Entry::Tab(1));
 }
