@@ -110,6 +110,11 @@ macro_rules! facts {
                 .active_tab()
                 .filter(|_| !($s.settings_open || $s.start.is_some()))
                 .map(|_| $s.header.title()),
+            edits: $s
+                .tabs
+                .active_tab()
+                .filter(|_| !($s.settings_open || $s.start.is_some()))
+                .map(|tab| tab.data.snapshot().summary.edits),
         }
     };
 }
