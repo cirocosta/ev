@@ -38,6 +38,16 @@ use crate::theme::{CODE_LINE, Styles, slots};
 
 /// Space inside a user's bubble, left and right.
 const BUBBLE_PAD: f32 = 14.0;
+/// How much of the column a prompt's bubble may take: the old viewer's
+/// `max_w(relative(0.9))`.
+const BUBBLE_REACH: f32 = 0.9;
+/// The space above a bubble (the old row gap) and below it: the gap that
+/// follows a prompt is usually a tool call's 18, which the row after
+/// completes.
+const BUBBLE_TOP: f32 = 16.0;
+const BUBBLE_BOTTOM: f32 = 5.0;
+/// A bubble's corner radius, as the old viewer's `rounded_lg`.
+const BUBBLE_RADIUS: f32 = 8.0;
 /// Indentation of a nested list item: the old viewer's marker column.
 const LIST_INDENT: f32 = 22.0;
 /// The width of a list marker's column.
@@ -138,7 +148,7 @@ pub(super) fn inline(
     wrap: f32,
     align: TextAlign,
 ) -> f32 {
-    inline_in(c, block, base, range, (at, wrap, align), None)
+    inline_in(c, block, base, range, (at, wrap, align), None).0
 }
 
 /// [`inline`] for a block whose text lost its code delimiters: `ticks`
@@ -150,10 +160,10 @@ fn inline_in(
     range: Range<usize>,
     (at, wrap, align): (Point, f32, TextAlign),
     ticks: Option<&Ticks>,
-) -> f32 {
+) -> (f32, f32, usize) {
     let text = &block.text[range.clone()];
     if text.is_empty() {
-        return 0.0;
+        return (0.0, 0.0, 0);
     }
     let mut runs = runs(&c.st, base, &block.text, &block.spans, range.clone());
     if let Some(found) = c.row.found() {
@@ -188,7 +198,7 @@ fn inline_in(
             );
         }
     }
-    placed.height
+    (placed.height, placed.lines.size.w, placed.lines.lines.len())
 }
 
 /// The fill behind an inline code span, as the old viewer draws it: the
@@ -341,7 +351,12 @@ pub fn estimate(
     width: f32,
 ) -> f32 {
     let user = b.role == Role::User;
-    let w = (width - if user { 2.0 * BUBBLE_PAD } else { 0.0 }).max(60.0);
+    let w = (if user {
+        width * BUBBLE_REACH - 2.0 * BUBBLE_PAD
+    } else {
+        width
+    })
+    .max(60.0);
     let body = base_style(st, b.role);
     let per = body.size * 0.52;
     let line = body.line_height;
@@ -397,8 +412,16 @@ pub fn estimate(
     // a user's bubble: margins and padding at its two ends, a little
     // between its rows
     let ends = if user {
-        let top = if row.prev_user() { 3.0 } else { 18.0 };
-        let bottom = if row.next() == Next::User { 3.0 } else { 18.0 };
+        let top = if row.prev_user() {
+            3.0
+        } else {
+            BUBBLE_TOP + 10.0
+        };
+        let bottom = if row.next() == Next::User {
+            3.0
+        } else {
+            BUBBLE_BOTTOM + 10.0
+        };
         top + bottom
     } else {
         0.0
@@ -444,12 +467,16 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let bubble = b.role == Role::User;
     let (first, last) = (!c.row.prev_user(), c.row.next() != Next::User);
     let (margin_top, margin_bottom) = if bubble {
-        (if first { 8.0 } else { 0.0 }, if last { 8.0 } else { 0.0 })
+        (
+            if first { BUBBLE_TOP } else { 0.0 },
+            if last { BUBBLE_BOTTOM } else { 0.0 },
+        )
     } else {
         (0.0, 0.0)
     };
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
-    let (x, w) = (c.left + inset, c.w - 2.0 * inset);
+    let reach = if bubble { c.w * BUBBLE_REACH } else { c.w };
+    let (x, w) = (c.left + inset, reach - 2.0 * inset);
     let base = base_style(&st, b.role);
     let top_edge = margin_top;
     let pad_in = |edge: bool| if edge { 10.0 } else { 3.0 };
@@ -465,6 +492,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         y,
         bubble,
         end: shown_end(c.row, b),
+        fit: None,
     };
     let used = match &b.kind {
         BlockKind::Paragraph => paragraph(c, b, base, &mut body),
@@ -524,8 +552,14 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         bottom += LABEL + 4.0;
     }
     if bubble {
-        let rect = Rect::new(c.left, top_edge, c.w, bottom - top_edge);
-        c.block_bg(rect, slots::BUBBLE, 10.0, first, last);
+        // a bubble of one line hugs it; a wrapped or stacked one takes
+        // the whole reach, as the old flex box does
+        let width = match body.fit {
+            Some((natural, 1)) if first && last => (natural + 2.0 * inset).min(reach),
+            _ => reach,
+        };
+        let rect = Rect::new(c.left, top_edge, width, bottom - top_edge);
+        c.block_bg(rect, slots::BUBBLE, BUBBLE_RADIUS, first, last);
     }
     bottom + margin_bottom
 }
@@ -540,6 +574,8 @@ struct Body {
     /// The bytes of a paragraph that show: a cut prompt shows its first
     /// lines.
     end: usize,
+    /// The widest line a paragraph laid out and how many lines it took.
+    fit: Option<(f32, usize)>,
 }
 
 fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) -> f32 {
@@ -552,7 +588,7 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
     } else {
         None
     };
-    let h = if let Some(ticks) = ticks {
+    let (h, natural, lines) = if let Some(ticks) = ticks {
         let shown = TextBlock {
             text: ticks.text.as_str().into(),
             spans: ticks.spans.as_slice().into(),
@@ -562,6 +598,7 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
     } else {
         inline_in(c, b, base, 0..body.end, place, None)
     };
+    body.fit = Some((natural, lines));
     top + h + bottom
 }
 
