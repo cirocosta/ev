@@ -128,6 +128,27 @@ impl EntryIndex {
             .position(|e| e.kind == EntryKind::Turn && RowId::of(Kind::TurnStart, e.key) == head)
     }
 
+    /// Where the call whose `Tool` row is `row` is: its entry and item.
+    /// It reads each turn's calls, so it is for a question the user
+    /// asked, not for a frame.
+    pub(crate) fn tool_of(&self, transcript: &Transcript, row: RowId) -> Option<(usize, usize)> {
+        for (at, rows) in self.entries.iter().enumerate() {
+            let Some(Entry::Turn(turn)) = transcript.entries.get(at) else {
+                continue;
+            };
+            if rows.kind != EntryKind::Turn {
+                continue;
+            }
+            let found = turn.items.iter().position(
+                |item| matches!(item, Item::Tool(tool) if super::items::tool_id(rows.key, &tool.call.id) == row),
+            );
+            if let Some(item) = found {
+                return Some((at, item));
+            }
+        }
+        None
+    }
+
     /// One past the last entry's last row.
     pub(super) fn rows_end(&self) -> usize {
         self.entries.last().map_or(0, |e| e.start + e.len)

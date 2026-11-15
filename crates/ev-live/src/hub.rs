@@ -32,7 +32,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::pace::Pace;
-use crate::query::TurnPrompt;
+use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
 use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
@@ -440,6 +440,26 @@ impl Hub {
         done: impl FnOnce(Result<TurnPrompt, RequestError>) + Send + 'static,
     ) {
         self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
+    }
+
+    /// The command of a shell call and its recorded output as the product
+    /// copies them (**Copy transcript**, **Copy original result**, **Copy
+    /// original arguments**), whole where the rows cut: see
+    /// [`ShellTranscript`]. `tool_row` is the `Tool` row of the call, also
+    /// one under **Original observations**. The call and its answer follow
+    /// [`Hub::turn_prompt`]: it returns at once and `done` runs on the
+    /// runtime.
+    pub fn shell_transcript(
+        &self,
+        session: &SessionKey,
+        tool_row: RowId,
+        done: impl FnOnce(Result<ShellTranscript, RequestError>) + Send + 'static,
+    ) {
+        self.ask(
+            session,
+            move |folder| folder.shell_transcript(tool_row),
+            done,
+        );
     }
 
     /// Runs `query` in the follow task of `session` and gives its answer
