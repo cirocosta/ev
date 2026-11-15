@@ -18,10 +18,14 @@ export CARGO_TARGET_DIR
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
-# include component unit tests; Cargo does not run dependency tests.
-VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document ev-view-terminal
+# the viewer is the crate ev-desk, whose binary is named ev-view, with the
+# crates it is built on; Cargo does not run dependency tests of a package
+# that is not selected. The old viewer crates stay in the workspace until
+# they are deleted; their binary is ev-view-old.
+VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-raster ev-fonts ev-edit
 VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
-VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
+OLD_VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document ev-view-terminal
+VIEW_EXCLUDES := $(addprefix --exclude ,ev-desk $(OLD_VIEW_CRATES))
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
@@ -94,7 +98,7 @@ test-install:
 	sh scripts/test-local-app-install.sh
 
 view:
-	cargo build --profile $(VIEW_PROFILE) -p ev-view
+	cargo build --profile $(VIEW_PROFILE) -p ev-desk
 
 local-app-install: export SIGN_IDENTITY := $(SIGN_IDENTITY)
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
@@ -104,43 +108,29 @@ local-app-install: view
 	packaging/macos/install.sh
 
 view-check:
-	cargo fmt --all --check
+	cargo fmt --check $(VIEW_PACKAGES)
 	cargo clippy $(VIEW_PACKAGES) --all-targets --all-features -- -D warnings
 
 view-test:
 	cargo test $(VIEW_PACKAGES)
 
-# frame measurements need a quiet macOS GUI session. Preserve the baseline unless
+# frame measurements need a quiet macOS GUI session; the baseline is
+# perf/desk-baseline.json. Preserve the baseline unless
 # an intentional change to expected performance is explained with measurements.
 view-perf:
-	cargo build --release -p ev-view --features perf
+	cargo build --release -p ev-desk --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf
 
 view-perf-baseline:
-	cargo build --release -p ev-view --features perf
+	cargo build --release -p ev-desk --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
 
-# ev-desk replaces the viewer crates; see docs/ev-desk/README.md.
-DESK_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-edit ev-fonts ev-raster
-DESK_PACKAGES := $(addprefix -p ,$(DESK_CRATES))
-
-desk:
-	cargo build --release -p ev-desk
-
-desk-check:
-	cargo fmt --check $(DESK_PACKAGES)
-	cargo clippy $(DESK_PACKAGES) --all-targets --all-features -- -D warnings
-
-desk-test:
-	cargo test $(DESK_PACKAGES)
-
-desk-perf:
-	cargo build --release -p ev-desk --features perf
-	"$(CARGO_TARGET_DIR)/release/ev-desk" perf
-
-desk-perf-baseline:
-	cargo build --release -p ev-desk --features perf
-	"$(CARGO_TARGET_DIR)/release/ev-desk" perf --write-baseline
+# the desk-* names are older spellings of the view-* targets above.
+desk: view
+desk-check: view-check
+desk-test: view-test
+desk-perf: view-perf
+desk-perf-baseline: view-perf-baseline
 
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.

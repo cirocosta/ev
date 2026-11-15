@@ -38,13 +38,13 @@ impl Scratch {
 
     /// The viewer, with only this scratch's environment.
     fn run(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ev-desk"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ev-view"));
         command
             .args(args)
             .env_clear()
             .envs(self.vars())
             .stdin(Stdio::null());
-        command.output().expect("run ev-desk")
+        command.output().expect("run ev-view")
     }
 
     fn identity(&self) -> Identity {
@@ -74,7 +74,7 @@ fn an_unknown_command_prints_usage_and_exits_2() {
     let output = scratch.run(&["bogus"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        text(&output.stderr).starts_with("usage: ev-desk"),
+        text(&output.stderr).starts_with("usage: ev-view"),
         "{output:?}"
     );
     assert_eq!(output.stdout.len(), 0);
@@ -87,10 +87,10 @@ fn a_bad_dump_prints_its_own_usage_and_exits_2() {
     assert_eq!(output.status.code(), Some(2));
     let stderr = text(&output.stderr);
     assert!(stderr.contains("unexpected dump option"), "{stderr}");
-    assert!(stderr.contains("usage: ev-desk dump"), "{stderr}");
+    assert!(stderr.contains("usage: ev-view dump"), "{stderr}");
     let help = scratch.run(&["dump", "--help"]);
     assert_eq!(help.status.code(), Some(0));
-    assert!(text(&help.stdout).starts_with("usage: ev-desk dump"));
+    assert!(text(&help.stdout).starts_with("usage: ev-view dump"));
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn dump_prints_a_journal() {
     assert_eq!(text(&output.stdout), golden);
     let missing = scratch.run(&["dump", "/definitely/not/here.jsonl"]);
     assert_eq!(missing.status.code(), Some(1));
-    assert!(text(&missing.stderr).starts_with("ev-desk: open /definitely/not/here.jsonl"));
+    assert!(text(&missing.stderr).starts_with("ev-view: open /definitely/not/here.jsonl"));
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn sessions_without_a_server_fails_cleanly_and_quickly() {
     let output = scratch.run(&["sessions"]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = text(&output.stderr);
-    assert!(stderr.starts_with("ev-desk: local ev server: "), "{stderr}");
+    assert!(stderr.starts_with("ev-view: local ev server: "), "{stderr}");
     assert!(start.elapsed() < Duration::from_secs(15));
     // a live dump needs the same server.
     let live = scratch.run(&["dump", "--live", "abc"]);

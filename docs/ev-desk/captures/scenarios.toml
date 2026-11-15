@@ -41,7 +41,7 @@ size = "1440x900"
 themes = ["light", "dark"]
 
 [motion]
-# the new viewer only: `ev-desk showcase --auto`, captured at `fps` from
+# the new viewer only: `ev-view showcase --auto`, captured at `fps` from
 # `skip` seconds after its window appears, for `seconds`; the window is
 # resized to `resize` at `resize_at` seconds into the capture, and back
 # two seconds later

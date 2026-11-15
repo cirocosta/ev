@@ -73,7 +73,7 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 fn ignoring(path: &Path, why: &dyn std::fmt::Display) {
-    eprintln!("ev-desk: ignoring record {}: {why}", path.display());
+    eprintln!("ev-view: ignoring record {}: {why}", path.display());
 }
 
 /// The bytes of a record: `None` when there is none, or it is larger than

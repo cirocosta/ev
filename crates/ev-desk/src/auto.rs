@@ -917,7 +917,7 @@ impl Auto {
     }
 
     fn finish(&mut self) -> ! {
-        println!("ev-desk showcase --auto report");
+        println!("ev-view showcase --auto report");
         println!("input-to-present: n/a (scripted phases send no input events)");
         println!(
             "display refresh {:.2} ms; one world (firehose and hub) per phase",
@@ -1611,7 +1611,7 @@ pub fn run(args: &Showcase) -> u8 {
     if let Some(dir) = &shots
         && let Err(error) = std::fs::create_dir_all(dir)
     {
-        eprintln!("ev-desk: cannot create {}: {error}", dir.display());
+        eprintln!("ev-view: cannot create {}: {error}", dir.display());
         return 2;
     }
     let (setup, _) = showcase::setup(STILL.params(), STILL.follows);
@@ -1622,7 +1622,7 @@ pub fn run(args: &Showcase) -> u8 {
                 .and_then(|n| SHOTS.get(n))
                 .map_or("shot", |s| s.name);
             if let Err(error) = write_png(&dir.join(format!("{name}.png")), capture) {
-                eprintln!("ev-desk: cannot write {name}: {error}");
+                eprintln!("ev-view: cannot write {name}: {error}");
             }
         })
     });
@@ -1644,7 +1644,7 @@ const REAL_INPUT: &str = "Say hello in one short sentence.";
 pub fn run_real(setup: Setup, dir: &str) -> u8 {
     let dir = PathBuf::from(dir);
     if let Err(error) = std::fs::create_dir_all(&dir) {
-        eprintln!("ev-desk: cannot create {}: {error}", dir.display());
+        eprintln!("ev-view: cannot create {}: {error}", dir.display());
         return 2;
     }
     let sink: crate::meter::Sink = {
@@ -1654,7 +1654,7 @@ pub fn run_real(setup: Setup, dir: &str) -> u8 {
             match write_png(&path, capture) {
                 Ok(()) => println!("screenshot: {}", path.display()),
                 Err(error) => {
-                    eprintln!("ev-desk: cannot write {}: {error}", path.display());
+                    eprintln!("ev-view: cannot write {}: {error}", path.display());
                     std::process::exit(1);
                 }
             }
@@ -1706,7 +1706,7 @@ impl Script for Real {
         if now.since(started) > Duration::from_secs(60) {
             let (user, end, error) = Self::arrived(desk);
             eprintln!(
-                "ev-desk: no live session within 60 s (message shown {user}, turn end shown {end}, composer error {error:?}, sent {}, sending {})",
+                "ev-view: no live session within 60 s (message shown {user}, turn end shown {end}, composer error {error:?}, sent {}, sending {})",
                 self.sent,
                 desk.feed().is_some_and(|f| f.composer.sending())
             );

@@ -49,7 +49,7 @@ pub fn exit_after_panic() -> ! {
 /// that stderr reads as it did. Call it first in `main`.
 pub fn install(path: PathBuf) {
     if let Err(error) = rotate(&path) {
-        eprintln!("ev-desk: cannot rotate {}: {error}", path.display());
+        eprintln!("ev-view: cannot rotate {}: {error}", path.display());
     }
     // read here: the hook must not wait on the environment's lock.
     let backtrace = std::env::var_os("RUST_BACKTRACE").is_some_and(|value| value != "0");

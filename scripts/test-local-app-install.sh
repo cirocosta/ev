@@ -14,7 +14,7 @@ write_fixtures() {
 #!/bin/sh
 set -eu
 case " $* " in
-    *' -p ev-view '*) output=ev-view ;;
+    *' -p ev-desk '*) output=ev-view ;;
     *' -p ev-cli '*) output=ev ;;
     *) exit 91 ;;
 esac

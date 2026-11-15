@@ -5,6 +5,13 @@ description = "ev's macOS viewer"
 edition.workspace = true
 publish.workspace = true
 
+# ev-desk builds the binary named ev-view now; this one is renamed until
+# the crate is deleted. The parity capture builds it from the pinned
+# export, where it is still ev-view.
+[[bin]]
+name = "ev-view-old"
+path = "src/main.rs"
+
 [dependencies]
 async-channel.workspace = true
 ev-view-ui = { path = "../ev-view-ui" }

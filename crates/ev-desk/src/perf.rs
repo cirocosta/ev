@@ -1,5 +1,5 @@
 //! The design's cases for the whole window (`docs/ev-desk/README.md`),
-//! run by `ev-desk perf` through `ev-gauge` together with the other
+//! run by `ev-view perf` through `ev-gauge` together with the other
 //! crates' cases.
 //!
 //! A sample is one frame of the real [`Desk`] as the UI thread pays for

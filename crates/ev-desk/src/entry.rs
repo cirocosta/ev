@@ -67,12 +67,12 @@ pub fn window_size(value: Option<&str>) -> Option<(f32, f32)> {
 }
 
 fn fail(error: &dyn std::fmt::Display) -> u8 {
-    eprintln!("ev-desk: {error}");
+    eprintln!("ev-view: {error}");
     1
 }
 
 fn not_built(what: &str) -> u8 {
-    eprintln!("ev-desk: the window is not built yet ({what})");
+    eprintln!("ev-view: the window is not built yet ({what})");
     2
 }
 
@@ -109,7 +109,7 @@ fn run_window(owner: Owner, env: &Env, launch: Launch) -> u8 {
 #[cfg(not(target_os = "macos"))]
 fn run_window(owner: Owner, _env: &Env, _launch: Launch) -> u8 {
     drop(owner);
-    eprintln!("ev-desk: the window needs macOS");
+    eprintln!("ev-view: the window needs macOS");
     2
 }
 
@@ -144,7 +144,7 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
         }
         Err(error) => {
             eprintln!(
-                "ev-desk: cannot keep records in {}: {error}",
+                "ev-view: cannot keep records in {}: {error}",
                 paths.state.display()
             );
             setup.restored = Restored::empty();
@@ -154,7 +154,7 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
     // show why when it exists
     let bytes = std::fs::read(records.shortcuts()).ok();
     let keymap = Keymap::decode(bytes.as_deref()).unwrap_or_else(|error| {
-        eprintln!("ev-desk: {}: {error}", records.shortcuts().display());
+        eprintln!("ev-view: {}: {error}", records.shortcuts().display());
         Keymap::defaults()
     });
     setup.keys = Keys::new(keymap);
@@ -180,7 +180,7 @@ fn showcase_command(args: &cli::Showcase) -> u8 {
 
 #[cfg(not(target_os = "macos"))]
 fn showcase_command(_: &cli::Showcase) -> u8 {
-    eprintln!("ev-desk: the window needs macOS");
+    eprintln!("ev-view: the window needs macOS");
     2
 }
 
@@ -204,7 +204,7 @@ fn auto_real(env: &Env, paths: &Paths, screenshot: &str) -> u8 {
 
 #[cfg(not(target_os = "macos"))]
 fn auto_real(_: &Env, _: &Paths, _: &str) -> u8 {
-    eprintln!("ev-desk: the window needs macOS");
+    eprintln!("ev-view: the window needs macOS");
     2
 }
 
@@ -283,7 +283,7 @@ fn perf(args: &[String]) -> u8 {
 
 #[cfg(not(feature = "perf"))]
 fn perf(_: &[String]) -> u8 {
-    eprintln!("ev-desk: no perf cases are registered: build with --features perf");
+    eprintln!("ev-view: no perf cases are registered: build with --features perf");
     2
 }
 

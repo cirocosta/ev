@@ -10,10 +10,10 @@
 use std::fmt;
 
 /// The one-line usage text printed for an unknown command.
-pub const USAGE: &str = "usage: ev-desk [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
+pub const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | dictation-preview | showcase [--sessions N] [--summary-changes N] [--follows N] [--events N] [--replay N] [--auto [--screenshot DIR]] | perf ...]";
 
 /// The usage of `dump`, printed by `dump --help` and after a bad `dump`.
-pub const DUMP_USAGE: &str = "usage: ev-desk dump [--full] FILE\n       ev-desk dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
+pub const DUMP_USAGE: &str = "usage: ev-view dump [--full] FILE\n       ev-view dump [--full] --live SESSION\n\n--full  Preserve visible multiline text (not private replay, reasoning or recalled facts).\n        Attachments are counted, not exported. Visible text is not redacted.\n--      End options before a literal filename or session.";
 
 /// What a window launch asks of the viewer; also the request a second
 /// launch hands to the running one.
@@ -340,7 +340,7 @@ mod tests {
         ] {
             assert_eq!(parse(&args), Err(Error::Usage), "{args:?}");
         }
-        assert!(Error::Usage.to_string().starts_with("usage: ev-desk"));
+        assert!(Error::Usage.to_string().starts_with("usage: ev-view"));
     }
 
     fn dump_of(source: Source, full: bool) -> Command {

@@ -4,7 +4,9 @@ ev-desk is the clean-slate replacement of ev's desktop viewer and of the
 UI framework under it. It replaces `ev-gui`, `ev-gui-layout`,
 `ev-gui-macros`, `ev-view`, `ev-view-ui`, `ev-view-document`,
 `ev-view-editor`, and `ev-view-terminal`. It shares no code with them.
-When ev-desk reaches parity, those eight crates are deleted.
+The crate `ev-desk` builds the binary `ev-view`, which `ev view`, the
+app bundle and the `ev-view` wrapper start. The eight old crates are
+deleted in stages; their binary is `ev-view-old` until then.
 
 This page states the design rules, the crates, the threads, and how a
 change is measured. Read it before you add code to any `ev-desk` crate.
@@ -271,7 +273,7 @@ has checked that with a camera, so it is an option, not the default.
 
 ## Measuring (`ev-gauge`)
 
-Each crate exports its cases behind a `perf` feature. `ev-desk perf`
+Each crate exports its cases behind a `perf` feature. `ev-view perf`
 runs them all and compares time, allocations, and instructions per
 sample with [desk-baseline.json](../../perf/desk-baseline.json).
 

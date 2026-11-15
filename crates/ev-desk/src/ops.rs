@@ -497,7 +497,7 @@ impl Desk {
         if let Some(persist) = self.persist.take()
             && let Err(error) = persist.flush()
         {
-            eprintln!("ev-desk: {error}");
+            eprintln!("ev-view: {error}");
         }
         // the socket and the lock go with the owner
         self.owner = None;

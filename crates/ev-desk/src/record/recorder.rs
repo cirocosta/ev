@@ -175,7 +175,7 @@ impl Recorder {
         match serde_json::to_vec(value) {
             Ok(bytes) => self.put(path, bytes),
             Err(error) => {
-                eprintln!("ev-desk: cannot encode record {}: {error}", path.display());
+                eprintln!("ev-view: cannot encode record {}: {error}", path.display());
                 Ok(())
             }
         }
@@ -299,7 +299,7 @@ fn run(shared: &Shared) {
             .collect();
         state = lock(shared);
         for failure in &failures {
-            eprintln!("ev-desk: cannot write record {failure}");
+            eprintln!("ev-view: cannot write record {failure}");
         }
         state.failures.extend(failures);
         state.flush_done = state.flush_done.max(asked);

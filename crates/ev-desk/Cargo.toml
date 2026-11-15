@@ -8,6 +8,12 @@ description = "ev's desktop viewer"
 [lib]
 doctest = false
 
+# `ev view`, the app bundle and the ev-view wrapper start a binary named
+# ev-view; the crate keeps its name.
+[[bin]]
+name = "ev-view"
+path = "src/main.rs"
+
 [features]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]

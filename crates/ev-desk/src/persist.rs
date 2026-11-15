@@ -150,7 +150,7 @@ impl Persist {
             Loaded::Ready(file) => (*file, false),
             Loaded::Unusable(why) => {
                 eprintln!(
-                    "ev-desk: {}: {why}; starting without saved tabs",
+                    "ev-view: {}: {why}; starting without saved tabs",
                     records.workbench().display()
                 );
                 (WorkbenchFile::default(), true)
@@ -388,7 +388,7 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
             Ok(bytes) => Some(bytes),
             Err(error) => {
                 shared.failed.store(true, Ordering::Relaxed);
-                eprintln!("ev-desk: {error}");
+                eprintln!("ev-view: {error}");
                 None
             }
         };

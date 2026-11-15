@@ -149,10 +149,10 @@ mkdir -p "$W" "$OUT"
 chmod 700 "$W"
 if [ "$SKIP_BUILD" = 0 ]; then
     build_reference || exit 1
-    log "building ev and ev-desk (release) from the working tree into $TARGET"
+    log "building ev and the new ev-view (crate ev-desk, release) from the working tree into $TARGET"
     (cd "$ROOT" && cargo build --release -p ev-cli -p ev-desk >&2)
 fi
-for b in "$BIN/ev" "$BIN/ev-desk" "$OLD_BIN"; do
+for b in "$BIN/ev" "$BIN/ev-view" "$OLD_BIN"; do
     [ -x "$b" ] || {
         log "missing $b"
         exit 1
@@ -384,7 +384,7 @@ launch_viewer() { # OLD|NEW THEME SIZE ARGS...
     chmod 600 "$vh/ev/settings.json"
     case $which in
     old) binary=$OLD_BIN ;;
-    new) binary=$BIN/ev-desk ;;
+    new) binary=$BIN/ev-view ;;
     esac
     EV_STATE=$STATE EV_HOME=$vh/ev CODEX_HOME=$W/codex HOME=$vh/h \
         EV_VIEW_THEME=$theme EV_VIEW_SOUNDS=0 EV_VIEW_DICTATION=0 EV_DESK_WINDOW=$size EV_DESK_POSE=$pose \
@@ -553,7 +553,7 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
         echo "- session: \`${sid:-none}\`"
         echo "- window: $size points, scale 2 (captured $((${size%x*} * 2))x$((${size#*x} * 2)) pixels)"
         echo "- old viewer commit: \`$REFERENCE\` (ev-view, from docs/ev-desk/reference)"
-        echo "- new viewer commit: \`$REV\` (ev-desk, built from this checkout)"
+        echo "- new viewer commit: \`$REV\` (ev-view from crate ev-desk, built from this checkout)"
     } >>"$INDEX_BODY"
     for theme in ${themes//,/ }; do
         dir=$OUT/$id/$theme
@@ -570,7 +570,7 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
                 status="FAILED: window sizes differ (old $od, new $nd pixels)"
             else
                 "$TOOLS" pair "$dir/old.png" "$dir/new.png" "$dir/pair.png" \
-                    "OLD ev-view - $id - $theme" "NEW ev-desk - $id - $theme"
+                    "OLD ev-view (pinned) - $id - $theme" "NEW ev-view (ev-desk) - $id - $theme"
             fi
         fi
         [ "$status" = captured ] || FAILED=1
@@ -613,7 +613,7 @@ if [ "$MOTION" = 1 ] && [ ${#ONLY[@]} -eq 0 ]; then
         "$TOOLS" movie "$OUT/motion/new.mov" "${rate%.*}" "$frames"/*.png
         bytes=$(stat -f %z "$OUT/motion/new.mov")
         count=$(ls "$frames" | wc -l | tr -d ' ')
-        MOTION_NOTE="\`motion/new.mov\`: $count frames of the new viewer (\`ev-desk showcase --auto\`) captured by window id at $rate frames per second (asked for $M_FPS), $M_SECONDS s from ${M_SKIP} s after the window appeared, a resize to $M_RESIZE at ${M_RESIZE_AT} s and back; $bytes bytes"
+        MOTION_NOTE="\`motion/new.mov\`: $count frames of the new viewer (\`ev-view showcase --auto\`) captured by window id at $rate frames per second (asked for $M_FPS), $M_SECONDS s from ${M_SKIP} s after the window appeared, a resize to $M_RESIZE at ${M_RESIZE_AT} s and back; $bytes bytes"
         if [ "$bytes" -gt 8388608 ]; then
             MOTION_NOTE="$MOTION_NOTE (FAILED: over 8 MiB)"
             FAILED=1
