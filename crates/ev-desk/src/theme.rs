@@ -15,10 +15,19 @@ use ev_ui::{Theme, slot};
 pub mod slots {
     /// Faint ink: tool targets, the muted marks.
     pub const FAINT: u8 = 16;
-    /// A user message's tint.
-    pub const BUBBLE: u8 = 17;
-    /// Code and tool output blocks.
-    pub const CODE_BG: u8 = 18;
+    /// The quiet fill, the text color at 6 to 7 percent: one role for a
+    /// bubble, a code block, inline code, a hunk header and a hover.
+    pub const FILL_1: u8 = 40;
+    /// The fill of a selected row and of a hovered control: the text
+    /// color at 10 to 11 percent.
+    pub const FILL_2: u8 = 41;
+    /// The edge of an input and of the jump button: stronger than the
+    /// border.
+    pub const LINE_STRONG: u8 = 42;
+    /// A user message's tint: [`FILL_1`].
+    pub const BUBBLE: u8 = FILL_1;
+    /// Code and tool output blocks: [`FILL_1`].
+    pub const CODE_BG: u8 = FILL_1;
     /// A running turn.
     pub const RUNNING: u8 = 19;
     /// An approval waits.
@@ -30,7 +39,7 @@ pub mod slots {
     /// An idle session.
     pub const IDLE: u8 = 23;
     /// The session open in the active tab.
-    pub const SELECTED: u8 = 24;
+    pub const SELECTED: u8 = FILL_2;
     /// Links and the primary action.
     pub const LINK: u8 = 25;
     /// The text on the accent fill.
@@ -46,15 +55,14 @@ pub mod slots {
     /// The text on the attention blue (the notification count): white in
     /// both palettes.
     pub const ON_ATTENTION: u8 = 31;
-    /// The fill behind inline code: the text color at 7 percent.
-    pub const CODE_TINT: u8 = 32;
-    /// The ink of code in a block: the old `code`.
-    pub const CODE_TEXT: u8 = 33;
-    /// The fill of a diff's hunk header: the muted ink at 4 percent.
-    pub const HUNK: u8 = 34;
-    /// The hairline of the jump-to-latest button: the muted ink at 18
-    /// percent.
-    pub const JUMP_EDGE: u8 = 35;
+    /// The fill behind inline code: [`FILL_1`].
+    pub const CODE_TINT: u8 = FILL_1;
+    /// The ink of code in a block: the text ink.
+    pub const CODE_TEXT: u8 = ev_ui::slot::TEXT;
+    /// The fill of a diff's hunk header: [`FILL_1`].
+    pub const HUNK: u8 = FILL_1;
+    /// The hairline of the jump-to-latest button: [`LINE_STRONG`].
+    pub const JUMP_EDGE: u8 = LINE_STRONG;
     /// The words that changed in an added line: the added ink at 25
     /// percent, over the line's own tint.
     pub const ADDED_WORD: u8 = 36;
@@ -87,15 +95,15 @@ pub mod role {
     /// Floating surfaces and the composer's field only.
     pub const BG_RAISED: u8 = slot::RAISED;
     /// The quiet fill: a bubble, a code block, a hunk header, a hover.
-    pub const FILL_1: u8 = slots::BUBBLE;
+    pub const FILL_1: u8 = slots::FILL_1;
     /// The fill of a selected row and of a hovered control.
-    pub const FILL_2: u8 = slots::SELECTED;
+    pub const FILL_2: u8 = slots::FILL_2;
     /// The fill of a pressed control.
     pub const FILL_3: u8 = slot::PRESS;
     /// A separator and the edge of a floating surface.
     pub const LINE: u8 = slot::BORDER;
     /// The edge of an input.
-    pub const LINE_STRONG: u8 = slot::BORDER;
+    pub const LINE_STRONG: u8 = slots::LINE_STRONG;
     /// Primary ink.
     pub const TEXT: u8 = slot::TEXT;
     /// Second ink: anything a reader needs to read that is not primary.
@@ -138,7 +146,7 @@ pub mod role {
 }
 
 /// The colors of a palette: `(slot, 0xRRGGBBAA)`.
-fn colors(dark: bool) -> [(u8, u32); 17] {
+fn colors(dark: bool) -> [(u8, u32); 16] {
     use slot::{ACCENT, BACKGROUND, BORDER, FOCUS, HOVER, PRESS, RAISED, SURFACE, TEXT, TEXT_DIM};
     if dark {
         [
@@ -149,12 +157,11 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (TEXT_DIM, 0x9d99_90ff),
             (ACCENT, 0xdca5_5cff),
             (BORDER, 0x2f2d_2aff),
-            (HOVER, 0x3e3d_3a80),
-            (PRESS, 0xffff_ff26),
+            (HOVER, 0xe8e6_e112),
+            (PRESS, 0xe8e6_e129),
             (FOCUS, 0x4c8d_ffff),
             (slots::FAINT, 0x7a76_6fff),
-            (slots::BUBBLE, 0x2a29_27ff),
-            (slots::CODE_BG, 0x2c2a_28ff),
+            (slots::FILL_1, 0xe8e6_e112),
             (slots::RUNNING, 0x86c7_9aff),
             (slots::WAITING, 0xdca5_5cff),
             (slots::QUESTION, 0x4c8d_ffff),
@@ -169,12 +176,11 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (TEXT_DIM, 0x6b68_61ff),
             (ACCENT, 0x9a62_18ff),
             (BORDER, 0xe2df_d8ff),
-            (HOVER, 0xe1de_d780),
-            (PRESS, 0x0000_0026),
+            (HOVER, 0x2a29_260f),
+            (PRESS, 0x2a29_2626),
             (FOCUS, 0x3567_adff),
             (slots::FAINT, 0x8784_7cff),
-            (slots::BUBBLE, 0xeceb_e6ff),
-            (slots::CODE_BG, 0xecea_e4ff),
+            (slots::FILL_1, 0x2a29_260f),
             (slots::RUNNING, 0x287a_45ff),
             (slots::WAITING, 0x9a62_18ff),
             (slots::QUESTION, 0x2f6f_dfff),
@@ -184,11 +190,11 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 17] {
+fn more(dark: bool) -> [(u8, u32); 14] {
     if dark {
         [
             (slots::IDLE, 0x7a76_6fff),
-            (slots::SELECTED, 0x312f_2cff),
+            (slots::FILL_2, 0xe8e6_e11c),
             (slots::LINK, 0x8ab4_f8ff),
             (slots::ON_ACCENT, 0x1b1a_19ff),
             (slots::ADDED, 0x86c7_9a17),
@@ -196,10 +202,7 @@ fn more(dark: bool) -> [(u8, u32); 17] {
             (slots::MATCH, 0xdca5_5c59),
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
             (slots::ON_ATTENTION, 0xffff_ffff),
-            (slots::CODE_TINT, 0xe8e6_e112),
-            (slots::CODE_TEXT, 0xe2dd_d0ff),
-            (slots::HUNK, 0x9d99_900a),
-            (slots::JUMP_EDGE, 0x9d99_902e),
+            (slots::LINE_STRONG, 0x3d3b_37ff),
             (slots::ADDED_WORD, 0x86c7_9a40),
             (slots::REMOVED_WORD, 0xee8f_8640),
             (slots::MODEL, 0x5561_78ff),
@@ -208,7 +211,7 @@ fn more(dark: bool) -> [(u8, u32); 17] {
     } else {
         [
             (slots::IDLE, 0x8784_7cff),
-            (slots::SELECTED, 0xe2e0_d9ff),
+            (slots::FILL_2, 0x2a29_261a),
             (slots::LINK, 0x3567_adff),
             (slots::ON_ACCENT, 0xffff_ffff),
             (slots::ADDED, 0x287a_4517),
@@ -216,10 +219,7 @@ fn more(dark: bool) -> [(u8, u32); 17] {
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
             (slots::ON_ATTENTION, 0xffff_ffff),
-            (slots::CODE_TINT, 0x2a29_2612),
-            (slots::CODE_TEXT, 0x3634_30ff),
-            (slots::HUNK, 0x726f_680a),
-            (slots::JUMP_EDGE, 0x726f_682e),
+            (slots::LINE_STRONG, 0xd6d2_c9ff),
             (slots::ADDED_WORD, 0x287a_4540),
             (slots::REMOVED_WORD, 0xb843_3a40),
             (slots::MODEL, 0xa9b3_c6ff),
@@ -821,5 +821,31 @@ mod tests {
             }
         }
         assert!(misses.is_empty(), "{misses:#?}");
+    }
+
+    #[test]
+    fn the_duplicate_fills_are_one_role_that_is_the_text_at_an_alpha() {
+        for dark in [false, true] {
+            let p = palette(dark);
+            let text = p.get(PaletteIndex(role::TEXT));
+            let fill = |slot: u8| p.get(PaletteIndex(slot));
+            for slot in [slots::BUBBLE, slots::CODE_BG, slots::CODE_TINT, slots::HUNK] {
+                assert_eq!(slot, role::FILL_1);
+            }
+            assert_eq!(fill(slot::HOVER), fill(role::FILL_1), "hover is fill_1");
+            assert_eq!(fill(slot::PRESS), fill(role::FILL_3));
+            assert_eq!(slots::SELECTED, role::FILL_2);
+            assert_eq!(slots::CODE_TEXT, role::TEXT);
+            assert_eq!(slots::JUMP_EDGE, role::LINE_STRONG);
+            for (slot, lo, hi) in [
+                (role::FILL_1, 14, 20),
+                (role::FILL_2, 24, 32),
+                (role::FILL_3, 36, 44),
+            ] {
+                let f = fill(slot);
+                assert_eq!((f.r, f.g, f.b), (text.r, text.g, text.b), "{slot}");
+                assert!((lo..=hi).contains(&f.a), "{slot} alpha {}", f.a);
+            }
+        }
     }
 }
