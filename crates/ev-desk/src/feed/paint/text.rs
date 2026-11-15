@@ -14,13 +14,7 @@
 //! the language label and rounded top corners, the last the rounded
 //! bottom), and the blocks of a user's message share one bubble.
 //!
-//! **Tables.** Rows are prepared one at a time, and the model carries a
-//! row's cells but no column widths, so the columns of one table cannot
-//! be measured together. Every column gets an equal share of the width,
-//! which aligns the rows of one table with each other whatever they hold.
-//! A model that carried widths computed off-thread (the longest cell of
-//! each column, over the whole table) would let narrow columns shrink;
-//! this is a gap, reported with the task.
+//! **Tables.** A table row is painted by `table.rs`.
 
 use std::ops::Range;
 
@@ -28,12 +22,12 @@ use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect};
 use ev_draw::text::{Align as TextAlign, StyleRun, TextStyle};
 use ev_live::RowBody;
-use ev_live::row::model::{Align, BlockKind, Role, Span, SpanStyle, TextBlock};
+use ev_live::row::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
 use super::message::lines_end;
-use super::visual;
 use super::{Canvas, LABEL, lined, lines_guess, tint};
+use super::{table, visual};
 use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
@@ -123,7 +117,7 @@ pub fn runs(
 
 /// Puts the bytes `range` of `block`'s text at `at`, wrapped to `wrap`,
 /// with a hit region over each link; returns the height.
-fn inline(
+pub(super) fn inline(
     c: &mut Canvas,
     block: &TextBlock,
     base: TextStyle,
@@ -219,17 +213,7 @@ pub fn estimate(
         BlockKind::Quote { level } => {
             4.0 + lines_guess(&b.text, w - f32::from(*level) * 14.0, per) * line
         }
-        BlockKind::TableRow { cells, .. } => {
-            let cols = cells.len().max(1) as f32;
-            let widest = cells
-                .iter()
-                .map(|r| (r.end - r.start) as f32)
-                .fold(0.0, f32::max);
-            10.0 + ((widest * per) / (w / cols - 16.0).max(20.0))
-                .ceil()
-                .max(1.0)
-                * line
-        }
+        BlockKind::TableRow { cells, .. } => table::estimate(cells, w, per, line),
         BlockKind::Rule => 18.0,
         BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line + 8.0,
         BlockKind::Diagram { .. } if row.source() => {
@@ -330,7 +314,13 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             cells,
             aligns,
             ..
-        } => table_row(c, b, base, (*header, cells, aligns), &mut body),
+        } => table::row(
+            c,
+            b,
+            base,
+            (*header, cells, aligns),
+            (body.x, body.w, body.y),
+        ),
         BlockKind::Rule => rule(c, &body),
         BlockKind::Image { .. } => image(c, b, &body),
         BlockKind::Diagram { .. } => visual::mermaid(c, b, (body.x, body.y, body.w)),
@@ -518,48 +508,6 @@ fn quote(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut B
         let rect = Rect::new(body.x + f32::from(n) * 14.0, body.y, 3.0, height);
         c.quad(rect, slots::FAINT, 1.5);
     }
-    height
-}
-
-fn table_row(
-    c: &mut Canvas,
-    b: &TextBlock,
-    base: TextStyle,
-    (header, cells, aligns): (bool, &[Range<u32>], &[Align]),
-    body: &mut Body,
-) -> f32 {
-    let st = c.st;
-    let cols = cells.len().max(1);
-    let share = body.w / cols as f32;
-    let style = if header {
-        TextStyle {
-            font: st.fonts.bold,
-            ..base
-        }
-    } else {
-        base
-    };
-    let inner = (share - 16.0).max(20.0);
-    let top = 5.0;
-    let mut tallest = base.line_height;
-    for (n, cell) in cells.iter().enumerate() {
-        let range = (cell.start as usize).min(b.text.len())..(cell.end as usize).min(b.text.len());
-        let align = match aligns.get(n).copied().unwrap_or(Align::None) {
-            Align::Right => TextAlign::End,
-            Align::Center => TextAlign::Center,
-            Align::None | Align::Left => TextAlign::Start,
-        };
-        let at = Point::new(body.x + share * n as f32 + 8.0, body.y + top);
-        let h = inline(c, b, style, range, at, inner, align);
-        tallest = tallest.max(h);
-    }
-    let height = top + tallest + 5.0;
-    let slot = if header { slot::TEXT_DIM } else { slot::BORDER };
-    c.quad(
-        Rect::new(body.x, body.y + height - 1.0, body.w, 1.0),
-        slot,
-        0.0,
-    );
     height
 }
 
