@@ -1740,6 +1740,7 @@ dependencies = [
  "chrono",
  "ev-client",
  "ev-draw",
+ "ev-fonts",
  "ev-gauge",
  "ev-host",
  "ev-live",

@@ -4,7 +4,8 @@
 //! text is shaped again (rule 3 of the design).
 //!
 //! The colors follow the product (`ev-view-ui`'s warm palettes); the type
-//! uses the system fonts because the new stack shapes with CoreText.
+//! is the old viewer's IBM Plex Sans and Mono, which the window registers
+//! with the CoreText shaper; a shaper without them draws the system fonts.
 
 use ev_draw::color::{Paint, Palette, PaletteIndex, Rgba};
 use ev_draw::text::{FontId, Shaper, TextStyle};
@@ -157,6 +158,23 @@ impl Palettes {
     }
 }
 
+/// The sans family the old viewer draws with.
+pub const SANS: &str = ev_fonts::SANS;
+/// The monospace family the old viewer draws code with.
+pub const MONO_FAMILY: &str = ev_fonts::MONO;
+
+/// The monospace font at a weight: Plex Mono when the shaper has it, the
+/// system monospace otherwise (a shaper answers an unknown family with its
+/// system font, which is not monospace).
+fn mono_font(shaper: &dyn Shaper, weight: u16) -> FontId {
+    let plex = shaper.font(MONO_FAMILY, weight, false);
+    if plex == shaper.font("system-ui", weight, false) {
+        shaper.font("ui-monospace", weight, false)
+    } else {
+        plex
+    }
+}
+
 /// The toolkit's theme with the window's palette and sizes.
 pub fn make_theme(shaper: &dyn Shaper, dark: bool) -> Theme {
     let mut theme = if dark {
@@ -165,8 +183,8 @@ pub fn make_theme(shaper: &dyn Shaper, dark: bool) -> Theme {
         Theme::light(shaper)
     };
     theme.palette = palette(dark);
-    let regular = shaper.font("system-ui", 400, false);
-    let semibold = shaper.font("system-ui", 600, false);
+    let regular = shaper.font(SANS, 400, false);
+    let semibold = shaper.font(SANS, 600, false);
     theme.body = TextStyle {
         font: regular,
         size: TEXT,
@@ -333,10 +351,10 @@ pub struct Styles {
 impl Styles {
     /// Styles for the fonts of `shaper`.
     pub fn new(shaper: &dyn Shaper) -> Styles {
-        let regular = shaper.font("system-ui", 400, false);
-        let semibold = shaper.font("system-ui", 600, false);
-        let medium = shaper.font("system-ui", 500, false);
-        let mono = shaper.font("ui-monospace", 400, false);
+        let regular = shaper.font(SANS, 400, false);
+        let semibold = shaper.font(SANS, 600, false);
+        let medium = shaper.font(SANS, 500, false);
+        let mono = mono_font(shaper, 400);
         let style = |font, size: f32, line: f32, slot: u8| TextStyle {
             font,
             size,
@@ -350,10 +368,10 @@ impl Styles {
             fonts: Fonts {
                 regular,
                 bold: semibold,
-                italic: shaper.font("system-ui", 400, true),
-                bold_italic: shaper.font("system-ui", 600, true),
+                italic: shaper.font(SANS, 400, true),
+                bold_italic: shaper.font(SANS, 600, true),
                 mono,
-                mono_bold: shaper.font("ui-monospace", 600, false),
+                mono_bold: mono_font(shaper, 600),
             },
             body: style(regular, TEXT, TEXT_LINE, slot::TEXT),
             bold: style(semibold, TEXT, TEXT_LINE, slot::TEXT),
@@ -383,6 +401,49 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_styles_ask_for_plex_once_it_is_registered() {
+        use ev_draw::text::CoreTextShaper;
+        let bare = CoreTextShaper::new();
+        let styles = Styles::new(&bare);
+        // without Plex a request falls back: sans to the system font, and
+        // code to the system monospace, not to a proportional font
+        assert_eq!(styles.fonts.regular, bare.font("system-ui", 400, false));
+        assert_eq!(styles.fonts.mono, bare.font("ui-monospace", 400, false));
+
+        let shaper = CoreTextShaper::new();
+        for font in ev_fonts::all() {
+            shaper.register(font.data).unwrap();
+        }
+        let styles = Styles::new(&shaper);
+        let system = shaper.font("system-ui", 400, false);
+        let fonts = styles.fonts;
+        assert_eq!(fonts.regular, shaper.font(SANS, 400, false));
+        for font in [
+            fonts.regular,
+            fonts.bold,
+            fonts.italic,
+            fonts.mono,
+            fonts.mono_bold,
+        ] {
+            assert_ne!(font, system);
+        }
+        let distinct = [
+            fonts.regular,
+            fonts.bold,
+            fonts.italic,
+            fonts.mono,
+            fonts.mono_bold,
+        ];
+        for (n, a) in distinct.iter().enumerate() {
+            assert!(distinct[n + 1..].iter().all(|b| a != b), "{distinct:?}");
+        }
+        assert_eq!(fonts.mono, shaper.font(MONO_FAMILY, 400, false));
+        assert_eq!(styles.row_title_new.font, shaper.font(SANS, 500, false));
+        assert_eq!(make_theme(&shaper, false).body.font, fonts.regular);
+    }
 
     #[test]
     fn the_palettes_fill_every_slot_the_window_uses() {

@@ -38,7 +38,11 @@ fn options() -> WindowOptions {
 /// steers it (the scripted run), `sink` receives its screenshots.
 pub fn run(setup: Setup, script: Option<Box<dyn Script>>, sink: Option<Sink>) -> ! {
     let forced = setup.forced_dark;
-    ev_ui::run(
+    // the shaper registers the faces before the desk or the theme asks
+    // for a font
+    let fonts = ev_fonts::all().iter().map(|font| font.data).collect();
+    ev_ui::run_with_fonts(
+        fonts,
         move |cx| {
             let mut desk = Desk::new(cx, setup);
             if let Some(script) = script {
