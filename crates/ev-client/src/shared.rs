@@ -457,6 +457,18 @@ impl Transport {
         self.get_json("/v1/models").await
     }
 
+    /// Starts a session, or answers the one with the same id, as
+    /// [`Client::create`] does: the same checks of the request and of a
+    /// General session's answer, without blocking a thread.
+    pub async fn create(&self, request: &crate::Create) -> Result<SessionInfo, Error> {
+        crate::check_create(request)?;
+        let info: SessionInfo = self
+            .send_json(reqwest::Method::POST, SESSIONS, request)
+            .await?;
+        crate::check_created(request, &info)?;
+        Ok(info)
+    }
+
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.post(session, &encode(&interrupt(turn))?).await
