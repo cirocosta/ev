@@ -34,6 +34,10 @@ fn quoted(text: &str) -> String {
     format!("\u{201c}{head}{more}\u{201d}")
 }
 
+/// What the editor says when a save's outcome was dropped unread.
+const UNKNOWN: &str = "The result of the save is unknown. Your text is kept; \
+                       saving again writes the same text.";
+
 impl Desk {
     /// Applies what the tab reported for the session `key`.
     pub(crate) fn details_out(&mut self, ui: &mut Ui, key: &SessionKey, out: &mut Out) {
@@ -250,10 +254,16 @@ impl Desk {
                 (Fate::Failed(error), None) => {
                     told.push(format!("Could not save {}: {error}", quoted(&save.sent)));
                 }
-                // not told yet
-                (Fate::Unknown, _) => return false,
+                (Fate::Unknown, Some(edit)) => {
+                    edit.saving = false;
+                    edit.error = Some(UNKNOWN.to_owned());
+                }
+                (Fate::Unknown, None) => told.push(UNKNOWN.to_owned()),
             }
-            hub.acknowledge(&save.key, save.request);
+            // an outcome dropped unread is not there to acknowledge
+            if fate != Fate::Unknown {
+                hub.acknowledge(&save.key, save.request);
+            }
             false
         });
         for line in told {

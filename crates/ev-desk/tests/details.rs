@@ -300,3 +300,43 @@ fn text_typed_while_a_remember_is_out_survives_its_acceptance() {
         bus.facts() == ["fact A", "fact A!"]
     });
 }
+#[test]
+fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    retitle(&mut rig, "Draft");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    // 64 later commands finish before the window looks: the hub drops
+    // the save's outcome unread
+    for _ in 0..64 {
+        rig.desk().hub().request(
+            &session(),
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+    bus.hold(false);
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&session()) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!labelled(&rig, "Saving"), "saving ended");
+    assert!(labelled(&rig, HINT), "the editor is open");
+    assert!(
+        says(&rig, "result of the save is unknown"),
+        "the editor says the result is unknown"
+    );
+    // saving again is possible and sets the same text
+    rig.enter(false);
+    rig.settle("the second save arrives", |_| {
+        metas(&bus).last().is_some_and(|t| t == "Draft") && metas(&bus).len() == 2
+    });
+}
