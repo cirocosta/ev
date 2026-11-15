@@ -83,7 +83,7 @@ impl Desk {
             self.open_session(&session);
         }
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         // one page covers the session: a terminal replaces a file
         self.views.show_term(serial);
         // the focus is saved with the tabs, also when the session was

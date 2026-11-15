@@ -101,7 +101,7 @@ impl Desk {
         self.reveal(key);
         self.open_tab(key);
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         self.tabs_changed();
     }
 
@@ -230,7 +230,7 @@ impl Desk {
     pub fn activate_tab(&mut self, index: usize) {
         self.tabs.activate(index);
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         self.tabs_changed();
     }
 
@@ -460,7 +460,7 @@ impl Desk {
 
     pub(crate) fn activate_current(&mut self) {
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         self.tabs_changed();
     }
 

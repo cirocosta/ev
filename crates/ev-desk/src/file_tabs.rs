@@ -300,7 +300,7 @@ impl Desk {
             return;
         };
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         if let Some(at) = self.tabs.find(&owner) {
             self.tabs.activate(at);
         }

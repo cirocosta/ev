@@ -144,7 +144,21 @@ impl Desk {
         self.settings_open = false;
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {
-            self.start = Some(Start::new(kind));
+            self.drop_start();
+            let mut page = Start::new(kind);
+            // what was typed and not sent when a page was put away
+            let kept = match kind {
+                Kind::Home => &self.start_kept.0,
+                Kind::Directory => &self.start_kept.1,
+            };
+            if !kept.is_empty() {
+                let field = match kind {
+                    Kind::Home => &mut page.message,
+                    Kind::Directory => &mut page.path,
+                };
+                field.set_text(kept);
+            }
+            self.start = Some(page);
         } else if let Some(start) = &mut self.start {
             start.focus = true;
         }
@@ -153,8 +167,29 @@ impl Desk {
 
     /// Puts the page away: the conversation shows again.
     pub(crate) fn close_start(&mut self) {
-        if self.start.take().is_some() {
+        if self.start.is_some() {
+            self.drop_start();
             self.leave_page();
+        }
+    }
+
+    /// Takes the page away, keeping the words typed on it until they are
+    /// sent or cleared: the page that opens next has them. A page that is
+    /// waiting on the server was sent, so it keeps nothing.
+    pub(crate) fn drop_start(&mut self) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        self.keep_start_text(&start);
+    }
+
+    fn keep_start_text(&mut self, start: &Start) {
+        if start.prep.is_some() {
+            return;
+        }
+        match start.kind {
+            Kind::Home => start.message.text().clone_into(&mut self.start_kept.0),
+            Kind::Directory => start.path.text().clone_into(&mut self.start_kept.1),
         }
     }
 
@@ -264,6 +299,11 @@ impl Desk {
             first,
         };
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
+        // sent: nothing is kept for the next page
+        match kind {
+            Kind::Home => self.start_kept.0.clear(),
+            Kind::Directory => self.start_kept.1.clear(),
+        }
         let start = self.start.get_or_insert_with(|| Start::new(kind));
         // what was typed in the box is the first message already
         start.message = TextFieldState::new();
@@ -417,6 +457,8 @@ impl Desk {
         if keep {
             self.start = Some(start);
         } else {
+            // Escape in the page's own field: it goes, its words stay
+            self.keep_start_text(&start);
             self.leave_page();
         }
     }

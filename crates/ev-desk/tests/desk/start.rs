@@ -252,3 +252,36 @@ fn a_new_session_runs_on_the_machine_the_sidebar_filters_to() {
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     assert_eq!(created(&ledger)[0].0, "beta");
 }
+
+#[test]
+fn what_was_typed_on_home_survives_closing_the_page() {
+    let (mut rig, ledger) = rig();
+    rig.click_label("More");
+    rig.click_label("New in directory\u{2026}");
+    rig.click_label("Start without a project");
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
+    let key = rig.desk().active_key().cloned().expect("a tab");
+    rig.cmd('n', code::N);
+    assert_eq!(page(&mut rig), Some("home"));
+    rig.type_text("half a thought");
+    // Escape closes the page, and so does opening a conversation
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(page(&mut rig), None);
+    rig.desk().open_session(&key);
+    rig.pump();
+    rig.cmd('n', code::N);
+    rig.pump();
+    // the words are in the box: sending it sends them
+    rig.enter(false);
+    rig.settle("the second session is asked for", |_| {
+        created(&ledger).len() == 2
+    });
+    rig.settle("the first message is sent", |_| {
+        ledger
+            .sent
+            .lock()
+            .expect("sent")
+            .iter()
+            .any(|(_, c)| matches!(c, Command::Submit { text, .. } if text == "half a thought"))
+    });
+}

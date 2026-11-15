@@ -228,6 +228,9 @@ pub struct Desk {
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
     pub(crate) projects_taken: u64,
+    /// What was typed on Home and on the directory page when the page was
+    /// put away, for the page that opens next.
+    pub(crate) start_kept: (String, String),
     /// Views of a kind this version does not know, read from the records
     /// and written back as they were.
     pub(crate) unknown_views: Vec<crate::record::workbench::OpenView>,
@@ -496,6 +499,7 @@ impl Desk {
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
+            start_kept: (String::new(), String::new()),
             unknown_views: Vec::new(),
             strip_widths: crate::chrome::titlebar::Widths::default(),
             icons: Icons::new(cx.atlas.clone()),

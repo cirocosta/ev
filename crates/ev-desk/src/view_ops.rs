@@ -118,7 +118,7 @@ impl Desk {
             Body::Files(_) | Body::Details | Body::Prompt(_) => {}
         }
         self.settings_open = false;
-        self.start = None;
+        self.drop_start();
         // the header, the watches and the sync follow the owner
         if let Some(at) = self.tabs.find(&owner) {
             self.tabs.activate(at);
