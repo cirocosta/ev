@@ -98,8 +98,6 @@ fn a_command_whose_feature_is_not_built_says_so() {
     rig.ready();
     rig.key(Key::char('c'), shift(), code::C);
     assert_eq!(rig.desk().notice(), Some("Toggle Changes is not built yet"));
-    rig.cmd('t', code::T);
-    assert_eq!(rig.desk().notice(), Some("New Terminal is not built yet"));
     rig.key(
         Key::Left,
         Modifiers::META | Modifiers::ALT | Modifiers::SHIFT,

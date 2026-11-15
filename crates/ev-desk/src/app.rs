@@ -98,6 +98,9 @@ pub struct Setup {
     /// store, which the window's renderer is attached to; a test gives its
     /// own and attaches its own renderer.
     pub images: Option<ImageStore>,
+    /// Where terminals come from. Without one a terminal tab opens as
+    /// lost, with the reason.
+    pub terminals: Option<Arc<dyn ev_live::TerminalSource>>,
 }
 
 impl Setup {
@@ -118,6 +121,7 @@ impl Setup {
             open: Vec::new(),
             pane_open: false,
             images: None,
+            terminals: None,
         }
     }
 }
@@ -173,6 +177,10 @@ pub struct Desk {
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
+    /// The terminal tabs, listed after the session tabs.
+    pub(crate) terms: crate::term_tabs::TermTabs,
+    /// Where the hub gets terminals, kept for a restarted data plane.
+    pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
     pub(crate) sidebar: Sidebar,
     pub(crate) sidebar_open: bool,
     pub(crate) sidebar_width: f32,
@@ -436,10 +444,14 @@ impl Desk {
             open,
             pane_open,
             images,
+            terminals,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
         let wiring = Wiring::new(source, cx.waker.clone(), config.clone());
+        if let Some(terminals) = &terminals {
+            wiring.hub().set_terminal_source(Arc::clone(terminals));
+        }
         let pictures = Arc::new(Pictures::new(store_of(cx, images), fetch_of(&wiring)));
         pictures.set_dark(dark);
         let inbox = inbox_of(cx, owner.as_mut());
@@ -452,6 +464,8 @@ impl Desk {
             inbox,
             notices,
             tabs: Tabs::default(),
+            terms: crate::term_tabs::TermTabs::default(),
+            terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
             sidebar_width: restored.sidebar_width,
@@ -605,6 +619,7 @@ impl Desk {
     /// Switches the palette, and nothing else, in the frame being built.
     pub fn set_dark(&mut self, ui: &mut Ui, dark: bool) {
         self.dark = dark;
+        self.terms.set_dark(dark);
         ui.set_palette(self.palettes.get(dark).clone());
         // diagrams draw in the colors of the theme: their rows prepare
         // again, and the other theme's tiles stay until the new ones are
@@ -620,6 +635,11 @@ impl Desk {
     /// Whether the dark palette is in use.
     pub fn dark(&self) -> bool {
         self.dark
+    }
+
+    /// The terminal tabs.
+    pub fn terms(&self) -> &crate::term_tabs::TermTabs {
+        &self.terms
     }
 
     /// The tabs.
@@ -780,7 +800,11 @@ impl Desk {
                 tab.data.release(self.wiring.hub());
             }
         }
+        self.terms.detach_all();
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
+        if let Some(terminals) = &self.terminal_source {
+            self.wiring.hub().set_terminal_source(Arc::clone(terminals));
+        }
         self.notices = crate::inbox::Notices::new(self.wiring.hub());
         self.pictures.set_fetch(fetch_of(&self.wiring));
         self.preview = None;
@@ -866,6 +890,7 @@ impl Desk {
             self.remember_folds();
         }
         self.sync_watches();
+        self.sync_terminals();
         if let Some(tab) = self.tabs.active_tab() {
             let print = (tab.serial, tab.data.seen());
             if self.header_for != Some(print) {
@@ -1069,6 +1094,8 @@ impl Desk {
                 TabAction::Close(at) => self.close_tab(at),
                 TabAction::ActivateFile(serial) => self.show_file(serial),
                 TabAction::CloseFile(serial) => self.close_file(serial),
+                TabAction::ActivateTerm(serial) => self.show_terminal(serial),
+                TabAction::CloseTerm(serial) => self.close_terminal(serial),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
             }
         }
@@ -1332,6 +1359,7 @@ impl App for Desk {
             .values()
             .any(crate::chrome::details::Details::answers_waiting);
         frame |= self.file_wants_frame();
+        frame |= self.terms.wants_frame();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {
@@ -1378,7 +1406,11 @@ impl App for Desk {
                 }
             }
             Event::Key(key) => {
-                if let Some(action) = self.keys.action(key, Focus::default()) {
+                let focus = Focus {
+                    composer: false,
+                    terminal: self.terms.grid_focused(),
+                };
+                if let Some(action) = self.keys.action(key, focus) {
                     self.run(action);
                     if self.quit_requested {
                         cx.host().quit();

@@ -220,7 +220,9 @@ impl Desk {
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
         // a session tab is on screen from here on, unless the caller shows a file
+        // or a terminal
         self.file_tabs.shown = None;
+        self.terms.shown = None;
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
@@ -240,6 +242,7 @@ impl Desk {
             tab.data
                 .set_watched(shown == Some(at) || tab.data.untitled());
         }
+        self.terms.sync_watches();
     }
 
     /// The tab whose feed is on screen: the active one, unless the
@@ -256,6 +259,8 @@ impl Desk {
             Action::CloseTab => {
                 if let Some(serial) = self.file_tabs.shown {
                     self.close_file(serial);
+                } else if let Some(serial) = self.terms.shown {
+                    self.close_terminal(serial);
                 } else if let Some(at) = self.tabs.active() {
                     self.close_tab(at);
                 }
@@ -295,6 +300,8 @@ impl Desk {
                 }
             }
             Action::Search => self.start_search(),
+            Action::OpenTerminal => self.open_terminal(),
+            Action::NewTerminal => self.new_terminal(),
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Unbuilt(id) => {

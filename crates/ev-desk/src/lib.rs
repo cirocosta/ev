@@ -52,6 +52,8 @@ pub mod sidebar;
 pub mod slash;
 mod slash_ops;
 mod start;
+mod term_ops;
+pub mod term_tabs;
 /// The words of the pages that start a session.
 pub mod start_words {
     pub use crate::start::BAD_PATH;

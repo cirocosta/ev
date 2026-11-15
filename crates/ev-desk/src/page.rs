@@ -433,7 +433,7 @@ impl Desk {
         }
         let window = ui.input().size;
         let machine = self.only_machine();
-        let strip = shows_strip(self.tabs.len() + self.file_tabs.len());
+        let strip = shows_strip(self.tabs.len() + self.file_tabs.len() + self.terms.len());
         self.retain_file_tabs(ui);
         ui.container(Id::new("main"), &style, |ui| {
             let facts = facts!(self);
@@ -452,7 +452,10 @@ impl Desk {
                 self.declare_start(ui);
                 return;
             }
-            if self.tabs.active().is_none() && self.file_tabs.shown.is_none() {
+            if self.tabs.active().is_none()
+                && self.file_tabs.shown.is_none()
+                && self.terms.shown.is_none()
+            {
                 if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
                     // a window with nothing to open starts on Home
                     self.open_home();
@@ -478,12 +481,15 @@ impl Desk {
                     &self.styles,
                     &self.tabs,
                     &self.file_tabs,
+                    &self.terms,
                     &mut self.marks,
                     &mut self.actions,
                 );
             }
             if self.file_tabs.shown.is_some() {
                 self.file_page(ui);
+            } else if self.terms.shown.is_some() {
+                self.term_page(ui);
             } else {
                 self.feed_page(ui);
             }
@@ -656,6 +662,8 @@ impl Desk {
         self.paint_marks(cx);
         if !self.covered() && self.paint_file(cx) {
             // a file is on screen, not the feed
+        } else if !self.covered() && self.terms.paint(cx) {
+            // a terminal is on screen, not the feed
         } else if !self.covered()
             && let Some(tab) = self.tabs.active_tab_mut()
         {

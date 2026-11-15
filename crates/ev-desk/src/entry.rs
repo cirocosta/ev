@@ -130,8 +130,11 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
 
     let paths = env.paths();
     let client = ev_client::new_client_id("ev-desk");
-    let source = ClientSource::new(ClientConfig::new(client.clone()).socket(paths.socket.clone()));
+    let config = ClientConfig::new(client.clone()).socket(paths.socket.clone());
+    let terminals = ev_live::ClientTerminals::new(&config);
+    let source = ClientSource::new(config);
     let mut setup = Setup::new(Arc::new(source));
+    setup.terminals = Some(Arc::new(terminals));
     setup.config = Config {
         client: client.into(),
         ..Config::default()

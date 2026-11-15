@@ -59,6 +59,10 @@ pub enum Action {
     FocusComposer,
     /// Search the conversation.
     Search,
+    /// Show the session's terminal, or start one.
+    OpenTerminal,
+    /// Start another terminal for the session.
+    NewTerminal,
     /// A catalog command whose feature the window does not have yet,
     /// by its ID: it says so in the status bar.
     Unbuilt(&'static str),
@@ -113,8 +117,8 @@ const COMMANDS: [(&str, Action); 33] = [
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
     ("app.changes", Action::Unbuilt("app.changes")),
-    ("app.terminal", Action::Unbuilt("app.terminal")),
-    ("app.new_terminal", Action::Unbuilt("app.new_terminal")),
+    ("app.terminal", Action::OpenTerminal),
+    ("app.new_terminal", Action::NewTerminal),
     ("app.inspector", Action::ToggleInspector),
     ("app.voice", Action::Unbuilt("app.voice")),
     ("app.file_preview", Action::ToggleFilePreview),

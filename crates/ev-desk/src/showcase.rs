@@ -53,6 +53,8 @@ pub fn setup(params: Params, follows_count: usize) -> (Setup, Arc<Firehose>) {
         ..Config::default()
     };
     setup.firehose = Some(Arc::clone(&firehose));
+    // the shells of the showcase are scripted, never real
+    setup.terminals = Some(ev_live::SyntheticTerminals::new());
     setup.clock = clock();
     setup.launch = Launch::Activate;
     setup.open = follows(&firehose, follows_count);

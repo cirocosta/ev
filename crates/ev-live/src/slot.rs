@@ -143,6 +143,11 @@ impl<T> Slot<T> {
         }
     }
 
+    /// Whether the UI watches the slot: only a watched slot wakes it.
+    pub fn is_watched(&self) -> bool {
+        self.inner.watched.load(Ordering::Acquire)
+    }
+
     /// The UI registers interest: only watched slots wake it. Watching
     /// wakes once, because a publish that ran before the registration
     /// woke nobody: the UI reads the slot after that wake and sees it.

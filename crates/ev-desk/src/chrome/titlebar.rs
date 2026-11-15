@@ -22,6 +22,7 @@ use crate::feed::FeedTab;
 use crate::file_tabs::FileTabs;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
+use crate::term_tabs::TermTabs;
 use crate::theme::{Styles, size, slots};
 
 /// What the user did in the strip.
@@ -35,6 +36,10 @@ pub enum TabAction {
     ActivateFile(u64),
     /// Close the file tab with this serial.
     CloseFile(u64),
+    /// Show the terminal tab with this serial.
+    ActivateTerm(u64),
+    /// Close the terminal tab with this serial.
+    CloseTerm(u64),
     /// Show or hide the sidebar.
     ToggleSidebar,
 }
@@ -45,12 +50,14 @@ pub fn shows_strip(tabs: usize) -> bool {
     tabs > 1
 }
 
-/// Declares the strip: the session tabs, then the file tabs.
+/// Declares the strip: the session tabs, then the file tabs, then the
+/// terminal tabs.
 pub fn tab_bar(
     ui: &mut Ui,
     styles: &Styles,
     tabs: &Tabs<FeedTab>,
     files: &FileTabs,
+    terms: &TermTabs,
     marks: &mut Vec<Mark>,
     out: &mut Vec<TabAction>,
 ) {
@@ -61,8 +68,11 @@ pub fn tab_bar(
         .padding(Edges::xy(8.0, 0.0))
         .gap(4.0)
         .align(Align::Start, Align::Center);
-    // a file on screen is the selected tab, not the session under it
-    let active = tabs.active().filter(|_| files.shown.is_none());
+    // a file or a terminal on screen is the selected tab, not the session
+    // under it
+    let active = tabs
+        .active()
+        .filter(|_| files.shown.is_none() && terms.shown.is_none());
     ui.container(Id::new("tabs"), &bar, |ui| {
         for (index, tab) in tabs.iter().enumerate() {
             let one = One {
@@ -87,6 +97,17 @@ pub fn tab_bar(
                 selected: files.shown == Some(tab.serial),
                 activate: TabAction::ActivateFile(tab.serial),
                 close: TabAction::CloseFile(tab.serial),
+            };
+            one_tab(ui, styles, marks, out, &one);
+        }
+        for tab in terms.iter() {
+            let one = One {
+                id: Id::new("term-tab").with(tab.serial),
+                label: tab.label(),
+                dot: slots::IDLE,
+                selected: terms.shown == Some(tab.serial),
+                activate: TabAction::ActivateTerm(tab.serial),
+                close: TabAction::CloseTerm(tab.serial),
             };
             one_tab(ui, styles, marks, out, &one);
         }

@@ -1,0 +1,122 @@
+//! What the window does with terminal tabs: open one, show one, close
+//! one, and follow what the data plane reports of them. The tabs
+//! themselves are in [`term_tabs`](crate::term_tabs).
+
+use ev_live::SessionKey;
+use ev_ui::Ui;
+
+use crate::app::Desk;
+
+impl Desk {
+    /// The session a new terminal belongs to: the one on screen.
+    fn terminal_owner(&mut self) -> Option<SessionKey> {
+        let owner = self.tabs.active_tab().map(|tab| tab.key.clone());
+        if owner.is_none() {
+            self.notify(
+                "No session open: open a session first, a terminal starts in its column".to_owned(),
+            );
+        }
+        owner
+    }
+
+    /// Open Terminal: shows the live terminal of the session on screen,
+    /// or starts one when it has none.
+    pub(crate) fn open_terminal(&mut self) {
+        let Some(owner) = self.terminal_owner() else {
+            return;
+        };
+        // a terminal that cannot take input is not the one to show
+        let live = self
+            .terms
+            .of(&owner)
+            .find(|tab| tab.snapshot().status.is_live())
+            .map(|tab| tab.serial);
+        match live {
+            Some(serial) => self.show_terminal(serial),
+            None => self.start_terminal(&owner),
+        }
+    }
+
+    /// New Terminal: another shell for the session on screen.
+    pub(crate) fn new_terminal(&mut self) {
+        if let Some(owner) = self.terminal_owner() {
+            self.start_terminal(&owner);
+        }
+    }
+
+    fn start_terminal(&mut self, owner: &SessionKey) {
+        let closed = self
+            .sidebar
+            .snapshot()
+            .session(owner)
+            .is_some_and(|summary| summary.status == ev_live::SessionStatus::Closed);
+        if closed {
+            self.notify("A closed session takes no new terminal".to_owned());
+            return;
+        }
+        let serial = self
+            .terms
+            .open(self.wiring.hub(), &self.cx, owner, None, self.dark);
+        self.show_terminal(serial);
+        self.terminals_changed();
+    }
+
+    /// Shows the terminal tab `serial` over its session and gives it the
+    /// keyboard.
+    pub fn show_terminal(&mut self, serial: u64) {
+        let Some(session) = self.terms.get(serial).map(|tab| tab.session.clone()) else {
+            return;
+        };
+        // its session is the tab under it; the bookkeeping of a changed
+        // tab (history, header) runs for it, and then the terminal covers
+        if self.tabs.active_tab().map(|tab| &tab.key) != Some(&session) {
+            self.open_session(&session);
+        }
+        self.settings_open = false;
+        self.start = None;
+        // one page covers the session: a terminal replaces a file
+        self.file_tabs.shown = None;
+        self.terms.show(serial);
+        self.sync_watches();
+        self.again = true;
+    }
+
+    /// Closes the terminal tab `serial`: it goes at once and the shell
+    /// ends in the background.
+    pub fn close_terminal(&mut self, serial: u64) {
+        self.terms.close(serial);
+        self.terminals_changed();
+        self.sync_watches();
+        self.again = true;
+    }
+
+    /// The terminals changed in a way the records keep.
+    pub(crate) fn terminals_changed(&mut self) {
+        self.tabs_dirty = true;
+        self.again = true;
+    }
+
+    /// Takes what the data plane published of the terminals, once a
+    /// frame, and says what needs saying.
+    pub(crate) fn sync_terminals(&mut self) {
+        let changed = self.terms.sync();
+        for (id, why) in changed.uncertain {
+            self.notify(format!(
+                "Terminal close uncertain: {id}: {why}; the tab was restored in the background. Close it again to retry."
+            ));
+        }
+        if changed.ids {
+            self.terminals_changed();
+        }
+        self.terms.sync_watches();
+    }
+
+    /// Declares the page of the terminal on screen.
+    pub(crate) fn term_page(&mut self, ui: &mut Ui) {
+        let page = self.terms.declare(ui, &self.styles);
+        if page.reconnect {
+            self.terms.reconnect();
+            self.again = true;
+        }
+    }
+}
