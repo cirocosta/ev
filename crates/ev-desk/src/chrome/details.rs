@@ -162,9 +162,7 @@ impl Details {
             return;
         }
         let cwd = dir
-            .rows
-            .iter()
-            .find(|s| s.key == *key)
+            .session(key)
             .map(|s| Arc::clone(&s.cwd))
             .unwrap_or_default();
         self.listed = (dir.generation, cwd);
