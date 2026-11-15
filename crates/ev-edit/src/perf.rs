@@ -25,6 +25,7 @@ pub const CASES: &[Case] = &[
     Case::new("edit.open_50mb", 500_000, open_50mb),
     Case::new("edit.long_line", 500, long_line),
     Case::new("edit.long_line_selected", 500, long_line_selected),
+    Case::new("edit.block_selected", 100, block_selected).zero_alloc(),
     Case::new("edit.highlight_edit", 15_000, highlight_edit),
 ];
 
@@ -153,6 +154,29 @@ fn long_line_selected(run: &mut Run) {
     }
     run.note("rows_in_line", (text.len() / 100) as f64);
     run.note("selection_rects", f64::from(rects));
+}
+
+/// A steady frame with a block selection of 100,000 lines of which the view
+/// shows about 30: painting computes ranges for those only, and allocates
+/// nothing.
+fn block_selected(run: &mut Run) {
+    let text = "abcdefghij\n".repeat(100_000);
+    let mut rig = Rig::new("a.txt", &text, 900.0, 600.0);
+    rig.key(Key::char('v'), Modifiers::CTRL);
+    rig.press('G');
+    rig.press('l');
+    rig.editor_mut().scroll_to_line(50_000);
+    for _ in 0..40 {
+        rig.nudge();
+    }
+    for _ in 0..SAMPLES {
+        run.sample(|| rig.nudge());
+    }
+    run.note("selected_lines", 100_001.0);
+    run.note(
+        "lines_computed",
+        f64::from(rig.editor().stats().selection_lines),
+    );
 }
 
 /// Reparse and re-span after one edit in a 10,000-line file. This runs on

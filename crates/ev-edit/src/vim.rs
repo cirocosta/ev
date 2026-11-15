@@ -854,6 +854,47 @@ impl Document {
         }
     }
 
+    /// Calls `f` with the selected bytes that can show in `lines`: the
+    /// native selection, or the VISUAL one, where a block gives a range for
+    /// each of its lines in `lines` only. Allocates nothing, so a paint
+    /// costs the lines in view however many lines are selected. Returns the
+    /// ranges computed. Copying and editing use [`Document::selection_ranges`],
+    /// the whole selection.
+    pub(crate) fn visit_selection(
+        &self,
+        lines: Range<usize>,
+        mut f: impl FnMut(Range<usize>),
+    ) -> usize {
+        let Some(v) = &self.visual else {
+            return match self.sel {
+                Some(a) if a != self.cursor => {
+                    f(a.min(self.cursor)..a.max(self.cursor));
+                    1
+                }
+                _ => 0,
+            };
+        };
+        let first = v.anchor.min(self.cursor);
+        let last = v.anchor.max(self.cursor);
+        match v.kind {
+            VisualKind::Char => f(first..self.buf.next_boundary(last)),
+            VisualKind::Line => {
+                let end = self.buf.line_start(self.buf.line_of(last) + 1);
+                f(self.buf.start_of_line(first)..end);
+            }
+            VisualKind::Block => {
+                let cols = self.block_columns(v);
+                let from = self.buf.line_of(first).max(lines.start);
+                let to = (self.buf.line_of(last) + 1).min(lines.end);
+                for line in from..to {
+                    f(self.block_range(line, cols.start, cols.end));
+                }
+                return to.saturating_sub(from);
+            }
+        }
+        1
+    }
+
     fn visual_command(&mut self, key: &str) -> bool {
         if self.visual.is_none()
             || !matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U" | "gq" | "J")
