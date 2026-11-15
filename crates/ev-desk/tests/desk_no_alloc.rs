@@ -567,6 +567,20 @@ fn settings_providers_with_a_connection() -> Rig {
     rig
 }
 
+/// A conversation and eleven files open from it: the strip holds more
+/// tabs than fit and scrolls, with the conversation shown.
+fn overflowing_strip() -> Rig {
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    for n in 0..11 {
+        rig.desk().open_file(&format!("notes-{n}.txt"), 0);
+        rig.settle("the file is asked for", |_| bus.file_calls().len() == n + 1);
+    }
+    rig.desk().activate_tab(0);
+    rig.pump();
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -593,6 +607,7 @@ states! {
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
     an_open_idle_draft_editor_allocates_nothing => draft_editor_open();
     a_closed_draft_editor_allocates_nothing => draft_editor_closed();
+    a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     the_prompt_page_allocates_nothing => prompt_page();

@@ -71,7 +71,8 @@ pub fn tab_bar(
     });
     let count = tabs.len() + views.len();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
-        reveal(ui, selected, count);
+        let width = tab_width(ui.rect(Id::new("tabs")).map(|r| r.w), count);
+        reveal(ui, selected, count, width);
         ui.scroll(Id::new("tabs"), &row, |ui| {
             for entry in strip(tabs, views) {
                 match entry {
@@ -87,7 +88,7 @@ pub fn tab_bar(
                             activate: TabAction::Activate(index),
                             close: TabAction::Close(index),
                         };
-                        one_tab(ui, styles, marks, out, &one);
+                        one_tab(ui, styles, marks, out, &one, width);
                     }
                     Entry::View(serial) => {
                         let Some(view) = views.get(serial) else {
@@ -115,20 +116,40 @@ pub fn tab_bar(
                                 close: TabAction::CloseTerm(serial),
                             },
                         };
-                        one_tab(ui, styles, marks, out, &one);
+                        one_tab(ui, styles, marks, out, &one, width);
                     }
                 }
             }
         });
+        // never covered by tabs: a place that is always the window's
+        ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(size::TABS));
     });
+}
+
+/// The gap between tabs.
+const GAP: f32 = 4.0;
+/// The narrowest a tab gets before the strip scrolls.
+const MIN_TAB: f32 = 96.0;
+/// The room kept at the strip's end that no tab covers.
+const DRAG: f32 = 40.0;
+
+/// How wide each tab is when `count` share a viewport of `room` points
+/// (unknown on the first frame): `size::TAB`, shrinking evenly to
+/// `MIN_TAB`, below which the strip scrolls.
+fn tab_width(room: Option<f32>, count: usize) -> f32 {
+    let Some(room) = room.filter(|_| count > 0) else {
+        return size::TAB;
+    };
+    #[allow(clippy::cast_precision_loss)] // a dozen tabs
+    let n = count as f32;
+    ((room + GAP) / n - GAP).clamp(MIN_TAB, size::TAB)
 }
 
 /// Scrolls the strip so that the selected tab is inside the column,
 /// when the selection or the count changed since the last frame. The
-/// tabs are `size::TAB` wide with a gap of 4, so where a tab lies is
-/// known before layout.
-fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize) {
-    const GAP: f32 = 4.0;
+/// tabs are `width` wide with a gap of 4, so where a tab lies is known
+/// before layout.
+fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
     let seen = *ui.state::<(Option<usize>, usize)>(Id::new("revealed"));
     if seen == (selected, count) {
         return;
@@ -143,8 +164,8 @@ fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize) {
         return;
     };
     #[allow(clippy::cast_precision_loss)] // a dozen tabs
-    let left = at as f32 * (size::TAB + GAP);
-    let right = left + size::TAB;
+    let left = at as f32 * (width + GAP);
+    let right = left + width;
     let offset = ui.scroll_offset_of(Id::new("tabs"));
     let target = if left < offset {
         left
@@ -173,9 +194,10 @@ fn one_tab(
     marks: &mut Vec<Mark>,
     out: &mut Vec<TabAction>,
     tab: &One,
+    width: f32,
 ) {
     let style = Style::column()
-        .size(Sizing::Fixed(size::TAB), Sizing::Fixed(size::TABS))
+        .size(Sizing::Fixed(width), Sizing::Fixed(size::TABS))
         .radius(0.0);
     let (selected, dot) = (tab.selected, tab.dot);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
