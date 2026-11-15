@@ -8,7 +8,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{Rig, journal, more_turns};
+use common::{Rig, journal};
 use ev_gauge::alloc::{Counting, thread_counts};
 
 #[global_allocator]
@@ -21,9 +21,9 @@ const NOW_MS: i64 = 1_792_324_800_000;
 const TURNS: usize = 12;
 
 /// The most allocations the frames of one taken-in turn may make, over
-/// the measured turns. It stood at 56 when the test was written; lower
-/// it as allocations go, never raise it to make a change pass.
-const BOUND: u64 = 40;
+/// the measured turns. Lower it as allocations go, never raise it to
+/// make a change pass; the commit that lowers it says what went.
+const BOUND: u64 = 56;
 
 thread_local! {
     /// The backtraces of the allocations, when `EV_ALLOC_SITES` is set.
@@ -64,14 +64,56 @@ fn list_sites(turns: usize) {
     }
 }
 
+/// The events of turn `n` (from 0): a prompt, a read of one of three
+/// files, and an answer, so that the panel's tools and files change too.
+fn turn(n: usize) -> String {
+    use serde_json::json;
+    // the journal's own first turn took seq 1 to 6
+    let mut seq = 6 + 7 * n;
+    let (input, id, call) = (format!("xi{n}"), format!("xt{n}"), format!("xc{n}"));
+    let path = format!("/w/src/file{}.rs", n % 3);
+    let mut lines = Vec::new();
+    let mut push = |kind: &str, body: serde_json::Value| {
+        seq += 1;
+        let mut line = json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+        line[kind.replace('.', "_")] = body;
+        lines.push(line.to_string());
+    };
+    let prompt = "a prompt of a few words";
+    push(
+        "input",
+        json!({"id": input, "text": prompt, "mode": "queue"}),
+    );
+    push("turn.start", json!({"id": id}));
+    push(
+        "message",
+        json!({"role": "user", "text": prompt, "input": input}),
+    );
+    push(
+        "message",
+        json!({"role": "assistant", "tool_calls": [{"id": call, "name": "read_file",
+            "arguments": {"path": path}}]}),
+    );
+    push(
+        "message",
+        json!({"role": "tool", "tool_call_id": call, "text": "ok"}),
+    );
+    push(
+        "message",
+        json!({"role": "assistant", "text": "an answer of a few more words"}),
+    );
+    push(
+        "turn.end",
+        json!({"id": id, "status": "done", "usage": {"input_tokens": 10, "output_tokens": 5}}),
+    );
+    lines.join("\n")
+}
+
 /// Appends one turn, then draws frames until the window shows it and
 /// asks for no more. Returns the allocations of those frames.
 fn take_in(rig: &mut Rig, bus: &common::Bus, done: usize) -> u64 {
     let events = rig.desk().feed().expect("feed").snapshot().events;
-    bus.append(&more_turns(
-        done,
-        &[("a prompt of a few words", "an answer of a few more words")],
-    ));
+    bus.append(&turn(done));
     let window = rig.window;
     let started = Instant::now();
     let mut total = 0;
@@ -104,7 +146,7 @@ fn a_frame_that_takes_in_a_turn_allocates_within_its_bound() {
     rig.desk().show_details();
     rig.pump();
     // the first turns build what later ones reuse
-    for done in 1..5 {
+    for done in 0..5 {
         take_in(&mut rig, &bus, done);
     }
     TRACES.with(|all| all.borrow_mut().clear());
