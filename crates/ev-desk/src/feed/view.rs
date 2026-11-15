@@ -48,6 +48,8 @@ mod finding;
 mod pictures;
 
 pub use catch_up::CATCH_UP_ROWS;
+#[cfg(feature = "probe")]
+pub use catch_up::CatchGate;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
@@ -134,6 +136,12 @@ pub struct FeedTab {
     pool: Arc<ev_ui::surface::Pool>,
     /// Wakes the window when a worker is done.
     waker: ev_host::Waker,
+    /// A build failed: the next snapshot is taken here, whatever it
+    /// changes.
+    inline_once: bool,
+    /// A test's hold on the catch-up builds.
+    #[cfg(feature = "probe")]
+    gate: Option<catch_up::CatchGate>,
 }
 
 /// A message the pointer is on.
@@ -242,6 +250,9 @@ impl FeedTab {
             hovered: None,
             search: None,
             catch: None,
+            inline_once: false,
+            #[cfg(feature = "probe")]
+            gate: None,
             prepare,
             pool: Arc::clone(&cx.pool),
             waker: cx.waker.clone(),
@@ -394,7 +405,8 @@ impl FeedTab {
             .iter()
             .map(|c| c.new.len().max(c.old.len()))
             .sum();
-        if size > catch_up::CATCH_UP_ROWS {
+        let inline_once = std::mem::take(&mut self.inline_once);
+        if size > catch_up::CATCH_UP_ROWS && !inline_once {
             // a worker builds every row, not only the changed ones: while
             // the history still arrives, it starts when the rows to take
             // are as many as the rows shown, so the builds double in size

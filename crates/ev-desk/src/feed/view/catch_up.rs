@@ -39,6 +39,70 @@ use crate::feed::paint::FeedPrepare;
 /// (`desk.tab_catch_up`), so this many stay near a millisecond.
 pub const CATCH_UP_ROWS: usize = 1024;
 
+/// A test's hold on the catch-up workers of one tab: the next build
+/// waits while the gate is held, and fails (panics) when asked to, so a
+/// test can order what the window does against the worker and see how
+/// a failed build ends. Exists only with the `probe` feature.
+#[cfg(feature = "probe")]
+#[derive(Clone, Default)]
+pub struct CatchGate {
+    inner: Arc<Gate>,
+}
+
+#[cfg(feature = "probe")]
+#[derive(Default)]
+struct Gate {
+    held: Mutex<bool>,
+    open: std::sync::Condvar,
+    fail: AtomicBool,
+    started: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(feature = "probe")]
+impl CatchGate {
+    /// Holds the builds that start from now on.
+    pub fn hold(&self) {
+        if let Ok(mut held) = self.inner.held.lock() {
+            *held = true;
+        }
+    }
+
+    /// Lets the held builds go on.
+    pub fn release(&self) {
+        if let Ok(mut held) = self.inner.held.lock() {
+            *held = false;
+        }
+        self.inner.open.notify_all();
+    }
+
+    /// Makes the next build panic on its worker.
+    pub fn fail_next(&self) {
+        self.inner.fail.store(true, Ordering::SeqCst);
+    }
+
+    /// How many builds reached the gate.
+    pub fn started(&self) -> u64 {
+        self.inner.started.load(Ordering::SeqCst)
+    }
+
+    /// What a build does at the gate, on its worker.
+    fn pass(&self) {
+        self.inner.started.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut held) = self.inner.held.lock() {
+            while *held {
+                match self.inner.open.wait(held) {
+                    Ok(next) => held = next,
+                    Err(_) => return,
+                }
+            }
+        }
+        assert!(
+            !self.inner.fail.swap(false, Ordering::SeqCst),
+            "a test failed this catch-up build"
+        );
+    }
+}
+
 /// Something the worker thread drops for the UI thread.
 type Garbage = Box<dyn Send>;
 
@@ -57,6 +121,28 @@ pub(super) struct Caught {
 struct Shared {
     done: Mutex<Option<Caught>>,
     ready: AtomicBool,
+    /// The worker ended without an answer (it panicked): the tab takes
+    /// the snapshot itself, once.
+    failed: AtomicBool,
+}
+
+/// Marks the build failed and wakes the window when the worker ends
+/// without an answer, as a panic in the build does: without it the tab
+/// would wait for an answer that never comes. The panic itself goes to
+/// the process's panic record (`log`), as any thread's does.
+struct Answer {
+    shared: Arc<Shared>,
+    waker: ev_host::Waker,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if !self.shared.ready.load(Ordering::Acquire) {
+            self.shared.failed.store(true, Ordering::Release);
+            self.shared.ready.store(true, Ordering::Release);
+            self.waker.wake();
+        }
+    }
 }
 
 /// A build that runs.
@@ -85,6 +171,8 @@ struct Job {
     prepare: Arc<FeedPrepare>,
     pool: Arc<Pool>,
     width: f32,
+    #[cfg(feature = "probe")]
+    gate: Option<CatchGate>,
 }
 
 impl Job {
@@ -100,7 +188,13 @@ impl Job {
             prepare,
             pool,
             width,
+            #[cfg(feature = "probe")]
+            gate,
         } = self;
+        #[cfg(feature = "probe")]
+        if let Some(gate) = gate {
+            gate.pass();
+        }
         let touched: Vec<Range<usize>> = changes.iter().map(|c| c.new.clone()).collect();
         let list = drop_stale(&list, &mut stale, touched.iter().cloned()).unwrap_or(list);
         let want = wanted_clips(&list, &touched, |_| {});
@@ -129,6 +223,13 @@ impl Job {
 }
 
 impl FeedTab {
+    /// The gate of this tab's catch-up builds, made on the first call: a
+    /// test holds or fails the builds through it.
+    #[cfg(feature = "probe")]
+    pub fn catch_gate(&mut self) -> CatchGate {
+        self.gate.get_or_insert_with(CatchGate::default).clone()
+    }
+
     /// Whether a worker builds the tab's rows.
     pub fn catching(&self) -> bool {
         self.catch.is_some()
@@ -161,24 +262,33 @@ impl FeedTab {
             prepare: Arc::clone(&self.prepare),
             pool: Arc::clone(&self.pool),
             width: self.view.surface().estimate_width(),
+            #[cfg(feature = "probe")]
+            gate: self.gate.clone(),
         };
-        let waker = self.waker.clone();
-        let answer = Arc::clone(&shared);
+        let answer = Answer {
+            shared: Arc::clone(&shared),
+            waker: self.waker.clone(),
+        };
         let spawned = std::thread::Builder::new()
             .name("feed-catch-up".into())
             .spawn(move || {
                 let caught = job.run();
-                if let Ok(mut done) = answer.done.lock() {
+                if let Ok(mut done) = answer.shared.done.lock() {
                     *done = Some(caught);
-                    answer.ready.store(true, Ordering::Release);
+                    answer.shared.ready.store(true, Ordering::Release);
                 }
-                waker.wake();
+                answer.waker.wake();
                 // what the UI thread replaced, until it lets go
                 while let Ok(garbage) = bin.recv() {
                     drop(garbage);
                 }
                 // a tab that closed before taking the answer
-                let left = answer.done.lock().ok().and_then(|mut done| done.take());
+                let left = answer
+                    .shared
+                    .done
+                    .lock()
+                    .ok()
+                    .and_then(|mut done| done.take());
                 drop(left);
             });
         if spawned.is_err() {
@@ -202,6 +312,13 @@ impl FeedTab {
             return Some(false);
         }
         let catch = self.catch.take()?;
+        if catch.shared.failed.load(Ordering::Acquire) {
+            // the worker died (its panic is in the panic record): this
+            // snapshot is taken here, once, rather than tried again
+            self.inline_once = true;
+            let _ = catch.garbage.send(Box::new(catch.base));
+            return None;
+        }
         let caught = catch
             .shared
             .done

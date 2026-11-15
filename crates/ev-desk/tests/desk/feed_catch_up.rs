@@ -190,3 +190,29 @@ fn a_fold_made_while_the_worker_builds_is_kept() {
         .expect("the row is kept");
     assert_eq!(feed.fold_open(now), Some(!was), "the fold the reader made");
 }
+
+#[test]
+fn a_build_that_fails_leaves_the_tab_to_take_the_snapshot_itself() {
+    let params = ev_live::Params {
+        replay_events: 3_000,
+        ..calm()
+    };
+    let mut rig = Rig::new_paused(params, 2);
+    rig.settle("both sessions replayed", |desk| {
+        desk.tabs()
+            .iter()
+            .all(|t| matches!(t.data.slot().load().status, Status::Live))
+    });
+    rig.ready();
+    rig.desk().activate_tab(1);
+    let gate = rig.desk().feed().expect("a tab").catch_gate();
+    gate.fail_next();
+    rig.nudge();
+    // the worker panics; the tab is not left waiting for it
+    rig.settle("the second tab shows its rows", caught_up);
+    assert_eq!(
+        gate.started(),
+        1,
+        "one build ran and failed; none was tried again"
+    );
+}
