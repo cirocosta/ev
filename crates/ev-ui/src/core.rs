@@ -85,8 +85,11 @@ pub(crate) struct Core {
     pub events: Vec<UiEvent>,
     /// An animation or a state change needs another frame.
     pub request: bool,
-    /// The earliest time a frame was asked for this frame.
-    pub wake_at: Option<Time>,
+    /// The first call that set `request`, when it said.
+    pub request_from: Option<&'static std::panic::Location<'static>>,
+    /// The earliest time a frame was asked for this frame, and the call
+    /// that asked.
+    pub wake_at: Option<(Time, &'static std::panic::Location<'static>)>,
     /// The cursor the application set for this frame, over the one the
     /// hovered node's style gives.
     pub cursor: Option<Cursor>,
@@ -139,6 +142,7 @@ impl Core {
             style_map: Vec::new(),
             events: Vec::new(),
             request: false,
+            request_from: None,
             wake_at: None,
             cursor: None,
             text_input: None,
@@ -173,6 +177,7 @@ impl Core {
         self.input.size = size;
         self.input.scale = scale;
         self.request = false;
+        self.request_from = None;
         self.wake_at = None;
         self.cursor = None;
         self.text_input = None;

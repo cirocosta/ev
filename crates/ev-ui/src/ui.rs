@@ -406,8 +406,12 @@ impl Ui<'_> {
 
     /// Asks for another frame after this one: an animation runs. Call it
     /// in every frame that animates; the frames stop when the calls do.
+    #[track_caller]
     pub fn request_frame(&mut self) {
         self.core.request = true;
+        self.core
+            .request_from
+            .get_or_insert(std::panic::Location::caller());
     }
 
     /// Moves keyboard focus to a node. The request is resolved when the
@@ -541,9 +545,12 @@ impl Ui<'_> {
     /// it, so nothing spins frames meanwhile. A time in the past asks for
     /// a frame now. Later times are forgotten: ask again in the frame
     /// that wakes if the application still waits for one.
+    #[track_caller]
     pub fn request_frame_at(&mut self, time: Time) {
         let at = &mut self.core.wake_at;
-        *at = Some(at.map_or(time, |t| t.min(time)));
+        if at.is_none_or(|(t, _)| time < t) {
+            *at = Some((time, std::panic::Location::caller()));
+        }
     }
 
     /// Tells the host's input method where the caret is and what text

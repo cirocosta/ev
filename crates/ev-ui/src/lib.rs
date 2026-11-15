@@ -67,7 +67,7 @@ mod ui;
 mod view;
 
 pub use context::Context;
-pub use driver::{App, Driver, EventCx, FRAME_TIMER, FrameStats, PhaseTimes};
+pub use driver::{App, Cause, Driver, EventCx, FRAME_TIMER, FrameStats, PhaseTimes};
 pub use geometry::{GeoNode, Geometry};
 pub use guides::Guides;
 pub use id::Id;

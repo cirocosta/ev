@@ -38,6 +38,7 @@
 //! Limits: one window; the first `Resized` event of the window starts the
 //! first frame.
 
+use std::panic::Location;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -134,7 +135,7 @@ pub struct EventCx<'a> {
     host: &'a mut dyn Host,
     window: WindowId,
     request: bool,
-    request_at: Option<Time>,
+    request_at: Option<(Time, &'static Location<'static>)>,
     handled: bool,
     theme: Option<Theme>,
     focus: Option<Id>,
@@ -169,8 +170,11 @@ impl EventCx<'_> {
 
     /// Asks for a frame at `time`: the driver keeps the earliest such
     /// time and arms one host timer for it.
+    #[track_caller]
     pub fn request_frame_at(&mut self, time: Time) {
-        self.request_at = Some(self.request_at.map_or(time, |t| t.min(time)));
+        if self.request_at.is_none_or(|(t, _)| time < t) {
+            self.request_at = Some((time, Location::caller()));
+        }
     }
 
     /// Moves keyboard focus to a node; it takes effect when the next
@@ -210,9 +214,45 @@ pub struct PhaseTimes {
     pub render: u64,
 }
 
+/// Why the driver drew a frame: the first thing that asked for it since
+/// the frame before. A trace line names it, so a window that draws while
+/// nothing changes says who keeps asking.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cause {
+    /// What asked: `input`, `wake`, `build` (`Ui::request_frame`), `paint`
+    /// (`PaintCx::request_frame`), `hover` (the layout moved a node under
+    /// the pointer), `timer`, `event`, `command`, `resize`, `focus`,
+    /// `visible`, `start`, or `host` for a frame nobody asked for.
+    pub kind: &'static str,
+    /// The call that asked, for `build`, `paint` and `timer`.
+    pub at: Option<&'static Location<'static>>,
+}
+
+impl Cause {
+    const fn of(kind: &'static str) -> Self {
+        Self { kind, at: None }
+    }
+}
+
+impl std::fmt::Display for Cause {
+    /// The kind, and the file name and line of the call that asked.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.kind)?;
+        if let Some(at) = self.at {
+            let file = at.file();
+            let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            write!(f, " {name}:{}", at.line())?;
+        }
+        Ok(())
+    }
+}
+
 /// What the last frame did.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
+    /// Why this frame was drawn. It is known when the frame starts, so
+    /// unlike the other fields the frame being built reads its own.
+    pub cause: Cause,
     /// Frames drawn so far.
     pub frames: u64,
     /// Nodes declared, the implicit root included.
@@ -276,8 +316,11 @@ pub struct Driver<A: App, P: Presenter> {
     /// The node that owns the host's text input: the one whose
     /// description the host holds.
     text_owner: Option<Id>,
-    /// When the host timer for `request_frame_at` fires, if armed.
-    timer: Option<Time>,
+    /// When the host timer for `request_frame_at` fires, if armed, and
+    /// the call that asked for that time.
+    timer: Option<(Time, &'static Location<'static>)>,
+    /// What first asked for the next frame.
+    cause: Option<Cause>,
     input_nanos: u64,
     oldest_input: Option<ev_host::Time>,
 }
@@ -319,6 +362,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             text_input: None,
             text_owner: None,
             timer: None,
+            cause: None,
             input_nanos: 0,
             oldest_input: None,
         }
@@ -426,30 +470,40 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.window
     }
 
-    fn want(&self, host: &mut dyn Host) {
+    /// Asks the host for a frame; `cause` is kept when it is the first
+    /// since the frame before.
+    fn want(&mut self, host: &mut dyn Host, cause: Cause) {
+        self.cause.get_or_insert(cause);
         if let Some(w) = self.window.and_then(|id| host.window(id)) {
             w.request_frame();
         }
     }
 
-    /// Wakes a frame at `at`: now when it is not in the future, else
-    /// through the one host timer, kept at the earliest time asked.
-    fn schedule(&mut self, host: &mut dyn Host, at: Time) {
+    /// Wakes a frame at `at`, which `from` asked for: now when it is not
+    /// in the future, else through the one host timer, kept at the
+    /// earliest time asked.
+    fn schedule(&mut self, host: &mut dyn Host, (at, from): (Time, &'static Location<'static>)) {
         if at <= host.now() {
-            self.want(host);
-        } else if self.timer.is_none_or(|armed| at < armed) {
+            self.want(
+                host,
+                Cause {
+                    kind: "timer",
+                    at: Some(from),
+                },
+            );
+        } else if self.timer.is_none_or(|(armed, _)| at < armed) {
             host.set_timer(at, FRAME_TIMER);
-            self.timer = Some(at);
+            self.timer = Some((at, from));
         }
     }
 
     /// Runs `call` with a context for the window and applies what it
     /// asked for; returns whether it said `handled`. A call asks for a
-    /// frame by default.
+    /// frame by default; `kind` names the call in the frame's cause.
     fn with_cx(
         &mut self,
         host: &mut dyn Host,
-        window: WindowId,
+        (window, kind): (WindowId, &'static str),
         request: bool,
         call: impl FnOnce(&mut A, &mut EventCx),
     ) -> bool {
@@ -481,7 +535,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.schedule(host, at);
         }
         if request {
-            self.want(host);
+            self.want(host, Cause::of(kind));
         }
         handled
     }
@@ -493,7 +547,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         // a pointer event was built into a frame already: the application
         // asks for another one if it changes something
         let request = !matches!(event, Event::Pointer(_));
-        self.with_cx(host, window, request, |app, cx| {
+        self.with_cx(host, (window, "event"), request, |app, cx| {
             app.event(cx, target, event);
         })
     }
@@ -509,7 +563,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             return;
         };
         self.started = true;
-        self.with_cx(host, window, true, A::start);
+        self.with_cx(host, (window, "start"), true, A::start);
     }
 
     /// Hands the application what nobody consumed, and empties the queue.
@@ -688,7 +742,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             _ => {}
         }
         if wanted {
-            self.want(host);
+            self.want(host, Cause::of("input"));
             self.note_input(event);
         }
         self.input_nanos += nanos(started);
@@ -713,6 +767,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let t = Instant::now();
         let frame_start = t;
         self.core.begin(self.size, self.scale, now, window);
+        self.stats.cause = self.cause.take().unwrap_or(Cause::of("host"));
         self.core.stats = self.stats;
         self.core.frame_time = *time;
         {
@@ -772,7 +827,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             &core.theme,
             Scope::Tree,
         );
-        let mut paint_request = false;
+        let mut paint_request = None;
         let mut paint_at = None;
         core.trace.surfaces.clear();
         self.app.paint(&mut PaintCx {
@@ -843,7 +898,19 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.stats.frames += 1;
         self.stats.phases = phases;
         self.stats.oldest_input = oldest;
-        let again = self.core.request || paint_request || moved;
+        let again = if self.core.request {
+            Some(Cause {
+                kind: "build",
+                at: self.core.request_from,
+            })
+        } else if paint_request.is_some() {
+            Some(Cause {
+                kind: "paint",
+                at: paint_request,
+            })
+        } else {
+            moved.then_some(Cause::of("hover"))
+        };
         self.capture_requested();
         self.after_frame(host, again, paint_at);
     }
@@ -883,7 +950,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
     /// What follows a frame that is on its way to the screen: the next
     /// frame and timer, the cursor, the input method, and the events
     /// nobody consumed.
-    fn after_frame(&mut self, host: &mut dyn Host, again: bool, paint_at: Option<Time>) {
+    fn after_frame(
+        &mut self,
+        host: &mut dyn Host,
+        again: Option<Cause>,
+        paint_at: Option<(Time, &'static Location<'static>)>,
+    ) {
         let core = &mut self.core;
         if let Some((width, height)) = core.resize.take()
             && let Some(w) = self.window.and_then(|id| host.window(id))
@@ -893,7 +965,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(menus) = core.menus.take() {
             host.set_menus(&menus);
         }
-        let wake_at = [core.wake_at.take(), paint_at].into_iter().flatten().min();
+        let wake_at = [core.wake_at.take(), paint_at]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(at, _)| *at);
         let override_cursor = core.cursor.take();
         let published = core.text_input.take();
         let kept = core.text_input_keep.take();
@@ -941,8 +1016,8 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.text_input = wanted;
         }
         self.text_owner = owner;
-        if again {
-            self.want(host);
+        if let Some(cause) = again {
+            self.want(host, cause);
         }
         if let Some(at) = wake_at {
             self.schedule(host, at);
@@ -970,37 +1045,37 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 let scale = Scale(if *scale > 0.0 { *scale } else { 1.0 });
                 self.size = size;
                 self.scale = scale;
-                self.want(host);
+                self.want(host, Cause::of("resize"));
             }
             Event::Pointer(_) | Event::Scroll(_) | Event::Key(_) => self.input(host, &event),
             Event::Focus(focused) => {
                 // losing key focus cancels a press: no click can follow
                 if !focused && self.core.inter.cancel_press() {
-                    self.want(host);
+                    self.want(host, Cause::of("focus"));
                 }
                 // the application hears of a loss too: what it holds for
                 // the keyboard (a recorder) ends with the window's focus
                 if !focused {
                     self.queue(&event, None, false);
-                    self.want(host);
+                    self.want(host, Cause::of("focus"));
                 }
             }
-            Event::Visibility(true) => self.want(host),
+            Event::Visibility(true) => self.want(host, Cause::of("visible")),
             Event::Visibility(false) => {}
             Event::FilesDropped { position, .. } | Event::FilesHover { position } => {
                 let target = self.target_at(*position);
                 self.queue(&event, target, false);
-                self.want(host);
+                self.want(host, Cause::of("input"));
             }
             Event::Text(..) => {
                 let target = self.core.inter.focus;
                 self.queue(&event, target, false);
                 self.note_input(&event);
-                self.want(host);
+                self.want(host, Cause::of("input"));
             }
             Event::FilesLeft | Event::Appearance(_) => {
                 self.queue(&event, None, false);
-                self.want(host);
+                self.want(host, Cause::of("event"));
             }
             Event::CloseRequested => {
                 if !self.deliver(host, None, &event) {
@@ -1014,17 +1089,19 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
     fn wake(&mut self, host: &mut dyn Host) {
         self.ensure_started(host);
         if self.app.wake() {
-            self.want(host);
+            self.want(host, Cause::of("wake"));
         }
     }
 
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         self.ensure_started(host);
         if command == Command::Timer(FRAME_TIMER) {
-            self.timer = None;
-            self.want(host);
+            let at = self.timer.take().map(|(_, from)| from);
+            self.want(host, Cause { kind: "timer", at });
         } else if let Some(window) = self.window {
-            self.with_cx(host, window, true, |app, cx| app.command(cx, command));
+            self.with_cx(host, (window, "command"), true, |app, cx| {
+                app.command(cx, command);
+            });
         }
     }
 }

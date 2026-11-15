@@ -20,6 +20,7 @@ mod cached;
 mod commands;
 mod differential;
 mod dump;
+mod frame_cause;
 mod grid_view;
 mod guides;
 mod interaction;

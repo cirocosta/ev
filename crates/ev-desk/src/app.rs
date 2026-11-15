@@ -305,6 +305,9 @@ pub struct Desk {
     pub(crate) seen_at: Option<(SessionKey, i64)>,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
+    /// The check of `App::wake` that last asked for a frame, for the
+    /// trace line.
+    pub(crate) woke: &'static str,
     /// What opens a link: the system's opener, or a test's recorder.
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
     /// Focus the feed in the next frame.
@@ -547,6 +550,7 @@ impl Desk {
             sidebar_held: false,
             seen_at: None,
             again: false,
+            woke: "",
             opener: Box::new(open_url),
             focus_feed: false,
             pending_jump: None,
@@ -1395,33 +1399,54 @@ impl App for Desk {
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
         if self.inbox.waiting() {
+            self.woke = "mail";
             return true;
         }
-        let mut frame = self.directory_wants_frame();
-        frame |= self.notices.stale();
-        frame |= self.wiring.hub().projects().generation() != self.projects_taken;
-        frame |= self.requests_want_frame();
-        frame |= self.pictures_changed();
-        frame |= self.palette_wants_frame();
+        // every check runs (each takes what it saw); the first that wants
+        // a frame names it in the trace line
+        let mut why = None;
+        let mut note = |wants: bool, name: &'static str| {
+            if wants && why.is_none() {
+                why = Some(name);
+            }
+        };
+        note(self.directory_wants_frame(), "directory");
+        note(self.notices.stale(), "notices");
+        note(
+            self.wiring.hub().projects().generation() != self.projects_taken,
+            "projects",
+        );
+        note(self.requests_want_frame(), "requests");
+        note(self.pictures_changed(), "pictures");
+        note(self.palette_wants_frame(), "palette");
         // rows of the calls the details panel listed came back
-        frame |= self
-            .details
-            .values()
-            .any(crate::chrome::details::Details::answers_waiting);
-        frame |= self.file_wants_frame();
-        frame |= self.views.terms_want_frame();
-        frame |= self.draft_wants_frame();
+        note(
+            self.details
+                .values()
+                .any(crate::chrome::details::Details::answers_waiting),
+            "details",
+        );
+        note(self.file_wants_frame(), "file");
+        note(self.views.terms_want_frame(), "terminal");
+        note(self.draft_wants_frame(), "draft");
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
-            frame |= if shown == Some(at) {
-                tab.data.stale() || tab.data.search_ready()
+            if shown == Some(at) {
+                note(tab.data.stale(), "feed");
+                note(tab.data.search_ready(), "search");
             } else {
-                tab.data.watched() && tab.data.glance_stale()
-            };
+                note(tab.data.watched() && tab.data.glance_stale(), "glance");
+            }
         }
         // results from the pool for rows in view: the layout the view
         // asked for says whether this window shows them
-        frame || self.surfaces_need_frame()
+        if why.is_none() {
+            why = self.surfaces_need_frame();
+        }
+        if let Some(why) = why {
+            self.woke = why;
+        }
+        why.is_some()
     }
 
     fn start(&mut self, cx: &mut EventCx) {

@@ -524,7 +524,7 @@ impl Ui<'_> {
         // a drag past the edge scrolls, and keeps asking for frames
         let pointer = self.core.input.pointer;
         if state.edge_scroll(pointer, rect, &cx) {
-            self.core.request = true;
+            self.request_frame();
         }
 
         // size
@@ -799,7 +799,9 @@ impl Ui<'_> {
             }
             let next = state.epoch + BLINK * u32::try_from(n + 1).unwrap_or(u32::MAX);
             let at = &mut self.core.wake_at;
-            *at = Some(at.map_or(next, |t| t.min(next)));
+            if at.is_none_or(|(t, _)| next < t) {
+                *at = Some((next, std::panic::Location::caller()));
+            }
         }
         self.core.inter.overlays.push(FieldOverlay {
             viewport,

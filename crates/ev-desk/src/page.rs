@@ -137,7 +137,7 @@ impl Desk {
             });
             // the old window has no status bar: only a trace or a notice
             // (what a click could not do) shows one
-            let trace = self.meter.line(ui);
+            let trace = self.meter.line(ui, self.woke);
             let now = ui.frame_time().now;
             if let Some(notice) = &mut self.notice {
                 match notice.until {
@@ -664,15 +664,19 @@ impl Desk {
             .map_or(0, |row| row.depth)
     }
 
-    /// Whether a surface on screen has rows waiting for the pool.
-    pub(crate) fn surfaces_need_frame(&mut self) -> bool {
+    /// Which surface on screen has rows waiting for the pool, if one has.
+    pub(crate) fn surfaces_need_frame(&mut self) -> Option<&'static str> {
         let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
         let feed = self.conversation_shown()
             && self
                 .tabs
                 .active_tab_mut()
                 .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
-        side || feed
+        match (side, feed) {
+            (true, _) => Some("sidebar-rows"),
+            (false, true) => Some("feed-rows"),
+            (false, false) => None,
+        }
     }
 }
 

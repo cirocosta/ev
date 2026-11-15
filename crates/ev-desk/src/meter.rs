@@ -67,7 +67,7 @@ impl Meter {
             allocs_before: 0,
             last_allocs: 0,
             previous_start: None,
-            text: String::with_capacity(160),
+            text: String::with_capacity(200),
             text_at: None,
             shown,
         }
@@ -105,8 +105,11 @@ impl Meter {
 
     /// The trace line, rewritten at most four times a second: its text
     /// changes, so it is shaped again, which is why it is not every frame.
+    /// It ends with why the frame was drawn (`why`): the driver's cause,
+    /// and for a wake the check of `App::wake` that asked (`woke`), so a
+    /// window that keeps drawing while nothing changes says who asks.
     #[allow(clippy::cast_precision_loss)]
-    pub fn line(&mut self, ui: &Ui) -> Option<&str> {
+    pub fn line(&mut self, ui: &Ui, woke: &'static str) -> Option<&str> {
         if !self.shown {
             return None;
         }
@@ -129,6 +132,11 @@ impl Meter {
                 stats.render.instances,
                 self.last_allocs,
             );
+            let cause = stats.cause;
+            let _ = write!(self.text, "  why {cause}");
+            if cause.kind == "wake" {
+                let _ = write!(self.text, " {woke}");
+            }
         }
         Some(&self.text)
     }

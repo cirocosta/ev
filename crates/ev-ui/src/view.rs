@@ -75,10 +75,12 @@ pub const DEFAULT_LINE: f32 = 40.0;
 /// view from code.
 pub trait FrameRequest {
     /// Asks for a frame, like the context's own `request_frame`.
+    #[track_caller]
     fn request_frame(&mut self);
 }
 
 impl FrameRequest for Ui<'_> {
+    #[track_caller]
     fn request_frame(&mut self) {
         Ui::request_frame(self);
     }
@@ -91,6 +93,7 @@ impl FrameRequest for crate::EventCx<'_> {
 }
 
 impl FrameRequest for PaintCx<'_> {
+    #[track_caller]
     fn request_frame(&mut self) {
         PaintCx::request_frame(self);
     }
@@ -341,7 +344,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     }
 
     /// Lays the surface out for the node's rectangle and draws it. Call it
-    /// from `App::paint`.
+    /// from `App::paint`. A frame it asks for, for rows that wait for the
+    /// pool, names the caller in the frame's cause.
+    #[track_caller]
     pub fn paint(&mut self, cx: &mut PaintCx) {
         let Some(rect) = cx.rect(self.full) else {
             return;

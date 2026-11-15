@@ -493,8 +493,10 @@ pub struct PaintCx<'f> {
     pub(crate) table: &'f Table,
     pub(crate) frame: &'f mut Frame,
     pub(crate) scale: Scale,
-    pub(crate) request: &'f mut bool,
-    pub(crate) request_at: &'f mut Option<ev_host::Time>,
+    /// The first call that asked for another frame.
+    pub(crate) request: &'f mut Option<&'static std::panic::Location<'static>>,
+    /// The earliest time asked for, and the call that asked.
+    pub(crate) request_at: &'f mut Option<(ev_host::Time, &'static std::panic::Location<'static>)>,
     pub(crate) capture: &'f mut Option<u64>,
     /// Where surfaces report their rows; `None` unless tracing is on.
     pub(crate) trace: Option<&'f mut crate::trace::Trace>,
@@ -524,14 +526,18 @@ impl PaintCx<'_> {
     }
 
     /// Asks for another frame, for an animation inside a surface.
+    #[track_caller]
     pub fn request_frame(&mut self) {
-        *self.request = true;
+        self.request.get_or_insert(std::panic::Location::caller());
     }
 
     /// Asks for a frame at `time`; the driver keeps the earliest time and
     /// arms one host timer for it.
+    #[track_caller]
     pub fn request_frame_at(&mut self, time: ev_host::Time) {
-        *self.request_at = Some(self.request_at.map_or(time, |t| t.min(time)));
+        if self.request_at.is_none_or(|(t, _)| time < t) {
+            *self.request_at = Some((time, std::panic::Location::caller()));
+        }
     }
 
     /// Asks for the pixels of this frame: after it is presented, the
