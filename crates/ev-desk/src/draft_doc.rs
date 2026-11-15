@@ -17,6 +17,10 @@
 //! without a revision (the host's rule: no revision never means
 //! overwrite).
 //!
+//! Only the text is the draft. The composer's attachment chips are not in
+//! the field, so a save never touches them and the revision the conflict
+//! check compares moves only with the text.
+//!
 //! The words are the old viewer's
 //! (`144c5067:crates/ev-view-ui/src/editor.rs:298`, `apply_draft`).
 
