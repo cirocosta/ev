@@ -6,6 +6,10 @@
 #
 #   scripts/parity-capture.sh --out DIR [--only ID]... [--skip-build]
 #                             [--no-motion] [--keep]
+#   scripts/parity-capture.sh --reference-only
+#
+# --reference-only builds (or reuses) the old viewer of the pin and exits;
+# scripts/desk-state-roundtrip.sh uses it.
 #
 # The OLD viewer is the one at the commit pinned in docs/ev-desk/reference,
 # built once from `git archive` of that commit into
@@ -45,6 +49,7 @@ INPUT=$W/parity-input
 POINTER=
 OUT=
 SKIP_BUILD=0
+REFERENCE_ONLY=0
 MOTION=1
 KEEP=0
 ONLY=()
@@ -67,6 +72,10 @@ while [ $# -gt 0 ]; do
         ONLY+=("$2")
         shift 2
         ;;
+    --reference-only)
+        REFERENCE_ONLY=1
+        shift
+        ;;
     --skip-build)
         SKIP_BUILD=1
         shift
@@ -82,7 +91,7 @@ while [ $# -gt 0 ]; do
     *) usage ;;
     esac
 done
-[ -n "$OUT" ] || usage
+[ -n "$OUT" ] || [ "$REFERENCE_ONLY" = 1 ] || usage
 [ "$(uname)" = Darwin ] || {
     echo "parity-capture: macOS only" >&2
     exit 2
@@ -145,6 +154,10 @@ build_reference() {
     log "reference $REFERENCE built: $OLD_BIN"
 }
 
+if [ "$REFERENCE_ONLY" = 1 ]; then
+    build_reference
+    exit $?
+fi
 mkdir -p "$W" "$OUT"
 chmod 700 "$W"
 if [ "$SKIP_BUILD" = 0 ]; then
