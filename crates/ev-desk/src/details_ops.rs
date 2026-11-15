@@ -42,6 +42,9 @@ impl Desk {
             };
             self.wiring.hub().request(key, Command::Goal(goal));
         }
+        if std::mem::take(&mut out.refresh) {
+            self.refresh_label(key);
+        }
         if std::mem::take(&mut out.instructions) {
             self.open_instructions(key);
         }
@@ -115,6 +118,33 @@ impl Desk {
                 edit.error = Some(format!("Could not remember: {why}"));
             }
             (Err(why), None) => self.notify(format!("Could not remember: {why}")),
+        }
+        self.again = true;
+    }
+
+    /// Asks the server to write the AI title and summary again. A title
+    /// the reader set is kept.
+    fn refresh_label(&mut self, key: &SessionKey) {
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        if let Some(d) = self.details.get_mut(key) {
+            d.set_refreshing(true);
+        }
+        let reply = key.clone();
+        self.wiring.hub().refresh_label(key, None, move |answer| {
+            let answer = answer.map(drop).map_err(|e| e.to_string());
+            inbox.push(Mail::Refreshed(reply, answer), &waker);
+        });
+        self.again = true;
+    }
+
+    /// The server's answer to a refresh of the label: the new label
+    /// shows in the facts when its event arrives.
+    pub(crate) fn refreshed(&mut self, key: &SessionKey, answer: Result<(), String>) {
+        if let Some(d) = self.details.get_mut(key) {
+            d.set_refreshing(false);
+        }
+        if let Err(why) = answer {
+            self.notify(format!("Could not refresh the AI title and summary: {why}"));
         }
         self.again = true;
     }

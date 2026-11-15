@@ -69,6 +69,8 @@ pub struct Out {
     pub goal: Option<GoalAct>,
     /// "Inspect loaded context and prompt" was chosen.
     pub instructions: bool,
+    /// The AI title and summary should be made again.
+    pub refresh: bool,
     /// A linked session to open.
     pub child: Option<SessionKey>,
     /// The first palette mark the tab declared and the node that clips
@@ -88,6 +90,20 @@ pub struct Details {
 }
 
 impl Details {
+    /// What the tab's layout depends on besides the snapshot.
+    fn shape(&self) -> (Option<Field>, usize, bool) {
+        (
+            self.edit.as_ref().map(|e| e.field),
+            self.sections.closed.len(),
+            self.sections.all_memory(),
+        )
+    }
+
+    /// A refresh of the label runs, or ended.
+    pub fn set_refreshing(&mut self, on: bool) {
+        self.sections.refreshing = on;
+    }
+
     /// Opens the section titled `title`.
     pub fn unfold(&mut self, title: &str) {
         self.sections.unfold(title);
@@ -419,6 +435,7 @@ pub fn show(
     let listed = Arc::clone(&details.listed.1);
     details.texts.update(snap, &cx.key.id, &listed, cx.now);
     let first = marks.len();
+    let before = details.shape();
     let mut out = Out::default();
     let viewport = ui.scoped(Id::new("details"));
     let scroll = Style::column()
@@ -452,6 +469,10 @@ pub fn show(
             );
         });
     });
+    // a click changed what the tab shows: the new state needs a frame
+    if details.shape() != before {
+        ui.request_frame();
+    }
     out.marks = Some((first, viewport));
     out
 }
