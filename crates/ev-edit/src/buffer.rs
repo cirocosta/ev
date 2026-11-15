@@ -472,6 +472,30 @@ impl Buffer {
         chunk[at - start..].chars().next()
     }
 
+    /// The character that ends at `at` and where it starts.
+    pub fn prev_char(&self, at: usize) -> Option<(usize, char)> {
+        let at = at.min(self.len());
+        if at == 0 {
+            return None;
+        }
+        let mut start = at - 1;
+        while start > 0 && !is_char_start(self.rope.byte(start)) {
+            start -= 1;
+        }
+        self.char_at(start).map(|c| (start, c))
+    }
+
+    /// The text from `at` to the end of its chunk or to `end`, whichever
+    /// comes first: one step of scanning a long range without copying it.
+    /// Empty at the end of the text.
+    pub fn chunk_piece(&self, at: usize, end: usize) -> &str {
+        let Some((chunk, start)) = self.chunk_at(at) else {
+            return "";
+        };
+        let rest = &chunk[at - start..];
+        &rest[..rest.len().min(end.saturating_sub(at))]
+    }
+
     fn chunk_at(&self, at: usize) -> Option<(&str, usize)> {
         let (chunk, start, _, _) = self.rope.get_chunk_at_byte(at)?;
         Some((chunk, start))

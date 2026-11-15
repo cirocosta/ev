@@ -1,0 +1,1013 @@
+//! The Vim grammar of NORMAL and VISUAL mode: `[count] [operator [count]]
+//! motion`, the single-key edits, and the `:` commands.
+//!
+//! | Keys | Effect |
+//! | --- | --- |
+//! | `i` `a` `I` `A` `o` `O` | enter INSERT at the usual places |
+//! | `h` `j` `k` `l` `w` `b` `e` `0` `^` `$` `gg` `G` | move; `5j` repeats |
+//! | `d` `c` `y` + motion, `dd` `cc` `yy` | delete, change, yank |
+//! | `x` `s` `D` `C` `S` `J` `r` | single-key edits |
+//! | `p` `P` | paste from the system clipboard |
+//! | `v` `V` Ctrl-V | VISUAL, VISUAL LINE, VISUAL BLOCK |
+//! | `u` Ctrl-R | undo, redo |
+//! | `/` `n` `N` | search, next, previous |
+//! | `:w` `:q` `:wq` `:x` `:q!` | save, close |
+//! | Enter | save (in NORMAL mode, with nothing pending) |
+//!
+//! Everything a command deletes or yanks also goes to the system clipboard.
+//! In VISUAL mode `d` `x` `y` `c` `s` act on the selection, `u` and `U`
+//! change case, `J` joins, `gq` reflows to 80 columns and `r` replaces; a
+//! block `c` repeats what is typed on every row when INSERT mode ends.
+//!
+//! The grammar follows the old editor's, with one deliberate difference: `p`
+//! after a linewise yank (`yy`, `dd`) puts the line below the cursor's line,
+//! as Vim does, where the old editor split the current line.
+
+use std::ops::Range;
+
+use ev_host::{Key, KeyEvent};
+
+use crate::doc::{BlockInsert, Cx, DocEvent, Document, Mode, Visual, VisualKind, Yank, char_class};
+use crate::grid::char_cols;
+
+/// Counts stay bounded however long a key repeats.
+const MAX_COUNT: usize = 1_000_000;
+/// Width `gq` reflows to.
+const REFLOW: usize = 80;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Extent {
+    Exclusive,
+    Inclusive,
+    Line,
+}
+
+#[derive(Copy, Clone)]
+struct Motion {
+    to: usize,
+    extent: Extent,
+}
+
+fn count_prefix(input: &str) -> (Option<usize>, &str) {
+    if !input.starts_with(|c: char| matches!(c, '1'..='9')) {
+        return (None, input);
+    }
+    let digits = input.bytes().take_while(u8::is_ascii_digit).count();
+    let count = input[..digits].bytes().fold(0_usize, |n, d| {
+        (n.saturating_mul(10) + usize::from(d - b'0')).min(MAX_COUNT)
+    });
+    (Some(count), &input[digits..])
+}
+
+impl Document {
+    /// Gives the system clipboard's text for `p` and `P`.
+    pub fn set_clipboard(&mut self, text: Option<&str>) {
+        self.clip = text.map(str::to_owned);
+    }
+
+    /// A key that may be a Vim command. Returns whether it was used.
+    pub(crate) fn vim_input(&mut self, k: &KeyEvent, cx: &Cx) -> bool {
+        if self.mode == Mode::Insert || self.sel.is_some() {
+            return false;
+        }
+        let m = k.modifiers;
+        if m.meta() || m.alt() {
+            return false;
+        }
+        let name = match k.key {
+            Key::Enter => "enter".to_owned(),
+            Key::Space => " ".to_owned(),
+            Key::Backspace if self.pending.starts_with(':') => "backspace".to_owned(),
+            Key::Char { base, .. } if m.ctrl() => format!("ctrl-{}", base.to_ascii_lowercase()),
+            Key::Char { typed, .. } => typed.to_string(),
+            _ => return false,
+        };
+        if let Some(text) = cx.clipboard {
+            self.clip = Some(text.to_owned());
+        }
+        self.vim(&name);
+        true
+    }
+
+    /// One key of the grammar, by name: a character, `enter`, `escape`,
+    /// `backspace`, or `ctrl-` and a letter.
+    pub fn vim(&mut self, key: &str) {
+        self.clamp();
+        self.reveal = true;
+        if self.prompt_input(key) {
+            return;
+        }
+        if key == "escape" {
+            let visible = self.find.visible;
+            self.escape();
+            if visible {
+                self.hide_find();
+            }
+            return;
+        }
+        if self.pending.starts_with(':') {
+            self.ex(key);
+            return;
+        }
+        if self.search_command(key) {
+            return;
+        }
+        if key == "enter" && self.visual.is_none() && self.pending.is_empty() {
+            self.events.push(DocEvent::Save);
+            return;
+        }
+        self.dispatch(key);
+        self.clamp_normal();
+    }
+
+    /// Types a string as keys, for tests and demos: one command per
+    /// character, `<esc>`, `<cr>` and `<c-r>` for the named keys.
+    pub fn vim_keys(&mut self, keys: &str) {
+        let mut rest = keys;
+        while !rest.is_empty() {
+            let (name, len) = if let Some(r) = rest.strip_prefix("<esc>") {
+                ("escape".to_owned(), rest.len() - r.len())
+            } else if let Some(r) = rest.strip_prefix("<cr>") {
+                ("enter".to_owned(), rest.len() - r.len())
+            } else if let Some(r) = rest.strip_prefix("<c-") {
+                let c = r.chars().next().unwrap_or('r');
+                (format!("ctrl-{c}"), 5)
+            } else {
+                let c = rest.chars().next().unwrap_or(' ');
+                (c.to_string(), c.len_utf8())
+            };
+            if self.mode == Mode::Insert && name != "escape" {
+                // typed text: what the input method would deliver
+                if name == "enter" {
+                    let nl = self.newline();
+                    self.type_text(nl);
+                } else {
+                    self.type_text(&name);
+                }
+            } else {
+                self.vim(&name);
+            }
+            rest = &rest[len..];
+        }
+    }
+
+    /// Inserts `text` at the cursor in INSERT mode, as typing does.
+    pub fn type_text(&mut self, text: &str) {
+        self.text_event(
+            &ev_host::TextEvent::Commit(text.to_owned()),
+            &Cx {
+                clipboard: None,
+                now: ev_host::Time::default(),
+            },
+        );
+    }
+
+    fn search_command(&mut self, key: &str) -> bool {
+        if self.mode == Mode::Insert {
+            return false;
+        }
+        if !self.pending.is_empty() {
+            return false;
+        }
+        match key {
+            "/" => self.begin_prompt(),
+            "n" | "N" if !self.find.committed.is_empty() || !self.find.query.is_empty() => {
+                self.find_step(key == "N");
+            }
+            " " if self.visual.is_none() => self.hide_find(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn dispatch(&mut self, key: &str) {
+        if let Some(prefix) = self.pending.strip_suffix('r') {
+            let (count, _) = count_prefix(prefix);
+            self.pending.clear();
+            self.replace_char(key, count.unwrap_or(1));
+            return;
+        }
+        let mut input = std::mem::take(&mut self.pending);
+        input.push_str(key);
+        let (count, rest) = count_prefix(&input);
+        if rest.is_empty() || matches!(rest, "g" | "r") {
+            self.pending = input;
+        } else if self.visual_command(rest) {
+            // a visual operation has its own undo step
+        } else if let Some(op) = rest.chars().next().filter(|c| "dcy".contains(*c))
+            && !rest.starts_with("ctrl-")
+        {
+            let (op_rest, input) = (rest[1..].to_owned(), input.clone());
+            self.operator_input(op, &op_rest, count, &input);
+        } else {
+            let rest = rest.to_owned();
+            self.normal(&rest, count);
+        }
+    }
+
+    fn operator_input(&mut self, op: char, rest: &str, count: Option<usize>, input: &str) {
+        let (after, motion) = count_prefix(rest);
+        if motion.is_empty() || motion == "g" {
+            self.pending = input.into();
+            return;
+        }
+        let n = count
+            .unwrap_or(1)
+            .saturating_mul(after.unwrap_or(1))
+            .min(MAX_COUNT);
+        let repeated = motion.len() == 1 && motion.starts_with(op);
+        let result = if repeated {
+            let line = (self.line() + n - 1).min(self.last_line());
+            Some(Motion {
+                to: self.buf.line_start(line),
+                extent: Extent::Line,
+            })
+        } else {
+            self.motion(
+                motion,
+                (count.is_some() || after.is_some()).then_some(n),
+                Some(op),
+            )
+        };
+        if let Some(result) = result {
+            self.operate(op, result);
+        }
+    }
+
+    fn normal(&mut self, key: &str, count: Option<usize>) {
+        if !matches!(key, "j" | "k") {
+            self.goal = None;
+        }
+        if let Some(motion) = self.motion(key, count, None) {
+            self.cursor = motion.to;
+            return;
+        }
+        let n = count.unwrap_or(1);
+        match key {
+            "v" => self.toggle_visual(VisualKind::Char),
+            "V" => self.toggle_visual(VisualKind::Line),
+            "ctrl-v" => self.toggle_visual(VisualKind::Block),
+            "enter" => self.clear_visual(),
+            "i" | "a" | "I" | "A" => self.insert_at(key),
+            "o" | "O" => self.open_line(key == "o"),
+            "x" | "s" => {
+                let to = self.forward_chars(self.cursor, n);
+                self.operate(
+                    if key == "s" { 'c' } else { 'd' },
+                    Motion {
+                        to,
+                        extent: Extent::Exclusive,
+                    },
+                );
+            }
+            "D" | "C" => {
+                if let Some(m) = self.motion("$", count, None) {
+                    self.operate(if key == "C" { 'c' } else { 'd' }, m);
+                }
+            }
+            "J" => {
+                let first = self.line();
+                let last = first.saturating_add(n.max(2) - 1).min(self.last_line());
+                self.join_lines(first, last);
+            }
+            "S" => self.operator_input('c', "c", count, ""),
+            "u" => self.undo(),
+            "ctrl-r" => self.redo(),
+            "p" | "P" => self.paste(key == "p", n),
+            ":" => self.pending = ":".into(),
+            _ => {}
+        }
+    }
+
+    // --- ex ---
+
+    fn ex(&mut self, key: &str) {
+        match key {
+            "enter" => {
+                let event = match self.pending.as_str() {
+                    ":w" => Some(DocEvent::Save),
+                    ":q" | ":quit" => Some(DocEvent::Quit),
+                    ":wq" | ":wq!" | ":x" | ":exit" => Some(DocEvent::SaveAndQuit),
+                    ":q!" | ":quit!" => Some(DocEvent::ForceQuit),
+                    _ => None,
+                };
+                self.pending.clear();
+                if let Some(e) = event {
+                    self.events.push(e);
+                }
+            }
+            "backspace" => {
+                self.pending.pop();
+            }
+            _ => {
+                if key.chars().count() == 1 && self.pending.len() < 128 {
+                    self.pending.push_str(key);
+                }
+            }
+        }
+    }
+
+    // --- insert ---
+
+    fn insert_at(&mut self, key: &str) {
+        self.cursor = match key {
+            "a" => self
+                .buf
+                .next_boundary(self.cursor)
+                .min(self.buf.end_of_line(self.cursor)),
+            "I" => self.first_nonblank(self.line()),
+            "A" => self.buf.end_of_line(self.cursor),
+            _ => self.cursor,
+        };
+        self.enter_insert();
+    }
+
+    fn open_line(&mut self, below: bool) {
+        self.enter_insert();
+        let at = if below {
+            self.buf.end_of_line(self.cursor)
+        } else {
+            self.buf.start_of_line(self.cursor)
+        };
+        let nl = self.newline();
+        self.splice(at..at, nl);
+        self.cursor = if below { at + nl.len() } else { at };
+    }
+
+    fn first_nonblank(&self, line: usize) -> usize {
+        let start = self.buf.line_start(line);
+        let end = self.buf.line_end(line);
+        let mut at = start;
+        while at < end {
+            match self.buf.char_at(at) {
+                Some(c) if c.is_whitespace() => at += c.len_utf8(),
+                _ => break,
+            }
+        }
+        at
+    }
+
+    // --- motions ---
+
+    fn motion(
+        &mut self,
+        key: &str,
+        count: Option<usize>,
+        operator: Option<char>,
+    ) -> Option<Motion> {
+        let n = count.unwrap_or(1);
+        let line = self.line();
+        let (to, extent) = match key {
+            "h" => (self.backward_chars(self.cursor, n), Extent::Exclusive),
+            "l" => (self.forward_chars(self.cursor, n), Extent::Exclusive),
+            "j" | "k" => return self.vertical_motion(key == "j", n, operator.is_some()),
+            "0" => (self.buf.start_of_line(self.cursor), Extent::Exclusive),
+            "^" => (self.first_nonblank(line), Extent::Exclusive),
+            "$" => {
+                let row = line.saturating_add(n - 1).min(self.last_line());
+                let (start, end) = (self.buf.line_start(row), self.buf.line_end(row));
+                (self.buf.prev_boundary(end).max(start), Extent::Inclusive)
+            }
+            "gg" | "G" => {
+                let row = count.map_or(if key == "G" { self.last_line() } else { 0 }, |n| {
+                    (n - 1).min(self.last_line())
+                });
+                (self.first_nonblank(row), Extent::Line)
+            }
+            "w" | "b" | "e" => return Some(self.word_motion(key, n, operator)),
+            _ => return None,
+        };
+        Some(Motion { to, extent })
+    }
+
+    fn vertical_motion(&mut self, down: bool, n: usize, operator: bool) -> Option<Motion> {
+        let line = self.line();
+        let target = if down {
+            line.saturating_add(n).min(self.last_line())
+        } else {
+            line.saturating_sub(n)
+        };
+        // an operator at the edge must not delete the current line
+        if operator && target == line {
+            return None;
+        }
+        let goal = self.goal.unwrap_or_else(|| self.block_goal());
+        self.goal = Some(goal);
+        let to = self.offset_at_col(target, goal);
+        Some(Motion {
+            to: if operator {
+                to
+            } else {
+                self.clamp_line_end(to)
+            },
+            extent: Extent::Line,
+        })
+    }
+
+    /// The display column vertical motions aim for from the cursor.
+    fn block_goal(&self) -> usize {
+        self.display_col(self.cursor)
+    }
+
+    /// In NORMAL mode a motion lands on a character, not past the line.
+    fn clamp_line_end(&self, at: usize) -> usize {
+        let line = self.buf.line_of(at);
+        let (start, end) = (self.buf.line_start(line), self.buf.line_end(line));
+        if at >= end && end > start {
+            self.buf.prev_boundary(end).max(start)
+        } else {
+            at
+        }
+    }
+
+    fn word_motion(&mut self, key: &str, n: usize, operator: Option<char>) -> Motion {
+        let change_word = key == "w"
+            && operator == Some('c')
+            && self
+                .buf
+                .char_at(self.cursor)
+                .is_some_and(|c| !c.is_whitespace());
+        let inclusive = key == "e" || change_word;
+        let mut at = self.cursor;
+        for i in 0..n {
+            let old = at;
+            if inclusive {
+                at = self.word_end_from(at, change_word && i == 0);
+            } else if key == "b" {
+                at = self.word_back_from(at);
+            } else {
+                at = self.word_forward_from(at);
+            }
+            if key == "w" && operator.is_some() && !inclusive && i + 1 == n {
+                // the last word of an operator stops at the line's end
+                let end = self.buf.end_of_line(old);
+                if self.buf.line_of(at) > self.buf.line_of(old) && old < end {
+                    at = end;
+                }
+            }
+            if at == old && !(change_word && i == 0) {
+                break;
+            }
+        }
+        Motion {
+            to: at,
+            extent: if inclusive {
+                Extent::Inclusive
+            } else {
+                Extent::Exclusive
+            },
+        }
+    }
+
+    /// The start of the next word: past the current run and the space after
+    /// it, line ends included; the end of the text at the last word.
+    fn word_forward_from(&self, from: usize) -> usize {
+        let len = self.buf.len();
+        let mut at = from;
+        if let Some(c) = self.buf.char_at(at) {
+            let k = char_class(c);
+            if k != 0 {
+                while let Some(c) = self.buf.char_at(at) {
+                    if char_class(c) != k {
+                        break;
+                    }
+                    at += c.len_utf8();
+                }
+            }
+        }
+        while at < len {
+            match self.buf.char_at(at) {
+                Some(c) if char_class(c) == 0 => at += c.len_utf8(),
+                _ => break,
+            }
+        }
+        at
+    }
+
+    fn word_back_from(&self, from: usize) -> usize {
+        let mut at = from;
+        while let Some((s, c)) = self.buf.prev_char(at) {
+            if char_class(c) == 0 {
+                at = s;
+            } else {
+                break;
+            }
+        }
+        if let Some((_, c)) = self.buf.prev_char(at) {
+            let k = char_class(c);
+            while let Some((s, c)) = self.buf.prev_char(at) {
+                if char_class(c) != k {
+                    break;
+                }
+                at = s;
+            }
+        }
+        at
+    }
+
+    /// The last character of the current or next word.
+    fn word_end_from(&self, from: usize, include_current: bool) -> usize {
+        let len = self.buf.len();
+        let mut at = from;
+        if !include_current {
+            at = self.buf.next_boundary(at);
+        }
+        while at < len {
+            match self.buf.char_at(at) {
+                Some(c) if char_class(c) == 0 => at += c.len_utf8(),
+                _ => break,
+            }
+        }
+        let Some(c) = self.buf.char_at(at) else {
+            return self.buf.prev_boundary(len).max(from);
+        };
+        let k = char_class(c);
+        let mut last = at;
+        while let Some(c) = self.buf.char_at(at) {
+            if char_class(c) != k {
+                break;
+            }
+            last = at;
+            at += c.len_utf8();
+        }
+        last
+    }
+
+    // --- operators ---
+
+    fn operate(&mut self, op: char, motion: Motion) {
+        let mut range = self.cursor.min(motion.to)..self.cursor.max(motion.to);
+        match motion.extent {
+            Extent::Line => {
+                range.start = self.buf.start_of_line(range.start);
+                let last = self.buf.line_of(range.end);
+                range.end = self.buf.line_start(last + 1);
+            }
+            Extent::Inclusive => {
+                let end = self.buf.end_of_line(range.end);
+                range.end = self.buf.next_boundary(range.end).min(end);
+            }
+            Extent::Exclusive => {}
+        }
+        if !range.is_empty() {
+            let text = self.buf.slice(range.clone()).into_owned();
+            self.set_yank(text, motion.extent == Extent::Line);
+        }
+        if op == 'y' {
+            return;
+        }
+        if motion.extent == Extent::Line {
+            self.line_edit_range(&mut range, op);
+        }
+        if op == 'c' {
+            self.enter_insert();
+            self.splice(range.clone(), "");
+            self.cursor = range.start;
+        } else {
+            self.change(|d| {
+                d.splice(range.clone(), "");
+                d.cursor = range.start;
+            });
+        }
+    }
+
+    fn set_yank(&mut self, text: String, linewise: bool) {
+        self.copy = Some(text.clone());
+        self.yank = Some(Yank { text, linewise });
+    }
+
+    /// A linewise `c` keeps the last line's terminator; a linewise `d` of
+    /// the last line takes the terminator before it.
+    fn line_edit_range(&self, range: &mut Range<usize>, op: char) {
+        if op == 'c' {
+            if range.start < range.end {
+                range.end = self.buf.end_of_line(range.end - 1);
+            }
+            return;
+        }
+        if range.end == self.buf.len() && self.buf.line_of(range.start) > 0 {
+            let ends_with_newline = self.buf.byte(self.buf.len().saturating_sub(1)) == Some(b'\n');
+            if !ends_with_newline || range.start == range.end {
+                let prev = self.buf.line_of(range.start) - 1;
+                range.start = self.buf.line_end(prev);
+            }
+        }
+    }
+
+    // --- paste, join, replace ---
+
+    fn paste(&mut self, after: bool, n: usize) {
+        let own = self.yank.clone();
+        let text = match (&self.clip, &own) {
+            (Some(c), _) if !c.is_empty() => c.clone(),
+            (_, Some(y)) => y.text.clone(),
+            _ => return,
+        };
+        let linewise = own.is_some_and(|y| y.linewise && y.text == text);
+        let text = text.replace("\r\n", "\n");
+        let nl = self.newline();
+        let text = if nl == "\n" {
+            text
+        } else {
+            text.replace('\n', nl)
+        };
+        let n = n.max(1);
+        if linewise {
+            let body = text.trim_end_matches(['\n', '\r']);
+            let block = vec![body; n].join(nl);
+            let line = self.line();
+            let (at, insert) = if after {
+                let next = self.buf.line_start(line + 1);
+                if next == self.buf.len() && self.buf.byte(next.wrapping_sub(1)) != Some(b'\n') {
+                    // the last line has no terminator: add one first
+                    (next, format!("{nl}{block}"))
+                } else {
+                    (next, format!("{block}{nl}"))
+                }
+            } else {
+                (self.buf.line_start(line), format!("{block}{nl}"))
+            };
+            let first_line_at = if insert.starts_with(nl) {
+                at + nl.len()
+            } else {
+                at
+            };
+            self.change(|d| {
+                d.splice(at..at, &insert);
+                d.cursor = first_line_at;
+            });
+            self.cursor = self.first_nonblank(self.buf.line_of(first_line_at));
+        } else {
+            let at = if after {
+                self.buf
+                    .next_boundary(self.cursor)
+                    .min(self.buf.end_of_line(self.cursor))
+            } else {
+                self.cursor
+            };
+            let block = text.repeat(n);
+            self.change(|d| {
+                d.splice(at..at, &block);
+                d.cursor = d.buf.prev_boundary(at + block.len()).max(at);
+            });
+        }
+    }
+
+    fn join_lines(&mut self, first: usize, last: usize) {
+        if first == last {
+            return;
+        }
+        let start = self.buf.line_start(first);
+        let join = self.buf.line_end(first);
+        let end = self.buf.line_end(last);
+        let mut joined = self.buf.slice(start..join).into_owned();
+        for line in first + 1..=last {
+            let text = self
+                .buf
+                .slice(self.buf.line_start(line)..self.buf.line_end(line));
+            let content = text.trim_start_matches(char::is_whitespace);
+            if !content.is_empty()
+                && joined
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+            {
+                joined.push(' ');
+            }
+            joined.push_str(content);
+        }
+        // the cursor goes where the lines were joined
+        let cursor = self
+            .buf
+            .floor_boundary(start + (join - start).min(joined.len()));
+        self.change(|d| {
+            d.splice(start..end, &joined);
+            d.cursor = cursor;
+        });
+    }
+
+    fn replace_char(&mut self, key: &str, n: usize) {
+        if key.chars().count() != 1 || key.chars().any(char::is_control) {
+            return;
+        }
+        let ranges: Vec<Range<usize>> = if self.visual.is_some() {
+            self.visual_ranges()
+        } else {
+            let end = self.forward_chars(self.cursor, n);
+            // too few characters: nothing happens
+            let mut count = 0;
+            let mut at = self.cursor;
+            while at < end {
+                at = self.buf.next_boundary(at);
+                count += 1;
+            }
+            if count != n {
+                return;
+            }
+            vec![self.cursor..end]
+        };
+        let visual = self.visual.is_some();
+        let first = ranges.first().map_or(self.cursor, |r| r.start);
+        self.clear_visual();
+        self.cursor = first;
+        let key = key.to_owned();
+        self.change(|d| {
+            for range in ranges.into_iter().rev() {
+                let old = d.buf.slice(range.clone()).into_owned();
+                let mut new = String::new();
+                let mut at = 0;
+                while at < old.len() {
+                    let g = {
+                        let next = d.buf.next_boundary(range.start + at) - range.start;
+                        &old[at..next.min(old.len())]
+                    };
+                    if g.contains('\n') || g.contains('\r') {
+                        new.push_str(g);
+                    } else {
+                        new.push_str(&key);
+                    }
+                    at += g.len().max(1);
+                }
+                d.splice(range, &new);
+            }
+            d.cursor = first;
+        });
+        if !visual {
+            // the cursor ends on the last replaced character
+            self.cursor = first + key.len() * (n - 1);
+        }
+    }
+
+    // --- visual ---
+
+    pub(crate) fn clear_visual(&mut self) {
+        self.visual = None;
+        if matches!(self.mode, Mode::Visual(_)) {
+            self.mode = Mode::Normal;
+        }
+        self.goal = None;
+        self.pending.clear();
+    }
+
+    fn toggle_visual(&mut self, kind: VisualKind) {
+        if self.visual.as_ref().is_some_and(|v| v.kind == kind) {
+            self.clear_visual();
+        } else if let Some(v) = &mut self.visual {
+            v.kind = kind;
+            self.mode = Mode::Visual(kind);
+        } else {
+            let cols = self.columns_at(self.cursor);
+            self.visual = Some(Visual {
+                kind,
+                anchor: self.cursor,
+                cols,
+            });
+            self.mode = Mode::Visual(kind);
+        }
+    }
+
+    /// The display columns the character at `at` covers.
+    fn columns_at(&self, at: usize) -> Range<usize> {
+        let col = self.display_col(at);
+        let width = self.buf.char_at(at).map_or(1, |c| char_cols(c, col).max(1));
+        col..col + width
+    }
+
+    fn block_columns(&self, v: &Visual) -> Range<usize> {
+        let col = self.goal.unwrap_or_else(|| self.display_col(self.cursor));
+        v.cols.start.min(col)..v.cols.end.max(col + 1)
+    }
+
+    /// The bytes of `line` that lie in display columns `left..right`; an
+    /// empty range at the line's end for a line that ends before them.
+    fn block_range(&self, line: usize, left: usize, right: usize) -> Range<usize> {
+        let (start, end) = (self.buf.line_start(line), self.buf.line_end(line));
+        let mut range = end..end;
+        let mut col = 0;
+        let mut at = start;
+        while at < end && col < right {
+            let Some(c) = self.buf.char_at(at) else { break };
+            let next = col + char_cols(c, col);
+            if next > left {
+                range.start = range.start.min(at);
+                range.end = at + c.len_utf8();
+            }
+            col = next;
+            at += c.len_utf8();
+        }
+        range
+    }
+
+    /// The selected bytes, in document order; a block gives a range per row,
+    /// empty rows included.
+    pub(crate) fn visual_ranges(&self) -> Vec<Range<usize>> {
+        let Some(v) = &self.visual else {
+            return Vec::new();
+        };
+        let first = v.anchor.min(self.cursor);
+        let last = v.anchor.max(self.cursor);
+        match v.kind {
+            VisualKind::Char => vec![first..self.buf.next_boundary(last)],
+            VisualKind::Line => {
+                let end = self.buf.line_start(self.buf.line_of(last) + 1);
+                vec![self.buf.start_of_line(first)..end]
+            }
+            VisualKind::Block => {
+                let cols = self.block_columns(v);
+                (self.buf.line_of(first)..=self.buf.line_of(last))
+                    .map(|line| self.block_range(line, cols.start, cols.end))
+                    .collect()
+            }
+        }
+    }
+
+    fn visual_command(&mut self, key: &str) -> bool {
+        if self.visual.is_none()
+            || !matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U" | "gq" | "J")
+        {
+            return false;
+        }
+        let Some(v) = self.visual.clone() else {
+            return false;
+        };
+        if key == "J" {
+            let first = self.buf.line_of(v.anchor.min(self.cursor));
+            let last = self.buf.line_of(v.anchor.max(self.cursor));
+            self.clear_visual();
+            self.join_lines(first, last);
+            return true;
+        }
+        if key == "gq" {
+            self.visual_reflow();
+            return true;
+        }
+        if matches!(key, "u" | "U") {
+            self.visual_case(key == "U");
+            return true;
+        }
+        let key = if key == "s" { "c" } else { key };
+        let left = self.block_columns(&v).start;
+        let block_change = v.kind == VisualKind::Block && key == "c";
+        let text = self.selected_text();
+        if let Some(t) = text {
+            self.set_yank(t, v.kind == VisualKind::Line);
+        }
+        let mut ranges = self.visual_ranges();
+        // a block change skips rows that end before the block starts
+        let reached: Vec<Range<usize>> = ranges
+            .iter()
+            .filter(|r| !block_change || !r.is_empty() || self.display_col(r.start) == left)
+            .cloned()
+            .collect();
+        let start = reached.first().unwrap_or(&ranges[0]).start;
+        self.clear_visual();
+        // like Vim, the cursor goes to the start of the selection
+        self.cursor = if v.kind == VisualKind::Block {
+            start
+        } else {
+            v.anchor.min(self.cursor)
+        };
+        if key == "y" {
+            return true;
+        }
+        let targets: Vec<(usize, usize)> = if block_change {
+            reached
+                .iter()
+                .skip(1)
+                .map(|r| {
+                    let line = self.buf.line_of(r.start);
+                    (line, r.start - self.buf.line_start(line))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if v.kind == VisualKind::Line {
+            self.line_edit_range(&mut ranges[0], key.chars().next().unwrap_or('d'));
+        }
+        let own = key != "c";
+        if own {
+            self.buf.open_step(self.cursor);
+        } else {
+            self.enter_insert();
+        }
+        for r in ranges.iter().rev() {
+            self.splice(r.clone(), "");
+        }
+        self.cursor = if v.kind == VisualKind::Line {
+            ranges[0].start
+        } else {
+            start
+        };
+        if block_change {
+            self.block_insert = Some(BlockInsert {
+                at: self.cursor,
+                end: self.cursor,
+                targets,
+            });
+        }
+        if own {
+            self.buf.close_step(self.cursor);
+        }
+        true
+    }
+
+    fn visual_case(&mut self, upper: bool) {
+        let ranges = self.visual_ranges();
+        let first = ranges.first().map_or(self.cursor, |r| r.start);
+        self.clear_visual();
+        self.cursor = first;
+        self.change(|d| {
+            for r in ranges.into_iter().rev() {
+                let old = d.buf.slice(r.clone()).into_owned();
+                let new = if upper {
+                    old.to_uppercase()
+                } else {
+                    old.to_lowercase()
+                };
+                d.splice(r, &new);
+            }
+        });
+    }
+
+    fn visual_reflow(&mut self) {
+        let Some(v) = self.visual.clone() else { return };
+        // every visual mode formats whole rows, never block fragments
+        let first = self.buf.line_of(v.anchor.min(self.cursor));
+        let last = self.buf.line_of(v.anchor.max(self.cursor));
+        let start = self.buf.line_start(first);
+        let end = self.buf.line_start(last + 1);
+        let nl = self.newline();
+        let mut out = String::new();
+        let mut row = first;
+        while row <= last {
+            let text = self
+                .buf
+                .slice(self.buf.line_start(row)..self.buf.line_end(row))
+                .into_owned();
+            let content = text.trim_start_matches(char::is_whitespace);
+            if content.is_empty() {
+                out.push_str(
+                    &self
+                        .buf
+                        .slice(self.buf.line_start(row)..self.buf.line_start(row + 1)),
+                );
+                row += 1;
+                continue;
+            }
+            let indent = text[..text.len() - content.len()].to_owned();
+            let indent_cols = crate::grid::advance(&indent, 0);
+            // a paragraph runs while the next row has the same indent
+            let mut words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+            let mut para_end = row;
+            while para_end < last {
+                let next = self
+                    .buf
+                    .slice(self.buf.line_start(para_end + 1)..self.buf.line_end(para_end + 1))
+                    .into_owned();
+                let c = next.trim_start_matches(char::is_whitespace);
+                if c.is_empty() || next[..next.len() - c.len()] != indent {
+                    break;
+                }
+                words.extend(next.split_whitespace().map(str::to_owned));
+                para_end += 1;
+            }
+            let mut col = indent_cols;
+            let mut has_word = false;
+            out.push_str(&indent);
+            for word in &words {
+                let w = word.chars().count();
+                if has_word && col + 1 + w > REFLOW {
+                    out.push_str(nl);
+                    out.push_str(&indent);
+                    col = indent_cols;
+                    has_word = false;
+                }
+                if has_word {
+                    out.push(' ');
+                    col += 1;
+                }
+                out.push_str(word);
+                col += w;
+                has_word = true;
+            }
+            // keep the paragraph's final separator, an unterminated end included
+            out.push_str(
+                &self
+                    .buf
+                    .slice(self.buf.line_end(para_end)..self.buf.line_start(para_end + 1)),
+            );
+            row = para_end + 1;
+        }
+        self.clear_visual();
+        self.cursor = start;
+        self.change(|d| {
+            d.splice(start..end, &out);
+        });
+    }
+
+    /// The display column of the cursor, for the footer and tests.
+    pub fn display_column(&self) -> usize {
+        self.display_col(self.cursor)
+    }
+}

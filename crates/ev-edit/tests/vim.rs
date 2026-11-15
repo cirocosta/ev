@@ -1,0 +1,474 @@
+//! The Vim grammar and the native keys of the document, typed as keys.
+#![allow(clippy::assert_is_empty)]
+
+use ev_edit::doc::{Cx, DocEvent, Document, Mode, VisualKind};
+use ev_host::{Key, KeyEvent, KeyState, Modifiers, TextEvent, Time};
+
+fn doc(text: &str) -> Document {
+    Document::new(text)
+}
+
+/// Types `keys` into a document holding `text`; returns the text.
+fn run(text: &str, keys: &str) -> String {
+    let mut d = doc(text);
+    d.vim_keys(keys);
+    d.text()
+}
+
+fn key(k: Key, m: Modifiers) -> KeyEvent {
+    KeyEvent::new(KeyState::Down, k).with_modifiers(m)
+}
+
+fn press(d: &mut Document, k: Key, m: Modifiers) -> bool {
+    d.key(&key(k, m), &Cx::default())
+}
+
+fn at(ms: u64) -> Time {
+    Time::from_nanos(ms * 1_000_000)
+}
+
+#[test]
+fn it_opens_in_normal_mode_and_i_types_and_escape_returns() {
+    let mut d = doc("hello");
+    assert_eq!(d.mode(), Mode::Normal);
+    d.vim_keys("i");
+    assert_eq!(d.mode(), Mode::Insert);
+    d.vim_keys("ab<esc>");
+    assert_eq!(d.mode(), Mode::Normal);
+    assert_eq!(d.text(), "abhello");
+    // Esc steps the cursor back onto the last typed character
+    assert_eq!(d.cursor(), 1);
+}
+
+#[test]
+fn insert_commands_enter_at_the_usual_places() {
+    assert_eq!(run("  abc\ndef", "Ix<esc>"), "  xabc\ndef");
+    assert_eq!(run("abc\ndef", "Ax<esc>"), "abcx\ndef");
+    assert_eq!(run("abc", "ax<esc>"), "axbc");
+    assert_eq!(run("abc\ndef", "ox<esc>"), "abc\nx\ndef");
+    assert_eq!(run("abc\ndef", "jOx<esc>"), "abc\nx\ndef");
+    assert_eq!(run("abc", "$ax<esc>"), "abcx");
+}
+
+#[test]
+fn motions_take_counts() {
+    let mut d = doc("one two three\nfour\nfive six");
+    d.vim_keys("w");
+    assert_eq!(d.cursor(), 4);
+    d.vim_keys("2w");
+    assert_eq!(d.cursor(), 14);
+    d.vim_keys("gg");
+    assert_eq!(d.cursor(), 0);
+    d.vim_keys("G");
+    assert_eq!(d.line(), 2);
+    d.vim_keys("gg2j");
+    assert_eq!(d.line(), 2);
+    d.vim_keys("$");
+    assert_eq!(d.cursor(), "one two three\nfour\nfive six".len() - 1);
+    d.vim_keys("0");
+    assert_eq!(d.column(), 0);
+    d.vim_keys("e");
+    assert_eq!(d.column(), 3);
+    d.vim_keys("b");
+    assert_eq!(d.column(), 0);
+    d.vim_keys("3l");
+    assert_eq!(d.column(), 3);
+    d.vim_keys("h");
+    assert_eq!(d.column(), 2);
+    d.vim_keys("gg2G");
+    assert_eq!(d.line(), 1);
+    d.vim_keys("gg^");
+    assert_eq!(d.cursor(), 0);
+}
+
+#[test]
+fn vertical_motion_keeps_its_column_across_short_lines() {
+    let mut d = doc("abcd\nx\nabcdef");
+    d.vim_keys("$jj");
+    assert_eq!(d.line(), 2);
+    assert_eq!(d.cursor(), 10);
+    assert_eq!(d.column(), 3);
+}
+
+#[test]
+fn operators_with_motions_and_doubled() {
+    assert_eq!(run("one two three", "dw"), "two three");
+    assert_eq!(run("one two three", "d2w"), "three");
+    assert_eq!(run("one two three", "2dw"), "three");
+    assert_eq!(run("one two three", "wdw"), "one three");
+    assert_eq!(run("one two three", "wd$"), "one ");
+    assert_eq!(run("a\nb\nc", "dd"), "b\nc");
+    assert_eq!(run("a\nb\nc", "2dd"), "c");
+    assert_eq!(run("a\nb\nc", "jdd"), "a\nc");
+    assert_eq!(run("a\nb\nc", "Gdd"), "a\nb");
+    assert_eq!(run("a\nb\nc", "dj"), "c");
+    assert_eq!(run("a\nb\nc", "dG"), "");
+    assert_eq!(run("one two", "cwx<esc>"), "x two");
+    assert_eq!(run("one\ntwo", "ccx<esc>"), "x\ntwo");
+    assert_eq!(run("one two", "wce1<esc>"), "one 1");
+    assert_eq!(run("one two", "ywP"), "one one two");
+    assert_eq!(run("one two", "d0"), "one two");
+    assert_eq!(run("one two", "$d0"), "o");
+}
+
+#[test]
+fn single_key_edits() {
+    assert_eq!(run("abc", "x"), "bc");
+    assert_eq!(run("abc", "2x"), "c");
+    assert_eq!(run("abc", "sz<esc>"), "zbc");
+    assert_eq!(run("abc def", "wD"), "abc ");
+    assert_eq!(run("abc def", "wCx<esc>"), "abc x");
+    assert_eq!(run("abc\ndef", "Sx<esc>"), "x\ndef");
+    assert_eq!(run("a\n  b\nc", "J"), "a b\nc");
+    assert_eq!(run("a\nb\nc\nd", "3J"), "a b c\nd");
+    assert_eq!(run("abc", "rx"), "xbc");
+    assert_eq!(run("abc", "2rx"), "xxc");
+    assert_eq!(run("abc", "5rx"), "abc");
+    // a unicode grapheme is one character for x and l
+    assert_eq!(run("e\u{301}\u{1f600}z", "lx"), "e\u{301}z");
+}
+
+#[test]
+fn p_and_p_paste_what_was_yanked_or_deleted() {
+    let mut d = doc("one two");
+    d.vim_keys("yw");
+    assert_eq!(d.take_copy().as_deref(), Some("one "));
+    d.vim_keys("$p");
+    assert_eq!(d.text(), "one twoone ");
+    // the system clipboard wins when it has text
+    let mut d = doc("abc");
+    d.set_clipboard(Some("XY"));
+    d.vim_keys("p");
+    assert_eq!(d.text(), "aXYbc");
+    d.vim_keys("P");
+    assert_eq!(d.text(), "aXXYYbc");
+}
+
+#[test]
+fn linewise_yanks_paste_below_and_above() {
+    assert_eq!(run("a\nb\nc", "yyjp"), "a\nb\na\nc");
+    assert_eq!(run("a\nb\nc", "yyjP"), "a\na\nb\nc");
+    assert_eq!(run("a\nb\nc", "ddp"), "b\na\nc");
+    assert_eq!(run("a\nb", "yyGp"), "a\nb\na");
+    assert_eq!(run("a\nb\nc", "2yyGp"), "a\nb\nc\na\nb");
+    // a deleted line goes to the clipboard too
+    let mut d = doc("a\nb");
+    d.vim_keys("dd");
+    assert_eq!(d.take_copy().as_deref(), Some("a\n"));
+}
+
+#[test]
+fn undo_and_redo_are_one_step_per_command_and_per_insert_block() {
+    let mut d = doc("one two three");
+    d.vim_keys("dw");
+    d.vim_keys("dw");
+    assert_eq!(d.text(), "three");
+    d.vim_keys("u");
+    assert_eq!(d.text(), "two three");
+    d.vim_keys("<c-r>");
+    assert_eq!(d.text(), "three");
+    d.vim_keys("uu");
+    assert_eq!(d.text(), "one two three");
+    // an insert block undoes at once, newline and all
+    let mut d = doc("abc");
+    d.vim_keys("Ofirst<cr>second<esc>");
+    assert_eq!(d.text(), "first\nsecond\nabc");
+    d.vim_keys("u");
+    assert_eq!(d.text(), "abc");
+    d.vim_keys("<c-r>");
+    assert_eq!(d.text(), "first\nsecond\nabc");
+}
+
+#[test]
+fn u_in_insert_mode_leaves_it_first() {
+    let mut d = doc("abc");
+    d.vim_keys("ixyz");
+    d.undo();
+    assert_eq!(d.text(), "abc");
+    assert_eq!(d.mode(), Mode::Normal);
+}
+
+#[test]
+fn visual_modes_select_and_operate() {
+    let mut d = doc("abc def\nghi");
+    d.vim_keys("v");
+    assert_eq!(d.mode(), Mode::Visual(VisualKind::Char));
+    d.vim_keys("ld");
+    assert_eq!(d.text(), "c def\nghi");
+    assert_eq!(run("abc def\nghi", "vey"), "abc def\nghi");
+    assert_eq!(run("abc def\nghi", "veyP"), "abcabc def\nghi");
+    assert_eq!(run("a\nb\nc", "Vjd"), "c");
+    assert_eq!(run("a\nb\nc", "Vjy"), "a\nb\nc");
+    assert_eq!(run("abc", "vlcX<esc>"), "Xc");
+    assert_eq!(run("abc def", "veU"), "ABC def");
+    assert_eq!(run("ABC def", "veu"), "abc def");
+    assert_eq!(run("a\n b\nc", "VjJ"), "a b\nc");
+    assert_eq!(run("abc", "vlrx"), "xxc");
+    // v again, and Enter, leave VISUAL mode
+    let mut d = doc("abc");
+    d.vim_keys("vv");
+    assert_eq!(d.mode(), Mode::Normal);
+    d.vim_keys("v<cr>");
+    assert_eq!(d.mode(), Mode::Normal);
+    // yanking a selection copies it
+    let mut d = doc("hello world");
+    d.vim_keys("vey");
+    assert_eq!(d.take_copy().as_deref(), Some("hello"));
+}
+
+#[test]
+fn visual_block_selects_columns_and_c_repeats_on_every_row() {
+    let text = "abcd\nefgh\nijkl";
+    let mut d = doc(text);
+    d.vim_keys("l<c-v>jlld");
+    assert_eq!(d.text(), "a\ne\nijkl");
+    assert_eq!(run(text, "l<c-v>jjlcX<esc>"), "aXd\neXh\niXl");
+    // short rows are skipped, not padded
+    assert_eq!(run("abcd\nx\nabcd", "ll<c-v>jjc!<esc>"), "ab!d\nx\nab!d");
+    let mut d = doc(text);
+    d.vim_keys("<c-v>jly");
+    assert_eq!(d.take_copy().as_deref(), Some("ab\nef"));
+}
+
+#[test]
+fn gq_reflows_to_eighty_columns() {
+    let words = "word ".repeat(40);
+    let out = run(words.trim_end(), "Vgq");
+    for line in out.lines() {
+        assert!(line.len() <= 80, "{line}");
+    }
+    assert!(out.lines().count() >= 2);
+}
+
+#[test]
+fn ex_commands_ask_the_application() {
+    for (keys, event) in [
+        (":w<cr>", Some(DocEvent::Save)),
+        (":q<cr>", Some(DocEvent::Quit)),
+        (":wq<cr>", Some(DocEvent::SaveAndQuit)),
+        (":x<cr>", Some(DocEvent::SaveAndQuit)),
+        (":q!<cr>", Some(DocEvent::ForceQuit)),
+        (":zz<cr>", None),
+        ("<cr>", Some(DocEvent::Save)),
+    ] {
+        let mut d = doc("abc");
+        d.vim_keys(keys);
+        assert_eq!(d.take_events().first().copied(), event, "{keys}");
+        assert_eq!(d.pending(), "", "{keys}");
+    }
+    let mut d = doc("abc");
+    d.vim_keys(":wq");
+    assert_eq!(d.pending(), ":wq");
+    d.vim("backspace");
+    assert_eq!(d.pending(), ":w");
+    d.vim_keys("<esc>");
+    assert_eq!(d.pending(), "");
+    assert!(d.take_events().is_empty());
+}
+
+#[test]
+fn cmd_s_saves_and_cmd_z_undoes() {
+    let mut d = doc("abc");
+    assert!(press(&mut d, Key::char('s'), Modifiers::META));
+    assert_eq!(d.take_events(), vec![DocEvent::Save]);
+    d.vim_keys("x");
+    assert!(d.dirty());
+    assert!(press(&mut d, Key::char('z'), Modifiers::META));
+    assert_eq!(d.text(), "abc");
+    assert!(!d.dirty());
+}
+
+#[test]
+fn arrows_move_in_every_mode_and_shift_selects() {
+    let mut d = doc("one two\nthree");
+    press(&mut d, Key::Right, Modifiers::NONE);
+    assert_eq!(d.cursor(), 1);
+    press(&mut d, Key::Right, Modifiers::ALT);
+    assert_eq!(d.cursor(), 3);
+    press(&mut d, Key::Right, Modifiers::META);
+    assert_eq!(d.cursor(), 6);
+    press(&mut d, Key::Down, Modifiers::NONE);
+    assert_eq!(d.line(), 1);
+    press(&mut d, Key::Up, Modifiers::META);
+    assert_eq!(d.cursor(), 0);
+    press(&mut d, Key::Down, Modifiers::META);
+    // in NORMAL mode the cursor sits on the last character
+    assert_eq!(d.cursor(), "one two\nthree".len() - 1);
+    // Shift extends a native selection; typing replaces it
+    let mut d = doc("one two");
+    press(&mut d, Key::Right, Modifiers::SHIFT);
+    press(&mut d, Key::Right, Modifiers::SHIFT);
+    assert_eq!(d.selection_ranges(), vec![0..2]);
+    assert!(d.wants_text());
+    d.text_event(&TextEvent::Commit("X".into()), &Cx::default());
+    assert_eq!(d.text(), "Xe two");
+    assert_eq!(d.mode(), Mode::Insert);
+    // Cmd-Up and Cmd-Down do not select
+    let mut d = doc("a\nb");
+    assert!(!press(
+        &mut d,
+        Key::Down,
+        Modifiers::META | Modifiers::SHIFT
+    ));
+}
+
+#[test]
+fn clipboard_shortcuts_copy_cut_paste_and_select_all() {
+    let mut d = doc("hello world");
+    press(&mut d, Key::char('a'), Modifiers::META);
+    assert_eq!(d.selection_ranges(), vec![0..11]);
+    press(&mut d, Key::char('c'), Modifiers::META);
+    assert_eq!(d.take_copy().as_deref(), Some("hello world"));
+    press(&mut d, Key::Left, Modifiers::NONE);
+    assert!(d.selection_ranges().is_empty());
+    let mut d = doc("hello world");
+    d.select(0, 5);
+    press(&mut d, Key::char('x'), Modifiers::META);
+    assert_eq!(d.text(), " world");
+    assert_eq!(d.take_copy().as_deref(), Some("hello"));
+    assert_eq!(d.mode(), Mode::Normal);
+    let paste = Cx {
+        clipboard: Some("A\r\nB"),
+        now: Time::default(),
+    };
+    assert!(d.key(&key(Key::char('v'), Modifiers::META), &paste));
+    assert_eq!(d.text(), "A\nB world");
+    assert_eq!(d.mode(), Mode::Insert);
+}
+
+#[test]
+fn kj_within_200_ms_leaves_insert_mode() {
+    let mut d = doc("");
+    d.vim_keys("i");
+    let k = |d: &mut Document, s: &str, ms: u64| {
+        d.text_event(
+            &TextEvent::Commit(s.into()),
+            &Cx {
+                clipboard: None,
+                now: at(ms),
+            },
+        );
+    };
+    k(&mut d, "a", 0);
+    k(&mut d, "k", 1000);
+    k(&mut d, "j", 1150);
+    assert_eq!(d.mode(), Mode::Normal);
+    assert_eq!(d.text(), "a");
+    // too slow: both letters stay
+    let mut d = doc("");
+    d.vim_keys("i");
+    k(&mut d, "k", 0);
+    k(&mut d, "j", 201);
+    assert_eq!(d.mode(), Mode::Insert);
+    assert_eq!(d.text(), "kj");
+    // something between them breaks the pair
+    let mut d = doc("");
+    d.vim_keys("i");
+    k(&mut d, "k", 0);
+    k(&mut d, "x", 10);
+    k(&mut d, "j", 20);
+    assert_eq!(d.text(), "kxj");
+}
+
+#[test]
+fn input_method_composition_is_part_of_the_insert_step() {
+    let mut d = doc("");
+    d.vim_keys("i");
+    let cx = Cx::default();
+    d.text_event(
+        &TextEvent::Compose {
+            text: "ni".into(),
+            selection: (2, 2),
+            replacement: None,
+        },
+        &cx,
+    );
+    assert_eq!(d.text(), "ni");
+    assert!(d.composing());
+    d.text_event(
+        &TextEvent::Compose {
+            text: "\u{4f60}".into(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        &cx,
+    );
+    d.text_event(&TextEvent::Commit("\u{4f60}".into()), &cx);
+    assert_eq!(d.text(), "\u{4f60}");
+    assert!(!d.composing());
+    d.vim_keys("<esc>u");
+    assert_eq!(d.text(), "");
+    // cancelling removes exactly the marked text
+    let mut d = doc("ab");
+    d.vim_keys("A");
+    d.text_event(
+        &TextEvent::Compose {
+            text: "zz".into(),
+            selection: (2, 2),
+            replacement: None,
+        },
+        &cx,
+    );
+    d.text_event(&TextEvent::CancelCompose, &cx);
+    assert_eq!(d.text(), "ab");
+}
+
+#[test]
+fn crlf_lines_keep_their_return_and_new_lines_use_it() {
+    let mut d = doc("ab\r\ncd\r\n");
+    d.vim_keys("$");
+    assert_eq!(d.cursor(), 1);
+    d.vim_keys("j");
+    assert_eq!(d.cursor(), 5);
+    d.vim_keys("oef<esc>");
+    assert_eq!(d.text(), "ab\r\ncd\r\nef\r\n");
+    d.vim_keys("dd");
+    assert_eq!(d.text(), "ab\r\ncd\r\n");
+    d.vim_keys("Gdd");
+    assert_eq!(d.text(), "ab\r\ncd");
+    // Enter in INSERT mode inserts the file's ending
+    let mut d = doc("a\r\nb");
+    d.vim_keys("Ax");
+    assert!(press(&mut d, Key::Enter, Modifiers::NONE));
+    assert_eq!(d.text(), "ax\r\n\r\nb");
+}
+
+#[test]
+fn a_missing_final_newline_stays_missing() {
+    assert_eq!(run("a\nb", "ddp"), "b\na");
+    assert_eq!(run("a\nb", "Gdd"), "a");
+    assert_eq!(run("a", "x"), "");
+}
+
+#[test]
+fn search_prompt_previews_cancels_and_steps() {
+    let mut d = doc("alpha beta\nbeta gamma\nbeta");
+    d.vim_keys("/");
+    assert_eq!(d.status(), "/");
+    d.vim_keys("beta");
+    d.find_wait();
+    // the cursor previews the first match from where it was
+    assert_eq!(d.cursor(), 6);
+    assert_eq!(d.find().count(d.buffer().revision()), "1/3");
+    d.vim_keys("<esc>");
+    assert_eq!(d.cursor(), 0);
+    d.vim_keys("/beta<cr>");
+    d.find_wait();
+    assert_eq!(d.cursor(), 6);
+    assert!(d.find().bar_open());
+    d.vim_keys("n");
+    d.find_wait();
+    assert_eq!(d.cursor(), 11);
+    d.vim_keys("nn");
+    d.find_wait();
+    assert_eq!(d.cursor(), 6);
+    d.vim_keys("N");
+    assert_eq!(d.cursor(), 22);
+    // a query with no match says so
+    d.vim_keys("/zzz<cr>");
+    d.find_wait();
+    assert_eq!(d.find().count(d.buffer().revision()), "no match");
+    // Space hides the matches
+    d.vim_keys(" ");
+    assert!(d.find().matches(d.buffer().revision()).is_empty());
+}
