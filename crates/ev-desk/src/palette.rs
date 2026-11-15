@@ -59,6 +59,22 @@ impl Target {
     }
 }
 
+thread_local! {
+    static BUILT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many items the calling thread has built (formatted and folded)
+/// since it started. The window's thread is the UI thread: a test or a
+/// perf case reads it before and after a frame to count the items the
+/// frame paid for, which does not depend on the machine's load.
+pub fn built_here() -> u64 {
+    BUILT.with(std::cell::Cell::get)
+}
+
+fn built() {
+    BUILT.with(|count| count.set(count.get() + 1));
+}
+
 /// A row of the list.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -82,6 +98,7 @@ pub struct Item {
 impl Item {
     /// An item whose match context is its detail.
     pub fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
+        built();
         Self {
             kind,
             name_key: search::fold(&label),
@@ -97,6 +114,7 @@ impl Item {
     /// A session: matched by its title and by its project, machine,
     /// status, directory and ID.
     pub fn session(label: String, detail: String, context: String, key: SessionKey) -> Self {
+        built();
         Self {
             kind: "Session",
             name_key: search::fold(&label),
@@ -111,6 +129,7 @@ impl Item {
 
     /// A file of the workspace.
     pub fn file(path: String) -> Self {
+        built();
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
         Self {
             kind: "File",
