@@ -254,3 +254,17 @@ fn cmd_s_saves_the_tab() {
     rig.settle("the save answered", |d| d.settings_consumed() > before);
     assert_eq!(json(&w.settings)["dictation"], true);
 }
+
+#[test]
+fn cmd_s_does_nothing_while_the_page_asks_about_closing() {
+    let mut w = world(None);
+    let rig = &mut w.rig;
+    rig.click_label("System-wide dictation switch");
+    escape(rig);
+    assert!(rig.rect_of("Keep editing").is_some(), "the page asks");
+    rig.cmd('s', code::S);
+    // nothing may be out, and then nothing was written
+    rig.settle("no worker holds a write", |d| !d.settings_busy());
+    assert!(!w.settings.exists(), "the question holds the edit back");
+    assert!(rig.desk().settings_dirty());
+}

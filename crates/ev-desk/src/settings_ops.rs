@@ -51,6 +51,14 @@ impl Desk {
         Some((&rec.shown, rec.error.as_deref()))
     }
 
+    /// Whether a read or write of the settings file, or a write of the
+    /// shortcuts file, is out: when this is false after a request that
+    /// was to change nothing, no worker holds anything that could still
+    /// change a file.
+    pub fn settings_busy(&self) -> bool {
+        self.settings.busy || self.settings.shortcuts.busy
+    }
+
     /// Whether the General tab holds edits the file does not.
     pub fn settings_dirty(&self) -> bool {
         self.settings.general.dirty
@@ -693,7 +701,11 @@ impl Desk {
             && key.modifiers.meta()
             && matches!(key.key, ev_host::Key::Char { base: 's', .. })
         {
-            self.save_settings();
+            // a save waits for the question about unsaved edits and for
+            // what is out, as the Save button does
+            if self.settings.editable() {
+                self.save_settings();
+            }
             return true;
         }
         if self.settings.tab != Tab::Shortcuts {
