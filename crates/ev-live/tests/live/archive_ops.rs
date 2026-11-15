@@ -361,15 +361,20 @@ fn a_deletion_goes_leaves_first_and_keeps_a_parent_whose_child_stays() {
         DeleteError::Uncertain("connection reset; the session may have been deleted".into()),
     );
     let report = rig.delete(plan);
-    assert_eq!(ids(&report.removed), ["g", "solo"]);
+    assert_eq!(ids(&report.removed), ["g"]);
     assert_eq!(report.kept, 1, "the parent of the child that stayed");
+    assert_eq!(
+        ids(&report.unsent),
+        ["solo"],
+        "the machine answered uncertainly: nothing more goes to it"
+    );
     assert_eq!(report.failed.len(), 1);
     assert!(matches!(report.failed[0].1, DeleteError::Uncertain(_)));
     assert_eq!(report.refused, None);
     assert_eq!(
         rig.calls(),
-        ["delete g", "delete c", "delete solo"],
-        "p was never asked"
+        ["delete g", "delete c"],
+        "p was never asked, and solo was not sent"
     );
 }
 

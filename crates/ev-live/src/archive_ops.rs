@@ -104,25 +104,18 @@ pub(crate) fn archive_error(error: &Error) -> ArchiveError {
     match (error, error.code()) {
         (_, Some("not_controller")) => ArchiveError::NotController,
         (_, Some("workspace_dirty")) => ArchiveError::WorkspaceDirty(message),
-        // everything that can fail after the request left may hide an
-        // archive that happened: a refusal without a code is a proxy's
-        (Error::Io(_) | Error::Decode(_), _) => ArchiveError::Uncertain(
-            format!("{message}; the archive may have completed")
-                .as_str()
-                .into(),
-        ),
-        (Error::Refused { code, .. }, _) if code.is_empty() => ArchiveError::Uncertain(
-            format!("{message}; the archive may have completed")
-                .as_str()
-                .into(),
-        ),
+        // a refusal with a code that proves the server did nothing
         (Error::Refused { code, .. }, _) if proves_nothing_happened(code) => {
             ArchiveError::Refused {
                 code: code.as_str().into(),
                 message,
             }
         }
-        (Error::Refused { .. }, _) => ArchiveError::Uncertain(
+        // everything else that can fail after the request left may hide an
+        // archive that happened: a lost connection, an answer that is no
+        // answer, a refusal without a code (a proxy's) or with one that
+        // proves nothing
+        (Error::Io(_) | Error::Decode(_) | Error::Refused { .. }, _) => ArchiveError::Uncertain(
             format!("{message}; the archive may have completed")
                 .as_str()
                 .into(),
@@ -344,6 +337,9 @@ pub struct DeleteReport {
     pub failed: Vec<(SessionKey, DeleteError)>,
     /// How many targets were kept because a child of theirs was.
     pub kept: usize,
+    /// The targets never sent: the machine they are on answered
+    /// uncertainly before their turn, and may be down for minutes.
+    pub unsent: Vec<SessionKey>,
     /// The reason nothing was deleted, when the plan no longer holds.
     pub refused: Option<Arc<str>>,
 }
@@ -373,21 +369,13 @@ impl std::fmt::Display for DeleteError {
 pub(crate) fn delete_error(error: &Error) -> DeleteError {
     let message = words(error);
     match error {
-        Error::Io(_) | Error::Decode(_) => DeleteError::Uncertain(
-            format!("{message}; the session may have been deleted")
-                .as_str()
-                .into(),
-        ),
-        Error::Refused { code, .. } if code.is_empty() => DeleteError::Uncertain(
-            format!("{message}; the session may have been deleted")
-                .as_str()
-                .into(),
-        ),
         Error::Refused { code, .. } if proves_nothing_happened(code) => DeleteError::Refused {
             code: code.as_str().into(),
             message,
         },
-        Error::Refused { .. } => DeleteError::Uncertain(
+        // a lost connection, an answer that is no answer, a refusal
+        // without a code (a proxy's) or with one that proves nothing
+        Error::Io(_) | Error::Decode(_) | Error::Refused { .. } => DeleteError::Uncertain(
             format!("{message}; the session may have been deleted")
                 .as_str()
                 .into(),

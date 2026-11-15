@@ -23,6 +23,10 @@ struct Wire {
     /// What a refresh answers.
     fresh: Fresh,
     deletes: Vec<String>,
+    /// What a delete of an id answers instead of success.
+    delete_fails: std::collections::HashMap<String, DeleteError>,
+    /// A delete of this id panics.
+    panic_on: Option<String>,
 }
 
 struct Peered(Arc<Mutex<Wire>>);
@@ -62,12 +66,19 @@ impl Source for Peered {
     }
 
     fn delete_session(&self, session: SessionKey) -> BoxFuture<'static, Result<(), DeleteError>> {
-        self.0
-            .lock()
-            .expect("wire")
-            .deletes
+        let mut wire = self.0.lock().expect("wire");
+        assert!(
+            wire.panic_on.as_deref() != Some(&*session.id),
+            "the source fell over"
+        );
+        wire.deletes
             .push(format!("{} {}", session.machine, session.id));
-        Box::pin(async { Ok(()) })
+        let answer = wire
+            .delete_fails
+            .get(&*session.id)
+            .cloned()
+            .map_or(Ok(()), Err);
+        Box::pin(async move { answer })
     }
 }
 
@@ -113,6 +124,8 @@ fn rig(updates: Vec<DirectoryUpdate>, peers: &[&str], fresh: Fresh) -> Rig {
         peers: Some(peers.iter().map(|p| Arc::<str>::from(*p)).collect()),
         fresh,
         deletes: Vec::new(),
+        delete_fails: std::collections::HashMap::new(),
+        panic_on: None,
     }));
     let hub = Hub::new(
         Arc::new(Peered(Arc::clone(&wire))) as Arc<dyn Source>,
@@ -356,4 +369,45 @@ fn a_fresh_listing_that_agrees_deletes_the_confirmed_set() {
     let report = r.delete(plan);
     assert_eq!(report.refused, None);
     assert_eq!(r.deletes(), ["alpha a"]);
+}
+
+fn three_closed() -> Vec<DirectoryUpdate> {
+    vec![listing(
+        "alpha",
+        vec![
+            closed("alpha", "a"),
+            closed("alpha", "b"),
+            closed("alpha", "c"),
+        ],
+    )]
+}
+
+#[test]
+fn after_an_uncertain_answer_the_rest_of_that_machine_is_not_sent() {
+    let r = rig(three_closed(), &["alpha"], Ok(None));
+    let plan = r
+        .plan(&[("alpha", "a"), ("alpha", "b"), ("alpha", "c")])
+        .expect("a plan");
+    r.wire.lock().expect("wire").delete_fails.insert(
+        "b".into(),
+        DeleteError::Uncertain("timed out; the session may have been deleted".into()),
+    );
+    let report = r.delete(plan);
+    assert_eq!(r.deletes(), ["alpha a", "alpha b"], "c was never sent");
+    assert_eq!(report.failed.len(), 1);
+    let unsent: Vec<&str> = report.unsent.iter().map(|k| &*k.id).collect();
+    assert_eq!(unsent, ["c"]);
+}
+
+#[test]
+fn a_source_that_panics_mid_deletion_still_ends_in_a_report() {
+    let r = rig(three_closed(), &["alpha"], Ok(None));
+    let plan = r
+        .plan(&[("alpha", "a"), ("alpha", "b"), ("alpha", "c")])
+        .expect("a plan");
+    r.wire.lock().expect("wire").panic_on = Some("b".into());
+    let report = r.delete(plan);
+    let why = report.refused.expect("a report that says so");
+    assert!(why.contains("ended without a report"), "{why}");
+    assert_eq!(report.removed.len(), 0, "what was done is not claimed");
 }

@@ -583,12 +583,28 @@ impl Hub {
         plan: Arc<crate::DeletePlan>,
         done: impl FnOnce(crate::DeleteReport) + Send + 'static,
     ) {
+        self.delete_sessions_reporting(plan, |_| {}, done);
+    }
+
+    /// As [`Hub::delete_sessions`], and `step` learns how many targets
+    /// were dealt with (deleted, failed or kept), after each one. A
+    /// machine that answered uncertainly or not at all gets nothing more:
+    /// its remaining targets are in the report's `unsent`. A deletion
+    /// that ends without a report (a panic) still reports, saying so.
+    pub fn delete_sessions_reporting(
+        &self,
+        plan: Arc<crate::DeletePlan>,
+        step: impl Fn(usize) + Send + 'static,
+        done: impl FnOnce(crate::DeleteReport) + Send + 'static,
+    ) {
         let inner = Arc::clone(&self.inner);
         self.inner.handle.spawn(async move {
+            let ending = Ending { done: Some(done) };
             let mut report = crate::DeleteReport {
                 removed: Vec::new(),
                 failed: Vec::new(),
                 kept: 0,
+                unsent: Vec::new(),
                 refused: None,
             };
             // the plan is frozen: every machine is listed again, and the
@@ -603,7 +619,7 @@ impl Hub {
                             .as_str()
                             .into(),
                     );
-                    done(report);
+                    ending.finish(report);
                     return;
                 }
                 Ok(Some(listings)) => {
@@ -620,7 +636,7 @@ impl Hub {
                     {
                         report.refused =
                             Some(crate::PlanRefusal::PeerOffline.to_string().as_str().into());
-                        done(report);
+                        ending.finish(report);
                         return;
                     }
                     (
@@ -633,13 +649,14 @@ impl Hub {
             };
             if let Err(why) = crate::archive_ops::recheck(&fresh.0, &fresh.1, &plan) {
                 report.refused = Some(why);
-                done(report);
+                ending.finish(report);
                 return;
             }
             // the view decides who is whose parent while the deletions run
             let dir = fresh.0;
             let mut kept: rustc_hash::FxHashSet<SessionKey> = rustc_hash::FxHashSet::default();
-            for key in plan.targets.iter() {
+            let mut silent: rustc_hash::FxHashSet<Arc<str>> = rustc_hash::FxHashSet::default();
+            for (at, key) in plan.targets.iter().enumerate() {
                 // a parent whose child stays cannot go
                 let blocked = kept.iter().any(|child| {
                     dir.session(child).is_some_and(|s| {
@@ -652,17 +669,26 @@ impl Hub {
                 if blocked {
                     kept.insert(key.clone());
                     report.kept += 1;
-                    continue;
-                }
-                match inner.source.delete_session(key.clone()).await {
-                    Ok(()) => report.removed.push(key.clone()),
-                    Err(error) => {
-                        kept.insert(key.clone());
-                        report.failed.push((key.clone(), error));
+                } else if silent.contains(&key.machine) {
+                    // after an uncertain answer the machine may be down for
+                    // minutes: nothing more is sent to it
+                    kept.insert(key.clone());
+                    report.unsent.push(key.clone());
+                } else {
+                    match inner.source.delete_session(key.clone()).await {
+                        Ok(()) => report.removed.push(key.clone()),
+                        Err(error) => {
+                            if matches!(error, crate::DeleteError::Uncertain(_)) {
+                                silent.insert(Arc::clone(&key.machine));
+                            }
+                            kept.insert(key.clone());
+                            report.failed.push((key.clone(), error));
+                        }
                     }
                 }
+                step(at + 1);
             }
-            done(report);
+            ending.finish(report);
         });
     }
 
@@ -2263,5 +2289,36 @@ async fn memory_watch(
             () = tokio::time::sleep(delay) => {}
         }
         delay = (delay * 2).min(WATCH_BACKOFF.1);
+    }
+}
+
+/// Holds the report callback of a deletion: it ends in a report even when
+/// the task that runs it does not (a panic drops it).
+struct Ending<F: FnOnce(crate::DeleteReport)> {
+    done: Option<F>,
+}
+
+impl<F: FnOnce(crate::DeleteReport)> Ending<F> {
+    fn finish(mut self, report: crate::DeleteReport) {
+        if let Some(done) = self.done.take() {
+            done(report);
+        }
+    }
+}
+
+impl<F: FnOnce(crate::DeleteReport)> Drop for Ending<F> {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            done(crate::DeleteReport {
+                removed: Vec::new(),
+                failed: Vec::new(),
+                kept: 0,
+                unsent: Vec::new(),
+                refused: Some(
+                    "The deletion ended without a report; some sessions may have been deleted"
+                        .into(),
+                ),
+            });
+        }
     }
 }
