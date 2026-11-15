@@ -581,6 +581,7 @@ impl Desk {
             closed: snap.closed,
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
+            keys: &self.keys,
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;

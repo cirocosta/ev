@@ -49,19 +49,20 @@ use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_host::{Event, Key, KeyState, Modifiers, Time};
+use ev_host::{Event, Time};
 use ev_live::{
     Command, Fate, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey,
     SubmitMode,
 };
 use ev_protocol::{Question, Reply};
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextFieldStyle, Ui};
 
 use crate::chrome::answer;
 use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
 use crate::icons::{Icon, Mark};
+use crate::keys::{ComposerAction, Keys};
 use crate::theme::{Styles, size, slots};
 
 /// The most lines the field grows to before it scrolls.
@@ -260,6 +261,8 @@ pub struct View<'a> {
     pub pending: u32,
     /// The inputs that have not run yet.
     pub waiting: &'a [PendingInput],
+    /// The keys of the box's commands, with the reader's changes.
+    pub keys: &'a Keys,
 }
 
 impl Composer {
@@ -777,6 +780,11 @@ pub struct Outcome {
     pub canvas: bool,
     /// "Resume answering" was clicked.
     pub resume: bool,
+    /// The key of Stop Turn is not Esc, and Esc was pressed: the keyboard
+    /// returns to the feed and nothing stops.
+    pub leave: bool,
+    /// Edit Message in Editor was pressed.
+    pub edit: bool,
 }
 
 /// What a closed session says where the composer was.
@@ -916,22 +924,38 @@ pub fn show(
                 "Send a message"
             };
             let field_id = ui.scoped(Id::new("field"));
-            let field = ui.text_field(
-                Id::new("field"),
-                &mut composer.field,
-                placeholder,
-                &field_style,
-            );
+            // Enter sends while it is the key of Send Message; with any
+            // other key the field must not take Enter for a send
+            let mut style = field_style;
+            style.submit = if view.keys.composer_rules().send_is_enter {
+                Submit::Enter
+            } else {
+                Submit::Never
+            };
+            let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
             let has_text = !composer.field.text().trim().is_empty();
-            if field.submitted && has_text {
+            let asked = asked_of(ui, field_id, view.keys);
+            if (field.submitted || asked.send) && has_text {
                 out.submitted = Some(false);
-            } else if has_text && queue_key(ui, field_id) {
+            } else if asked.queue && has_text {
                 out.submitted = Some(true);
+            }
+            if asked.newline && !view.keys.composer_rules().newline_is_native {
+                composer.field.insert("\n");
             }
             if field.changed {
                 composer.confirm = None;
             }
-            out.escape = field.escaped;
+            if view.keys.composer_rules().stop_is_escape {
+                out.escape = field.escaped;
+            } else {
+                // another key stops the turn; Esc only leaves the box
+                out.leave = field.escaped;
+                if asked.interrupt && view.running {
+                    out.action = Some(Action::Stop);
+                }
+            }
+            out.edit = asked.edit;
             controls(ui, styles, composer, view, marks, &mut out);
         });
     });
@@ -1110,15 +1134,38 @@ fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Ve
     }
 }
 
-/// Whether Cmd-Enter was pressed in the field this frame.
-fn queue_key(ui: &Ui, field: Id) -> bool {
-    ui.events().any(|e| {
-        e.target == Some(field)
-            && matches!(&e.event, Event::Key(k)
-                if k.state == KeyState::Down
-                    && k.key == Key::Enter
-                    && k.modifiers.contains(Modifiers::META))
-    })
+/// What the box's keys asked in this frame.
+// independent facts of one frame, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Default)]
+struct Asked {
+    send: bool,
+    queue: bool,
+    newline: bool,
+    interrupt: bool,
+    edit: bool,
+}
+
+/// The commands the frame's key presses in the field ask for.
+fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
+    let mut asked = Asked::default();
+    for e in ui.events() {
+        if e.target != Some(field) {
+            continue;
+        }
+        let Event::Key(key) = &e.event else {
+            continue;
+        };
+        match keys.composer_action(key) {
+            Some(ComposerAction::Send) => asked.send = true,
+            Some(ComposerAction::Queue) => asked.queue = true,
+            Some(ComposerAction::Newline) => asked.newline = true,
+            Some(ComposerAction::Interrupt) => asked.interrupt = true,
+            Some(ComposerAction::Edit) => asked.edit = true,
+            None => {}
+        }
+    }
+    asked
 }
 
 /// The field: the old viewer's box. The feed's ground for fill, a 1 point

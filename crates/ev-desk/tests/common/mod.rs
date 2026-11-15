@@ -812,6 +812,25 @@ impl Rig {
     /// Like `with_control`, for a source that also serves the journals of
     /// `children` (session id and journal), which the parent can show.
     pub fn with_children(journal: &str, controller: &str, children: &[(&str, &str)]) -> (Rig, Bus) {
+        Self::build(
+            journal,
+            controller,
+            children,
+            ev_desk::keys::Keys::defaults(),
+        )
+    }
+
+    /// Like `with_bus`, with the reader's key bindings.
+    pub fn with_keys(journal: &str, keys: ev_desk::keys::Keys) -> (Rig, Bus) {
+        Self::build(journal, "", &[], keys)
+    }
+
+    fn build(
+        journal: &str,
+        controller: &str,
+        children: &[(&str, &str)],
+        keys: ev_desk::keys::Keys,
+    ) -> (Rig, Bus) {
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 1,
             ..calm()
@@ -835,6 +854,7 @@ impl Rig {
             dirs: Arc::clone(&fixture.dirs),
         };
         let mut setup = Setup::new(Arc::new(fixture));
+        setup.keys = keys;
         setup.open = vec![SessionKey::new("alpha", "fixture")];
         let mut rig = Rig::with_setup(setup, firehose);
         rig.settle("the journal is in view", |desk| {

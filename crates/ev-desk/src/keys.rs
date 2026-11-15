@@ -159,6 +159,58 @@ const COMMANDS: [(&str, Action); 33] = [
     ("app.explorer", Action::ToggleFiles),
 ];
 
+/// What a message box key asks of the box.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ComposerAction {
+    /// Send the message (steers a running turn).
+    Send,
+    /// Queue the message for after the turn.
+    Queue,
+    /// Insert a newline.
+    Newline,
+    /// Stop the running turn.
+    Interrupt,
+    /// Edit the message in the draft editor.
+    Edit,
+}
+
+impl ComposerAction {
+    fn of(id: &str) -> Option<Self> {
+        Some(match id {
+            "composer.send" => Self::Send,
+            "composer.queue" => Self::Queue,
+            "composer.newline" => Self::Newline,
+            "composer.interrupt" => Self::Interrupt,
+            "composer.edit" => Self::Edit,
+            _ => return None,
+        })
+    }
+}
+
+/// The key of a message box command in `keymap`, `None` when it has none.
+fn keymap_chord(keymap: &Keymap, action: ComposerAction) -> Option<Chord> {
+    let id = match action {
+        ComposerAction::Send => "composer.send",
+        ComposerAction::Queue => "composer.queue",
+        ComposerAction::Newline => "composer.newline",
+        ComposerAction::Interrupt => "composer.interrupt",
+        ComposerAction::Edit => "composer.edit",
+    };
+    keymap.binding(id)?.chord
+}
+
+/// What the message box needs to know of its keys each frame, worked out
+/// when the bindings are set so that a frame parses nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ComposerRules {
+    /// Enter is the key of Send Message: the field's own submit.
+    pub send_is_enter: bool,
+    /// Esc is the key of Stop Turn.
+    pub stop_is_escape: bool,
+    /// The field inserts the newline itself (Shift-Enter, Alt-Enter).
+    pub newline_is_native: bool,
+}
+
 /// The keys the product fixes: tab navigation. The table reserves them,
 /// so no command can take them.
 const FIXED: [(&str, Action); 17] = [
@@ -189,6 +241,7 @@ const FIXED: [(&str, Action); 17] = [
 pub struct Keys {
     keymap: Keymap,
     fixed: Vec<(Chord, Action)>,
+    rules: ComposerRules,
 }
 
 impl Keys {
@@ -201,7 +254,20 @@ impl Keys {
         if let Ok(chord) = Chord::parse("cmd-9") {
             fixed.push((chord, Action::GoTab(9)));
         }
-        Self { keymap, fixed }
+        let is = |action: ComposerAction, texts: &[&str]| {
+            keymap_chord(&keymap, action)
+                .is_some_and(|c| texts.iter().any(|t| Chord::parse(t).is_ok_and(|w| w == c)))
+        };
+        let rules = ComposerRules {
+            send_is_enter: is(ComposerAction::Send, &["enter"]),
+            stop_is_escape: is(ComposerAction::Interrupt, &["escape"]),
+            newline_is_native: is(ComposerAction::Newline, &["shift-enter", "alt-enter"]),
+        };
+        Self {
+            keymap,
+            fixed,
+            rules,
+        }
     }
 
     /// The product's defaults.
@@ -227,6 +293,26 @@ impl Keys {
             .iter()
             .find(|(chord, _)| candidates.contains(chord))
             .map(|(_, action)| *action)
+    }
+
+    /// What a key press in the message box asks of it, by the table with
+    /// the user's changes; `None` for a key that is not one of the box's
+    /// commands (text, the editing keys, the application's shortcuts).
+    pub fn composer_action(&self, key: &KeyEvent) -> Option<ComposerAction> {
+        if key.state != KeyState::Down {
+            return None;
+        }
+        let focus = Focus {
+            composer: true,
+            terminal: false,
+        };
+        let entry = self.keymap.lookup(&chord_event(key), focus)?;
+        ComposerAction::of(entry.id)
+    }
+
+    /// What the message box needs to know of its keys.
+    pub fn composer_rules(&self) -> ComposerRules {
+        self.rules
     }
 
     /// The menus: File, View and Window, with the keys of the table. The
