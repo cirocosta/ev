@@ -69,6 +69,10 @@ pub struct Seen {
     pub client: String,
     pub if_none_match: Option<String>,
     pub body: Value,
+    /// The body as it came, and its declared type and length.
+    pub raw: Vec<u8>,
+    pub content_type: String,
+    pub chunked: bool,
 }
 
 #[derive(Default)]
@@ -570,6 +574,13 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
                 .unwrap_or_default(),
             if_none_match: request.headers.get("if-none-match").cloned(),
             body: serde_json::from_slice(&request.body).unwrap_or(Value::Null),
+            raw: request.body.clone(),
+            content_type: request
+                .headers
+                .get("content-type")
+                .cloned()
+                .unwrap_or_default(),
+            chunked: request.headers.contains_key("transfer-encoding"),
         };
         state.seen.push(seen);
         (state.delay, state.hang)
@@ -646,6 +657,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                     files_route(shared, stream, (id, route), query).await
                 }
                 ("POST", "label") => label_route(shared, stream, id).await,
+                ("POST", "blobs") => upload_route(shared, stream, id, request).await,
                 ("GET", blob) if blob.starts_with("blobs/") => {
                     let held = shared
                         .state
@@ -699,6 +711,40 @@ async fn files_route(
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
         None => refuse(stream, 404, "not_found", "no such directory").await,
+    }
+}
+
+/// An image upload: it answers the attachment the server would make, or
+/// the next scripted refusal.
+async fn upload_route(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    id: &str,
+    request: &Request,
+) -> io::Result<()> {
+    let outcome = {
+        let mut state = shared.state.lock();
+        if !state.sessions.contains_key(id) {
+            Err((404, "not_found", "no such session"))
+        } else if let Some(Fault::Refuse(status, code)) = state.faults.pop_front() {
+            Err((status, code, "scripted refusal"))
+        } else {
+            Ok(())
+        }
+    };
+    match outcome {
+        Ok(()) => {
+            let mime = request
+                .headers
+                .get("content-type")
+                .cloned()
+                .unwrap_or_default();
+            let body = json!({"ref": format!("blob{}", request.body.len()), "name": "",
+                "mime": mime, "size": request.body.len(), "width": 8, "height": 6});
+            let json_type = [("Content-Type", "application/json".to_owned())];
+            respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+        }
+        Err((status, code, text)) => refuse(stream, status, code, text).await,
     }
 }
 

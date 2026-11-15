@@ -28,11 +28,11 @@ pub use directory::{
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};
-pub use hub::{Blobs, Config, FILE_REQUESTS, FILE_WAITING, Hub, Retired};
+pub use hub::{Blobs, Config, FILE_REQUESTS, FILE_WAITING, Hub, Retired, UPLOADS};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
-    Command, GoalCommand, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure, RequestId,
-    Requests, SessionRequests, SubmitMode,
+    Command, GoalCommand, Image, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure,
+    RequestId, Requests, SessionRequests, Submission, SubmitMode, UploadError,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
@@ -41,7 +41,7 @@ pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{Models, Provider};
-pub use ev_protocol::{DirectoryListing, DirectoryStatus, FileEntry};
+pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileEntry};
 pub use source::{ClientConfig, ClientSource};
 
 pub use terminal::{

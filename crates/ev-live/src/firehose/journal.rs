@@ -374,7 +374,9 @@ impl Journal {
                 self.resolution = Some(Resolution::Reply(answers));
                 self.emit_now(out);
             }
-            Command::Submit { text, id, mode } => self.submit(id, text, mode, out),
+            Command::Submit { text, id, mode } | Command::SubmitAttached { text, id, mode, .. } => {
+                self.submit(id, text, mode, out);
+            }
             Command::Configure {
                 provider,
                 model,

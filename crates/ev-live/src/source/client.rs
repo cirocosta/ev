@@ -37,14 +37,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Models, Transport};
-use ev_protocol::{DirectoryListing, DirectoryStatus};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::{Batch, BoxFuture, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, Refreshed, RequestError};
+use crate::request::{Command, Image, Refreshed, RequestError, UploadError};
 
 mod directory;
 mod follow;
@@ -206,6 +206,20 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             session,
             replace_title,
+        ))
+    }
+
+    fn upload(
+        &self,
+        session: SessionKey,
+        image: Image,
+        progress: Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
+        Box::pin(requests::upload(
+            Arc::clone(&self.inner),
+            session,
+            image,
+            progress,
         ))
     }
 
