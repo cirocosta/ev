@@ -48,6 +48,7 @@ pub fn tab_bar(
     tabs: &Tabs<FeedTab>,
     views: &Views,
     marks: &mut Vec<Mark>,
+    clips: &mut Vec<(usize, usize, Id)>,
     out: &mut Vec<TabAction>,
 ) {
     let background = ui.theme().background;
@@ -73,6 +74,7 @@ pub fn tab_bar(
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
         let width = tab_width(ui.rect(Id::new("tabs")).map(|r| r.w), count);
         reveal(ui, selected, count, width);
+        let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
             for entry in strip(tabs, views) {
                 match entry {
@@ -83,7 +85,10 @@ pub fn tab_bar(
                         let one = One {
                             id: Id::new("tab").with(tab.serial),
                             label: tab.data.label(),
-                            dot: tab.data.dot(),
+                            lead: match tab.data.dot() {
+                                slots::IDLE => Lead::None,
+                                dot => Lead::Dot(dot),
+                            },
                             selected: active == Some(index),
                             activate: TabAction::Activate(index),
                             close: TabAction::Close(index),
@@ -98,11 +103,11 @@ pub fn tab_bar(
                             Body::File(tab) => One {
                                 id: Id::new("file-tab").with(serial),
                                 label: &tab.label,
-                                dot: if tab.dirty() {
-                                    slots::WAITING
+                                lead: Lead::Icon(if tab.dirty() {
+                                    Icon::FilePen
                                 } else {
-                                    slots::IDLE
-                                },
+                                    Icon::FileText
+                                }),
                                 selected: views.shown == Some(serial),
                                 activate: TabAction::ActivateFile(serial),
                                 close: TabAction::CloseFile(serial),
@@ -110,7 +115,7 @@ pub fn tab_bar(
                             Body::Terminal(tab) => One {
                                 id: Id::new("term-tab").with(serial),
                                 label: tab.label(),
-                                dot: slots::IDLE,
+                                lead: Lead::Icon(Icon::Terminal),
                                 selected: views.shown == Some(serial),
                                 activate: TabAction::ActivateTerm(serial),
                                 close: TabAction::CloseTerm(serial),
@@ -121,11 +126,16 @@ pub fn tab_bar(
                 }
             }
         });
+        // icons of tabs scrolled out are not drawn: the toolkit does not
+        // clip them
+        clips.push((first, marks.len(), scroll));
         // never covered by tabs: a place that is always the window's
         ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(size::TABS));
     });
 }
 
+/// The side of a view's kind icon.
+const KIND: f32 = 14.0;
 /// The gap between tabs.
 const GAP: f32 = 4.0;
 /// The narrowest a tab gets before the strip scrolls.
@@ -178,11 +188,20 @@ fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
     *ui.state::<(Option<usize>, usize)>(Id::new("revealed")) = (selected, count);
 }
 
+/// What leads a tab's title: nothing, the status dot of a conversation or
+/// the icon of a view's kind.
+#[derive(Copy, Clone)]
+enum Lead {
+    None,
+    Dot(u8),
+    Icon(Icon),
+}
+
 /// What one tab of the strip shows and reports.
 struct One<'a> {
     id: Id,
     label: &'a str,
-    dot: u8,
+    lead: Lead,
     selected: bool,
     activate: TabAction,
     close: TabAction,
@@ -199,7 +218,7 @@ fn one_tab(
     let style = Style::column()
         .size(Sizing::Fixed(width), Sizing::Fixed(size::TABS))
         .radius(0.0);
-    let (selected, dot) = (tab.selected, tab.dot);
+    let (selected, lead) = (tab.selected, tab.lead);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::GROW)
@@ -207,12 +226,29 @@ fn one_tab(
             .gap(4.0)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("row"), &row, |ui| {
-            if dot != slots::IDLE {
-                let mark = Style::row()
-                    .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
-                    .fill(Paint::indexed(dot))
-                    .radius(3.5);
-                ui.container(Id::new("dot"), &mark, |_| {});
+            match lead {
+                Lead::None => {}
+                Lead::Dot(dot) => {
+                    let mark = Style::row()
+                        .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
+                        .fill(Paint::indexed(dot))
+                        .radius(3.5);
+                    ui.container(Id::new("dot"), &mark, |_| {});
+                }
+                Lead::Icon(icon) => {
+                    marks.push(Mark {
+                        id: ui.scoped(Id::new("kind")),
+                        icon,
+                        size: KIND,
+                        slot: if selected {
+                            ev_ui::slot::TEXT
+                        } else {
+                            ev_ui::slot::TEXT_DIM
+                        },
+                    });
+                    let glyph = Style::row().size(Sizing::Fixed(KIND), Sizing::Fixed(KIND));
+                    ui.container(Id::new("kind"), &glyph, |_| {});
+                }
             }
             let text = if selected {
                 styles.control

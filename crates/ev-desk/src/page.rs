@@ -126,6 +126,7 @@ impl Desk {
     /// Declares the window for one frame.
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
         self.marks.clear();
+        self.mark_clips.clear();
         self.jump_mark = None;
         self.draft_frames += 1;
         let column = Style::column().grow();
@@ -300,7 +301,6 @@ impl Desk {
         if self.covered() || self.tabs.active().is_none() {
             return;
         }
-        self.details_clip = None;
         let mode = self.panel_mode();
         let overlay = mode == inspector::Mode::Overlay;
         if mode == inspector::Mode::Collapsed {
@@ -386,7 +386,9 @@ impl Desk {
                 pages,
             );
         }
-        self.details_clip = out.details.marks.or(out.files.marks);
+        if let Some((from, area)) = out.details.marks.or(out.files.marks) {
+            self.mark_clips.push((from, usize::MAX, area));
+        }
         if let Some((key, _)) = &shown {
             self.details_out(ui, key, &mut out.details);
             self.files_out(key, &mut out);
@@ -480,6 +482,7 @@ impl Desk {
                 &self.tabs,
                 &self.views,
                 &mut self.marks,
+                &mut self.mark_clips,
                 &mut self.actions,
             );
             if self.views.file_shown() {
@@ -642,13 +645,7 @@ impl Desk {
     /// Draws the chrome's icons; the Details tab's are clipped to its
     /// scroll area.
     fn paint_marks(&mut self, cx: &mut PaintCx) {
-        let clip = self.details_clip.filter(|_| {
-            matches!(
-                self.inspector_tab,
-                inspector::Tab::Details | inspector::Tab::Files
-            ) && self.panel_mode() != inspector::Mode::Collapsed
-        });
-        self.icons.paint_clipped(cx, &self.marks, clip);
+        self.icons.paint_clipped(cx, &self.marks, &self.mark_clips);
     }
 
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {

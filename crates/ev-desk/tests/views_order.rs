@@ -112,3 +112,27 @@ fn the_tab_keys_walk_the_strip_views_included() {
     rig.cmd(c, hw);
     assert_eq!(shown(&mut rig), Entry::Tab(1));
 }
+
+#[test]
+fn a_view_tab_carries_the_icon_of_its_kind() {
+    use ev_desk::icons::Icon;
+    let (mut rig, _source) = rig();
+    let one = key_of(&rig, 0);
+    rig.desk().open_session(&one);
+    rig.pump();
+    let count =
+        |rig: &mut Rig, icon: Icon| rig.desk().icons_declared().filter(|i| *i == icon).count();
+    let terminals = count(&mut rig, Icon::Terminal);
+    rig.desk().new_terminal();
+    live(&mut rig);
+    rig.pump();
+    assert_eq!(
+        count(&mut rig, Icon::Terminal),
+        terminals + 1,
+        "a terminal's icon"
+    );
+    let files = count(&mut rig, Icon::FileText);
+    rig.desk().open_file("notes.txt", 0);
+    rig.pump();
+    assert_eq!(count(&mut rig, Icon::FileText), files + 1, "a file's icon");
+}

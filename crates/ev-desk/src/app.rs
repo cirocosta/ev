@@ -223,7 +223,8 @@ pub struct Desk {
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
     /// Where the Details tab's marks start and what clips them.
-    pub(crate) details_clip: Option<(usize, Id)>,
+    /// Ranges of `marks` and the node each is clipped to.
+    pub(crate) mark_clips: Vec<(usize, usize, Id)>,
     /// The prompt of a turn, which the panel's Prompt tab shows.
     pub(crate) prompt: Option<crate::chrome::prompt::Page>,
     /// A drag of the panel's edge: the width it started with and the
@@ -488,7 +489,7 @@ impl Desk {
             inspector_overlay: pane_open,
             inspector_tab: crate::chrome::inspector::Tab::default(),
             details: rustc_hash::FxHashMap::default(),
-            details_clip: None,
+            mark_clips: Vec::with_capacity(4),
             details_saves: Vec::new(),
             goal_sent: Vec::new(),
             files: rustc_hash::FxHashMap::default(),
@@ -653,6 +654,13 @@ impl Desk {
     /// Whether the dark palette is in use.
     pub fn dark(&self) -> bool {
         self.dark
+    }
+
+    /// The icons the last frame declared, in order: what tests read of
+    /// what the chrome draws, since the marks are drawn outside the
+    /// toolkit's tree.
+    pub fn icons_declared(&self) -> impl Iterator<Item = crate::icons::Icon> + '_ {
+        self.marks.iter().map(|mark| mark.icon)
     }
 
     /// The open views.

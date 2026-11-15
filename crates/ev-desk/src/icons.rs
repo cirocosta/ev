@@ -254,20 +254,28 @@ impl Icons {
         slot_of(&self.atlas, icon, px)
     }
 
-    /// Draws the marks like [`Icons::paint`], those from index `from` on
-    /// only while their node's center is inside the rectangle of `clip`:
-    /// a scrolled list's icons are not clipped by the toolkit.
-    pub fn paint_clipped(&mut self, cx: &mut PaintCx, marks: &[Mark], clip: Option<(usize, Id)>) {
-        let Some((from, area)) = clip else {
-            return self.paint(cx, marks);
-        };
-        let from = from.min(marks.len());
-        self.paint(cx, &marks[..from]);
-        let Some(area) = cx.rect(area) else {
-            return;
-        };
-        for mark in &marks[from..] {
-            let Some(r) = cx.rect(mark.id) else {
+    /// Draws the marks like [`Icons::paint`], but a mark inside a range of
+    /// `clips` (`from..to` of `marks`, and the node that bounds it) only
+    /// while its node's center is inside that node's rectangle: a
+    /// scrolled list's icons are not clipped by the toolkit.
+    pub fn paint_clipped(
+        &mut self,
+        cx: &mut PaintCx,
+        marks: &[Mark],
+        clips: &[(usize, usize, Id)],
+    ) {
+        let mut run = 0;
+        for (at, mark) in marks.iter().enumerate() {
+            let Some(&(.., area)) = clips
+                .iter()
+                .find(|(from, to, _)| (*from..*to).contains(&at))
+            else {
+                continue;
+            };
+            // what lies before a clipped mark is not clipped
+            self.paint(cx, &marks[run..at]);
+            run = at + 1;
+            let (Some(area), Some(r)) = (cx.rect(area), cx.rect(mark.id)) else {
                 continue;
             };
             let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -275,6 +283,7 @@ impl Icons {
                 self.paint(cx, std::slice::from_ref(mark));
             }
         }
+        self.paint(cx, &marks[run..]);
     }
 
     /// Draws the marks, each centered in its node, on whole device pixels.
