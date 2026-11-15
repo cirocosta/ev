@@ -11,6 +11,7 @@ pub mod copy;
 pub mod hit;
 pub mod model;
 pub mod paint;
+pub mod search;
 pub mod view;
 
 pub use model::{FeedList, FeedRow, FoldAt, Folds};

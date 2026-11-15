@@ -7,7 +7,7 @@
 //! so a region's id holds no strings.
 
 use ev_live::{Command as Cmd, RowBody, SessionKey};
-use ev_ui::Click;
+use ev_ui::{Click, Ui};
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Action, Outcome, Send};
@@ -175,6 +175,85 @@ impl Desk {
             None => {}
         }
         self.again = true;
+    }
+
+    /// Begins a search in the active feed (Cmd-F), or goes back to the
+    /// field of the one that runs.
+    pub fn start_search(&mut self) {
+        let waker = self.cx.waker.clone();
+        if self.settings_open {
+            return;
+        }
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.start_search(&waker);
+            self.again = true;
+        }
+    }
+
+    /// What the reader did in the search bar.
+    pub(crate) fn search_outcome(&mut self, out: crate::chrome::search::Outcome, ui: &mut Ui) {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let mut opened = false;
+        if out.changed {
+            tab.data.search_changed();
+        }
+        if out.submitted
+            && let Some(search) = tab.data.search()
+        {
+            // Enter keeps the query and gives the feed the keyboard
+            search.keep();
+            self.focus_feed = true;
+        }
+        if out.escaped {
+            if tab.data.search_restore() {
+                self.focus_feed = true;
+            } else {
+                tab.data.leave_search(ui);
+            }
+        }
+        if out.previous || out.next {
+            opened = tab.data.search_step(out.next, ui);
+        }
+        if opened {
+            self.remember_folds();
+        }
+        self.again = true;
+    }
+
+    /// What the reader did with the keys while the feed had them: `/`
+    /// starts a search or edits its query, `n` and `N` move between
+    /// matches, Esc leaves.
+    pub(crate) fn feed_keys(&mut self, keys: crate::page::FeedKeys, ui: &mut Ui) {
+        let waker = self.cx.waker.clone();
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let mut opened = false;
+        if keys.slash {
+            tab.data.start_search(&waker);
+        } else if tab.data.searching() {
+            if keys.next || keys.previous {
+                opened = tab.data.search_step(keys.next, ui);
+            } else if keys.escape {
+                tab.data.leave_search(ui);
+            }
+        }
+        if opened {
+            self.remember_folds();
+        }
+        if keys != crate::page::FeedKeys::default() {
+            self.again = true;
+        }
+    }
+
+    /// Hands the records the folds of the active session.
+    pub(crate) fn remember_folds(&mut self) {
+        let compact = self.compact.on();
+        if let (Some(persist), Some(tab)) = (&self.persist, self.tabs.active_tab()) {
+            persist.folds(&tab.key, &tab.data.folds(), compact);
+        }
     }
 
     /// Hands the records the draft of the active session when it changed.

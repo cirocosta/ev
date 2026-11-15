@@ -868,3 +868,57 @@ fn a_turn_header_has_a_dim_prompt_control_that_does_not_fold_the_turn() {
         None
     );
 }
+
+#[test]
+fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision() {
+    use ev_desk::feed::search::{Look, Match, MatchSet};
+    use ev_ui::surface::Row as _;
+    let bench = Bench::new();
+    let list = markdown("find the needle in here and the other needle", Role::Answer);
+    let plain = list.get(0).expect("row");
+    let set = Arc::new(MatchSet::new(
+        vec![
+            Match {
+                row: 1,
+                index: 0,
+                range: 9..15,
+            },
+            Match {
+                row: 1,
+                index: 0,
+                range: 38..44,
+            },
+        ],
+        false,
+    ));
+    let on_first = plain.clone().found_in(&Look {
+        set: Arc::clone(&set),
+        current: Some(0),
+    });
+    let on_second = plain.clone().found_in(&Look {
+        set: Arc::clone(&set),
+        current: Some(1),
+    });
+    let before = bench.paint(&plain, 780.0, 1.0);
+    let after = bench.paint(&on_first, 780.0, 1.0);
+    // two matches: two run backgrounds more, as tall as a line
+    let quads = |p: &Painted| {
+        p.back
+            .iter()
+            .filter(|q| q.rect().h >= 16.0 && q.rect().w < 200.0)
+            .count()
+    };
+    assert_eq!(
+        quads(&after),
+        quads(&before) + 2,
+        "{:?}",
+        after.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        after.height, before.height,
+        "a highlight does not change the layout"
+    );
+    // the row prepares again when the matches or the current one change
+    assert_ne!(plain.rev(), on_first.rev());
+    assert_ne!(on_first.rev(), on_second.rev());
+}

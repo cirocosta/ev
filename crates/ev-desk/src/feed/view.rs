@@ -39,6 +39,7 @@ use crate::chrome::snapshot_dot;
 use crate::theme::Styles;
 
 mod cuts;
+mod finding;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +104,8 @@ pub struct FeedTab {
     end_below: bool,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
+    /// The "Search this chat" field and what it found, while it shows.
+    search: Option<super::search::Search>,
 }
 
 /// A message the pointer is on.
@@ -188,6 +191,7 @@ impl FeedTab {
             placed: None,
             end_below: false,
             hovered: None,
+            search: None,
         };
         tab.view.set_line_height(40.0);
         tab.retitle();
@@ -334,6 +338,7 @@ impl FeedTab {
         self.glance_settled = settled(&next);
         self.glance_seen = generation;
         self.retitle();
+        self.search_stale();
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
         self.settle_restore(cx);

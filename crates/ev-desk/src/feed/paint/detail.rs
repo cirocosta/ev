@@ -93,7 +93,15 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
             Some(w - 2.0 * PAD),
         )
     } else {
-        c.put(chunk.text(), style, origin, Some(w - 2.0 * PAD))
+        let text = chunk.text();
+        match c.row.found() {
+            Some(found) => {
+                let runs = super::mark(vec![crate::text::run(text, style)], 0, found);
+                c.put_runs((text, &runs), origin, Some(w - 2.0 * PAD), None)
+                    .height
+            }
+            None => c.put(text, style, origin, Some(w - 2.0 * PAD)),
+        }
     };
     let bottom_pad = if joined { 0.0 } else { 8.0 };
     let footer_h = if footer.is_some() { FOOTER } else { 0.0 };

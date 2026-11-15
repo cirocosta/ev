@@ -37,6 +37,7 @@ use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
+use crate::text::run;
 use crate::theme::{MONO_LINE, Styles, slots};
 
 /// Space inside a user's bubble, left and right.
@@ -136,7 +137,10 @@ fn inline(
     if text.is_empty() {
         return 0.0;
     }
-    let runs = runs(&c.st, base, &block.text, &block.spans, range.clone());
+    let mut runs = runs(&c.st, base, &block.text, &block.spans, range.clone());
+    if let Some(found) = c.row.found() {
+        runs = super::mark(runs, range.start, found);
+    }
     let placed = c.put_runs((text, &runs), at, Some(wrap), Some(align));
     let mut rects = Vec::new();
     for (index, span) in block.spans.iter().enumerate() {
@@ -403,7 +407,14 @@ fn code(c: &mut Canvas, b: &TextBlock, lang: &str, first_line: u32, body: &mut B
     let text = b.text.trim_end_matches('\n');
     let origin = Point::new(body.x + 12.0, body.y + top_margin + header);
     let style = lined(st.mono, MONO_LINE);
-    let h = c.put(text, style, origin, Some(body.w - 24.0));
+    let h = match c.row.found() {
+        Some(found) => {
+            let runs = super::mark(vec![run(text, style)], 0, found);
+            c.put_runs((text, &runs), origin, Some(body.w - 24.0), None)
+                .height
+        }
+        None => c.put(text, style, origin, Some(body.w - 24.0)),
+    };
     let bottom_pad = if last { 10.0 } else { 0.0 };
     let box_h = header + h + bottom_pad;
     if tinted {

@@ -489,12 +489,19 @@ impl Desk {
         }
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
+        let mut opened = false;
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             if shown == Some(at) {
                 tab.data.sync(hub, ui);
+                // the matches a worker found, and the folds opening a
+                // match changed
+                opened |= tab.data.frame_search(ui);
             } else {
                 tab.data.glance(hub);
             }
+        }
+        if opened {
+            self.remember_folds();
         }
         self.sync_watches();
         if let Some(tab) = self.tabs.active_tab() {
@@ -740,7 +747,7 @@ impl App for Desk {
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {
-                tab.data.stale()
+                tab.data.stale() || tab.data.search_ready()
             } else {
                 tab.data.watched() && tab.data.glance_stale()
             };
@@ -772,6 +779,14 @@ impl App for Desk {
                 {
                     // Cmd-L: the message box
                     self.focus_composer();
+                    cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down
+                    && key.modifiers.contains(ev_host::Modifiers::META)
+                    && matches!(key.key, ev_host::Key::Char { base: 'f', .. })
+                    && !self.settings_open
+                {
+                    // Cmd-F: search this chat
+                    self.start_search();
                     cx.request_frame();
                 } else if let Some(action) = self.keys.action(key) {
                     self.run(action);
