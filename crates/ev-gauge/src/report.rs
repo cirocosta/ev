@@ -10,6 +10,9 @@ const HEADER: [&str; 16] = [
     "case", "p50", "p95", "p99", "max", "n", ">8ms", ">16ms", "base p95", "chg", "allocs", "d",
     "kinstr", "chg", "notes", "result",
 ];
+/// Printed under the table: which rounds each column comes from.
+pub(crate) const LEGEND: &str = "p50, p95, n: best round. p99, max, >8ms, >16ms: every timed round (a TAIL result: p99 over 4x the budget).";
+
 /// Columns that read better left-aligned.
 const LEFT: [usize; 3] = [0, 14, 15];
 

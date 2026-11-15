@@ -88,6 +88,7 @@ pub fn main(cases: &[Case], baseline_path: &Path, args: &[String]) -> u8 {
     let started = Instant::now();
     let run = run_all(&selected, &baseline, &opts, env);
     print!("{}", report::table(&run.rows));
+    println!("{}", report::LEGEND);
     println!(
         "{}",
         report::summary(
