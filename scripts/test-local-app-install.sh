@@ -51,6 +51,9 @@ EOF
 printf '%s\n' "$@"
 exit 37
 EOF
+    # EV_TEST_VIEWER names a built viewer to install instead of the stub, as
+    # the proof that the real binary survives the bundle and runs from it.
+    if [ -n "${EV_TEST_VIEWER-}" ]; then cp "$EV_TEST_VIEWER" "$work/viewer"; fi
     chmod +x "$work/commands/"* "$work/viewer"
 }
 
@@ -76,6 +79,10 @@ test_default_darwin_install() {
     grep -Fq 'warning: signing ad hoc' "$work/install-stderr"
     grep -Fq 'make signing-setup once on this Mac' "$work/install-stderr"
     [ -x "$APPDIR/ev.app/Contents/MacOS/ev-view" ]
+    # the bundled viewer is the binary make built (the crate ev-desk's ev-view),
+    # and the bundle declares the macOS the new renderer needs.
+    cmp "$work/viewer" "$APPDIR/ev.app/Contents/MacOS/ev-view"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APPDIR/ev.app/Contents/Info.plist")" = 14.0 ]
     grep -Fx "$APPDIR/ev.app" "$work/registration"
     # an unconfigured identity signs ad hoc, and the viewer keeps the bundle id.
     grep -Fq -- '--force --sign - --identifier dev.ev.view ' "$work/codesign-args"
@@ -205,6 +212,18 @@ test_bundle_launcher() {
     echo 'PASS bundle asks for the login PATH unless the launch already decided'
 }
 
+# only with EV_TEST_VIEWER: the installed binary starts and runs a command
+# that needs neither a window nor a server (a file dump) from the bundle.
+test_real_viewer() {
+    [ -n "${EV_TEST_VIEWER-}" ] || return 0
+    local scratch="$work/real-viewer"
+    mkdir -p "$scratch"
+    env -i HOME="$scratch/home" EV_STATE="$scratch/state" EV_HOME="$scratch/ev" CODEX_HOME="$scratch/codex" \
+        "$APPDIR/ev.app/Contents/MacOS/ev-view" dump "$root/crates/ev-protocol/tests/fixtures/shell.jsonl" >"$scratch/dump"
+    [ -s "$scratch/dump" ]
+    echo 'PASS the bundled viewer binary runs a command from inside the bundle'
+}
+
 previous_install_intact() {
     [ "$(cat "$APPDIR/ev.app/Contents/Resources/previous")" = previous ]
     cmp "$BINDIR/ev-view" "$work/previous-wrapper"
@@ -259,6 +278,11 @@ main() {
     export TEST_ROOT=$work PATH="$work/commands:$PATH" BINDIR="$work/bin with 'quote" APPDIR="$work/apps with 'quote" VIEW_BIN="$work/viewer"
     export CARGO_TARGET_DIR="$work/build cache" SECURITY="$work/commands/security" SIGN_IDENTITY=
     test_default_darwin_install
+    if [ -n "${EV_TEST_VIEWER-}" ]; then
+        # the stub's argument recording does not apply to a real viewer.
+        test_real_viewer
+        return
+    fi
     test_gui_wrapper
     test_foreground_commands
     test_bundle_launcher

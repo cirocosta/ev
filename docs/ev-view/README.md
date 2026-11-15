@@ -17,6 +17,11 @@ window, and, for contributors, the crates that make it up.
 
 ## Install
 
+On this branch the viewer is the crate `ev-desk`, which builds the binary
+`ev-view` (see [ev-desk](../ev-desk/README.md)); the install paths and
+commands below are unchanged. The previous implementation builds as
+`ev-view-old` until it is deleted, and `make install` does not install it.
+
 On macOS, `make install` builds the release `ev` command-line interface
 (CLI) and the viewer, and installs three things:
 
@@ -28,8 +33,10 @@ On macOS, `make install` builds the release `ev` command-line interface
 
 Set `BINDIR` to change the directory of `ev` and `ev-view`, and `APPDIR`
 to change the directory of `ev.app`. `make install INSTALL_VIEW=` installs
-only the CLI. The bundle declares macOS 13.0 as its minimum version in
-[Info.plist](../../packaging/macos/Info.plist).
+only the CLI. The viewer needs macOS 14 or later (its renderer and window host do), and
+the bundle declares 14.0 as its minimum version in
+[Info.plist](../../packaging/macos/Info.plist); the CLI and server run on
+older systems.
 
 The installed app is tied to the installed CLI: its launcher runs
 `ev view --exec` with the absolute path of the `ev` that `make install`
@@ -51,11 +58,11 @@ Finder or the Dock. Both paths run the same code.
 | `ev view open ID` | Opens the session with that ID, or the first listed session whose ID starts with `ID`, on any machine. |
 | `ev view DIR` | Creates a session on the local server with `DIR` as its working directory, then opens it. |
 | `ev view DIR --resume ID` | Opens an existing local session that works in `DIR` instead of creating one. |
-| `ev view settings` | Opens the Settings page. |
+| `ev view settings` | Opens the Settings page (a placeholder on this branch). |
 | `ev view sessions` | Prints the sessions of every machine and exits. No window. |
 | `ev view dump [--full] FILE` | Prints a file of session events (one JSON event per line) as text and exits. |
 | `ev view dump [--full] --live ID` | Prints a session as its server has it now and exits. |
-| `ev view showcase` | Opens the [feed showcase](showcase.md), a synthetic feed. It needs no server. |
+| `ev view showcase` | Opens a synthetic feed on generated sessions (the previous implementation's [feed showcase](showcase.md) describes the old one). It needs no server. |
 
 `ev view DIR` prints the session it created or resumed, for example:
 

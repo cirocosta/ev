@@ -19,7 +19,8 @@ test_plist() {
     plutil -lint packaging/macos/Info.plist
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' packaging/macos/Info.plist)" = ev-launch ]
     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' packaging/macos/Info.plist)" = dev.ev.view ]
-    pass 'bundle plist identity and executable'
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' packaging/macos/Info.plist)" = 14.0 ]
+    pass 'bundle plist identity, executable and minimum system version'
 }
 
 test_launcher() {

@@ -316,7 +316,7 @@ ad hoc without the lookup.
 
 `make macos-app` builds both `ev` and `ev-view` with the `dist` profile
 and runs [bundle.sh](../../packaging/macos/bundle.sh). The script checks
-that each binary has only the native architecture, targets macOS 13.0 or
+that each binary has only the native architecture, targets macOS 14.0 or
 earlier, and links only system libraries. It then writes `dist/ev.app`
 and `dist/ev-<version>-macos-<arch>.zip`. The bundle's launcher,
 [ev-launch](../../packaging/macos/ev-launch), runs the `ev` inside the
