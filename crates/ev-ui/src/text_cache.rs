@@ -169,6 +169,8 @@ pub(crate) struct TextCache {
     /// Counters for the frame being built.
     pub shaped: u32,
     pub wrapped: u32,
+    /// The style runs of a marked label being shaped, reused.
+    runs: Vec<StyleRun>,
 }
 
 /// True when a line may break after `c`.
@@ -220,6 +222,7 @@ impl TextCache {
             next_rev: 1,
             shaped: 0,
             wrapped: 0,
+            runs: Vec::new(),
         }
     }
 
@@ -326,7 +329,12 @@ impl TextCache {
             e.marks.extend_from_slice(marked.ranges);
             e.mark = *marked.style;
             let rev = self.stamp();
-            Self::reshape(shaper, &mut self.entries[slot as usize], wrap, rev);
+            Self::reshape(
+                shaper,
+                &mut self.entries[slot as usize],
+                (wrap, rev),
+                &mut self.runs,
+            );
             self.shaped += 1;
         } else {
             if held_paint != paint_now {
@@ -471,9 +479,14 @@ impl TextCache {
         slot
     }
 
-    fn reshape(shaper: &dyn Shaper, e: &mut Entry, wrap: bool, rev: u64) {
+    fn reshape(
+        shaper: &dyn Shaper,
+        e: &mut Entry,
+        (wrap, rev): (bool, u64),
+        scratch: &mut Vec<StyleRun>,
+    ) {
         if e.truncate != Truncate::None {
-            Self::reshape_truncating(shaper, e, rev);
+            Self::reshape_truncating(shaper, e, rev, scratch);
             return;
         }
         e.cuts = None;
@@ -494,9 +507,9 @@ impl TextCache {
 
     /// The style runs of a truncating entry's first line and its
     /// ellipsis: the marks in the mark style, the rest in the base one.
-    fn runs(e: &Entry, line_len: usize) -> Vec<StyleRun> {
+    fn marked_runs(e: &Entry, line_len: usize, runs: &mut Vec<StyleRun>) {
         let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        let mut runs = Vec::with_capacity(2 * e.marks.len() + 2);
+        runs.clear();
         let mut at = 0;
         for mark in &e.marks {
             let (start, end) = (mark.start.max(at), mark.end.min(line_len));
@@ -520,20 +533,35 @@ impl TextCache {
             len: len(e.shown.len() - at),
             style: e.style,
         });
-        runs
     }
 
     /// Shapes the first line and an ellipsis in one call, and derives the
     /// cut points from the glyph advances.
     #[allow(clippy::cast_possible_truncation)] // glyph counts are below 4 GiB
-    fn reshape_truncating(shaper: &dyn Shaper, e: &mut Entry, rev: u64) {
+    fn reshape_truncating(
+        shaper: &dyn Shaper,
+        e: &mut Entry,
+        rev: u64,
+        scratch: &mut Vec<StyleRun>,
+    ) {
         let line = e.text.split('\n').next().unwrap_or("");
         let line_len = line.len();
         e.shown.clear();
         e.shown.push_str(line);
         e.shown.push('\u{2026}');
-        let runs = Self::runs(e, line_len);
-        let whole = shape(shaper, &e.shown, &runs);
+        // no marks: the one run lives on the stack, as it always did
+        let single;
+        let runs: &[StyleRun] = if e.marks.is_empty() {
+            single = [StyleRun {
+                len: u32::try_from(e.shown.len()).unwrap_or(u32::MAX),
+                style: e.style,
+            }];
+            &single
+        } else {
+            Self::marked_runs(e, line_len, scratch);
+            scratch
+        };
+        let whole = shape(shaper, &e.shown, runs);
         let glyphs = whole.glyphs();
         let text_glyphs = glyphs
             .iter()
