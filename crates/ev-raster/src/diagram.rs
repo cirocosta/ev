@@ -284,7 +284,9 @@ impl Themed {
         &self.colors
     }
 
-    fn tree(&self) -> Result<&usvg::Tree, String> {
+    /// The diagram as an SVG tree in this theme's colors, built once: what
+    /// a tile is drawn from, here or by another renderer.
+    pub fn tree(&self) -> Result<&usvg::Tree, String> {
         self.tree
             .get_or_init(|| {
                 let svg = to_svg(&self.diagram.scene, &self.colors);
