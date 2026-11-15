@@ -845,3 +845,26 @@ fn a_cut_answer_says_view_more_under_the_cut_row_and_view_less_under_the_last() 
     assert!(tail.has_text("View less"), "{:?}", tail.texts());
     assert!(tail.can_hit(Hit::Clip));
 }
+
+#[test]
+fn a_turn_header_has_a_dim_prompt_control_that_does_not_fold_the_turn() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Turn(_)));
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(painted.has_text("Prompt"), "{:?}", painted.texts());
+    // a click on the header folds; the control at its right edge is not a
+    // region of the fold, and has none of its own until the model carries
+    // the instructions and the prompt
+    assert!(painted.can_hit(Hit::Fold));
+    let column_right = 780.0 - ev_desk::theme::size::INSET;
+    assert!(
+        painted
+            .chunk
+            .hit(Point::new(column_right - 120.0, 20.0))
+            .is_some()
+    );
+    assert_eq!(
+        painted.chunk.hit(Point::new(column_right - 20.0, 20.0)),
+        None
+    );
+}

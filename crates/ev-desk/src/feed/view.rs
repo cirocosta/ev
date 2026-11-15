@@ -101,6 +101,19 @@ pub struct FeedTab {
     placed: Option<Anchor>,
     /// The end of the feed is below the view.
     end_below: bool,
+    /// The message under the pointer, which shows its controls.
+    hovered: Option<Hovered>,
+}
+
+/// A message the pointer is on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hovered {
+    /// The message's first row.
+    pub head: u64,
+    /// A row of the message, to find it again in a newer snapshot.
+    pub at: usize,
+    /// Whose message it is.
+    pub role: Role,
 }
 
 impl FeedTab {
@@ -174,6 +187,7 @@ impl FeedTab {
             placing: restore.anchor.is_none(),
             placed: None,
             end_below: false,
+            hovered: None,
         };
         tab.view.set_line_height(40.0);
         tab.retitle();
@@ -494,6 +508,34 @@ impl FeedTab {
     /// The row at `index` of the snapshot the view shows.
     pub fn row(&self, index: usize) -> Option<ev_live::Row> {
         self.list.rows().get(index).cloned()
+    }
+
+    /// Notes the row the pointer is over (`over`, an index of the
+    /// snapshot shown), or that the pointer is on the message's controls
+    /// (`hot`), which keeps the message hovered. Returns the message
+    /// whose controls show.
+    pub fn track_hover(&mut self, over: Option<usize>, hot: bool) -> Option<&Hovered> {
+        let found = over.and_then(|at| {
+            let (range, role) = self.message(at)?;
+            let head = self.list.rows().get(range.start)?.id.0;
+            Some(Hovered { head, at, role })
+        });
+        if found.is_some() {
+            self.hovered = found;
+        } else if over.is_some() || !hot {
+            // on a row that is no message, or off the feed and the controls
+            self.hovered = None;
+        }
+        self.hovered.as_ref()
+    }
+
+    /// The window rectangle of the first row of the message `hovered`
+    /// names, as far as it is laid out.
+    pub fn head_rect(&self, hovered: &Hovered) -> Option<ev_draw::geom::Rect> {
+        let (range, _) = self.message(hovered.at)?;
+        self.view
+            .surface()
+            .row_rect(self.list.rows().get(range.start)?.id.0)
     }
 
     /// The row's place in a cut message, if it is in one.

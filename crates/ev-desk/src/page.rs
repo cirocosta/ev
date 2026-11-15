@@ -27,6 +27,7 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui}
 
 use crate::app::Desk;
 use crate::chrome::composer::{Outcome, View, show};
+use crate::chrome::message;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{tab_bar, tab_width};
 use crate::feed::copy::row_text;
@@ -143,6 +144,32 @@ impl Desk {
                 let (moved, wants_copy) = feed_input(ui, response.response.id());
                 if moved {
                     tab.data.reader_scrolled();
+                }
+                // the message under the pointer shows its controls
+                let over = response
+                    .hover
+                    .as_ref()
+                    .filter(|h| h.present)
+                    .map(|h| h.index);
+                let hot = message::pointer_on(ui);
+                let hovered = tab.data.track_hover(over, hot).cloned();
+                if let Some(hovered) = hovered
+                    && let Some(rect) = tab.data.head_rect(&hovered)
+                    && let Some(area) = ui.rect(Id::new("feed"))
+                {
+                    let (left, width) = crate::feed::paint::column(rect.w);
+                    let at = (rect.x + left + width, rect.y.max(area.y));
+                    let out = message::controls(
+                        ui,
+                        Id::new("feed"),
+                        at,
+                        hovered.role == ev_live::row::model::Role::Answer,
+                    );
+                    if out.copy
+                        && let Some((range, role)) = tab.data.message(hovered.at)
+                    {
+                        copy = Some(tab.data.message_source(range, role));
+                    }
                 }
                 if wants_copy && let Some(hover) = &response.hover {
                     copy = tab
