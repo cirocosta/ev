@@ -165,6 +165,10 @@ pub struct SessionState {
     pub tail: bool,
     /// The folds.
     pub folds: Folds,
+    /// Whether Compact was on when the folds were chosen: activity groups
+    /// open or closed under the other setting are dropped on restore.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,

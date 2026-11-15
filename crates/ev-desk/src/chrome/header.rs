@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ev_live::{SessionKey, SessionSnap, Status};
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 use rustc_hash::FxHasher;
 
 use super::{snapshot_dot, thousands};
@@ -136,10 +136,14 @@ impl Header {
         &self.pending
     }
 
-    /// Declares the line.
-    pub fn show(&self, ui: &mut Ui) {
+    /// Declares the line; returns whether the Compact toggle was clicked.
+    /// `compact` is the viewer-wide setting, which the toggle shows as
+    /// selected while it is on.
+    pub fn show(&self, ui: &mut Ui, compact: bool) -> bool {
         let t = ui.theme();
-        let (surface, heading, caption) = (t.surface, t.heading, t.caption);
+        let (surface, heading, caption, raised, accent) =
+            (t.surface, t.heading, t.caption, t.raised, t.accent);
+        let mut toggled = false;
         let style = Style::row()
             .size(Sizing::GROW, Sizing::Fixed(size::HEADER))
             .fill(surface)
@@ -172,7 +176,32 @@ impl Header {
                 };
                 ui.label(Id::new("pending"), &self.pending, &warn, false);
             }
+            // one setting for every conversation: it folds the activity
+            // groups, never a turn or an answer
+            let mut pill = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(24.0))
+                .padding(Edges::xy(10.0, 0.0))
+                .radius(6.0)
+                .align(Align::Center, Align::Center);
+            let mut text = caption;
+            if compact {
+                pill = pill.fill(raised).border(1.0, accent);
+                text = ev_draw::text::TextStyle {
+                    paint: ev_draw::color::Paint::indexed(ev_ui::slot::TEXT),
+                    ..caption
+                };
+            }
+            let label = if compact {
+                "Compact, on"
+            } else {
+                "Compact, off"
+            };
+            let response = ui.clickable(Id::new("compact"), Role::Button, label, &pill, |ui, _| {
+                ui.label(Id::new("l"), "Compact", &text, false);
+            });
+            toggled = response.clicked();
         });
+        toggled
     }
 }
 

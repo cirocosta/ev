@@ -56,9 +56,10 @@ impl Desk {
     pub(crate) fn open_tab(&mut self, key: &SessionKey) {
         let restore: Restore = self.restored.session(key);
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
-        let opened = self
-            .tabs
-            .open(key, |_| FeedTab::open(hub, cx, styles, key, &restore));
+        let compact = self.compact.on();
+        let opened = self.tabs.open(key, |_| {
+            FeedTab::open(hub, cx, styles, key, &restore, compact)
+        });
         if let Some(evicted) = opened.evicted {
             evicted.data.release(self.wiring.hub());
         }

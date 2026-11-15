@@ -30,6 +30,7 @@ use ev_live::row::model::Role;
 use ev_live::{Fold, Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, FrameRequest, Id, SurfaceView};
+use rustc_hash::FxHashSet;
 
 use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
@@ -49,6 +50,8 @@ pub struct Restore {
     pub collapsed: Vec<u64>,
     /// The unsent message.
     pub draft: String,
+    /// Compact was on when the folds were chosen.
+    pub compact: bool,
 }
 
 /// One session open in a tab.
@@ -65,6 +68,9 @@ pub struct FeedTab {
     live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
     restore: Option<Anchor>,
+    /// Folds of groups that the records kept from the other Compact
+    /// setting: each is dropped when its row arrives.
+    stale: FxHashSet<u64>,
     /// Whether the slot wakes the UI.
     watched: bool,
     /// The title and dot a background tab shows.
@@ -96,6 +102,7 @@ impl FeedTab {
         styles: Styles,
         key: &SessionKey,
         restore: &Restore,
+        compact: bool,
     ) -> Self {
         let slot = hub.open(key.clone());
         let generation = slot.generation();
@@ -104,7 +111,19 @@ impl FeedTab {
             expanded: restore.expanded.iter().copied().collect(),
             collapsed: restore.collapsed.iter().copied().collect(),
         };
-        let list = FeedList::new(snap.rows.clone(), Arc::new(folds));
+        let stale: FxHashSet<u64> = if restore.compact == compact {
+            FxHashSet::default()
+        } else {
+            folds
+                .expanded
+                .iter()
+                .chain(&folds.collapsed)
+                .copied()
+                .collect()
+        };
+        let mut stale = stale;
+        let mut list = FeedList::new(snap.rows.clone(), Arc::new(folds)).with_compact(compact);
+        list = drop_stale(&list, &mut stale, std::iter::once(0..list.rows().len())).unwrap_or(list);
         let prepare = Arc::new(FeedPrepare {
             styles,
             shapes: Arc::clone(&cx.shapes),
@@ -134,6 +153,7 @@ impl FeedTab {
             restore: restore
                 .anchor
                 .map(|(id, offset)| Anchor::Row { id, offset }),
+            stale,
             watched: false,
             label: String::new(),
             draft: restore.draft.clone(),
@@ -255,7 +275,13 @@ impl FeedTab {
             (self.snap.rows.len(), next.rows.len()),
             &mut self.changes,
         );
-        let list = self.list.with_rows(next.rows.clone());
+        let mut list = self.list.with_rows(next.rows.clone());
+        list = drop_stale(
+            &list,
+            &mut self.stale,
+            self.changes.iter().map(|c| c.new.clone()),
+        )
+        .unwrap_or(list);
         self.list = list;
         if !self.changes.is_empty() {
             self.view
@@ -463,6 +489,57 @@ impl FeedTab {
         at
     }
 
+    /// Whether the row at `index` is an activity group that is closed.
+    pub fn is_closed_group(&self, index: usize) -> bool {
+        self.list.foldable_at(index).is_some_and(|(id, default)| {
+            !self.list.is_open(id, default)
+                && self
+                    .list
+                    .rows()
+                    .get(index)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::Group(_)))
+        })
+    }
+
+    /// Compact changed: every group follows the new default and the
+    /// reader's folds of groups are dropped.
+    pub fn set_compact(&mut self, compact: bool) {
+        self.regroup(compact, |_, _| {});
+    }
+
+    /// The reader opened the group `opened` while Compact was on, which
+    /// turns Compact off: every other group stays as collapsed as it was.
+    pub fn release_compact(&mut self, opened: Option<u64>) {
+        self.regroup(false, |folds, id| {
+            if Some(id) != opened {
+                folds.collapsed.insert(id);
+            }
+        });
+    }
+
+    /// Gives every group of the snapshot shown `edit` over cleared folds
+    /// and the new Compact default, and tells the surface.
+    fn regroup(&mut self, compact: bool, mut edit: impl FnMut(&mut Folds, u64)) {
+        let mut folds = (**self.list.folds()).clone();
+        let mut changes = Vec::new();
+        for (at, row) in self.list.rows().iter().enumerate() {
+            if matches!(&*row.body, RowBody::Group(_)) {
+                folds.expanded.remove(&row.id.0);
+                folds.collapsed.remove(&row.id.0);
+                edit(&mut folds, row.id.0);
+                changes.push(one(at));
+            }
+        }
+        self.stale.clear();
+        self.list = self.list.with_compact(compact).with_folds(folds);
+        if !changes.is_empty() {
+            self.view
+                .surface_mut()
+                .set_rows(self.list.clone(), &changes);
+            self.mirror(&changes);
+        }
+    }
+
     /// What the reader chose to open or close.
     pub fn folds(&self) -> Arc<Folds> {
         Arc::clone(self.list.folds())
@@ -514,6 +591,36 @@ impl FeedTab {
         hub.close(&self.key);
         hub.retire(self.snap);
     }
+}
+
+/// `list` without the folds of the groups among `ranges` that the records
+/// kept from the other Compact setting (`stale`, which loses them), or
+/// `None` when no row of those ranges is one.
+fn drop_stale(
+    list: &FeedList,
+    stale: &mut FxHashSet<u64>,
+    ranges: impl Iterator<Item = std::ops::Range<usize>>,
+) -> Option<FeedList> {
+    if stale.is_empty() {
+        return None;
+    }
+    let mut folds = (**list.folds()).clone();
+    let mut changed = false;
+    for range in ranges {
+        for at in range {
+            if stale.is_empty() {
+                break;
+            }
+            let Some(row) = list.rows().get(at) else {
+                continue;
+            };
+            if matches!(&*row.body, RowBody::Group(_)) && stale.remove(&row.id.0) {
+                changed |= folds.expanded.remove(&row.id.0);
+                changed |= folds.collapsed.remove(&row.id.0);
+            }
+        }
+    }
+    changed.then(|| list.with_folds(folds))
 }
 
 /// A frame request that goes nowhere: a tab that is being opened is not

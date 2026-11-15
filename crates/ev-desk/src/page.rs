@@ -125,7 +125,9 @@ impl Desk {
 
     /// The active tab: the status line, the feed, the composer.
     fn feed_page(&mut self, ui: &mut Ui) {
-        self.header.show(ui);
+        if self.header.show(ui, self.compact.on()) {
+            self.set_compact(!self.compact.on());
+        }
         let (mut click, mut jump, mut copy) = (None, false, None);
         let accent = ui.theme().accent;
         let body = ui.theme().body;

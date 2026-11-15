@@ -184,7 +184,7 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
     let mut rig = Rig::new(calm(), 1);
     pause(&rig);
     rig.ready();
-    // a row of a tool call or a group that a click can reach on screen
+    // a row of a tool call that a click can reach on screen
     let (id, index) = {
         let feed = rig.desk().feed().expect("feed");
         let snap = std::sync::Arc::clone(feed.snapshot());
@@ -193,7 +193,7 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
             .iter()
             .enumerate()
             .find(|(_, r)| {
-                matches!(&*r.body, RowBody::Tool(_) | RowBody::Group(_))
+                matches!(&*r.body, RowBody::Tool(_))
                     && r.fold == Fold::Closed
                     && surface.row_rect(r.id.0).is_some_and(|rect| {
                         let at = ev_draw::geom::Point::new(rect.x + rect.w / 2.0, rect.y + 14.0);
@@ -204,7 +204,7 @@ fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
                     })
             })
             .map(|(at, r)| (r.id.0, at))
-            .expect("a closed call or group in view")
+            .expect("a closed call in view")
     };
     let rect = rig
         .desk()
