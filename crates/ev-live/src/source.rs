@@ -83,6 +83,10 @@ pub trait Source: Send + Sync + 'static {
     /// with when the source received it, until cancelled. Reconnection is
     /// the source's job. Sending awaits when the folder is behind.
     ///
+    /// `after` is the last persisted sequence the folder has, or zero for
+    /// an empty folder. A server that no longer has it makes the stream
+    /// begin with `Signal::Reset` and replay from zero.
+    ///
     /// A session that does not exist is reported with `Signal::Missing`;
     /// the future may then return. The hub starts it again after a
     /// backoff (a subagent call can show before its child session exists)

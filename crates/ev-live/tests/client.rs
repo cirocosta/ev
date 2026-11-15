@@ -306,6 +306,81 @@ fn a_machine_that_goes_and_returns_at_the_same_endpoint_does_not_restart_its_fol
 }
 
 #[test]
+fn a_session_that_was_live_and_goes_missing_resumes_from_its_cursor() {
+    let server = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    server.set_journal(&id(1), lines.clone());
+    server.set_journal(&id(2), lines.clone());
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    assert_eq!(live(&slot).seq, last_seq(&lines));
+    // the connection drops, the session answers 404 for a while, then it
+    // is back, with one more record than before.
+    server.script(&id(1), [Attempt::NotFound, Attempt::NotFound]);
+    server.drop_streams();
+    let mut more = lines.clone();
+    more.push(
+        r#"{"seq":99,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"late","text":"hi","mode":"queue"}}"#
+            .into(),
+    );
+    more[lines.len()] = more[lines.len()].replace("99", &(last_seq(&lines) + 1).to_string());
+    server.set_journal(&id(1), more.clone());
+    server.set_journal(&id(2), more.clone());
+    wait_for("the follow catches up", WAIT, || {
+        slot.load().seq == last_seq(&more) && slot.load().status == Status::Live
+    });
+    let snap = slot.load();
+    assert_eq!(error_notes(&snap), 0, "no error rows");
+    assert_eq!(snap.reset_epoch, 0, "no reset");
+    let reference = rig.hub.open(key("alpha", &id(2)));
+    assert_eq!(
+        bodies(&snap),
+        bodies(&live(&reference)),
+        "an uninterrupted follow's rows"
+    );
+    let afters: Vec<String> = server
+        .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    let n = last_seq(&lines);
+    assert!(afters[0].ends_with("after=0"), "{afters:?}");
+    assert!(
+        afters[1..]
+            .iter()
+            .all(|p| p.ends_with(&format!("after={n}"))),
+        "every restart is from the cursor: {afters:?}"
+    );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_session_that_goes_missing_and_returns_with_a_replaced_journal_resets_once() {
+    let server = FakeServer::start("alpha");
+    let lines = fixture("idle");
+    server.set_journal(&id(1), lines.clone());
+    let rig = rig(config(&server));
+    let slot = rig.hub.open(key("alpha", &id(1)));
+    assert_eq!(live(&slot).seq, last_seq(&lines));
+    // the journal is replaced by a shorter one while the session is away.
+    let shorter = lines[..9].to_vec();
+    server.set_journal(&id(2), shorter.clone());
+    server.script(&id(1), [Attempt::NotFound, Attempt::NotFound]);
+    server.drop_streams();
+    server.set_journal(&id(1), shorter.clone());
+    wait_for("the reset", WAIT, || slot.load().reset_epoch == 1);
+    wait_for("live again", WAIT, || {
+        slot.load().seq == last_seq(&shorter) && slot.load().status == Status::Live
+    });
+    let snap = slot.load();
+    assert_eq!(snap.reset_epoch, 1, "one reset");
+    assert_eq!(error_notes(&snap), 0, "no error rows");
+    let reference = rig.hub.open(key("alpha", &id(2)));
+    assert_eq!(bodies(&snap), bodies(&live(&reference)));
+    rig.hub.shutdown();
+}
+
+#[test]
 fn an_undecodable_event_is_unreadable_and_the_follow_goes_on() {
     let server = FakeServer::start("alpha");
     let mut lines = fixture("idle");
