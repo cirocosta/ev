@@ -24,6 +24,8 @@ use ev_ui::{Context, Id, SurfaceView};
 pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
 pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
 pub use seen::SeenIndex;
+#[doc(hidden)]
+pub use seen::copied as seen_copies;
 
 use crate::theme::{Styles, size};
 
