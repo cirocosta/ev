@@ -4,7 +4,10 @@
 //! The UI thread never reads the rows to search. [`Search::start`] hands
 //! the worker an `Arc` of the snapshot's rows and the query; changing the
 //! query sets the running scan's cancel flag, and the result of a scan
-//! that is no longer the newest is dropped. A finished scan leaves a
+//! that is no longer the newest is dropped: a scan publishes only while
+//! its generation is the requested one, which it checks under the lock
+//! that holds the result, so a scan that was replaced after its last
+//! cancellation check cannot overwrite the newest result. A finished scan leaves a
 //! [`MatchSet`] (row id and byte range of each match, in row order, with
 //! each row's matches findable by id) and wakes the UI, which swaps it in:
 //! a frame's work is the rows in view looking their own matches up. The
@@ -186,12 +189,25 @@ impl Found {
     }
 }
 
+/// What the worker leaves for the UI, and which scan it may come from.
+#[derive(Default)]
+struct Slot {
+    /// The generation of the scan that is wanted: a scan publishes only
+    /// while it is this one, and checks it under the same lock that it
+    /// publishes under.
+    requested: u64,
+    done: Option<(u64, MatchSet)>,
+}
+
 /// What the worker leaves for the UI.
 #[derive(Default)]
 struct Shared {
-    done: Mutex<Option<(u64, MatchSet)>>,
+    slot: Mutex<Slot>,
     ready: AtomicBool,
     scanned: AtomicU64,
+    /// Scans that ended, however they did (tests wait on it).
+    #[cfg(test)]
+    finished: AtomicU64,
 }
 
 /// The state of a feed's search.
@@ -232,6 +248,10 @@ pub struct Search {
     stale: bool,
     /// The words beside the field.
     count: String,
+    /// Called by a scan after its final cancellation check, with its
+    /// generation, before it publishes: a test parks a scan there.
+    #[cfg(test)]
+    hook: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 impl Search {
@@ -256,6 +276,8 @@ impl Search {
             ui_rows: 0,
             stale: false,
             count: String::new(),
+            #[cfg(test)]
+            hook: None,
         }
     }
 
@@ -273,6 +295,13 @@ impl Search {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self.stale = false;
+        // from here on no older scan can publish, and what one published
+        // and the UI did not take is dropped: both under one lock
+        if let Ok(mut slot) = self.shared.slot.lock() {
+            slot.requested = self.generation;
+            slot.done = None;
+            self.shared.ready.store(false, Ordering::Release);
+        }
         if refresh {
             // a refresh that follows another, before the first was taken,
             // keeps what the first noted
@@ -300,16 +329,33 @@ impl Search {
             Arc::clone(&self.shared),
             self.waker.clone(),
         );
+        #[cfg(test)]
+        let hook = self.hook.clone();
         let spawned = std::thread::Builder::new()
             .name("feed-search".into())
             .spawn(move || {
                 if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned) {
-                    if let Ok(mut slot) = shared.done.lock() {
-                        *slot = Some((generation, set));
+                    #[cfg(test)]
+                    if let Some(hook) = &hook {
+                        hook(generation);
                     }
-                    shared.ready.store(true, Ordering::Release);
-                    waker.wake();
+                    // validating the generation and publishing are one step:
+                    // a scan replaced after its last cancellation check
+                    // finds that out here and drops its matches
+                    let published = shared.slot.lock().is_ok_and(|mut slot| {
+                        let current = slot.requested == generation;
+                        if current {
+                            slot.done = Some((generation, set));
+                            shared.ready.store(true, Ordering::Release);
+                        }
+                        current
+                    });
+                    if published {
+                        waker.wake();
+                    }
                 }
+                #[cfg(test)]
+                shared.finished.fetch_add(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
             self.scanning = false;
@@ -323,7 +369,7 @@ impl Search {
         if !self.shared.ready.swap(false, Ordering::Acquire) {
             return None;
         }
-        let (generation, set) = self.shared.done.lock().ok()?.take()?;
+        let (generation, set) = self.shared.slot.lock().ok()?.done.take()?;
         if generation != self.generation {
             // an older query's scan: nothing to show
             return None;
@@ -652,5 +698,44 @@ mod tests {
             "a new query takes the reader to its first match"
         );
         assert_eq!(search.current(), None, "nothing is selected until it does");
+    }
+
+    #[test]
+    fn a_scan_that_was_replaced_cannot_overwrite_the_newest_result() {
+        use std::sync::Barrier;
+        let (arrived, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        let mut search = search();
+        let (a, r) = (Arc::clone(&arrived), Arc::clone(&release));
+        // scan A (generation 1) passes its final cancellation check and
+        // parks before it publishes; every other scan runs on
+        search.hook = Some(Arc::new(move |generation| {
+            if generation == 1 {
+                a.wait();
+                r.wait();
+            }
+        }));
+        let snapshot = rows(&[(1, "foo"), (2, "bar"), (3, "bar")]);
+        search.start(snapshot.clone(), "foo");
+        arrived.wait();
+        // the query changes to B, which finishes and publishes
+        search.start(snapshot, "bar");
+        let started = Instant::now();
+        while search.shared.finished.load(Ordering::SeqCst) < 1 {
+            assert!(started.elapsed() < Duration::from_secs(20), "B did not end");
+            std::thread::yield_now();
+        }
+        assert!(search.ready(), "B published");
+        // now A goes on and tries to publish
+        release.wait();
+        while search.shared.finished.load(Ordering::SeqCst) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20), "A did not end");
+            std::thread::yield_now();
+        }
+        assert!(search.poll().is_some(), "B's result is still there");
+        assert!(!search.scanning(), "and the search is not left scanning");
+        assert_eq!(search.query(), "bar");
+        assert_eq!(search.set().len(), 2, "the matches are B's");
+        assert_eq!(search.set().get(0).map(|m| m.row), Some(2));
+        assert!(!search.is_stale() || search.query().is_empty());
     }
 }
