@@ -42,6 +42,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.directory_50k", 20_000, directory_50k),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
+    Case::new("desk.tab_catch_up", 22_000, tab_catch_up),
     Case::new("desk.resize", 500, resize),
     Case::new("desk.idle", 30, idle).zero_alloc(),
     Case::new("desk.fetch_after_fold", 400, fetch_after_fold),
@@ -677,6 +678,40 @@ fn tab_switch(run: &mut Run) {
             bench.desk().activate_tab(tab);
             bench.nudge();
             bench.sample(run, &mut sums);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.tab_catch_up`: showing a tab for the first time after its
+/// session replayed while hidden. A sample is the frame after the switch,
+/// which inserts every row the tab missed on the UI thread: about 20,000
+/// rows here. `desk.tab_switch` switches between tabs that are prepared
+/// and at their tails, so it never pays this. The budget guards what the
+/// insertion costs today (18 ms on an M2; 26 ms when output estimates
+/// read their text); one refresh is the goal, and needs the catch-up off
+/// the frame.
+fn tab_catch_up(run: &mut Run) {
+    const TABS: usize = 12;
+    let spec = Spec {
+        follows: TABS,
+        replay: 20_000,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        // the first tab is shown; the others replay their history unseen
+        bench.settle(&mut |d| {
+            quiet(d)
+                && d.tabs()
+                    .iter()
+                    .all(|t| matches!(t.data.slot().load().status, Status::Live))
+        });
+        for tab in 1..TABS {
+            bench.desk().activate_tab(tab);
+            bench.nudge();
+            bench.sample(run, &mut sums);
+            bench.settle(&mut |d| quiet(d));
         }
         finish(bench, run, &sums);
     });

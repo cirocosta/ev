@@ -301,6 +301,7 @@ The cases that state the goal:
 | `desk.directory_50k` | A new listing of 50,000 sessions | Frame time during the listing |
 | `desk.open_300k` | Opening a 300,000-event session | Time to first frame, worst frame |
 | `desk.tab_switch` | Switching between open tabs | Frame time |
+| `desk.tab_catch_up` | Showing a tab for the first time after its session replayed 20,000 events hidden | Frame time of the switch |
 | `desk.resize` | A live resize of a long session | Frame time |
 | `desk.idle` | Background traffic, nothing in view changes | Wakes and frames (zero), CPU |
 | `desk.fetch_after_fold` | Rows in view after a closed call with 100,000 result rows under it | Frame time independent of the hidden rows |
