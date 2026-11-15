@@ -30,6 +30,8 @@ struct Scripted {
     most_in_flight: Arc<AtomicUsize>,
     /// Every command, as the source received it.
     commands: Arc<Mutex<Vec<Command>>>,
+    /// Opens `gated` commands: one `notify_one` frees one.
+    gate: Arc<tokio::sync::Notify>,
 }
 
 fn text_of(command: &Command) -> String {
@@ -70,6 +72,7 @@ impl Source for Scripted {
         command: Command,
     ) -> BoxFuture<'static, Result<(), RequestError>> {
         let log = Arc::clone(&self.log);
+        let gate = Arc::clone(&self.gate);
         self.commands.lock().push(command.clone());
         let (in_flight, most) = (
             Arc::clone(&self.in_flight),
@@ -87,6 +90,9 @@ impl Source for Scripted {
                 Err(RequestError::new("the stop was refused"))
             } else if text.starts_with("fail") {
                 Err(RequestError::new("the server refused it"))
+            } else if text.starts_with("gated") {
+                gate.notified().await;
+                Ok(())
             } else if text.starts_with("hang") {
                 std::future::pending().await
             } else {
@@ -318,12 +324,15 @@ fn the_outcomes_kept_are_bounded_and_the_loss_is_counted() {
     );
     // each of the 1,000 is kept or counted as dropped.
     assert_eq!(session.outcomes.len() as u64 + session.dropped, 1_000);
-    // the newest is kept, and the ids are in order.
+    // the newest is kept or, when the commands that waited settled
+    // after it and pushed it out, reported as evicted; never silent.
     let last = last.expect("a request");
-    assert!(matches!(
-        session.outcome(last),
-        Some(Outcome::Accepted | Outcome::Failed(_))
-    ));
+    assert!(
+        matches!(
+            session.outcome(last),
+            Some(Outcome::Accepted | Outcome::Failed(_))
+        ) || seen.evicted(&key("a"), last)
+    );
     assert!(session.outcomes.windows(2).all(|w| w[0].0 < w[1].0));
     hub.shutdown();
 }
@@ -439,5 +448,69 @@ fn the_outcomes_are_a_slot_the_ui_can_watch() {
     hub.request(&key("a"), submit("one"));
     wait_for("a publish", || requests.generation() > before);
     assert!(hub.wakes().take(), "a watched slot woke the UI");
+    hub.shutdown();
+}
+
+#[test]
+fn a_command_that_waits_keeps_its_outcome_past_the_bound() {
+    let source = Scripted::default();
+    let gate = Arc::clone(&source.gate);
+    let (hub, _log, _) = hub(source);
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    let held = hub.request(&key("a"), submit("gated-a"));
+    // the queue holds 64 behind it; the rest are refused at once, and
+    // their outcomes push the list past the bound
+    let later: Vec<_> = (0..72)
+        .map(|n| hub.request(&key("a"), submit(&format!("gated-{n}"))))
+        .collect();
+    wait_for("the overflow to be refused", || {
+        let seen = requests.load();
+        // the last refusal is the newest outcome, so it is kept
+        matches!(
+            seen.outcome(&key("a"), *later.last().unwrap()),
+            Some(Outcome::Failed(_))
+        )
+    });
+    let seen = requests.load();
+    assert_eq!(seen.outcome(&key("a"), held), Some(&Outcome::Pending));
+    assert!(!seen.evicted(&key("a"), held), "a waiting command is kept");
+    // the commands behind it are gated too, so only it settles now
+    gate.notify_one();
+    wait_for("its outcome", || {
+        requests.load().outcome(&key("a"), held) == Some(&Outcome::Accepted)
+    });
+    // a permit does not stack, so free the rest as they come
+    wait_for("everything to finish", || {
+        gate.notify_one();
+        requests.load().pending(&key("a")) == 0
+    });
+    assert!(later.windows(2).all(|pair| pair[0] < pair[1]));
+    hub.shutdown();
+}
+
+#[test]
+fn an_outcome_dropped_for_the_bound_is_evicted_and_a_new_id_is_not() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    let ids: Vec<_> = (0..ev_live::OUTCOMES + 6)
+        .map(|n| {
+            let id = hub.request(&key("a"), submit(&format!("{n}")));
+            wait_for("it to finish", || {
+                requests.load().outcome(&key("a"), id) == Some(&Outcome::Accepted)
+            });
+            id
+        })
+        .collect();
+    let seen = requests.load();
+    assert_eq!(seen.outcome(&key("a"), ids[0]), None);
+    assert!(seen.evicted(&key("a"), ids[0]), "the oldest was dropped");
+    let newest = *ids.last().unwrap();
+    assert!(!seen.evicted(&key("a"), newest), "a kept outcome is not");
+    let unpublished = ev_live::RequestId(newest.0 + 1);
+    assert_eq!(seen.outcome(&key("a"), unpublished), None);
+    assert!(!seen.evicted(&key("a"), unpublished), "not published yet");
+    assert!(!seen.evicted(&key("zzz"), ids[0]), "another session");
     hub.shutdown();
 }
