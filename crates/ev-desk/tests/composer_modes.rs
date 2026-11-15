@@ -45,9 +45,6 @@ fn plan_mode_is_named_before_a_goal_that_works() {
         nodes_labelled(rig, "Plan mode").len() == 2
     });
     let at = nodes_labelled(&rig, "Plan mode");
-    assert!(
-        at[1] > at[0] + 40.0,
-        "the footer is below the line: {at:?}"
-    );
+    assert!(at[1] > at[0] + 40.0, "the footer is below the line: {at:?}");
     assert!(rig.rect_of("Goal mode").is_none());
 }
