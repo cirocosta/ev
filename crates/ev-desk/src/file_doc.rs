@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use ev_live::{FileContent, FileReadError, FileRequests, RequestId, SaveError, SessionKey};
+use ev_live::{
+    FileContent, FileReadError, FileRequests, RequestId, SaveError, SessionKey, Unsupported,
+};
 
 use crate::document::{Adapter, Answer, LoadFailure, Loaded, Port, SaveFailure};
 
@@ -106,6 +108,10 @@ fn snapshot(file: &FileContent) -> Loaded {
 pub fn loaded(answer: Result<Arc<FileContent>, FileReadError>) -> Result<Loaded, LoadFailure> {
     match answer {
         Ok(file) => Ok(snapshot(&file)),
+        Err(FileReadError::Unsupported {
+            kind: Unsupported::Other,
+            message,
+        }) => Err(LoadFailure::Refused(message.to_string())),
         Err(FileReadError::Unsupported { message, .. }) => {
             Err(LoadFailure::Unsupported(message.to_string()))
         }
@@ -138,7 +144,6 @@ pub fn saved(answer: Result<Arc<FileContent>, SaveError>) -> Result<Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_live::Unsupported;
 
     fn file(text: &str, version: &str) -> Arc<FileContent> {
         Arc::new(FileContent {

@@ -71,6 +71,10 @@ pub enum LoadFailure {
     /// The adapter will not give it as text (binary, too large): not an
     /// error to retry. The words are the reader's.
     Unsupported(String),
+    /// The adapter will not give it for another reason (a special file,
+    /// a path it does not allow): not an error to retry, and the viewer's
+    /// limits on text are not the cause.
+    Refused(String),
     /// The request failed; a retry may work.
     Failed(String),
 }
@@ -190,6 +194,9 @@ pub enum Phase {
     Loading,
     /// The adapter does not give the document as text.
     Unsupported(String),
+    /// The adapter does not give the document, for a reason that is not
+    /// the kind of text.
+    Refused(String),
     /// The first read failed.
     Failed(String),
     /// The editor holds the document.
@@ -402,11 +409,14 @@ impl<A: Adapter> Host<A> {
                 // the buffer stays; the notice says why the reload failed
                 let name = self.adapter.name().to_owned();
                 let words = match failure {
-                    LoadFailure::Unsupported(words) | LoadFailure::Failed(words) => words,
+                    LoadFailure::Unsupported(words)
+                    | LoadFailure::Refused(words)
+                    | LoadFailure::Failed(words) => words,
                 };
                 self.editor.files.load_failed(&name, &words);
             }
             Err(LoadFailure::Unsupported(words)) => self.phase = Phase::Unsupported(words),
+            Err(LoadFailure::Refused(words)) => self.phase = Phase::Refused(words),
             Err(LoadFailure::Failed(words)) => self.phase = Phase::Failed(words),
         }
     }

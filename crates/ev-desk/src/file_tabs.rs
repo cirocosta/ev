@@ -69,7 +69,9 @@ impl FileTab {
         let path = &self.identity.path;
         self.page = match self.host.phase() {
             Phase::Loading => format!("Loading {path}..."),
-            Phase::Unsupported(why) => format!("Could not open {path}: {why}"),
+            Phase::Unsupported(why) | Phase::Refused(why) => {
+                format!("Could not open {path}: {why}")
+            }
             Phase::Failed(why) => format!("Could not open {path}: {why}."),
             Phase::Ready => String::new(),
         };
