@@ -46,8 +46,31 @@ pub use wire::Request;
 /// How long a second launch waits for the owner before it reports.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long the owner gives one client to send its line.
+/// How long the owner gives one client for each half of its exchange: the
+/// request line, then the reply. An absolute bound, not a per-read one.
 const CLIENT: Duration = Duration::from_millis(500);
+
+/// How long [`Owner`]'s drop waits for the listener thread before it
+/// leaves the thread to the process exit.
+const STOP: Duration = Duration::from_millis(250);
+
+/// How often a blocked read looks at the stop flag.
+const POLL: Duration = Duration::from_millis(20);
+
+/// The owner's time limits. The constants are the real ones; tests use
+/// smaller ones through [`Instance::acquire_with`].
+#[derive(Clone, Copy)]
+struct Limits {
+    client: Duration,
+    stop: Duration,
+}
+
+impl Limits {
+    const DEFAULT: Self = Self {
+        client: CLIENT,
+        stop: STOP,
+    };
+}
 
 /// Requests the owner holds for its window; more get a "busy" reply.
 const QUEUE: usize = 64;
@@ -167,6 +190,10 @@ pub struct Instance;
 impl Instance {
     /// Takes the instance's lock, or finds that another process has it.
     pub fn acquire(identity: &Identity) -> Result<Role, Error> {
+        Self::acquire_with(identity, Limits::DEFAULT)
+    }
+
+    fn acquire_with(identity: &Identity, limits: Limits) -> Result<Role, Error> {
         let state = identity.state().map_err(|_| Error::Unsafe {
             path: identity.socket.clone(),
             why: "the socket path has no directory",
@@ -189,7 +216,7 @@ impl Instance {
         let uid = lock.metadata().map_err(Error::io(&lock_path))?.uid();
         let socket = socket_path(state, &key, uid)?;
         match lock.try_lock() {
-            Ok(()) => Owner::start(lock, socket).map(Role::Owner),
+            Ok(()) => Owner::start(lock, socket, limits).map(Role::Owner),
             Err(fs::TryLockError::WouldBlock) => Ok(Role::Other(Other { socket })),
             Err(fs::TryLockError::Error(source)) => Err(Error::io(&lock_path)(source)),
         }
@@ -235,12 +262,15 @@ pub struct Owner {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Disconnects when the listener thread ends; nothing is sent on it.
+    ended: Receiver<()>,
+    limits: Limits,
     // closed last: field order drops it after `Drop::drop` ran.
     _lock: File,
 }
 
 impl Owner {
-    fn start(lock: File, socket: PathBuf) -> Result<Self, Error> {
+    fn start(lock: File, socket: PathBuf, limits: Limits) -> Result<Self, Error> {
         // the lock is ours, so a socket file here belongs to a dead owner.
         match fs::symlink_metadata(&socket) {
             Ok(meta) if meta.file_type().is_socket() => {
@@ -260,11 +290,15 @@ impl Owner {
             .map_err(Error::io(&socket))?;
         let (queue, requests) = mpsc::sync_channel(QUEUE);
         let stop = Arc::new(AtomicBool::new(false));
+        let (ending, ended) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("instance-listener".into())
             .spawn({
                 let stop = Arc::clone(&stop);
-                move || serve(&listener, &queue, &stop)
+                move || {
+                    serve(&listener, &queue, &stop, limits.client);
+                    drop(ending);
+                }
             })
             .map_err(Error::io(&socket))?;
         Ok(Self {
@@ -272,6 +306,8 @@ impl Owner {
             socket,
             stop,
             thread: Some(thread),
+            ended,
+            limits,
             _lock: lock,
         })
     }
@@ -307,13 +343,19 @@ impl Owner {
 }
 
 impl Drop for Owner {
+    /// Stops the listener within `Limits::stop`, whatever a client does.
+    /// The flag cuts a client in progress short and a connection wakes
+    /// `accept`. A thread still running when the limit passes is detached,
+    /// so the application's exit never waits for it.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // accept has no timeout: a connection wakes it. when none can be
-        // made the thread is left to the process exit rather than waited on.
-        let woke = UnixStream::connect(&self.socket).is_ok();
-        if let Some(thread) = self.thread.take()
-            && woke
+        // `connect` can block when the backlog is full, so it runs apart.
+        let socket = self.socket.clone();
+        let _ = std::thread::Builder::new()
+            .name("instance-wake".into())
+            .spawn(move || drop(UnixStream::connect(socket)));
+        if let Err(mpsc::RecvTimeoutError::Disconnected) = self.ended.recv_timeout(self.limits.stop)
+            && let Some(thread) = self.thread.take()
         {
             let _ = thread.join();
         }
@@ -321,8 +363,13 @@ impl Drop for Owner {
     }
 }
 
-/// The listener thread: one client at a time, each bounded by [`CLIENT`].
-fn serve(listener: &UnixListener, queue: &SyncSender<Request>, stop: &AtomicBool) {
+/// The listener thread: one client at a time, each bounded by `client`.
+fn serve(
+    listener: &UnixListener,
+    queue: &SyncSender<Request>,
+    stop: &AtomicBool,
+    client: Duration,
+) {
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
@@ -330,7 +377,7 @@ fn serve(listener: &UnixListener, queue: &SyncSender<Request>, stop: &AtomicBool
         match stream {
             Ok(stream) => {
                 // a client that fails or stalls costs only itself.
-                let _ = answer(stream, queue);
+                let _ = answer(&stream, queue, stop, client);
             }
             // a failed accept, such as no descriptors left, must not spin.
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -338,10 +385,80 @@ fn serve(listener: &UnixListener, queue: &SyncSender<Request>, stop: &AtomicBool
     }
 }
 
-fn answer(mut stream: UnixStream, queue: &SyncSender<Request>) -> io::Result<()> {
-    stream.set_read_timeout(Some(CLIENT))?;
-    stream.set_write_timeout(Some(CLIENT))?;
-    let reply = match wire::read_line(&stream).map(|line| wire::parse_request(&line)) {
+/// One half of an exchange with a client under one absolute deadline. Each
+/// read and write sets the socket timeout to what is left of it, in slices
+/// of [`POLL`] so that the stop flag is seen. A client that trickles bytes
+/// gets no more time than a silent one.
+struct Bounded<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+    stop: &'a AtomicBool,
+}
+
+impl Bounded<'_> {
+    fn slice(&self) -> io::Result<Duration> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "the viewer is closing",
+            ));
+        }
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .map(|left| left.min(POLL))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "the client took too long"))
+    }
+}
+
+fn retry(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+impl io::Read for Bounded<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.stream.set_read_timeout(Some(self.slice()?))?;
+            match (&mut &*self.stream).read(buf) {
+                Err(error) if retry(&error) => {}
+                done => return done,
+            }
+        }
+    }
+}
+
+impl io::Write for Bounded<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            self.stream.set_write_timeout(Some(self.slice()?))?;
+            match (&mut &*self.stream).write(buf) {
+                Err(error) if retry(&error) => {}
+                done => return done,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn answer(
+    stream: &UnixStream,
+    queue: &SyncSender<Request>,
+    stop: &AtomicBool,
+    client: Duration,
+) -> io::Result<()> {
+    // the request line and the reply each get the whole budget.
+    let bounded = || Bounded {
+        stream,
+        deadline: Instant::now() + client,
+        stop,
+    };
+    let reply = match wire::read_line(bounded()).map(|line| wire::parse_request(&line)) {
         Ok(Ok(request)) => match queue.try_send(request) {
             Ok(()) => wire::Reply::ok(),
             Err(TrySendError::Full(_)) => wire::Reply::error("the viewer is busy"),
@@ -350,7 +467,7 @@ fn answer(mut stream: UnixStream, queue: &SyncSender<Request>) -> io::Result<()>
         Ok(Err(why)) => wire::Reply::error(why),
         Err(error) => wire::Reply::error(format!("bad request: {error}")),
     };
-    wire::write_line(&mut stream, &reply)
+    wire::write_line(&mut bounded(), &reply)
 }
 
 /// A viewer other than this process owns the instance.

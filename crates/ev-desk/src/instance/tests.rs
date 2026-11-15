@@ -149,7 +149,18 @@ fn a_file_that_is_not_a_socket_is_not_removed() {
     drop(owner(&id));
     let socket = dir.path().join(format!("viewer-{}.sock", id.key()));
     fs::write(&socket, "precious").expect("write");
-    match Instance::acquire(&id) {
+    // a forking test can hold a copy of the lock for an instant, which
+    // makes this launch an `Other`; retry until the lock is free.
+    let until = Instant::now() + Duration::from_secs(2);
+    let result = loop {
+        match Instance::acquire(&id) {
+            Ok(Role::Other(_)) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => break done,
+        }
+    };
+    match result {
         Err(Error::Unsafe { path, .. }) => assert_eq!(path, socket),
         Err(other) => panic!("unexpected error {other}"),
         Ok(_) => panic!("must not replace a regular file"),
@@ -351,6 +362,81 @@ fn bad_clients_get_errors_and_do_not_wedge_the_owner() {
     drop(silent);
     assert_eq!(recv(&requests), Request::Activate);
     assert!(requests.try_recv().is_err(), "bad requests were not queued");
+}
+
+/// Short limits so the trickle tests run in well under two seconds.
+const FAST: Limits = Limits {
+    client: Duration::from_millis(400),
+    stop: Duration::from_millis(150),
+};
+
+fn owner_with(identity: &Identity, limits: Limits) -> Owner {
+    match Instance::acquire_with(identity, limits).expect("acquire") {
+        Role::Owner(owner) => owner,
+        Role::Other(_) => panic!("expected to own the instance"),
+    }
+}
+
+/// A client that sends one byte every 100 ms, never a newline, until the
+/// owner closes on it or it has sent for ten seconds.
+fn trickle(socket: &Path) -> (UnixStream, std::thread::JoinHandle<()>) {
+    let stream = UnixStream::connect(socket).expect("connect");
+    let mut writer = stream.try_clone().expect("clone");
+    let thread = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if writer.write_all(b"x").is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    (stream, thread)
+}
+
+#[test]
+fn a_trickling_client_is_cut_off_at_the_deadline() {
+    let dir = scratch();
+    let id = identity(dir.path(), "home");
+    let mut first = owner_with(&id, FAST);
+    let requests = first.requests().expect("requests");
+    let start = Instant::now();
+    let (trickler, sender) = trickle(first.socket());
+    // the next launch waits behind the trickler, for at most one deadline.
+    other(&id).send(Request::Activate).expect("send");
+    let served = start.elapsed();
+    assert!(served < Duration::from_millis(1200), "{served:?}");
+    assert_eq!(recv(&requests), Request::Activate);
+    // the trickler got an error reply at its deadline, not after 4096 bytes.
+    let reply = wire::read_line(&trickler).expect("an error reply");
+    assert!(reply.contains(r#""ok":false"#), "{reply}");
+    assert!(start.elapsed() < Duration::from_millis(1200));
+    assert!(requests.try_recv().is_err(), "the trickler queued nothing");
+    drop(trickler);
+    sender.join().expect("sender");
+}
+
+#[test]
+fn dropping_the_owner_is_bounded_while_a_client_trickles() {
+    let dir = scratch();
+    let id = identity(dir.path(), "home");
+    // a client deadline far past the test: only the stop bound can end it.
+    let first = owner_with(
+        &id,
+        Limits {
+            client: Duration::from_secs(30),
+            stop: FAST.stop,
+        },
+    );
+    let (trickler, sender) = trickle(first.socket());
+    std::thread::sleep(Duration::from_millis(250));
+    let socket = first.socket().to_owned();
+    let start = Instant::now();
+    drop(first);
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(600), "{took:?}");
+    assert!(!socket.exists(), "the socket is removed");
+    drop(trickler);
+    sender.join().expect("sender");
 }
 
 #[test]
