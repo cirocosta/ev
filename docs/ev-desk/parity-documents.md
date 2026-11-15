@@ -9,7 +9,10 @@ What exists: the Markdown to blocks step in `ev-live/src/row/markdown.rs`
 closed `mermaid` fence). Nothing draws a block, nothing renders a diagram
 or an SVG, no file is loaded or saved, and `ev-desk` does not yet depend
 on `ev-mermaid` or `ev-visuals`. The text field in `ev-ui` is a plain
-editor with no Vim grammar.
+editor with no Vim grammar. `ev-edit` holds the file editor (a rope buffer,
+the Vim grammar, find, tree-sitter colors, the save and close rules) and a
+read-only source preview; nothing hosts them yet, so rows that need the
+application stay `Missing`.
 
 ## What Markdown shows
 
@@ -18,7 +21,7 @@ editor with no Vim grammar.
 | Paragraphs, headings, lists, block quotes and rules draw as text blocks | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`ev-live/src/row/markdown.rs`) | data: `ev-live/tests/markdown.rs` `blocks_and_spans_of_a_table_of_inputs` | None | Nested lists and quotes carry a level |
 | Bold, italic, strikethrough and inline code draw as styled text | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`SpanStyle`) | data: same test | None | |
 | Tables draw sized to the column, with links in cells | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::TableRow`) | data: same test | None | One row per table row; alignment kept |
-| Fenced code draws as a code block; known languages are highlighted in the file preview | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Code`) | data: `markdown.rs` `a_long_code_block_is_rows_of_at_most_40_lines` | None | No highlighter |
+| Fenced code draws as a code block; known languages are highlighted in the file preview | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Code`) | data: `markdown.rs` `a_long_code_block_is_rows_of_at_most_40_lines` | None | `ev_edit::highlight::highlight_block` colors a block; no painter calls it yet |
 | A closed `mermaid` fence draws as a diagram | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Diagram`) | data: `markdown.rs` `blocks_and_spans_of_a_table_of_inputs` | None | The source is never split; nothing lays it out |
 | A closed `svg` fence draws as a picture | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | No SVG block exists |
 | YAML front matter at the top of a file shows as a metadata block (preview only) | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
@@ -47,10 +50,10 @@ editor with no Vim grammar.
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| The preview is a read-only rendering of the editor's text, unsaved edits included, for `.md` and `.markdown` only | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
+| The preview is a read-only rendering of the editor's text, unsaved edits included, for `.md` and `.markdown` only | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | interaction: `ev-edit/tests/widget.rs` `a_preview_shows_source_and_changes_nothing` | None | A read-only source preview exists (`Preview`); Markdown rendering needs the feed's block model |
 | A Markdown file opens as a preview from a link and in the editor any other way | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
-| A document the preview cannot draw cheaply shows `Preview unavailable: <reason>. Use Edit.` | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
-| Limits: 256 KiB, 4000 lines, 32 levels of nesting | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
+| A document the preview cannot draw cheaply shows `Preview unavailable: <reason>. Use Edit.` | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | unit: `ev-edit/src/preview.rs` `the_messages_are_the_products` | None | `markdown_unavailable` makes the text; nothing shows it |
+| Limits: 256 KiB, 4000 lines, 32 levels of nesting | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`ev-edit/src/preview.rs`) | unit: `ev-edit/src/preview.rs` `markdown_limits` | None | `markdown_preflight` checks; the application shows the message |
 | Limits: 50 Mermaid diagrams, each at most 16 KiB and 768 structural marks | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
 | Limits: a list of 128 items; a table of 128 rows and 16 columns; one other block of 16 KiB; 8 images loaded | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | The model cuts a block at 40 lines, a different rule |
 | A diagram over its byte or mark limit shows its source; the rest of the document stays | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Missing | None | None | |
@@ -78,27 +81,27 @@ editor with no Vim grammar.
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| The editor opens in NORMAL mode; `i` types; Esc returns | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Missing | None | None | |
-| The footer shows the mode, `Ln 12, Col 4`, and `Modified` when the text differs from the saved file | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Missing | None | None | |
-| Lines changed since Git `HEAD` are marked beside the line numbers | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Missing | None | None | |
+| The editor opens in NORMAL mode; `i` types; Esc returns | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Implemented (`ev-edit/src/doc.rs`) | unit: `ev-edit/tests/vim.rs` `it_opens_in_normal_mode_and_i_types_and_escape_returns` | None |  |
+| The footer shows the mode, `Ln 12, Col 4`, and `Modified` when the text differs from the saved file | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Implemented (`ev-edit/src/editor.rs`) | interaction: `ev-edit/tests/widget.rs` `typing_rebuilds_one_line` | None | The application hosts the widget |
+| Lines changed since Git `HEAD` are marked beside the line numbers | [Documents: The file editor](../ev-view/documents.md#the-file-editor) | Implemented (`ev-edit/src/changes.rs`) | unit: `ev-edit/src/changes.rs` `added_modified_and_deleted_lines` | None | The application gives the editor the HEAD text |
 | A file opens from Cmd-P, from Cmd-E or `/files`, from a file link in an answer, or from Edit in Changes | [Documents: Open a file](../ev-view/documents.md#open-a-file) | Missing | None | None | |
 | One file is open per session; with unsaved edits another is refused: `Save or explicitly discard the open draft before opening another file` | [Documents: Open a file](../ev-view/documents.md#open-a-file) | Missing | None | None | |
-| `i` `a` `I` `A` `o` `O` enter INSERT mode at the usual positions | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` move; a count such as `5j` repeats | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `d` `c` `y` with a motion, and `dd` `cc` `yy`, delete, change, yank | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `x` `s` `D` `C` `S` `J` `r` are single-key edits | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `p` and `P` paste from the system clipboard, where yanked and deleted text goes | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `v`, `V` and Ctrl-V enter VISUAL, VISUAL LINE and VISUAL BLOCK | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `u` undoes and Ctrl-R redoes | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | The text field has undo and redo; no Vim keys |
-| `/` searches; `n` and `N` go to the next and previous match | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| `kj` typed within 200 ms in INSERT mode returns to NORMAL like Esc | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| Arrows, Alt, Cmd move by character, word, line end, document end; Shift selects (not with Cmd-Up and Cmd-Down) | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | The text field has these keys; the editor is not built |
-| Cmd-C, Cmd-X, Cmd-V, Cmd-A, Cmd-Z copy, cut, paste, select all, undo | [Documents: Edit](../ev-view/documents.md#edit) | Missing | None | None | |
-| Cmd-S or `:w` saves | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | Cmd-S is a reserved key |
-| `:q` closes, refused with unsaved edits; `:wq` or `:x` saves and closes | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | |
-| `:q!` and "Discard draft" drop unsaved edits and nothing keeps a copy | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | |
-| A save sends the whole text with the version loaded; the server rejects it if the file changed on disk | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | No file request exists in `ev-live` |
-| After a failed save the draft stays; a changed or unknown outcome offers "Copy draft" and "Reload from disk" | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | |
-| When another client controls the session the save offers "Take control to save" | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | |
-| Closing with unsaved edits offers Save, Discard draft, Cancel | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | |
-| The editor accepts UTF-8 text files of at most 1 MiB; binary and larger files do not open | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Missing | None | None | The server's error says `1 MB` |
+| `i` `a` `I` `A` `o` `O` enter INSERT mode at the usual positions | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `insert_commands_enter_at_the_usual_places` | None |  |
+| `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G` move; a count such as `5j` repeats | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `motions_take_counts` | None |  |
+| `d` `c` `y` with a motion, and `dd` `cc` `yy`, delete, change, yank | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `operators_with_motions_and_doubled` | None |  |
+| `x` `s` `D` `C` `S` `J` `r` are single-key edits | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `single_key_edits` | None |  |
+| `p` and `P` paste from the system clipboard, where yanked and deleted text goes | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `linewise_yanks_paste_below_and_above` | None | A linewise yank pastes a line, as Vim does; the old editor split the line. `p` reads the clipboard as of the last copy or paste shortcut |
+| `v`, `V` and Ctrl-V enter VISUAL, VISUAL LINE and VISUAL BLOCK | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `visual_block_selects_columns_and_c_repeats_on_every_row` | None |  |
+| `u` undoes and Ctrl-R redoes | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/doc.rs`) | unit: `ev-edit/tests/vim.rs` `undo_and_redo_are_one_step_per_command_and_per_insert_block` | None | History keeps 1000 steps, the old editor 100 |
+| `/` searches; `n` and `N` go to the next and previous match | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/find.rs`) | unit: `ev-edit/tests/vim.rs` `search_prompt_previews_cancels_and_steps` | None | Cmd-F opens a find bar too |
+| `kj` typed within 200 ms in INSERT mode returns to NORMAL like Esc | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/doc.rs`) | unit: `ev-edit/tests/vim.rs` `kj_within_200_ms_leaves_insert_mode` | None |  |
+| Arrows, Alt, Cmd move by character, word, line end, document end; Shift selects (not with Cmd-Up and Cmd-Down) | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/doc.rs`) | unit: `ev-edit/tests/vim.rs` `arrows_move_in_every_mode_and_shift_selects` | None | Alt-Right moves to the end of the word |
+| Cmd-C, Cmd-X, Cmd-V, Cmd-A, Cmd-Z copy, cut, paste, select all, undo | [Documents: Edit](../ev-view/documents.md#edit) | Implemented (`ev-edit/src/doc.rs`) | unit: `ev-edit/tests/vim.rs` `clipboard_shortcuts_copy_cut_paste_and_select_all` | None |  |
+| Cmd-S or `:w` saves | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | interaction: `ev-edit/tests/widget.rs` `save_close_and_the_events_the_application_gets` | None | The editor emits a save request; the application writes |
+| `:q` closes, refused with unsaved edits; `:wq` or `:x` saves and closes | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/vim.rs`) | unit: `ev-edit/tests/vim.rs` `ex_commands_ask_the_application` | None | The application closes on the Close event |
+| `:q!` and "Discard draft" drop unsaved edits and nothing keeps a copy | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | interaction: `ev-edit/tests/widget.rs` `save_close_and_the_events_the_application_gets` | None | Nothing keeps a copy |
+| A save sends the whole text with the version loaded; the server rejects it if the file changed on disk | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | interaction: `ev-edit/tests/widget.rs` `save_close_and_the_events_the_application_gets` | None | The server's version check needs the file request |
+| After a failed save the draft stays; a changed or unknown outcome offers "Copy draft" and "Reload from disk" | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | unit: `ev-edit/src/session.rs` `a_failed_save_keeps_the_draft_and_names_what_to_do` | None | The notice and buttons are drawn by the editor |
+| When another client controls the session the save offers "Take control to save" | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | unit: `ev-edit/src/session.rs` `a_failed_save_keeps_the_draft_and_names_what_to_do` | None | The application claims control on the TakeControl event |
+| Closing with unsaved edits offers Save, Discard draft, Cancel | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/session.rs`) | interaction: `ev-edit/tests/widget.rs` `closing_with_edits_asks_and_a_failed_save_keeps_the_draft` | None | The draft editor's words (Keep Editing, Discard Changes, Save and Close) are `DRAFT_WORDS` |
+| The editor accepts UTF-8 text files of at most 1 MiB; binary and larger files do not open | [Documents: Save and close](../ev-view/documents.md#save-and-close) | Implemented (`ev-edit/src/preview.rs`) | unit: `ev-edit/src/preview.rs` `files_are_classified_by_name_and_bytes` | None | `classify` decides; the application refuses to open. The buffer itself edits 50 MiB |
