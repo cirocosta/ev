@@ -98,3 +98,22 @@ fn a_filled_label_keeps_4_5_to_1_in_every_state() {
         }
     }
 }
+
+#[test]
+fn a_disabled_attention_button_keeps_no_amber() {
+    let amber = [
+        role::ACCENT,
+        role::ON_ACCENT,
+        role::ACCENT_HOVER,
+        role::ACCENT_PRESSED,
+    ];
+    let attention = look(Kind::Attention, State::Disabled);
+    let (slot, _) = attention.fill.expect("a quiet fill");
+    assert!(!amber.contains(&slot), "fill {slot}");
+    assert!(!amber.contains(&attention.ink), "ink {}", attention.ink);
+    // it is what a disabled secondary button is
+    let secondary = look(Kind::Secondary, State::Disabled);
+    assert_eq!(attention, secondary);
+    // and so are the other solid kinds
+    assert_eq!(look(Kind::Primary, State::Disabled), secondary);
+}
