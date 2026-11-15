@@ -265,6 +265,27 @@ impl Desk {
         self.start.as_ref()?.notice
     }
 
+    /// Shows Home with `projects` in the catalog, `taken` as its chips
+    /// and `text` in the box, the caret at its end: a screenshot's pose.
+    pub fn stage_home(&mut self, projects: &[(&str, &str)], taken: Vec<Mention>, text: &str) {
+        let list = projects
+            .iter()
+            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect();
+        self.set_projects(list);
+        self.start = None;
+        self.start_kept.0.clear();
+        self.start_context_kept = (Vec::new(), None);
+        self.open_home();
+        if let Some(start) = &mut self.start {
+            start.mentions = taken;
+            start.message.set_text(text);
+            start.changed_mentions();
+            start.focus = true;
+        }
+        self.again = true;
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {

@@ -592,6 +592,19 @@ enum Pose {
     HomePage,
     /// The conversation with the sidebar collapsed.
     Collapsed,
+    /// Home, in a state of its own.
+    Home(HomeScene),
+}
+
+/// What a pose of Home shows.
+#[derive(Copy, Clone)]
+enum HomeScene {
+    /// Nothing typed: the box and the line under it.
+    Empty,
+    /// A query typed: the picker under the box.
+    Picker,
+    /// Two mentions taken, words after them, the line naming them.
+    Chips,
 }
 
 /// The states of the API key field the poses show.
@@ -687,7 +700,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 152] = [
+const SHOTS: [Shot; 159] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1129,6 +1142,62 @@ const SHOTS: [Shot; 152] = [
         true,
         Pose::SettingsKey(KeyShot::Saved),
     ),
+    sized(
+        "195-home-empty-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Empty),
+        WIDE,
+    ),
+    sized(
+        "196-home-empty-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Empty),
+        WIDE,
+    ),
+    sized(
+        "197-home-picker-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Picker),
+        WIDE,
+    ),
+    sized(
+        "198-home-picker-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Picker),
+        WIDE,
+    ),
+    sized(
+        "199-home-chips-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Chips),
+        WIDE,
+    ),
+    sized(
+        "200-home-chips-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Chips),
+        WIDE,
+    ),
+    sized(
+        "201-home-picker-narrow-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Picker),
+        NARROW,
+    ),
+];
+
+/// The catalog Home's poses show.
+const HOME_PROJECTS: [(&str, &str); 3] = [
+    ("p-research", "Research"),
+    ("p-site", "Website"),
+    ("p-release", "Release train"),
 ];
 
 /// The windows of the strip's poses: the showcase's default, and narrow.
@@ -1250,6 +1319,9 @@ impl Auto {
     fn start(desk: &mut Desk, world: &World) {
         let (source, firehose, keys) = world.build();
         desk.restart(source, firehose, &keys);
+        // a page a pose left open would cover the feed the next pose waits
+        // for
+        desk.close_start();
         if world.staged == Staging::Roster {
             // the record of what was seen began before the sessions did
             if let Ok(since) = chrono::DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z") {
@@ -1527,6 +1599,25 @@ impl Auto {
             Pose::Collapsed => {
                 desk.clear_views();
                 desk.set_sidebar_open(false);
+            }
+            Pose::Home(scene) => {
+                use crate::mention::Mention;
+                desk.clear_views();
+                let (taken, text) = match scene {
+                    HomeScene::Empty => (Vec::new(), ""),
+                    HomeScene::Picker => (Vec::new(), "Fix the flaky upload test @re"),
+                    HomeScene::Chips => (
+                        vec![
+                            Mention::Project {
+                                id: "p-research".into(),
+                                name: "Research".into(),
+                            },
+                            Mention::Machine("beta".into()),
+                        ],
+                        "Fix the flaky upload test and show me the diff",
+                    ),
+                };
+                desk.stage_home(&HOME_PROJECTS, taken, text);
             }
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
