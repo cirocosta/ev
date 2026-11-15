@@ -55,6 +55,25 @@ fn action(ui: &mut Ui, styles: &Styles, id: &str, label: &str, kind: Kind) -> bo
     button(ui, styles, None, Id::new(id), Button::new(kind, label))
 }
 
+/// As [`action`], for a control of the selected record's pane: its id
+/// carries the record, so a press made on one record cannot release on
+/// the next one's button.
+fn record_action(
+    ui: &mut Ui,
+    styles: &Styles,
+    (scope, id): (u64, &str),
+    label: &str,
+    kind: Kind,
+) -> bool {
+    button(
+        ui,
+        styles,
+        None,
+        Id::new(id).with(scope),
+        Button::new(kind, label),
+    )
+}
+
 /// Declares the page for one frame.
 #[allow(clippy::too_many_lines)]
 pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library) -> Out {
@@ -276,7 +295,10 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
             .padding(Edges::xy(space::S32, space::S24))
             .gap(space::S24)
             .align(Align::Start, Align::Start);
-        ui.scroll(Id::new("archive-detail"), &body, |ui| {
+        // every control of the pane is scoped by the record: a press made
+        // on one record cannot release on the next
+        let scope = crate::sidebar::row_id(&record.summary.key);
+        ui.scroll(Id::new("archive-detail").with(scope), &body, |ui| {
             let column = Style::column()
                 .size(Sizing::grow_between(0.0, size::MEASURE + 64.0), Sizing::FIT)
                 .gap(space::S24);
@@ -313,11 +335,17 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("record-actions"), &actions, |ui| {
                     out.full_record |=
-                        action(ui, styles, "archive-full-record", "Full record", Kind::Secondary);
-                    out.timeline |= action(
+                        record_action(
+                            ui,
+                            styles,
+                            (scope, "archive-full-record"),
+                            "Full record",
+                            Kind::Secondary,
+                        );
+                    out.timeline |= record_action(
                         ui,
                         styles,
-                        "archive-timeline",
+                        (scope, "archive-timeline"),
                         "Execution timeline",
                         Kind::Secondary,
                     );
@@ -330,7 +358,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                 let marker = if lib.details_open { "\u{25be}" } else { "\u{25b8}" };
                 let toggled = ui
                     .clickable(
-                        Id::new("archive-record-details"),
+                        Id::new("archive-record-details").with(scope),
                         Role::Button,
                         "Record details",
                         &toggle,
@@ -438,6 +466,7 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
 }
 
 fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, out: &mut Out) {
+    let scope = crate::sidebar::row_id(&record.summary.key);
     let t = ui.theme();
     let (raised, border) = (t.raised, t.border);
     let approved = record.reviewed();
@@ -476,15 +505,32 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
         ui.container(Id::new("summary-actions"), &actions, |ui| {
             if approved {
                 out.context |=
-                    action(ui, styles, "archive-context", "Start from context", Kind::Primary);
+                    record_action(
+                    ui,
+                    styles,
+                    (scope, "archive-context"),
+                    "Start from context",
+                    Kind::Primary,
+                );
             }
-            if record.reviewable() {
+            // "Finish archive cleanup" retries the cleanup of a session that
+            // is closed: the row menu's rule, never for a live session
+            let finish = approved
+                && crate::chrome::rowmenu::archive_label(&record.summary)
+                    == Some("Retry archive cleanup");
+            if finish || (!approved && record.reviewable()) {
                 let label = if approved {
                     "Finish archive cleanup"
                 } else {
                     "Review this archive"
                 };
-                out.review |= action(ui, styles, "archive-review", label, Kind::Secondary);
+                out.review |= record_action(
+                    ui,
+                    styles,
+                    (scope, "archive-review"),
+                    label,
+                    Kind::Secondary,
+                );
             }
         });
         if let Some(line) = record.line()

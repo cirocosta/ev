@@ -4,7 +4,7 @@
 use crate::archive_rig;
 use crate::common;
 
-use archive_rig::{World, click_box, click_row, closed, open_page, rig, session};
+use archive_rig::{World, click_box, click_row, closed, open_page, rig, session, titles};
 use common::Rig;
 use ev_live::SessionStatus;
 
@@ -350,4 +350,66 @@ fn nothing_can_be_unchecked_under_a_deletion_that_is_planning() {
         "no dialog from a dropped plan"
     );
     assert_eq!(world.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_press_on_one_record_cannot_release_on_the_next() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    let at = rig.center_of("Full record").expect("the button");
+    let selected = |rig: &mut Rig| rig.desk().archive_selected().map(|k| k.id.to_string());
+    let first = selected(&mut rig);
+    assert_eq!(first.as_deref(), Some("a"));
+    press_at(&mut rig, (at.x, at.y), ev_host::Modifiers::NONE, |rig| {
+        // the selected record leaves the listing under the held button:
+        // the next one is selected and its pane takes the place
+        world.list(records(&[("b", 200), ("c", 100)]));
+        rig.settle("the listing", |desk| desk.archive_records() == Some(2));
+        rig.pump();
+    });
+    assert_eq!(
+        selected(&mut rig).as_deref(),
+        Some("b"),
+        "the selection moved"
+    );
+    assert!(
+        rig.desk().tabs().is_empty(),
+        "the release of a press made on another record opened nothing"
+    );
+}
+
+#[test]
+fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
+    use archive_rig::{cleanup_pending, reviewed};
+    let live = cleanup_pending(reviewed(
+        session("live-one", "Still going", SessionStatus::Idle, 500),
+        "A summary.",
+        &[],
+        "",
+    ));
+    let done = cleanup_pending(reviewed(
+        closed("done-one", "Finished", 400),
+        "A summary.",
+        &[],
+        "",
+    ));
+    let (mut rig, _world) = rig(vec![
+        session("anchor", "Anchor", SessionStatus::Idle, 900),
+        live,
+        done,
+    ]);
+    open_page(&mut rig, 2);
+    // the live session is the first record
+    assert_eq!(titles(&mut rig), ["Still going", "Finished"]);
+    assert!(
+        rig.rect_of("Finish archive cleanup").is_none(),
+        "archiving a live session is not a retry of its cleanup"
+    );
+    click_row(&mut rig, 1);
+    rig.settle("the selection", |desk| {
+        desk.archive_selected()
+            .is_some_and(|k| &*k.id == "done-one")
+    });
+    rig.pump();
+    assert!(rig.rect_of("Finish archive cleanup").is_some());
 }

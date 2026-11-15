@@ -333,3 +333,18 @@ pub fn titles(rig: &mut Rig) -> Vec<String> {
         .filter_map(|i| rig.desk().archive_row(i).map(|r| r.0))
         .collect()
 }
+
+/// `s` with its workspace cleanup pending.
+pub fn cleanup_pending(mut s: Summary) -> Summary {
+    let mut line = s
+        .extra
+        .as_ref()
+        .and_then(|e| e.archive.as_deref().cloned())
+        .unwrap_or_default();
+    line.cleanup_pending = true;
+    s.extra = Some(Arc::new(Extra {
+        archive: Some(Arc::new(line)),
+        ..Extra::default()
+    }));
+    s
+}
