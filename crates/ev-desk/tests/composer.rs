@@ -913,3 +913,31 @@ fn the_pencil_says_the_canvas_is_not_built_and_sends_nothing() {
     rig.settle("the notice shows", |desk| desk.notice().is_some());
     assert_eq!(bus.sent(), []);
 }
+
+/// The left edge of the node with this label, from the frame on screen.
+fn left_of(rig: &Rig, label: &str) -> Option<f32> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == label)
+        .map(|n| n.rect().x)
+}
+
+#[test]
+fn the_closed_line_starts_at_the_reading_column_with_no_bar() {
+    let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
+    let (shut, _bus) = Rig::with_bus(&format!("{}\n{closed}", calm_session()));
+    let (open, _bus) = Rig::with_bus(&calm_session());
+    let line = left_of(&shut, "This session is closed").expect("the line");
+    let column = left_of(&open, "Send a message").expect("the box");
+    assert!(
+        (line - column).abs() < 1.0,
+        "the line starts at the box's left edge: {line} vs {column}"
+    );
+    // nothing is filled behind it: the composer's nodes carry no fill
+    let geometry = shut.script.handler().geometry();
+    let bar = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .any(|n| n.label() == "This session is closed" && n.rect().w > 400.0);
+    assert!(!bar, "the label is its text's width, not a bar");
+}
