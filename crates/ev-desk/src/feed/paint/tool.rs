@@ -7,6 +7,8 @@
 //! right the duration and counts. A click anywhere on the line toggles
 //! its detail.
 
+use std::borrow::Cow;
+
 use ev_draw::geom::{Point, Rect};
 use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
@@ -196,7 +198,12 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     } else {
         st.faint
     };
-    let hint = c.fit(&line.hint, hint_style, (edge - hint_at - GAP).max(20.0));
+    // a finished file change names where it starts, as `path:line`
+    let named = match c.row.edit_line() {
+        Some(at) => Cow::Owned(format!("{}:{at}", line.hint)),
+        None => Cow::Borrowed(&*line.hint),
+    };
+    let hint = c.fit(&named, hint_style, (edge - hint_at - GAP).max(20.0));
     c.label(&hint, hint_style, hint_at, text);
     if c.row.foldable() {
         let rect = Rect::new(x - 6.0, top, c.w + 12.0, LINE);

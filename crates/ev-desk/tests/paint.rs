@@ -1925,3 +1925,45 @@ fn the_closing_note_is_text_set_into_a_rule() {
     assert!(lines[1].x > lines[0].x + lines[0].w + 8.0, "{lines:?}");
     assert!(lines[1].w > 100.0, "{lines:?}");
 }
+
+#[test]
+fn a_finished_edit_names_the_line_where_its_change_starts() {
+    let bench = Bench::new();
+    let mut seen = 0;
+    for (name, list) in fixtures() {
+        for i in 0..list.len() {
+            let row = list.get(i).expect("row");
+            let RowBody::Tool(tool) = row.body() else {
+                continue;
+            };
+            let Some(line) = row.edit_line() else {
+                continue;
+            };
+            // the line is the first numbered line the next diff changes
+            let RowBody::Diff(diff) = list.rows().get(i + 1).expect("diff").body.as_ref() else {
+                panic!("{name}: a diff follows a finished edit");
+            };
+            let first = diff
+                .lines
+                .iter()
+                .find(|l| matches!(l.kind, DiffKind::Added | DiffKind::Removed))
+                .expect("a changed line");
+            assert!(line >= 1, "{name}");
+            if first.kind == DiffKind::Added && first.new > 0 {
+                assert_eq!(line, first.new, "{name}");
+            }
+            let painted = bench.paint(&row, 780.0, 1.0);
+            let want = format!("{}:{line}", tool.hint);
+            assert!(
+                painted.has_text(&want),
+                "{name}: {want} in {:?}",
+                painted.texts()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "a fixture with a finished edit");
+    // a call that is not a finished file change has no line
+    let read = find(|r| matches!(r.body(), RowBody::Tool(t) if &*t.name == "read_file"));
+    assert_eq!(read.edit_line(), None);
+}
