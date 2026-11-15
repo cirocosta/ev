@@ -10,6 +10,15 @@
 //! (`provider_settings`, `put_provider_settings`, `put_provider_defaults`,
 //! `set_provider_auth`); each answer carries the ticket of its ask, so a
 //! late answer of a machine the reader left is dropped.
+//!
+//! An API key is typed in a masked field (`key`). The page keeps no copy
+//! of it: when Set key is clicked, the key is copied into the request
+//! and into the closure that removes it from an error's words, and both
+//! end with the call. The field keeps what was typed until the server
+//! says it was saved (then the field and its undo history are cleared)
+//! or the reader leaves (a tab, a connection, a machine, the page). A
+//! failed or uncertain write keeps it and never sends it again by
+//! itself. No message the page shows holds it (see [`redact`]).
 
 use std::sync::Arc;
 
@@ -37,6 +46,9 @@ pub const SAVED: &str = "Saved. Applies to new work; running tasks keep their se
 /// What a conflict says: the edit stays.
 pub const CONFLICT: &str = "Configuration changed on this machine. Your edits are kept. Reload explicitly to discard them, then try again.";
 
+/// What the words after a key was saved say.
+pub const KEY_SAVED: &str = "Key saved. Applies to new work; running tasks keep their selection.";
+
 /// What an answer is for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -46,6 +58,8 @@ pub enum Kind {
     Save,
     /// A login change.
     Auth,
+    /// A key was sent.
+    Key,
 }
 
 /// What the reader did in either tab.
@@ -61,6 +75,8 @@ pub enum Act {
     Remove,
     /// Automatic or Log out.
     Auth(AuthSource),
+    /// "Set key": sends what the masked field holds.
+    SetKey,
     /// A connection chip of a role.
     Choose(usize, String),
     /// A role's Enabled or Disabled.
@@ -102,6 +118,9 @@ pub struct Providers {
     pub draft: Config,
     /// The selected connection's fields: name, URL, models, ID.
     pub conn: [TextFieldState; 4],
+    /// The API key being typed: a masked field, cleared when it is saved
+    /// and whenever the reader leaves what it was typed for.
+    pub key: TextFieldState,
     /// Each role's fields: model, effort, budget, voice.
     pub roles: [[TextFieldState; 4]; 5],
     /// The selected connection.
@@ -172,6 +191,7 @@ impl Providers {
             return None;
         }
         if self.machine.as_deref() != Some(machine) {
+            self.key.clear();
             // the first machine keeps a connection chosen before it was read
             if self.machine.is_some() {
                 self.connection = None;
@@ -204,13 +224,25 @@ impl Providers {
         match result {
             Ok(reply) => {
                 self.accept(reply);
-                if kind == Kind::Save {
-                    SAVED.clone_into(&mut self.status);
+                match kind {
+                    Kind::Save => SAVED.clone_into(&mut self.status),
+                    // the server has the key: nothing of it stays here
+                    Kind::Key => {
+                        self.key.clear();
+                        KEY_SAVED.clone_into(&mut self.status);
+                    }
+                    Kind::Load | Kind::Auth => {}
                 }
             }
             Err(error) if error.conflict => CONFLICT.clone_into(&mut self.status),
             // the server may have acted: a plain failure would be a lie,
             // and the next Save would conflict with what it did
+            Err(error) if error.uncertain && kind == Kind::Key => {
+                self.status = format!(
+                    "{}. The key may have been saved; Reload to see whether this connection is configured. It is not sent again unless you click Set key.",
+                    error.message
+                );
+            }
             Err(error) if error.uncertain => {
                 self.status = format!(
                     "{}. The change may have been saved; Reload to see what this machine holds. Your edits stay until you do.",
@@ -363,6 +395,7 @@ impl Providers {
 
     /// Selects connection `i`, putting its fields on screen.
     pub fn select(&mut self, i: usize) {
+        self.key.clear();
         self.draft = self.form();
         self.connection = Some(i);
         self.fill_connection();
@@ -378,6 +411,7 @@ impl Providers {
             return;
         };
         let adapter = adapter.clone();
+        self.key.clear();
         self.draft = self.form();
         let fixed = matches!(adapter.id.as_str(), "codex" | "claude");
         let mut id = adapter.id.clone();
@@ -402,6 +436,7 @@ impl Providers {
 
     /// Removes the selected connection from the draft; it goes when saved.
     pub fn remove(&mut self) {
+        self.key.clear();
         self.draft = self.form();
         if let Some(i) = self.connection.take() {
             self.draft.connections.remove(i);
@@ -450,6 +485,7 @@ impl Providers {
 
     /// Discards the edits: the server's configuration again.
     pub fn discard(&mut self) {
+        self.key.clear();
         if let Some(reply) = self.reply.clone() {
             self.accept(reply);
         }
@@ -458,5 +494,22 @@ impl Providers {
     /// The defaults to write.
     pub fn defaults(&self) -> Defaults {
         self.form().defaults
+    }
+}
+
+/// `result` with every place `secret` appears in an error's message
+/// replaced by `<key>`: a server may echo what it was given, and the page
+/// shows the message. The page calls it with the key it sent; nothing of
+/// the secret outlives the call that made the request.
+pub fn redact(
+    result: Result<Arc<Reply>, ProviderError>,
+    secret: &str,
+) -> Result<Arc<Reply>, ProviderError> {
+    match result {
+        Err(error) if !secret.is_empty() && error.message.contains(secret) => Err(ProviderError {
+            message: error.message.replace(secret, "<key>").into(),
+            ..error
+        }),
+        other => other,
     }
 }

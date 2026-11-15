@@ -27,6 +27,10 @@ impl Desk {
         if self.settings.tab != tab {
             // a recording belongs to the Shortcuts tab
             self.settings.shortcuts.recording = None;
+            // the key was typed for the Providers tab
+            if tab != Tab::Providers {
+                self.settings.providers.key.clear();
+            }
             self.settings.tab = tab;
             self.again = true;
         }
@@ -88,6 +92,17 @@ impl Desk {
         self.again = true;
     }
 
+    /// The Providers tab posed with an API key typed in its field: the
+    /// screenshot must show bullets only.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pose_settings_key(&mut self) {
+        self.pose_settings(Tab::Providers, false);
+        self.settings
+            .providers
+            .key
+            .set_text("sk-live-4f9a7c21-posed-key");
+    }
+
     /// Whether what the posed page shows has been read: the files, and the
     /// machine's providers on the tabs that show them.
     #[cfg(target_os = "macos")]
@@ -120,6 +135,13 @@ impl Desk {
     /// Whether those tabs hold edits the machine's server does not.
     pub fn providers_dirty(&self) -> bool {
         self.settings.providers.dirty
+    }
+
+    /// How many characters the API key field holds, and how many steps its
+    /// undo history holds: what a test asks without reading the key.
+    pub fn providers_key(&self) -> (usize, usize) {
+        let key = &self.settings.providers.key;
+        (key.text().chars().count(), key.undo_steps())
     }
 
     /// The answers of reads and writes the page has taken, applied or
@@ -460,6 +482,10 @@ impl Desk {
                 self.set_login(source);
                 return;
             }
+            Act::SetKey => {
+                self.set_key();
+                return;
+            }
             Act::Reload => {
                 self.reload_providers();
                 return;
@@ -528,6 +554,28 @@ impl Desk {
 
     /// Automatic or Log out of the selected connection.
     fn set_login(&mut self, source: ev_protocol::providers::AuthSource) {
+        if !self.settings.providers.key.is_empty() {
+            self.settings.providers.status =
+                "Set the key you typed, or choose Discard edits, before changing the login.".into();
+            return;
+        }
+        self.send_auth(source, String::new(), Kind::Auth);
+    }
+
+    /// Set key: sends what the masked field holds. The field keeps it
+    /// until the server says it was saved.
+    fn set_key(&mut self) {
+        let key = self.settings.providers.key.text().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        self.send_auth(ev_protocol::providers::AuthSource::Key, key, Kind::Key);
+    }
+
+    /// Asks the machine's server to change the login of the selected
+    /// connection. `key` goes to the request and to the closure that
+    /// removes it from an error's words; the page keeps no copy.
+    fn send_auth(&mut self, source: ev_protocol::providers::AuthSource, key: String, kind: Kind) {
         let state = &mut self.settings.providers;
         if !state.manage() {
             return;
@@ -550,15 +598,20 @@ impl Desk {
             return;
         };
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let secret = key.clone();
         self.wiring.hub().set_provider_auth(
             &machine,
             &reply.snapshot.revision,
             &id,
             source,
-            String::new(),
+            key,
             move |answer| {
                 inbox.push(
-                    Mail::Settings(Answer::Providers(ticket, Kind::Auth, answer)),
+                    Mail::Settings(Answer::Providers(
+                        ticket,
+                        kind,
+                        crate::settings::providers::redact(answer, &secret),
+                    )),
                     &waker,
                 );
             },
@@ -765,6 +818,7 @@ impl Desk {
     /// Puts the page away: what showed under it shows again.
     pub(crate) fn close_settings(&mut self) {
         self.settings.shortcuts.recording = None;
+        self.settings.providers.key.clear();
         self.settings_open = false;
         self.again = true;
     }

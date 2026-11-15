@@ -18,9 +18,10 @@ use crate::theme::{Styles, slots};
 const NOTICE: &str = "Changes apply to new work. Existing sessions keep their model.";
 /// What a machine that is not this one says of its connections.
 const READ_ONLY: &str = "Connections and login are read-only remotely. Manage them on this machine; Defaults remain editable.";
-/// What the connection editor says of a key: this viewer has no masked
-/// field to type one in.
-const NO_KEY: &str = "Setting an API key is not built in this viewer yet: it needs a masked field.";
+/// What the connection editor says of a key.
+const KEY_NOTE: &str = "The key goes to this machine's server and is not shown again. Copy and cut do nothing in the field.";
+/// The key field's label and what it shows while empty.
+const KEY_LABEL: &str = "API key (write only)";
 
 /// What the reader did in a frame of either tab.
 #[derive(Default)]
@@ -102,6 +103,27 @@ fn field(
             });
         }
     });
+}
+
+/// The API key's field: masked, so it shows one bullet per character, and
+/// Enter sets the key. Returns whether Enter was pressed with a key typed.
+fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> bool {
+    s.key.set_masked(true);
+    let mut submitted = false;
+    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
+    ui.container(Id::new("f-key"), &column, |ui| {
+        ui.label(
+            Id::new("label"),
+            KEY_LABEL,
+            &dim(sized(styles.body, 12.5, None)),
+            false,
+        );
+        let style = super::super::start::field_style(ui, styles);
+        let response = ui.text_field(Id::new("input"), &mut s.key, "Paste a key", &style);
+        out.changed |= response.changed;
+        submitted = response.submitted;
+    });
+    submitted
 }
 
 fn boxed(ui: &mut Ui, id: Id, gap: f32, body: impl FnOnce(&mut Ui)) {
@@ -304,7 +326,14 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
                         "Use codex login or claude auth login on this machine, then choose Automatic.",
                     );
                 } else {
-                    note(ui, styles, "key-note", NO_KEY);
+                    let submitted = key_field(ui, styles, s, out);
+                    note(ui, styles, "key-note", KEY_NOTE);
+                    let ready = !busy && !s.key.is_empty();
+                    if action(ui, styles, Id::new("set-key"), "Set key", ready, true)
+                        || (submitted && ready)
+                    {
+                        out.act = Some(Act::SetKey);
+                    }
                 }
                 chips(ui, "login", |ui| {
                     if action(ui, styles, Id::new("auto"), "Automatic", !busy, false) {

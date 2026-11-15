@@ -483,6 +483,8 @@ enum Pose {
     SettingsTab(crate::settings::Tab, bool),
     /// Every button kind and state, side by side.
     Buttons,
+    /// Settings > Providers with an API key typed in the masked field.
+    SettingsKey,
     /// The long last prompt opened.
     PromptOpen,
     /// From the top: the turn header's Prompt control, an older answer
@@ -667,7 +669,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 140] = [
+const SHOTS: [Shot; 141] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1037,6 +1039,7 @@ const SHOTS: [Shot; 140] = [
     ),
     sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
     // Home leaves its page open: it comes last, with the poses after it none
+    shot("190-settings-key-light", CALM, false, Pose::SettingsKey),
 ];
 
 /// The windows of the strip's poses: the showcase's default, and narrow.
@@ -1628,6 +1631,7 @@ impl Auto {
             Pose::Settings => desk.set_settings_open(true),
             Pose::SettingsTab(tab, recording) => desk.pose_settings(tab, recording),
             Pose::Buttons => desk.set_buttons_gallery(true),
+            Pose::SettingsKey => desk.pose_settings_key(),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {
@@ -2073,7 +2077,8 @@ impl Script for Auto {
                     }
                     _ => true,
                 };
-                let read = !matches!(shot.pose, Pose::SettingsTab(..)) || desk.settings_ready();
+                let read = !matches!(shot.pose, Pose::SettingsTab(..) | Pose::SettingsKey)
+                    || desk.settings_ready();
                 let settled = posed >= Some(12)
                     && terminal
                     && lists

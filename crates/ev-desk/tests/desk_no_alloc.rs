@@ -639,6 +639,32 @@ fn view_menu_open() -> Rig {
     rig
 }
 
+/// The same with an API key typed in the masked field: the field has
+/// the keyboard, so its caret blinks and its bullets are painted.
+fn settings_providers_with_a_key() -> Rig {
+    use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
+    let mut rig = settings_providers_with_a_connection();
+    // the page is taller than the window: scroll the field into view
+    for _ in 0..10 {
+        let (_, y, _, h) = rig.rect_of("Paste a key").expect("the key field");
+        if y + h < Rig::window_size().1 - 8.0 {
+            break;
+        }
+        rig.send(Event::Pointer(Pointer::new(
+            PointerKind::Moved,
+            (700.0, 400.0),
+        )));
+        rig.pump();
+        rig.send(Event::Scroll(
+            Scroll::new((0.0, -200.0), ScrollUnit::Pixels).with_position((700.0, 400.0)),
+        ));
+        rig.pump();
+    }
+    rig.click_label("Paste a key");
+    rig.type_text("sk-live-0123456789");
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -683,6 +709,7 @@ states! {
     the_settings_shortcuts_tab_allocates_nothing => settings("Shortcuts");
     the_settings_providers_tab_with_a_connection_allocates_nothing => settings_providers_with_a_connection();
     the_settings_defaults_tab_allocates_nothing => settings("Defaults");
+    the_settings_providers_tab_with_a_typed_key_allocates_nothing => settings_providers_with_a_key();
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail

@@ -49,7 +49,7 @@ the old viewer). These workflows are missing as a whole:
 | Composer mentions | Not built |
 | Changes tab, file preview, file editor | Not built. `ev-edit` exists; the application does not use it |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
-| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting), typing an API key (no masked field) |
+| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting). An API key is typed in a masked field (`ev-ui` `TextFieldState::set_masked`) |
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Canvas, dictation, voice | Not built |
