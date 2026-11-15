@@ -935,6 +935,13 @@ impl Palette {
                 .map_or("Match", Rank::reason)
         }
     }
+
+    /// Calls `hook` as a job of the worker is about to publish, with its
+    /// kind and number: a test parks the job there.
+    #[cfg(test)]
+    pub(crate) fn hook(&self, hook: Arc<dyn Fn(&'static str, u64) + Send + Sync>) {
+        self.ranker.set_hook(hook);
+    }
 }
 
 #[cfg(test)]
