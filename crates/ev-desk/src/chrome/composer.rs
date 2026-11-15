@@ -216,9 +216,10 @@ pub struct Composer {
     loose: Vec<RequestId>,
     /// Pending inputs whose removal waits for the server.
     discarding: HashSet<String>,
-    /// The reader asked to see all of the call the approval is about,
-    /// for the approval with this id.
-    approval_full: Option<String>,
+    /// The decision of an approval that is on its way. It shows as
+    /// "Sending" on the approval's row, and is acknowledged when it
+    /// finishes.
+    deciding: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
     /// The revision of the field the records last saw.
@@ -230,29 +231,10 @@ pub struct Composer {
 pub enum Action {
     /// Stop the running turn.
     Stop,
-    /// Approve the waiting tool call.
-    Approve,
-    /// Deny it.
-    Deny,
-}
-
-/// The approval that waits.
-pub struct ApprovalView<'a> {
-    /// Its id.
-    pub id: &'a str,
-    /// The tool that asks.
-    pub tool: &'a str,
-    /// What the server says it would do: for a shell call `run COMMAND in
-    /// DIRECTORY`, for an edit `edit PATH`.
-    pub effect: &'a str,
-    /// The call's command or path, for what the effect does not say.
-    pub call: Option<&'a crate::feed::paint::call::Call>,
 }
 
 /// What the composer shows besides its field.
 pub struct View<'a> {
-    /// The tool call that waits for a decision.
-    pub approval: Option<ApprovalView<'a>>,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
     /// A turn runs.
@@ -261,8 +243,6 @@ pub struct View<'a> {
     pub closed: bool,
     /// Commands sent for the session and not finished.
     pub pending: u32,
-    /// The monospace style of a command.
-    pub mono: TextStyle,
 }
 
 impl Composer {
@@ -434,6 +414,17 @@ impl Composer {
         }
     }
 
+    /// Records the decision of an approval that was sent: the approval's
+    /// row says "Sending" until it finishes.
+    pub fn deciding(&mut self, id: RequestId) {
+        self.deciding = Some(id);
+    }
+
+    /// Whether the decision of an approval is on its way.
+    pub fn is_deciding(&self) -> bool {
+        self.deciding.is_some()
+    }
+
     /// Records a command the composer does not wait for (a stop, a
     /// decision): its outcome is acknowledged when it finishes.
     pub fn loose(&mut self, id: RequestId) {
@@ -455,6 +446,23 @@ impl Composer {
                 // acknowledged or dropped for the bound
                 None => false,
             });
+        if let Some(id) = self.deciding {
+            match requests.outcome(session, id) {
+                Some(Answer::Failed(error)) => {
+                    self.error = Some(format!("Could not send the decision: {error}"));
+                    self.deciding = None;
+                    hub.acknowledge(session, id);
+                }
+                Some(Answer::Accepted) => {
+                    self.deciding = None;
+                    hub.acknowledge(session, id);
+                }
+                // dropped for the bound before it was read: whether it
+                // was accepted shows in the journal, not here
+                None if requests.evicted(session, id) => self.deciding = None,
+                Some(Answer::Pending) | None => {}
+            }
+        }
         if let Some(sent) = self.sent.clone() {
             match requests.outcome(session, sent.request) {
                 Some(Answer::Failed(error)) => {
@@ -533,7 +541,7 @@ impl Composer {
 
     /// Whether the hub's next word changes what this composer shows.
     pub fn awaits(&self) -> bool {
-        self.sending()
+        self.sending() || self.deciding.is_some()
     }
 
     /// Tracks which question is pending, so the answers of one do not
@@ -611,9 +619,6 @@ pub struct Outcome {
     pub back: bool,
     /// Escape was pressed in the field.
     pub escape: bool,
-    /// The composer changed what it shows (the call of an approval opened):
-    /// the window draws it again.
-    pub refresh: bool,
 }
 
 /// What a closed session says where the composer was.
@@ -625,8 +630,7 @@ pub const CLOSED: &str = "This session is closed";
 pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
     composer.track(view.question);
     let t = ui.theme();
-    let (surface, caption, body, radius) = (t.surface, t.caption, t.body, t.radius);
-    let accent_fill = t.accent;
+    let (surface, caption) = (t.surface, t.caption);
     let field_style = field_style(ui);
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
@@ -634,16 +638,6 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
     };
     let waiting = TextStyle {
         paint: Paint::indexed(slots::WAITING),
-        ..caption
-    };
-    let on_accent = TextStyle {
-        paint: Paint::indexed(slots::ON_ACCENT),
-        ..body
-    };
-    let (code_bg, border) = (Paint::indexed(slots::CODE_BG), t.border);
-    let mono = view.mono;
-    let link_style = TextStyle {
-        paint: Paint::indexed(slots::LINK),
         ..caption
     };
     let outer = Style::row()
@@ -678,76 +672,6 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
             }
             if let Some(question) = view.question {
                 question_panel(ui, composer, question, &mut out);
-            }
-            if let Some(approval) = &view.approval {
-                let strip = Style::column().size(Sizing::GROW, Sizing::FIT).gap(6.0);
-                ui.container(Id::new("approval"), &strip, |ui| {
-                    ui.label(Id::new("what"), approval.tool, &caption, false);
-                    // what the reader is asked to allow, in the monospace
-                    // font: a few lines, the rest one click away. The strip
-                    // grows upward; the buttons stay at its foot.
-                    let full = composer.approval_full.as_deref() == Some(approval.id);
-                    let (effect, call, hidden) =
-                        crate::feed::paint::call::detail(approval.effect, approval.call, full);
-                    for (n, text) in std::iter::once(effect).chain(call).enumerate() {
-                        if text.is_empty() {
-                            continue;
-                        }
-                        let boxed = Style::column()
-                            .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(10.0, 8.0))
-                            .radius(6.0)
-                            .fill(code_bg)
-                            .border(1.0, border);
-                        ui.container(Id::new("call").with(n as u64), &boxed, |ui| {
-                            ui.label(Id::new("text"), &text, &mono, true);
-                        });
-                    }
-                    if hidden > 0 || full {
-                        let words = if full {
-                            "Show less".to_owned()
-                        } else {
-                            format!("Show all ({hidden} more lines)")
-                        };
-                        let link = ui.clickable(
-                            Id::new("call-more"),
-                            Role::Button,
-                            &words,
-                            &Style::row(),
-                            |ui, _| ui.label(Id::new("l"), &words, &link_style, false),
-                        );
-                        if link.clicked() {
-                            composer.approval_full = (!full).then(|| approval.id.to_owned());
-                            out.refresh = true;
-                        }
-                    }
-                    let row = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .gap(10.0)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("buttons"), &row, |ui| {
-                        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                        let deny = ui.button(Id::new("deny"), "Deny");
-                        let approve_style = Style::row()
-                            .padding(Edges::xy(12.0, 6.0))
-                            .fill(accent_fill)
-                            .radius(radius)
-                            .align(Align::Center, Align::Center);
-                        let approve = ui.clickable(
-                            Id::new("approve"),
-                            Role::Button,
-                            "Approve",
-                            &approve_style,
-                            |ui, _| ui.label(Id::new("l"), "Approve", &on_accent, false),
-                        );
-                        if deny.clicked() {
-                            out.action = Some(Action::Deny);
-                        }
-                        if approve.clicked() {
-                            out.action = Some(Action::Approve);
-                        }
-                    });
-                });
             }
             let row = Style::row()
                 .size(Sizing::GROW, Sizing::FIT)

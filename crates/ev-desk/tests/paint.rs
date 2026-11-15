@@ -957,11 +957,17 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
     assert_ne!(on_first.rev(), on_second.rev());
 }
 
-#[test]
-fn a_pending_approval_card_shows_the_command_in_a_box_and_folds_a_long_one() {
-    use ev_desk::feed::paint::call::Call;
-    let bench = Bench::new();
-    let row = FeedRow::standalone(
+fn approval_row(effect: &str, subject: &str, decision: ev_live::row::model::Decision) -> FeedRow {
+    approval_open(effect, subject, decision, false)
+}
+
+fn approval_open(
+    effect: &str,
+    subject: &str,
+    decision: ev_live::row::model::Decision,
+    open: bool,
+) -> FeedRow {
+    FeedRow::standalone(
         ev_live::Row {
             id: ev_live::RowId(1),
             rev: 1,
@@ -969,46 +975,138 @@ fn a_pending_approval_card_shows_the_command_in_a_box_and_folds_a_long_one() {
             fold: Fold::None,
             body: Arc::new(RowBody::Approval(ev_live::row::model::ApprovalRow {
                 tool: "shell".into(),
-                effect: "runs a command in the workspace".into(),
-                call_id: "".into(),
+                effect: effect.into(),
+                call_id: "c1".into(),
                 call: None,
-                subject: "".into(),
+                subject: subject.into(),
                 required: false,
-                decision: ev_live::row::model::Decision::Pending,
+                decision,
                 reason: "".into(),
             })),
         },
-        false,
+        open,
         false,
         ev_desk::feed::model::Next::Other,
-    );
-    let short = Arc::new(Call {
-        tool: "shell".into(),
-        text: "cargo test -p ev-desk --all-features".into(),
-        command: true,
-    });
-    let plain = bench.paint(&row, 780.0, 1.0);
-    let with = bench.paint(&row.clone().with_call(Arc::clone(&short)), 780.0, 1.0);
-    // the effect of the fixture does not say the command: it shows too
-    assert!(with.has_text("cargo test -p ev-desk"), "{:?}", with.texts());
-    assert!(with.height > plain.height, "the command takes room");
+    )
+}
+
+impl Painted {
+    /// Where the first text that holds `needle` starts.
+    fn origin_of(&self, needle: &str) -> Option<Point> {
+        self.chunk
+            .texts()
+            .iter()
+            .find(|t| {
+                let text: String = t
+                    .shaped
+                    .glyphs()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect();
+                text.contains(needle)
+            })
+            .map(|t| t.origin)
+    }
+
+    /// How many placed texts hold `needle`.
+    fn count_of(&self, needle: &str) -> usize {
+        self.texts().iter().filter(|t| t.contains(needle)).count()
+    }
+}
+
+#[test]
+fn a_waiting_approval_is_a_line_the_effect_and_two_buttons_approve_first() {
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    let row = approval_row("run make test in /w", "make test", Decision::Pending);
+    let painted = bench.paint(&row, 780.0, 1.0);
+    // not a card: nothing is framed with a border
     assert!(
-        !with.can_hit(Hit::Fold),
-        "a short command has nothing to show"
+        painted.back.iter().all(|i| i.border_width() == 0.0),
+        "no boxed card"
     );
-    let long = Arc::new(Call {
-        tool: "shell".into(),
-        text: (1..=20)
-            .map(|n| format!("echo line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into(),
-        command: true,
-    });
-    let folded = bench.paint(&row.clone().with_call(Arc::clone(&long)), 780.0, 1.0);
-    assert!(folded.has_text("more lines)"), "{:?}", folded.texts());
-    assert!(!folded.has_text("echo line 7") && folded.has_text("echo line 6"));
+    // the command shows once: the effect says it, so the subject does not
+    // repeat it
+    assert_eq!(painted.count_of("make test"), 1, "{:?}", painted.texts());
+    assert!(painted.has_text("Requested approval"));
+    let (approve, deny) = (
+        painted.origin_of("Approve").expect("Approve"),
+        painted.origin_of("Deny").expect("Deny"),
+    );
+    assert!(approve.x < deny.x && (approve.y - deny.y).abs() < 0.5);
+    assert!(painted.can_hit(Hit::Decide(true)) && painted.can_hit(Hit::Decide(false)));
+    // 24 for the line, 17 for the effect, 4, and a 26-point button row
+    assert!((painted.height - 71.0).abs() < 0.5, "{}", painted.height);
+    assert!(painted.height <= bench.estimate(&row, 780.0) + 20.0);
+}
+
+#[test]
+fn a_subject_the_effect_does_not_say_follows_it_once() {
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    let row = approval_row(
+        "runs a command in the workspace",
+        "cargo test -p ev-desk",
+        Decision::Pending,
+    );
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert_eq!(painted.count_of("cargo test -p ev-desk"), 1);
+    assert_eq!(painted.count_of("runs a command"), 1);
+}
+
+#[test]
+fn a_long_effect_shows_four_lines_and_a_link_for_the_rest() {
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    let effect = (1..=20)
+        .map(|n| format!("echo line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let row = approval_row(&effect, "", Decision::Pending);
+    let folded = bench.paint(&row, 780.0, 1.0);
+    assert!(
+        folded.has_text("Show all (16 more lines)"),
+        "{:?}",
+        folded.texts()
+    );
+    assert!(folded.has_text("echo line 4") && !folded.has_text("echo line 5"));
     assert!(folded.can_hit(Hit::Fold));
+    let open = approval_open(&effect, "", Decision::Pending, true);
+    let all = bench.paint(&open, 780.0, 1.0);
+    assert!(all.has_text("echo line 20") && all.has_text("Show less"));
+    assert!(all.has_text("Approve"), "the buttons stay under it");
+}
+
+#[test]
+fn a_note_under_the_buttons_says_what_answering_asks() {
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    let row = approval_row("run ls in /w", "ls", Decision::Pending)
+        .with_note("Answering takes control from another viewer\nSending");
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(painted.has_text("Answering takes control from another viewer"));
+    assert!(painted.has_text("Sending"));
+}
+
+#[test]
+fn a_decided_approval_is_one_24_point_line() {
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    for (decision, word) in [
+        (Decision::Approved, "Approved"),
+        (Decision::Denied, "Denied"),
+    ] {
+        let row = approval_row("run ls in /w\nand more", "ls", decision);
+        let painted = bench.paint(&row, 780.0, 1.0);
+        assert!((painted.height - 24.0).abs() < 0.5);
+        assert!(painted.has_text(word));
+        assert!(
+            painted.has_text("shell \u{b7} run ls in /w ..."),
+            "{:?}",
+            painted.texts()
+        );
+        assert!(!painted.can_hit(Hit::Decide(true)));
+    }
 }
 
 // ---- merged shell surfaces ----

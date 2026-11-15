@@ -882,8 +882,13 @@ impl Desk {
             approved,
             reason: String::new(),
         };
+        // answering takes control on the first action, as the first
+        // Enter of the composer asks to, so the claim goes first
+        tab.data
+            .composer
+            .claim_if_needed(self.wiring.hub(), &tab.key);
         let id = self.wiring.hub().request(&tab.key, command);
-        tab.data.composer.loose(id);
+        tab.data.composer.deciding(id);
     }
 
     /// The id the active session has in the sidebar.

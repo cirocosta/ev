@@ -91,6 +91,7 @@ impl Desk {
                 .data
                 .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
             Hit::OpenSettings => self.settings_open = true,
+            Hit::Decide(approved) => self.decide(approved),
             Hit::Composer => {
                 tab.data.composer.focus();
                 self.again = true;
@@ -241,14 +242,6 @@ impl Desk {
                     },
                 );
                 composer.loose(id);
-            }
-            Some(Action::Approve) => {
-                composer.claim_if_needed(hub, &key);
-                self.decide(true);
-            }
-            Some(Action::Deny) => {
-                composer.claim_if_needed(hub, &key);
-                self.decide(false);
             }
             None => {}
         }

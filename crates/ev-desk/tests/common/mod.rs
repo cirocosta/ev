@@ -247,6 +247,75 @@ impl Rig {
             })
     }
 
+    /// The point of a button on the feed's approval row that waits:
+    /// found by probing the row for the hit region of the decision.
+    pub fn decide_point(&mut self, approved: bool) -> Point {
+        let started = Instant::now();
+        // a feed that streams may have the row below the window
+        let id = self.pending_approval_row();
+        if let Some(id) = id {
+            self.desk()
+                .feed()
+                .expect("feed")
+                .view()
+                .surface_mut()
+                .reveal(id);
+            self.pump();
+        }
+        loop {
+            if let Some(at) = self.probe_decision(approved) {
+                return at;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no {approved} button on the approval row"
+            );
+            self.nudge();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The id of the last approval row that waits.
+    fn pending_approval_row(&mut self) -> Option<u64> {
+        use ev_live::RowBody;
+        let feed = self.desk().feed().expect("feed");
+        let rows = feed.snapshot().rows.clone();
+        rows.iter()
+            .filter(|r| matches!(&*r.body, RowBody::Approval(a) if a.decision == ev_live::row::model::Decision::Pending))
+            .last()
+            .map(|r| r.id.0)
+    }
+
+    fn probe_decision(&mut self, approved: bool) -> Option<Point> {
+        let wanted = ev_desk::feed::hit::Hit::Decide(approved).id();
+        let id = self.pending_approval_row()?;
+        let feed = self.desk().feed().expect("feed");
+        let surface = feed.view().surface();
+        let rect = surface.row_rect(id)?;
+        let mut y = rect.y + 2.0;
+        while y < rect.y + rect.h {
+            let mut x = rect.x + 2.0;
+            while x < rect.x + rect.w {
+                let at = Point::new(x, y);
+                if surface
+                    .hit(at)
+                    .is_some_and(|h| h.id == id && h.hit == Some(wanted))
+                {
+                    return Some(at);
+                }
+                x += 3.0;
+            }
+            y += 3.0;
+        }
+        None
+    }
+
+    /// Clicks Approve (`true`) or Deny on the approval row that waits.
+    pub fn decide(&mut self, approved: bool) {
+        let at = self.decide_point(approved);
+        self.click(at.x, at.y);
+    }
+
     pub fn click_label(&mut self, label: &str) {
         let p = self
             .center_of(label)
