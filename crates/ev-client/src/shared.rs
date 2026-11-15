@@ -348,6 +348,28 @@ impl Transport {
             .await
     }
 
+    /// One directory of the session's workspace, as [`Client::files`]
+    /// lists it: without git status when the server sends it separately
+    /// (`git_deferred`: see [`Transport::file_status`]).
+    pub async fn files(
+        &self,
+        session: &str,
+        path: &str,
+    ) -> Result<ev_protocol::DirectoryListing, Error> {
+        self.get_json(&crate::file::files_path(session, path)).await
+    }
+
+    /// Git status of the names in a directory listed with `git_deferred`,
+    /// as [`Client::file_status`] asks for it.
+    pub async fn file_status(
+        &self,
+        session: &str,
+        path: &str,
+    ) -> Result<ev_protocol::DirectoryStatus, Error> {
+        self.get_json(&crate::file::status_path(session, path))
+            .await
+    }
+
     /// `GET /v1/models`: the models and efforts a session may switch to.
     pub async fn models(&self) -> Result<crate::Models, Error> {
         self.get_json("/v1/models").await
