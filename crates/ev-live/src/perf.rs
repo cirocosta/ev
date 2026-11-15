@@ -52,6 +52,12 @@ pub const CASES: &[Case] = &[
         5000,
         directory_close_reopen,
     ),
+    Case::new("live.directory.fold_50k", 5000, directory_fold),
+    Case::new(
+        "live.directory.hidden_update_50k",
+        5000,
+        directory_hidden_update,
+    ),
     Case::new("live.summary.cold_100k", 3_000, summary::cold_100k),
     Case::new("live.summary.publish_100k", 300, summary::publish_100k),
     Case::new("live.child.update", 60, child::child_update),
@@ -419,6 +425,90 @@ fn directory_close_reopen(run: &mut Run) {
             change.status = SessionStatus::Closed;
         }
         let changes = [SummaryChange::Upsert(change)];
+        published = run.sample(|| {
+            directory.apply(&changes);
+            directory.snapshot()
+        });
+    }
+    run.note("shown", f64::from(published.matched));
+    black_box(published);
+}
+
+/// The top sessions that have children, every eleventh, `count` of them.
+fn parents_of(listing: &[Summary], count: usize) -> Vec<Summary> {
+    let named: rustc_hash::FxHashSet<&crate::directory::SessionKey> =
+        listing.iter().filter_map(|s| s.parent.as_ref()).collect();
+    let parents: Vec<Summary> = listing
+        .iter()
+        .filter(|s| s.parent.is_none() && named.contains(&s.key))
+        .step_by(11)
+        .take(count)
+        .cloned()
+        .collect();
+    assert_eq!(parents.len(), count, "enough parents");
+    parents
+}
+
+/// A parent folds and unfolds among 50,000 sessions with 100 others
+/// folded: each sample is one of the two, with its snapshot. It costs
+/// the parent's tree, not the sessions.
+fn directory_fold(run: &mut Run) {
+    let listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let parents = parents_of(&listing, 200);
+    for parent in &parents[100..] {
+        directory.fold_children(&parent.key, true);
+    }
+    let mut published = directory.snapshot();
+    for round in 0..200 {
+        let parent = &parents[round / 2 % 100].key;
+        published = run.sample(|| {
+            directory.fold_children(parent, round % 2 == 0);
+            directory.snapshot()
+        });
+    }
+    run.note("shown", f64::from(published.matched));
+    black_box(published);
+}
+
+/// A session under a folded parent changes among 50,000: each sample is
+/// one change, with the snapshot that publishes the parent's new
+/// `Hidden`. It must cost like any other change of a tree.
+fn directory_hidden_update(run: &mut Run) {
+    let mut listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let parents = parents_of(&listing, 100);
+    for parent in &parents {
+        directory.fold_children(&parent.key, true);
+    }
+    let folded: rustc_hash::FxHashSet<_> = parents.iter().map(|s| s.key.clone()).collect();
+    let under: Vec<usize> = listing
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.parent.as_ref().is_some_and(|p| folded.contains(p)))
+        .map(|(at, _)| at)
+        .collect();
+    assert!(!under.is_empty(), "children of folded parents");
+    let mut published = directory.snapshot();
+    for round in 0..300 {
+        let child = &mut listing[under[round * 7 % under.len()]];
+        child.updated_ms += 1_000_000;
+        child.status = if round % 3 == 0 {
+            SessionStatus::Approval
+        } else {
+            SessionStatus::Running
+        };
+        let changes = [SummaryChange::Upsert(child.clone())];
         published = run.sample(|| {
             directory.apply(&changes);
             directory.snapshot()

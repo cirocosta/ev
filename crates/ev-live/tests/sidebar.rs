@@ -173,6 +173,22 @@ fn view_more_is_asked_of_the_hub_and_answered_in_the_rows() {
 }
 
 #[test]
+fn a_fold_is_asked_of_the_hub_and_answered_in_the_rows() {
+    let (_server, hub, directory) = rig(&parent_and_children(5));
+    let parent = ev_live::SessionKey::new("local", "p");
+    hub.fold_children(&parent, true);
+    wait_for("the fold", || directory.load().shown.len() == 1);
+    let snap = directory.load();
+    let row = snap.shown.get(0).expect("the parent");
+    assert!(row.folded);
+    assert_eq!(row.hidden.count, 5, "all the children are left out");
+    hub.fold_children(&parent, false);
+    wait_for("the children again", || directory.load().shown.len() == 5);
+    assert!(!directory.load().shown.get(0).expect("p").folded);
+    hub.shutdown();
+}
+
+#[test]
 fn a_filter_is_computed_on_the_runtime_and_replaced_by_the_next() {
     let (_server, hub, directory) = rig(&parent_and_children(5));
     let caller = std::thread::current().id();

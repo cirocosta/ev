@@ -26,6 +26,82 @@ fn shape(rows: &Tree<SidebarRow>) -> Vec<String> {
         .collect()
 }
 
+/// `shape` with what a row leaves out and whether it is folded, so that
+/// the change lists have to cover those too.
+fn detail(rows: &Tree<SidebarRow>) -> Vec<String> {
+    rows.iter()
+        .zip(shape(rows))
+        .map(|(row, text)| {
+            format!(
+                "{text} {} {} {:?} {}",
+                row.folded, row.hidden.count, row.hidden.strongest, row.hidden.newest_ms
+            )
+        })
+        .collect()
+}
+
+/// What each session row of `shown` leaves out, computed from the full
+/// list alone: the descendants (in path order) that are not themselves
+/// shown, charged to their nearest ancestor that is, and not the closed
+/// ones when `hide_closed` drops them.
+fn left_out(rows: &Tree<Arc<Summary>>, shown: &Tree<SidebarRow>, hide_closed: bool) -> Vec<String> {
+    let listed: FxHashSet<SessionKey> = shown
+        .iter()
+        .filter_map(|row| row.session().map(|s| s.key.clone()))
+        .collect();
+    let mut totals: FxHashMap<SessionKey, Hidden> = FxHashMap::default();
+    // the ancestors of the next session: (depth, key, shown), and the
+    // depth below which sessions are gone with a closed one
+    let mut chain: Vec<(u8, SessionKey, bool)> = Vec::new();
+    let mut gone_below: Option<u8> = None;
+    for s in rows {
+        while chain.last().is_some_and(|top| top.0 >= s.depth) {
+            chain.pop();
+        }
+        if gone_below.is_some_and(|d| s.depth <= d) {
+            gone_below = None;
+        }
+        let gone = gone_below.is_some() || (hide_closed && s.status == SessionStatus::Closed);
+        if gone && gone_below.is_none() {
+            gone_below = Some(s.depth);
+        }
+        let on = listed.contains(&s.key);
+        if !gone
+            && !on
+            && let Some((_, owner, _)) = chain.iter().rev().find(|c| c.2)
+        {
+            totals.entry(owner.clone()).or_default().add(s);
+        }
+        chain.push((s.depth, s.key.clone(), on));
+    }
+    shown
+        .iter()
+        .filter_map(|row| {
+            let s = row.session()?;
+            let h = totals.get(&s.key).copied().unwrap_or_default();
+            Some(format!(
+                "{} {} {:?} {}",
+                s.key.id, h.count, h.strongest, h.newest_ms
+            ))
+        })
+        .collect()
+}
+
+/// What the rows say they leave out, in `left_out`'s words.
+fn reported(shown: &Tree<SidebarRow>) -> Vec<String> {
+    shown
+        .iter()
+        .filter_map(|row| {
+            let s = row.session()?;
+            let h = row.hidden;
+            Some(format!(
+                "{} {} {:?} {}",
+                s.key.id, h.count, h.strongest, h.newest_ms
+            ))
+        })
+        .collect()
+}
+
 #[test]
 fn a_parent_shows_three_children_and_a_view_more_row() {
     let mut directory = Directory::new();
@@ -118,6 +194,8 @@ fn hiding_closed_sessions_follows_random_changes_like_a_fresh_build() {
     });
 }
 
+// one oracle loop: rows, change lists, counts and what rows leave out
+#[allow(clippy::too_many_lines)]
 fn follow_random_changes(filter: &Filter) {
     let mut seed = 0x0bad_cafe_f00d_1234u64;
     let mut next = |n: u64| {
@@ -131,6 +209,7 @@ fn follow_random_changes(filter: &Filter) {
     directory.set_filter(filter.clone());
     let mut model: FxHashMap<String, Summary> = FxHashMap::default();
     let mut expanded: Vec<String> = Vec::new();
+    let mut folded: Vec<String> = Vec::new();
     let mut last = directory.snapshot();
     for step in 0..4000 {
         let mut batch = Vec::new();
@@ -167,10 +246,20 @@ fn follow_random_changes(filter: &Filter) {
             }
             directory.expand_children(&SessionKey::new("m", &parent), on);
         }
+        if next(20) == 0 {
+            let parent = format!("s{}", next(12));
+            let on = !folded.contains(&parent);
+            if on {
+                folded.push(parent.clone());
+            } else {
+                folded.retain(|p| *p != parent);
+            }
+            directory.fold_children(&SessionKey::new("m", &parent), on);
+        }
         // snapshots come between batches at irregular intervals.
         if step % 3 == 0 || next(4) == 0 {
             let snap = directory.snapshot();
-            let (old, new) = (shape(&last.shown), shape(&snap.shown));
+            let (old, new) = (detail(&last.shown), detail(&snap.shown));
             if !snap.shown_full && last.generation == snap.prev_generation {
                 let recorded = patched(&old, &snap.shown_changes, &new);
                 assert_eq!(recorded, new, "step {step}: the published regions");
@@ -186,8 +275,16 @@ fn follow_random_changes(filter: &Filter) {
             for parent in &expanded {
                 fresh.expand_children(&SessionKey::new("m", parent), true);
             }
+            for parent in &folded {
+                fresh.fold_children(&SessionKey::new("m", parent), true);
+            }
             let whole = fresh.snapshot();
-            assert_eq!(shape(&whole.shown), shape(&last.shown), "step {step}");
+            assert_eq!(detail(&whole.shown), detail(&last.shown), "step {step}");
+            assert_eq!(
+                left_out(&last.rows, &last.shown, filter.hide_closed),
+                reported(&last.shown),
+                "step {step}: what each row leaves out"
+            );
             assert_eq!(whole.matched, last.matched, "step {step}: matched");
             // the filtered build, which reads every session, is the oracle
             // for the incremental one.
@@ -195,10 +292,14 @@ fn follow_random_changes(filter: &Filter) {
                 .iter()
                 .map(|parent| SessionKey::new("m", parent))
                 .collect();
+            let shut: FxHashSet<SessionKey> = folded
+                .iter()
+                .map(|parent| SessionKey::new("m", parent))
+                .collect();
             let (oracle, kept) =
-                super::super::sidebar::filtered(last.rows.iter().cloned(), filter, &open);
+                super::super::sidebar::filtered(last.rows.iter().cloned(), filter, &open, &shut);
             let oracle: Tree<SidebarRow> = oracle.into_iter().collect();
-            assert_eq!(shape(&oracle), shape(&last.shown), "step {step}: oracle");
+            assert_eq!(detail(&oracle), detail(&last.shown), "step {step}: oracle");
             assert_eq!(kept, last.matched, "step {step}: oracle matched");
         }
     }
@@ -416,4 +517,86 @@ fn a_text_filter_opens_every_branch_and_a_machine_filter_keeps_the_preview() {
     // changes under a filter show in the next snapshot.
     directory.apply(&[SummaryChange::Remove(SessionKey::new("m", "a"))]);
     assert_eq!(shape(&directory.snapshot().shown).len(), 5);
+}
+
+/// A tree that hides: `p` with children `a` (which has `g`), `b`, `c`, `d`
+/// past the preview.
+fn branchy() -> Vec<Summary> {
+    let mut listing = vec![summary("p", None, Idle, 100)];
+    for (n, id) in ["a", "b", "c", "d"].iter().enumerate() {
+        listing.push(summary(id, Some("p"), Idle, 50 - i64::try_from(n).unwrap()));
+    }
+    listing.push(summary("g", Some("a"), Running, 7));
+    listing
+}
+
+#[test]
+fn a_folded_parent_shows_no_children_and_says_what_they_hold() {
+    let mut directory = Directory::new();
+    directory.relist(&m(), &branchy());
+    let p = SessionKey::new("m", "p");
+    let open = directory.snapshot();
+    // the preview leaves `d` out: a quiet one, updated at 47
+    let row = open.shown.get(0).expect("p");
+    assert_eq!(
+        (row.hidden.count, row.hidden.strongest, row.hidden.newest_ms),
+        (1, Attention::Quiet, 47)
+    );
+    directory.fold_children(&p, true);
+    let folded = directory.snapshot();
+    assert_eq!(shape(&folded.shown), ["0 p 4"], "no children, no view more");
+    let row = folded.shown.get(0).expect("p");
+    assert!(row.folded);
+    // a, b, c, d and g: the running grandchild is the strongest
+    assert_eq!(
+        (row.hidden.count, row.hidden.strongest, row.hidden.newest_ms),
+        (5, Attention::Running, 50)
+    );
+    assert_eq!(folded.rows.len(), 6, "the full list keeps them");
+    // a child changing changes the parent's aggregate, nothing else
+    let mut ask = summary("g", Some("a"), Question, 90);
+    ask.last_turn = None;
+    directory.apply(&[SummaryChange::Upsert(ask)]);
+    let after = directory.snapshot();
+    let row = after.shown.get(0).expect("p");
+    assert_eq!(
+        (row.hidden.count, row.hidden.strongest, row.hidden.newest_ms),
+        (5, Attention::Question, 90)
+    );
+    let mut changes = Vec::new();
+    after.shown_changes_since(folded.generation, &folded.shown, &mut changes);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].new, 0..1);
+    directory.fold_children(&p, false);
+    assert_eq!(
+        shape(&directory.snapshot().shown),
+        ["0 p 4", "1 a 1", "2 g 0", "1 b 0", "1 c 0", "1 more p 1"]
+    );
+}
+
+#[test]
+fn a_failed_last_turn_is_the_state_a_folded_parent_shows_and_a_search_ignores_folds() {
+    let mut directory = Directory::new();
+    let mut listing = branchy();
+    listing[5].status = Idle;
+    listing[5].last_turn = Some(LastTurn {
+        time_ms: 5,
+        end: TurnEnd::Failed,
+        error: None,
+    });
+    directory.relist(&m(), &listing);
+    directory.fold_children(&SessionKey::new("m", "p"), true);
+    let snap = directory.snapshot();
+    assert_eq!(
+        snap.shown.get(0).expect("p").hidden.strongest,
+        Attention::Failed
+    );
+    // a text filter opens every branch whatever was folded
+    directory.set_filter(Filter {
+        query: "m".into(),
+        ..Filter::default()
+    });
+    let snap = directory.snapshot();
+    assert!(snap.shown.iter().all(|row| !row.folded));
+    assert!(snap.shown.len() > 1);
 }

@@ -9,9 +9,19 @@
 //! its first three, each with its own subtree, and then a
 //! [`SidebarBody::More`] row, which reads "View more (N)" while the
 //! parent is collapsed and "View less" once the application asked for
-//! the rest with `Hub::expand_children`. Folding a branch stays the
-//! application's own projection, as in the feed: the rows of a folded
-//! branch are in the tree.
+//! the rest with `Hub::expand_children`. A branch the reader folded
+//! (`Hub::fold_children`) shows no child rows and no "View more" row; the
+//! rows of the others stay as they were.
+//!
+//! What a row leaves out is not lost: each session row carries a
+//! [`Hidden`] with the count, the most pressing [`Attention`] and the
+//! newest update time of the descendants its branch does not show, from
+//! a fold or from the preview limit. The old viewer's mark of a hidden
+//! branch (`attention::mark` minimized over the hidden descendants) reads
+//! only the status and the last turn's end of each, never the reader's
+//! record of what was seen: a seen-dependent "unread" needs a session
+//! with no parent, and a descendant has one. So the aggregate is final,
+//! and the application combines it with its own mark of the row in O(1).
 //!
 //! Each row carries the session at the top of its tree (`root`), which is
 //! how the directory finds a tree in the rows without reading them: a
@@ -38,7 +48,7 @@ use std::time::Duration;
 
 use rustc_hash::FxHashSet;
 
-use super::{SessionKey, SessionStatus, Summary};
+use super::{SessionKey, SessionStatus, Summary, TurnEnd};
 
 /// How many children a parent shows before "View more".
 pub const PREVIEW: u32 = 3;
@@ -46,6 +56,80 @@ pub const PREVIEW: u32 = 3;
 /// The least time between two publishes of a filtered view that follows
 /// the directory's changes.
 pub const FILTERED_EVERY: Duration = Duration::from_millis(100);
+
+/// How much a session asks of the reader by its state alone, most
+/// pressing first: the old viewer's marks that do not depend on what the
+/// reader has seen (`attention::mark` of a subagent, which is never
+/// unread).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Attention {
+    /// An approval waits.
+    Approval,
+    /// A question waits.
+    Question,
+    /// A turn runs.
+    Running,
+    /// The last turn failed.
+    Failed,
+    /// Idle, or closed.
+    Quiet,
+}
+
+impl Attention {
+    /// What `summary` asks by its state.
+    pub fn of(summary: &Summary) -> Self {
+        match summary.status {
+            SessionStatus::Approval => Self::Approval,
+            SessionStatus::Question => Self::Question,
+            SessionStatus::Running => Self::Running,
+            SessionStatus::Idle
+                if summary
+                    .last_turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.end == TurnEnd::Failed) =>
+            {
+                Self::Failed
+            }
+            SessionStatus::Idle | SessionStatus::Closed => Self::Quiet,
+        }
+    }
+}
+
+/// What the descendants a row's branch does not show add up to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hidden {
+    /// How many sessions the branch leaves out, at any depth.
+    pub count: u32,
+    /// The most pressing of their [`Attention`]; `Quiet` for none.
+    pub strongest: Attention,
+    /// The newest `updated_ms` among them; 0 for none.
+    pub newest_ms: i64,
+}
+
+impl Hidden {
+    /// A branch that hides nothing.
+    pub const NONE: Self = Self {
+        count: 0,
+        strongest: Attention::Quiet,
+        newest_ms: 0,
+    };
+
+    pub(super) fn add(&mut self, summary: &Summary) {
+        self.strongest = self.strongest.min(Attention::of(summary));
+        self.newest_ms = if self.count == 0 {
+            summary.updated_ms
+        } else {
+            self.newest_ms.max(summary.updated_ms)
+        };
+        self.count += 1;
+    }
+}
+
+impl Default for Hidden {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
 
 /// What a row of the sidebar is.
 #[derive(Clone, Debug)]
@@ -80,6 +164,11 @@ pub struct SidebarRow {
     rank: u8,
     updated_ms: i64,
     pub body: SidebarBody,
+    /// The reader folded this session's children: none shows. Never set
+    /// for a session with no children.
+    pub folded: bool,
+    /// What the branch below this row leaves out.
+    pub hidden: Hidden,
 }
 
 impl SidebarRow {
@@ -90,6 +179,8 @@ impl SidebarRow {
             updated_ms: root.updated_ms,
             root,
             body,
+            folded: false,
+            hidden: Hidden::NONE,
         }
     }
 
@@ -106,6 +197,8 @@ impl SidebarRow {
     /// the `same` for `Tree::diff`.
     pub fn same(&self, other: &Self) -> bool {
         self.depth == other.depth
+            && self.folded == other.folded
+            && self.hidden == other.hidden
             && Arc::ptr_eq(&self.root, &other.root)
             && match (&self.body, &other.body) {
                 (
@@ -293,6 +386,10 @@ struct Frame {
     at: usize,
     summary: Arc<Summary>,
     children: u32,
+    /// The reader folded it: its children are all left out.
+    folded: bool,
+    /// What its branch leaves out so far.
+    hidden: Hidden,
 }
 
 /// Builds the rows of `items`, sessions in path order with the depth each
@@ -302,6 +399,8 @@ pub(super) struct Builder<'a> {
     pub out: &'a mut Vec<SidebarRow>,
     pub limit: bool,
     pub expanded: &'a FxHashSet<SessionKey>,
+    /// The parents the reader folded.
+    pub folded: &'a FxHashSet<SessionKey>,
     stack: Vec<Frame>,
     /// Rows deeper than this belong to a child that is not shown.
     skip_below: Option<u8>,
@@ -313,11 +412,13 @@ impl<'a> Builder<'a> {
         out: &'a mut Vec<SidebarRow>,
         limit: bool,
         expanded: &'a FxHashSet<SessionKey>,
+        folded: &'a FxHashSet<SessionKey>,
     ) -> Self {
         Self {
             out,
             limit,
             expanded,
+            folded,
             stack: Vec::new(),
             skip_below: None,
             root: None,
@@ -331,12 +432,17 @@ impl<'a> Builder<'a> {
             let Some(root) = self.root.clone() else { break };
             if let Some(SidebarRow {
                 body: SidebarBody::Session { children, .. },
+                hidden,
+                folded,
                 ..
             }) = self.out.get_mut(frame.at)
             {
                 *children = frame.children;
+                *hidden = frame.hidden;
+                // a session with no children has nothing to fold
+                *folded = frame.folded && frame.children > 0;
             }
-            if self.limit && frame.children > PREVIEW {
+            if self.limit && !frame.folded && frame.children > PREVIEW {
                 let expanded = self.expanded.contains(&frame.summary.key);
                 self.out.push(SidebarRow::new(
                     frame.depth.saturating_add(1),
@@ -355,6 +461,14 @@ impl<'a> Builder<'a> {
     pub fn push(&mut self, summary: &Arc<Summary>, depth: u8) {
         if let Some(below) = self.skip_below {
             if depth > below {
+                // the open parent nearest to it leaves it out; a child
+                // of a folded parent still counts as its child.
+                if let Some(top) = self.stack.last_mut() {
+                    top.hidden.add(summary);
+                    if depth == top.depth.saturating_add(1) {
+                        top.children += 1;
+                    }
+                }
                 return;
             }
             self.skip_below = None;
@@ -373,10 +487,12 @@ impl<'a> Builder<'a> {
                 && !self.expanded.contains(&parent.summary.key)
             {
                 // the hidden child's own rows are all deeper than it.
+                parent.hidden.add(summary);
                 self.skip_below = Some(depth);
                 return;
             }
         }
+        let folded = self.folded.contains(&summary.key);
         self.out.push(SidebarRow::new(
             depth,
             root,
@@ -390,7 +506,13 @@ impl<'a> Builder<'a> {
             at: self.out.len() - 1,
             summary: Arc::clone(summary),
             children: 0,
+            folded,
+            hidden: Hidden::NONE,
         });
+        if folded {
+            // every row below it is left out
+            self.skip_below = Some(depth);
+        }
     }
 
     /// Ends the tree: closes every open parent.
@@ -406,12 +528,20 @@ pub(super) fn filtered(
     rows: impl Iterator<Item = Arc<Summary>>,
     filter: &Filter,
     expanded: &FxHashSet<SessionKey>,
+    folded: &FxHashSet<SessionKey>,
 ) -> (Vec<SidebarRow>, u32) {
     let words = filter.words();
     let mut out = Vec::new();
     let mut kept = 0u32;
     {
-        let mut builder = Builder::new(&mut out, !filter.opens_branches(), expanded);
+        // a search opens every branch: a fold does not apply to it
+        let none = FxHashSet::default();
+        let folded = if filter.opens_branches() {
+            &none
+        } else {
+            folded
+        };
+        let mut builder = Builder::new(&mut out, !filter.opens_branches(), expanded, folded);
         // (the session's own depth, how many kept sessions are above and
         // including it, whether it is gone with a closed session) for
         // each open ancestor.
@@ -450,6 +580,27 @@ impl super::Directory {
             self.expanded.insert(parent.clone())
         } else {
             self.expanded.remove(parent)
+        };
+        if !changed {
+            return;
+        }
+        if self.filter.is_empty() || !self.filter.opens_branches() {
+            match self.by_key.get(parent).map(|e| Arc::clone(&e.summary)) {
+                Some(summary) => self.touch(&summary),
+                None => self.view_all = true,
+            }
+        }
+    }
+
+    /// Folds the children of `parent` (`folded`) or shows them again:
+    /// a folded parent's row has none below it and no "View more". A
+    /// search or a project filter opens every branch and ignores folds.
+    /// The change shows in the next snapshot.
+    pub fn fold_children(&mut self, parent: &SessionKey, folded: bool) {
+        let changed = if folded {
+            self.folded.insert(parent.clone())
+        } else {
+            self.folded.remove(parent)
         };
         if !changed {
             return;
@@ -528,7 +679,7 @@ impl super::Directory {
                     return self.rebuild_view();
                 };
                 shown = 0;
-                let mut builder = Builder::new(&mut out, true, &self.expanded);
+                let mut builder = Builder::new(&mut out, true, &self.expanded, &self.folded);
                 let mut hider = Hider::default();
                 for (index, summary) in self.rows.range(at..self.rows.len()).enumerate() {
                     if index > 0 && summary.depth == 0 {
@@ -627,7 +778,7 @@ impl super::Directory {
         // each tree's top session with how many sessions it shows.
         let mut trees: Vec<(SessionKey, u32)> = Vec::new();
         {
-            let mut builder = Builder::new(&mut out, true, &self.expanded);
+            let mut builder = Builder::new(&mut out, true, &self.expanded, &self.folded);
             let mut hider = Hider::default();
             for summary in &self.rows {
                 if hide {
@@ -666,7 +817,12 @@ impl super::Directory {
     fn rebuild_filtered(&mut self) {
         self.view_roots.clear();
         self.kept_by_root.clear();
-        let (out, kept) = filtered(self.rows.iter().cloned(), &self.filter, &self.expanded);
+        let (out, kept) = filtered(
+            self.rows.iter().cloned(),
+            &self.filter,
+            &self.expanded,
+            &self.folded,
+        );
         self.kept = kept;
         self.view = out.into_iter().collect();
     }
