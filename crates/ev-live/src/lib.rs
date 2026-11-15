@@ -12,6 +12,7 @@ mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod projects;
+pub mod providers;
 mod query;
 pub mod request;
 pub mod row;
@@ -57,6 +58,7 @@ pub use ev_client::{
 };
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
 pub use ev_protocol::{Fact, Version, WorkProject};
+pub use providers::{ProviderError, ProviderRequest, Providers};
 pub use source::{ClientConfig, ClientSource};
 
 pub use terminal::{

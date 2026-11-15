@@ -71,6 +71,78 @@ impl Client {
         decode(path, &self.exchange(method, path, body)?)
     }
 }
+impl crate::Transport {
+    /// [`Client::provider_settings`], without blocking a thread.
+    pub async fn provider_settings(&self) -> Result<Snapshot, Error> {
+        self.get_json("/v1/providers/settings").await
+    }
+
+    /// [`Client::put_provider_settings`], without blocking a thread.
+    pub async fn put_provider_settings(
+        &self,
+        revision: &str,
+        config: &Config,
+    ) -> Result<Snapshot, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            revision: &'a str,
+            config: &'a Config,
+        }
+        self.send_json(
+            reqwest::Method::PUT,
+            "/v1/providers/settings",
+            &Body { revision, config },
+        )
+        .await
+    }
+
+    /// [`Client::put_provider_defaults`], without blocking a thread.
+    pub async fn put_provider_defaults(
+        &self,
+        revision: &str,
+        defaults: &Defaults,
+    ) -> Result<Snapshot, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            revision: &'a str,
+            defaults: &'a Defaults,
+        }
+        self.send_json(
+            reqwest::Method::PUT,
+            "/v1/providers/defaults",
+            &Body { revision, defaults },
+        )
+        .await
+    }
+
+    /// [`Client::set_provider_auth`], without blocking a thread.
+    pub async fn set_provider_auth(
+        &self,
+        revision: &str,
+        id: &str,
+        source: AuthSource,
+        key: &str,
+    ) -> Result<Snapshot, Error> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            revision: &'a str,
+            source: AuthSource,
+            key: &'a str,
+        }
+        validate_id(id)?;
+        self.send_json(
+            reqwest::Method::PUT,
+            &format!("/v1/providers/{id}/credentials"),
+            &Body {
+                revision,
+                source,
+                key,
+            },
+        )
+        .await
+    }
+}
+
 fn validate_id(id: &str) -> Result<(), Error> {
     if id.is_empty()
         || !id

@@ -43,6 +43,7 @@ pub(crate) mod journal;
 use journal::{Journal, Rng, Waits};
 
 mod png;
+mod providers;
 
 /// How long a live batch spans: within the 1 to 5 ms of a real stream.
 const BATCH_EVERY: Duration = Duration::from_millis(2);
@@ -97,6 +98,8 @@ struct Shared {
     delivered: Mutex<FxHashMap<SessionKey, Arc<AtomicU64>>>,
     /// Where the commands of each followed session go.
     calls: Mutex<FxHashMap<SessionKey, UnboundedSender<Call>>>,
+    /// The synthetic machines' provider configuration.
+    providers: Mutex<providers::Store>,
 }
 
 /// A command and where to say how it went.
@@ -145,6 +148,7 @@ impl Firehose {
                 paused: AtomicBool::new(false),
                 delivered: Mutex::new(FxHashMap::default()),
                 calls: Mutex::new(FxHashMap::default()),
+                providers: Mutex::new(providers::Store::default()),
             }),
         }
     }
@@ -277,6 +281,16 @@ impl Source for Firehose {
                 providers: Vec::new(),
             })
         })
+    }
+
+    fn providers(
+        &self,
+        machine: Arc<str>,
+        request: crate::providers::ProviderRequest,
+    ) -> BoxFuture<'static, Result<crate::providers::Providers, crate::providers::ProviderError>>
+    {
+        let answer = self.shared.providers.lock().ask(&machine, request);
+        Box::pin(async move { answer })
     }
 
     fn watch(

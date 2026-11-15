@@ -22,6 +22,7 @@ use ev_protocol::{Answer, Decision, Input};
 
 use super::Inner;
 use crate::directory::SessionKey;
+use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::request::{
     Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
 };
@@ -197,6 +198,46 @@ pub(super) async fn models(
         .models()
         .await
         .map_err(|error| RequestError::new(&message(&error)))
+}
+
+/// One question or change for the provider configuration of `machine`'s
+/// server. A refusal says whether it was a conflict of revisions.
+pub(super) async fn providers(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    request: ProviderRequest,
+) -> Result<Providers, ProviderError> {
+    let failed = |error: Error| ProviderError {
+        conflict: error.code() == Some("conflict"),
+        message: message(&error).into(),
+    };
+    let transport = transport_of(&inner, &machine)
+        .await
+        .map_err(|error| ProviderError::new(&error.to_string()))?;
+    let snapshot = match request {
+        ProviderRequest::Read => transport.provider_settings().await,
+        ProviderRequest::Settings { revision, config } => {
+            transport.put_provider_settings(&revision, &config).await
+        }
+        ProviderRequest::Defaults { revision, defaults } => {
+            transport.put_provider_defaults(&revision, &defaults).await
+        }
+        ProviderRequest::Auth {
+            revision,
+            id,
+            source,
+            key,
+        } => {
+            transport
+                .set_provider_auth(&revision, &id, source, &key)
+                .await
+        }
+    }
+    .map_err(failed)?;
+    Ok(Providers {
+        snapshot,
+        local: machine == inner.registry.local_name(),
+    })
 }
 
 /// The transport of `machine`, waiting for discovery to name it when the

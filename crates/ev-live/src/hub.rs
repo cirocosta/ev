@@ -35,6 +35,7 @@ use crate::directory::{
 };
 use crate::file::{FileReadError, SaveError};
 use crate::pace::Pace;
+use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
     self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
@@ -668,6 +669,83 @@ impl Hub {
             }
             done(answer);
         });
+    }
+
+    /// Asks the provider configuration of `machine`'s server and calls
+    /// `done` with it, from a runtime thread. It returns at once.
+    fn ask_providers(
+        &self,
+        machine: &str,
+        request: ProviderRequest,
+        done: impl FnOnce(Result<Arc<Providers>, ProviderError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.providers(machine.into(), request);
+        self.inner
+            .handle
+            .spawn(async move { done(future.await.map(Arc::new)) });
+    }
+
+    /// Reads the provider configuration of `machine`: connections,
+    /// defaults, what is in force, the catalog, and whether this viewer's
+    /// own server is the machine.
+    pub fn provider_settings(
+        &self,
+        machine: &str,
+        done: impl FnOnce(Result<Arc<Providers>, ProviderError>) + Send + 'static,
+    ) {
+        self.ask_providers(machine, ProviderRequest::Read, done);
+    }
+
+    /// Writes connections and defaults over the `revision` the caller
+    /// read; a server that changed since refuses with
+    /// [`ProviderError::conflict`]. Only the machine's own owner may.
+    pub fn put_provider_settings(
+        &self,
+        machine: &str,
+        revision: &str,
+        config: ev_client::provider_settings::Config,
+        done: impl FnOnce(Result<Arc<Providers>, ProviderError>) + Send + 'static,
+    ) {
+        let request = ProviderRequest::Settings {
+            revision: revision.to_owned(),
+            config,
+        };
+        self.ask_providers(machine, request, done);
+    }
+
+    /// Writes only the defaults, which any machine's reader may.
+    pub fn put_provider_defaults(
+        &self,
+        machine: &str,
+        revision: &str,
+        defaults: ev_client::provider_settings::Defaults,
+        done: impl FnOnce(Result<Arc<Providers>, ProviderError>) + Send + 'static,
+    ) {
+        let request = ProviderRequest::Defaults {
+            revision: revision.to_owned(),
+            defaults,
+        };
+        self.ask_providers(machine, request, done);
+    }
+
+    /// Sets the login of the connection `id`. The key goes to the server
+    /// and is not kept here.
+    pub fn set_provider_auth(
+        &self,
+        machine: &str,
+        revision: &str,
+        id: &str,
+        source: ev_client::provider_settings::AuthSource,
+        key: String,
+        done: impl FnOnce(Result<Arc<Providers>, ProviderError>) + Send + 'static,
+    ) {
+        let request = ProviderRequest::Auth {
+            revision: revision.to_owned(),
+            id: id.to_owned(),
+            source,
+            key,
+        };
+        self.ask_providers(machine, request, done);
     }
 
     /// Regenerates the AI title and summary of `session` and calls `done`

@@ -137,6 +137,24 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source lists no models")) })
     }
 
+    /// Asks the provider configuration of `machine`'s server: reads it, or
+    /// writes defaults, connections or a login with the revision the
+    /// caller read. A source with no providers keeps this default, which
+    /// refuses.
+    fn providers(
+        &self,
+        machine: Arc<str>,
+        request: crate::providers::ProviderRequest,
+    ) -> BoxFuture<'static, Result<crate::providers::Providers, crate::providers::ProviderError>>
+    {
+        let _ = (machine, request);
+        Box::pin(async {
+            Err(crate::providers::ProviderError::new(
+                "this source has no providers",
+            ))
+        })
+    }
+
     /// Starts a session on `machine`, or answers the one that `create`'s
     /// id already started, and names it. The directory lists it with its
     /// next listing. A source that starts no sessions keeps this

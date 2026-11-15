@@ -1,0 +1,193 @@
+//! The synthetic machines' provider configuration: a small catalog with
+//! a revision, as a server keeps it, so that a viewer's reads, writes,
+//! conflicts and refusals run against something. `alpha` is the machine
+//! the viewer's own server runs on; the others are remote, where the
+//! connections and logins cannot be managed and the defaults can.
+
+use std::collections::HashMap;
+
+use ev_protocol::providers::{
+    AdapterInfo, Assignment, AuthSource, Config, Connection, Defaults, ProviderInfo, Snapshot,
+};
+
+use crate::providers::{ProviderError, ProviderRequest, Providers};
+
+/// The local machine of the synthetic world.
+const LOCAL: &str = "alpha";
+
+/// One machine's configuration.
+struct Machine {
+    revision: u64,
+    config: Config,
+    /// What each connection's login is.
+    logins: HashMap<String, String>,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let role = |connection: &str, model: &str, enabled, budget| Assignment {
+            connection: connection.into(),
+            model: model.into(),
+            enabled,
+            budget,
+            ..Assignment::default()
+        };
+        let mut defaults = Defaults {
+            work: role("codex", "gpt-5", true, 0),
+            background: role("codex", "gpt-5-mini", true, 20),
+            decisions: role("codex", "", false, 5),
+            realtime: role("codex", "gpt-live-1-codex", true, 0),
+            dictation: role("codex", "", true, 0),
+        };
+        defaults.work.effort = "medium".into();
+        Self {
+            revision: 1,
+            config: Config {
+                connections: vec![
+                    Connection {
+                        id: "codex".into(),
+                        name: "Codex".into(),
+                        adapter: "codex".into(),
+                        ..Connection::default()
+                    },
+                    Connection {
+                        id: "router".into(),
+                        name: "Router".into(),
+                        adapter: "chat".into(),
+                        base_url: "https://router.example/v1".into(),
+                        models: vec!["synthetic".into(), "synthetic-large".into()],
+                    },
+                ],
+                defaults,
+            },
+            logins: HashMap::from([("codex".into(), "auto".into())]),
+        }
+    }
+
+    fn snapshot(&self, manage: bool) -> Snapshot {
+        let providers = self
+            .config
+            .connections
+            .iter()
+            .map(|c| {
+                let source = self.logins.get(&c.id).cloned().unwrap_or_default();
+                ProviderInfo {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    adapter: c.adapter.clone(),
+                    capabilities: ["session", "text", "completion-audit", "realtime"]
+                        .map(String::from)
+                        .to_vec(),
+                    models: if c.models.is_empty() {
+                        vec!["gpt-5".into(), "gpt-5-mini".into()]
+                    } else {
+                        c.models.clone()
+                    },
+                    auth_configured: !source.is_empty(),
+                    auth_source: source,
+                    problem: String::new(),
+                }
+            })
+            .collect();
+        let adapter = |id: &str, name: &str, auth: &str| AdapterInfo {
+            id: id.into(),
+            name: name.into(),
+            capabilities: vec!["session".into(), "text".into()],
+            auth: auth.into(),
+            models: Vec::new(),
+        };
+        Snapshot {
+            revision: format!("r{}", self.revision),
+            config: self.config.clone(),
+            effective: self.config.defaults.clone(),
+            providers,
+            adapters: vec![
+                adapter("codex", "Codex", "login"),
+                adapter("claude", "Claude", "login"),
+                adapter("chat", "Chat API", "key"),
+            ],
+            overrides: Vec::new(),
+            can_manage: manage,
+            can_set_defaults: true,
+        }
+    }
+}
+
+/// The configuration of every machine asked about.
+#[derive(Default)]
+pub(super) struct Store {
+    machines: HashMap<String, Machine>,
+}
+
+fn conflict() -> ProviderError {
+    ProviderError {
+        message: "provider configuration changed; reload and try again".into(),
+        conflict: true,
+    }
+}
+
+impl Store {
+    /// Answers `request` for `machine`.
+    pub(super) fn ask(
+        &mut self,
+        machine: &str,
+        request: ProviderRequest,
+    ) -> Result<Providers, ProviderError> {
+        let local = machine == LOCAL;
+        let state = self
+            .machines
+            .entry(machine.to_owned())
+            .or_insert_with(Machine::new);
+        let current = format!("r{}", state.revision);
+        let owner_only = || ProviderError::new("only the machine's own viewer may change this");
+        match request {
+            ProviderRequest::Read => {}
+            ProviderRequest::Settings { revision, config } => {
+                if !local {
+                    return Err(owner_only());
+                }
+                if revision != current {
+                    return Err(conflict());
+                }
+                state.config = config;
+                state.revision += 1;
+            }
+            ProviderRequest::Defaults {
+                revision, defaults, ..
+            } => {
+                if revision != current {
+                    return Err(conflict());
+                }
+                state.config.defaults = defaults;
+                state.revision += 1;
+            }
+            ProviderRequest::Auth {
+                revision,
+                id,
+                source,
+                key,
+            } => {
+                if !local {
+                    return Err(owner_only());
+                }
+                if revision != current {
+                    return Err(conflict());
+                }
+                let how = match source {
+                    AuthSource::Key if key.is_empty() => {
+                        return Err(ProviderError::new("a key is required"));
+                    }
+                    AuthSource::Key => "key",
+                    AuthSource::Auto => "auto",
+                    AuthSource::LoggedOut => "",
+                };
+                state.logins.insert(id, how.to_owned());
+                state.revision += 1;
+            }
+        }
+        Ok(Providers {
+            snapshot: state.snapshot(local),
+            local,
+        })
+    }
+}

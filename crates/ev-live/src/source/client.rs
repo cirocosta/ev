@@ -239,6 +239,19 @@ impl Source for ClientSource {
         ))
     }
 
+    fn providers(
+        &self,
+        machine: Arc<str>,
+        request: crate::providers::ProviderRequest,
+    ) -> BoxFuture<'static, Result<crate::providers::Providers, crate::providers::ProviderError>>
+    {
+        Box::pin(requests::providers(
+            Arc::clone(&self.inner),
+            machine,
+            request,
+        ))
+    }
+
     fn memory(
         &self,
         machine: Arc<str>,
