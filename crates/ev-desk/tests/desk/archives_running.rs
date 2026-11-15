@@ -100,3 +100,42 @@ fn a_report_of_an_earlier_deletion_is_not_taken_for_the_next_ones() {
     });
     assert_eq!(world.calls(), ["delete newer"]);
 }
+
+#[test]
+fn text_typed_in_a_target_after_confirming_keeps_its_tab_and_is_told() {
+    let (mut rig, world) = world();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    rig.desk().open_archives();
+    rig.settle("the records", |desk| desk.archive_records() == Some(2));
+    rig.pump();
+    click_box(&mut rig, 0);
+    world.hold_requests(true);
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    rig.click_label("Delete permanently");
+    rig.settle("running", |desk| desk.archive_dialog() == Some("running"));
+    // the reader leaves the page, opens a target and types
+    rig.desk().close_archives();
+    let newer = ev_live::SessionKey::new("alpha", "newer");
+    rig.desk().open_session(&newer);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk()
+        .feed()
+        .expect("a tab")
+        .composer
+        .field
+        .set_text("half a thought");
+    world.hold_requests(false);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Session deletion"))
+    });
+    assert_eq!(rig.desk().tabs().len(), 1, "the tab stays");
+    assert_eq!(
+        rig.desk().feed().expect("a tab").composer.field.text(),
+        "half a thought"
+    );
+    let notice = rig.desk().notice().expect("a notice").to_owned();
+    assert!(notice.contains("unsent message"), "{notice}");
+}

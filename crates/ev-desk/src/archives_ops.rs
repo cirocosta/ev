@@ -532,9 +532,20 @@ impl Desk {
         let plan = std::sync::Arc::clone(plan);
         let ticket = deletion.ticket;
         deletion.stage = Stage::Running(std::sync::Arc::clone(&plan));
+        let warned = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                plan.targets.contains(&t.key)
+                    && (!t.data.composer.field.text().is_empty()
+                        || !t.data.composer.attach.is_empty())
+            })
+            .map(|t| t.key.clone())
+            .collect();
         self.deleting = Some(Running {
             ticket,
             plan: std::sync::Arc::clone(&plan),
+            warned,
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         let (steps, step_waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -672,6 +683,7 @@ impl Desk {
         // the sessions that are gone leave the window: their tabs close
         // (with any unsaved text, as the dialog said)
         let page = self.archives.take();
+        let mut kept_open: Vec<String> = Vec::new();
         for key in &report.removed {
             let serials: Vec<u64> = self
                 .file_tabs()
@@ -684,11 +696,33 @@ impl Desk {
             }
             let at = self.tabs.iter().position(|t| t.key == *key);
             if let Some(at) = at {
-                self.close_tab(at);
+                // text typed after the confirmation is not lost: the tab
+                // stays, and the notice says the session is gone
+                if !running.warned.contains(key)
+                    && self.tabs.get(at).is_some_and(|t| {
+                        !t.data.composer.field.text().is_empty()
+                            || !t.data.composer.attach.is_empty()
+                    })
+                {
+                    kept_open.push(key.id.to_string());
+                } else {
+                    self.close_tab(at);
+                }
             }
         }
         self.archives = page;
         let (title, detail, failed) = deletion_words(&plan, report);
+        let (detail, failed) = if kept_open.is_empty() {
+            (detail, failed)
+        } else {
+            (
+                format!(
+                    "{detail}\nDeleted, but its unsent message stays in the open tab: {}. Copy it before closing.",
+                    kept_open.join(", ")
+                ),
+                true,
+            )
+        };
         let page = self.archives.as_mut().filter(|p| {
             p.deletion
                 .as_ref()

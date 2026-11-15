@@ -318,6 +318,10 @@ pub enum Stage {
 pub struct Running {
     pub ticket: u64,
     pub plan: Arc<DeletePlan>,
+    /// The targets whose tab held an unsent message when the reader
+    /// confirmed: the dialog said it would go. Text typed after is not
+    /// covered by that.
+    pub warned: Vec<SessionKey>,
 }
 
 /// A deletion the reader asked for, and the ticket its answers carry.
