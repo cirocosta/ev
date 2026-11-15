@@ -34,8 +34,8 @@ pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{FileReadError, MAX_FILE_BYTES, SaveError, Unsupported};
 pub use firehose::{Firehose, Params};
 pub use hub::{
-    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, NotificationsWatch,
-    Retired, UPLOADS,
+    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub, MemoryWatch,
+    NotificationsWatch, Retired, UPLOADS,
 };
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use projects::{Project, Projects};

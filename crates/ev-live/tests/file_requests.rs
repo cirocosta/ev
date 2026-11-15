@@ -177,3 +177,30 @@ fn an_answer_that_cannot_be_read_after_the_save_was_accepted_is_uncertain() {
     );
     hub.shutdown();
 }
+
+#[test]
+fn a_kept_handle_makes_the_same_requests_as_the_hub() {
+    let (server, hub, key) = rig();
+    server.set_file("s1", "a.txt", "one\n", "v1");
+    let handle = hub.file_requests().clone();
+    let (read_tx, read_rx) = mpsc::channel();
+    handle.read_file(&key, "a.txt", move |answer| {
+        let _ = read_tx.send(answer);
+    });
+    let read = read_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(read.unwrap().version, "v1");
+    let (save_tx, save_rx) = mpsc::channel();
+    let file = FileContent {
+        path: "a.txt".into(),
+        content: "two\n".into(),
+        version: "v1".into(),
+        git_head: None,
+    };
+    handle.save_file(&key, file, move |answer| {
+        let _ = save_tx.send(answer);
+    });
+    let saved = save_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(saved.unwrap().version, "v1+");
+    assert_eq!(server.file("s1", "a.txt").unwrap().0, "two\n");
+    hub.shutdown();
+}

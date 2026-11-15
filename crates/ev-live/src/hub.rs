@@ -1020,6 +1020,15 @@ impl Hub {
         self.files(future, done);
     }
 
+    /// The file requests of this hub as a handle that can be kept and
+    /// cloned, for a worker or an adapter that outlives a borrow of the
+    /// hub: the same bound, the same runtime.
+    pub fn file_requests(&self) -> FileRequests {
+        FileRequests {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
     /// The text of one file of `session`'s workspace (`path` is relative
     /// to it) with the version the server gives it, for a file tab. `done`
     /// runs on a runtime thread with the file (shared, not copied) or the
@@ -1033,11 +1042,7 @@ impl Hub {
         path: &str,
         done: impl FnOnce(Result<Arc<FileContent>, FileReadError>) + Send + 'static,
     ) {
-        let future = self
-            .inner
-            .source
-            .read_file(session.clone(), path.to_owned());
-        self.files(future, done);
+        self.file_requests().read_file(session, path, done);
     }
 
     /// Saves `file.content` as `file.path` of `session`'s workspace if
@@ -1053,8 +1058,7 @@ impl Hub {
         file: FileContent,
         done: impl FnOnce(Result<Arc<FileContent>, SaveError>) + Send + 'static,
     ) {
-        let future = self.inner.source.save_file(session.clone(), file);
-        self.files(future, done);
+        self.file_requests().save_file(session, file, done);
     }
 
     /// Runs a file request under the bound on how many run and wait.
@@ -1063,21 +1067,7 @@ impl Hub {
         future: BoxFuture<'static, Result<T, E>>,
         done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
     ) {
-        let inner = Arc::clone(&self.inner);
-        if inner.files_waiting.fetch_add(1, Ordering::AcqRel) >= FILE_WAITING + FILE_REQUESTS {
-            inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
-            inner.handle.spawn(async move {
-                done(Err(RequestError::new("too many file requests").into()));
-            });
-            return;
-        }
-        self.inner.handle.spawn(async move {
-            let permit = inner.files.acquire().await;
-            let answer = future.await.map(Arc::new);
-            drop(permit);
-            inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
-            done(answer);
-        });
+        run_files(&self.inner, future, done);
     }
 
     /// The path of the file that holds `session`'s journal on its
@@ -1270,6 +1260,64 @@ impl Hub {
             let _ = runtime.block_on(async { tokio::time::timeout(grace, tasks.wait()).await });
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
+    }
+}
+
+/// Runs a file request under the bound on how many run and wait.
+fn run_files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
+    inner: &Arc<Inner>,
+    future: BoxFuture<'static, Result<T, E>>,
+    done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
+) {
+    let inner = Arc::clone(inner);
+    if inner.files_waiting.fetch_add(1, Ordering::AcqRel) >= FILE_WAITING + FILE_REQUESTS {
+        inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+        inner.handle.spawn(async move {
+            done(Err(RequestError::new("too many file requests").into()));
+        });
+        return;
+    }
+    inner.clone().handle.spawn(async move {
+        let permit = inner.files.acquire().await;
+        let answer = future.await.map(Arc::new);
+        drop(permit);
+        inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+        done(answer);
+    });
+}
+
+/// A cloneable handle to the file requests of a [`Hub`]: it keeps the
+/// hub's runtime and bound but not the hub. After [`Hub::shutdown`] its
+/// requests are never answered.
+#[derive(Clone)]
+pub struct FileRequests {
+    inner: Arc<Inner>,
+}
+
+impl FileRequests {
+    /// As [`Hub::read_file`].
+    pub fn read_file(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(Result<Arc<FileContent>, FileReadError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .read_file(session.clone(), path.to_owned());
+        run_files(&self.inner, future, done);
+    }
+
+    /// As [`Hub::save_file`].
+    pub fn save_file(
+        &self,
+        session: &SessionKey,
+        file: FileContent,
+        done: impl FnOnce(Result<Arc<FileContent>, SaveError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.save_file(session.clone(), file);
+        run_files(&self.inner, future, done);
     }
 }
 
