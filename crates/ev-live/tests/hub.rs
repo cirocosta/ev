@@ -282,7 +282,7 @@ fn retired_snapshots_are_freed_by_the_runtime() {
     let (hub, _alive) = probe_hub(1);
     let snap = Arc::new(SessionSnap::connecting("s".into()));
     for _ in 0..1000 {
-        // more than the list holds: the overflow is freed by the caller.
+        // a burst: the runtime frees all of it, none on this thread.
         hub.retire(Arc::clone(&snap));
     }
     wait_for("the runtime to free them", Duration::from_secs(2), || {
