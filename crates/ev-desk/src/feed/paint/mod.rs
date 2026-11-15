@@ -398,12 +398,14 @@ impl<'a, 'b> Canvas<'a, 'b> {
         self.cx.builder.back_at(mark, quads);
     }
 
+    /// The quads of a block's tint: one, or two where a corner is square
+    /// below a rounded one. On the stack: it runs for every prepared block.
     fn block_quads(
         rect: Rect,
         slot: u8,
         radius: f32,
         (top, bottom): (bool, bool),
-    ) -> Vec<Instance> {
+    ) -> impl Iterator<Item = Instance> {
         let quad = |rect: Rect, radius: f32| {
             let instance = Instance::quad(rect, Paint::indexed(slot));
             if radius > 0.0 {
@@ -413,18 +415,19 @@ impl<'a, 'b> Canvas<'a, 'b> {
             }
         };
         let r = radius.min(rect.h / 2.0);
-        match (top, bottom) {
-            (true, true) => vec![quad(rect, radius)],
-            (false, false) => vec![quad(rect, 0.0)],
-            (true, false) => vec![
+        let (first, second) = match (top, bottom) {
+            (true, true) => (quad(rect, radius), None),
+            (false, false) => (quad(rect, 0.0), None),
+            (true, false) => (
                 quad(rect, radius),
-                quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), 0.0),
-            ],
-            (false, true) => vec![
+                Some(quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), 0.0)),
+            ),
+            (false, true) => (
                 quad(rect, radius),
-                quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), 0.0),
-            ],
-        }
+                Some(quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), 0.0)),
+            ),
+        };
+        std::iter::once(first).chain(second)
     }
 
     /// A hairline across `[x, x + w)` at `y`.
