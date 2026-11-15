@@ -22,6 +22,9 @@ use ev_live::{Firehose, Params, SessionKey, Status};
 use ev_ui::surface::Pool;
 use ev_ui::{Context, Driver, NullPresenter, Theme};
 
+/// The blobs a fixture session keeps, or why one cannot be loaded.
+pub type Blobs = Arc<std::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>>;
+
 pub type Rigged = Script<Driver<Desk, NullPresenter>>;
 
 pub const WIDTH: f32 = 1200.0;
@@ -32,6 +35,8 @@ pub struct Rig {
     pub window: WindowId,
     pub firehose: Arc<Firehose>,
     pub pool: Arc<Pool>,
+    /// The image store the window and its renderer share.
+    pub images: ev_draw::image::ImageStore,
     links: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -56,11 +61,17 @@ impl Rig {
         Self::with_setup(setup, firehose)
     }
 
-    pub fn with_setup(setup: Setup, firehose: Arc<Firehose>) -> Rig {
+    pub fn with_setup(mut setup: Setup, firehose: Arc<Firehose>) -> Rig {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
         let atlas = Atlas::default();
-        let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+        // a store of this window alone: tests of one binary run together
+        let images = setup
+            .images
+            .get_or_insert_with(ev_draw::image::ImageStore::new)
+            .clone();
+        let renderer =
+            NullRenderer::new(arena.clone(), heap, atlas.clone()).with_images(images.clone());
         let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
         let pool = Arc::new(Pool::inline(
             Arc::clone(&shaper),
@@ -113,6 +124,7 @@ impl Rig {
             window,
             firehose,
             pool,
+            images,
             links,
         };
         rig.pump();
@@ -364,6 +376,9 @@ pub struct Fixture {
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     /// Events the server records after the replay: `Bus::append` fills it.
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    /// The blobs the session keeps, by reference; a blob not in it yet is
+    /// waited for.
+    pub blobs: Blobs,
 }
 
 impl Fixture {
@@ -380,6 +395,7 @@ impl Fixture {
             hold: Arc::default(),
             stall: Arc::default(),
             later: Arc::default(),
+            blobs: Arc::default(),
         }
     }
 }
@@ -449,6 +465,25 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    fn blob(
+        &self,
+        _session: SessionKey,
+        reference: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<Arc<[u8]>, ev_live::RequestError>> {
+        let blobs = Arc::clone(&self.blobs);
+        Box::pin(async move {
+            for _ in 0..4000 {
+                let held = blobs.lock().expect("blobs").get(&*reference).cloned();
+                match held {
+                    Some(Ok(bytes)) => return Ok(Arc::from(bytes)),
+                    Some(Err(why)) => return Err(ev_live::RequestError::new(&why)),
+                    None => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                }
+            }
+            Err(ev_live::RequestError::new("no such blob"))
+        })
+    }
+
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,
@@ -465,9 +500,26 @@ pub struct Bus {
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
+    pub blobs: Blobs,
 }
 
 impl Bus {
+    /// Makes the session keep `bytes` as blob `reference`.
+    pub fn set_blob(&self, reference: &str, bytes: Vec<u8>) {
+        self.blobs
+            .lock()
+            .expect("blobs")
+            .insert(reference.to_owned(), Ok(bytes));
+    }
+
+    /// Makes a load of blob `reference` fail with `why`.
+    pub fn fail_blob(&self, reference: &str, why: &str) {
+        self.blobs
+            .lock()
+            .expect("blobs")
+            .insert(reference.to_owned(), Err(why.to_owned()));
+    }
+
     /// Has the server record `lines` (one event of JSON each) now.
     pub fn append(&self, lines: &str) {
         let events = lines
@@ -536,6 +588,7 @@ impl Rig {
             commands: Arc::clone(&fixture.commands),
             refusals: Arc::clone(&fixture.refusals),
             later: Arc::clone(&fixture.later),
+            blobs: Arc::clone(&fixture.blobs),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.open = vec![SessionKey::new("alpha", "fixture")];
@@ -550,4 +603,27 @@ impl Rig {
         });
         (rig, bus)
     }
+}
+
+/// A PNG of `width` by `height` pixels: a gradient, so a resize shows.
+pub fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    let data: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| {
+                [
+                    u8::try_from(x * 255 / width).unwrap_or(255),
+                    u8::try_from(y * 255 / height).unwrap_or(255),
+                    90,
+                ]
+            })
+        })
+        .collect();
+    writer.write_image_data(&data).expect("png data");
+    drop(writer);
+    out
 }

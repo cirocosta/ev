@@ -36,10 +36,12 @@ use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
+use crate::pictures::Pictures;
 use crate::theme::Styles;
 
 mod cuts;
 mod finding;
+mod pictures;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
@@ -133,6 +135,7 @@ impl FeedTab {
         hub: &Hub,
         cx: &Context,
         styles: Styles,
+        pictures: &Arc<Pictures>,
         key: &SessionKey,
         restore: &Restore,
         compact: bool,
@@ -160,6 +163,8 @@ impl FeedTab {
         let prepare = Arc::new(FeedPrepare {
             styles,
             shapes: Arc::clone(&cx.shapes),
+            pictures: Arc::clone(pictures),
+            session: key.clone(),
         });
         let mut surface = Surface::new(prepare, &cx.pool);
         surface.set_rows(

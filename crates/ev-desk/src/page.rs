@@ -95,6 +95,7 @@ impl Desk {
                 };
                 status_bar(ui, &self.sidebar.snapshot().machines, &text);
             }
+            self.declare_preview(ui);
         });
     }
 
@@ -486,6 +487,8 @@ impl Desk {
                 cx.request_frame();
             }
         }
+        // last: the preview's layers lie over the surfaces
+        self.paint_preview(cx);
     }
 
     /// Marks the session open in the active tab with a card, as the old

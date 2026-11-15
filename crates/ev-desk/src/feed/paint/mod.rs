@@ -51,13 +51,14 @@ use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Align, Lines, ShapeCache, Shaped, StyleRun, TextStyle};
-use ev_live::RowBody;
+use ev_live::{RowBody, SessionKey};
 use ev_ui::slot;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
 use super::hit::Hit;
 use super::model::FeedRow;
 use super::search::Found;
+use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, size};
 
@@ -143,6 +144,22 @@ pub struct FeedPrepare {
     pub styles: Styles,
     /// Shaped text kept across rows.
     pub shapes: Arc<ShapeCache>,
+    /// Where the pictures of the rows come from.
+    pub pictures: Arc<Pictures>,
+    /// The session whose rows these are: its blobs are fetched by it.
+    pub session: SessionKey,
+}
+
+impl FeedPrepare {
+    /// A painter of `session`'s rows that draws no pictures.
+    pub fn new(styles: Styles, shapes: Arc<ShapeCache>) -> Self {
+        Self {
+            styles,
+            shapes,
+            pictures: Arc::new(Pictures::none()),
+            session: SessionKey::new("", ""),
+        }
+    }
 }
 
 /// Shaped text put in a chunk.
@@ -158,6 +175,9 @@ pub struct Placed {
 pub struct Canvas<'a, 'b> {
     pub st: Styles,
     shapes: &'a ShapeCache,
+    /// Where the pictures come from, and the session they belong to.
+    pub pictures: &'a Pictures,
+    pub session: &'a SessionKey,
     pub cx: &'a mut PrepareCx<'b>,
     pub row: &'a FeedRow,
     /// The left edge of the row's content, with its indentation.
@@ -177,6 +197,8 @@ impl<'a, 'b> Canvas<'a, 'b> {
         Self {
             st: p.styles,
             shapes: &p.shapes,
+            pictures: &p.pictures,
+            session: &p.session,
             cx,
             row,
             left: col_left + indent,

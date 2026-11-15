@@ -31,6 +31,8 @@ pub mod paths;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod persist;
+pub mod pictures;
+pub mod preview;
 pub mod record;
 pub mod sessions;
 pub mod shortcuts;

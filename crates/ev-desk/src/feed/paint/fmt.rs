@@ -42,6 +42,17 @@ pub fn cost(usd: f64) -> String {
     }
 }
 
+/// A size in bytes as the product writes it: `512 B`, `20 KB`, `1.5 MB`.
+#[allow(clippy::cast_precision_loss)] // a display figure
+pub fn bytes(count: u64) -> String {
+    match count {
+        ..1024 => format!("{count} B"),
+        1024..1_048_576 => format!("{} KB", count / 1024),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", count as f64 / 1_048_576.0),
+        _ => format!("{:.1} GB", count as f64 / 1_073_741_824.0),
+    }
+}
+
 /// `n` and its noun in the right number.
 pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -68,5 +79,8 @@ mod tests {
         assert_eq!(cost(0.0123), "$0.0123");
         assert_eq!(cost(3.456), "$3.46");
         assert_eq!(count(1, "line", "lines"), "1 line");
+        assert_eq!(bytes(512), "512 B");
+        assert_eq!(bytes(20_480), "20 KB");
+        assert_eq!(bytes(1_572_864), "1.5 MB");
     }
 }
