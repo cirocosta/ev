@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 #[test]
@@ -1417,4 +1418,154 @@ fn a_refused_upload_fails_with_the_blocking_calls_error() {
         matches!(missing, Error::Refused { status: 404, .. }),
         "{missing}"
     );
+}
+
+#[test]
+fn the_async_memory_calls_put_on_the_wire_what_the_blocking_ones_do() {
+    let fact = r#"{"id":"m1","level":"project","scope":"k","text":"t","pinned":true}"#;
+    let list = r#"{"facts":[{"id":"m1","text":"t"}],"seq":7,"epoch":"e","machine":"alpha"}"#;
+    let versions = r#"{"versions":[{"id":"m1","text":"t","change":"add","seq":3}]}"#;
+    let proposals = r#"{"proposals":[{"id":"p1","kind":"promote","fact":"m1","level":"machine"}]}"#;
+    let replies: Vec<String> = vec![
+        list.into(),
+        list.into(),
+        fact.into(),
+        fact.into(),
+        fact.into(),
+        versions.into(),
+        proposals.into(),
+        String::new(),
+    ];
+    let draft = FactDraft {
+        level: "project".into(),
+        scope: "k".into(),
+        text: "t".into(),
+        pinned: true,
+    };
+    let change = FactChange {
+        text: Some("new".into()),
+        session: "s/1".into(),
+        ..FactChange::default()
+    };
+    let revert = FactChange {
+        revert: Some("2026-10-18T10:00:00Z".parse().unwrap()),
+        reason: "undo".into(),
+        ..FactChange::default()
+    };
+
+    let (client, task) = server(replies.clone());
+    let answers = (
+        client.session_memory("s1").unwrap(),
+        client.memory("project", "github.com/a b").unwrap(),
+        client.add_fact(&draft).unwrap(),
+        client.change_fact("m1", &change).unwrap(),
+        client.change_fact("m1", &revert).unwrap(),
+        client.fact_history("m1", "s1").unwrap(),
+        client.proposals().unwrap(),
+    );
+    client.decide_proposal("p1", true).unwrap();
+    let blocking = task.join().unwrap();
+
+    let (client, task) = server(replies);
+    let transport = client.transport().unwrap();
+    let async_answers = block_on(async {
+        (
+            transport.session_memory("s1").await.unwrap(),
+            transport.memory("project", "github.com/a b").await.unwrap(),
+            transport.add_fact(&draft).await.unwrap(),
+            transport.change_fact("m1", &change).await.unwrap(),
+            transport.change_fact("m1", &revert).await.unwrap(),
+            transport.fact_history("m1", "s1").await.unwrap(),
+            transport.proposals().await.unwrap(),
+        )
+    });
+    block_on(transport.decide_proposal("p1", true)).unwrap();
+    let asynchronous = task.join().unwrap();
+
+    assert_eq!(asynchronous, blocking, "the same requests and bodies");
+    assert_eq!(async_answers, answers);
+    let heads: Vec<_> = asynchronous
+        .iter()
+        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "GET /v1/memory/facts?session=s1&all=1",
+            "GET /v1/memory/facts?level=project&scope=github.com%2Fa%20b",
+            "POST /v1/memory/facts",
+            "PATCH /v1/memory/facts/m1",
+            "POST /v1/memory/facts/m1/revert",
+            "GET /v1/memory/facts/m1/history?session=s1",
+            "GET /v1/memory/proposals",
+            "PUT /v1/memory/proposals/p1/decision",
+        ]
+    );
+    assert_eq!(
+        asynchronous[2].1,
+        serde_json::json!({"level":"project","scope":"k","text":"t","pinned":true})
+    );
+    assert_eq!(
+        asynchronous[3].1,
+        serde_json::json!({"text":"new","session":"s/1"})
+    );
+    assert_eq!(
+        asynchronous[4].1,
+        serde_json::json!({"to":"2026-10-18T10:00:00Z","reason":"undo"})
+    );
+    assert_eq!(asynchronous[7].1, serde_json::json!({"accept":true}));
+    assert_eq!(async_answers.0.seq, 7);
+    assert_eq!(async_answers.5[0].change, "add");
+}
+
+#[test]
+fn the_async_memory_watch_reads_versions_as_the_blocking_watch_does() {
+    // two lines in one chunk, a line cut across the wire by the server's
+    // reply being one body, a line that is not a version, and a ping.
+    let lines = concat!(
+        r#"{"id":"m1","text":"a","change":"add","seq":4}"#,
+        "\n",
+        "not json\n",
+        r#"{"seq":0}"#,
+        "\n",
+        r#"{"id":"m2","text":"b","change":"add","seq":5}"#,
+        "\n"
+    );
+    let (client, task) = server(vec![lines.into()]);
+    let mut blocking = Vec::new();
+    let ended = client.watch_memory(3, |v| {
+        blocking.push((v.seq, v.fact.id));
+        ControlFlow::Continue(())
+    });
+    assert!(ended.is_err(), "the stream ended");
+    let seen = task.join().unwrap();
+
+    let (client, task) = server(vec![lines.into()]);
+    let transport = client.transport().unwrap();
+    let mut asynchronous = Vec::new();
+    let ended = block_on(transport.watch_memory(3, |v| {
+        asynchronous.push((v.seq, v.fact.id));
+        ControlFlow::Continue(())
+    }));
+    let async_seen = task.join().unwrap();
+    assert_eq!(asynchronous, blocking);
+    assert_eq!(
+        asynchronous,
+        [(4, "m1".into()), (0, String::new()), (5, "m2".into())]
+    );
+    assert_eq!(ended.unwrap_err().to_string(), "the memory watch ended");
+    assert_eq!(async_seen[0].0, seen[0].0);
+    assert_eq!(async_seen[0].0, "GET /v1/memory/watch?after=3 HTTP/1.1\r\n");
+
+    // the handler can stop it.
+    let (client, task) = server(vec![lines.into()]);
+    let transport = client.transport().unwrap();
+    let mut count = 0;
+    block_on(transport.watch_memory(0, |_| {
+        count += 1;
+        ControlFlow::Break(())
+    }))
+    .unwrap();
+    task.join().unwrap();
+    assert_eq!(count, 1);
 }

@@ -7,7 +7,8 @@ use std::ops::ControlFlow;
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, decode, ended, escape};
+use crate::raw_follow::{network_error, timeout_error};
+use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, decode, ended, escape, refusal};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -186,6 +187,139 @@ impl Client {
             }
         }
         Err(ended("memory watch"))
+    }
+}
+
+impl Transport {
+    /// Calls `handle` with each machine or project version the store
+    /// writes after `after`, until `handle` breaks or the connection
+    /// ends, as [`Client::watch_memory`] does: the same route, and a
+    /// version with `seq` 0 for the `ready` frame that ends the replay
+    /// and for the keep-alives. The head must come within the usual
+    /// timeout and a line within the stream's silence limit (45 s).
+    pub async fn watch_memory(
+        &self,
+        after: u64,
+        mut handle: impl FnMut(Version) -> ControlFlow<()> + Send,
+    ) -> Result<(), Error> {
+        let path = format!("/v1/memory/watch?after={after}");
+        let request = self.request(reqwest::Method::GET, &path);
+        let mut response = tokio::time::timeout(HEAD_TIMEOUT, request.send())
+            .await
+            .map_err(|_| timeout_error())?
+            .map_err(network_error)?;
+        if response.status().as_u16() != 200 {
+            let status = response.status().as_u16();
+            let body = response.bytes().await.map_err(network_error)?;
+            return Err(refusal(status, &body[..body.len().min(64 << 10)]));
+        }
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(SILENCE, response.chunk())
+                .await
+                .map_err(|_| timeout_error())?
+                .map_err(network_error)?;
+            let Some(chunk) = chunk else {
+                return Err(ended("memory watch"));
+            };
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let Ok(version) = serde_json::from_slice::<Version>(&line) else {
+                    continue;
+                };
+                if handle(version).is_break() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// The facts a session sees, as [`Client::session_memory`] lists
+    /// them.
+    pub async fn session_memory(&self, session: &str) -> Result<MemoryList, Error> {
+        self.get_json(&format!("/v1/memory/facts?session={session}&all=1"))
+            .await
+    }
+
+    /// The facts of the machine, or of a project by key, as
+    /// [`Client::memory`] lists them.
+    pub async fn memory(&self, level: &str, scope: &str) -> Result<MemoryList, Error> {
+        let scope = escape(scope);
+        self.get_json(&format!("/v1/memory/facts?level={level}&scope={scope}"))
+            .await
+    }
+
+    /// Adds a fact as a person, once, as [`Client::add_fact`] does.
+    pub async fn add_fact(&self, draft: &FactDraft) -> Result<Fact, Error> {
+        self.send_json(reqwest::Method::POST, "/v1/memory/facts", draft)
+            .await
+    }
+
+    /// Changes a fact as a person and answers it as it is now, once, as
+    /// [`Client::change_fact`] does: a change with `revert` returns the
+    /// fact to that version instead, keeping only `session` and `reason`.
+    pub async fn change_fact(&self, id: &str, change: &FactChange) -> Result<Fact, Error> {
+        #[derive(Serialize)]
+        struct Revert<'a> {
+            to: Time,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            session: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            reason: &'a str,
+        }
+        let path = format!("/v1/memory/facts/{id}");
+        if let Some(to) = change.revert {
+            let revert = Revert {
+                to,
+                session: &change.session,
+                reason: &change.reason,
+            };
+            return self
+                .send_json(reqwest::Method::POST, &format!("{path}/revert"), &revert)
+                .await;
+        }
+        self.send_json(reqwest::Method::PATCH, &path, change).await
+    }
+
+    /// Every version of a fact, oldest first, as [`Client::fact_history`]
+    /// lists them.
+    pub async fn fact_history(&self, id: &str, session: &str) -> Result<Vec<Version>, Error> {
+        #[derive(Deserialize)]
+        struct History {
+            #[serde(default)]
+            versions: Vec<Version>,
+        }
+        let history: History = self
+            .get_json(&format!("/v1/memory/facts/{id}/history?session={session}"))
+            .await?;
+        Ok(history.versions)
+    }
+
+    /// The open proposals of consolidation.
+    pub async fn proposals(&self) -> Result<Vec<Proposal>, Error> {
+        #[derive(Deserialize)]
+        struct Proposals {
+            #[serde(default)]
+            proposals: Vec<Proposal>,
+        }
+        let list: Proposals = self.get_json("/v1/memory/proposals").await?;
+        Ok(list.proposals)
+    }
+
+    /// Accepts or rejects a proposal, once, as
+    /// [`Client::decide_proposal`] does.
+    pub async fn decide_proposal(&self, id: &str, accept: bool) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Body {
+            accept: bool,
+        }
+        self.send_unit(
+            reqwest::Method::PUT,
+            &format!("/v1/memory/proposals/{id}/decision"),
+            &Body { accept },
+        )
+        .await
     }
 }
 
