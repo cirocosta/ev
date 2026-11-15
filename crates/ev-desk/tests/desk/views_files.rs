@@ -2,7 +2,7 @@
 //! identified by its machine and root, that costs nothing while it is not
 //! on screen.
 
-mod common;
+use crate::common;
 
 use common::views::tree_node;
 use common::{Bus, Rig, journal_titled};

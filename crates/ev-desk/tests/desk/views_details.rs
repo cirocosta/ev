@@ -1,7 +1,7 @@
 //! The Details view: a tab of the strip with the session's facts and
 //! sections in a centered column, bound to its conversation.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 use ev_desk::views::Body;

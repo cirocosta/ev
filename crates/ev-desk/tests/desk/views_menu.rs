@@ -1,6 +1,6 @@
 //! The view menu: the strip's "+" lists the views a session can open.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 
