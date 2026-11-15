@@ -182,12 +182,16 @@ impl Desk {
         };
         if line > 0
             && let Some(tab) = self.file_tabs.get_mut(serial)
-            && *tab.host.phase() == Phase::Ready
         {
-            tab.host
-                .editor_mut()
-                .document_mut()
-                .goto_line(line as usize);
+            if *tab.host.phase() == Phase::Ready {
+                tab.host
+                    .editor_mut()
+                    .document_mut()
+                    .goto_line(line as usize);
+            } else {
+                // still loading: the newer request names where it opens
+                tab.host.set_line(line as usize);
+            }
         }
         self.show_file(serial);
     }
