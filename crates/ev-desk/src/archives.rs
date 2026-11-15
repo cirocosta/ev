@@ -348,6 +348,9 @@ pub struct Library {
     pub deletion: Option<Deletion>,
     pub banner: Option<Banner>,
     pub texts: Texts,
+    /// For the showcase: records to check, and whether to ask to delete
+    /// them, once the snapshot lists some.
+    pub pose: Option<(usize, bool)>,
     /// The keyboard is on the list: Up and Down move the selection.
     pub list_focus: bool,
     next_ticket: u64,
@@ -388,6 +391,7 @@ impl Library {
             deletion: None,
             banner: None,
             texts: Texts::default(),
+            pose: None,
             list_focus: false,
             next_ticket: 0,
         }

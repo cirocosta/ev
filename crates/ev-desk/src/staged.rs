@@ -1027,3 +1027,86 @@ pub fn refs() -> (Staged, SessionKey) {
         SessionStatus::Idle,
     )
 }
+
+/// The archive world: a session that is not archived, and the records of
+/// the library in each state: reviewed with a summary and labels,
+/// reviewed with its workspace cleanup pending, and not reviewed.
+pub fn archived() -> Staged {
+    let now = crate::showcase::NOW_MS;
+    let day = 86_400_000;
+    let line = |reviewed: bool, pending: bool, text: &str, labels: &[&str], repo: &str| {
+        Some(Arc::new(ev_live::Extra {
+            archive: Some(Arc::new(ev_live::ArchiveLine {
+                reviewed,
+                cleanup_pending: pending,
+                workspace_removed: reviewed && !pending,
+                summary: text.into(),
+                labels: labels.iter().map(|l| Arc::<str>::from(*l)).collect(),
+                repo: repo.into(),
+                ..ev_live::ArchiveLine::default()
+            })),
+            ..ev_live::Extra::default()
+        }))
+    };
+    let record = |id: &str, title: &str, age: i64, extra| {
+        let mut s = summary("alpha", id, title, SessionStatus::Closed, now - age);
+        s.extra = extra;
+        s
+    };
+    let sessions = vec![
+        summary(
+            "alpha",
+            "a0000001",
+            "Fix the flaky scheduler test",
+            SessionStatus::Running,
+            now - 30_000,
+        ),
+        record(
+            "r0000001",
+            "Make concurrent requests idempotent",
+            day,
+            line(
+                true,
+                false,
+                "Concurrent requests with the same key now return the first response. \
+                 The retry middleware no longer replays a request that already reached \
+                 the server, and the regression suite covers cancellation mid-flight.",
+                &["reliability", "networking"],
+                "github.com/acme/atlas",
+            ),
+        ),
+        record(
+            "r0000002",
+            "Speed up the CI build",
+            2 * day,
+            line(
+                true,
+                true,
+                "Caching the toolchain halves the build.",
+                &["ci"],
+                "github.com/acme/atlas",
+            ),
+        ),
+        record("r0000003", "Explore the profiler output", 3 * day, None),
+        record(
+            "r0000004",
+            "Write the release notes",
+            9 * day,
+            line(
+                true,
+                false,
+                "The notes list the three breaking changes first.",
+                &["docs"],
+                "github.com/acme/atlas",
+            ),
+        ),
+        record("r0000005", "Which database for the queue?", 20 * day, None),
+    ];
+    Staged::new(
+        vec![DirectoryUpdate::Listing {
+            machine: "alpha".into(),
+            sessions,
+        }],
+        HashMap::new(),
+    )
+}

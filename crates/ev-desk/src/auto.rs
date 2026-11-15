@@ -94,6 +94,8 @@ enum Staging {
     Closed,
     /// A session that waits for the answers to two questions.
     Asking,
+    /// A session in work and the records of the Archives page.
+    Archived,
     /// A turn whose prompt changed while it ran.
     Prompted,
     /// A finished turn of reads, edits and a command.
@@ -156,6 +158,7 @@ impl World {
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
                 Staging::Planning => one(crate::staged::planning(), idle),
+                Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
                 Staging::Inbox => {
                     let staged =
                         crate::staged::roster().with_notifications(crate::staged::notifications());
@@ -200,6 +203,11 @@ const STILL: World = World {
 /// The roster, with notifications in the inbox.
 const INBOX: World = World {
     staged: Staging::Inbox,
+    ..ROSTER
+};
+/// The records of the Archives page.
+const ARCHIVED: World = World {
+    staged: Staging::Archived,
     ..ROSTER
 };
 /// The roster, with an empty inbox.
@@ -486,6 +494,12 @@ enum Pose {
     /// Settings > Providers on a chat connection, with the API key field
     /// in one of its states (a fake key only).
     SettingsKey(KeyShot),
+    /// The Archives page.
+    Archives,
+    /// The Archives page with three records checked.
+    ArchivesChecked,
+    /// The Archives page with its delete dialog over three records.
+    ArchivesDelete,
     /// The long last prompt opened.
     PromptOpen,
     /// From the top: the turn header's Prompt control, an older answer
@@ -706,7 +720,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 163] = [
+static SHOTS: [Shot; 167] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1164,6 +1178,20 @@ static SHOTS: [Shot; 163] = [
         true,
         Pose::SettingsKey(KeyShot::Saved),
     ),
+    shot("140-archives-light", ARCHIVED, false, Pose::Archives),
+    shot("141-archives-dark", ARCHIVED, true, Pose::Archives),
+    shot(
+        "142-archives-checked-light",
+        ARCHIVED,
+        false,
+        Pose::ArchivesChecked,
+    ),
+    shot(
+        "143-archives-delete-light",
+        ARCHIVED,
+        false,
+        Pose::ArchivesDelete,
+    ),
     sized(
         "195-home-empty-light",
         CALM,
@@ -1363,6 +1391,14 @@ impl Auto {
             || desk.sidebar().view().layout().is_some_and(|l| {
                 !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
             });
+        if matches!(
+            pose,
+            Some(Pose::Archives | Pose::ArchivesChecked | Pose::ArchivesDelete)
+        ) {
+            // the pose opens the page: the world is ready when it lists
+            // sessions the page can show
+            return sidebar_ok && desk.sidebar().snapshot().total > 0;
+        }
         if desk.settings_open() || desk.tabs().is_empty() {
             return sidebar_ok;
         }
@@ -1837,6 +1873,15 @@ impl Auto {
             Pose::SettingsTab(tab, recording) => desk.pose_settings(tab, recording),
             Pose::Buttons => desk.set_buttons_gallery(true),
             Pose::SettingsKey(shot) => desk.pose_settings_key(shot),
+            Pose::Archives => desk.open_archives(),
+            Pose::ArchivesChecked => {
+                desk.open_archives();
+                desk.archive_pose(3, false);
+            }
+            Pose::ArchivesDelete => {
+                desk.open_archives();
+                desk.archive_pose(3, true);
+            }
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {

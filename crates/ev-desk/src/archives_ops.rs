@@ -111,19 +111,33 @@ impl Desk {
         }
     }
 
-    /// For the showcase: checks the first `n` records, and asks to
-    /// delete them when `delete`.
+    /// For the showcase: checks the first `n` records once the page
+    /// lists some, and asks to delete them when `delete`.
     pub fn archive_pose(&mut self, n: usize, delete: bool) {
         if let Some(page) = &mut self.archives {
-            for at in 0..n {
-                if let Some(key) = page.record(at).map(|r| r.summary.key.clone()) {
-                    page.checked.check(&key);
-                }
+            page.pose = Some((n, delete));
+        }
+    }
+
+    /// Does what `archive_pose` asked, once the snapshot lists records.
+    fn archive_posed(&mut self) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        if page.snap.rows.is_empty() {
+            return;
+        }
+        let Some((n, delete)) = page.pose.take() else {
+            return;
+        };
+        for at in 0..n {
+            if let Some(key) = page.record(at).map(|r| r.summary.key.clone()) {
+                page.checked.check(&key);
             }
-            let selection = page.checked.selection();
-            if delete {
-                self.begin_delete(selection);
-            }
+        }
+        let selection = page.checked.selection();
+        if delete {
+            self.begin_delete(selection);
         }
     }
 
@@ -251,6 +265,10 @@ impl Desk {
             let next = slot.load();
             page.apply(next, generation, self.wiring.hub());
         }
+        self.archive_posed();
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
         // the search the data plane was asked for follows the field
         if page.search.text() != page.asked {
             page.search.text().clone_into(&mut page.asked);
