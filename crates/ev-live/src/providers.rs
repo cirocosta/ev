@@ -87,6 +87,10 @@ pub struct ProviderError {
     /// left, or the answer could not be read. The change may have been
     /// made; nothing says it was not. The reader reloads to see.
     pub uncertain: bool,
+    /// The server's error code (`conflict`, ...), empty when the failure
+    /// carries none. A caller that must not show the server's free text
+    /// (it could echo a secret) shows this instead.
+    pub code: Arc<str>,
 }
 
 impl ProviderError {
@@ -97,6 +101,15 @@ impl ProviderError {
             message: message.into(),
             conflict: false,
             uncertain: false,
+            code: "".into(),
+        }
+    }
+
+    /// A refusal that carries the server's `code`.
+    pub fn coded(message: &str, code: &str) -> Self {
+        Self {
+            code: code.into(),
+            ..Self::new(message)
         }
     }
 
@@ -106,6 +119,7 @@ impl ProviderError {
             message: message.into(),
             conflict: false,
             uncertain: true,
+            code: "".into(),
         }
     }
 }

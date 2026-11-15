@@ -136,6 +136,7 @@ fn conflict() -> ProviderError {
         message: "provider configuration changed; reload and try again".into(),
         conflict: true,
         uncertain: false,
+        code: "conflict".into(),
     }
 }
 
@@ -190,7 +191,10 @@ impl Store {
                 if matches!(source, AuthSource::Key) {
                     self.keys.push(key.clone());
                     if let Some(message) = &self.refuse_keys {
-                        return Err(ProviderError::new(&message.replace("{key}", &key)));
+                        let echoed = message
+                            .replace("{key}", &key)
+                            .replace("{rev}", &key.chars().rev().collect::<String>());
+                        return Err(ProviderError::coded(&echoed, "invalid_key"));
                     }
                 }
                 let how = match source {

@@ -294,6 +294,7 @@ fn provider_error(error: &Error, write: bool) -> ProviderError {
     ProviderError {
         conflict: error.code() == Some("conflict"),
         uncertain,
+        code: error.code().unwrap_or_default().into(),
         message: message(error).into(),
     }
 }
