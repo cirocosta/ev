@@ -280,6 +280,29 @@ fn a_close_is_in_flight_until_the_server_answers() {
 }
 
 #[test]
+fn a_terminal_being_closed_publishes_no_output_until_the_server_answers() {
+    let rig = rig();
+    let handle = rig.live();
+    type_str(&handle, "burst");
+    enter(&handle);
+    rig.source.hold_closes(true);
+    handle.close().unwrap();
+    wait_for("closing", || handle.slot().load().closing);
+    let (published, sent) = (
+        handle.slot().generation(),
+        rig.source.states_sent(handle.id()),
+    );
+    // the shell goes on printing; none of it is published (a closed
+    // `yes` would wake the window until the server answers)
+    wait_for("the shell printed on", || {
+        rig.source.states_sent(handle.id()) > sent + 20
+    });
+    assert_eq!(handle.slot().generation(), published);
+    rig.source.hold_closes(false);
+    wait_for("the answer", || !handle.slot().load().closing);
+}
+
+#[test]
 fn one_transient_close_failure_is_retried() {
     let rig = rig();
     let handle = rig.live();

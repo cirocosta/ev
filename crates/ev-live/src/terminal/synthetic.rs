@@ -122,6 +122,14 @@ impl SyntheticTerminals {
         self.world.lock().attach_failures.extend(failures);
     }
 
+    /// How many states terminal `id`'s shell has sent to its viewers: a
+    /// barrier for tests of what the viewer does not publish.
+    pub fn states_sent(&self, id: &str) -> usize {
+        self.world.lock().shells.get(id).map_or(0, |shell| {
+            shell.sent.load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
     /// Drops the open attachments of terminal `id` with `reason`, as a
     /// lost connection does. The shell stays.
     pub fn drop_connection(&self, id: &str, reason: &str) {
@@ -183,6 +191,8 @@ struct Shell {
     control: mpsc::UnboundedSender<Control>,
     inbox: tokio::sync::Mutex<mpsc::UnboundedReceiver<Control>>,
     exited: Mutex<Option<Ended>>,
+    /// States sent to viewers, for `states_sent`.
+    sent: std::sync::atomic::AtomicUsize,
 }
 
 fn session_dir(_session: &SessionKey) -> String {
@@ -215,6 +225,7 @@ impl TerminalSource for SyntheticTerminals {
                 control,
                 inbox: tokio::sync::Mutex::new(inbox),
                 exited: Mutex::new(None),
+                sent: std::sync::atomic::AtomicUsize::new(0),
             });
             w.shells.insert(id, shell);
             Ok(Info { cwd, exited: false })
@@ -370,6 +381,9 @@ async fn drive(
             if frames.send(Ok(Frame::State(state))).await.is_err() {
                 return;
             }
+            shell
+                .sent
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // a burst goes on at once; a prompt waits for input
             let burst = shell.engine.lock().program == Program::Burst;
             if burst {

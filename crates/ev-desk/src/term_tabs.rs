@@ -296,6 +296,8 @@ impl TermTabs {
         if self.shown == Some(serial) {
             self.shown = None;
         }
+        // the answer of the close wakes the window; the data plane stops
+        // publishing the output of a terminal while its close is in flight
         tab.handle.slot().watch(true);
         self.closing.push(tab);
     }
@@ -322,7 +324,12 @@ impl TermTabs {
     /// other: a hidden terminal costs the window nothing.
     pub fn sync_watches(&self) {
         for tab in &self.list {
-            tab.handle.slot().watch(self.shown == Some(tab.serial));
+            // `Slot::watch(true)` wakes the window each time: only a change
+            // is told, or an idle shown terminal wakes it every frame
+            let want = self.shown == Some(tab.serial);
+            if tab.handle.slot().is_watched() != want {
+                tab.handle.slot().watch(want);
+            }
         }
     }
 

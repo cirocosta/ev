@@ -561,7 +561,12 @@ impl Task {
         }
         // the state brings the size the server holds; the view's size wins
         self.sync_size();
-        self.touch(first);
+        // a terminal being closed is gone from the window: what it prints
+        // meanwhile is not published, or a closed `yes` would drive frames
+        // until the server answers. The snapshot after the answer has it.
+        if self.close.is_none() {
+            self.touch(first);
+        }
     }
 
     fn send_internal(&self, input: WireInput) -> Result<(), String> {
