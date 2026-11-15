@@ -312,6 +312,10 @@ impl Agg {
             elapsed_ms,
             started,
             running: self.live > 0,
+            // the product folds every group while Compact is on, whatever
+            // runs or streams, and opens every group while it is off.
+            compact_on: Fold::Closed,
+            compact_off: Fold::Open,
         }
     }
 }
@@ -327,15 +331,4 @@ fn bounded(list: &[String]) -> String {
         .filter_map(|part| part.split_once(' ')?.0.parse::<usize>().ok())
         .sum();
     format!("{} · {} · {other} other calls", list[0], list[1])
-}
-
-/// The fold default of a group: open while any item runs or while the
-/// turn has not moved on, closed once the run is complete and something
-/// followed it.
-pub fn default_fold(live: bool, moved_on: bool) -> Fold {
-    if live || !moved_on {
-        Fold::Open
-    } else {
-        Fold::Closed
-    }
 }

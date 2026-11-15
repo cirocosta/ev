@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use ev_protocol::{Item, Turn};
 
-use super::groups::{Agg, CALL, Contrib, default_fold};
+use super::groups::{Agg, CALL, Contrib};
 use super::items::Class;
 use super::model::{Fold, Row, RowBody};
 use super::{Piece, RowId};
@@ -163,7 +163,6 @@ pub(super) fn materialize(
 
 /// The head of group `g`, and its fold default.
 pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, Fold) {
-    let items = turn.items.len();
     let group = &st.groups[g];
     let call_at = |at: u32| match turn.items.get(at as usize) {
         Some(Item::Tool(tool)) => Some(tool),
@@ -190,8 +189,7 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
         (Some(a), Some(b)) => Some((b - a).num_milliseconds().max(0).cast_unsigned()),
         _ => None,
     };
-    let moved_on = turn.end.is_some() || (group.last as usize + 1) < items;
-    let fold = default_fold(group.agg.live > 0, moved_on);
     let body = RowBody::Group(group.agg.head(preview, started, elapsed));
-    (body, fold)
+    // the row's own default is the one for Compact off; see `GroupHead`.
+    (body, Fold::Open)
 }

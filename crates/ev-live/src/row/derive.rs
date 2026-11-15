@@ -308,8 +308,6 @@ impl Deriver<'_> {
         }
     }
 
-    /// The turn just ended: its last run has moved on, and its plan
-    /// folds.
     /// Derives entry `entry` again from scratch, in place of its old rows
     /// (the entry at this index is of another kind than the one derived).
     fn replace_entry(&mut self, entry: usize) {
