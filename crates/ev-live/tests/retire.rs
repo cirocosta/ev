@@ -39,7 +39,7 @@ fn runtime_freed(hub: &Hub, count: u64) -> RetireStats {
 fn a_stalled_runtime_queues_to_the_bound_then_the_caller_frees_and_all_drains() {
     let hub = hub();
     let snap = Arc::new(SessionSnap::connecting("s".into()));
-    let extra = 5;
+    let extra: u64 = 5;
     let stall = hub.stall_retirement();
 
     // as many as the list holds: all of them wait for the runtime.
@@ -56,12 +56,12 @@ fn a_stalled_runtime_queues_to_the_bound_then_the_caller_frees_and_all_drains() 
         hub.retire(Arc::clone(&snap));
     }
     let stats = hub.retire_stats();
-    assert_eq!(stats.caller_frees, extra as u64);
+    assert_eq!(stats.caller_frees, extra);
     assert_eq!(stats.peak_backlog, RETIRE_BACKLOG);
 
     // the runtime comes back and takes everything that was queued.
     drop(stall);
     let stats = runtime_freed(&hub, RETIRE_BACKLOG as u64);
-    assert_eq!(stats.caller_frees, extra as u64);
+    assert_eq!(stats.caller_frees, extra);
     assert_eq!(Arc::strong_count(&snap), 1);
 }
