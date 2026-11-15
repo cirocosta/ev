@@ -1924,6 +1924,7 @@ dependencies = [
  "chrono",
  "ev-client",
  "ev-gauge",
+ "ev-live",
  "ev-protocol",
  "futures-util",
  "parking_lot",

@@ -243,6 +243,7 @@ pub struct Search {
     /// Where the reader was when search began.
     saved: Anchor,
     /// Rows the UI thread read for the search.
+    #[cfg(feature = "probe")]
     ui_rows: u64,
     /// The snapshot changed since the last scan began.
     stale: bool,
@@ -273,6 +274,7 @@ impl Search {
             editing: true,
             focus: true,
             saved,
+            #[cfg(feature = "probe")]
             ui_rows: 0,
             stale: false,
             count: String::new(),
@@ -397,14 +399,21 @@ impl Search {
     }
 
     /// Rows the UI thread read for the search.
+    #[cfg(feature = "probe")]
     pub fn ui_rows(&self) -> u64 {
         self.ui_rows
     }
 
     /// Counts rows the UI thread read.
+    #[cfg(feature = "probe")]
     pub fn touched(&mut self, rows: usize) {
         self.ui_rows += rows as u64;
     }
+
+    /// Counts rows the UI thread read: nothing without the `probe`
+    /// feature.
+    #[cfg(not(feature = "probe"))]
+    pub fn touched(&mut self, _rows: usize) {}
 
     /// The matches of the newest scan.
     pub fn set(&self) -> &Arc<MatchSet> {

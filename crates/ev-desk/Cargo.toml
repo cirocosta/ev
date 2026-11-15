@@ -10,9 +10,10 @@ doctest = false
 
 [features]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
-perf = ["ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
-# counters that only tests read, on paths that run per frame or per
-# event; the crate's own tests enable it through the dev-dependency below.
+perf = ["probe", "ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
+# counters that tests and the perf cases read, on paths that run per
+# frame or per item: row fetches, items built, rows the search touched.
+# The crate's own tests enable it through the dev-dependency below.
 probe = []
 
 [dependencies]
