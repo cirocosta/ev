@@ -1,0 +1,177 @@
+//! The file adapter of the document host: a workspace file of a session,
+//! read and saved through the data plane's file requests, which run on
+//! the hub's runtime and answer a thread that is not the UI's.
+//!
+//! The words are the old viewer's: a file that is not text or too large
+//! says what the server said (`Could not open {path}: ...`), and a refused
+//! save keeps the draft and names the code
+//! (`144c5067:crates/ev-view/src/session/files.rs`, `file_save_failed`).
+
+use std::sync::Arc;
+
+use ev_live::{FileContent, FileReadError, FileRequests, SaveError, SessionKey};
+
+use crate::document::{Adapter, Answer, LoadFailure, Loaded, Port, SaveFailure};
+
+/// A file of the workspace of `session`, by its path relative to it.
+pub struct FileAdapter {
+    files: FileRequests,
+    session: SessionKey,
+    path: String,
+}
+
+impl FileAdapter {
+    /// An adapter of `path` in the workspace of `session`.
+    pub fn new(files: FileRequests, session: SessionKey, path: &str) -> Self {
+        Self {
+            files,
+            session,
+            path: path.to_owned(),
+        }
+    }
+
+    /// The session whose workspace the file is in.
+    pub fn session(&self) -> &SessionKey {
+        &self.session
+    }
+}
+
+impl Adapter for FileAdapter {
+    fn name(&self) -> &str {
+        &self.path
+    }
+
+    fn load(&mut self, port: Port) {
+        self.files
+            .read_file(&self.session, &self.path, move |answer| {
+                port.send(Answer::Loaded(loaded(answer)));
+            });
+    }
+
+    fn save(&mut self, port: Port, text: String, version: Option<String>) {
+        let file = FileContent {
+            path: self.path.clone(),
+            content: text,
+            version: version.unwrap_or_default(),
+            git_head: None,
+        };
+        self.files.save_file(&self.session, file, move |answer| {
+            port.send(Answer::Saved(saved(answer)));
+        });
+    }
+}
+
+fn snapshot(file: &FileContent) -> Loaded {
+    Loaded {
+        text: file.content.clone(),
+        version: Some(file.version.clone()),
+        head: file.git_head.clone(),
+    }
+}
+
+/// What a read's answer means to the host.
+pub fn loaded(answer: Result<Arc<FileContent>, FileReadError>) -> Result<Loaded, LoadFailure> {
+    match answer {
+        Ok(file) => Ok(snapshot(&file)),
+        Err(FileReadError::Unsupported { message, .. }) => {
+            Err(LoadFailure::Unsupported(message.to_string()))
+        }
+        Err(other) => Err(LoadFailure::Failed(other.to_string())),
+    }
+}
+
+/// What a save's answer means to the host.
+pub fn saved(answer: Result<Arc<FileContent>, SaveError>) -> Result<Option<String>, SaveFailure> {
+    match answer {
+        Ok(file) => Ok(Some(file.version.clone())),
+        Err(SaveError::Conflict { server }) => Err(SaveFailure::Conflict {
+            now: server.as_deref().map(snapshot),
+        }),
+        Err(SaveError::NotController) => Err(SaveFailure::Control),
+        Err(SaveError::Uncertain(message)) => Err(SaveFailure::Uncertain(message.to_string())),
+        Err(SaveError::Refused { code, message }) => Err(SaveFailure::Refused {
+            code: Some(code.to_string()),
+            message: message.to_string(),
+        }),
+        // not sent: the draft is kept and nothing is uncertain
+        Err(SaveError::Failed(error)) => Err(SaveFailure::Refused {
+            code: Some("save failed".to_owned()),
+            message: error.to_string(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_live::Unsupported;
+
+    fn file(text: &str, version: &str) -> Arc<FileContent> {
+        Arc::new(FileContent {
+            path: "a".into(),
+            content: text.into(),
+            version: version.into(),
+            git_head: Some("old".into()),
+        })
+    }
+
+    #[test]
+    fn a_read_gives_the_text_the_version_and_the_baseline() {
+        let got = loaded(Ok(file("x", "v1"))).unwrap();
+        assert_eq!(got.text, "x");
+        assert_eq!(got.version.as_deref(), Some("v1"));
+        assert_eq!(got.head.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_is_not_a_failure_to_retry() {
+        let binary = FileReadError::Unsupported {
+            kind: Unsupported::Binary,
+            message: "file must contain UTF-8 text".into(),
+        };
+        assert_eq!(
+            loaded(Err(binary)),
+            Err(LoadFailure::Unsupported(
+                "file must contain UTF-8 text".into()
+            ))
+        );
+        let gone = FileReadError::Missing("no such file or directory".into());
+        assert!(matches!(loaded(Err(gone)), Err(LoadFailure::Failed(_))));
+    }
+
+    #[test]
+    fn a_save_failure_keeps_its_kind() {
+        assert_eq!(saved(Ok(file("x", "v2"))), Ok(Some("v2".into())));
+        assert_eq!(
+            saved(Err(SaveError::Conflict {
+                server: Some(file("theirs", "v9"))
+            })),
+            Err(SaveFailure::Conflict {
+                now: Some(Loaded {
+                    text: "theirs".into(),
+                    version: Some("v9".into()),
+                    head: Some("old".into())
+                })
+            })
+        );
+        assert_eq!(
+            saved(Err(SaveError::NotController)),
+            Err(SaveFailure::Control)
+        );
+        assert!(matches!(
+            saved(Err(SaveError::Uncertain("cut".into()))),
+            Err(SaveFailure::Uncertain(_))
+        ));
+        let refused = saved(Err(SaveError::Refused {
+            code: "invalid".into(),
+            message: "not text".into(),
+        }));
+        assert_eq!(
+            refused,
+            Err(SaveFailure::Refused {
+                code: Some("invalid".into()),
+                message: "not text".into()
+            })
+        );
+    }
+}
