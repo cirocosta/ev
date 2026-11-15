@@ -552,8 +552,8 @@ pub(super) struct Look {
     pub(super) faint13: TextStyle,
     /// 12 points, monospace and muted: a shell call's line.
     pub(super) mono: TextStyle,
-    /// The label of a button: the `ui` role at weight 500.
-    pub(super) button: TextStyle,
+    /// The label of a button: the `ui` role, regular and medium.
+    pub(super) button: (TextStyle, TextStyle),
 }
 
 impl Look {
@@ -576,7 +576,7 @@ impl Look {
             head: line(styles.turn_title, LINE_12),
             faint13: ink(&text, slots::FAINT),
             mono: ink(&line(styles.mono, LINE_12), slot::TEXT_DIM),
-            button: styles.row_title_new,
+            button: (styles.row_title, styles.row_title_new),
         }
     }
 }

@@ -126,7 +126,7 @@ pub fn text_button(
 /// What a button is for. Every button of the window is one of these, at
 /// one size: [`height::CONTROL`] tall, [`radius::CONTROL`] corners,
 /// [`space::S12`] beside the label, the label in the `ui` role at weight
-/// 500, an icon of [`icon::ROW`] with [`space::S8`] to the label. There
+/// 500 (400 for Ghost), an icon of [`icon::ROW`] with [`space::S8`] to the label. There
 /// are no outlined buttons and no white ones.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -338,14 +338,33 @@ pub fn button_as(
     spec: Button<'_>,
     shown: Option<State>,
 ) -> bool {
-    button_styled(ui, styles.row_title_new, marks, id, spec, shown)
+    button_styled(
+        ui,
+        (styles.row_title, styles.row_title_new),
+        marks,
+        id,
+        spec,
+        shown,
+    )
 }
 
-/// [`button_as`] for a caller that holds the label's text style (the
-/// `ui` role at weight 500) and not the window's [`Styles`].
+/// The label's text style of a kind from the `ui` role at its two
+/// weights, `(regular, medium)`. The spec gives weight 500 to the filled
+/// and quiet-filled kinds (Primary, Attention, Secondary, Danger); a
+/// Ghost button is a quiet control among text and reads at regular
+/// weight, so it does not outweigh the words around it.
+pub fn label_style(kind: Kind, (regular, medium): (TextStyle, TextStyle)) -> TextStyle {
+    match kind {
+        Kind::Ghost => regular,
+        _ => medium,
+    }
+}
+
+/// [`button_as`] for a caller that holds the label's text styles (the
+/// `ui` role, regular and medium) and not the window's [`Styles`].
 pub fn button_styled(
     ui: &mut Ui,
-    label: TextStyle,
+    labels: (TextStyle, TextStyle),
     mut marks: Option<&mut Vec<Mark>>,
     id: Id,
     spec: Button<'_>,
@@ -382,7 +401,7 @@ pub fn button_styled(
     let text = TextStyle {
         paint: Paint::indexed(look.ink),
         line_height: Type::UI.line,
-        ..label
+        ..label_style(spec.kind, labels)
     };
     let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
     let mut body = |ui: &mut Ui| {

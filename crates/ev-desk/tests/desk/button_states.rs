@@ -117,3 +117,32 @@ fn a_disabled_attention_button_keeps_no_amber() {
     // and so are the other solid kinds
     assert_eq!(look(Kind::Primary, State::Disabled), secondary);
 }
+
+#[test]
+fn only_a_ghost_label_is_regular_weight() {
+    use ev_desk::chrome::controls::label_style;
+    use ev_draw::text::{FontId, TextStyle};
+    let style = |font| TextStyle {
+        font: FontId(font),
+        size: 13.0,
+        line_height: 18.0,
+        paint: ev_draw::color::Paint::indexed(0),
+        underline: false,
+        strike: false,
+        background: None,
+    };
+    let (regular, medium) = (style(1), style(2));
+    for kind in [
+        Kind::Primary,
+        Kind::Attention,
+        Kind::Secondary,
+        Kind::Danger,
+        Kind::Link,
+    ] {
+        assert_eq!(label_style(kind, (regular, medium)).font, medium.font);
+    }
+    assert_eq!(
+        label_style(Kind::Ghost, (regular, medium)).font,
+        regular.font
+    );
+}
