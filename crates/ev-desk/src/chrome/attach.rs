@@ -404,6 +404,17 @@ impl Attachments {
         }
     }
 
+    /// The session's box is going away (its tab closed, the data plane
+    /// restarted): every chip's work is cancelled and its thumbnail is
+    /// left for [`Attachments::take_gone`].
+    pub fn dispose(&mut self) {
+        for chip in self.chips.drain(..) {
+            chip.cancel.store(true, Ordering::Relaxed);
+            self.gone.push(chip.id);
+        }
+        self.revision += 1;
+    }
+
     /// Removes the chips of a message the server accepted. Chips added
     /// since stay.
     pub fn remove_sent(&mut self, ids: &[u64]) {
@@ -518,6 +529,20 @@ mod tests {
         assert_eq!(chips.chips()[0].state, State::Uploading(0));
         chips.uploaded(ticket_of(&retried), Ok(attachment(10)));
         assert!(matches!(chips.chips()[0].state, State::Ready(_)));
+    }
+
+    #[test]
+    fn disposing_cancels_the_work_of_every_chip_and_frees_its_thumbnail() {
+        let mut chips = Attachments::default();
+        let Work::Prepare { cancel, .. } =
+            chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]))
+        else {
+            panic!("a preparation");
+        };
+        let id = chips.chips()[0].id;
+        chips.dispose();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert_eq!((chips.is_empty(), chips.take_gone()), (true, vec![id]));
     }
 
     #[test]

@@ -208,7 +208,8 @@ impl Desk {
     /// Closes the tab at `index`; the follow stays warm in the hub for a
     /// reopen.
     pub fn close_tab(&mut self, index: usize) {
-        if let Some(tab) = self.tabs.close(index) {
+        if let Some(mut tab) = self.tabs.close(index) {
+            self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
             self.tabs_changed();
         }

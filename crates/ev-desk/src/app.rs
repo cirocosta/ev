@@ -775,7 +775,8 @@ impl Desk {
         open: &[SessionKey],
     ) {
         while !self.tabs.is_empty() {
-            if let Some(tab) = self.tabs.close(0) {
+            if let Some(mut tab) = self.tabs.close(0) {
+                self.drop_chips(&mut tab.data);
                 tab.data.release(self.wiring.hub());
             }
         }

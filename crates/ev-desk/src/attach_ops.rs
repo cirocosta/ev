@@ -203,6 +203,15 @@ impl Desk {
         self.again = true;
     }
 
+    /// A tab's box goes away: its chips' work is cancelled and their
+    /// thumbnails leave the image store.
+    pub(crate) fn drop_chips(&mut self, tab: &mut crate::feed::FeedTab) {
+        tab.composer.attach.dispose();
+        for chip in tab.composer.attach.take_gone() {
+            self.pictures.store().remove(icon_key(chip));
+        }
+    }
+
     /// Takes the thumbnails of the chips that went out of the image store.
     pub(crate) fn forget_icons(&mut self) {
         for tab in self.tabs.iter_mut() {

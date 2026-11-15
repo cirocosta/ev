@@ -466,3 +466,15 @@ fn files_dropped_on_a_page_that_covers_the_session_attach_nothing() {
     assert_eq!(notice(&mut rig), None);
     assert_eq!(rig.desk().attachments_consumed(), before);
 }
+
+#[test]
+fn closing_a_tab_releases_the_thumbnails_of_its_chips() {
+    let (mut rig, _bus) = Rig::with_bus(&calm_session());
+    let before = rig.images.stats().entries;
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    assert_eq!(rig.images.stats().entries, before + 1, "a thumbnail");
+    rig.desk().close_tab(0);
+    rig.pump();
+    assert_eq!(rig.images.stats().entries, before, "the thumbnail left");
+}
