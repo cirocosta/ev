@@ -62,6 +62,39 @@ fn an_armed_trap_keeps_where_the_first_allocation_came_from() {
 }
 
 #[test]
+fn a_trace_keeps_every_allocation_and_groups_them_by_site() {
+    #[inline(never)]
+    fn once() -> Vec<u8> {
+        std::hint::black_box(Vec::with_capacity(32))
+    }
+    #[inline(never)]
+    fn twice() -> (Vec<u8>, Vec<u8>) {
+        (
+            std::hint::black_box(Vec::with_capacity(8)),
+            std::hint::black_box(Vec::with_capacity(16)),
+        )
+    }
+    let before = alloc::thread_counts();
+    alloc::arm_trace();
+    let a = once();
+    let b = twice();
+    let traces = alloc::take_trace();
+    // the captures' own allocations are not counted
+    assert_eq!(alloc::thread_counts().0 - before.0, 3);
+    assert_eq!(traces.len(), 3);
+    let sites = alloc::sites(&traces, &["once", "twice"], 1);
+    assert_eq!(sites.len(), 2, "{sites:?}");
+    assert_eq!(sites[0].0, 2);
+    assert!(sites[0].1.contains("twice"), "{sites:?}");
+    assert_eq!(sites[1].0, 1);
+    assert!(sites[1].1.contains("once"), "{sites:?}");
+    drop((a, b));
+    // taking the trace stops it
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
+    assert_eq!(alloc::take_trace().len(), 0);
+}
+
+#[test]
 fn an_unarmed_thread_traps_nothing() {
     drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
     assert!(alloc::take_trap().is_none());

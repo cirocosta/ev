@@ -12,6 +12,9 @@ thread_local! {
     // the trap: armed by a test around work that must not allocate
     static ARMED: Cell<bool> = const { Cell::new(false) };
     static TRAPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+    // the trace: every allocation of an armed thread keeps its backtrace
+    static TRACING: Cell<bool> = const { Cell::new(false) };
+    static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A `GlobalAlloc` that forwards to the system allocator and counts, per
@@ -27,6 +30,27 @@ fn count(bytes: usize) {
     if ARMED.try_with(Cell::get).unwrap_or(false) {
         trap();
     }
+    if TRACING.try_with(Cell::get).unwrap_or(false) {
+        trace();
+    }
+}
+
+/// Keeps the backtrace of one allocation of a tracing thread. The
+/// capture's own allocations are neither counted nor traced.
+#[cold]
+#[inline(never)]
+fn trace() {
+    let _ = TRACING.try_with(|on| on.set(false));
+    let (allocs, bytes) = thread_counts();
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    let _ = TRACE.try_with(|all| {
+        if let Ok(mut all) = all.try_borrow_mut() {
+            all.push(trace);
+        }
+    });
+    let _ = ALLOCS.try_with(|a| a.set(allocs));
+    let _ = BYTES.try_with(|b| b.set(bytes));
+    let _ = TRACING.try_with(|on| on.set(true));
 }
 
 /// The first allocation of an armed thread keeps its backtrace. Disarm
@@ -68,6 +92,57 @@ pub fn take_trap() -> Option<String> {
         .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
         .ok()
         .flatten()
+}
+
+/// Starts keeping the backtrace of every allocation of the current
+/// thread, for [`take_trace`]: a diagnostic for listing the allocation
+/// sites of a piece of work, not for timed runs (each capture takes
+/// microseconds).
+pub fn arm_trace() {
+    let _ = TRACE.try_with(|all| {
+        if let Ok(mut all) = all.try_borrow_mut() {
+            all.clear();
+        }
+    });
+    let _ = TRACING.try_with(|on| on.set(true));
+}
+
+/// Stops tracing and takes the backtraces, one per allocation since
+/// [`arm_trace`], in order.
+pub fn take_trace() -> Vec<String> {
+    let _ = TRACING.try_with(|on| on.set(false));
+    TRACE
+        .try_with(|all| {
+            all.try_borrow_mut()
+                .map(|mut all| std::mem::take(&mut *all))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+/// Groups backtraces from [`take_trace`] by their allocation site: the
+/// first `depth` frames whose symbol contains one of `keep` (for
+/// example the crate names that matter), innermost first. Returns the
+/// sites with how many allocations each made, largest first.
+pub fn sites(traces: &[String], keep: &[&str], depth: usize) -> Vec<(usize, String)> {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for trace in traces {
+        let frames: Vec<&str> = trace
+            .lines()
+            .filter(|line| {
+                let line = line.trim_start();
+                line.split_once(':')
+                    .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .filter(|line| keep.iter().any(|k| line.contains(k)))
+            .map(|line| line.trim_start().split_once(": ").map_or(line, |(_, s)| s))
+            .take(depth)
+            .collect();
+        *counts.entry(frames.join(" < ")).or_default() += 1;
+    }
+    let mut sites: Vec<(usize, String)> = counts.into_iter().map(|(k, v)| (v, k)).collect();
+    sites.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    sites
 }
 
 // SAFETY: every method forwards to `System` with the caller's arguments,
