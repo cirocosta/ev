@@ -124,6 +124,7 @@ mod uncertain_commands;
 mod views_conversation;
 mod views_details;
 mod views_files;
+mod views_focus;
 mod views_menu;
 mod views_order;
 mod views_restore;

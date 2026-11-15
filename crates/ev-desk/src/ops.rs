@@ -371,7 +371,7 @@ impl Desk {
             // the file tabs have no Markdown preview yet
             Action::ToggleFilePreview => self.unbuilt("app.file_preview"),
             Action::FocusComposer => {
-                if self.conversation_shown() {
+                if self.show_conversation_first() {
                     self.focus_composer();
                 }
             }
@@ -379,7 +379,11 @@ impl Desk {
             Action::Search => self.start_search(),
             Action::OpenTerminal => self.open_terminal(),
             Action::NewTerminal => self.new_terminal(),
-            Action::EditDraft => self.open_draft(),
+            Action::EditDraft => {
+                if self.show_conversation_first() {
+                    self.open_draft();
+                }
+            }
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Unbuilt(id) => self.unbuilt(id),

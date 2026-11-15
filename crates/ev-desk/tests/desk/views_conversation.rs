@@ -15,7 +15,7 @@ fn a_conversation_behind_a_file_is_not_shown_and_keeps_its_draft() {
     rig.desk().open_file("notes.txt", 0);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     assert!(!rig.desk().conversation_shown(), "the file covers it");
-    // the keys of the conversation do nothing while it is behind a view
+    // its keys bring it back, with its draft
     rig.cmd('l', code::L);
 
     rig.desk().activate_tab(0);

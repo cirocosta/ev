@@ -104,13 +104,12 @@ impl Desk {
         self.again = true;
     }
 
-    /// When the terminal on screen went, shows what the old viewer did:
-    /// the first tab of the column (its workbench removed the terminal
-    /// and took the column's first tab) with the keyboard in its box.
+    /// When the terminal on screen went, shows the conversation it sat
+    /// under, which is the active one while a view is on screen, as closing
+    /// any shown view does.
     fn leave_closed_terminal(&mut self) {
         if self.views.take_left_shown() && !self.tabs.is_empty() {
-            self.activate_tab(0);
-            self.focus_composer();
+            self.show_owner(None);
         }
     }
 

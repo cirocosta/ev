@@ -399,13 +399,20 @@ impl Desk {
                     "Saved, but newer edits remain unsaved. Save again before closing.".into();
                 continue;
             }
+            let was_shown = self.views.shown == Some(serial);
+            let owner = self.views.get(serial).map(|view| view.owner.clone());
             self.views.list.retain(|view| view.serial != serial);
+            self.again = true;
+            if was_shown {
+                // the owner's conversation shows, with the keyboard in its box
+                self.show_owner(owner.as_ref());
+                continue;
+            }
             // the strip and the records lose the tab; what else was on
             // screen stays there
             let shown = self.views.shown.filter(|on| *on != serial);
             self.tabs_changed();
             self.views.shown = shown;
-            self.again = true;
         }
     }
 

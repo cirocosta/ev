@@ -133,7 +133,7 @@ impl Desk {
     }
 
     /// Closes a Files, Details or Prompt view. When it was on screen, its
-    /// owner's conversation is, with the keyboard in the feed.
+    /// owner's conversation is.
     pub fn close_view(&mut self, serial: u64) {
         match self.views.get(serial).map(|view| &view.body) {
             Some(Body::File(_)) => return self.close_file(serial),
@@ -152,17 +152,31 @@ impl Desk {
     }
 
     /// Shows `owner`'s conversation, or the active one when it is not
-    /// open, and gives the feed the keyboard.
+    /// open. A conversation that becomes the shown page has the keyboard
+    /// in its box (`tabs_changed`), which is where a reader who closed a
+    /// view goes on typing.
     pub(crate) fn show_owner(&mut self, owner: Option<&SessionKey>) {
         let at = owner
             .and_then(|key| self.tabs.find(key))
             .or_else(|| self.tabs.active());
         if let Some(at) = at {
             self.activate_tab(at);
-            self.focus_feed = true;
         } else {
             self.tabs_changed();
         }
+    }
+
+    /// The keys of the conversation (Cmd-L, Cmd-F, Ctrl-G) bring it back
+    /// when a view lies over it. Returns whether a conversation is on
+    /// screen now: a page that covers it, or no conversation, says no.
+    pub(crate) fn show_conversation_first(&mut self) -> bool {
+        if self.covered() || self.tabs.active().is_none() {
+            return false;
+        }
+        if self.views.shown.is_some() {
+            self.show_conversation();
+        }
+        true
     }
 
     /// Shows the conversation under the view on screen.
