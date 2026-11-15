@@ -76,6 +76,17 @@ pub mod slots {
     pub const PLANNING: u8 = 56;
     /// A goal's teal (`144c5067:crates/ev-view-ui/src/theme.rs:231`).
     pub const GOAL: u8 = 57;
+    /// The ink button's fill under the pointer: the ink a step toward the
+    /// background.
+    pub const INK_HOVER: u8 = 43;
+    /// The ink button's fill while it is down: two steps toward the
+    /// background.
+    pub const INK_PRESSED: u8 = 44;
+    /// The amber button's fill under the pointer: the accent a step
+    /// toward the darkest ink.
+    pub const ACCENT_HOVER: u8 = 45;
+    /// The amber button's fill while it is down.
+    pub const ACCENT_PRESSED: u8 = 46;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -115,6 +126,14 @@ pub mod role {
     pub const ACCENT: u8 = slot::ACCENT;
     /// The label on an accent fill.
     pub const ON_ACCENT: u8 = slots::ON_ACCENT;
+    /// The ink button's fill under the pointer.
+    pub const INK_HOVER: u8 = slots::INK_HOVER;
+    /// The ink button's fill while it is down.
+    pub const INK_PRESSED: u8 = slots::INK_PRESSED;
+    /// The amber button's fill under the pointer.
+    pub const ACCENT_HOVER: u8 = slots::ACCENT_HOVER;
+    /// The amber button's fill while it is down.
+    pub const ACCENT_PRESSED: u8 = slots::ACCENT_PRESSED;
     /// Keyboard focus, links, and a modified file.
     pub const BLUE: u8 = slots::LINK;
     /// Done, added, connected, verified.
@@ -244,9 +263,41 @@ pub fn palette(dark: bool) -> Palette {
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
     palette.set(PaletteIndex(slots::PLACEHOLDER), Rgba::hex(0x8088_8f40));
+    solid_states(&mut palette);
     // the file editor's slots, clear of the window's
     ev_edit::palette::set_palette(&mut palette, dark);
     palette
+}
+
+/// `a` moved `t` of the way toward `b`, opaque.
+// the channels stay in 0..=255
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let at = |x: u8, y: u8| (f32::from(x) * (1.0 - t) + f32::from(y) * t).round() as u8;
+    Rgba::new(at(a.r, b.r), at(a.g, b.g), at(a.b, b.b), 255)
+}
+
+/// The hover and pressed fills of the two solid buttons, mixed from the
+/// palette so that a theme switch carries them. The ink button steps from
+/// the ink toward the background; the amber one steps from the accent
+/// toward the darkest of the ink and the background, so that pressed is
+/// darker than hover in both themes (an alpha would wash it out).
+fn solid_states(palette: &mut Palette) {
+    let at = |slot: u8| palette.get(PaletteIndex(slot));
+    let (ink, background, accent) = (at(slot::TEXT), at(slot::BACKGROUND), at(slot::ACCENT));
+    let darkest = if ink.r < background.r {
+        ink
+    } else {
+        background
+    };
+    for (slot, rgba) in [
+        (slots::INK_HOVER, mix(ink, background, 0.12)),
+        (slots::INK_PRESSED, mix(ink, background, 0.24)),
+        (slots::ACCENT_HOVER, mix(accent, darkest, 0.10)),
+        (slots::ACCENT_PRESSED, mix(accent, darkest, 0.22)),
+    ] {
+        palette.set(PaletteIndex(slot), rgba);
+    }
 }
 
 /// Both palettes, built once; a switch clones one of them.

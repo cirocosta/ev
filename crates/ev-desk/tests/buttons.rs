@@ -151,14 +151,14 @@ fn a_primary_button_is_ink_and_28_tall_at_rest_hover_and_pressed() {
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::TEXT, 224)),
+        Some(solid(role::INK_HOVER, 255)),
         "hover"
     );
     pointer(&mut rig, PointerKind::Down, center);
     rig.pump();
     assert_eq!(
         fill_at(&rig, at).map(|f| f.0),
-        Some(solid(role::TEXT, 192)),
+        Some(solid(role::INK_PRESSED, 255)),
         "pressed"
     );
 }

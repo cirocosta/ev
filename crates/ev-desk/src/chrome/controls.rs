@@ -170,20 +170,21 @@ pub struct Look {
     pub ink: u8,
 }
 
-/// The look of a kind in a state. The ink and amber fills step by alpha
-/// (a fill that is the text color cannot step by tint); the quiet kinds
+/// The look of a kind in a state. The ink and amber fills step through
+/// colors mixed in the palette (a fill that is the text color cannot step
+/// by tint, and an alpha would wash a pressed button out); the quiet kinds
 /// step through `fill_1`, `fill_2` and `fill_3`.
 pub fn look(kind: Kind, state: State) -> Look {
-    let solid = |slot: u8, ink: u8| {
-        let alpha = match state {
-            State::Hover => 224,
-            State::Pressed => 192,
-            _ => 255,
-        };
-        Look {
-            fill: Some((slot, alpha)),
-            ink,
-        }
+    let solid = |rest: u8, hover: u8, pressed: u8, ink: u8| Look {
+        fill: Some((
+            match state {
+                State::Hover => hover,
+                State::Pressed => pressed,
+                _ => rest,
+            },
+            255,
+        )),
+        ink,
     };
     let quiet = |ink: u8| Look {
         fill: Some((
@@ -206,8 +207,13 @@ pub fn look(kind: Kind, state: State) -> Look {
         };
     }
     match kind {
-        Kind::Primary => solid(role::TEXT, role::BG),
-        Kind::Attention => solid(role::ACCENT, role::ON_ACCENT),
+        Kind::Primary => solid(role::TEXT, role::INK_HOVER, role::INK_PRESSED, role::BG),
+        Kind::Attention => solid(
+            role::ACCENT,
+            role::ACCENT_HOVER,
+            role::ACCENT_PRESSED,
+            role::ON_ACCENT,
+        ),
         Kind::Secondary => quiet(role::TEXT),
         Kind::Danger => quiet(role::DANGER),
         Kind::Ghost => Look {
