@@ -592,6 +592,12 @@ enum Pose {
     HomePage,
     /// The conversation with the sidebar collapsed.
     Collapsed,
+    /// The sidebar at its least width (200), which moves the navigation
+    /// to a row of its own.
+    SidebarNarrow,
+    /// A session open: its row on the selected card, the second line in
+    /// the ink that reads there.
+    SidebarCards,
     /// Home, in a state of its own.
     Home(HomeScene),
 }
@@ -700,7 +706,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 159] = [
+const SHOTS: [Shot; 163] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1069,7 +1075,6 @@ const SHOTS: [Shot; 159] = [
         NARROW,
     ),
     sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
-    // Home leaves its page open: it comes last, with the poses after it none
     shot(
         "190-settings-key-resting-light",
         CALM,
@@ -1136,6 +1141,23 @@ const SHOTS: [Shot; 159] = [
         false,
         Pose::SettingsKey(KeyShot::Saved),
     ),
+    shot("205-sidebar-cards-light", ROSTER, false, Pose::SidebarCards),
+    shot("206-sidebar-cards-dark", ROSTER, true, Pose::SidebarCards),
+    sized(
+        "207-sidebar-narrow-light",
+        ROSTER,
+        false,
+        Pose::SidebarNarrow,
+        NARROW,
+    ),
+    sized(
+        "208-sidebar-narrow-dark",
+        ROSTER,
+        true,
+        Pose::SidebarNarrow,
+        NARROW,
+    ),
+    // Home leaves its page open: it comes last, with the poses after it none
     shot(
         "194-settings-key-saved-dark",
         CALM,
@@ -1937,6 +1959,12 @@ impl Auto {
                 desk.filters.field.set_text("mul");
                 desk.filters.focus = true;
             }
+            Pose::SidebarNarrow => desk.set_sidebar_width(200.0),
+            Pose::SidebarCards => {
+                if let Some(key) = desk.sidebar().key_at(1) {
+                    desk.open_session(&key);
+                }
+            }
             Pose::ChipsReady => {
                 desk.focus_composer();
                 desk.stage_chips(&[
@@ -2210,6 +2238,7 @@ impl Script for Auto {
                 Self::start(desk, &SHOTS[n].world);
                 self.typed = false;
                 desk.set_sidebar_open(true);
+                desk.set_sidebar_width(crate::theme::size::INLINE_NAVIGATION);
                 // a search a pose typed would leave the next world's
                 // sidebar with no row, which the pose waits for
                 desk.filters.field.clear();
