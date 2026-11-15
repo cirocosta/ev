@@ -49,6 +49,8 @@ impl Rng {
 struct Item {
     text: String,
     color: u8,
+    /// Bits: underline, strike, background.
+    deco: u8,
     height: u32,
     wrap: bool,
 }
@@ -88,15 +90,15 @@ const WORDS: [&str; 6] = [
     "q",
 ];
 
-fn text(color: u8) -> TextStyle {
+fn text(color: u8, deco: u8) -> TextStyle {
     TextStyle {
         font: FontId(0),
         size: 10.0,
         line_height: 12.0,
         paint: Paint::indexed(color),
-        underline: false,
-        strike: false,
-        background: None,
+        underline: deco & 1 != 0,
+        strike: deco & 2 != 0,
+        background: (deco & 4 != 0).then(|| Paint::indexed(6)),
     }
 }
 
@@ -132,7 +134,7 @@ fn body(ui: &mut Ui, index: usize, panel: &Panel) {
                             ui.label(
                                 Id::new("t"),
                                 &item.text,
-                                &text(3 + item.color % 3),
+                                &text(3 + item.color % 3, item.deco),
                                 item.wrap,
                             );
                         },
@@ -165,7 +167,7 @@ fn build(ui: &mut Ui, model: &Model, use_cache: bool) {
         .layer()
         .fill(Paint::indexed(2));
     ui.container(Id::new("status"), &status, |ui| {
-        ui.label(Id::new("s"), &model.status, &text(4), false);
+        ui.label(Id::new("s"), &model.status, &text(4, 0), false);
     });
     if model.jump {
         let corner = Anchor::Inside {
@@ -182,7 +184,7 @@ fn build(ui: &mut Ui, model: &Model, use_cache: bool) {
             |ui| {
                 let style = Style::row().size(Sizing::Fixed(90.0), Sizing::Fixed(24.0));
                 ui.clickable(Id::new("go"), Role::Button, "go", &style, |ui, _| {
-                    ui.label(Id::new("l"), "latest", &text(3), false);
+                    ui.label(Id::new("l"), "latest", &text(3, 0), false);
                 });
             },
         );
@@ -196,7 +198,7 @@ fn build(ui: &mut Ui, model: &Model, use_cache: bool) {
                 for i in 0..3u64 {
                     let row = Style::row().size(Sizing::GROW, Sizing::Fixed(14.0));
                     ui.clickable(Id::new("m").with(i), Role::MenuItem, "m", &row, |ui, _| {
-                        ui.label(Id::new("l"), "menu item", &text(3), false);
+                        ui.label(Id::new("l"), "menu item", &text(3, 0), false);
                     });
                 }
             },
@@ -243,7 +245,7 @@ fn pixels(rig: &Rig) -> (Pixels, Vec<String>) {
 fn mutate(rng: &mut Rng, model: &mut Model, events: &mut Vec<Event>) -> usize {
     let panels = model.panels.len();
     let p = rng.below(panels);
-    let kind = rng.below(17);
+    let kind = rng.below(18);
     match kind {
         0 => {
             let panel = &mut model.panels[p];
@@ -271,6 +273,7 @@ fn mutate(rng: &mut Rng, model: &mut Model, events: &mut Vec<Event>) -> usize {
             let item = Item {
                 text: WORDS[rng.below(WORDS.len())].to_string(),
                 color: u8::try_from(rng.below(8)).unwrap_or(0),
+                deco: 0,
                 height: 10 + u32::try_from(rng.below(20)).unwrap_or(0),
                 wrap: rng.below(2) == 0,
             };
@@ -316,7 +319,15 @@ fn mutate(rng: &mut Rng, model: &mut Model, events: &mut Vec<Event>) -> usize {
             events.push(key_down(Key::Tab));
             events.push(key_up(Key::Tab));
         }
-        _ => model.jump ^= true,
+        16 => model.jump ^= true,
+        _ => {
+            // toggle one decoration of a label: its text, font and color stay
+            let panel = &mut model.panels[p];
+            if !panel.items.is_empty() {
+                let i = rng.below(panel.items.len());
+                panel.items[i].deco ^= 1 << rng.below(3);
+            }
+        }
     }
     kind
 }
@@ -332,6 +343,7 @@ fn run(seed: u64) -> u32 {
                 .map(|i| Item {
                     text: WORDS[i % WORDS.len()].to_string(),
                     color: u8::try_from(i).unwrap_or(0),
+                    deco: 0,
                     height: 14,
                     wrap: i % 2 == 0,
                 })

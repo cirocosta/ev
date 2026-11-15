@@ -13,7 +13,7 @@ use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
 use ev_draw::geom::Rect;
 use ev_draw::render::NullRenderer;
-use ev_draw::text::FixedShaper;
+use ev_draw::text::{FixedShaper, Shaper};
 use ev_host::{Command, Event, Script, WindowId, WindowOptions};
 use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, NullPresenter, PaintCx, Theme, Ui};
 
@@ -83,10 +83,21 @@ pub fn driver_in(
     build: Build,
     width: f32,
     height: f32,
+    parts: (Atlas, Arena, Arc<HeapBlocks>),
+) -> TestDriver {
+    driver_shaped(build, width, height, parts, Arc::new(FixedShaper))
+}
+
+/// Like [`driver_in`], with the given shaper, so that a test can count
+/// the calls the toolkit makes to it.
+pub fn driver_shaped(
+    build: Build,
+    width: f32,
+    height: f32,
     (atlas, arena, heap): (Atlas, Arena, Arc<HeapBlocks>),
+    shaper: Arc<dyn Shaper>,
 ) -> TestDriver {
     let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
-    let shaper = Arc::new(FixedShaper);
     let theme = Theme::dark(&*shaper);
     let options = WindowOptions {
         size: (width, height),
@@ -148,6 +159,25 @@ impl Rig {
             height,
             scale,
             driver_in(Box::new(build), width, height, parts),
+        )
+    }
+
+    /// Like [`Rig::new`], with the given shaper.
+    pub fn with_shaper(
+        width: f32,
+        height: f32,
+        scale: f32,
+        shaper: Arc<dyn Shaper>,
+        build: impl FnMut(&mut Ui) + 'static,
+    ) -> Rig {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 14);
+        let parts = (Atlas::default(), arena, heap);
+        Self::from_driver(
+            width,
+            height,
+            scale,
+            driver_shaped(Box::new(build), width, height, parts, shaper),
         )
     }
 
