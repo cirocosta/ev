@@ -34,7 +34,6 @@ fn covered(quiet: bool) -> (Rig, Arc<SyntheticTerminals>) {
     (rig, source)
 }
 
-#[allow(dead_code)]
 fn feed_events(rig: &mut Rig) -> u64 {
     rig.desk()
         .tabs()
@@ -43,7 +42,6 @@ fn feed_events(rig: &mut Rig) -> u64 {
         .sum()
 }
 
-#[allow(dead_code)]
 fn wait(what: &str, mut check: impl FnMut() -> bool) {
     let started = Instant::now();
     while !check() {
@@ -53,6 +51,36 @@ fn wait(what: &str, mut check: impl FnMut() -> bool) {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn the_session_under_a_shown_terminal_is_not_watched_or_synced_and_catches_up_when_shown() {
+    let (mut rig, _source) = covered(false);
+    // the covered feed is not watched, so its publishes wake nobody; the
+    // window also keeps showing the snapshot it had when it was covered
+    // (the sidebar's own traffic still wakes it, so wakes are not counted)
+    assert!(
+        rig.desk().tabs().iter().all(|t| !t.data.watched()),
+        "a covered feed is watched"
+    );
+    let shown = rig.desk().feed().expect("feed").snapshot().events;
+    let before = feed_events(&mut rig);
+    wait("the session streamed", || {
+        feed_events(&mut rig) > before + 20
+    });
+    rig.nudge();
+    assert_eq!(
+        rig.desk().feed().expect("feed").snapshot().events,
+        shown,
+        "a covered feed was synced"
+    );
+    // shown again, it is watched and has what it missed
+    let key = rig.desk().active_key().cloned().expect("a session");
+    rig.desk().open_session(&key);
+    rig.nudge();
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.watched());
+    assert!(feed.snapshot().events > before + 20);
 }
 
 #[test]

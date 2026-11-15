@@ -248,7 +248,11 @@ impl Desk {
     /// The tab whose feed is on screen: the active one, unless the
     /// Settings page covers it.
     pub(crate) fn shown_tab(&self) -> Option<usize> {
-        self.tabs.active().filter(|_| !self.settings_open)
+        // a terminal on screen covers the session under it: that feed is
+        // not watched, synced or woken for until it shows again
+        self.tabs
+            .active()
+            .filter(|_| !self.settings_open && self.terms.shown.is_none())
     }
 
     /// Runs what a key or a menu item asks for.

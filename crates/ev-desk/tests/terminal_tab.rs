@@ -597,9 +597,14 @@ fn archiving_the_session_removes_its_terminals_and_closes_nothing_itself() {
     assert_eq!(rig.desk().terms().len(), 2);
     // the server closes the terminals with the session
     bus.append(CLOSE);
-    rig.settle("the tabs went with the session", |desk| {
-        desk.terms().is_empty()
-    });
+    // the covered feed is not watched: the window looks at the next frame
+    // (in a real window the directory's change is that wake)
+    let started = std::time::Instant::now();
+    while !rig.desk().terms().is_empty() {
+        assert!(started.elapsed().as_secs() < 20, "the tabs never went");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.nudge();
+    }
     assert!(rig.desk().terms().shown.is_none());
     assert_eq!(source.stats().closes, 0, "the server already closed them");
 }

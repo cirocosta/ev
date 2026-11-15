@@ -20,12 +20,13 @@ impl Desk {
     }
 
     /// Whether the session is closed (archived): its own journal says so
-    /// when its tab is open, and the directory when it lists it.
+    /// when its tab is open (read from the slot: a covered feed is not
+    /// synced), and the directory when it lists it.
     fn session_closed(&self, key: &SessionKey) -> bool {
         self.tabs
             .iter()
             .find(|tab| tab.key == *key)
-            .is_some_and(|tab| tab.data.snapshot().closed)
+            .is_some_and(|tab| tab.data.slot().load().closed)
             || self
                 .sidebar
                 .snapshot()
@@ -161,6 +162,7 @@ impl Desk {
         let archived =
             !closed.is_empty() && self.terms.retain_sessions(|key| !closed.contains(key));
         if archived {
+            self.sync_watches();
             self.terminals_changed();
         }
         let changed = self.terms.sync();
