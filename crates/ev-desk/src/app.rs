@@ -1191,8 +1191,11 @@ impl Desk {
         if !held && generation != self.palette_dir {
             self.palette_dir = generation;
             let next = self.wiring.directory().load();
-            palette.sync_sessions(&next);
+            // the sync and the poll are one step: a small corpus is
+            // ranked and taken inside the sync
+            let changed = palette.follow(Some(&next));
             self.wiring.hub().retire(next);
+            return changed;
         }
         palette.poll()
     }

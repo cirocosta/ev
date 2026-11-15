@@ -324,3 +324,142 @@ fn an_open_palette_draws_no_frame_for_worker_results_that_change_nothing() {
         "{drawn} frames in {generations} generations for answers that changed nothing"
     );
 }
+
+/// A source that lists what the test says and takes later listings.
+struct Roster {
+    first: Vec<ev_live::Summary>,
+    later: std::sync::Arc<std::sync::Mutex<Vec<Vec<ev_live::Summary>>>>,
+}
+
+impl ev_live::Source for Roster {
+    fn follow(
+        &self,
+        _session: ev_live::SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let first = self.first.clone();
+        let later = std::sync::Arc::clone(&self.later);
+        Box::pin(async move {
+            let listing = |sessions| ev_live::DirectoryUpdate::Listing {
+                machine: "alpha".into(),
+                sessions,
+            };
+            let _ = out.send(listing(first)).await;
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
+                for sessions in more {
+                    let _ = out.send(listing(sessions)).await;
+                }
+            }
+        })
+    }
+}
+
+fn named(id: &str, title: &str) -> ev_live::Summary {
+    ev_live::Summary {
+        key: ev_live::SessionKey::new("alpha", id),
+        title: title.into(),
+        status: ev_live::SessionStatus::Idle,
+        updated_ms: 1_000,
+        parent: None,
+        depth: 0,
+        cwd: "".into(),
+        activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
+    }
+}
+
+/// A window over three sessions with the sidebar hidden and the palette
+/// open on the query "name": a small directory, so the palette ranks
+/// inline, and nothing streams.
+fn roster_rig() -> (
+    Rig,
+    std::sync::Arc<std::sync::Mutex<Vec<Vec<ev_live::Summary>>>>,
+) {
+    let later = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let source = Roster {
+        first: vec![
+            named("a", "old name"),
+            named("b", "other name"),
+            named("c", "unrelated"),
+        ],
+        later: std::sync::Arc::clone(&later),
+    };
+    let setup = ev_desk::app::Setup::new(std::sync::Arc::new(source));
+    let firehose = std::sync::Arc::new(ev_live::Firehose::new(ev_live::Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the listing", |desk| desk.sidebar().snapshot().total >= 3);
+    rig.desk().set_sidebar_open(false);
+    open(&mut rig);
+    rig.type_text("name");
+    rig.settle("the palette lists the match", |desk| {
+        desk.palette_mut().is_some_and(|p| {
+            p.settle();
+            p.len() == 2
+        })
+    });
+    // everything drawn: the next frame, if any, is the change's
+    rig.pump();
+    (rig, later)
+}
+
+#[test]
+fn renaming_a_listed_session_redraws_the_hidden_sidebar_palette_without_a_nudge() {
+    let (mut rig, later) = roster_rig();
+    assert!(labels(&mut rig).contains(&"old name".to_owned()));
+    // one rename: the palette syncs it inline, and nothing else draws
+    later.lock().expect("later").push(vec![
+        named("a", "new name"),
+        named("b", "other name"),
+        named("c", "unrelated"),
+    ]);
+    rig.settle("the palette holds the new label", |desk| {
+        desk.palette_mut().is_some_and(|p| {
+            (0..p.len())
+                .filter_map(|at| p.row(at))
+                .any(|item| item.label == "new name")
+        })
+    });
+    // the state holds it; the window must have drawn it, by its own wake
+    assert!(
+        rig.rect_of("new name").is_some(),
+        "the palette holds the new label and the screen still shows the old one"
+    );
+}
+
+#[test]
+fn a_change_the_palette_does_not_draw_requests_no_frame() {
+    let (mut rig, later) = roster_rig();
+    let generation = rig.desk().hub().directory().generation();
+    // the session the query does not match is renamed: no row moves
+    later.lock().expect("later").push(vec![
+        named("a", "old name"),
+        named("b", "other name"),
+        named("c", "still unrelated"),
+    ]);
+    rig.settle("the directory moved", |desk| {
+        desk.hub().directory().generation() > generation
+    });
+    let before = rig.frames();
+    rig.pump();
+    assert_eq!(rig.frames(), before, "the rows did not change");
+}

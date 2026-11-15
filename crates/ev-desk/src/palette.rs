@@ -784,8 +784,21 @@ impl Palette {
     /// over, files, and the newest list. Returns whether the rows or the
     /// selection changed.
     pub fn poll(&mut self) -> bool {
+        self.follow(None)
+    }
+
+    /// Brings the session items to `snap` when given, takes what the
+    /// worker finished, and returns whether what is drawn differs from
+    /// what it was on entry. Both steps count: a small corpus is ranked
+    /// where `sync_sessions` asks, which takes the answer there, so a
+    /// poll alone would find nothing new for a change that did draw.
+    pub(crate) fn follow(&mut self, snap: Option<&DirectorySnap>) -> bool {
         let before = Shown::of(self);
-        self.take() && !before.same(self)
+        if let Some(snap) = snap {
+            self.sync_sessions(snap);
+        }
+        self.take();
+        !before.same(self)
     }
 
     /// Blocks until the worker has nothing to do, and takes what it
@@ -1033,6 +1046,9 @@ struct Shown {
     top: usize,
     selected: Option<usize>,
     disarmed: bool,
+    /// Where and how long the note was: its text is a literal or the
+    /// files' error, which does not change under the same address.
+    note: (usize, usize),
 }
 
 impl Shown {
@@ -1042,7 +1058,13 @@ impl Shown {
             top: palette.top,
             selected: palette.selected,
             disarmed: palette.disarmed,
+            note: Self::note_of(palette),
         }
+    }
+
+    fn note_of(palette: &Palette) -> (usize, usize) {
+        let note = palette.note();
+        (note.as_ptr() as usize, note.len())
     }
 
     /// Whether `palette` draws what this was taken from: the same rows in
@@ -1052,12 +1074,14 @@ impl Shown {
         if Arc::ptr_eq(&self.ranked, &palette.ranked) {
             return self.top == palette.top
                 && self.selected == palette.selected
-                && self.disarmed == palette.disarmed;
+                && self.disarmed == palette.disarmed
+                && self.note == Self::note_of(palette);
         }
         let len = new.order.len();
         if self.top != palette.top
             || self.selected != palette.selected
             || self.disarmed != palette.disarmed
+            || self.note != Self::note_of(palette)
             || old.order.len() != len
         {
             return false;
