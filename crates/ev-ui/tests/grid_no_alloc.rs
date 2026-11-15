@@ -1,10 +1,16 @@
 //! A steady frame of a grid allocates nothing, and neither does a frame
 //! that only blinks the cursor or scrolls through lines already built.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
 // tests build their fixtures with plain arithmetic
 #![allow(clippy::cast_precision_loss)]
 
+#[path = "ui/common/mod.rs"]
 mod common;
+#[path = "ui/grid_support/mod.rs"]
 mod grid_support;
 
 use std::time::Duration;

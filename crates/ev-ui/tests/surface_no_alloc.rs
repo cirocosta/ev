@@ -2,8 +2,12 @@
 //! prepared rows. `set_rows` with a small change allocates a constant, not
 //! something proportional to the list. The counting allocator counts per
 //! thread, so each test sees only its own allocations.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
-#[path = "surface_support/mod.rs"]
+#[path = "ui/surface_support/mod.rs"]
 mod common;
 
 use std::time::Duration;

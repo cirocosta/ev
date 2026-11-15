@@ -4,7 +4,12 @@
 //! The fixture is a realistic chrome of about 300 nodes: a title bar with
 //! 12 tabs, a sidebar of 40 list items with two labels each, a status
 //! bar, a surface, and one open menu of 10 items.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
+#[path = "ui/common/mod.rs"]
 mod common;
 
 use std::cell::RefCell;

@@ -2,6 +2,10 @@
 //! that moves the caret or extends the selection, apart from the one
 //! `TextInput` that tells the host about it (the host takes it by value,
 //! and the driver keeps a copy to compare with the next).
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
 // tests build their fixtures with plain arithmetic and formatting
 #![allow(
@@ -10,6 +14,7 @@
     clippy::similar_names
 )]
 
+#[path = "ui/common/mod.rs"]
 mod common;
 
 use common::events::key_down_with;
