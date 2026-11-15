@@ -180,7 +180,14 @@ cargo test -p ev-voice
 cargo test -p ev-live --lib -- --nocapture
 cargo test -p ev-ui --lib -- --nocapture
 cargo test -p ev-desk -- --nocapture
+cargo test -p ev-desk --all-features --test desk composer::   # one module
+cargo test -p ev-desk --all-features --test desk composer::NAME -- --exact   # one test
 ```
+
+The window tests of `ev-desk` are one integration binary,
+`crates/ev-desk/tests/desk/main.rs`, with one module per former file.
+Add a test as a module and one `mod` line, in alphabetical order. The test
+name is `module::name`.
 
 For the native computer helper and the Swift test fixtures, use [SwiftFormat
 0.64.4](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.4). These

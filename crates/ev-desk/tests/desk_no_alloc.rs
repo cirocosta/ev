@@ -1,6 +1,10 @@
 //! A steady frame and a scroll frame of the real window allocate nothing
 //! on the UI thread after warm-up. The counting allocator counts per
 //! thread, so each test sees only its own allocations.
+//!
+//! This is its own test target, not a module of `desk`: it installs a
+//! global allocator and arms a process-wide allocation trap, which no
+//! other test may share.
 
 #[path = "desk/common/mod.rs"]
 mod common;
