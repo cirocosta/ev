@@ -481,12 +481,6 @@ impl Composer {
         self.focus = true;
     }
 
-    /// Withdraws a request for keyboard focus not yet served: another
-    /// widget of the tab, the draft editor, takes the keyboard.
-    pub fn withdraw_focus(&mut self) {
-        self.focus = false;
-    }
-
     /// The text to record as the draft, when it changed since the last
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {

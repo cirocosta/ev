@@ -346,7 +346,11 @@ impl Desk {
         // a conversation that becomes the shown page has the keyboard: the
         // box takes it in the first frame that shows it, and a file tab
         // shown right after leaves the request waiting for the way back
-        if let Some(tab) = self.tabs.active_tab_mut() {
+        // unless its draft editor is open: the editor takes the keyboard
+        // back if it had it, and the box keeps it if the reader moved it
+        if let Some(tab) = self.tabs.active_tab_mut()
+            && tab.data.composer.draft.is_none()
+        {
             tab.data.composer.focus();
         }
         let active = self.tabs.active_tab().map(|t| t.key.clone());

@@ -229,9 +229,6 @@ impl Desk {
             && let Some(draft) = composer.draft.as_mut()
         {
             draft.focus = true;
-            // showing the tab asked the box for the keyboard, which the
-            // editor is to have
-            composer.withdraw_focus();
         }
         self.again = true;
     }
