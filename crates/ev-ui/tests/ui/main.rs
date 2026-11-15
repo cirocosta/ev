@@ -36,6 +36,7 @@ mod retention;
 mod row_focus;
 mod scheduling;
 mod surface_above;
+mod surface_adopt;
 mod surface_anchor;
 mod surface_fold_pin;
 mod surface_folds;

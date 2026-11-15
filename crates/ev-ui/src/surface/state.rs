@@ -318,7 +318,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index.find(id)
     }
 
-    pub(super) fn estimate_width(&self) -> f32 {
+    /// The width rows are estimated at before they are prepared: the
+    /// viewport's, or a default before the first layout.
+    pub fn estimate_width(&self) -> f32 {
         if self.viewport.w > 0.0 {
             self.viewport.w
         } else {

@@ -37,6 +37,8 @@
 //! | `warm`, changed | O(log m + w) |
 //! | `paint`, `hit` | O(v), `hit` also O(log m) |
 //! | `set_rows` | O(rows in the changes, each with log m) |
+//! | `fill` (on a worker) | O(n log m) |
+//! | `adopt` | O(rows carried, each with log m + chunk size), at most `CARRY` |
 //! | `set_folded` | O(log m + rows at the two edges + chunks covered) |
 //! | fetching a row (`RowList::get_at`) | its own cost, plus O(log m) to find the row above |
 //!
@@ -46,6 +48,7 @@
 //! [`Surface::reveal`]. A `prepare` that panics takes its worker thread
 //! down.
 
+mod adopt;
 mod anchor;
 mod folds;
 pub mod index;
@@ -63,6 +66,7 @@ use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::geom::{Point, Scale};
 use ev_draw::text::Shaper;
 
+pub use adopt::CARRY;
 pub use pool::Pool;
 pub use state::{Clock, Surface};
 
