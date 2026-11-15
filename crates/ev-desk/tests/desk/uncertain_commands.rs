@@ -80,9 +80,10 @@ fn a_details_goal_control_cut_off_says_the_change_may_have_been_applied() {
         r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer"}}"#
     );
     let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.desk().show_details();
     rig.nudge();
     bus.fail(cut());
-    let pause = node_from(&rig, "Pause", 900.0).expect("the Pause button");
+    let pause = node_from(&rig, "Pause", 272.0).expect("the Pause button");
     rig.click(pause.x + pause.w / 2.0, pause.y + pause.h / 2.0);
     rig.settle_frame("the goal section says what happened", |rig| {
         says(rig, "may have been applied")

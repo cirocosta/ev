@@ -44,7 +44,7 @@ fn opened(text: &str) -> (Rig, Bus) {
     bus.answer_dir(0, Ok(&["notes.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
     rig.pump();
-    let node = node_from(&rig, "notes.txt", 900.0).expect("the file in the tree");
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
     click_at(&mut rig, node);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     consumed(&mut rig, || bus.answer_read(0, Ok((text, "v1"))));
