@@ -37,10 +37,18 @@ use crate::theme::{CODE_LINE, Styles, slots};
 
 /// Space inside a user's bubble, left and right.
 const BUBBLE_PAD: f32 = 14.0;
-/// Indentation of a nested list item or quote level.
-const LIST_INDENT: f32 = 18.0;
+/// Indentation of a nested list item: the old viewer's marker column.
+const LIST_INDENT: f32 = 22.0;
 /// The width of a list marker's column.
-const MARKER: f32 = 20.0;
+const MARKER: f32 = 22.0;
+/// Half the old viewer's 10 points between two blocks of an answer: a
+/// block is a row here, and each row keeps half of the gap on each side.
+const GAP: f32 = 5.0;
+/// Half the 6 points between two items of a list (see [`list_item`]).
+const ITEM_GAP: f32 = 3.5;
+/// The width of a quote's bar, and of the space after it.
+const QUOTE_BAR: f32 = 2.0;
+const QUOTE_PAD: f32 = 12.0;
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
@@ -186,14 +194,17 @@ pub fn estimate(
     let control = if control(row).is_some() { CONTROL } else { 0.0 };
     let h = match &b.kind {
         BlockKind::Paragraph => {
-            (if user { 0.0 } else { 8.0 })
+            (if user { 0.0 } else { 2.0 * GAP })
                 + lines_guess(
                     &b.text[..shown_end(row, b)],
                     w - f32::from(b.indent) * LIST_INDENT,
                     per,
                 ) * line
         }
-        BlockKind::Heading(_) => 34.0,
+        BlockKind::Heading(level) => {
+            let (_, line, extra) = heading_metrics(body.line_height, *level);
+            2.0 * GAP + extra + line
+        }
         BlockKind::Code { lang, first_line }
             if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
         {
@@ -209,13 +220,13 @@ pub fn estimate(
         }
         BlockKind::ListItem { level, .. } => {
             let room = w - f32::from(*level) * LIST_INDENT - MARKER;
-            4.0 + lines_guess(&b.text, room, per) * line
+            2.0 * ITEM_GAP + lines_guess(&b.text, room, per) * line
         }
-        BlockKind::Quote { level } => {
-            4.0 + lines_guess(&b.text, w - f32::from(*level) * 14.0, per) * line
+        BlockKind::Quote { .. } => {
+            2.0 * GAP + lines_guess(&b.text, w - QUOTE_BAR - QUOTE_PAD, per) * line
         }
         BlockKind::TableRow { cells, .. } => table::estimate(cells, w, per, line),
-        BlockKind::Rule => 18.0,
+        BlockKind::Rule => 2.0 * GAP + 1.0,
         BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line + 8.0,
         BlockKind::Diagram { .. } if row.source() => {
             let lines = b.text.lines().count().min(visual::SOURCE_LINES) as f32;
@@ -372,7 +383,7 @@ struct Body {
 }
 
 fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) -> f32 {
-    let (top, bottom) = if body.bubble { (0.0, 0.0) } else { (4.0, 4.0) };
+    let (top, bottom) = if body.bubble { (0.0, 0.0) } else { (GAP, GAP) };
     let indent = f32::from(b.indent) * LIST_INDENT;
     let at = Point::new(body.x + indent, body.y + top);
     let h = inline(
@@ -387,23 +398,29 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
     top + h + bottom
 }
 
+/// A heading's size, its line, and the margin the old viewer adds above
+/// it to the gap between blocks: h1 15 pt with 8, h2 14 pt with 4, the
+/// rest the size of the text; a line is 1.5 of the size.
+fn heading_metrics(base_line: f32, level: u8) -> (f32, f32, f32) {
+    match level {
+        0 | 1 => (15.0, 22.5, 8.0),
+        2 => (14.0, 21.0, 4.0),
+        _ => (base_line / 1.5, base_line, 0.0),
+    }
+}
+
 fn heading(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut Body) -> f32 {
-    let (size, line) = match level {
-        0 | 1 => (21.0, 28.0),
-        2 => (18.0, 25.0),
-        3 => (15.5, 22.0),
-        _ => (base.size, base.line_height),
-    };
+    let (size, line, extra) = heading_metrics(base.line_height, level);
     let style = TextStyle {
         font: c.st.fonts.bold,
         size,
         line_height: line,
         ..base
     };
-    let top = if level <= 2 { 14.0 } else { 10.0 };
+    let top = GAP + extra;
     let at = Point::new(body.x, body.y + top);
     let h = inline(c, b, style, 0..b.text.len(), at, body.w, TextAlign::Start);
-    top + h + 4.0
+    top + h + GAP
 }
 
 fn code(c: &mut Canvas, b: &TextBlock, lang: &str, first_line: u32, body: &mut Body) -> f32 {
@@ -456,9 +473,9 @@ fn list_item(
 ) -> f32 {
     let st = c.st;
     let item_x = body.x + f32::from(level) * LIST_INDENT;
-    let top = 2.0;
+    let top = ITEM_GAP;
     let marker_y = body.y + top;
-    let marker_style = lined(tint(base, slot::TEXT_DIM), base.line_height);
+    let marker_style = tint(base, slots::FAINT);
     if let Some(done) = task {
         let rect = Rect::new(item_x + 1.0, marker_y + 4.0, 13.0, 13.0);
         if done {
@@ -474,51 +491,50 @@ fn list_item(
             c.framed(rect, slot::BACKGROUND, slots::FAINT, 3.0);
         }
     } else if let Some(n) = ordered {
-        let label = format!("{n}.");
-        let width = c.width(&label, marker_style);
+        // the old viewer sets "N." flush left in the column
         c.put(
-            &label,
+            &format!("{n}."),
             marker_style,
-            Point::new(item_x + MARKER - 6.0 - width, marker_y),
+            Point::new(item_x, marker_y),
             None,
         );
     } else {
-        let dot = if level == 0 { "\u{2022}" } else { "\u{25E6}" };
-        c.put(dot, marker_style, Point::new(item_x + 4.0, marker_y), None);
+        c.put("\u{2022}", marker_style, Point::new(item_x, marker_y), None);
     }
     let at = Point::new(item_x + MARKER, marker_y);
     let room = body.w - f32::from(level) * LIST_INDENT - MARKER;
     let h = inline(c, b, base, 0..b.text.len(), at, room, TextAlign::Start);
-    top + h + 2.0
+    top + h + ITEM_GAP
 }
 
 fn quote(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut Body) -> f32 {
-    let top = 2.0;
     let style = tint(base, slot::TEXT_DIM);
+    // the old viewer nests a quote's bar 14 points in, and sets the text
+    // 12 after the 2 point bar
     let depth = f32::from(level.max(1));
-    let at = Point::new(body.x + (depth - 1.0) * 14.0 + 12.0, body.y + top);
+    let step = QUOTE_BAR + QUOTE_PAD;
+    let at = Point::new(body.x + (depth - 1.0) * step + step, body.y + GAP);
     let h = inline(
         c,
         b,
         style,
         0..b.text.len(),
         at,
-        body.w - (depth - 1.0) * 14.0 - 12.0,
+        body.w - depth * step,
         TextAlign::Start,
     );
-    let height = top + h + 2.0;
-    // a bar for each level, over the whole row so the lines of a quote
-    // join
+    // a bar for each level, beside the text only: the old bar spans a
+    // quote's blocks, but a row does not know whether another follows
     for n in 0..level.max(1) {
-        let rect = Rect::new(body.x + f32::from(n) * 14.0, body.y, 3.0, height);
-        c.quad(rect, slots::FAINT, 1.5);
+        let rect = Rect::new(body.x + f32::from(n) * step, body.y + GAP, QUOTE_BAR, h);
+        c.quad(rect, slot::BORDER, 0.0);
     }
-    height
+    GAP + h + GAP
 }
 
 fn rule(c: &mut Canvas, body: &Body) -> f32 {
-    c.rule(body.x, body.y + 9.0, body.w);
-    18.0
+    c.rule(body.x, body.y + GAP, body.w);
+    2.0 * GAP + 1.0
 }
 
 /// An image in an answer shows its alt text: the product draws the
