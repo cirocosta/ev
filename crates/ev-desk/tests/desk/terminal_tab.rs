@@ -385,7 +385,8 @@ fn a_strip_with_more_tabs_than_fit_keeps_the_shown_tab_inside_its_column() {
     open_terminal(&mut rig);
     live(&mut rig);
     rig.pump();
-    let panel = rig.rect_of("Details").expect("the right panel's tab").0;
+    // the strip ends at the window's edge: there is no panel beside it
+    let panel = 1200.0;
     let tab = rig.rect_of("project").expect("the terminal's tab");
     assert!(
         tab.0 >= 0.0 && tab.0 + tab.2 <= panel,

@@ -31,9 +31,8 @@
 #            halve the pixel position in a capture. The pointer is parked
 #            in a screen corner before every capture, so only a scenario
 #            that hovers has it over a viewer.
-#   pose     a pose for the new viewer only, passed as EV_DESK_POSE: "pane-open"
-#            opens the right panel over the session in a window too narrow
-#            to dock it (the old viewer is captured as it is)
+#   pose     a pose for the new viewer only, passed as EV_DESK_POSE (none is
+#            defined now: the right panel it once opened is gone)
 #   manual   no capture: the steps to take by hand
 
 [defaults]
@@ -118,13 +117,6 @@ id = "narrow"
 title = "Narrow window: the new viewer collapses the right panel"
 journal = "gen:dense"
 size = "820x900"
-
-[[scenario]]
-id = "narrow-pane-open"
-title = "Narrow window: the right panel opened over the session"
-journal = "gen:dense"
-size = "820x900"
-pose = "pane-open"
 
 [[scenario]]
 id = "disconnected"

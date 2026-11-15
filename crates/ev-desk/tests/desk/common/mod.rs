@@ -6,6 +6,7 @@
 
 pub mod barrier;
 pub mod plan;
+pub mod views;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -13,7 +13,6 @@ pub mod empty;
 pub mod files;
 pub mod header;
 pub mod inbox;
-pub mod inspector;
 pub mod message;
 pub mod metrics;
 pub mod pending;
@@ -29,6 +28,7 @@ pub mod start;
 pub mod statusbar;
 pub mod titlebar;
 pub mod toolbar;
+pub mod viewmenu;
 
 use ev_live::{SessionSnap, Status};
 

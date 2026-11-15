@@ -88,9 +88,13 @@ pub enum Icon {
     Image,
     /// A chip's Retry.
     RotateCw,
+    /// A view of a session's facts.
+    Info,
+    /// A view of a turn's prompt.
+    MessageSquareText,
 }
 
-const SOURCES: [(Icon, &str); 33] = [
+const SOURCES: [(Icon, &str); 35] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -159,6 +163,11 @@ const SOURCES: [(Icon, &str); 33] = [
     (
         Icon::RotateCw,
         include_str!("../assets/icons/rotate-cw.svg"),
+    ),
+    (Icon::Info, include_str!("../assets/icons/info.svg")),
+    (
+        Icon::MessageSquareText,
+        include_str!("../assets/icons/message-square-text.svg"),
     ),
 ];
 

@@ -19,7 +19,7 @@ use super::controls::{IconButton, icon_button};
 use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
-use crate::theme::{Styles, size, slots};
+use crate::theme::{Styles, height, icon, radius, size, slots};
 use crate::views::{Body, Entry, Views, strip};
 
 /// What the user did in the strip.
@@ -37,11 +37,29 @@ pub enum TabAction {
     ActivateTerm(u64),
     /// Close the terminal tab with this serial.
     CloseTerm(u64),
+    /// Show the Files, Details or Prompt view with this serial.
+    ActivateView(u64),
+    /// Close the Files, Details or Prompt view with this serial.
+    CloseView(u64),
     /// Show or hide the sidebar.
     ToggleSidebar,
+    /// Open or close the view menu.
+    ViewMenu,
+}
+
+/// The view menu's button: whether its menu is open, and whether a view
+/// can be opened now.
+pub struct MenuButton<'a> {
+    /// Whether a view can be opened now.
+    pub enabled: bool,
+    /// The menu's rows while it is open. It is declared with the button:
+    /// a float names its anchor in the scope of its own declaration.
+    pub items: Option<&'a [super::viewmenu::Item]>,
 }
 
 /// Declares the strip: each session tab followed by its views.
+#[allow(clippy::too_many_arguments)] // the pieces of one frame
+#[allow(clippy::too_many_lines)] // one declaration of the strip
 pub fn tab_bar(
     ui: &mut Ui,
     styles: &Styles,
@@ -50,7 +68,9 @@ pub fn tab_bar(
     marks: &mut Vec<Mark>,
     clips: &mut Vec<(usize, usize, Id)>,
     out: &mut Vec<TabAction>,
-) {
+    menu: &MenuButton,
+) -> super::viewmenu::Out {
+    let mut chosen = super::viewmenu::Out::default();
     let background = ui.theme().background;
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(size::TABS))
@@ -120,6 +140,18 @@ pub fn tab_bar(
                                 activate: TabAction::ActivateTerm(serial),
                                 close: TabAction::CloseTerm(serial),
                             },
+                            Body::Files(_) | Body::Details | Body::Prompt(_) => One {
+                                id: Id::new("view-tab").with(serial),
+                                label: view.label(),
+                                lead: Lead::Icon(match &view.body {
+                                    Body::Files(_) => Icon::Folder,
+                                    Body::Details => Icon::Info,
+                                    _ => Icon::MessageSquareText,
+                                }),
+                                selected: views.shown == Some(serial),
+                                activate: TabAction::ActivateView(serial),
+                                close: TabAction::CloseView(serial),
+                            },
                         };
                         one_tab(ui, styles, marks, out, &one, width);
                     }
@@ -131,7 +163,28 @@ pub fn tab_bar(
         clips.push((first, marks.len(), scroll));
         // never covered by tabs: a place that is always the window's
         ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(size::TABS));
+        let plus = IconButton {
+            size: (height::CONTROL, height::CONTROL),
+            icon: icon::ROW,
+            radius: radius::CONTROL,
+            on: menu.items.is_some(),
+            enabled: menu.enabled,
+        };
+        if icon_button(
+            ui,
+            marks,
+            Id::new("view-menu"),
+            "Open view",
+            Icon::Plus,
+            plus,
+        ) {
+            out.push(TabAction::ViewMenu);
+        }
+        if let Some(items) = menu.items {
+            chosen = super::viewmenu::menu(ui, styles, Id::new("view-menu"), items);
+        }
     });
+    chosen
 }
 
 /// The side of a view's kind icon.

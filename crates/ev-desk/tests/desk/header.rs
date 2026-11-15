@@ -39,10 +39,10 @@ fn glyphs_in(rig: &Rig, rect: ev_draw::geom::Rect) -> Vec<(f32, u32)> {
 fn a_long_title_ends_in_an_ellipsis_and_stays_clear_of_what_follows_at_every_width() {
     let title = "a".repeat(300);
     let mut rig = Rig::with_journal(&journal_titled("", &[(&title, "answer")]));
-    // narrower than about 900 points the sidebar and the right panel leave
-    // the bar less than its title's 96-point minimum, and the row clips it,
-    // as the old bar does (see the 820-point pair in the captures)
-    for width in [900.0, 1400.0] {
+    // narrower than about 600 points the sidebar leaves the bar less than
+    // its title's 96-point minimum, and the row clips it, as the old bar
+    // does (see the 820-point pair in the captures)
+    for width in [900.0, 1120.0] {
         rig.script.resize(rig.window, (width, 800.0), 2.0);
         rig.pump();
         let (title_rect, meta_rect) = {

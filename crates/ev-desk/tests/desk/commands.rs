@@ -45,32 +45,40 @@ fn a_key_runs_the_action_of_its_command() {
 }
 
 #[test]
-fn the_right_panel_toggles_with_its_key() {
+fn toggle_details_shows_the_sessions_details_and_returns_to_the_conversation() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    // Cmd-R and Cmd-E show the right panel; Cmd-E again hides it on Files
-    let docked = rig.desk().inspector_open();
     rig.cmd('r', code::R);
-    assert_ne!(rig.desk().inspector_open(), docked);
+    let shown = rig.desk().views().shown.expect("Details is on screen");
+    assert!(matches!(
+        rig.desk().views().get(shown).map(|v| &v.body),
+        Some(ev_desk::views::Body::Details)
+    ));
     rig.cmd('r', code::R);
-    assert_eq!(rig.desk().inspector_open(), docked);
+    assert!(
+        rig.desk().conversation_shown(),
+        "Details showing: it leaves"
+    );
+    rig.cmd('r', code::R);
+    assert_eq!(rig.desk().views().shown, Some(shown), "the same view");
+    assert_eq!(rig.desk().views().len(), 1);
 }
 
 #[test]
-fn toggle_files_opens_the_panel_on_files_and_hides_it_when_it_shows_files() {
-    use ev_desk::chrome::inspector::Tab;
+fn toggle_files_opens_the_files_view_and_returns_to_the_conversation_from_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
+    assert!(rig.desk().conversation_shown());
     rig.cmd('e', code::E);
-    assert!(rig.desk().inspector_open());
-    assert_eq!(rig.desk().inspector_tab(), Tab::Files);
+    let files = rig.desk().views().shown.expect("Files is on screen");
+    assert!(rig.desk().views().files_view(files).is_some());
+    assert!(!rig.desk().conversation_shown());
     rig.cmd('e', code::E);
-    assert!(!rig.desk().inspector_open(), "Files showing: it hides");
-    rig.cmd('r', code::R);
-    rig.desk().set_inspector_tab(Tab::Details);
+    assert!(rig.desk().conversation_shown(), "Files showing: it leaves");
+    assert_eq!(rig.desk().views().len(), 1, "the view stays open");
     rig.cmd('e', code::E);
-    assert!(rig.desk().inspector_open(), "another tab showing: Files");
-    assert_eq!(rig.desk().inspector_tab(), Tab::Files);
+    assert_eq!(rig.desk().views().shown, Some(files), "the same view");
+    assert_eq!(rig.desk().views().len(), 1);
 }
 
 #[test]

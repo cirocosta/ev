@@ -52,7 +52,7 @@ fn opened(text: &str) -> (Rig, Bus) {
     bus.answer_dir(0, Ok(&["notes.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
     rig.pump();
-    let node = node_from(&rig, "notes.txt", 900.0).expect("the file in the tree");
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
     click_at(&mut rig, node);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     consumed(&mut rig, || bus.answer_read(0, Ok((text, "v1"))));
@@ -259,7 +259,7 @@ fn common_tree_open() -> (Rig, Bus) {
     bus.answer_dir(0, Ok(&["notes.txt"]));
     rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
     rig.pump();
-    let node = node_from(&rig, "notes.txt", 900.0).expect("the file in the tree");
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
     click_at(&mut rig, node);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     (rig, bus)
@@ -302,7 +302,10 @@ fn switching_tabs_and_back_keeps_the_buffer_cursor_mode_and_undo() {
     rig.desk().activate_tab(0);
     rig.pump();
     assert!(rig.desk().file_tabs().shown.is_none());
-    let node = node_from(&rig, "notes.txt", 900.0).expect("the file in the tree");
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.pump();
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
     click_at(&mut rig, node);
     assert_eq!(bus.file_calls().len(), 1, "no second read");
     let tab = rig.desk().file_tabs().shown_tab().expect("the file again");

@@ -40,7 +40,8 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     // clear of the free end, and the first is scrolled out to the left of
     // the column
     let column = rig.desk().sidebar_width();
-    let panel = rig.rect_of("Details").expect("the panel's tab").0;
+    // the strip ends at the window's edge: there is no panel beside it
+    let panel = 1200.0;
     let (x, w) = *shown.last().expect("a tab");
     assert!(x + w <= panel - 40.0, "the tab at {x}+{w} reaches the end");
     assert!(shown[0].0 < column, "the first tab is scrolled out");

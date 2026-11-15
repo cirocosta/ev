@@ -1,4 +1,4 @@
-//! The right panel's Details tab: what it says of a session, how its
+//! The Details view: what it says of a session, how its
 //! sections fold, and what its edits send.
 
 use crate::common;
@@ -12,8 +12,20 @@ fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
     let geometry = rig.script.handler().geometry();
     (0..geometry.len())
         .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= from)
+        // below the toolbar and the strip: the view's own, not a tab's
+        .find(|n| n.label() == label && n.rect().x >= from && n.rect().y >= 80.0)
         .map(|n| n.rect())
+}
+
+/// A rig whose Details view is on screen.
+fn details(mut rig: Rig) -> Rig {
+    rig.desk().show_details();
+    rig.nudge();
+    rig
+}
+
+fn details_bus((rig, bus): (Rig, common::Bus)) -> (Rig, common::Bus) {
+    (details(rig), bus)
 }
 
 fn labelled(rig: &Rig, label: &str) -> bool {
@@ -26,7 +38,10 @@ fn click_at(rig: &mut Rig, rect: Rect) {
 
 #[test]
 fn the_facts_say_where_the_session_stands() {
-    let rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    let rig = details(Rig::with_journal(&journal_titled(
+        "A named session",
+        &[("hi", "hello")],
+    )));
     for label in [
         "Automatic",
         "Permissions: ask",
@@ -48,21 +63,27 @@ fn the_facts_say_where_the_session_stands() {
 
 #[test]
 fn a_section_header_folds_and_opens_its_body() {
-    let mut rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    let mut rig = details(Rig::with_journal(&journal_titled(
+        "A named session",
+        &[("hi", "hello")],
+    )));
     let body = "This session used no memory yet.";
     assert!(labelled(&rig, body), "Memory starts open");
-    let header = node_from(&rig, "Memory", 900.0).expect("the header");
+    let header = node_from(&rig, "Memory", 272.0).expect("the header");
     click_at(&mut rig, header);
     assert!(!labelled(&rig, body), "folded");
-    let header = node_from(&rig, "Memory", 900.0).expect("the header");
+    let header = node_from(&rig, "Memory", 272.0).expect("the header");
     click_at(&mut rig, header);
     assert!(labelled(&rig, body), "open again");
 }
 
 #[test]
 fn editing_the_title_sends_it_and_escape_cancels() {
-    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
-    let title = node_from(&rig, "hi", 900.0)
+    let (mut rig, bus) = details_bus(Rig::with_bus(&journal_titled(
+        "A named session",
+        &[("hi", "hello")],
+    )));
+    let title = node_from(&rig, "hi", 272.0)
         .expect("the title in the panel: the first prompt names a session no one named");
     click_at(&mut rig, title);
     assert!(
@@ -76,7 +97,7 @@ fn editing_the_title_sends_it_and_escape_cancels() {
     );
     assert!(!labelled(&rig, "Enter to save \u{b7} Esc to cancel"));
     assert!(bus.sent().is_empty(), "nothing was sent");
-    let title = node_from(&rig, "hi", 900.0).expect("the title");
+    let title = node_from(&rig, "hi", 272.0).expect("the title");
     click_at(&mut rig, title);
     rig.cmd('a', ev_host::code::A);
     rig.type_text("Renamed");
@@ -96,8 +117,11 @@ fn editing_the_title_sends_it_and_escape_cancels() {
 
 #[test]
 fn set_a_goal_opens_the_description_editor() {
-    let mut rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
-    let set = node_from(&rig, "Set a goal", 900.0).expect("the button");
+    let mut rig = details(Rig::with_journal(&journal_titled(
+        "A named session",
+        &[("hi", "hello")],
+    )));
+    let set = node_from(&rig, "Set a goal", 272.0).expect("the button");
     click_at(&mut rig, set);
     assert!(labelled(&rig, "What is this session for?"));
 }
@@ -118,7 +142,7 @@ fn escape(rig: &mut Rig) {
 
 /// Opens the title's editor and replaces its text with `text`.
 fn retitle(rig: &mut Rig, text: &str) {
-    let title = node_from(rig, "hi", 900.0).expect("the title in the panel");
+    let title = node_from(rig, "hi", 272.0).expect("the title in the panel");
     click_at(rig, title);
     rig.cmd('a', ev_host::code::A);
     rig.type_text(text);
@@ -126,7 +150,7 @@ fn retitle(rig: &mut Rig, text: &str) {
 
 /// Opens the memory editor and types `text`.
 fn remember(rig: &mut Rig, text: &str) {
-    let open = node_from(rig, "Remember something", 900.0).expect("the button");
+    let open = node_from(rig, "Remember something", 272.0).expect("the button");
     click_at(rig, open);
     rig.type_text(text);
 }
@@ -186,7 +210,7 @@ fn session_with_title() -> String {
 
 #[test]
 fn an_old_save_that_is_accepted_does_not_close_the_newer_edit() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     retitle(&mut rig, "A");
     rig.enter(false);
@@ -205,7 +229,7 @@ fn an_old_save_that_is_accepted_does_not_close_the_newer_edit() {
 
 #[test]
 fn an_old_save_that_fails_puts_no_error_on_the_newer_edit() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     bus.refuse("the server is down");
     retitle(&mut rig, "A");
@@ -230,7 +254,7 @@ fn an_old_save_that_fails_puts_no_error_on_the_newer_edit() {
 
 #[test]
 fn text_typed_while_a_save_is_out_survives_its_acceptance() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     retitle(&mut rig, "A");
     rig.enter(false);
@@ -247,7 +271,7 @@ fn text_typed_while_a_save_is_out_survives_its_acceptance() {
 
 #[test]
 fn an_old_remember_that_is_accepted_does_not_close_the_newer_edit() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     remember(&mut rig, "fact A");
     rig.enter(false);
@@ -263,7 +287,7 @@ fn an_old_remember_that_is_accepted_does_not_close_the_newer_edit() {
 
 #[test]
 fn an_old_remember_that_fails_puts_no_error_on_the_newer_edit() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     bus.refuse("the store is down");
     remember(&mut rig, "fact A");
@@ -285,7 +309,7 @@ fn an_old_remember_that_fails_puts_no_error_on_the_newer_edit() {
 
 #[test]
 fn text_typed_while_a_remember_is_out_survives_its_acceptance() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     remember(&mut rig, "fact A");
     rig.enter(false);
@@ -302,7 +326,7 @@ fn text_typed_while_a_remember_is_out_survives_its_acceptance() {
 }
 #[test]
 fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_title()));
     bus.hold(true);
     retitle(&mut rig, "Draft");
     rig.enter(false);
@@ -347,9 +371,12 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     rig.nudge();
-    let refresh = node_from(&rig, "Reload files and Git working-tree status", 900.0)
-        .expect("the Refresh button");
-    click_at(&mut rig, refresh);
+    // away and back: the view lists its folders again when it shows
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    rig.pump();
+    rig.desk().open_files_view();
+    rig.nudge();
     rig.settle("the root is asked for again", |_| {
         bus.dir_calls().len() == 2
     });
@@ -387,13 +414,13 @@ fn goal_commands(bus: &common::Bus) -> usize {
 }
 
 fn press(rig: &mut Rig, label: &str) {
-    let button = node_from(rig, label, 900.0).unwrap_or_else(|| panic!("the {label} button"));
+    let button = node_from(rig, label, 272.0).unwrap_or_else(|| panic!("the {label} button"));
     click_at(rig, button);
 }
 
 #[test]
 fn a_goal_action_is_one_pending_request_then_an_error_the_reader_can_act_on() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
     rig.nudge();
     assert!(labelled(&rig, "Ship the viewer"), "the goal shows");
     bus.hold(true);
@@ -422,7 +449,7 @@ fn a_goal_action_is_one_pending_request_then_an_error_the_reader_can_act_on() {
 
 #[test]
 fn an_accepted_goal_action_leaves_the_goal_to_the_journal() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
     rig.nudge();
     bus.hold(true);
     press(&mut rig, "Clear");
@@ -443,7 +470,7 @@ fn an_accepted_goal_action_leaves_the_goal_to_the_journal() {
 
 #[test]
 fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
-    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    let (mut rig, bus) = details_bus(Rig::with_bus(&session_with_goal()));
     rig.nudge();
     bus.hold(true);
     press(&mut rig, "Pause");

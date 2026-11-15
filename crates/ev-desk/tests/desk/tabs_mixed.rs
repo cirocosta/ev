@@ -257,7 +257,8 @@ fn the_strip_keeps_the_shown_tab_of_each_kind_inside_its_column() {
         .data
         .label()
         .to_owned();
-    let panel = rig.rect_of("Details").expect("the right panel's tab").0;
+    // the strip ends at the window's edge: there is no panel beside it
+    let panel = 1200.0;
     let left = rig.desk().sidebar_width();
     let inside = |rig: &Rig, label: &str, what: &str| {
         let r = tab_rect(rig, label).unwrap_or_else(|| panic!("{what}: no tab {label}"));

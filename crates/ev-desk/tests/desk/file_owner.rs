@@ -1,0 +1,34 @@
+//! A file shared by two sessions of one workspace is placed after, and
+//! shown under, the conversation that opened it last (#887).
+
+use crate::common;
+
+use common::{Rig, journal_titled};
+use ev_live::SessionKey;
+
+#[test]
+fn a_file_opened_again_from_another_session_is_shown_under_that_session() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
+    let first = rig.desk().active_key().cloned().expect("a session");
+    rig.desk().open_file("notes.txt", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    // a second session of the same workspace
+    let second = SessionKey::new(&first.machine, "second");
+    rig.desk().open_session(&second);
+    rig.settle("the second session has its folder", |desk| {
+        desk.tabs()
+            .iter()
+            .any(|tab| tab.key == second && &*tab.data.snapshot().facts.cwd == "/w")
+    });
+    rig.desk().open_file("notes.txt", 0);
+    rig.pump();
+    assert_eq!(rig.desk().file_tabs().len(), 1, "one tab for one file");
+    let serial = rig.desk().file_tabs().shown.expect("the file is shown");
+    let owner = rig.desk().views().get(serial).map(|v| v.owner.clone());
+    assert_eq!(owner.as_ref(), Some(&second), "placed after the second");
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&second),
+        "the conversation that shows is the one the tab sits under"
+    );
+}

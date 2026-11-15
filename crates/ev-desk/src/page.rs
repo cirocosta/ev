@@ -27,12 +27,11 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Outcome, View, show};
-use crate::chrome::details;
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
-use crate::chrome::titlebar::tab_bar;
-use crate::chrome::{empty, inspector, side, toolbar};
+use crate::chrome::titlebar::{MenuButton, tab_bar};
+use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
 use crate::theme::{size, slots};
@@ -102,8 +101,6 @@ macro_rules! facts {
             sidebar_open: $s.sidebar_open,
             sidebar_width: $s.sidebar_width,
             compact: $s.compact.on(),
-            // under the overlay too, which covers it: the bar keeps its width
-            panel_toggle: $s.panel_mode() != inspector::Mode::Docked,
             main_width: $s.main_width(),
             title: $s
                 .tabs
@@ -133,12 +130,11 @@ impl Desk {
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
-                self.resize_panels(ui);
+                self.resize_sidebar(ui);
                 if self.sidebar_open {
                     self.sidebar_column(ui);
                 }
                 self.main_column(ui);
-                self.inspector_column(ui);
             });
             // the old window has no status bar: only a trace or a notice
             // (what a click could not do) shows one
@@ -286,119 +282,8 @@ impl Desk {
         self.declare_row_menu(ui, secondary);
     }
 
-    /// The right panel, beside a session.
-    fn inspector_column(&mut self, ui: &mut Ui) {
-        if self.covered() || self.tabs.active().is_none() {
-            return;
-        }
-        let mode = self.panel_mode();
-        let overlay = mode == inspector::Mode::Overlay;
-        if mode == inspector::Mode::Collapsed {
-            return;
-        }
-        let mut out = inspector::Out::default();
-        // the Prompt tab belongs to the session it was opened for
-        let active = self.tabs.active_tab().map(|t| t.key.clone());
-        let page = self
-            .prompt
-            .as_mut()
-            .filter(|p| Some(&p.session) == active.as_ref());
-        if page.is_none() && self.inspector_tab == inspector::Tab::Prompt {
-            self.inspector_tab = inspector::Tab::Details;
-        }
-        let prompt = page;
-        // the Details tab reads the snapshot of the session shown
-        let shown = self
-            .tabs
-            .active_tab()
-            .map(|t| (t.key.clone(), std::sync::Arc::clone(t.data.snapshot())));
-        if let Some((key, _)) = &shown {
-            let dir = self.wiring.directory().load();
-            // made when the tab is first seen; the Details body is
-            // declared for any tab, so its state always exists
-            let details = self.details.entry(key.clone()).or_default();
-            if self.inspector_tab == inspector::Tab::Details {
-                details.list(&dir, key);
-            }
-            if self.inspector_tab == inspector::Tab::Files {
-                self.files.entry(key.clone()).or_default();
-            }
-        }
-        let now = crate::zone::now((self.clock)());
-        let body = shown.as_ref().and_then(|(key, snap)| {
-            Some(inspector::Body {
-                details: self.details.get_mut(key)?,
-                snap,
-                context: details::Context { key, now },
-            })
-        });
-        let files = shown.as_ref().and_then(|(key, snap)| {
-            Some(inspector::FilesBody {
-                tree: self.files.get_mut(key)?,
-                machine: &key.machine,
-                running: snap.running,
-            })
-        });
-        let pages = inspector::Pages {
-            prompt,
-            body,
-            files,
-        };
-        if overlay {
-            // over the right of the session, which keeps its width
-            let height = ui.input().size.h;
-            let at = Float::Window {
-                x: Align::End,
-                y: Align::Start,
-                offset: Point::default(),
-            };
-            let style =
-                Style::row().size(Sizing::Fixed(self.inspector_width), Sizing::Fixed(height));
-            ui.floating(Id::new("inspector-overlay"), at, &style, |ui| {
-                out = inspector::panel(
-                    ui,
-                    &self.styles,
-                    self.inspector_tab,
-                    self.inspector_width,
-                    true,
-                    &mut self.marks,
-                    pages,
-                );
-            });
-        } else {
-            out = inspector::panel(
-                ui,
-                &self.styles,
-                self.inspector_tab,
-                self.inspector_width,
-                false,
-                &mut self.marks,
-                pages,
-            );
-        }
-        if let Some((from, area)) = out.details.marks.or(out.files.marks) {
-            self.mark_clips.push((from, usize::MAX, area));
-        }
-        if let Some((key, _)) = &shown {
-            self.details_out(ui, key, &mut out.details);
-            self.files_out(key, &mut out);
-        }
-        self.panel_acts(&out);
-    }
-
-    /// What the reader did in the panel's tabs and toggle.
-    fn panel_acts(&mut self, out: &inspector::Out) {
-        if let Some(tab) = out.tab {
-            self.inspector_tab = tab;
-            self.again = true;
-        }
-        if out.toggle {
-            self.toggle_inspector();
-        }
-    }
-
     /// Apply drags before declaring the geometry that depends on them.
-    fn resize_panels(&mut self, ui: &mut Ui) {
+    fn resize_sidebar(&mut self, ui: &mut Ui) {
         if self.sidebar_open {
             ui.scope(Id::new("grip-float"), |ui| {
                 if let Some(drag) = ui.response(Id::new("grip")).drag() {
@@ -413,34 +298,6 @@ impl Desk {
                     }
                 }
             });
-        }
-        if self.covered() || self.tabs.active().is_none() {
-            return;
-        }
-        let mut drag = None;
-        let mut read = |ui: &mut Ui| {
-            ui.scope(Id::new("inspector-grip-float"), |ui| {
-                drag = drag.or(ui.response(Id::new("grip")).drag());
-            });
-        };
-        // either path may own the pointer in the last presented frame.
-        read(ui);
-        ui.scope(Id::new("inspector-overlay"), read);
-        if let Some(drag) = drag {
-            let (delta, ended) = (drag.delta.x, drag.ended);
-            // the width the pointer asks for, from where the drag began;
-            // the panel is on the right, so dragging left widens it
-            let (from, wanted) = self
-                .inspector_drag
-                .unwrap_or((self.inspector_width, self.inspector_width));
-            let wanted = wanted - delta;
-            let room =
-                ui.input().size.w - self.sidebar_width * f32::from(u8::from(self.sidebar_open));
-            self.drag_inspector_to(wanted, room, from);
-            self.inspector_drag = (!ended).then_some((from, wanted));
-            if ended {
-                self.remember_layout();
-            }
         }
     }
 
@@ -459,6 +316,7 @@ impl Desk {
         let window = ui.input().size;
         let machine = self.only_machine();
         self.retain_file_tabs(ui);
+        self.retain_views(ui);
         ui.container(Id::new("main"), &style, |ui| {
             let facts = facts!(self);
             toolbar::main_bar(
@@ -497,7 +355,12 @@ impl Desk {
                 }
                 return;
             }
-            tab_bar(
+            let enabled = self.can_open_view();
+            let menu = MenuButton {
+                enabled,
+                items: self.view_menu.as_deref().filter(|_| enabled),
+            };
+            let picked = tab_bar(
                 ui,
                 &self.styles,
                 &self.tabs,
@@ -505,11 +368,15 @@ impl Desk {
                 &mut self.marks,
                 &mut self.mark_clips,
                 &mut self.actions,
+                &menu,
             );
+            self.view_menu_out(ui, picked);
             if self.views.file_shown() {
                 self.file_page(ui);
             } else if self.views.term_shown() {
                 self.term_page(ui);
+            } else if self.views.shown.is_some() {
+                self.view_page(ui);
             } else {
                 self.feed_page(ui);
             }
@@ -529,6 +396,9 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key) {
+                    tab.data.jump_to_row(id, ui);
+                }
                 self.focused.feed = Some(response.response.id());
                 click.clone_from(&response.click);
                 keys = feed_input(ui, response.response.id());

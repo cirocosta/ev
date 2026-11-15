@@ -342,24 +342,17 @@ impl Desk {
         self.again = true;
     }
 
-    /// Shows the panel on its Details tab, docked when it fits: a
-    /// screenshot's pose.
+    /// Shows the Details view of the active session: a screenshot's
+    /// pose.
     pub fn show_details(&mut self) {
-        self.inspector_tab = crate::chrome::inspector::Tab::Details;
-        if self.panel_fits() {
-            self.inspector_open = true;
-        } else {
-            self.inspector_overlay = true;
-        }
-        self.again = true;
+        self.open_details_view();
     }
 
-    /// Shows the panel on its Files tab and opens the folders along
-    /// `path`: a screenshot's pose. Their listings are asked for.
+    /// Shows the Files view and opens the folders along `path`: a
+    /// screenshot's pose. Their listings are asked for.
     pub fn show_files(&mut self, path: &[&str]) {
-        self.show_details();
-        self.inspector_tab = crate::chrome::inspector::Tab::Files;
-        let Some(key) = self.tabs.active_tab().map(|t| t.key.clone()) else {
+        self.open_files_view();
+        let Some(key) = self.active_key().cloned() else {
             return;
         };
         let tree = self.files.entry(key.clone()).or_default();

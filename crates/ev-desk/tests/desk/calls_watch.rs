@@ -1,6 +1,6 @@
 //! The call index is kept by the data plane only while the Details tab
 //! lists a tool's calls: opening a tool watches it, and closing the tool,
-//! hiding the panel and closing the tab leave it.
+//! showing the conversation and closing the tab leave it.
 
 use crate::common;
 
@@ -64,6 +64,8 @@ fn rig() -> Rig {
                 .any(|(name, n)| &**name == "read_file" && *n == 4)
         })
     });
+    rig.desk().show_details();
+    rig.nudge();
     rig
 }
 
@@ -71,12 +73,12 @@ fn node(rig: &Rig, label: &str) -> Option<Rect> {
     let geometry = rig.script.handler().geometry();
     (0..geometry.len())
         .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= 900.0)
+        .find(|n| n.label() == label && n.rect().x >= 272.0)
         .map(|n| n.rect())
 }
 
 fn click(rig: &mut Rig, label: &str) {
-    let rect = node(rig, label).unwrap_or_else(|| panic!("no {label:?} in the panel"));
+    let rect = node(rig, label).unwrap_or_else(|| panic!("no {label:?} in the Details view"));
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
 
@@ -132,7 +134,7 @@ fn the_index_is_watched_while_a_tool_is_open_in_the_visible_tab() {
 }
 
 #[test]
-fn hiding_the_panel_leaves_the_index() {
+fn showing_the_conversation_leaves_the_index() {
     let mut rig = rig();
     click(&mut rig, "Tools");
     click(&mut rig, &ev_live::row::tool_label("read_file"));
@@ -140,7 +142,8 @@ fn hiding_the_panel_leaves_the_index() {
         desk.feed()
             .is_some_and(|f| f.snapshot().summary.calls_watched)
     });
-    rig.desk().toggle_inspector();
+    // Cmd-R on the Details view shows the conversation again
+    rig.desk().toggle_details();
     rig.nudge();
     rig.settle("the index is dropped", |desk| {
         desk.feed()

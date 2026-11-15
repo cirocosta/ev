@@ -111,10 +111,6 @@ fn the_session_half_has_the_crumbs_and_the_buttons() {
     assert!(near(crumb.x, 272.0 + 24.0), "{crumb:?}");
     let name = node(&rig, &title).expect("the title");
     assert!(name.y < 46.0, "in the bar: {name:?}");
-    // the right panel is open, so its toggle is in the panel's bar, 24
-    // points from the window's edge
-    let toggle = node(&rig, "Toggle files and session details").expect("panel toggle");
-    assert!(near(toggle.x + toggle.w, 1200.0 - 24.0), "{toggle:?}");
     let compact = node(&rig, "Compact, off").expect("compact");
     assert!(
         near(compact.w, 29.0) && near(compact.h, 21.0),
@@ -232,118 +228,6 @@ fn the_search_field_and_the_machine_menu_filter_the_list() {
 }
 
 #[test]
-fn the_right_panel_is_280_wide_switches_tabs_and_folds() {
-    let mut rig = rig_with_session();
-    assert!(rig.desk().inspector_open());
-    assert_eq!(rig.desk().inspector_width(), 280.0);
-    let empty = node(&rig, "Automatic").expect("its body says so");
-    assert!(empty.x >= 1200.0 - 280.0, "{empty:?}");
-    // Files switches the body
-    let files = node(&rig, "Files").expect("the Files header");
-    rig.click(files.x + 5.0, files.y + 5.0);
-    assert!(node(&rig, "Reload files and Git working-tree status").is_some());
-    // the toggle hides it, and the main bar's toggle shows it again
-    let toggle = node(&rig, "Toggle files and session details").expect("toggle");
-    rig.click(toggle.x + 5.0, toggle.y + 5.0);
-    assert!(!rig.desk().inspector_open());
-    assert!(node(&rig, "Reload files and Git working-tree status").is_none());
-    let toggle = node(&rig, "Toggle files and session details").expect("main bar toggle");
-    rig.click(toggle.x + 5.0, toggle.y + 5.0);
-    assert!(rig.desk().inspector_open());
-}
-
-#[test]
-fn dragging_the_panel_edge_clamps_folds_and_unfolds() {
-    let mut rig = rig_with_session();
-    let d = rig.desk();
-    d.drag_inspector_to(400.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 400.0));
-    // never wider than 640, nor than what leaves the transcript 420
-    d.drag_inspector_to(900.0, 1200.0, 280.0);
-    assert_eq!(d.inspector_width(), 640.0);
-    d.drag_inspector_to(900.0, 900.0, 280.0);
-    assert_eq!(d.inspector_width(), 900.0 - 420.0);
-    // narrower than 220 holds at 220; under 150 it folds and keeps the
-    // width the drag began with
-    d.drag_inspector_to(180.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 220.0));
-    d.drag_inspector_to(100.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (false, 280.0));
-    d.drag_inspector_to(300.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 300.0));
-}
-
-#[test]
-fn the_panel_collapses_when_the_session_would_lose_its_minimum() {
-    let mut rig = rig_with_session();
-    let toggle_label = "Toggle files and session details";
-    // 272 of sidebar and 280 of panel leave the session 520 at 1072
-    for (width, docked) in [
-        (1072.0, true),
-        (1071.0, false),
-        (1400.0, true),
-        (820.0, false),
-    ] {
-        rig.script.resize(rig.window, (width, 900.0), 2.0);
-        rig.pump();
-        assert_eq!(
-            node(&rig, "Automatic").is_some(),
-            docked,
-            "{width}: the panel's body"
-        );
-        // the toggle keeps its place at the bar's right end, 24 from the edge
-        let toggle = node(&rig, toggle_label).expect("the toggle");
-        assert!(
-            near(toggle.x + toggle.w, width - 24.0),
-            "{width}: {toggle:?}"
-        );
-        assert_eq!(
-            rig.desk().panel_mode() == ev_desk::chrome::inspector::Mode::Docked,
-            docked
-        );
-    }
-    // the saved choice is untouched by the window being narrow
-    assert!(rig.desk().inspector_open());
-}
-
-#[test]
-fn the_collapsed_toggle_can_be_reached_by_keyboard_and_opens_the_panel_over_the_session() {
-    let mut rig = rig_with_session();
-    rig.script.resize(rig.window, (820.0, 900.0), 2.0);
-    rig.pump();
-    let label = "Toggle files and session details";
-    {
-        let geometry = rig.script.handler().geometry();
-        let toggle = (0..geometry.len())
-            .filter_map(|i| geometry.node(i))
-            .find(|n| n.label() == label)
-            .expect("the toggle");
-        assert!(toggle.focusable(), "a button the keyboard can reach");
-        assert_eq!(toggle.role(), ev_ui::Role::Button);
-    }
-    let title = rig.desk().header_title().to_owned();
-    let before = node(&rig, &title).expect("the title");
-    let toggle = node(&rig, label).expect("toggle");
-    rig.click(toggle.x + 5.0, toggle.y + 5.0);
-    // over the right of the session, at its own width: the session keeps its width
-    let body = node(&rig, "Automatic").expect("the panel is open");
-    assert!(body.x >= 820.0 - 280.0, "{body:?}");
-    let after = node(&rig, &title).expect("the title");
-    assert!(near(before.w, after.w), "{before:?} {after:?}");
-    assert!(rig.desk().inspector_open(), "the saved choice is not asked");
-    // Escape puts it away
-    rig.key(ev_host::Key::Escape, Modifiers::NONE, ev_host::code::ESCAPE);
-    assert!(node(&rig, "Automatic").is_none());
-    // and the panel's own close does too
-    let toggle = node(&rig, label).expect("toggle");
-    rig.click(toggle.x + 5.0, toggle.y + 5.0);
-    assert!(node(&rig, "Automatic").is_some());
-    let close = node(&rig, label).expect("the panel's close");
-    rig.click(close.x + 5.0, close.y + 5.0);
-    assert!(node(&rig, "Automatic").is_none());
-}
-
-#[test]
 fn the_project_crumb_goes_before_the_title_loses_width() {
     let mut rig = rig_with_session();
     rig.script.resize(rig.window, (1400.0, 900.0), 2.0);
@@ -457,9 +341,12 @@ fn back_and_forward_walk_the_tabs_visited() {
     assert_eq!(rig.desk().active_key(), Some(&b));
 }
 
-// advance exactly one frame: pumping to idle hides an extra frame of drag lag.
-fn drag_one_frame(rig: &mut Rig, label: &str, dx: f32) {
-    let rect = node(rig, label).expect("grip");
+#[test]
+fn sidebar_drag_reaches_geometry_in_the_input_frame() {
+    let mut rig = rig_with_session();
+    let label = "Resize Sidebar";
+    let dx = 40.0;
+    let rect = node(&rig, label).expect("grip");
     let from = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
     for (kind, at) in [
         (PointerKind::Moved, from),
@@ -474,22 +361,11 @@ fn drag_one_frame(rig: &mut Rig, label: &str, dx: f32) {
             modifiers: Modifiers::NONE,
             time: ev_host::Time::default(),
         }));
+        // pumping to idle would hide an extra frame of drag lag.
         assert!(rig.script.frame(rig.window));
     }
-    let moved = node(rig, label).expect("moved grip");
+    let moved = node(&rig, label).expect("moved grip");
     assert!(near(moved.x, rect.x + dx), "{label}: {rect:?} -> {moved:?}");
     rig.nudge();
-    assert_eq!(node(rig, label), Some(moved), "a delta applies only once");
-}
-
-#[test]
-fn sidebar_drag_reaches_geometry_in_the_input_frame() {
-    let mut rig = rig_with_session();
-    drag_one_frame(&mut rig, "Resize Sidebar", 40.0);
-}
-
-#[test]
-fn inspector_drag_reaches_geometry_in_the_input_frame() {
-    let mut rig = rig_with_session();
-    drag_one_frame(&mut rig, "Resize Panel", -40.0);
+    assert_eq!(node(&rig, label), Some(moved), "a delta applies only once");
 }

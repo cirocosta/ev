@@ -379,7 +379,7 @@ enum Kind {
     Tabs,
     /// Scrolling the sidebar.
     Sidebar,
-    /// Resizing the inspector beside the feed.
+    /// Resizing the sidebar beside the feed.
     Resize,
     /// Opening a session.
     Open,
@@ -421,7 +421,7 @@ const PHASES: [Def; 12] = [
         seconds: 3.0,
     },
     Def {
-        name: "inspector resize beside a long session",
+        name: "sidebar resize beside a long session",
         world: None,
         kind: Kind::Resize,
         seconds: 3.0,
@@ -463,7 +463,7 @@ const PHASES: [Def; 12] = [
         seconds: 2.0,
     },
     Def {
-        name: "inspector resize beside 22 recalled notes",
+        name: "sidebar resize beside 22 recalled notes",
         world: Some(World {
             staged: Staging::Recalled,
             ..STILL
@@ -1144,10 +1144,10 @@ impl Auto {
             }
             Kind::Sidebar => desk.sidebar().view().surface_mut().scroll_to_top(),
             Kind::Resize => {
-                let room = ui.input().size.w - desk.sidebar_width();
-                if room < crate::theme::size::FEED_MIN + crate::record::layout::INSPECTOR_RANGE.0 {
+                let room = ui.input().size.w - crate::theme::size::FEED_MIN;
+                if room <= crate::record::layout::SIDEBAR_RANGE.0 {
                     self.failures
-                        .push("inspector resize needs room for a docked panel".into());
+                        .push("sidebar resize needs room beside the feed".into());
                     self.finish();
                 }
                 if let Some(feed) = desk.feed() {
@@ -1231,13 +1231,12 @@ impl Auto {
                 ui.request_frame();
             }
             Kind::Resize => {
-                // keep the sweep docked even with a smaller test window.
-                let room = ui.input().size.w - desk.sidebar_width();
-                let max = (room - crate::theme::size::FEED_MIN).min(500.0);
-                let min = crate::record::layout::INSPECTOR_RANGE.0;
+                // keep the feed visible even with a smaller test window.
+                let (min, limit) = crate::record::layout::SIDEBAR_RANGE;
+                let max = (ui.input().size.w - crate::theme::size::FEED_MIN).min(limit);
                 let phase = elapsed.as_secs_f32() % 1.0;
                 let width = min + (max - min) * (1.0 - (2.0 * phase - 1.0).abs());
-                desk.drag_inspector_to(width, room, 280.0);
+                desk.drag_sidebar_to(width, min);
                 ui.request_frame();
             }
             Kind::Tabs => {

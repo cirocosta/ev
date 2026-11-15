@@ -383,6 +383,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
     fn present(&mut self) {
         let old = std::mem::replace(&mut self.shown, std::mem::take(&mut self.shown_spare));
+        // the two tables take turns: the one that comes in has at least the
+        // room the one that goes out had, so a frame with more rows in view
+        // than any before it grows a table once and not once for each
+        self.shown.reserve(old.capacity());
         self.shown_view = self.viewport;
         if let Some(mut cursor) = self.view.cursor {
             let viewport = self.viewport;
