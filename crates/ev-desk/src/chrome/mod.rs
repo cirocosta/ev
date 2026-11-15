@@ -11,6 +11,7 @@ pub mod controls;
 pub mod details;
 pub mod empty;
 pub mod files;
+pub mod gallery;
 pub mod header;
 pub mod inbox;
 pub mod message;

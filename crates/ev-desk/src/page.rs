@@ -31,7 +31,7 @@ use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{MenuButton, tab_bar};
-use crate::chrome::{empty, side, toolbar};
+use crate::chrome::{empty, gallery, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
 use crate::theme::{size, slots};
@@ -317,6 +317,10 @@ impl Desk {
                 &mut self.marks,
                 &mut self.toolbar_acts,
             );
+            if self.buttons_gallery {
+                gallery::buttons(ui, &self.styles, &mut self.marks);
+                return;
+            }
             if self.settings_open {
                 self.declare_settings(ui);
                 return;

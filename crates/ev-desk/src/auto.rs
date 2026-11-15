@@ -481,6 +481,8 @@ enum Pose {
     /// The Settings page on a tab (and, for Shortcuts, a key being
     /// recorded that another command holds).
     SettingsTab(crate::settings::Tab, bool),
+    /// Every button kind and state, side by side.
+    Buttons,
     /// The long last prompt opened.
     PromptOpen,
     /// From the top: the turn header's Prompt control, an older answer
@@ -636,7 +638,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 121] = [
+const SHOTS: [Shot; 123] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -906,6 +908,8 @@ const SHOTS: [Shot; 121] = [
         true,
         Pose::SidebarSearch,
     ),
+    shot("160-buttons-light", CALM, false, Pose::Buttons),
+    shot("161-buttons-dark", CALM, true, Pose::Buttons),
     shot("162-find-numbers-light", DETAILED, false, Pose::FileFind),
     shot("163-find-numbers-dark", DETAILED, true, Pose::FileFind),
 ];
@@ -1454,6 +1458,7 @@ impl Auto {
             Pose::NoSidebar => desk.set_sidebar_open(false),
             Pose::Settings => desk.set_settings_open(true),
             Pose::SettingsTab(tab, recording) => desk.pose_settings(tab, recording),
+            Pose::Buttons => desk.set_buttons_gallery(true),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {
@@ -1847,6 +1852,7 @@ impl Script for Auto {
                 self.typed = false;
                 desk.set_sidebar_open(true);
                 desk.set_settings_open(false);
+                desk.set_buttons_gallery(false);
                 ui.request_frame();
                 self.started = ft.now;
                 self.stage = Stage::Shot {

@@ -253,6 +253,9 @@ pub struct Desk {
     pub(crate) menus_plain: bool,
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
+    /// The page that lays every button kind and state out (a showcase
+    /// pose, never reached by the reader).
+    pub(crate) buttons_gallery: bool,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
     /// The context menu of a sidebar row, when one is open.
@@ -505,6 +508,7 @@ impl Desk {
             settings_open: false,
             menus_plain: false,
             settings: crate::settings::State::new(files),
+            buttons_gallery: false,
             start: None,
             row_menu: None,
             view_menu: None,
@@ -744,6 +748,11 @@ impl Desk {
         if self.sidebar_open != open {
             self.toggle_sidebar();
         }
+    }
+
+    /// Shows or hides the page of every button kind and state.
+    pub fn set_buttons_gallery(&mut self, open: bool) {
+        self.buttons_gallery = open;
     }
 
     /// Shows or hides the Settings page.
