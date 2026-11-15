@@ -239,7 +239,6 @@ fn a_masked_field_is_secure_text_for_a_screen_reader_with_no_value() {
     // what a screen reader can read: the placeholder, never the text
     assert_eq!(node.label(), "Message");
     assert!(node.focusable());
-    drop(geo);
     f.state.borrow_mut().set_masked(false);
     f.send(ev_host::Event::Visibility(true));
     let geo = f.rig.driver().geometry();
@@ -248,7 +247,7 @@ fn a_masked_field_is_secure_text_for_a_screen_reader_with_no_value() {
 
 #[test]
 fn switching_the_mask_is_not_an_edit() {
-    let mut f = masked("abc");
+    let f = masked("abc");
     let revision = f.state.borrow().revision();
     f.state.borrow_mut().set_masked(false);
     f.state.borrow_mut().set_masked(true);
