@@ -39,8 +39,13 @@ const REVIEW: &str =
 
 /// The request that hands a plan over, kept for a retry.
 pub(crate) struct Attempt {
-    /// The request in flight; `None` once it ended without a verdict.
+    /// The request in flight; `None` once it ended.
     request: Option<RequestId>,
+    /// The server accepted it. The line keeps saying "Implementing" until
+    /// the snapshot shows what the input did to the plan (the old
+    /// viewer's `submitting`), so a second click cannot send a new input
+    /// id for a plan the server already took.
+    accepted: bool,
     id: String,
     version: String,
     content: Arc<str>,
@@ -61,6 +66,27 @@ pub(crate) struct PlanCheck {
 }
 
 impl PlanCheck {
+    /// Drops the attempt of a plan the snapshot no longer shows: any
+    /// recorded input clears the presented version, and the handoff's own
+    /// input turns Plan mode off, so a plan that is off or whose version
+    /// is not the attempt's has moved on whether or not the server took
+    /// the request. Retrying it would send the old text for a new plan
+    /// (the old viewer's `settle_plan_attempt`). A request in flight is
+    /// followed by `settle_plans` first.
+    fn settle_attempt(&mut self, plan: &PlanningState) {
+        let moved = self.attempt.as_ref().is_some_and(|a| {
+            a.request.is_none()
+                && (!plan.enabled
+                    || plan
+                        .proposal
+                        .as_ref()
+                        .is_none_or(|proposal| proposal.version != a.version))
+        });
+        if moved {
+            self.attempt = None;
+        }
+    }
+
     fn new() -> Self {
         Self {
             seen: None,
@@ -109,7 +135,7 @@ pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> O
         },
         changed: draft.changed(plan),
         implement: match attempt {
-            Some(a) if a.request.is_some() => Some("Implementing\u{2026}"),
+            Some(a) if a.request.is_some() || a.accepted => Some("Implementing\u{2026}"),
             Some(_) => Some("Retry implementation"),
             None if state == PlanState::Ready => Some("Implement until verified"),
             None => None,
@@ -131,6 +157,7 @@ impl Desk {
         };
         let key = tab.key.clone();
         let check = self.plans.entry(key.clone()).or_insert_with(PlanCheck::new);
+        check.settle_attempt(&plan);
         if check
             .seen
             .as_ref()
@@ -241,7 +268,11 @@ impl Desk {
         let snap = Arc::clone(tab.data.snapshot());
         let composer = &mut tab.data.composer;
         let check = self.plans.entry(key.clone()).or_insert_with(PlanCheck::new);
-        if check.attempt.as_ref().is_some_and(|a| a.request.is_some()) {
+        if check
+            .attempt
+            .as_ref()
+            .is_some_and(|a| a.request.is_some() || a.accepted)
+        {
             return;
         }
         let typed = composer.field.text().trim();
@@ -302,6 +333,7 @@ impl Desk {
             };
             Attempt {
                 request: None,
+                accepted: false,
                 id: ev_client::new_input_id(),
                 version,
                 content,
@@ -371,7 +403,9 @@ impl Desk {
             let say = match fate {
                 Fate::Waiting => continue,
                 Fate::Accepted => {
-                    check.attempt = None;
+                    if let Some(attempt) = check.attempt.as_mut() {
+                        attempt.accepted = true;
+                    }
                     None
                 }
                 // it may have been accepted: the same request goes again

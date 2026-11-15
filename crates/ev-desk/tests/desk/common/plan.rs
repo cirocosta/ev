@@ -106,3 +106,25 @@ impl Rig {
         self.until_shown("Implement until verified");
     }
 }
+
+impl Rig {
+    /// Waits until every command of the first session was answered and
+    /// the window drew a frame that could read the answers.
+    pub fn answers_consumed(&mut self) {
+        let key = super::key_of(self, 0);
+        self.settle("the answers are published", |desk| {
+            desk.requests().pending(&key) == 0
+        });
+        // the frame that saw the empty queue read the outcomes in it
+        self.nudge();
+        self.pump();
+    }
+}
+
+/// The input event that records the handoff `id` made: it turns Plan
+/// mode off, as the server does.
+pub fn implementation_input(id: &str, seq: u32, version: &str) -> String {
+    format!(
+        r##"{{"seq":{seq},"time":"2026-10-18T10:08:00Z","type":"input","input":{{"id":"{id}","text":"Implement the saved plan.","mode":"steer","implementation":{{"goal":true,"version":"{version}","content":"# Plan"}}}}}}"##
+    )
+}
