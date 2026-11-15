@@ -531,6 +531,8 @@ impl<A: Adapter> Host<A> {
             );
             return;
         }
+        // what a conflict held is the file as of an older save
+        self.conflict = None;
         let port = self.port();
         // the text moves to the adapter; the editor's acknowledgement
         // needs only the token, the generation and the close flag
@@ -1047,5 +1049,32 @@ mod tests {
         assert_eq!(log.lock().unwrap().saves.len(), 1);
         assert!(host.editor().files.notice.contains("still out"));
         assert_eq!(host.editor().files.operation, Operation::Idle);
+    }
+
+    #[test]
+    fn a_conflicts_text_is_not_shown_after_a_later_save_went_out() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Err(SaveFailure::Conflict {
+            now: Some(file("agent\n", "v9")),
+        })));
+        deliver(&mut host, &posted);
+        // the reader saves again instead of reloading, and it is refused
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Err(SaveFailure::Refused {
+            code: Some("invalid".into()),
+            message: "no".into(),
+        })));
+        deliver(&mut host, &posted);
+        host.editor_mut().apply(Control::ReloadFromDisk);
+        host.editor_mut().apply(Control::Discard);
+        host.pump();
+        assert_eq!(text(&host), "Xabc\n", "the old server text was not applied");
+        assert_eq!(log.lock().unwrap().loads.len(), 1, "the file is read again");
     }
 }
