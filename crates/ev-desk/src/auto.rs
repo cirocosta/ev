@@ -480,6 +480,10 @@ enum Pose {
     Palette,
     /// The palette with `toggle` typed.
     PaletteTyped,
+    /// The box holding `/`: the chips of every command.
+    Slash,
+    /// The box holding `/f`, the second chip highlighted.
+    SlashTyped,
 }
 
 struct Shot {
@@ -498,7 +502,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 78] = [
+const SHOTS: [Shot; 80] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -632,6 +636,8 @@ const SHOTS: [Shot; 78] = [
     shot("76-palette-light", CALM, false, Pose::Palette),
     shot("77-palette-dark", CALM, true, Pose::Palette),
     shot("78-palette-typed-dark", CALM, true, Pose::PaletteTyped),
+    shot("79-slash-light", CALM, false, Pose::Slash),
+    shot("80-slash-typed-dark", CALM, true, Pose::SlashTyped),
 ];
 
 #[derive(Default)]
@@ -957,6 +963,15 @@ impl Auto {
                 if let Some(palette) = desk.palette_mut() {
                     palette.query.set_text("toggle");
                     palette.filter("toggle");
+                }
+            }
+            Pose::Slash | Pose::SlashTyped => {
+                if let Some(feed) = desk.feed() {
+                    let typed = matches!(pose, Pose::SlashTyped);
+                    feed.composer.set_box(if typed { "/f" } else { "/" });
+                    if typed {
+                        feed.composer.highlight_slash(1);
+                    }
                 }
             }
             Pose::DetailsOpen => {

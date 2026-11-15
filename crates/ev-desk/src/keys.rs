@@ -312,6 +312,12 @@ impl Keys {
             .collect()
     }
 
+    /// The key of the command `id` as shown, when it has one.
+    pub fn key_of(&self, id: &str) -> Option<String> {
+        let shown = self.keymap.binding(id)?.shown();
+        (!shown.is_empty()).then_some(shown)
+    }
+
     /// What a key press in the message box asks of it, by the table with
     /// the user's changes; `None` for a key that is not one of the box's
     /// commands (text, the editing keys, the application's shortcuts).

@@ -590,6 +590,11 @@ impl Desk {
             pending: requests.pending(&tab.key),
             waiting: &snap.pending,
             keys: &self.keys,
+            stand: snap
+                .facts
+                .goal
+                .as_ref()
+                .map(|goal| crate::slash::Stand::of(goal, snap.running)),
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
