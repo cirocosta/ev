@@ -407,3 +407,89 @@ fn the_search_box_filters_in_the_hub_and_nests_the_matches() {
     assert_eq!(ids(&mut rig), ["c@0"]);
     assert_eq!(rig.desk().sidebar().snapshot().matched, 1);
 }
+
+/// A window over a source that lists nothing yet.
+fn quiet() -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
+    let later = Arc::new(Mutex::new(Vec::new()));
+    let source = Roster {
+        first: Vec::new(),
+        later: Arc::clone(&later),
+    };
+    let mut setup = Setup::new(Arc::new(source));
+    setup.clock = Arc::new(|| NOW);
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    (Rig::with_setup(setup, firehose), later)
+}
+
+#[test]
+fn an_empty_sidebar_says_why_and_a_lost_machine_gets_a_row_with_its_error() {
+    let (mut rig, later) = quiet();
+    // no machine has answered
+    assert!(rig.center_of("Looking for ev servers").is_some());
+    // a machine answered with nothing
+    later
+        .lock()
+        .expect("later")
+        .push(listing("alpha", Vec::new()));
+    rig.settle("the machine is known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 1
+    });
+    assert!(rig.center_of("Looking for ev servers").is_none());
+    assert!(rig.center_of("No sessions yet").is_some());
+    // a session shows and the words go
+    later.lock().expect("later").push(listing(
+        "alpha",
+        vec![summary("alpha", "a1", SessionStatus::Idle, JUNE)],
+    ));
+    rig.settle("the row shows", |desk| !desk.sidebar().is_empty());
+    assert!(rig.center_of("No sessions yet").is_none());
+    // a search that keeps none
+    rig.click_label("Search sessions");
+    rig.type_text("zzz");
+    rig.settle("the filter keeps none", |desk| desk.sidebar().is_empty());
+    assert!(rig.center_of("No matching sessions").is_some());
+    // a machine that cannot be listed: its name and the error
+    later.lock().expect("later").push(DirectoryUpdate::Machine {
+        machine: "beta".into(),
+        status: MachineStatus::Lost("connection refused".into()),
+    });
+    rig.settle("the row of the lost machine", |desk| {
+        !desk.sidebar().lost().is_empty()
+    });
+    assert!(rig.center_of("connection refused").is_some());
+    assert!(rig.center_of("beta").is_some());
+}
+
+#[test]
+fn a_failed_last_turn_is_a_failed_mark_until_work_runs_again() {
+    let ended = |end| {
+        Some(ev_live::LastTurn {
+            time_ms: JUNE,
+            end,
+            error: None,
+        })
+    };
+    let mut bad = summary("alpha", "bad", SessionStatus::Idle, JUNE);
+    bad.last_turn = ended(ev_live::TurnEnd::Failed);
+    let mut done = summary("alpha", "done", SessionStatus::Idle, JUNE);
+    done.last_turn = ended(ev_live::TurnEnd::Done);
+    let mut again = summary("alpha", "again", SessionStatus::Running, JUNE);
+    again.last_turn = ended(ev_live::TurnEnd::Failed);
+    let (mut rig, _later) = rig(vec![listing("alpha", vec![bad, done, again])]);
+    assert_eq!(mark_of(&mut rig, "bad"), Mark::Failed);
+    assert_eq!(mark_of(&mut rig, "done"), Mark::NewResult);
+    assert_eq!(
+        mark_of(&mut rig, "again"),
+        Mark::Working,
+        "work outranks a past failure"
+    );
+    // reading it does not clear a failure: the turn still failed
+    rig.desk().open_session(&SessionKey::new("alpha", "bad"));
+    rig.nudge();
+    assert_eq!(mark_of(&mut rig, "bad"), Mark::Failed);
+    let word = ev_desk::sidebar::mark_word(Mark::Failed);
+    assert_eq!(word.map(|(text, _)| text), Some("Failed"));
+}

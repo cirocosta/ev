@@ -54,7 +54,7 @@ pub fn card_left(depth: u8) -> f32 {
 
 /// The state word of a row's mark and the palette slot it reads in, as
 /// the old viewer says it: an approval in the accent, a question in the
-/// attention blue, a new result in the accent, work in the muted ink, an
+/// attention blue, a new result in the accent, a failed turn in red, work in the muted ink, an
 /// unreachable machine faint, and nothing for a row at rest.
 pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
     Some(match mark {
@@ -63,6 +63,7 @@ pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
         Mark::Working => ("Working", ev_ui::slot::TEXT_DIM),
         Mark::Offline => ("Offline", slots::FAINT),
         Mark::NewResult => ("New result", ev_ui::slot::ACCENT),
+        Mark::Failed => ("Failed", slots::FAILED),
         Mark::Quiet => return None,
     })
 }

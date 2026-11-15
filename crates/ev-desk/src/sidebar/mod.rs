@@ -42,6 +42,25 @@ pub struct Sidebar {
     cursor: Option<usize>,
     /// Focus the list in the next frame.
     focus: bool,
+    /// The machines that cannot be listed, with the error, for the rows
+    /// that say so.
+    lost: Vec<(Arc<str>, Arc<str>)>,
+}
+
+/// What the sidebar says when no row shows: `Looking for ev servers`
+/// while no machine has answered, `No sessions yet` when the machines
+/// list none, `No matching sessions` when the filters keep none.
+pub fn empty_words(snap: &DirectorySnap) -> Option<&'static str> {
+    if !snap.shown.is_empty() {
+        return None;
+    }
+    Some(if snap.machines.is_empty() {
+        "Looking for ev servers"
+    } else if snap.total == 0 {
+        "No sessions yet"
+    } else {
+        "No matching sessions"
+    })
 }
 
 impl Sidebar {
@@ -71,7 +90,18 @@ impl Sidebar {
             changes: Vec::with_capacity(16),
             cursor: None,
             focus: false,
+            lost: Vec::new(),
         }
+    }
+
+    /// The machines that cannot be listed, as `(name, error)`.
+    pub fn lost(&self) -> &[(Arc<str>, Arc<str>)] {
+        &self.lost
+    }
+
+    /// What to say when no row shows.
+    pub fn empty_words(&self) -> Option<&'static str> {
+        empty_words(&self.snap)
     }
 
     /// The surface's view, to declare and paint.
@@ -114,6 +144,12 @@ impl Sidebar {
             .filter(|m| matches!(m.status, MachineStatus::Lost(_)))
             .map(|m| Arc::clone(&m.name))
             .collect();
+        self.lost.clear();
+        self.lost
+            .extend(next.machines.iter().filter_map(|m| match &m.status {
+                MachineStatus::Lost(why) => Some((Arc::clone(&m.name), Arc::clone(why))),
+                MachineStatus::Connected => None,
+            }));
         let offline = if unreachable[..] == self.list.offline()[..] {
             Arc::clone(self.list.offline())
         } else {
