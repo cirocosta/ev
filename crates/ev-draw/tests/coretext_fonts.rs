@@ -79,17 +79,20 @@ fn registered_plex_differs_from_the_system_font() {
 
 #[test]
 fn a_request_before_registering_is_remade_after() {
+    // only registered faces take part, so what a machine has installed
+    // cannot change the answer: with the italic alone, an upright request
+    // can only get the italic face
     let shaper = CoreTextShaper::new();
-    // whatever this machine answers: the system font, or an installed Plex
+    shaper.register(ev_fonts::SANS_ITALIC).unwrap();
     let before = shaper.font(SANS, 400, false);
+    assert_eq!(before, shaper.font(SANS, 400, true));
     let metrics_before = shaper.metrics(before);
-    for font in ev_fonts::all() {
-        shaper.register(font.data).unwrap();
-    }
-    // 300 was never asked for, so only the registered faces can answer it,
-    // and they answer with Regular: the remade request must agree
-    assert_eq!(shaper.font(SANS, 400, false), shaper.font(SANS, 300, false));
-    // the id handed out earlier still means the font it meant
+    shaper.register(ev_fonts::SANS_REGULAR).unwrap();
+    // the same request now has an upright face to take
+    let after = shaper.font(SANS, 400, false);
+    assert_ne!(before, after);
+    // the id handed out earlier still means the italic face
+    assert_eq!(before, shaper.font(SANS, 400, true));
     let metrics_after = shaper.metrics(before);
     assert!((metrics_before.ascent - metrics_after.ascent).abs() < 1e-6);
     assert!((metrics_before.descent - metrics_after.descent).abs() < 1e-6);
