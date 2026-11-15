@@ -349,6 +349,54 @@ fn showing_a_warm_surface_moves_its_queued_rows_to_the_front() {
     }
 }
 
+/// A pane squeezed to nothing shows nothing: a slot with an empty clip
+/// means "unclipped" to the renderer, which would paint the retained rows
+/// outside the pane.
+#[test]
+fn a_viewport_with_no_area_draws_nothing_and_queues_nothing() {
+    let mut rig = Rig::new();
+    let list = rows(400);
+    let (pool, mut surface) = at_middle(&mut rig, &list);
+    // the rows around the anchor are prepared and retained
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    assert!(surface.stats().chunks_retained > 20);
+    let drawn = rig.renderer.resolved().count();
+    assert!(drawn > 0);
+    for (name, view) in [
+        ("no height", Rect { h: 0.0, ..VIEW }),
+        ("no width", Rect { w: 0.0, ..VIEW }),
+        (
+            "neither",
+            Rect {
+                w: 0.0,
+                h: 0.0,
+                ..VIEW
+            },
+        ),
+    ] {
+        let layout = rig.frame(&mut surface, view, BIG);
+        assert!(layout.rows_in_view.is_empty(), "{name}");
+        assert_eq!(
+            (layout.placeholders, layout.needs_frame),
+            (0, false),
+            "{name}"
+        );
+        assert_eq!(rig.frame.slots().len(), 0, "{name}: no slot for a row");
+        assert_eq!(rig.renderer.resolved().count(), 0, "{name}: nothing drawn");
+        assert_eq!(pool.queued(), 0, "{name}: no job planned");
+    }
+    // a pane that never had an area plans nothing either
+    let mut fresh = rig.surface(&pool);
+    fresh.set_rows(list.clone(), &everything(&list));
+    rig.frame(&mut fresh, Rect { h: 0.0, ..VIEW }, BIG);
+    assert_eq!(pool.queued(), 0);
+    assert_eq!(fresh.stats().prepares_inline, 0);
+    // and when the pane has its area again, the rows come back
+    let layout = settle(&mut rig, &mut surface, &pool, VIEW);
+    assert!(layout.rows_in_view.len() > 10);
+    assert_eq!(rig.renderer.resolved().count(), drawn);
+}
+
 #[test]
 fn the_inline_budget_is_respected_with_an_injected_clock() {
     let prepare = TextPrepare {
