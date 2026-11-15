@@ -1779,6 +1779,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "ev-gauge",
+ "ev-raster",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -1787,6 +1788,7 @@ dependencies = [
  "objc2-metal",
  "objc2-quartz-core",
  "parking_lot",
+ "png 0.18.1",
  "rustc-hash",
  "unicode-segmentation",
 ]
@@ -1957,6 +1959,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-raster"
+version = "0.1.0"
+dependencies = [
+ "ev-mermaid",
+ "ev-visuals",
+ "image",
+ "resvg",
+ "ttf-parser",
+]
+
+[[package]]
 name = "ev-remote"
 version = "0.1.0"
 dependencies = [
@@ -2099,6 +2112,7 @@ dependencies = [
  "ev-draw",
  "ev-gauge",
  "ev-host",
+ "ev-raster",
  "objc2",
  "objc2-metal",
  "png 0.18.1",

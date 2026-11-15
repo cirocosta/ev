@@ -19,6 +19,10 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 ev-gauge.workspace = true
+# the decode perf case and the tests that join the store to real pixels;
+# ev-raster does not depend on ev-draw, so a normal build has no codecs
+ev-raster = { path = "../ev-raster" }
+png = "0.18"
 
 [[example]]
 name = "perf"

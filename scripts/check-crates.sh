@@ -23,8 +23,13 @@ check_crate ev-dictation dictation 'ev-dictation|ev-voice|ev-provider|ev-protoco
 check_crate ev-gui gui 'ev-gui.*'
 # ev-desk: the data plane never draws; drawing and the host do not know each other.
 check_crate ev-gauge gauge 'ev-gauge'
-check_crate ev-draw draw 'ev-draw|ev-gauge'
+# ev-raster holds the image codecs, resvg and the diagram rasterizer, apart
+# from ev-draw, which draws only pixels it is given; ev-draw reaches it only
+# through dev-dependencies (its tests and the decode perf case).
+check_crate ev-raster raster 'ev-raster|ev-mermaid|ev-visuals'
+check_crate ev-draw draw 'ev-draw|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-host host 'ev-host|ev-gauge'
-check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge'
+# ev-ui reaches ev-raster (and what it needs) only for its images demo.
+check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
 check_crate ev-desk desk 'ev-desk|ev-ui|ev-draw|ev-host|ev-live|ev-gauge|ev-client|ev-protocol|ev-mermaid|ev-visuals'
