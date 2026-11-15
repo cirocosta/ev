@@ -5,11 +5,14 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::Rig;
 use common::events::{pointer_move, resized, scroll};
+use ev_draw::atlas::{Bitmap, GlyphKey};
 use ev_draw::color::Paint;
-use ev_draw::text::{FixedShaper, FontId, TextStyle};
+use ev_draw::text::{FixedShaper, FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun, TextStyle};
 use ev_host::Event;
 use ev_ui::{Anchor, Id, Role, Sizing, Style, Theme, Ui};
 
@@ -317,6 +320,83 @@ fn a_color_change_repaints_the_text_without_shaping_it_again() {
         all.iter().all(|(i, _)| i.fill_paint() == Paint::indexed(9)),
         "every glyph has the new color"
     );
+}
+
+/// A shaper that counts the calls the toolkit makes to the backend.
+struct Counting(Arc<AtomicU32>);
+
+impl Shaper for Counting {
+    fn font(&self, family: &str, weight: u16, italic: bool) -> FontId {
+        FixedShaper.font(family, weight, italic)
+    }
+
+    fn metrics(&self, font: FontId) -> FontMetrics {
+        FixedShaper.metrics(font)
+    }
+
+    fn shape(&self, text: &str, runs: &[StyleRun], out: &mut Vec<ShapedGlyph>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        FixedShaper.shape(text, runs, out);
+    }
+
+    fn rasterize(&self, key: GlyphKey, out: &mut Bitmap) {
+        FixedShaper.rasterize(key, out);
+    }
+}
+
+#[test]
+fn toggling_a_decoration_repaints_the_text_without_shaping_it_again() {
+    // the same label, text, font and color; only one decoration differs
+    type Decoration = fn(&mut TextStyle, bool);
+    let decorations: [(&str, Decoration); 3] = [
+        ("underline", |s, on| s.underline = on),
+        ("strike", |s, on| s.strike = on),
+        ("background", |s, on| {
+            s.background = on.then(|| Paint::indexed(6));
+        }),
+    ];
+    for (name, set) in decorations {
+        let on = Rc::new(Cell::new(false));
+        let shared = on.clone();
+        let calls = Arc::new(AtomicU32::new(0));
+        let mut rig = Rig::with_shaper(
+            400.0,
+            300.0,
+            1.0,
+            Arc::new(Counting(calls.clone())),
+            move |ui: &mut Ui| {
+                let mut style = text();
+                set(&mut style, shared.get());
+                ui.label(Id::new("a"), "hello", &style, false);
+            },
+        );
+        // what the frame draws besides glyphs: the decoration's quads
+        let quads = |rig: &Rig| {
+            rig.driver()
+                .presenter()
+                .0
+                .resolved()
+                .filter(|(i, _)| i.glyph_slot().is_none())
+                .count()
+        };
+        let plain = quads(&rig);
+        let before = calls.load(Ordering::SeqCst);
+        assert!(before > 0, "the first frame shaped");
+        for want in [plain + 1, plain] {
+            on.set(!on.get());
+            rig.send(Event::Visibility(true));
+            assert_eq!(rig.settle(), 1, "{name}");
+            let s = rig.stats();
+            assert_eq!(s.texts_shaped, 0, "{name}: glyphs are reused");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                before,
+                "{name}: the backend was not asked again"
+            );
+            assert_eq!(s.layers_rebuilt, 1, "{name}: the layer was rebuilt");
+            assert_eq!(quads(&rig), want, "{name}: the decoration is drawn");
+        }
+    }
 }
 
 #[test]

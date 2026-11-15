@@ -4,10 +4,11 @@
 //! never hashed), the style it was shaped with, the shaped glyphs, and
 //! the lines for the width it was last wrapped to. Shaping reruns only
 //! when the string, the font, the size or the line height differs; the
-//! color is not part of that key, so a color change only rebuilds the
-//! shaped text from the glyphs on hand (the backend is not asked again)
-//! and stamps a new revision, which changes the paint hash. Wrapping
-//! reruns only when the width, clamped to the natural width, differs: a
+//! paint fields (color, underline, strike, background) are not part of
+//! that key, so a change in any of them only rebuilds the shaped text
+//! from the glyphs on hand (the backend is not asked again) and stamps a
+//! new revision, which changes the paint hash. Wrapping reruns only when
+//! the width, clamped to the natural width, differs: a
 //! label that has room for its whole text breaks no line however wide its
 //! box gets.
 //!
@@ -61,11 +62,49 @@ pub(crate) struct TextSizes {
     pub rev: u64,
 }
 
-/// Whether two styles shape to the same glyphs: everything but the paint.
-fn same_shape(a: &TextStyle, b: &TextStyle) -> bool {
-    a.font == b.font
-        && a.size.to_bits() == b.size.to_bits()
-        && a.line_height.to_bits() == b.line_height.to_bits()
+/// The fields of a style that decide the glyphs and their positions.
+#[derive(PartialEq)]
+struct ShapeFields {
+    font: ev_draw::text::FontId,
+    size: u32,
+    line_height: u32,
+}
+
+/// The fields of a style that only change how the glyphs are drawn.
+#[derive(PartialEq)]
+struct PaintFields {
+    paint: ev_draw::color::Paint,
+    underline: bool,
+    strike: bool,
+    background: Option<ev_draw::color::Paint>,
+}
+
+/// Splits a style into what shapes and what paints. The destructuring is
+/// exhaustive on purpose: a field added to `TextStyle` does not compile
+/// until it is put on one side, so it cannot be forgotten by the cache.
+fn split(style: &TextStyle) -> (ShapeFields, PaintFields) {
+    let TextStyle {
+        font,
+        size,
+        line_height,
+        paint,
+        underline,
+        strike,
+        background,
+    } = *style;
+    (
+        ShapeFields {
+            font,
+            size: size.to_bits(),
+            line_height: line_height.to_bits(),
+        },
+        PaintFields {
+            paint,
+            underline,
+            strike,
+            background,
+        },
+    )
 }
 
 /// All labels' shaped text.
@@ -167,7 +206,8 @@ impl TextCache {
         let epoch = self.epoch;
         let e = &mut self.entries[slot as usize];
         e.seen = epoch;
-        if e.text != text || !same_shape(&e.style, style) {
+        let ((held_shape, held_paint), (shape_now, paint_now)) = (split(&e.style), split(style));
+        if e.text != text || held_shape != shape_now {
             e.text.clear();
             e.text.push_str(text);
             e.style = *style;
@@ -175,7 +215,7 @@ impl TextCache {
             Self::reshape(shaper, &mut self.entries[slot as usize], wrap, rev);
             self.shaped += 1;
         } else {
-            if e.style.paint != style.paint {
+            if held_paint != paint_now {
                 e.style = *style;
                 let rev = self.stamp();
                 let e = &mut self.entries[slot as usize];
