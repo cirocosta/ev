@@ -43,6 +43,37 @@ pub struct PlacedText {
     pub lines: Arc<Lines>,
 }
 
+/// What a [`Mark`] is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    /// A rectangle: a background, a rule, a border.
+    Box,
+    /// A glyph or image instance added with [`ChunkBuilder::fore`] or
+    /// [`ChunkBuilder::back`] (text goes through `text`): an icon.
+    Icon,
+    /// A picture added with [`ChunkBuilder::image`].
+    Image,
+}
+
+/// A shape of a chunk, kept only when tracing is on (see [`set_trace`]),
+/// for the layout dump and the guides.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub kind: MarkKind,
+    /// Chunk-local logical pixels.
+    pub rect: Rect,
+}
+
+static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the builders created from now on keep a [`Mark`] for each shape
+/// they are given, so that a layout dump can see inside retained rows.
+/// Off by default: a builder then does one boolean test per shape and
+/// keeps nothing. Chunks already built have no marks.
+pub fn set_trace(on: bool) {
+    TRACE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// An immutable run of instances in local coordinates.
 pub struct Chunk {
     // each lease releases its range when the chunk drops
@@ -52,6 +83,7 @@ pub struct Chunk {
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
     images: Box<[ImageDraw]>,
+    marks: Box<[Mark]>,
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
     slot_limit: u32,
@@ -81,6 +113,12 @@ impl Chunk {
 
     pub fn texts(&self) -> &[PlacedText] {
         &self.texts
+    }
+
+    /// The shapes added to the builder, when tracing was on (empty
+    /// otherwise).
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
     }
 
     /// The image draws, in paint order: after `back`, before `fore`. They
@@ -125,34 +163,75 @@ struct LinePlace {
 }
 
 /// Collects instances, hit regions and texts for one chunk at a time.
-#[derive(Default)]
 pub struct ChunkBuilder {
     back: Vec<Instance>,
     fore: Vec<Instance>,
     hits: Vec<Hit>,
     texts: Vec<PlacedText>,
     images: Vec<ImageDraw>,
+    marks: Vec<Mark>,
+    /// Whether `marks` is kept: [`set_trace`] when the builder was made.
+    trace: bool,
     epoch: Option<u64>,
+}
+
+impl Default for ChunkBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ChunkBuilder {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            back: Vec::new(),
+            fore: Vec::new(),
+            hits: Vec::new(),
+            texts: Vec::new(),
+            images: Vec::new(),
+            marks: Vec::new(),
+            trace: TRACE.load(std::sync::atomic::Ordering::Relaxed),
+            epoch: None,
+        }
+    }
+
+    fn note(&mut self, instance: &Instance) {
+        let kind = if instance.glyph_slot().is_some() {
+            MarkKind::Icon
+        } else {
+            MarkKind::Box
+        };
+        self.marks.push(Mark {
+            kind,
+            rect: instance.rect(),
+        });
     }
 
     /// Adds a background instance.
     pub fn back(&mut self, instance: Instance) {
+        if self.trace {
+            self.note(&instance);
+        }
         self.back.push(instance);
     }
 
     /// Adds a foreground instance (a shape or icon).
     pub fn fore(&mut self, instance: Instance) {
+        if self.trace {
+            self.note(&instance);
+        }
         self.fore.push(instance);
     }
 
     /// Adds an image draw. Images paint after the chunk's `back` and
     /// before its `fore`, in the order added.
     pub fn image(&mut self, draw: ImageDraw) {
+        if self.trace {
+            self.marks.push(Mark {
+                kind: MarkKind::Image,
+                rect: draw.rect,
+            });
+        }
         self.images.push(draw);
     }
 
@@ -335,6 +414,8 @@ impl ChunkBuilder {
         let texts = self.texts.drain(..).collect();
         let images = Box::from(self.images.as_slice());
         self.images.clear();
+        let marks = Box::from(self.marks.as_slice());
+        self.marks.clear();
         Chunk {
             back,
             fore,
@@ -342,6 +423,7 @@ impl ChunkBuilder {
             hits,
             texts,
             images,
+            marks,
             epoch: self.epoch.take(),
             slot_limit,
         }
