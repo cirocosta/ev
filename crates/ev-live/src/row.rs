@@ -42,6 +42,7 @@ mod turn;
 pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive};
 pub use dump::dump;
+pub use hints::tool_label;
 pub use model::*;
 
 #[doc(hidden)]
