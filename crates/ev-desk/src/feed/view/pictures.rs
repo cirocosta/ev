@@ -10,13 +10,12 @@ use super::FeedTab;
 use crate::feed::model::one;
 
 impl FeedTab {
-    /// The index of the row with `id`. Row ids are hashes, not ordered, so
-    /// nothing can bisect them: this walks the rows. The toolkit's height
-    /// index finds a row by id in O(log n) (`HeightIndex::find`), but the
-    /// surface keeps it private; until it hands the lookup out, the
-    /// callers (a picture arriving, a theme switch) pay one walk each.
-    pub(crate) fn index_of(&self, id: u64) -> Option<usize> {
-        self.list.rows().iter().position(|r| r.id.0 == id)
+    /// The index of the row with `id`. Row ids are hashes, not ordered,
+    /// so a bisection cannot find them: the surface's height index keeps
+    /// a map from id to chunk and answers in a few steps whatever the
+    /// length of the list.
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.view.surface().row_index(id)
     }
 
     /// The store reported pictures of rows: the rows of this session
