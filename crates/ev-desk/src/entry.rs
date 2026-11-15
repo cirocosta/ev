@@ -279,6 +279,7 @@ fn perf(args: &[String]) -> u8 {
             budget: c.budget,
             run: c.run,
             zero_alloc: c.zero_alloc,
+            report_only: c.report_only,
         })
         .collect();
     ev_gauge::main(&cases, &baseline, &rest)
