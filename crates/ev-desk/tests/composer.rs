@@ -1156,7 +1156,7 @@ fn a_stop_the_hub_has_not_published_yet_keeps_reading_stopping() {
         Command::Interrupt {
             turn: String::new(),
         },
-        |composer, id| composer.stop_sent(id),
+        Composer::stop_sent,
         Some(Composer::is_stopping),
     );
 }
@@ -1169,7 +1169,7 @@ fn a_loose_id_the_hub_has_not_published_yet_is_acknowledged_once() {
         Command::Interrupt {
             turn: String::new(),
         },
-        |composer, id| composer.loose(id),
+        Composer::loose,
         None,
     );
 }
