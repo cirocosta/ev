@@ -1020,6 +1020,11 @@ impl App for Desk {
 
     fn start(&mut self, cx: &mut EventCx) {
         cx.host().set_menus(&self.keys.menus());
+        // the window's own set-up (the buttons, the appearance) can leave
+        // the first frame unseen on a page with nothing else to draw: one
+        // more frame shortly after puts the page on screen
+        let soon = cx.now() + Duration::from_millis(300);
+        cx.request_frame_at(soon);
         let forced = self.forced;
         if let Some(window) = cx.native_window() {
             window.set_traffic_lights(size::TRAFFIC_LIGHTS);
