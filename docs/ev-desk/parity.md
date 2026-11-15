@@ -86,10 +86,8 @@ Notes.
 Paths in the pages are relative to `crates/`. Known gaps of the data
 plane are recorded in the rows, not here:
 
-- The shell preview is textual, not grammar-based
-  ([feed](parity-feed.md#shell-output)).
-- Shell polls are not merged into the call that started the process.
-- Attachments and annotation marks have no rows in the row model.
+- Copy transcript, Copy original result and Return to terminal are not
+  built ([feed](parity-feed.md#shell-output)).
 - Live lists, quotes and tables are not cut while streaming, and inline
   marks do not span a cut.
 - Right-to-left text is not laid out correctly.
@@ -102,14 +100,14 @@ capture and rows that meet the rule above.
 
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Feed](parity-feed.md) | 112 | 23 | 60 | 2 | 27 | 73 | 1 | 0 | 0 |
+| [Feed](parity-feed.md) | 113 | 31 | 57 | 2 | 23 | 78 | 1 | 0 | 0 |
 | [Composer](parity-composer.md) | 72 | 12 | 7 | 4 | 49 | 21 | 11 | 0 | 0 |
 | [Workspace](parity-workspace.md) | 86 | 19 | 8 | 25 | 34 | 32 | 0 | 0 | 0 |
 | [Commands](parity-commands.md) | 75 | 21 | 3 | 0 | 51 | 24 | 0 | 0 | 0 |
-| [Documents](parity-documents.md) | 67 | 23 | 8 | 1 | 35 | 32 | 5 | 0 | 0 |
+| [Documents](parity-documents.md) | 68 | 26 | 8 | 1 | 33 | 35 | 8 | 0 | 0 |
 | Panels (four pages, below) | 250 | 3 | 11 | 0 | 236 | 8 | 0 | 0 | 0 |
 | [Launch](parity-launch.md) | 63 | 29 | 3 | 4 | 27 | 33 | 0 | 0 | 0 |
-| Total | 725 | 130 | 100 | 36 | 459 | 223 | 17 | 0 | 0 |
+| Total | 727 | 141 | 97 | 36 | 453 | 231 | 20 | 0 | 0 |
 
 The panels area is split over four pages because one page would pass the
 line limit:

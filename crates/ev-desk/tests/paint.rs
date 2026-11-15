@@ -975,3 +975,208 @@ fn a_pending_approval_card_shows_the_command_in_a_box_and_folds_a_long_one() {
     assert!(!folded.has_text("echo line 7") && folded.has_text("echo line 6"));
     assert!(folded.can_hit(Hit::Fold));
 }
+
+// ---- merged shell surfaces ----
+
+/// The list of the fixture `name`.
+fn fixture(name: &str) -> FeedList {
+    fixtures()
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no fixture {name}"))
+        .1
+}
+
+/// The row at `index` of `list`.
+fn at(list: &FeedList, index: usize) -> FeedRow {
+    list.get(index).expect("a row")
+}
+
+/// The index of the first row of `list` that `pick` likes.
+fn index_of(list: &FeedList, pick: impl Fn(&FeedRow) -> bool) -> usize {
+    (0..list.len())
+        .find(|&i| pick(&at(list, i)))
+        .expect("a row matches")
+}
+
+#[test]
+fn a_process_surface_says_where_the_process_stands_in_the_products_five_wordings() {
+    use ev_live::row::model::{ProcessStatus, ToolLine};
+    let bench = Bench::new();
+    let line = |process| ToolLine {
+        name: "shell".into(),
+        verb: "Ran".into(),
+        hint: "cargo test".into(),
+        state: ToolState::Done,
+        reason: Some("exit 101".into()),
+        duration_ms: None,
+        output_lines: None,
+        added: 0,
+        removed: 0,
+        tests: None,
+        process,
+    };
+    for (status, words) in [
+        (ProcessStatus::Completed, "Completed"),
+        (ProcessStatus::Failed(101), "Failed \u{b7} exit 101"),
+        (ProcessStatus::Running, "Running when last observed"),
+        (ProcessStatus::NotReported, "Status not reported"),
+        (ProcessStatus::Awaiting, "Awaiting observation"),
+    ] {
+        let row = FeedRow::standalone(
+            ev_live::Row {
+                id: ev_live::RowId(1),
+                rev: 1,
+                depth: 1,
+                fold: Fold::Closed,
+                body: Arc::new(RowBody::Tool(line(Some(status)))),
+            },
+            false,
+            false,
+            ev_desk::feed::model::Next::Other,
+        );
+        let painted = bench.paint(&row, 900.0, 1.0);
+        assert!(painted.has_text(words), "{words}: {:?}", painted.texts());
+    }
+    // a failed surface does not say its exit twice
+    let failed = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 1,
+            fold: Fold::Closed,
+            body: Arc::new(RowBody::Tool(line(Some(ProcessStatus::Failed(101))))),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let texts = bench.paint(&failed, 900.0, 1.0).texts();
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("exit 101")).count(),
+        1,
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_terminal_preview_that_leaves_bytes_out_offers_them_in_the_products_words() {
+    let bench = Bench::new();
+    let list = fixture("continuous-shell");
+    let preview = index_of(
+        &list,
+        |r| matches!(r.body(), RowBody::Output(o) if o.kind == OutputKind::Terminal && o.preview && o.remaining > 0),
+    );
+    let row = at(&list, preview);
+    let RowBody::Output(chunk) = row.body() else {
+        unreachable!()
+    };
+    assert_eq!(chunk.lines, 12, "the product previews 12 lines");
+    let words = format!("Show more \u{b7} {} bytes hidden", chunk.remaining);
+    assert_eq!(
+        row.default_fold(),
+        Fold::Closed,
+        "the rest of the kept output is hidden until asked"
+    );
+    let closed = bench.paint(&row, 900.0, 1.0);
+    assert!(closed.has_text(&words), "{:?}", closed.texts());
+    assert!(closed.can_hit(Hit::ShowMore));
+    // open: the preview and the kept output join, and the last says so
+    let list = opened(&list, &row);
+    let open = at(&list, preview);
+    assert!(open.open());
+    assert!(!bench.paint(&open, 900.0, 1.0).has_text(&words));
+    let tail = at(&list, preview + 1);
+    assert!(matches!(tail.body(), RowBody::Output(o) if o.more));
+    assert!(bench.paint(&tail, 900.0, 1.0).has_text("Show less"));
+}
+
+#[test]
+fn the_command_the_output_and_the_omitted_note_of_a_surface_paint_as_blocks() {
+    use ev_live::row::model::OutputChunk;
+    let bench = Bench::new();
+    let list = fixture("continuous-shell");
+    let command = at(
+        &list,
+        index_of(
+            &list,
+            |r| matches!(r.body(), RowBody::Output(o) if o.kind == OutputKind::Command),
+        ),
+    );
+    let RowBody::Output(chunk) = command.body() else {
+        unreachable!()
+    };
+    assert!(bench.paint(&command, 900.0, 1.0).has_text(chunk.text()));
+    // output that starts after earlier output says so
+    let omitted = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(9),
+            rev: 1,
+            depth: 2,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Output(OutputChunk {
+                kind: OutputKind::Omitted,
+                source: "".into(),
+                range: 0..0,
+                first_line: 1,
+                lines: 0,
+                preview: true,
+                more: false,
+                remaining: 0,
+            })),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let painted = bench.paint(&omitted, 900.0, 1.0);
+    assert!(
+        painted.has_text("Earlier output omitted"),
+        "{:?}",
+        painted.texts()
+    );
+    assert!(painted.height > 20.0);
+}
+
+#[test]
+fn original_observations_are_a_folded_group_of_the_calls_that_reported() {
+    let bench = Bench::new();
+    let list = fixture("continuous-shell");
+    let head = index_of(&list, |r| matches!(r.body(), RowBody::Originals(_)));
+    let row = at(&list, head);
+    let RowBody::Originals(originals) = row.body() else {
+        unreachable!()
+    };
+    assert_eq!(row.default_fold(), Fold::Closed, "folded to start");
+    let painted = bench.paint(&row, 900.0, 1.0);
+    assert!(painted.has_text("Original observations"));
+    assert!(
+        painted.has_text(&format!("{} observations", originals.count)),
+        "{:?}",
+        painted.texts()
+    );
+    assert!(painted.can_hit(Hit::Fold));
+    // the calls are rows one level deeper, which the surface hides while
+    // the head is closed
+    let next = at(&list, head + 1);
+    assert!(matches!(next.body(), RowBody::Tool(_)));
+    assert_eq!(next.nesting(), row.nesting() + 1);
+}
+
+#[test]
+fn a_group_starts_open_or_closed_as_the_data_plane_says_for_the_compact_setting() {
+    let list = fixture("continuous-shell");
+    let group = index_of(&list, |r| matches!(r.body(), RowBody::Group(_)));
+    let row = at(&list, group);
+    let RowBody::Group(head) = row.body() else {
+        unreachable!()
+    };
+    assert_eq!(
+        (head.compact_on, head.compact_off),
+        (Fold::Closed, Fold::Open)
+    );
+    assert_eq!(row.default_fold(), head.compact_off);
+    let compact = list.with_compact(true);
+    assert_eq!(at(&compact, group).default_fold(), head.compact_on);
+    assert_eq!(compact.fold_at(group).map(|f| f.open), Some(false));
+}

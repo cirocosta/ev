@@ -48,7 +48,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         at += c.label(&text, st.faint, at, TOP) + 10.0;
     }
     let meta = head.elapsed_ms.map(fmt::duration).unwrap_or_default();
-    let edge = right_meta(c, &meta, (head.added, head.removed), right);
+    let edge = right_meta(c, &meta, (head.added, head.removed), right, None);
     if head.failed > 0 {
         let text = if head.failed == 1 {
             "1 call failed".to_owned()

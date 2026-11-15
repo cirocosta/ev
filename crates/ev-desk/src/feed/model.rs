@@ -22,7 +22,7 @@
 
 use std::sync::Arc;
 
-use ev_live::row::model::{BlockKind, Role};
+use ev_live::row::model::{BlockKind, OutputKind, Role};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
@@ -242,13 +242,12 @@ impl FeedRow {
 }
 
 /// The fold a row defaults to: the one function that decides it. An
-/// activity group follows the product's viewer-wide Compact setting alone
-/// ("Groups start open", and with Compact on they start collapsed; the
-/// data plane's own default, which closes a finished group, is not the
-/// product's). Otherwise the data plane's word (`Row::fold`) comes first,
-/// and the first chunk of a result that goes on defaults to closed
-/// (closed hides the chunks after it). When the model carries both
-/// defaults of a group this is where to read them.
+/// activity group carries both its defaults (`GroupHead::compact_on` and
+/// `compact_off`), and the product's viewer-wide Compact setting picks
+/// one. Otherwise the data plane's word (`Row::fold`) comes first, and
+/// the first chunk of a result that goes on defaults to closed (closed
+/// hides the chunks after it): a process surface's preview that leaves
+/// bytes out is the first of those too.
 pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip>) -> Fold {
     match &*row.body {
         // the cut row of a message folds the tail that follows it
@@ -259,15 +258,20 @@ pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip
                 Fold::Closed
             }
         }
-        RowBody::Group(_) if row.fold != Fold::None => {
+        RowBody::Group(g) => {
             if compact {
-                Fold::Closed
+                g.compact_on
             } else {
-                Fold::Open
+                g.compact_off
             }
         }
         _ if row.fold != Fold::None => row.fold,
         RowBody::Output(o) if o.preview && o.lines >= FULL_PREVIEW => Fold::Closed,
+        RowBody::Output(o)
+            if o.kind == OutputKind::Terminal && o.preview && next == Next::OutputMore =>
+        {
+            Fold::Closed
+        }
         RowBody::Diff(d) if !d.more && next == Next::DiffMore => Fold::Closed,
         _ => Fold::None,
     }
