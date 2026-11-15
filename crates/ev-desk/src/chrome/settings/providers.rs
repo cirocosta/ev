@@ -232,16 +232,26 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
             card(ui, styles, at, s, out);
         }
     });
+    // what the editor needs of the selected connection, as booleans: a
+    // steady frame copies no text
     let selected = s
         .connection
         .and_then(|i| s.draft.connections.get(i))
-        .map(|c| (c.adapter.clone(), c.id.clone()));
-    if let Some((adapter, id)) = selected {
-        let saved = s
-            .reply
-            .as_ref()
-            .is_some_and(|r| r.snapshot.config.connections.iter().any(|c| c.id == id));
-        let fixed_adapter = matches!(adapter.as_str(), "codex" | "claude");
+        .map(|c| {
+            let saved = s.reply.as_ref().is_some_and(|r| {
+                r.snapshot
+                    .config
+                    .connections
+                    .iter()
+                    .any(|saved| saved.id == c.id)
+            });
+            (
+                matches!(c.adapter.as_str(), "codex" | "claude"),
+                c.adapter == "chat",
+                saved,
+            )
+        });
+    if let Some((fixed_adapter, chat, saved)) = selected {
         let editable = manage && !busy;
         boxed(ui, Id::new("editor"), 12.0, |ui| {
             section_title(ui, styles, "editor-title", "Connection details");
@@ -263,7 +273,7 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
                 editable && !fixed_adapter && !saved,
                 out,
             );
-            if adapter == "chat" {
+            if chat {
                 field(
                     ui,
                     styles,
@@ -345,11 +355,9 @@ fn options(
     id: &'static str,
     (role, field): (usize, usize),
     values: &[&str],
-    s: &Providers,
+    (current, editable): (&str, bool),
     out: &mut Out,
 ) {
-    let editable = s.can_set_defaults() && !s.busy;
-    let current = s.roles[role][field].text();
     chips(ui, id, |ui| {
         for (at, value) in values.iter().enumerate() {
             let label = if value.is_empty() { "Default" } else { value };
@@ -373,12 +381,17 @@ fn options(
 fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out) {
     let (name, capability) = ROLES[i];
     let editable = s.can_set_defaults() && !s.busy;
-    let assignment = s.draft.defaults.roles()[i].clone();
-    let providers = s
-        .reply
-        .as_ref()
-        .map(|r| r.snapshot.providers.clone())
-        .unwrap_or_default();
+    // borrowed, not copied: a steady frame allocates nothing
+    let reply = s.reply.clone();
+    let providers: &[ev_protocol::providers::ProviderInfo] =
+        reply.as_ref().map_or(&[], |r| &r.snapshot.providers);
+    let Providers {
+        draft,
+        roles,
+        audit,
+        ..
+    } = s;
+    let assignment = draft.defaults.roles()[i];
     boxed(ui, Id::new("role").with(i as u64), 12.0, |ui| {
         let head = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
@@ -432,7 +445,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
         if i == 2 {
             ui.label(
                 Id::new("audit"),
-                &s.audit,
+                audit,
                 &sized(styles.body, 13.0, None),
                 false,
             );
@@ -443,7 +456,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 styles,
                 Id::new("model"),
                 "Model ID",
-                &mut s.roles[i][0],
+                &mut roles[i][0],
                 editable,
                 out,
             );
@@ -467,7 +480,15 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                     } else {
                         &["", "minimal", "low", "medium", "high"]
                     };
-                    options(ui, styles, "effort-options", (i, 1), values, s, out);
+                    options(
+                        ui,
+                        styles,
+                        "effort-options",
+                        (i, 1),
+                        values,
+                        (roles[i][1].text(), editable),
+                        out,
+                    );
                 }
             }
         }
@@ -477,7 +498,7 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 styles,
                 Id::new("budget"),
                 "Budget (runs per hour, positive when enabled)",
-                &mut s.roles[i][2],
+                &mut roles[i][2],
                 editable,
                 out,
             );
@@ -490,7 +511,15 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 &dim(sized(styles.body, 12.5, None)),
                 false,
             );
-            options(ui, styles, "voice-options", (i, 3), &VOICES, s, out);
+            options(
+                ui,
+                styles,
+                "voice-options",
+                (i, 3),
+                &VOICES,
+                (roles[i][3].text(), editable),
+                out,
+            );
         }
     });
 }

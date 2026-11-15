@@ -521,6 +521,52 @@ fn terminal_on_a_signal() -> Rig {
     rig
 }
 
+/// The Settings page on a tab, idle: both files read, a machine's
+/// providers read when the tab needs them. The files are scratch and go
+/// when the page has read them.
+fn settings(tab: &str) -> Rig {
+    let dir = tempfile::tempdir().expect("scratch");
+    let (mut setup, firehose) = ev_desk::showcase::setup(calm(), 1);
+    setup.files = ev_desk::settings::Files {
+        settings: Some(dir.path().join("home").join("settings.json")),
+        shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
+    };
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.firehose.pause_live();
+    rig.ready();
+    let before = rig.desk().settings_consumed();
+    rig.cmd(',', ev_host::code::COMMA);
+    let reads = if matches!(tab, "Providers" | "Defaults") {
+        3
+    } else {
+        2
+    };
+    if tab != "General" {
+        rig.settle("the files read", |d| d.settings_consumed() >= before + 2);
+        rig.click_label(tab);
+    }
+    rig.settle("the page read", |d| d.settings_consumed() >= before + reads);
+    drop(dir);
+    for _ in 0..30 {
+        rig.nudge();
+    }
+    rig
+}
+
+fn settings_general_with_workers() -> Rig {
+    let mut rig = settings("General");
+    rig.click_label("SSH workers");
+    rig.click_label("Add SSH worker");
+    rig.type_text("mini");
+    rig
+}
+
+fn settings_providers_with_a_connection() -> Rig {
+    let mut rig = settings("Providers");
+    rig.click_label("Router");
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -556,6 +602,10 @@ states! {
     a_terminal_tab_with_a_screen_of_colors_allocates_nothing => terminal_with_colors();
     a_terminal_tab_that_lost_its_connection_allocates_nothing => terminal_lost();
     a_terminal_tab_whose_shell_died_on_a_signal_allocates_nothing => terminal_on_a_signal();
+    the_settings_general_tab_with_a_worker_allocates_nothing => settings_general_with_workers();
+    the_settings_shortcuts_tab_allocates_nothing => settings("Shortcuts");
+    the_settings_providers_tab_with_a_connection_allocates_nothing => settings_providers_with_a_connection();
+    the_settings_defaults_tab_allocates_nothing => settings("Defaults");
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail
