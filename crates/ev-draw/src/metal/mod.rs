@@ -21,6 +21,12 @@
 //!   `Arena::collect`, and picks per-frame buffers whose last frame is done.
 //! - `Target::Layer` asks for the drawable last, just before the render pass
 //!   begins; a layer with none skips the frame (`RenderStats::skipped`).
+//!   A skipped frame is not a frame: it takes no serial (`begin_frame`
+//!   runs only once the command buffer is certain to commit) and tags no
+//!   buffer, so repeated skips reuse the same buffers and
+//!   `submitted_serial` stays equal to the last committed frame. What it
+//!   drained from the atlas is applied to the page textures before the
+//!   drawable is asked for, so nothing is lost: the next frame draws it.
 //! - Colors are sRGB values blended in gamma space into `BGRA8Unorm`.
 //! - Positions are logical pixels times the frame's scale. Plain rectangles
 //!   antialias their edges; glyph quads snap to whole device pixels, with
@@ -150,6 +156,15 @@ const PRESENTED_RING: usize = 16;
 #[allow(clippy::cast_possible_truncation)] // the remainder is below 16
 fn ring_index(serial: u64) -> usize {
     (serial % PRESENTED_RING as u64) as usize
+}
+
+/// Buffers a [`MetalRenderer`] holds, see [`MetalRenderer::pool_stats`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    /// Per-frame buffers (palette, slots, transients).
+    pub frame_buffers: usize,
+    /// Index list buffers.
+    pub index_lists: usize,
 }
 
 pub struct MetalRenderer {
@@ -394,6 +409,15 @@ impl MetalRenderer {
         self.error.take()
     }
 
+    /// How many buffers the renderer holds: a steady renderer stops
+    /// growing them (and skipped frames never do).
+    pub fn pool_stats(&self) -> PoolStats {
+        PoolStats {
+            frame_buffers: self.ring.len(),
+            index_lists: self.lists.len(),
+        }
+    }
+
     /// Draws `frame` into `target`. Never waits for the GPU, except for
     /// [`Present::InTransaction`], which waits until the work is
     /// scheduled. A failure skips the frame, returns empty stats, and is
@@ -432,18 +456,12 @@ impl MetalRenderer {
 
     /// Brings the index list up to date, checking every span against the
     /// blocks and slots that exist.
-    fn update_lists(
-        &mut self,
-        frame: &Frame,
-        completed: u64,
-        serial: u64,
-    ) -> Result<(bool, usize), MetalError> {
+    fn update_lists(&mut self, frame: &Frame, completed: u64) -> Result<(bool, usize), MetalError> {
         let bounds = Bounds {
             blocks: &self.block_instances,
             slots: frame.slots().len(),
         };
-        self.lists
-            .update(&self.device, frame, completed, serial, bounds)
+        self.lists.update(&self.device, frame, completed, bounds)
     }
 
     fn encode(
@@ -455,21 +473,17 @@ impl MetalRenderer {
     ) -> Result<RenderStats, MetalError> {
         let completed = self.completion.serial.load(Ordering::Acquire);
         self.arena.collect(completed);
-        self.serial = self.arena.begin_frame();
-        let serial = self.serial;
         self.sync_blocks();
 
         self.atlas.take_updates(&mut self.updates);
         self.pages.apply(&self.updates)?;
-        let (reused, index_written) = self.update_lists(frame, completed, serial)?;
+        let (reused, index_written) = self.update_lists(frame, completed)?;
 
         // the per-frame buffer: palette, uniforms, slots, transient entries
         let (mid, over) = (frame.mid_instances(), frame.over_instances());
         let transients = mid.len() + over.len();
         let layout = Layout::new(frame.slots().len(), transients);
-        let buffer = self
-            .ring
-            .take(&self.device, layout.total, completed, serial)?;
+        let buffer = self.ring.take(&self.device, layout.total, completed)?;
         buffer.write(PALETTE_OFFSET, &palette.colors);
         buffer.write(SLOTS_OFFSET, frame.slots());
         fill_transients(buffer, &layout, frame);
@@ -552,6 +566,13 @@ impl MetalRenderer {
         encoder.endEncoding();
         let draw_calls = draws.calls;
 
+        // the frame is certain now: only a submitted frame gets a serial,
+        // and with it the buffers it reads. A skipped or failed one took
+        // none, so it leaves nothing that waits for a completion that
+        // never comes (`submitted_serial` stays at the last real frame).
+        self.serial = self.arena.begin_frame();
+        self.ring.mark_taken(self.serial);
+        self.lists.mark_current(self.serial);
         self.finish(&command_buffer, drawable, present);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         Ok(RenderStats {
