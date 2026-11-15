@@ -85,11 +85,9 @@ impl ArchiveRecord {
         self.line().is_some_and(|line| line.reviewed)
     }
 
-    /// Whether every word of `words` (lowercase) is in the record's text.
-    fn matches(&self, words: &[&str]) -> bool {
-        if words.is_empty() {
-            return true;
-        }
+    /// The record's searchable text, lowercase: title, machine, summary,
+    /// repository and labels.
+    fn haystack(&self) -> String {
         let mut text = String::with_capacity(160);
         text.push_str(&self.summary.title);
         text.push(' ');
@@ -104,8 +102,7 @@ impl ArchiveRecord {
                 text.push_str(label);
             }
         }
-        let text = text.to_lowercase();
-        words.iter().all(|word| text.contains(word))
+        text.to_lowercase()
     }
 }
 
@@ -212,13 +209,24 @@ fn region(
 
 fn snapshot(
     all: &[ArchiveRecord],
+    haystacks: &mut Option<Vec<String>>,
     query: &Arc<str>,
     built: u64,
     before: &ArchiveSnap,
 ) -> ArchiveSnap {
     let lower = query.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
-    let rows: Vec<ArchiveRecord> = all.iter().filter(|r| r.matches(&words)).cloned().collect();
+    let rows: Vec<ArchiveRecord> = if words.is_empty() {
+        all.to_vec()
+    } else {
+        let texts =
+            haystacks.get_or_insert_with(|| all.iter().map(ArchiveRecord::haystack).collect());
+        all.iter()
+            .zip(texts.iter())
+            .filter(|(_, text)| words.iter().all(|word| text.contains(word)))
+            .map(|(record, _)| record.clone())
+            .collect()
+    };
     let mut index: Vec<(SessionKey, u32)> = rows
         .iter()
         .enumerate()
@@ -251,6 +259,9 @@ pub(crate) async fn run(
     interval: Duration,
 ) {
     let mut all: Vec<ArchiveRecord> = Vec::new();
+    // the lowercase text of each record, built when a search first needs
+    // it after the records changed, not for every snapshot
+    let mut haystacks: Option<Vec<String>> = None;
     let mut taken: Option<u64> = None;
     let mut shown: Option<Arc<str>> = None;
     let mut built = 0;
@@ -261,13 +272,28 @@ pub(crate) async fn run(
             // the generation first: a publish after the load wakes the wait
             generation = directory.generation();
             let dirty = taken != Some(generation);
+            // a directory that moved without changing an archived record
+            // (a live session ticking) builds and publishes nothing: the
+            // window would take a frame to show the same list
+            let mut changed = false;
             if dirty {
-                all = collect(&directory.load());
+                let next = collect(&directory.load());
                 taken = Some(generation);
+                if region(&all, &next).is_some() {
+                    all = next;
+                    haystacks = None;
+                    changed = true;
+                }
             }
-            if dirty || shown.as_ref() != Some(&wanted.query) {
+            if changed || shown.as_ref() != Some(&wanted.query) {
                 built += 1;
-                let next = Arc::new(snapshot(&all, &wanted.query, built, &out.load()));
+                let next = Arc::new(snapshot(
+                    &all,
+                    &mut haystacks,
+                    &wanted.query,
+                    built,
+                    &out.load(),
+                ));
                 out.publish(next);
                 shown = Some(Arc::clone(&wanted.query));
             }
@@ -278,6 +304,7 @@ pub(crate) async fn run(
         } else if taken.take().is_some() {
             // closed: free what the page held
             all = Vec::new();
+            haystacks = None;
             shown = None;
             out.publish(Arc::default());
         }
