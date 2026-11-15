@@ -132,7 +132,13 @@ impl TermTab {
             return;
         }
         self.seen = generation;
-        self.snap = self.handle.slot().load();
+        let next = self.handle.slot().load();
+        if next.status != self.snap.status {
+            // a refused input is old news once the terminal is in another
+            // state: the new state is what the line must say
+            self.refused = None;
+        }
+        self.snap = next;
         if self.colors_for != self.snap.style_revision || self.colors_for == 0 {
             self.colors_for = self.snap.style_revision;
             self.view.set_colors(grid_colors(&self.snap));

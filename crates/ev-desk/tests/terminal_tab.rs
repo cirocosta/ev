@@ -657,3 +657,33 @@ fn a_hidden_shell_that_exits_is_dealt_with_on_the_first_frame_after_any_wake() {
     rig.settle("the release", |desk| desk.terms().closing() == 0);
     assert_eq!(source.stats().closes, 1);
 }
+
+#[test]
+fn a_refused_input_does_not_hide_the_states_that_follow() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let id = rig.desk().terms().shown_tab().expect("shown").id().clone();
+    // a paste over 64 KiB is refused, and the line says so
+    rig.script.host_mut().clipboard = Some("x".repeat(70 * 1024));
+    rig.cmd('v', code::V);
+    rig.nudge();
+    assert!(
+        rig.center_of("input is too large; it was not sent")
+            .is_some()
+    );
+    // the shell dies on a signal (nothing is typed: no accepted input
+    // would clear the refusal): that is what the line says now
+    source.exit(&id, None);
+    rig.settle("the signal", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().status == Status::Exited)
+    });
+    rig.nudge();
+    assert!(rig.center_of("exited on a signal").is_some());
+    assert!(
+        rig.center_of("input is too large; it was not sent")
+            .is_none()
+    );
+}
