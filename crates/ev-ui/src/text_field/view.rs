@@ -8,7 +8,10 @@
 //! ends, by a hash of their content, and shapes only the ones between: typing
 //! in a 64 KiB draft re-shapes one paragraph and re-wraps it, and the
 //! pass that finds it costs one scan of the text (splitting and hashing),
-//! not shaping. A new width re-wraps every paragraph (a resize, not
+//! not shaping. The new paragraphs replace the old ones in the retained
+//! vector with one splice: unchanged paragraphs are not cloned or moved
+//! (their `Arc`s are not touched), and their distances from the top are
+//! written again only when the change moved them. A new width re-wraps every paragraph (a resize, not
 //! typing); a new style shapes them all.
 //!
 //! Only the paragraphs in view are given to the toolkit as labels, so the
@@ -28,7 +31,6 @@ use rustc_hash::FxHasher;
 use super::buffer::Buffer;
 
 /// One paragraph, shaped and wrapped.
-#[derive(Clone)]
 pub(crate) struct Para {
     /// Byte offset in the text.
     pub start: usize,
@@ -66,6 +68,8 @@ pub(crate) struct Layout {
     next_generation: u64,
     /// The splits of the new text, reused between passes.
     splits: Vec<(usize, usize, u64)>,
+    /// The paragraphs a pass shaped, before they go into `paras`.
+    fresh: Vec<Para>,
 }
 
 /// What a field gives the painter: where the selection and the caret go,
@@ -209,30 +213,14 @@ impl Layout {
             }
         }
 
+        // the paragraphs between the unchanged ends are the only ones that
+        // are shaped: they replace the old ones in the retained vector,
+        // and the unchanged paragraphs stay where they are (not cloned,
+        // their reference counts untouched)
         let splits = std::mem::take(&mut self.splits);
-        let old = std::mem::take(&mut self.paras);
-        let mut paras = Vec::with_capacity(splits.len());
-        for (k, &(start, len, key)) in splits.iter().enumerate() {
-            let from_old = if k < prefix {
-                Some(k)
-            } else if k >= splits.len() - suffix {
-                Some(old.len() - (splits.len() - k))
-            } else {
-                None
-            };
-            if let Some(from) = from_old {
-                let mut p = old[from].clone();
-                p.start = start;
-                if rewrap {
-                    let mut lines = Lines::default();
-                    p.shaped.wrap(width, &mut lines);
-                    p.lines = Arc::new(lines);
-                    p.generation = self.generation();
-                    work.wrapped += 1;
-                }
-                paras.push(p);
-                continue;
-            }
+        let mut fresh = std::mem::take(&mut self.fresh);
+        let changed = prefix..splits.len() - suffix;
+        for &(start, len, key) in &splits[changed.clone()] {
             let body = &text[start..start + len];
             let rel = comp.as_ref().and_then(|c| {
                 let (lo, hi) = (c.start.max(start), c.end.min(start + len));
@@ -243,7 +231,7 @@ impl Layout {
             glyphs.wrap(width, &mut lines);
             work.shaped += 1;
             work.wrapped += 1;
-            paras.push(Para {
+            fresh.push(Para {
                 start,
                 len,
                 key,
@@ -254,21 +242,72 @@ impl Layout {
                 generation: self.generation(),
             });
         }
-        self.splits = splits;
-        let mut top = 0.0f32;
-        for p in &mut paras {
-            p.top = top;
-            p.height = p.lines.size.h;
-            top += p.height;
+        // where the first unchanged paragraph after the change sat
+        let old_end = self.paras.len() - suffix;
+        let was_at = self.paras.get(old_end).map(|p| p.top);
+        self.paras.splice(prefix..old_end, fresh.drain(..));
+        self.fresh = fresh;
+
+        // positions in the text of the paragraphs after the change
+        let shifted = self
+            .paras
+            .get(changed.end)
+            .is_some_and(|p| p.start != splits[changed.end].0);
+        if shifted {
+            for (p, split) in self.paras[changed.end..]
+                .iter_mut()
+                .zip(&splits[changed.end..])
+            {
+                p.start = split.0;
+            }
         }
-        self.total = top;
-        self.paras = paras;
+        if rewrap {
+            // a new width breaks every paragraph again
+            for k in (0..prefix).chain(changed.end..splits.len()) {
+                let p = &mut self.paras[k];
+                let mut lines = Lines::default();
+                p.shaped.wrap(width, &mut lines);
+                p.lines = Arc::new(lines);
+                p.generation = self.next_generation + 1;
+                self.next_generation += 1;
+                work.wrapped += 1;
+            }
+        }
+        self.splits = splits;
+
+        self.place(prefix, changed.end, was_at, rewrap);
         self.built = Some(Built {
             rev,
             style: *style,
             width,
         });
         work
+    }
+
+    /// Sets the distances from the top: from the first changed paragraph
+    /// on (all of them after a new width), and past the change only when
+    /// the change moved what follows it. `was_at` is where the paragraph
+    /// after the change sat before.
+    fn place(&mut self, prefix: usize, mid_end: usize, was_at: Option<f32>, rewrap: bool) {
+        let first = if rewrap { 0 } else { prefix };
+        let mut top = first
+            .checked_sub(1)
+            .map_or(0.0, |k| self.paras[k].top + self.paras[k].height);
+        for p in &mut self.paras[first..mid_end] {
+            p.top = top;
+            p.height = p.lines.size.h;
+            top += p.height;
+        }
+        if rewrap || was_at.is_none_or(|t| t.to_bits() != top.to_bits()) {
+            for p in &mut self.paras[mid_end..] {
+                p.top = top;
+                p.height = p.lines.size.h;
+                top += p.height;
+            }
+        } else if let Some(last) = self.paras.last() {
+            top = last.top + last.height;
+        }
+        self.total = top;
     }
 
     /// The paragraph that `at` belongs to: the one it is in or the end of.
@@ -471,6 +510,68 @@ mod tests {
         assert_eq!(work.shaped, 0);
         assert_eq!(work.wrapped, 5);
         assert!(layout.height() > 5.0 * 14.0);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_unchanged_paragraphs_in_place() {
+        let mut layout = Layout::default();
+        let text = "alpha\nbeta\ngamma\ndelta";
+        layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper);
+        let table = layout.paras().as_ptr();
+        let shaped: Vec<_> = layout
+            .paras()
+            .iter()
+            .map(|p| Arc::as_ptr(&p.shaped))
+            .collect();
+        layout.ensure(
+            &buf("alpha\nbeta!\ngamma\ndelta"),
+            2,
+            &style(),
+            Some(200.0),
+            &FixedShaper,
+        );
+        assert_eq!(layout.paras().as_ptr(), table, "the vector was kept");
+        for k in [0, 2, 3] {
+            let p = &layout.paras()[k];
+            assert_eq!(Arc::as_ptr(&p.shaped), shaped[k], "paragraph {k}");
+            assert_eq!(Arc::strong_count(&p.shaped), 1, "paragraph {k} not cloned");
+        }
+        assert_ne!(Arc::as_ptr(&layout.paras()[1].shaped), shaped[1]);
+    }
+
+    #[test]
+    fn edits_leave_the_same_table_as_a_fresh_layout() {
+        let steps = [
+            "a\nb\nc\nd\ne",
+            "a\nb\nxx yy zz ww vv uu tt ss rr qq pp oo\nd\ne",
+            "a\nb\nc\nd\ne",
+            "a\nb\nc\ne",
+            "a\n\nb\nc\ne\nf\ng",
+            "z",
+            "",
+            "a\nb\nc",
+        ];
+        let mut layout = Layout::default();
+        for (rev, text) in steps.iter().enumerate() {
+            // a narrow box, so paragraphs wrap to several lines
+            layout.ensure(
+                &buf(text),
+                rev as u64 + 1,
+                &style(),
+                Some(60.0),
+                &FixedShaper,
+            );
+            let mut fresh = Layout::default();
+            fresh.ensure(&buf(text), 1, &style(), Some(60.0), &FixedShaper);
+            let table = |l: &Layout| -> Vec<(usize, usize, f32, f32)> {
+                l.paras()
+                    .iter()
+                    .map(|p| (p.start, p.len, p.top, p.height))
+                    .collect()
+            };
+            assert_eq!(table(&layout), table(&fresh), "after {text:?}");
+            assert_eq!(layout.height().to_bits(), fresh.height().to_bits());
+        }
     }
 
     #[test]

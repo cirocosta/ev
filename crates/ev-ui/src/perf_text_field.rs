@@ -226,6 +226,63 @@ pub fn typing_64k(run: &mut Run) {
     run.note("nodes", f64::from(script.handler().stats().nodes));
 }
 
+/// A 64 KiB draft of `paragraphs` paragraphs of the same length, so a
+/// case can vary the paragraph count at a fixed byte length.
+fn paragraphs(paragraphs: usize) -> String {
+    const BYTES: usize = 64 * 1024;
+    let each = BYTES / paragraphs;
+    let mut text = String::with_capacity(BYTES + paragraphs);
+    for k in 0..paragraphs {
+        if k > 0 {
+            text.push('\n');
+        }
+        let mut para = draft(each.saturating_sub(1).max(1), usize::MAX);
+        para.truncate(each.saturating_sub(1).max(1));
+        text.push_str(&para);
+    }
+    text
+}
+
+/// One character typed at the end of the middle paragraph of a 64 KiB
+/// draft of `count` paragraphs; the backspace that undoes it runs between
+/// samples. It records what a sample allocates, which is where the cost
+/// of the paragraph table shows.
+fn typing_in_middle(run: &mut Run, count: usize) {
+    let text = paragraphs(count);
+    let middle = text
+        .match_indices('\n')
+        .nth(count / 2)
+        .map_or(text.len() / 2, |(at, _)| at);
+    let (mut script, window) = bench(&text, middle);
+    let backspace = key(Key::Backspace, Modifiers::NONE);
+    warm(&mut script, window, |s, w, _| {
+        step(s, w, commit("x"));
+        step(s, w, backspace.clone());
+    });
+    for _ in 0..SAMPLES {
+        run.sample(|| step(&mut script, window, commit("x")));
+        step(&mut script, window, backspace.clone());
+    }
+    run.note("paragraphs", count as f64);
+    run.note("shaped", f64::from(script.handler().stats().texts_shaped));
+}
+
+pub fn typing_64k_p1(run: &mut Run) {
+    typing_in_middle(run, 1);
+}
+
+pub fn typing_64k_p64(run: &mut Run) {
+    typing_in_middle(run, 64);
+}
+
+pub fn typing_64k_p1024(run: &mut Run) {
+    typing_in_middle(run, 1024);
+}
+
+pub fn typing_64k_p8192(run: &mut Run) {
+    typing_in_middle(run, 8192);
+}
+
 /// A drag extends the selection across lines: the pointer alternates
 /// between two lines of the draft.
 pub fn select_drag(run: &mut Run) {
