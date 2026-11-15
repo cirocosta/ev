@@ -39,6 +39,10 @@ pub const CASES: &[Case] = &[
     Case::new("ui.field.caret", 20, field::caret),
     Case::new("ui.field.type", 60, field::typing),
     Case::new("ui.field.type_64k", 400, field::typing_64k),
+    Case::new("ui.field.type_64k_p1", 4000, field::typing_64k_p1),
+    Case::new("ui.field.type_64k_p64", 400, field::typing_64k_p64),
+    Case::new("ui.field.type_64k_p1024", 400, field::typing_64k_p1024),
+    Case::new("ui.field.type_64k_p8192", 600, field::typing_64k_p8192),
     Case::new("ui.field.select_drag", 30, field::select_drag),
 ];
 
