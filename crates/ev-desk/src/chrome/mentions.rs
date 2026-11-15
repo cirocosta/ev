@@ -256,13 +256,19 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
     }
     let t = ui.theme();
     let (raised, line) = (t.raised, t.border);
+    // never wider than the box it hangs from: in a narrow window a wider
+    // one is pushed off the box's edge
+    let width = ui
+        .rect(under)
+        .map_or(PICKER_WIDTH, |r| r.w.min(PICKER_WIDTH));
     let panel = Style::column()
-        .size(Sizing::Fixed(PICKER_WIDTH), Sizing::FIT)
+        .size(Sizing::Fixed(width), Sizing::FIT)
         .fill(raised)
         .border(1.0, line)
         .radius(radius::FLOAT)
-        // optical: 6 inside a 12 surface keeps the rows' corners concentric
-        .padding(Edges::all(6.0));
+        // 4 inside a 12 surface, rows of 8: concentric corners, and the
+        // rows' text (4 + 8 in) on the box's text edge (its padding, 12)
+        .padding(Edges::all(space::S4));
     let at = Anchor::Node {
         id: under,
         side: Side::Below,
@@ -287,7 +293,7 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                 .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
                 .padding(Edges::xy(space::S8, 0.0))
                 .gap(space::S8)
-                .radius(radius::CONTROL)
+                .radius(radius::BLOCK)
                 .align(Align::Start, Align::Center);
             if n == view.at {
                 // the keyboard's row: the fill the other menus show it with
