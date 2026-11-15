@@ -216,7 +216,13 @@ impl FileState {
             return None;
         }
         if composing {
-            self.notice = "Finish text composition before saving the file.".into();
+            self.notice = if self.draft_words {
+                // the old viewer's words (`144c5067:crates/ev-view/src/draft_editor.rs:210`)
+                "Finish text composition before saving the draft."
+            } else {
+                "Finish text composition before saving the file."
+            }
+            .into();
             return None;
         }
         self.operation = Operation::Save;
@@ -402,6 +408,11 @@ impl FileState {
         {
             return Vec::new();
         }
+        if self.draft_words {
+            // the composer's newer text is not a file to reload, and there
+            // is no control to take: the reader copies the draft and closes
+            return vec![("Copy draft", Control::CopyDraft)];
+        }
         let mut out = vec![
             ("Reload from disk", Control::ReloadFromDisk),
             ("Copy draft", Control::CopyDraft),
@@ -541,6 +552,20 @@ mod tests {
             labels,
             ["Save and Close", "Keep Editing", "Discard Changes"]
         );
+    }
+
+    #[test]
+    fn the_draft_editor_offers_only_to_copy_after_a_failed_save() {
+        let mut s = FileState {
+            draft_words: true,
+            ..FileState::default()
+        };
+        s.recovery = Recovery::Available;
+        assert_eq!(s.recovery_buttons(), [("Copy draft", Control::CopyDraft)]);
+        s.recovery = Recovery::Control;
+        assert_eq!(s.recovery_buttons().len(), 1, "there is no control to take");
+        assert!(s.begin_save(true, false).is_none());
+        assert_eq!(s.notice, "Finish text composition before saving the draft.");
     }
 
     #[test]
