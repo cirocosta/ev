@@ -59,6 +59,8 @@ pub struct Built {
     pub hint: Option<Arc<str>>,
     /// For an answer: which model call it is.
     pub call: usize,
+    /// A user message that has rows.
+    pub user: bool,
 }
 
 impl Built {
@@ -74,6 +76,7 @@ impl Built {
             contrib: Contrib::default(),
             hint: None,
             call: 0,
+            user: false,
         }
     }
 }
@@ -197,7 +200,9 @@ pub fn build(
             }
             // the images follow the message's text.
             detail::attachments(attachments, 0, out);
-            Built::new(id, Class::Barrier, out, start)
+            let mut built = Built::new(id, Class::Barrier, out, start);
+            built.user = !built.pieces.is_empty();
+            built
         }
         Item::Assistant {
             text,
