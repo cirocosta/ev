@@ -212,3 +212,24 @@ fn a_held_request_is_not_sent_twice() {
     answered(&mut rig, 1);
     assert_eq!(server.acts().len(), 1);
 }
+
+#[test]
+fn escape_closes_the_panel_and_returns_the_keyboard() {
+    use ev_host::{Key, Modifiers, code};
+    let (mut rig, _server) = rig(noon(), vec![unread("a", "important")]);
+    wait_badge(&mut rig, "1");
+    rig.desk()
+        .open_session(&ev_live::SessionKey::new("alpha", "fixture"));
+    rig.settle("a tab", |desk| desk.feed().is_some());
+    rig.cmd('l', code::L);
+    rig.pump();
+    assert!(rig.desk().keyboard_in_composer());
+    open_panel(&mut rig);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.pump();
+    assert!(!rig.desk().inbox_open(), "Escape closed the panel");
+    assert!(
+        rig.desk().keyboard_in_composer(),
+        "the keyboard is back in the composer"
+    );
+}

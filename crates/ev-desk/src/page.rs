@@ -153,7 +153,11 @@ impl Desk {
             }
             self.declare_preview(ui);
             self.declare_palette(ui);
-            self.focused.at = ui.focused();
+            let now = ui.focused();
+            if now != self.focused.at {
+                self.focused.before = self.focused.at;
+            }
+            self.focused.at = now;
             self.focused.composer = self
                 .tabs
                 .active_tab()

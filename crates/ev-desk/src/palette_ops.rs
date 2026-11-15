@@ -28,11 +28,26 @@ pub(crate) struct Focused {
     pub(crate) sidebar: Option<Id>,
     /// Where the keyboard was at the end of the last frame.
     pub(crate) at: Option<Id>,
+    /// Where it was before it last moved: a click on a button takes the
+    /// keyboard in the frame that opens a popup, so the popup looks here.
+    pub(crate) before: Option<Id>,
 }
 
 impl Focused {
-    fn kind(&self) -> Return {
-        match self.at {
+    pub(crate) fn kind(&self) -> Return {
+        self.kind_of(self.at)
+    }
+
+    /// Like `kind`, for the keyboard before it moved to a button.
+    pub(crate) fn kind_before(&self) -> Return {
+        match self.kind() {
+            Return::Nowhere => self.kind_of(self.before),
+            found => found,
+        }
+    }
+
+    fn kind_of(&self, at: Option<Id>) -> Return {
+        match at {
             Some(at) if Some(at) == self.composer => Return::Composer,
             Some(at) if Some(at) == self.feed => Return::Feed,
             Some(at) if Some(at) == self.sidebar => Return::Sidebar,
@@ -117,7 +132,12 @@ impl Desk {
             return;
         };
         self.again = true;
-        match palette.back {
+        self.return_keyboard(palette.back);
+    }
+
+    /// Puts the keyboard back where a popup found it.
+    pub(crate) fn return_keyboard(&mut self, back: Return) {
+        match back {
             Return::Composer => self.focus_composer(),
             Return::Feed => self.focus_feed = true,
             Return::Sidebar => self.sidebar.focus(),

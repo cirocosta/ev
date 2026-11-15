@@ -179,7 +179,8 @@ open its session. The buttons depend on the kind:
 A button acts on the session at once. When another client controls the
 session, the first click only arms the button (`Another client has
 control; click again to take it`), and the second click takes control and
-acts. **Mark all read** clears the unread state on the viewer and on the
+acts. Esc closes the center and returns the keyboard to where it was.
+**Mark all read** clears the unread state on the viewer and on the
 servers; an empty center reads `All caught up`.
 
 ## Archive a session

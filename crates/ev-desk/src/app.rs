@@ -1288,10 +1288,7 @@ impl Desk {
                 Act::Forward => self.go_forward(),
                 Act::Home => self.open_home(),
                 Act::ToggleSidebar => self.toggle_sidebar(),
-                Act::ToggleInbox => {
-                    self.notices.open = !self.notices.open;
-                    self.again = true;
-                }
+                Act::ToggleInbox => self.toggle_inbox(),
             }
         }
         self.toolbar_acts = acts;
@@ -1502,6 +1499,12 @@ impl App for Desk {
                     && self.tab_menu.is_some()
                 {
                     self.tab_menu = None;
+                    cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.notices.open
+                {
+                    self.close_inbox();
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape

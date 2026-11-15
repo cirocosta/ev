@@ -24,6 +24,7 @@ use ev_live::{Act, Hub, Notifications, NotificationsWatch, SessionKey, Slot};
 use rustc_hash::FxHashMap;
 
 use crate::app::Desk;
+use crate::palette::Return;
 use crate::wiring::Mail;
 
 type Entry = ev_live::NotificationEntry;
@@ -107,6 +108,8 @@ pub struct Notices {
     snap: Arc<Notifications>,
     watches: FxHashMap<Arc<str>, NotificationsWatch>,
     pub open: bool,
+    /// Where the keyboard was when the panel opened: Escape returns it.
+    back: Return,
     asks: u64,
     pending: FxHashMap<(Arc<str>, String), Pending>,
     failures: FxHashMap<(Arc<str>, String), String>,
@@ -137,6 +140,7 @@ impl Notices {
             slot,
             watches: FxHashMap::default(),
             open: false,
+            back: Return::Nowhere,
             asks: 0,
             pending: FxHashMap::default(),
             failures: FxHashMap::default(),
@@ -276,8 +280,28 @@ impl Desk {
 
     /// Opens the notification panel.
     pub fn open_inbox(&mut self) {
+        self.notices.back = self.focused.kind_before();
         self.notices.open = true;
         self.again = true;
+    }
+
+    /// Opens the panel, or closes it with a click on the bell (the
+    /// keyboard stays where the click put it).
+    pub(crate) fn toggle_inbox(&mut self) {
+        if self.notices.open {
+            self.notices.open = false;
+            self.again = true;
+        } else {
+            self.open_inbox();
+        }
+    }
+
+    /// Escape: closes the panel and returns the keyboard to where it was
+    /// when the panel opened.
+    pub(crate) fn close_inbox(&mut self) {
+        self.notices.open = false;
+        self.again = true;
+        self.return_keyboard(self.notices.back);
     }
 
     /// The bell's count.
