@@ -259,6 +259,14 @@ fn a_close_is_in_flight_until_the_server_answers() {
     let held = handle.slot().load();
     assert!(held.closing, "the answer has not come");
     assert_eq!(rig.source.stats().closes, 0);
+    assert_eq!(handle.closes_asked(), 1);
+    assert_eq!(held.close_acks, 1, "the call is counted with the status");
+    // a second call joins the close in flight and is counted too
+    handle.close().unwrap();
+    wait_for("the second call counted", || {
+        handle.slot().load().close_acks == 2
+    });
+    assert!(handle.slot().load().closing);
     rig.source.hold_closes(false);
     wait_for("the answer", || !handle.slot().load().closing);
     assert_eq!(handle.slot().load().status, Status::Closed);

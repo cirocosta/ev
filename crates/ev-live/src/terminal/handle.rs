@@ -1,6 +1,7 @@
 //! The UI's handle on one terminal.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -117,6 +118,7 @@ pub struct TerminalHandle {
     session: SessionKey,
     slot: Slot<TerminalSnap>,
     commands: mpsc::Sender<Command>,
+    closes: AtomicU64,
     _stop: DropGuard,
 }
 
@@ -133,6 +135,7 @@ impl TerminalHandle {
             session,
             slot,
             commands,
+            closes: AtomicU64::new(0),
             _stop: cancel.drop_guard(),
         }
     }
@@ -216,6 +219,15 @@ impl TerminalHandle {
     /// terminal stays attached, with its id known: call `close` again to
     /// retry the same terminal.
     pub fn close(&self) -> Result<(), InputRefused> {
-        self.queue(Command::Close)
+        self.queue(Command::Close)?;
+        self.closes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// How many times [`TerminalHandle::close`] was queued. A close is
+    /// settled when a snapshot has `close_acks` at least this and
+    /// `closing` false.
+    pub fn closes_asked(&self) -> u64 {
+        self.closes.load(Ordering::Relaxed)
     }
 }

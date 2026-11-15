@@ -261,6 +261,11 @@ pub struct TerminalSnap {
     /// handle must live until this is false, or the close is cancelled
     /// with it, and the id stays in the saved workbench meanwhile.
     pub closing: bool,
+    /// How many `close` calls of the handle the task has taken. A call
+    /// that the snapshot does not count yet is not answered yet, so a
+    /// stale `closing: false` is told from a settled close by comparing
+    /// this with [`TerminalHandle::closes_asked`](super::TerminalHandle).
+    pub close_acks: u64,
     pub size: Size,
     /// Rises when the server restarts the line identities (a resize that
     /// reflows, a switch of screens): a selection by line id is void.
@@ -289,6 +294,7 @@ impl TerminalSnap {
             input_error: None,
             internal_error: None,
             closing: false,
+            close_acks: 0,
             size,
             epoch: 0,
             cursor: None,

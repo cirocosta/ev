@@ -130,6 +130,8 @@ struct Task {
     /// The close is the release of a shell that already exited, so its
     /// failure is nobody's news.
     quiet: bool,
+    /// The `Close` commands taken so far.
+    close_acks: u64,
     since_yield: u32,
 }
 
@@ -162,6 +164,7 @@ pub(crate) async fn run(p: Params) {
         input: None,
         close: None,
         quiet: false,
+        close_acks: 0,
         since_yield: 0,
     };
     task.main().await;
@@ -202,6 +205,7 @@ impl Task {
         snap.input_error.clone_from(&self.input_error);
         snap.internal_error.clone_from(&self.internal_error);
         snap.closing = self.close.is_some();
+        snap.close_acks = self.close_acks;
         self.replica.fill(&mut snap);
         snap.published = std::time::Instant::now();
         snap
@@ -338,7 +342,14 @@ impl Task {
                     return true;
                 }
             }
-            Command::Close => self.begin_close(false),
+            Command::Close => {
+                self.close_acks += 1;
+                if self.close.is_some() {
+                    // one is in flight: this call joins it, and is counted
+                    self.touch(true);
+                }
+                self.begin_close(false);
+            }
         }
         false
     }
