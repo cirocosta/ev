@@ -13,7 +13,7 @@ use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
-use super::controls::text_button;
+use super::controls::{Button, Kind, button};
 use crate::archives::{Library, Stage, describe};
 use crate::theme::{Styles, height, radius, role, size, space};
 
@@ -50,35 +50,9 @@ pub struct Out {
     pub dismiss: bool,
 }
 
-fn tinted(style: &TextStyle, slot: u8) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(slot),
-        ..*style
-    }
-}
-
-/// A bordered button of the record's actions; `primary` fills it.
-fn button(ui: &mut Ui, styles: &Styles, id: &str, label: &str, primary: bool) -> bool {
-    let t = ui.theme();
-    let (border, raised) = (t.border, t.raised);
-    let mut style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-        .padding(Edges::xy(space::S12, 0.0))
-        .radius(radius::CONTROL)
-        .border(1.0, border)
-        .align(Align::Center, Align::Center);
-    if primary {
-        style = style.fill(raised);
-    }
-    let text = if primary {
-        &styles.bold
-    } else {
-        &styles.control
-    };
-    ui.clickable(Id::new(id), Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, text, false);
-    })
-    .clicked()
+/// A button of the page on the button component, of `kind`.
+fn action(ui: &mut Ui, styles: &Styles, id: &str, label: &str, kind: Kind) -> bool {
+    button(ui, styles, None, Id::new(id), Button::new(kind, label))
 }
 
 /// Declares the page for one frame.
@@ -124,7 +98,7 @@ fn bar(ui: &mut Ui, styles: &Styles, out: &mut Out) {
         ui.container(Id::new("line"), &line, |ui| {
             ui.label(Id::new("title"), "Archives", &styles.control_muted, false);
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            out.back = button(ui, styles, "archive-back", "Back to app", false);
+            out.back = action(ui, styles, "archive-back", "Back to app", Kind::Ghost);
         });
         let hairline = Style::row()
             .size(Sizing::GROW, Sizing::Fixed(1.0))
@@ -259,33 +233,11 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         if lib.snap.rows.is_empty() {
             return;
         }
-        let pad = Edges::xy(space::S4, space::S2);
-        out.select_all |= text_button(
-            ui,
-            Id::new("archive-select-all"),
-            "Select all",
-            &styles.control_muted,
-            pad,
-            true,
-        );
+        out.select_all |= action(ui, styles, "archive-select-all", "Select all", Kind::Ghost);
         if checked > 0 {
-            out.clear |= text_button(
-                ui,
-                Id::new("archive-clear"),
-                "Clear",
-                &styles.control_muted,
-                pad,
-                true,
-            );
-            let danger = tinted(&styles.control, role::DANGER);
-            out.delete |= text_button(
-                ui,
-                Id::new("archive-delete"),
-                "Delete",
-                &danger,
-                pad,
-                lib.deletion.is_none(),
-            );
+            out.clear |= action(ui, styles, "archive-clear", "Clear", Kind::Ghost);
+            let delete = Button::new(Kind::Danger, "Delete").enabled(lib.deletion.is_none());
+            out.delete |= button(ui, styles, None, Id::new("archive-delete"), delete);
         }
     });
 }
@@ -312,14 +264,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                 if !banner.detail.is_empty() {
                     ui.label(Id::new("d"), &banner.detail, &styles.small, true);
                 }
-                out.dismiss |= text_button(
-                    ui,
-                    Id::new("archive-dismiss"),
-                    "Dismiss",
-                    &styles.control_muted,
-                    Edges::xy(0.0, space::S2),
-                    true,
-                );
+                out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
             });
         }
         let Some(record) = lib.selected_record().cloned() else {
@@ -367,13 +312,14 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     .gap(space::S8)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("record-actions"), &actions, |ui| {
-                    out.full_record |= button(ui, styles, "archive-full-record", "Full record", false);
-                    out.timeline |= button(
+                    out.full_record |=
+                        action(ui, styles, "archive-full-record", "Full record", Kind::Secondary);
+                    out.timeline |= action(
                         ui,
                         styles,
                         "archive-timeline",
                         "Execution timeline",
-                        false,
+                        Kind::Secondary,
                     );
                 });
                 notices(ui, styles, &record);
@@ -529,7 +475,8 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
             .align(Align::Start, Align::Center);
         ui.container(Id::new("summary-actions"), &actions, |ui| {
             if approved {
-                out.context |= button(ui, styles, "archive-context", "Start from context", true);
+                out.context |=
+                    action(ui, styles, "archive-context", "Start from context", Kind::Primary);
             }
             if record.reviewable() {
                 let label = if approved {
@@ -537,7 +484,7 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
                 } else {
                     "Review this archive"
                 };
-                out.review |= button(ui, styles, "archive-review", label, false);
+                out.review |= action(ui, styles, "archive-review", label, Kind::Secondary);
             }
         });
         if let Some(line) = record.line()
@@ -630,12 +577,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                         ui.container(Id::new("tray"), &tray, |ui| {
                             ui.container(Id::new("foot"), &foot, |ui| {
                                 if !running {
-                                    out.cancel |= button(
+                                    out.cancel |= action(
                                         ui,
                                         styles,
                                         "archive-delete-cancel",
                                         "Cancel",
-                                        false,
+                                        Kind::Secondary,
                                     );
                                 }
                                 let label = if running {
@@ -643,32 +590,14 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                 } else {
                                     "Delete permanently"
                                 };
-                                let danger = Style::row()
-                                    .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-                                    .padding(Edges::xy(space::S12, 0.0))
-                                    .radius(radius::CONTROL)
-                                    .fill(Paint::indexed(role::DANGER))
-                                    .align(Align::Center, Align::Center);
-                                let ink = tinted(&styles.bold, role::ON_ACCENT);
-                                if running {
-                                    ui.group(
-                                        Id::new("archive-delete-confirm"),
-                                        Role::Button,
-                                        label,
-                                        &danger,
-                                        |ui| ui.label(Id::new("l"), label, &ink, false),
-                                    );
-                                } else {
-                                    out.confirm |= ui
-                                        .clickable(
-                                            Id::new("archive-delete-confirm"),
-                                            Role::Button,
-                                            label,
-                                            &danger,
-                                            |ui, _| ui.label(Id::new("l"), label, &ink, false),
-                                        )
-                                        .clicked();
-                                }
+                                let confirm = Button::new(Kind::Danger, label).enabled(!running);
+                                out.confirm |= button(
+                                    ui,
+                                    styles,
+                                    None,
+                                    Id::new("archive-delete-confirm"),
+                                    confirm,
+                                );
                             });
                         });
                     });
