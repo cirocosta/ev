@@ -11,6 +11,18 @@
 //! [`SLOW`] (10 s) for as long as the follow lives. A `Connected` signal
 //! ends the wait. A source that returns without reporting `Missing` has
 //! ended: the folder's channel closes and it publishes what it holds.
+//!
+//! Invariant: the cursor a source is started with always equals the
+//! last persisted sequence the folder has, or the stream begins with
+//! `Reset`. The supervisor keeps the cursor: it moves past a persisted
+//! event (or an unreadable one) only after the folder's channel took the
+//! batch that carried it, and back to zero at a `Reset`. Every start of
+//! the source, after `Missing` included, passes it as `after`; a server
+//! that no longer has that cursor makes the source say `Reset`, which
+//! empties the folder before the replay from zero. Starting from zero
+//! against a folder that holds events would fold the replay twice.
+//! Inside the source the same holds for a reconnect (see
+//! `source::client::follow`, whose cursor counts what `out` took).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,6 +91,19 @@ impl Missing {
     }
 }
 
+/// The cursor after the folder took `signals`.
+fn cursor_after(mut cursor: u64, signals: &[Signal]) -> u64 {
+    for signal in signals {
+        match signal {
+            Signal::Event(event) if event.persisted() => cursor = event.seq,
+            Signal::Unreadable(seq, _) => cursor = *seq,
+            Signal::Reset => cursor = 0,
+            _ => {}
+        }
+    }
+    cursor
+}
+
 /// Resolves when the source's future ends, and never after.
 async fn ended(run: &mut Option<BoxFuture<'static, ()>>) {
     match run {
@@ -99,10 +124,12 @@ pub(crate) async fn supervise(
     out: Sender<Batch>,
 ) {
     let mut missing = Missing::default();
+    // the last persisted sequence the folder has: see the module doc.
+    let mut cursor = 0;
     loop {
         let attempt = cancel.child_token();
         let (tx, mut rx) = mpsc::channel(CHANNEL);
-        let mut run = Some(source.follow(session.clone(), 0, attempt.clone(), tx));
+        let mut run = Some(source.follow(session.clone(), cursor, attempt.clone(), tx));
         loop {
             let batch = tokio::select! {
                 biased;
@@ -116,10 +143,12 @@ pub(crate) async fn supervise(
             if batch.signals.is_empty() {
                 continue;
             }
+            let next = cursor_after(cursor, &batch.signals);
             tokio::select! {
                 () = cancel.cancelled() => return,
                 sent = out.send(batch) => if sent.is_err() { return },
             }
+            cursor = next;
         }
         attempt.cancel();
         let Some(delay) = missing.retry_delay(Instant::now()) else {
@@ -254,6 +283,101 @@ mod tests {
         assert_eq!(ms(&calls), [0, 250, 750, 1750], "no attempt after it came");
         cancel.cancel();
         task.await.expect("task");
+    }
+
+    /// A source that plays one script of signals per start, reporting
+    /// `Missing` after each but the last, and records its `after`.
+    struct Script {
+        afters: Arc<Mutex<Vec<u64>>>,
+        plays: Mutex<std::collections::VecDeque<Vec<Signal>>>,
+    }
+
+    impl Source for Script {
+        fn follow(
+            &self,
+            _: SessionKey,
+            after: u64,
+            cancel: CancellationToken,
+            out: Sender<Batch>,
+        ) -> BoxFuture<'static, ()> {
+            self.afters.lock().push(after);
+            let mut play = self.plays.lock().pop_front().unwrap_or_default();
+            let last = self.plays.lock().is_empty();
+            if !last {
+                play.push(Signal::Missing);
+            }
+            Box::pin(async move {
+                for signal in play {
+                    let _ = out.send(Batch::now(vec![signal])).await;
+                }
+                if last {
+                    cancel.cancelled().await;
+                }
+            })
+        }
+
+        fn watch(
+            &self,
+            _: CancellationToken,
+            _: Sender<DirectoryUpdate>,
+        ) -> BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn event(seq: u64) -> Signal {
+        let event = serde_json::from_value(serde_json::json!({
+            "seq": seq, "time": "2026-10-18T10:00:00Z",
+            "type": "input", "input": {"id": "i", "text": "x", "mode": "queue"}
+        }))
+        .expect("event");
+        Signal::Event(Box::new(event))
+    }
+
+    async fn afters_of(plays: Vec<Vec<Signal>>) -> Vec<u64> {
+        let afters = Arc::new(Mutex::new(Vec::new()));
+        let source = Arc::new(Script {
+            afters: Arc::clone(&afters),
+            plays: Mutex::new(plays.into()),
+        });
+        let cancel = CancellationToken::new();
+        let (out, mut folded) = mpsc::channel(64);
+        let task = tokio::spawn(supervise(
+            source,
+            SessionKey::new("m", "s"),
+            cancel.clone(),
+            out,
+        ));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        while folded.try_recv().is_ok() {}
+        cancel.cancel();
+        task.await.expect("task");
+        afters.lock().clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_after_missing_resumes_from_the_last_forwarded_sequence() {
+        let live = vec![Signal::Connected, event(1), event(2), event(3)];
+        // the second start brings more events and goes missing again.
+        let more = vec![
+            Signal::Connected,
+            event(4),
+            Signal::Unreadable(5, "bad".into()),
+        ];
+        let afters = afters_of(vec![live, vec![Signal::Missing], more, vec![]]).await;
+        assert_eq!(
+            afters,
+            [0, 3, 3, 5],
+            "never zero against a folder with events"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reset_sends_the_cursor_back_to_zero() {
+        let live = vec![Signal::Connected, event(1), event(2)];
+        let reset = vec![Signal::Reset, Signal::Connected, event(1)];
+        let afters = afters_of(vec![live, reset, vec![]]).await;
+        assert_eq!(afters, [0, 2, 1]);
     }
 
     #[tokio::test(start_paused = true)]
