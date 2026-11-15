@@ -21,6 +21,7 @@ use crate::tree::Tree;
 mod client;
 mod derive;
 mod stream;
+mod streaming;
 
 /// Every case, with its p95 budget in microseconds.
 pub const CASES: &[Case] = &[
@@ -42,6 +43,19 @@ pub const CASES: &[Case] = &[
     Case::new("live.directory.cycle", 5000, directory_cycle),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
+    Case::new("live.stream.sustained_1k", 20, streaming::sustained_1k),
+    Case::new("live.stream.sustained_16k", 20, streaming::sustained_16k),
+    Case::new("live.stream.sustained_256k", 20, streaming::sustained_256k),
+    Case::new(
+        "live.stream.adversarial_tail",
+        20,
+        streaming::adversarial_tail,
+    ),
+    Case::new(
+        "live.stream.adversarial_fence",
+        40,
+        streaming::adversarial_fence,
+    ),
     Case::new("live.client.decode_batch", 400, client::decode_batch),
     Case::new("live.client.listing_50k", 30_000, client::listing_50k),
     Case::new("live.markdown.parse", 60, derive::markdown_parse),
