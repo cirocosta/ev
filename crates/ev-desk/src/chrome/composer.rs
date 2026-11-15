@@ -76,7 +76,7 @@ use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
 use crate::record::workbench::SavedChip;
 use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
-use crate::theme::{Styles, size, slots};
+use crate::theme::{Styles, role, size, slots};
 
 /// The most lines the field grows to before it scrolls.
 pub const MAX_LINES: u32 = 10;
@@ -360,13 +360,33 @@ impl Mode {
         }
     }
 
+    /// The mode with what is typed: a session in no mode takes the one
+    /// its box starts (`/goal`, `/plan`) as the old viewer's did
+    /// (`144c5067:crates/ev-view/src/composer.rs:63`). The text is only
+    /// looked at where it begins, and a line break is looked for only
+    /// after `/plan`.
+    fn typed(self, text: &str) -> Self {
+        if self != Self::Compose {
+            return self;
+        }
+        match text.split_whitespace().next() {
+            Some("/goal") if text.starts_with("/goal") => Self::Goal,
+            Some("/plan")
+                if (text == "/plan" || text.starts_with("/plan ")) && !text.contains('\n') =>
+            {
+                Self::Plan
+            }
+            _ => Self::Compose,
+        }
+    }
+
     /// The footer's words, and the palette slot of the mode's color.
     fn look(self) -> Option<(&'static str, u8)> {
         match self {
             Self::Compose => None,
-            Self::Plan => Some(("Plan mode", slots::PLANNING)),
-            Self::Goal => Some(("Goal mode", slots::GOAL)),
-            Self::GoalPaused => Some(("Goal paused", slots::GOAL)),
+            Self::Plan => Some(("Plan mode", role::MODE_PLAN)),
+            Self::Goal => Some(("Goal mode", role::MODE_GOAL)),
+            Self::GoalPaused => Some(("Goal paused", role::MODE_GOAL)),
         }
     }
 }
@@ -1288,7 +1308,7 @@ pub fn show(
     composer.form.hold(held);
     let caption = ui.theme().caption;
     let mut field_style = field_style(ui);
-    if let Some((_, slot)) = view.mode.look() {
+    if let Some((_, slot)) = view.mode.typed(composer.field.text()).look() {
         // the mode stays recognizable without focus: 30 and 55 percent
         let tint = |alpha: u8| Paint::Indexed {
             index: ev_draw::color::PaletteIndex(slot),
@@ -1588,20 +1608,33 @@ fn controls(
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("status"), &status, |ui| {
-            if let Some(items) = &composer.slash.items {
-                // the highlighted command's line, or how to clear the box
-                let hint = items
-                    .get(composer.slash.at)
-                    .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str());
-                ui.label_truncated(Id::new("hint"), hint, &faint);
-            } else if !composer.control_text.is_empty() {
-                ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
-            } else if let Some((words, slot)) = view.mode.look() {
+            // the mode is always named, as the old indicator did, and
+            // what else the footer says follows it
+            let mode = view.mode.typed(composer.field.text()).look();
+            if let Some((words, slot)) = mode {
                 let ink = TextStyle {
                     paint: Paint::indexed(slot),
                     ..faint
                 };
-                ui.label_truncated(Id::new("mode"), words, &ink);
+                ui.label(Id::new("mode"), words, &ink, false);
+            }
+            let aside = if let Some(items) = &composer.slash.items {
+                // the highlighted command's line, or how to clear the box
+                Some(
+                    items
+                        .get(composer.slash.at)
+                        .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str()),
+                )
+            } else if !composer.control_text.is_empty() {
+                Some(composer.control_text.as_str())
+            } else {
+                None
+            };
+            if let Some(text) = aside {
+                if mode.is_some() {
+                    ui.spacer(Sizing::Fixed(12.0), Sizing::Fixed(1.0));
+                }
+                ui.label_truncated(Id::new("aside"), text, &faint);
             }
         });
         let other = composer.other.is_some();
