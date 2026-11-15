@@ -11,7 +11,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ev_live::SidebarRow as Shown;
-use ev_live::{SessionKey, SessionStatus, SidebarBody, Summary, Tree};
+use ev_live::{Attention, Hidden, SessionKey, SessionStatus, SidebarBody, Summary, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHasher;
 
@@ -46,6 +46,56 @@ pub enum Mark {
     Failed,
     /// Nothing to say: idle and seen, or closed.
     Quiet,
+}
+
+/// How hard a mark presses, most first: the old viewer's order, with an
+/// unreachable machine after what waits for the reader.
+fn pressing(mark: Mark) -> u8 {
+    match mark {
+        Mark::Approval => 0,
+        Mark::Question => 1,
+        Mark::Offline => 2,
+        Mark::NewResult => 3,
+        Mark::Working => 4,
+        Mark::Failed => 5,
+        Mark::Quiet => 6,
+    }
+}
+
+/// The mark a row shows for its own and the most pressing mark of the
+/// descendants its branch leaves out (old `attention::shown`): hidden
+/// work does not outrank the row's own failed turn.
+pub fn shown(own: Mark, hidden: Mark) -> Mark {
+    match (own, hidden) {
+        (Mark::Failed, Mark::Working) => own,
+        _ if pressing(hidden) < pressing(own) => hidden,
+        _ => own,
+    }
+}
+
+/// The mark of what a branch hides. It reads only state: a descendant is
+/// a subagent, whose result is never new, so no record of what the reader
+/// saw takes part.
+fn hidden_mark(hidden: &Hidden) -> Mark {
+    match hidden.strongest {
+        Attention::Approval => Mark::Approval,
+        Attention::Question => Mark::Question,
+        Attention::Running => Mark::Working,
+        Attention::Failed => Mark::Failed,
+        Attention::Quiet => Mark::Quiet,
+    }
+}
+
+/// The state of a row's fold control.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+    /// No control: the row has no branch, or a search is open (it opens
+    /// every branch and ignores folds).
+    None,
+    /// The children show.
+    Open,
+    /// The reader folded the children.
+    Folded,
 }
 
 /// What a "View more" row asks of the hub when clicked.
@@ -89,6 +139,13 @@ pub struct SidebarRow {
     pub now_ms: i64,
     /// More than one machine lists sessions: rows name theirs.
     pub multi: bool,
+    /// What the branch below the row leaves out, folded or past the
+    /// preview.
+    pub hidden: Hidden,
+    /// How many sessions the row's branch holds, shown or not.
+    pub descendants: u32,
+    /// What the row's fold control shows.
+    pub fold: Fold,
     id: u64,
     rev: u32,
 }
@@ -98,6 +155,11 @@ impl SidebarRow {
     /// machine is out of reach, then a new result. A subagent's result is
     /// never new: its parent says what it did.
     pub fn mark(&self) -> Mark {
+        shown(self.own_mark(), hidden_mark(&self.hidden))
+    }
+
+    /// The mark of the session itself, without what its branch hides.
+    pub fn own_mark(&self) -> Mark {
         match self.summary.status {
             SessionStatus::Approval => Mark::Approval,
             SessionStatus::Question => Mark::Question,
@@ -122,7 +184,9 @@ impl SidebarRow {
         now_ms: i64,
         multi: bool,
         marks: (bool, bool),
+        branch: (Hidden, u32, Fold),
     ) -> Self {
+        let (hidden, descendants, fold) = branch;
         let (offline, unread) = marks;
         let mut hasher = FxHasher::default();
         (depth, &more).hash(&mut hasher);
@@ -134,6 +198,7 @@ impl SidebarRow {
         summary.activity.hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
+        (hidden.count, hidden.strongest, descendants, fold).hash(&mut hasher);
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
@@ -150,6 +215,9 @@ impl SidebarRow {
             unread,
             now_ms,
             multi,
+            hidden,
+            descendants,
+            fold,
             id,
             rev,
         }
@@ -180,6 +248,8 @@ pub struct SidebarList {
     offline: Arc<[Arc<str>]>,
     /// What the reader has seen.
     seen: Arc<SeenIndex>,
+    /// A search or a project filter is open: it opens every branch.
+    searching: bool,
 }
 
 impl SidebarList {
@@ -191,7 +261,42 @@ impl SidebarList {
             multi,
             offline: Arc::from([]),
             seen: Arc::default(),
+            searching: false,
         }
+    }
+
+    /// The same rows, for a search that opens every branch (`searching`)
+    /// or for none.
+    #[must_use]
+    pub fn with_searching(&self, searching: bool) -> Self {
+        Self {
+            searching,
+            ..self.clone()
+        }
+    }
+
+    /// Whether a search opens every branch.
+    pub fn searching(&self) -> bool {
+        self.searching
+    }
+
+    fn fold_of(&self, row: &Shown) -> Fold {
+        match (row.descendants > 0 && !self.searching, row.folded) {
+            (false, _) => Fold::None,
+            (true, false) => Fold::Open,
+            (true, true) => Fold::Folded,
+        }
+    }
+
+    /// The fold the row at `index` offers: its session and whether a
+    /// click folds it (`true`) or shows its children again. None for a
+    /// row without a branch, a "View more" row, and while a search is
+    /// open.
+    pub fn fold(&self, index: usize) -> Option<(SessionKey, bool)> {
+        let row = self.rows.get(index)?;
+        let summary = row.session()?;
+        let fold = self.fold_of(row);
+        (fold != Fold::None).then(|| (summary.key.clone(), fold == Fold::Open))
     }
 
     /// The same rows with other marks: which machines are out of reach,
@@ -278,6 +383,7 @@ impl RowList for SidebarList {
             self.now_ms,
             self.multi,
             (offline, unread),
+            (shown.hidden, shown.descendants, self.fold_of(shown)),
         ))
     }
 }
@@ -308,6 +414,7 @@ pub fn diff(old: &SidebarList, new: &SidebarList, out: &mut Vec<Change>) {
     if old.multi != new.multi
         || old.now_ms / MINUTE_MS != new.now_ms / MINUTE_MS
         || old.offline != new.offline
+        || old.searching != new.searching
     {
         // every row's content depends on these: one change covers the lot
         out.push(Change {
@@ -364,6 +471,23 @@ mod tests {
 
     fn shown(directory: &mut Directory) -> SidebarList {
         SidebarList::new(directory.snapshot().shown.clone(), 10_000_000, false)
+    }
+
+    #[test]
+    fn a_row_shows_its_own_mark_or_the_more_pressing_one_it_hides() {
+        use Mark::{Approval, Failed, NewResult, Offline, Question, Quiet, Working};
+        assert_eq!(super::shown(Quiet, Approval), Approval);
+        assert_eq!(super::shown(NewResult, Question), Question);
+        assert_eq!(super::shown(Working, NewResult), NewResult);
+        assert_eq!(super::shown(Quiet, Working), Working);
+        assert_eq!(super::shown(Quiet, Failed), Failed);
+        assert_eq!(super::shown(Approval, Working), Approval);
+        // hidden work does not outrank the row's own failed turn
+        assert_eq!(super::shown(Failed, Working), Failed);
+        assert_eq!(super::shown(Working, Failed), Working);
+        // an unreachable machine outranks all but what waits for the reader
+        assert_eq!(super::shown(Offline, Working), Offline);
+        assert_eq!(super::shown(Offline, Question), Question);
     }
 
     #[test]

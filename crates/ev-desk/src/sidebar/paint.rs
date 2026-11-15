@@ -20,9 +20,11 @@ use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{ShapeCache, TextStyle};
 use ev_ui::LINK;
+
+use crate::icons::Icon;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
-use super::model::{Mark, SidebarRow, age};
+use super::model::{Fold, Mark, SidebarRow, age};
 use crate::text::{clip, put, run};
 use crate::theme::{Styles, scale, size, slots};
 
@@ -44,6 +46,14 @@ const LINES: f32 = 2.0;
 const MAX_DEPTH: u8 = 6;
 /// The height of a "View more" row (the old `ROW_HEIGHT`).
 pub const MORE_HEIGHT: f32 = 32.0;
+/// The hit id of a row's fold control, apart from the row's own.
+pub const FOLD: u64 = LINK | 1;
+/// The side of the fold control's chevron.
+const CHEVRON: f32 = 11.0;
+/// The padding at each side of the fold control's content.
+const FOLD_PAD: f32 = 4.0;
+/// The space between the title and the fold control (old `ml_2`).
+const FOLD_GAP: f32 = 8.0;
 /// What the row says of the project: the directory carries none yet.
 pub const PROJECT: &str = "Unassigned";
 
@@ -138,10 +148,44 @@ impl SidebarPrepare {
         // the age's line is centered in the title's
         let meta_top = TOP + (TITLE_LINE - scale::line(11.0)) / 2.0;
         self.text(cx, &when, meta, Point::new(right - when_w, meta_top));
-        let room = right - when_w - GAP - x;
+        let mut room = right - when_w - GAP - x;
+        // the toggle keeps its width: the title is what a narrow row loses
+        let count_style = TextStyle {
+            size: 12.0,
+            line_height: scale::line(12.0),
+            ..styles.row_meta
+        };
+        let fold = (row.fold != Fold::None).then(|| {
+            let count = row.descendants.to_string();
+            let width = 2.0 * FOLD_PAD + CHEVRON + 2.0 + self.width_of(cx, &count, count_style);
+            room = (room - width - FOLD_GAP).max(0.0);
+            (count, width)
+        });
         // the old rows clip a title without an ellipsis
         let shown = clip(&self.shapes, cx.shaper, title, style, room);
         self.text(cx, &shown, style, Point::new(x, TOP));
+        if let Some((count, width)) = fold {
+            let left = x + self.width_of(cx, &shown, style) + FOLD_GAP;
+            cx.builder
+                .hit(Rect::new(left, TOP, width, TITLE_LINE), FOLD);
+            let chevron = if row.fold == Fold::Folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            crate::icons::put(
+                (&mut *cx.builder, cx.atlas, cx.scale),
+                chevron,
+                Point::new(left + FOLD_PAD, TOP + (TITLE_LINE - CHEVRON) / 2.0),
+                CHEVRON,
+                slots::FAINT,
+            );
+            let at = Point::new(
+                left + FOLD_PAD + CHEVRON + 2.0,
+                TOP + (TITLE_LINE - scale::line(12.0)) / 2.0,
+            );
+            self.text(cx, &count, count_style, at);
+        }
     }
 
     /// The second line: the project and the machine, and the state word
