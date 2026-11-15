@@ -2,9 +2,7 @@
 //! viewer clipped the row with a fade and left the rest unreachable; this
 //! one scrolls the row so the highlighted chip is always inside it.
 
-mod common;
-
-use common::Rig;
+use crate::common::Rig;
 use ev_host::{Key, Modifiers, code};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");

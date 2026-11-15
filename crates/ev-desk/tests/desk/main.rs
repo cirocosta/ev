@@ -74,6 +74,7 @@ mod settings_recording;
 mod settings_shortcuts;
 mod sidebar;
 mod slash;
+mod slash_chips;
 mod start;
 mod strip_overflow;
 mod strip_resize;
