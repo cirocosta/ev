@@ -1,0 +1,102 @@
+# The scenarios of scripts/parity-capture.sh: the same session in the old
+# viewer (ev-view) and the new one (ev-desk), each captured from its own
+# window by window id.
+#
+# Fields of a [[scenario]]:
+#   id       a short name, the output directory
+#   title    for a human, in index.md
+#   journal  where the session comes from:
+#              "gen:NAME"      scripts/parity-journals.py NAME
+#              "fixture:PATH"  a journal of the repository
+#              "live:approval" a session on the scripted local provider
+#                              (scripts/parity-mock-chat.py) that waits for
+#                              an approval of a long command
+#              "live:question" the same, waiting for a question
+#              ""              no session
+#   open     "session" (default when there is a journal): launch with
+#            `open ID`; "none": launch with no argument; "missing": launch
+#            with `open ID` of a session the server does not list
+#   size     window size in points, "WIDTHxHEIGHT"; default [defaults]
+#   themes   "light" and/or "dark"; default [defaults]
+#   after    "disconnect": stop the server after the window loaded
+#   manual   no capture: the steps to take by hand (typed input cannot be
+#            posted to either viewer, see index.md)
+
+[defaults]
+size = "1440x900"
+themes = ["light", "dark"]
+
+[motion]
+# the new viewer only: `ev-desk showcase --auto`, captured at `fps` from
+# `skip` seconds after its window appears, for `seconds`; the window is
+# resized to `resize` at `resize_at` seconds into the capture, and back
+# two seconds later
+fps = 10
+skip = 7
+seconds = 10
+resize = "1100x700"
+resize_at = 3
+
+[[scenario]]
+id = "dense-feed"
+title = "Dense feed: a long prompt, tool calls in groups, diffs, a short answer"
+journal = "gen:dense"
+
+[[scenario]]
+id = "dense-answer"
+title = "Dense feed: a long Markdown answer ending in a table"
+journal = "gen:answer"
+
+[[scenario]]
+id = "recorded-multiturn"
+title = "A recorded session: three turns, shell and edit calls, steering"
+journal = "fixture:crates/ev-protocol/tests/fixtures/multiturn.jsonl"
+
+[[scenario]]
+id = "decision-approval"
+title = "Decision: a pending approval of a long shell command"
+journal = "live:approval"
+
+[[scenario]]
+id = "decision-question"
+title = "Decision: a pending question with options"
+journal = "live:question"
+
+[[scenario]]
+id = "composer-empty"
+title = "Composer: empty, on a short finished session"
+journal = "gen:composer"
+
+[[scenario]]
+id = "composer-long-draft"
+title = "Composer: a long multi-line draft"
+journal = "gen:composer"
+manual = "Open the session, click the composer, type or paste five lines of about 80 characters each, and capture the window."
+
+[[scenario]]
+id = "composer-failed-submit"
+title = "Composer: a submit that fails"
+journal = "gen:composer"
+manual = "Stop the scratch server provider (no credentials: the turn ends in a provider error), type a message in the composer, press Enter, and capture the window once the error shows."
+
+[[scenario]]
+id = "workbench-empty"
+title = "Workbench: no session open"
+open = "none"
+
+[[scenario]]
+id = "workbench-missing-session"
+title = "Workbench: asked to open a session the server does not list"
+open = "missing"
+
+[[scenario]]
+id = "narrow"
+title = "Narrow window"
+journal = "gen:dense"
+size = "820x900"
+
+[[scenario]]
+id = "disconnected"
+title = "Disconnected: the server stops after the session loaded"
+journal = "gen:dense"
+after = "disconnect"
