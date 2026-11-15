@@ -532,7 +532,7 @@ impl Desk {
     /// Whether a file of one of `plan`'s sessions is being saved: its
     /// text would be written to a session that is about to go.
     fn saves_in(&self, plan: &DeletePlan) -> bool {
-        self.file_tabs
+        self.file_tabs()
             .iter()
             .any(|tab| tab.host.saving() && plan.targets.contains(&tab.session))
     }

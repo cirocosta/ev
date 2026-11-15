@@ -18,7 +18,9 @@ mod terminal_support;
 
 // tests, alphabetical
 mod approval;
+mod archives_checks;
 mod archives_page;
+mod archives_running;
 mod attachments;
 mod bubble_inset;
 mod button_states;

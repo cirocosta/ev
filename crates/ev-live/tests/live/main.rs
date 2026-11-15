@@ -26,7 +26,9 @@ mod fake_terminal;
 
 // tests, alphabetical
 mod archive_ops;
+mod archive_peers;
 mod archives;
+mod archives_quiet;
 mod blob;
 mod calls;
 mod calls_watch;

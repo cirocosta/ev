@@ -3,8 +3,8 @@
 //! sessions that are gone and says how it went. While it runs, keys do
 //! not stop it.
 
-mod archive_rig;
-mod common;
+use crate::archive_rig;
+use crate::common;
 
 use std::sync::atomic::Ordering;
 

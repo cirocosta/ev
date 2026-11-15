@@ -1,8 +1,8 @@
 //! What stays checked on the Archives page while the listing moves
 //! under it: only what the reader checked, only while it is listed.
 
-mod archive_rig;
-mod common;
+use crate::archive_rig;
+use crate::common;
 
 use archive_rig::{World, click_box, closed, open_page, rig, session};
 use common::Rig;
