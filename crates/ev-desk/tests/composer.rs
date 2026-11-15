@@ -1152,13 +1152,50 @@ fn a_discard_the_hub_has_not_published_yet_stays_followed_until_it_fails() {
 
 #[test]
 fn a_stop_the_hub_has_not_published_yet_keeps_reading_stopping() {
-    follow(
+    let composer = follow(
         Command::Interrupt {
             turn: String::new(),
         },
         Composer::stop_sent,
         Some(Composer::is_stopping),
     );
+    // the refusal is told, as the old viewer's "Could not stop the turn",
+    // and the button is Stop again; `follow` saw the id acknowledged
+    assert_eq!(composer.error(), Some("Could not stop the turn: boom"));
+    assert!(!composer.is_stopping());
+}
+
+#[test]
+fn a_stop_whose_outcome_the_hub_dropped_unread_says_the_result_is_unknown() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let key = SessionKey::new("alpha", "fixture");
+    bus.hold(true);
+    let id = rig.desk().hub().request(
+        &key,
+        Command::Interrupt {
+            turn: String::new(),
+        },
+    );
+    let mut composer = Composer::new("");
+    composer.stop_sent(id);
+    // the worker holds the stop before the flood queues behind it, so the
+    // flood is not refused for a full queue and the stop is the oldest
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    flood(&mut rig, 64);
+    // everything waits in the source, and the hub has said so
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&key) < 64 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    bus.hold(false);
+    hub_settles(&mut rig);
+    let seen = rig.desk().hub().requests().load();
+    composer.observe(rig.desk().hub(), &seen, &key);
+    assert!(!composer.is_stopping(), "the button is Stop again");
+    let error = composer.error().expect("the result is told");
+    assert!(error.contains("unknown"), "{error}");
 }
 
 #[test]
