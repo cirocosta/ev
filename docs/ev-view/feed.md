@@ -256,18 +256,21 @@ reads **Answer in composer**; click it to answer in the
 
 ## Reading position and live output
 
-The feed does not follow new output. When a session opens, the viewer
+The feed follows new output only when you ask for it, by one of two
+actions, and stops when you scroll up. When a session opens, the viewer
 scrolls once to your latest message, unless it saved a position for that
-session or you already scrolled. After that, new rows and streaming text
-leave your place where it is.
+session or you already scrolled.
 
-When the end of the feed is out of view, a down-arrow button appears at
-the bottom right (tooltip **Jump to latest**). It scrolls to the end
-once. It does not start following.
+- Sending a message scrolls to the end and starts following.
+- Pressing the down-arrow button (tooltip **Jump to latest**, shown at
+  the bottom right while the end is out of view) scrolls to the end and
+  starts following.
+- Scrolling up stops following. Reaching the end by scrolling by hand
+  does not start it.
 
-Sending a message is different: it scrolls to the end and the feed then
-stays at the end while rows arrive, grow or shrink (an approval card
-that collapses, a streaming answer), until you scroll up.
+While following, the end stays in view as rows arrive, stream, grow or
+shrink (an approval card that collapses). Without it, new rows and
+streaming text leave your place where it is.
 
 ## Search
 

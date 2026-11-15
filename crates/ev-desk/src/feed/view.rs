@@ -9,10 +9,9 @@
 //! the surface is never left on its `Tail` anchor (which sticks to the
 //! end), so [`FeedTab::after_paint`] turns a `Tail` that a scroll to the
 //! end made into the row at the bottom of the view. "Jump to latest"
-//! scrolls to the end once and, through the same conversion, leaves a
-//! row anchor there. The one exception is a reader's send:
+//! scrolls to the end and, like a send, starts following it:
 //! [`FeedTab::follow_latest`] keeps the `Tail` until the reader scrolls
-//! up.
+//! up. Reaching the end by scrolling by hand does not follow.
 //!
 //! The tab never reads a transcript: it loads the newest snapshot from
 //! the session's slot when the slot's generation moved, diffs its rows
@@ -512,12 +511,11 @@ impl FeedTab {
         self.end_below
     }
 
-    /// Scrolls to the end once. The view does not follow from there: the
-    /// paint turns the `Tail` this sets into a row anchor.
+    /// The reader pressed "Jump to latest": shows the end and follows it,
+    /// as a send does, because the end moves while a turn streams.
     pub fn jump_to_latest(&mut self, cx: &mut impl FrameRequest) {
-        self.restore = None;
-        self.placing = false;
-        self.view.jump_to_latest(cx);
+        self.follow_latest();
+        cx.request_frame();
     }
 
     /// The reader sent a message: shows the end of the feed, where the

@@ -140,3 +140,31 @@ fn a_reader_who_scrolled_up_is_no_longer_followed() {
     assert!(!feed.following());
     assert!(feed.end_below());
 }
+
+#[test]
+fn jump_to_latest_starts_following_while_rows_arrive() {
+    use common::more_turns;
+    let (mut rig, bus) = Rig::with_bus(&long_session());
+    drawn(&mut rig);
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface_mut()
+        .scroll_by(-3000.0);
+    rig.nudge();
+    assert!(rig.desk().feed().expect("feed").end_below());
+    rig.click_label("Jump to latest");
+    rig.pump();
+    // the end moves: a turn arrives below
+    let before = rig.desk().feed().expect("feed").snapshot().rows.len();
+    let answer = "the answer streams on and on. ".repeat(60);
+    bus.append(&more_turns(12, &[("next", answer.as_str())]));
+    rig.settle("the turn arrived", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().rows.len() > before)
+    });
+    rig.pump();
+    let feed = rig.desk().feed().expect("feed");
+    assert!(!feed.end_below(), "the new end is in view");
+}

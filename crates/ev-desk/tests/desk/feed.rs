@@ -157,7 +157,7 @@ fn new_rows_and_streaming_text_leave_the_readers_place() {
 }
 
 #[test]
-fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
+fn jump_to_latest_scrolls_to_the_end_and_follows_it() {
     let mut rig = Rig::new_paused(
         Params {
             events_per_sec: 400.0,
@@ -227,11 +227,9 @@ fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
     rig.pump();
     let feed = rig.desk().feed().expect("feed");
     assert!(!feed.end_below(), "the end is in view");
-    let Anchor::Row { id, .. } = feed.view().surface().anchor() else {
-        panic!("a row anchor, not the tail");
-    };
-    let top = feed.view().surface().row_top(id);
-    // the stream goes on below: the view stays
+    assert!(feed.following(), "a jump follows, as a send does");
+    assert_eq!(feed.view().surface().anchor(), Anchor::Tail);
+    // the stream goes on below: the view stays at its end
     rig.firehose.resume_live();
     let seen = rig.desk().feed().expect("feed").snapshot().events;
     rig.settle("more events", |desk| {
@@ -239,12 +237,8 @@ fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
             .is_some_and(|f| f.snapshot().events > seen + 200)
     });
     let feed = rig.desk().feed().expect("feed");
-    assert_eq!(feed.view().surface().row_top(id), top, "it does not follow");
-    assert!(
-        feed.end_below(),
-        "the end moved below the view: the pill shows again"
-    );
-    assert!(rig.center_of("Jump to latest").is_some());
+    assert!(!feed.end_below(), "it follows: the end is still in view");
+    assert!(rig.center_of("Jump to latest").is_none());
 }
 
 #[test]
