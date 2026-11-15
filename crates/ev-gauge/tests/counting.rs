@@ -42,6 +42,32 @@ fn other_threads_do_not_leak_in() {
 }
 
 #[test]
+fn an_armed_trap_keeps_where_the_first_allocation_came_from() {
+    #[inline(never)]
+    fn allocates_here() -> Vec<u8> {
+        std::hint::black_box(Vec::with_capacity(32))
+    }
+    let before = alloc::thread_counts();
+    alloc::arm_trap();
+    let first = allocates_here();
+    let second = std::hint::black_box(Vec::<u8>::with_capacity(8));
+    // the backtrace's own allocations are not counted
+    assert_eq!(alloc::thread_counts().0 - before.0, 2);
+    let trace = alloc::take_trap().expect("the allocation was trapped");
+    assert!(trace.contains("allocates_here"), "{trace}");
+    drop((first, second));
+    // taking it disarms it: later allocations leave nothing
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
+    assert!(alloc::take_trap().is_none());
+}
+
+#[test]
+fn an_unarmed_thread_traps_nothing() {
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
+    assert!(alloc::take_trap().is_none());
+}
+
+#[test]
 fn realloc_counts_once() {
     let mut v: Vec<u8> = Vec::with_capacity(8);
     let ((), sample) = measure(|| v.reserve_exact(4096));
