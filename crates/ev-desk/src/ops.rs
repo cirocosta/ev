@@ -420,8 +420,14 @@ impl Desk {
                 Mail::Journal(answer) => self.journal_answer(answer),
                 Mail::Remembered(key, answer) => self.remembered(&key, answer),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
-                Mail::Listing(key, path, answer) => self.listing(&key, &path, answer),
-                Mail::Status(key, path, answer) => self.git_status(&key, &path, &answer),
+                Mail::Listing(key, path, answer) => {
+                    self.listing(&key, &path, answer);
+                    self.files_consumed.0 += 1;
+                }
+                Mail::Status(key, path, answer) => {
+                    self.git_status(&key, &path, &answer);
+                    self.files_consumed.1 += 1;
+                }
                 Mail::Prompt(key, turn, answer) => {
                     if let Some(page) = &mut self.prompt
                         && page.session == key

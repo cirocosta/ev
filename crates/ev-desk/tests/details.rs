@@ -356,9 +356,13 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     // the second request is answered first, the first one late
     bus.answer_dir(1, Ok(&["new.txt"]));
     wait_for_text(&mut rig, "new.txt");
+    let before = rig.desk().listings_consumed();
     bus.answer_dir(0, Err("timed out"));
-    // the hub published its last word outside a frame: ask for one
-    rig.nudge();
+    // the window consumed the late answer: refused, not applied
+    rig.settle("the late answer was consumed", |desk| {
+        desk.listings_consumed() == before + 1
+    });
+    rig.pump();
     assert!(
         !says(&rig, "timed out"),
         "the old failure replaced the list"
