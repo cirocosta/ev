@@ -57,6 +57,8 @@ pub enum Action {
     ToggleFilePreview,
     /// Move the keyboard to the message box.
     FocusComposer,
+    /// Fold or unfold every group of activity in every conversation.
+    ToggleCompact,
     /// Search the conversation.
     Search,
     /// Show the session's terminal, or start one.
@@ -114,7 +116,7 @@ impl Action {
 
 /// What each catalog command does: every ID of the catalog is here, and a
 /// test keeps it so. A command whose feature is not built says so.
-const COMMANDS: [(&str, Action); 33] = [
+const COMMANDS: [(&str, Action); 34] = [
     ("app.quit", Action::Quit),
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
@@ -124,6 +126,7 @@ const COMMANDS: [(&str, Action); 33] = [
     ("app.inspector", Action::ToggleDetails),
     ("app.voice", Action::Unbuilt("app.voice")),
     ("app.file_preview", Action::ToggleFilePreview),
+    ("app.compact", Action::ToggleCompact),
     ("app.sidebar", Action::ToggleSidebar),
     ("app.new_session", Action::NewSession),
     ("app.new_directory", Action::NewDirectory),

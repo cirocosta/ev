@@ -80,6 +80,9 @@ pub const CATALOG: &[Entry] = &[
     app("app.new_terminal", "New Terminal", "cmd-t"),
     app("app.inspector", "Toggle Details", "cmd-r"),
     unbound("app.voice", "Start or End Voice"),
+    // not in the old viewer's table: its toolbar had the button the strip
+    // lost, and the command takes its place with no default key
+    unbound("app.compact", "Toggle Compact"),
     app("app.file_preview", "Toggle File Preview", "cmd-shift-v"),
     composer("composer.send", "Send Message", "enter"),
     composer("composer.queue", "Queue Message", "cmd-enter"),
@@ -220,7 +223,7 @@ mod tests {
                 assert!(keys.insert(chord), "{default} is bound twice");
             }
         }
-        assert_eq!(CATALOG.len(), 38);
+        assert_eq!(CATALOG.len(), 39);
     }
 
     #[test]

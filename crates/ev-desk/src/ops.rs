@@ -422,6 +422,7 @@ impl Desk {
                     self.focus_composer();
                 }
             }
+            Action::ToggleCompact => self.set_compact(!self.compact.on()),
             Action::Search => self.start_search(),
             Action::OpenTerminal => self.open_terminal(),
             Action::NewTerminal => self.new_terminal(),

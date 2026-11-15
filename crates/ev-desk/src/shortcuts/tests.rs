@@ -35,6 +35,8 @@ const DOCUMENTED: &[(&str, &str)] = &[
     ("app.collapse_auxiliary", "Cmd-Alt-Down"),
     ("app.close_column", "Cmd-Alt-W"),
     ("app.voice", ""),
+    // the desk's own: the old viewer had a toolbar button, not a command
+    ("app.compact", ""),
     ("app.focus_composer", ""),
     ("composer.send", "Enter"),
     ("composer.queue", "Cmd-Enter"),
