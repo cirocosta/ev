@@ -45,6 +45,17 @@ pub const CASES: &[Case] = &[
     Case::new("desk.resize", 500, resize),
     Case::new("desk.idle", 30, idle).zero_alloc(),
     Case::new("desk.fetch_after_fold", 400, fetch_after_fold),
+    Case::new("desk.palette_all_1k", 100_000, palette_all_1k),
+    Case::new("desk.palette_all_10k", 100_000, palette_all_10k),
+    Case::new("desk.palette_all_50k", 100_000, palette_all_50k),
+    Case::new("desk.palette_query_1k", 100_000, palette_query_1k),
+    Case::new("desk.palette_query_10k", 100_000, palette_query_10k),
+    Case::new("desk.palette_query_50k", 100_000, palette_query_50k),
+    Case::new("desk.palette_files_1k", 100_000, palette_files_1k),
+    Case::new("desk.palette_files_10k", 100_000, palette_files_10k),
+    Case::new("desk.palette_files_50k", 100_000, palette_files_50k),
+    Case::new("desk.palette_steady", 1500, palette_steady),
+    Case::new("desk.palette_keystroke", 100_000, palette_keystroke),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -116,6 +127,8 @@ trait Bench {
     fn frame(&mut self) -> bool;
     /// Asks for a frame without changing anything.
     fn nudge(&mut self);
+    /// Types text into whatever has the keyboard.
+    fn text(&mut self, text: &str);
     /// A live resize step, sampled.
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32);
     fn stats(&self) -> FrameStats;
@@ -281,6 +294,16 @@ impl<P: Present> Bench for World<P> {
 
     fn nudge(&mut self) {
         self.script.send(self.window, Event::Visibility(true));
+    }
+
+    fn text(&mut self, text: &str) {
+        self.script.send(
+            self.window,
+            Event::Text(
+                ev_host::TextEvent::Commit(text.to_owned()),
+                ev_host::Time::default(),
+            ),
+        );
     }
 
     fn resize(&mut self, run: &mut Run, sums: &mut Sums, width: f32) {
@@ -764,4 +787,179 @@ fn fetch_after_fold(run: &mut Run) {
     }
     run.note("hidden_rows", NESTED as f64);
     run.note("reads", list.reads() as f64);
+}
+
+/// What an open palette is measured over.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Over {
+    /// The All scope, nothing typed.
+    Empty,
+    /// The All scope with a query typed.
+    Typed,
+    /// The Files scope.
+    Files,
+}
+
+/// The query of the typed cases: it matches a tenth of the sessions.
+const QUERY: &str = "session 1";
+
+/// A world of `sessions` with the palette open over it.
+fn palette_world(sessions: usize, over: Over, bench: &mut dyn Bench) {
+    bench.settle(&mut |d| quiet(d) && d.sidebar().snapshot().total as usize >= sessions);
+    let scope = if over == Over::Files {
+        crate::palette::Scope::Files
+    } else {
+        crate::palette::Scope::All
+    };
+    bench.desk().toggle_palette(scope);
+    bench.nudge();
+    bench.settle(&mut |d| d.palette().is_some());
+    if over == Over::Typed {
+        bench.text(QUERY);
+    }
+    // the first listing, and whatever the palette builds for it, is
+    // not the steady state
+    for _ in 0..30 {
+        bench.nudge();
+        bench.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// An open palette while one session changes per frame (the firehose
+/// sends 100 changes a second, one to a 10 ms tick, and a sample is the
+/// frame after one): frame time and the items the UI thread builds.
+fn palette_run(sessions: usize, over: Over, change: bool, run: &mut Run) {
+    let spec = Spec {
+        sessions,
+        follows: 1,
+        replay: 200,
+        summary: if change { 100.0 } else { 0.0 },
+        paused: true,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        palette_world(sessions, over, bench);
+        let mut sums = Sums::default();
+        let (mut built, mut worst, mut generations) = (0u64, 0u64, 0u64);
+        let mut last = bench.desk().sidebar().snapshot().generation;
+        for _ in 0..PALETTE_SAMPLES {
+            std::thread::sleep(Duration::from_millis(10));
+            bench.nudge();
+            let before = crate::palette::built_here();
+            bench.sample(run, &mut sums);
+            let now = crate::palette::built_here() - before;
+            built += now;
+            worst = worst.max(now);
+            let generation = bench.desk().sidebar().snapshot().generation;
+            generations += u64::from(generation != last);
+            last = generation;
+        }
+        run.note("sessions", sessions as f64);
+        run.note("generations", generations as f64);
+        run.note(
+            "items_built_per_frame",
+            built as f64 / PALETTE_SAMPLES as f64,
+        );
+        run.note("items_built_worst_frame", worst as f64);
+        finish(bench, run, &sums);
+    });
+}
+
+const PALETTE_SAMPLES: usize = 200;
+
+fn palette_all_1k(run: &mut Run) {
+    palette_run(1_000, Over::Empty, true, run);
+}
+
+fn palette_all_10k(run: &mut Run) {
+    palette_run(10_000, Over::Empty, true, run);
+}
+
+fn palette_all_50k(run: &mut Run) {
+    palette_run(50_000, Over::Empty, true, run);
+}
+
+fn palette_query_1k(run: &mut Run) {
+    palette_run(1_000, Over::Typed, true, run);
+}
+
+fn palette_query_10k(run: &mut Run) {
+    palette_run(10_000, Over::Typed, true, run);
+}
+
+fn palette_query_50k(run: &mut Run) {
+    palette_run(50_000, Over::Typed, true, run);
+}
+
+fn palette_files_1k(run: &mut Run) {
+    palette_run(1_000, Over::Files, true, run);
+}
+
+fn palette_files_10k(run: &mut Run) {
+    palette_run(10_000, Over::Files, true, run);
+}
+
+fn palette_files_50k(run: &mut Run) {
+    palette_run(50_000, Over::Files, true, run);
+}
+
+/// `desk.palette_steady`: the palette open over 10,000 sessions and
+/// nothing changes: a frame costs what the palette's own drawing costs.
+fn palette_steady(run: &mut Run) {
+    palette_run(10_000, Over::Typed, false, run);
+}
+
+/// `desk.palette_keystroke`: a character typed into the query of a
+/// palette over 50,000 sessions; a sample is the time from the key to
+/// the frame that shows the results of the new query.
+fn palette_keystroke(run: &mut Run) {
+    let spec = Spec {
+        sessions: 50_000,
+        follows: 1,
+        replay: 200,
+        paused: true,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        palette_world(50_000, Over::Empty, bench);
+        let mut sums = Sums::default();
+        // alternate between two queries so that every key changes the
+        // query and the narrowing shortcut is not what is measured
+        let queries = [
+            "s",
+            "se",
+            "ses",
+            "sess",
+            "sessi",
+            "sessio",
+            "session",
+            "session 1",
+        ];
+        for n in 0..PALETTE_SAMPLES {
+            if let Some(p) = bench.desk().palette_mut() {
+                p.query.set_text("");
+                p.filter("");
+            }
+            bench.settle(&mut |d| d.palette().is_some_and(|p| p.text().is_empty()));
+            let wanted = queries[n % queries.len()];
+            bench.text(wanted);
+            let before = ev_gauge::alloc::thread_counts().0;
+            run.sample(|| {
+                // the frame that takes the key, and frames until the
+                // list is for the new query
+                bench.frame();
+                let started = Instant::now();
+                while bench.desk().palette().is_some_and(|p| p.text() != wanted)
+                    && started.elapsed() < Duration::from_secs(5)
+                {
+                    bench.frame();
+                    std::thread::yield_now();
+                }
+            });
+            let allocs = ev_gauge::alloc::thread_counts().0 - before;
+            sums.add(&bench.stats(), allocs);
+        }
+        finish(bench, run, &sums);
+    });
 }
