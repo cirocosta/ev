@@ -147,9 +147,26 @@ impl Desk {
         self.archives.as_ref()?.selected.as_ref()
     }
 
+    /// Whether the record `id` of the first machine that holds it is
+    /// checked: for a test of which records a range took.
+    pub fn archive_is_checked(&self, id: &str) -> bool {
+        self.archives
+            .as_ref()
+            .is_some_and(|a| a.checked.contains_id(id))
+    }
+
     /// How many records are checked.
     pub fn archive_checked(&self) -> usize {
         self.archives.as_ref().map_or(0, |a| a.checked.count())
+    }
+
+    /// Whether the data plane published a snapshot the page has not
+    /// taken yet: for a test that places a press between a publish and
+    /// the frame that takes it.
+    pub fn archive_unseen(&self) -> bool {
+        self.archives
+            .as_ref()
+            .is_some_and(|a| a.stale(self.wiring.hub().archives().generation()))
     }
 
     /// The snapshot generations the page has taken, to wait on.
@@ -179,6 +196,13 @@ impl Desk {
     /// boxes. They are transient instances over the rows' chunks, so a
     /// check prepares nothing again.
     pub(crate) fn paint_archives(&mut self, cx: &mut PaintCx) {
+        // what the reader sees from here on: a press acts on this. The
+        // snapshot it replaces may be the last reference to a big list:
+        // the runtime frees it, not this frame
+        let old = self.archives.as_mut().and_then(|p| p.present());
+        if let Some(old) = old {
+            self.wiring.hub().retire(old);
+        }
         let Some(page) = self.archives.as_mut() else {
             return;
         };
@@ -327,7 +351,9 @@ impl Desk {
             let command = mods.contains(Modifiers::META);
             if let (Some(at), Some(key)) = (at, key) {
                 if shift {
-                    page.check_range(at);
+                    // the range is in the snapshot the reader saw: the hit's
+                    // own index, not the row's place in a newer one
+                    page.check_range(index);
                 } else if on_box || command {
                     page.checked.toggle(&key);
                     page.anchor = Some(key);
@@ -346,8 +372,7 @@ impl Desk {
             self.again = true;
         }
         if out.select_all || out.select_all_key {
-            let rows = std::sync::Arc::clone(&page.snap.rows);
-            page.checked.all(&rows);
+            page.check_all();
             self.again = true;
         }
         if out.clear {
@@ -452,6 +477,7 @@ impl Desk {
         page.deletion = Some(Deletion {
             ticket,
             name: String::new(),
+            progress: String::new(),
             stage: Stage::Planning,
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -511,9 +537,14 @@ impl Desk {
             plan: std::sync::Arc::clone(&plan),
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
-        self.wiring.hub().delete_sessions(plan, move |report| {
-            inbox.push(Mail::Archives(ticket, Answer::Deleted(report)), &waker);
-        });
+        let (steps, step_waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().delete_sessions_reporting(
+            plan,
+            move |done| steps.push(Mail::ArchivesStep(ticket, done), &step_waker),
+            move |report| {
+                inbox.push(Mail::Archives(ticket, Answer::Deleted(report)), &waker);
+            },
+        );
         self.again = true;
     }
 
@@ -549,6 +580,23 @@ impl Desk {
                     && (!tab.data.composer.field.text().is_empty()
                         || !tab.data.composer.attach.is_empty())
             })
+    }
+
+    /// How far the running deletion is: the dialog says it.
+    pub(crate) fn archives_step(&mut self, ticket: u64, done: usize) {
+        let Some(running) = self.deleting.as_ref().filter(|r| r.ticket == ticket) else {
+            return;
+        };
+        let total = running.plan.targets.len();
+        if let Some(deletion) = self
+            .archives
+            .as_mut()
+            .and_then(|a| a.deletion.as_mut())
+            .filter(|d| d.ticket == ticket)
+        {
+            deletion.progress = format!("Deleting {done} of {total}...");
+            self.again = true;
+        }
     }
 
     /// An answer of the data plane to the page's request.
@@ -758,10 +806,11 @@ fn deletion_words(plan: &DeletePlan, report: &DeleteReport) -> (&'static str, St
         .iter()
         .filter(|(_, error)| matches!(error, ev_live::DeleteError::Uncertain(_)))
         .count();
+    let unsent = report.unsent.len();
     let kept = plan
         .targets
         .len()
-        .saturating_sub(report.removed.len() + uncertain);
+        .saturating_sub(report.removed.len() + uncertain + unsent);
     let mut detail = format!("Deleted {}", plural(report.removed.len()));
     if kept > 0 {
         let _ = write!(detail, "; kept {}", plural(kept));
@@ -773,6 +822,13 @@ fn deletion_words(plan: &DeletePlan, report: &DeleteReport) -> (&'static str, St
             plural(uncertain)
         );
     }
+    if unsent > 0 {
+        let _ = write!(
+            detail,
+            "; {} not sent, their machine did not answer",
+            plural(unsent)
+        );
+    }
     if !plan.skipped.is_empty() {
         let _ = write!(
             detail,
@@ -780,11 +836,14 @@ fn deletion_words(plan: &DeletePlan, report: &DeleteReport) -> (&'static str, St
             crate::archives::trees(plan.skipped.len())
         );
     }
-    if !report.failed.is_empty() || !plan.skipped.is_empty() {
+    if !report.failed.is_empty() || !report.unsent.is_empty() || !plan.skipped.is_empty() {
         detail.push('.');
     }
     for (key, error) in &report.failed {
         let _ = write!(detail, "\n{} / {}: {error}", key.machine, key.id);
+    }
+    for key in &report.unsent {
+        let _ = write!(detail, "\n{} / {}: not sent", key.machine, key.id);
     }
     for skipped in &plan.skipped {
         let _ = write!(detail, "\n{skipped}");

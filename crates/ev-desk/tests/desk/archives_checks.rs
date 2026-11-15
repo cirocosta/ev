@@ -4,7 +4,7 @@
 use crate::archive_rig;
 use crate::common;
 
-use archive_rig::{World, click_box, closed, open_page, rig, session};
+use archive_rig::{World, click_box, click_row, closed, open_page, rig, session};
 use common::Rig;
 use ev_live::SessionStatus;
 
@@ -80,7 +80,7 @@ fn the_dialog_of_one_deletion_names_the_session_and_its_machine() {
 }
 
 #[test]
-fn every_failure_is_named_and_an_uncertain_one_is_not_counted_as_kept() {
+fn an_uncertain_delete_stops_its_machine_and_what_was_not_sent_is_named_apart() {
     use ev_live::DeleteError;
     let (mut rig, world) = three();
     open_page(&mut rig, 3);
@@ -92,22 +92,29 @@ fn every_failure_is_named_and_an_uncertain_one_is_not_counted_as_kept() {
         "b",
         DeleteError::Uncertain("timeout; may have been deleted".into()),
     );
+    world.fail_delete(
+        "c",
+        DeleteError::Uncertain("reset; may have been deleted".into()),
+    );
     rig.click_label("Select all");
     rig.click_label("Delete");
     rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
     rig.pump();
     rig.click_label("Delete permanently");
     rig.settle("the answer", |desk| desk.archive_banner().is_some());
-    let (_, detail) = rig.desk().archive_banner().expect("a banner");
-    assert!(detail.starts_with("Deleted 1 session"), "{detail}");
+    let (title, detail) = rig.desk().archive_banner().expect("a banner");
+    assert_eq!(title, "Session deletion may be incomplete");
+    // whichever went first was doubtful: nothing more is sent to its
+    // machine, and the two that were not sent are named apart
     assert!(
-        detail.contains("2 sessions may or may not have been deleted"),
+        detail.contains("1 session may or may not have been deleted"),
         "{detail}"
     );
     assert!(
-        detail.contains("alpha / a") && detail.contains("alpha / b"),
+        detail.contains("2 sessions not sent, their machine did not answer"),
         "{detail}"
     );
+    assert_eq!(world.calls().len(), 1, "one delete went out: {detail}");
     assert!(
         !detail.contains("kept"),
         "nothing is known to be kept: {detail}"
@@ -195,4 +202,116 @@ fn archiving_a_session_keeps_the_tab_that_holds_an_unsent_message() {
     );
     let notice = rig.desk().notice().expect("a notice").to_owned();
     assert!(notice.contains("unsent message"), "{notice}");
+}
+
+/// Presses and releases at `at`, with `between` run after the press and
+/// before the release: the data plane published something in between, so
+/// the frame that handles the release takes the new snapshot first.
+fn press_at(
+    rig: &mut Rig,
+    at: (f32, f32),
+    modifiers: ev_host::Modifiers,
+    between: impl FnOnce(&mut Rig),
+) {
+    use ev_host::{Button, Event, Pointer, PointerKind};
+    let pointer = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: at,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, at)));
+    rig.pump();
+    rig.send(pointer(PointerKind::Down));
+    rig.pump();
+    between(rig);
+    rig.send(pointer(PointerKind::Up));
+    rig.pump();
+}
+
+fn press_with(rig: &mut Rig, label: &str, between: impl FnOnce(&mut Rig)) {
+    let at = rig.center_of(label).expect("a label");
+    press_at(rig, (at.x, at.y), ev_host::Modifiers::NONE, between);
+}
+
+/// Waits until the data plane published a snapshot the page has not
+/// taken, without pumping a frame that would take it.
+fn published_unseen(rig: &mut Rig) {
+    let started = std::time::Instant::now();
+    while !rig.desk().archive_unseen() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "never published"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn select_all_takes_the_records_the_reader_saw_not_those_published_under_the_press() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    press_with(&mut rig, "Select all", |rig| {
+        world.list(records(&[("a", 300), ("n", 999), ("b", 200), ("c", 100)]));
+        published_unseen(rig);
+    });
+    assert_eq!(
+        rig.desk().archive_records(),
+        Some(4),
+        "the new record is listed"
+    );
+    assert_eq!(
+        rig.desk().archive_checked(),
+        3,
+        "but the one the reader never saw is not checked"
+    );
+}
+
+#[test]
+fn a_shift_click_ranges_over_the_records_the_reader_saw() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    click_row(&mut rig, 0);
+    let (x, y, w, h) = rig.desk().archive_rect(2).expect("a row in view");
+    press_at(
+        &mut rig,
+        (x + w / 2.0, y + h / 2.0),
+        ev_host::Modifiers::SHIFT,
+        |rig| {
+            // a record sorts in between the anchor and the click
+            world.list(records(&[("a", 300), ("n", 250), ("b", 200), ("c", 100)]));
+            published_unseen(rig);
+        },
+    );
+    assert_eq!(rig.desk().archive_records(), Some(4));
+    assert!(!rig.desk().archive_is_checked("n"), "n was never on screen");
+    for id in ["a", "b", "c"] {
+        assert!(rig.desk().archive_is_checked(id), "{id}");
+    }
+}
+
+#[test]
+fn a_click_on_a_checkbox_checks_that_record_when_a_newer_one_sorted_in_under_it() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    let (x, y, _, h) = rig.desk().archive_rect(0).expect("a row in view");
+    press_at(
+        &mut rig,
+        (x + 24.0, y + h / 2.0),
+        ev_host::Modifiers::NONE,
+        |rig| {
+            world.list(records(&[("n", 999), ("a", 300), ("b", 200), ("c", 100)]));
+            published_unseen(rig);
+        },
+    );
+    assert_eq!(rig.desk().archive_records(), Some(4));
+    assert!(rig.desk().archive_is_checked("a"), "the record clicked");
+    assert!(
+        !rig.desk().archive_is_checked("n"),
+        "not what sits at row 0 now"
+    );
 }

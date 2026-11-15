@@ -681,6 +681,7 @@ impl Desk {
                 }
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
                 Mail::Archives(ticket, answer) => self.archives_answer(ticket, answer),
+                Mail::ArchivesStep(ticket, done) => self.archives_step(ticket, done),
                 Mail::Archived(key, report) => self.archived(&key, &report),
                 Mail::Found(keys) => {
                     self.scanning = false;

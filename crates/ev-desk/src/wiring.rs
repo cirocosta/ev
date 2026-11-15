@@ -147,6 +147,8 @@ pub enum Mail {
     /// The data plane's answer to a request of the Archives page: the
     /// ticket of the deletion that asked, and the answer.
     Archives(u64, crate::archives_ops::Answer),
+    /// How many targets of the deletion with this ticket were dealt with.
+    ArchivesStep(u64, usize),
     /// How an archive of a session ended.
     Archived(SessionKey, ev_live::ArchiveReport),
 }

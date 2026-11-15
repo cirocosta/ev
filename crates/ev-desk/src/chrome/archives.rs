@@ -585,10 +585,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                         Kind::Secondary,
                                     );
                                 }
-                                let label = if running {
+                                let label = if !running {
+                                    "Delete permanently"
+                                } else if deletion.progress.is_empty() {
                                     "Deleting..."
                                 } else {
-                                    "Delete permanently"
+                                    deletion.progress.as_str()
                                 };
                                 let confirm = Button::new(Kind::Danger, label).enabled(!running);
                                 out.confirm |= button(

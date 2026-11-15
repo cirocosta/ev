@@ -55,6 +55,11 @@ impl Checked {
         self.set.contains(key)
     }
 
+    /// Whether a record with this id is checked, on any machine.
+    pub fn contains_id(&self, id: &str) -> bool {
+        self.set.iter().any(|key| &*key.id == id)
+    }
+
     /// How many records are checked.
     pub fn count(&self) -> usize {
         self.set.len()
@@ -321,6 +326,8 @@ pub struct Deletion {
     /// The session a deletion of one names, as the reader's last check:
     /// its title and its machine. Empty for several.
     pub name: String,
+    /// What the running dialog says: how far the deletions are.
+    pub progress: String,
     pub stage: Stage,
 }
 
@@ -362,6 +369,9 @@ pub struct Library {
     /// The search the data plane was asked for.
     pub asked: String,
     pub snap: Arc<ArchiveSnap>,
+    /// The snapshot the list last painted: what the reader saw. A press
+    /// acts on this one, whatever the frame that handles it has taken.
+    pub presented: Arc<ArchiveSnap>,
     /// The generation of the slot last taken.
     pub taken: u64,
     pub view: SurfaceView<ArchiveList, ArchivePrepare>,
@@ -406,6 +416,7 @@ impl Library {
             search: TextFieldState::new(),
             focus: true,
             asked: String::new(),
+            presented: Arc::clone(&snap),
             snap,
             taken: 0,
             view,
@@ -507,21 +518,44 @@ impl Library {
         self.select(at, cx);
     }
 
-    /// Checks the records between the anchor and `index`. The anchor is
-    /// a record, not a position: the list may have moved since the click.
+    /// Makes the snapshot the list paints the one presses act on;
+    /// answers the one it replaces, when it changed.
+    pub fn present(&mut self) -> Option<Arc<ArchiveSnap>> {
+        if Arc::ptr_eq(&self.presented, &self.snap) {
+            return None;
+        }
+        Some(std::mem::replace(
+            &mut self.presented,
+            Arc::clone(&self.snap),
+        ))
+    }
+
+    /// Checks the records the reader saw between the anchor and the one
+    /// at `index`, both in the snapshot the list last painted: a record
+    /// published since sorts between them without having been seen. The
+    /// anchor is a record, not a position.
     pub fn check_range(&mut self, index: usize) {
+        let shown = Arc::clone(&self.presented);
         let start = self
             .anchor
             .as_ref()
-            .and_then(|key| self.snap.position(key))
+            .and_then(|key| shown.position(key))
             .unwrap_or(index);
         let (low, high) = (start.min(index), start.max(index));
         for at in low..=high {
-            if let Some(record) = self.snap.rows.get(at) {
-                let key = record.summary.key.clone();
-                self.checked.check(&key);
+            if let Some(record) = shown.rows.get(at) {
+                self.checked.check(&record.summary.key);
             }
         }
+        // what the newest snapshot dropped is not checked any more
+        self.checked.retain(&self.snap);
+    }
+
+    /// Checks every record the reader saw (Select all, Cmd-A).
+    pub fn check_all(&mut self) {
+        let shown = Arc::clone(&self.presented);
+        self.checked.all(&shown.rows);
+        self.checked.retain(&self.snap);
     }
 
     /// Rebuilds the words that depend on the snapshot, the checks and
