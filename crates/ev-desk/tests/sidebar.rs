@@ -493,3 +493,81 @@ fn a_failed_last_turn_is_a_failed_mark_until_work_runs_again() {
     let word = ev_desk::sidebar::mark_word(Mark::Failed);
     assert_eq!(word.map(|(text, _)| text), Some("Failed"));
 }
+
+/// A right click at a window point.
+fn right_click(rig: &mut Rig, x: f32, y: f32) {
+    let at = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, y),
+            button: Some(ev_host::Button::Right),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    pointer(rig, x, y);
+    rig.send(at(PointerKind::Down));
+    rig.pump();
+    rig.send(at(PointerKind::Up));
+    rig.pump();
+}
+
+#[test]
+fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
+    let mut with_cwd = summary("alpha", "mine", SessionStatus::Idle, JUNE);
+    with_cwd.cwd = "/work/repo".into();
+    with_cwd.last_turn = Some(ev_live::LastTurn {
+        time_ms: JUNE,
+        end: ev_live::TurnEnd::Done,
+        error: None,
+    });
+    let mut finished = summary("alpha", "old", SessionStatus::Idle, 1_700_000_000_000);
+    finished.last_turn = Some(ev_live::LastTurn {
+        time_ms: 1_700_000_000_000,
+        end: ev_live::TurnEnd::Done,
+        error: None,
+    });
+    let (mut rig, _later) = rig(vec![listing("alpha", vec![with_cwd, finished])]);
+    // the first row ("mine", newer) has a new result
+    right_click(&mut rig, 120.0, 190.0);
+    for label in [
+        "Open",
+        "Copy Session ID",
+        "Copy Session Directory",
+        "Mark as Read",
+    ] {
+        assert!(rig.center_of(label).is_some(), "{label}");
+    }
+    assert!(rig.center_of("Mark as Unread").is_none());
+    rig.click_label("Copy Session Directory");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("/work/repo"));
+    assert!(
+        rig.center_of("Copy Session ID").is_none(),
+        "a pick closes the menu"
+    );
+    // marking it read clears the mark
+    assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
+    right_click(&mut rig, 120.0, 190.0);
+    rig.click_label("Mark as Read");
+    assert_eq!(mark_of(&mut rig, "mine"), Mark::Quiet);
+    // and as unread brings it back
+    right_click(&mut rig, 120.0, 190.0);
+    assert!(rig.center_of("Mark as Read").is_none());
+    rig.click_label("Mark as Unread");
+    assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
+    // a session with no directory dims that item; Open opens the session
+    right_click(&mut rig, 120.0, 245.0);
+    rig.click_label("Copy Session ID");
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("old"));
+    right_click(&mut rig, 120.0, 245.0);
+    rig.click_label("Open");
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "old"))
+    );
+    // Escape closes a menu without a pick
+    right_click(&mut rig, 120.0, 190.0);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.center_of("Open").is_none());
+}

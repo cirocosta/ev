@@ -1,0 +1,61 @@
+//! What the sidebar row's context menu does (`chrome/rowmenu.rs`).
+
+use ev_ui::Ui;
+
+use crate::app::Desk;
+use crate::chrome::rowmenu::{Pick, Toggle, menu};
+
+impl Desk {
+    /// Opens the menu of the row at `secondary` (a right click on it this
+    /// frame), declares the open menu and applies the pick. A press
+    /// outside, or a pick, closes it.
+    pub(crate) fn declare_row_menu(&mut self, ui: &mut Ui, secondary: Option<usize>) {
+        if let (Some(index), Some(at)) = (secondary, ui.input().pointer) {
+            self.row_menu = self
+                .sidebar
+                .row(index)
+                .and_then(|row| crate::chrome::rowmenu::RowMenu::of(&row, at));
+            self.again = true;
+        }
+        let Some(state) = self.row_menu.take() else {
+            return;
+        };
+        let window = ui.input().size;
+        let out = menu(ui, &self.styles, &state, (window.w, window.h));
+        let Some(pick) = out.pick else {
+            if !out.dismissed {
+                self.row_menu = Some(state);
+            }
+            return;
+        };
+        self.again = true;
+        match pick {
+            Pick::Open => self.open_session(&state.key),
+            Pick::CopyId => ui.clipboard_set(&state.key.id),
+            Pick::CopyDirectory => ui.clipboard_set(&state.cwd),
+            Pick::Toggle(Toggle::Read) => {
+                let index = self.sidebar.seen_index().with(&state.key, state.updated_ms);
+                self.sidebar.set_seen(index);
+                if let (Some(persist), Some(time)) = (
+                    &self.persist,
+                    chrono::DateTime::from_timestamp_millis(state.updated_ms),
+                ) {
+                    persist.see(&state.key, time.fixed_offset());
+                }
+            }
+            Pick::Toggle(Toggle::Unread) => {
+                let index = self
+                    .sidebar
+                    .seen_index()
+                    .unseen(&state.key, state.updated_ms);
+                self.sidebar.set_seen(index);
+                if let (Some(persist), Some(time)) = (
+                    &self.persist,
+                    chrono::DateTime::from_timestamp_millis(state.updated_ms),
+                ) {
+                    persist.unsee(&state.key, time.fixed_offset());
+                }
+            }
+        }
+    }
+}

@@ -36,6 +36,7 @@ pub mod persist;
 pub mod pictures;
 pub mod preview;
 pub mod record;
+mod row_ops;
 pub mod sessions;
 pub mod shortcuts;
 pub mod showcase;

@@ -48,6 +48,17 @@ impl SeenIndex {
         Arc::new(next)
     }
 
+    /// This index with the turn that last changed `key` at `updated_ms`
+    /// unread again: the record's `forget`.
+    #[must_use]
+    pub fn unseen(&self, key: &SessionKey, updated_ms: i64) -> Arc<Self> {
+        let mut next = self.clone();
+        let before = updated_ms - 1_000;
+        next.last.insert(key.clone(), before);
+        next.since_ms = next.since_ms.min(before);
+        Arc::new(next)
+    }
+
     /// Whether the session has a result the reader has not seen: it
     /// last changed after the record began and after they last looked.
     pub fn unread(&self, key: &SessionKey, updated_ms: i64) -> bool {

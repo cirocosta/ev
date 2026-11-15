@@ -239,6 +239,14 @@ impl Persist {
         }
     }
 
+    /// Makes the turn of `key` that ended at `ended` unread again.
+    pub fn unsee(&self, key: &SessionKey, ended: chrono::DateTime<chrono::FixedOffset>) {
+        let mut model = lock(&self.shared.model);
+        model.seen.forget(&key.machine, &key.id, Some(ended));
+        model.seen_dirty = true;
+        self.touch(model);
+    }
+
     /// Remembers the open tabs and the active one.
     pub fn tabs<'a>(&self, keys: impl Iterator<Item = &'a SessionKey>, active: Option<usize>) {
         let mut model = lock(&self.shared.model);

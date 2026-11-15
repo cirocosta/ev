@@ -228,6 +228,8 @@ pub struct Desk {
     pub(crate) settings_open: bool,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
+    /// The context menu of a sidebar row, when one is open.
+    pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     pub(crate) styles: Styles,
     pub(crate) palettes: Palettes,
     pub(crate) dark: bool,
@@ -443,6 +445,7 @@ impl Desk {
             compact: restored.compact,
             settings_open: false,
             start: None,
+            row_menu: None,
             styles,
             palettes: Palettes::default(),
             dark,
@@ -1230,6 +1233,12 @@ impl App for Desk {
                     if self.quit_requested {
                         cx.host().quit();
                     }
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.row_menu.is_some()
+                {
+                    self.row_menu = None;
+                    cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
                     && self.filters.menu.is_some()
