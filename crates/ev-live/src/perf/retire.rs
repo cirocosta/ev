@@ -66,9 +66,8 @@ fn report(run: &mut Run, hub: &Hub, per_snapshot: u64) {
 /// runtime freeing as fast as it can. A sample is one `Hub::retire` call
 /// on this thread. A loop that outruns the runtime for more than the
 /// bound is not a frame of the application (see `retire_frames`): the
-/// case reports what then happens, so the notes are the result. Past the
-/// bound the caller frees, which shows as samples of hundreds of
-/// microseconds.
+/// case reports what then happens in its notes. Past the bound the
+/// caller frees, and the budget is what one such free may cost.
 pub(super) fn retire_burst(run: &mut Run) {
     let (mut snaps, per_snapshot) = snapshots();
     let hub = hub();
