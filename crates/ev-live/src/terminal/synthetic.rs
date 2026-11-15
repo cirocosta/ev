@@ -862,6 +862,8 @@ impl Engine {
             line.sent = 0;
         }
         let cursor_line = all.len().saturating_sub(self.rows) + self.y;
+        // the blank lines below take the new width
+        self.cols = cols;
         while all.len() < rows {
             let line = self.blank();
             all.push(line);
@@ -1197,6 +1199,21 @@ mod tests {
     fn baseline_colors_have_the_wire_length() {
         assert_eq!(default_colors(true).len(), 259);
         assert_eq!(default_colors(false).len(), 259);
+    }
+
+    #[test]
+    fn a_screen_made_taller_and_wider_takes_text_to_its_last_column() {
+        let size = |cols, rows| wire::Size {
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut engine = Engine::new(size(40, 8));
+        // the blank lines the taller screen adds must be as wide as it is
+        engine.input(&WireInput::Resize(size(100, 30)));
+        engine.write(&"x".repeat(100 * 30 + 5));
+        assert!(!engine.frame(false).rows.is_empty());
     }
 
     #[test]
