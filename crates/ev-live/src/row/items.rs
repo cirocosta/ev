@@ -6,13 +6,14 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ev_protocol::{Item, ToolCallItem, Turn};
+use ev_protocol::{Item, ToolCallItem, Transcript, Turn};
 
 use super::blocks;
 use super::detail;
 use super::entries::{memory_row, note_row, query_row};
 use super::groups::Contrib;
 use super::hints;
+use super::links;
 use super::markdown;
 use super::model::{
     ApprovalRow, ChildRef, Decision, Fold, OutputKind, PlanRow, PlanStep, QueryRow, QuestionRow,
@@ -35,6 +36,9 @@ pub enum Class {
 
 /// What a turn's items are built from.
 pub struct Cx<'a> {
+    pub transcript: &'a Transcript,
+    /// The turn's entry.
+    pub entry: usize,
     pub turn: &'a Turn,
     pub key: u64,
     pub cwd: &'a str,
@@ -74,6 +78,11 @@ impl Built {
 
 /// The id of the assistant message that is the `call`th of its turn, and
 /// of the stream text before it.
+/// The id of the row of the call `call_id` of the turn keyed `turn_key`.
+pub fn tool_id(turn_key: u64, call_id: &str) -> RowId {
+    RowId::of(Kind::Tool, mix(turn_key, text_key(call_id)))
+}
+
 pub fn model_id(turn_key: u64, call: usize) -> RowId {
     RowId::of(
         Kind::Model,
@@ -184,7 +193,10 @@ pub fn build(
             Built::new(id, Class::Barrier, out, start)
         }
         Item::Assistant {
-            text, interrupted, ..
+            text,
+            interrupted,
+            marks,
+            ..
         } => {
             let n = match (known_call, call) {
                 (Some(n), _) => n,
@@ -202,6 +214,7 @@ pub fn build(
                 out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
             } else {
                 let mut blocks = markdown::parse(text, Role::Answer).blocks;
+                links::apply(cx, marks, &mut blocks);
                 if *interrupted && let Some(last) = blocks.last_mut() {
                     last.interrupted = true;
                 }
@@ -387,7 +400,7 @@ fn build_tool(
     let start = out.len();
     let call = &tool.call;
     let result = tool.result.as_ref();
-    let id = RowId::of(Kind::Tool, mix(cx.key, text_key(&call.id)));
+    let id = tool_id(cx.key, &call.id);
     let class = classify(cx.turn, at);
     let facts = result.and_then(tools::facts);
     let (state, reason) = tools::state(call, result);

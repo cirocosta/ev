@@ -13,8 +13,9 @@
 use std::fmt::Write as _;
 
 use super::model::{
-    BlockKind, CaseStatus, Decision, DiffKind, Fold, MemoryRow, OutputKind, QuestionState, Role,
-    Row, RowBody, SpanStyle, StepStatus, TextBlock, ThinkingState, ToolState, TurnState,
+    BlockKind, CaseStatus, Decision, DiffKind, Fold, LinkTarget, MemoryRow, OutputKind,
+    QuestionState, Role, Row, RowBody, SpanStyle, StepStatus, TextBlock, ThinkingState, ToolState,
+    TurnState,
 };
 use crate::tree::Tree;
 
@@ -57,7 +58,7 @@ fn marked(block: &TextBlock) -> String {
     let text = &*block.text;
     let mut marks: Vec<(usize, bool, String)> = Vec::new();
     for span in block.spans.iter() {
-        let (open, close) = marks_of(span.style, span.link.as_deref());
+        let (open, close) = marks_of(span.style, span.link.as_deref(), span.target.as_deref());
         marks.push((span.range.start as usize, true, open));
         marks.push((span.range.end as usize, false, close));
     }
@@ -76,7 +77,7 @@ fn marked(block: &TextBlock) -> String {
     out
 }
 
-fn marks_of(style: SpanStyle, link: Option<&str>) -> (String, String) {
+fn marks_of(style: SpanStyle, link: Option<&str>, target: Option<&LinkTarget>) -> (String, String) {
     let (mut open, mut close) = (String::new(), String::new());
     for (bit, mark) in [
         (SpanStyle::BOLD, "**"),
@@ -92,6 +93,26 @@ fn marks_of(style: SpanStyle, link: Option<&str>) -> (String, String) {
     if style.has(SpanStyle::LINK) {
         open.insert(0, '[');
         let _ = write!(close, "]({})", link.unwrap_or_default());
+        match target {
+            Some(LinkTarget::File {
+                path,
+                line,
+                end_line,
+            }) => {
+                let _ = write!(close, "{{file {path}:{line}-{end_line}}}");
+            }
+            Some(LinkTarget::Session { id }) => {
+                let _ = write!(close, "{{session {id}}}");
+            }
+            Some(LinkTarget::Shell { id, row }) => {
+                let _ = write!(
+                    close,
+                    "{{shell {id}{}}}",
+                    if row.is_some() { " row" } else { "" }
+                );
+            }
+            None => {}
+        }
     }
     (open, close)
 }

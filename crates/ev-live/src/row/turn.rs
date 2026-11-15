@@ -29,6 +29,8 @@ impl Deriver<'_> {
     ) -> (Vec<Row>, TurnRows) {
         let transcript = self.transcript;
         let cx = Cx {
+            transcript,
+            entry: at,
             turn,
             key,
             cwd: &transcript.state.session.cwd,
@@ -245,6 +247,8 @@ impl Deriver<'_> {
         let transcript = self.transcript;
         let key = self.index.entries[entry].key;
         let cx = Cx {
+            transcript,
+            entry,
             turn,
             key,
             cwd: &transcript.state.session.cwd,
@@ -432,6 +436,8 @@ impl Deriver<'_> {
         let transcript = self.transcript;
         let key = self.index.entries[entry].key;
         let cx = Cx {
+            transcript,
+            entry,
             turn,
             key,
             cwd: &transcript.state.session.cwd,
