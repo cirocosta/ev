@@ -36,6 +36,7 @@ pub mod inbox;
 pub mod instance;
 pub mod keys;
 pub mod log;
+pub mod mention;
 pub mod meter;
 pub mod ops;
 mod page;

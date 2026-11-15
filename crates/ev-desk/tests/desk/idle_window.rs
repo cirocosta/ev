@@ -189,6 +189,14 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the palette open");
     escape(&mut rig);
 
+    rig.cmd('n', code::N);
+    rig.type_text("@");
+    pointer_away(&mut rig);
+    assert!(rig.desk().start_picker().is_some(), "Home's picker is open");
+    assert_rests(&mut rig, "Home's picker open");
+    escape(&mut rig);
+    escape(&mut rig);
+
     rig.click_label("Default effort");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())

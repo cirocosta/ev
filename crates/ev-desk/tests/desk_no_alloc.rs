@@ -507,6 +507,19 @@ fn home() -> Rig {
     rig
 }
 
+/// Home with a mention taken (a chip in the box, the line naming its
+/// machine) and the picker open on a new query.
+fn home_picker() -> Rig {
+    let mut rig = home();
+    rig.type_text("@beta");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    rig.type_text("go @");
+    rig.pump();
+    assert!(rig.desk().start_picker().is_some());
+    rig
+}
+
 /// A terminal tab on a synthetic shell that ran `program`, live and
 /// drawn, its output on the screen.
 fn terminal(program: &str, marker: &str) -> (Rig, std::sync::Arc<ev_live::SyntheticTerminals>) {
@@ -695,6 +708,7 @@ states! {
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
     a_goal_mode_footer_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");

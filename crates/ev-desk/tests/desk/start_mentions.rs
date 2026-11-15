@@ -1,0 +1,440 @@
+//! Home's context and its `@` mentions (`docs/ev-view/composer.md`,
+//! "Mentions in a new session"; `docs/ev-view/workspace.md`, "Open and
+//! create sessions"), through the window over a source with two machines
+//! and a project catalog, which records the sessions it is asked for.
+
+use crate::common;
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::{Rig, calm};
+use ev_desk::app::Setup;
+use ev_desk::mention::{NO_MATCH, ONE_PROJECT, PINNED};
+use ev_host::{Key, Modifiers, code};
+use ev_live::{
+    Command, Create, DirectoryUpdate, Firehose, Params, RequestError, SessionKey, Source,
+};
+use ev_protocol::WorkProject;
+
+/// What the source was asked, and how it answers.
+#[derive(Default)]
+struct Ledger {
+    created: Mutex<Vec<(String, Create)>>,
+    sent: Mutex<Vec<(SessionKey, Command)>>,
+    refusals: Mutex<VecDeque<String>>,
+    /// The catalog is not answered while this holds.
+    hold_projects: AtomicBool,
+}
+
+struct Server(Arc<Ledger>);
+
+fn project(id: &str, name: &str) -> WorkProject {
+    WorkProject {
+        archived: false,
+        id: id.into(),
+        name: name.into(),
+        description: None,
+    }
+}
+
+impl Source for Server {
+    fn follow(
+        &self,
+        _session: SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            for machine in ["alpha", "beta"] {
+                let _ = out
+                    .send(DirectoryUpdate::Listing {
+                        machine: machine.into(),
+                        sessions: Vec::new(),
+                    })
+                    .await;
+            }
+            cancel.cancelled().await;
+        })
+    }
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
+        self.0.sent.lock().expect("sent").push((session, command));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn work_projects(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            while ledger.hold_projects.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            Ok(vec![project("p1", "Research"), project("p2", "Website")])
+        })
+    }
+
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: Create,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            let id = create.id.clone();
+            ledger
+                .created
+                .lock()
+                .expect("created")
+                .push((machine.to_string(), create));
+            match ledger.refusals.lock().expect("refusals").pop_front() {
+                Some(why) => Err(RequestError::new(&why)),
+                None => Ok(SessionKey {
+                    machine,
+                    id: id.as_str().into(),
+                }),
+            }
+        })
+    }
+}
+
+fn rig_with(ledger: &Arc<Ledger>) -> Rig {
+    let setup = Setup::new(Arc::new(Server(Arc::clone(ledger))));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("both machines are known", |desk| {
+        desk.sidebar().snapshot().machines.len() == 2
+    });
+    rig
+}
+
+/// A window on Home with the catalog in.
+fn rig() -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(Ledger::default());
+    let mut rig = rig_with(&ledger);
+    rig.settle("the catalog is in", |desk| {
+        desk.project_choices().len() == 3
+    });
+    rig.pump();
+    assert_eq!(rig.desk().start_page(), Some("home"));
+    (rig, ledger)
+}
+
+fn created(ledger: &Ledger) -> Vec<(String, Create)> {
+    ledger.created.lock().expect("created").clone()
+}
+
+fn line(rig: &mut Rig) -> [String; 3] {
+    rig.pump();
+    rig.desk()
+        .start_line()
+        .expect("Home's line")
+        .map(str::to_owned)
+}
+
+fn rows(rig: &mut Rig) -> Vec<String> {
+    rig.desk()
+        .start_picker()
+        .map(|(rows, _)| rows)
+        .unwrap_or_default()
+}
+
+fn key(rig: &mut Rig, key: Key, hardware: u16) {
+    rig.key(key, Modifiers::NONE, hardware);
+}
+
+/// Opens a General session from the directory page, so that a page put
+/// away shows a conversation instead of Home again; back on Home after.
+fn open_a_session(rig: &mut Rig, ledger: &Ledger) {
+    rig.click_label("More");
+    rig.click_label("New in directory\u{2026}");
+    rig.click_label("Start without a project");
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
+    ledger.created.lock().expect("created").clear();
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_page(), Some("home"));
+}
+
+/// Sends the box and waits for the session it asks for.
+fn send(rig: &mut Rig, ledger: &Ledger) -> (String, Create) {
+    let before = created(ledger).len();
+    rig.enter(false);
+    rig.settle("the session is asked for", |_| {
+        created(ledger).len() > before
+    });
+    created(ledger).pop().expect("a session")
+}
+
+#[test]
+fn the_line_says_where_a_session_runs_and_new_carries_the_sidebar_filters() {
+    let (mut rig, ledger) = rig();
+    assert_eq!(
+        line(&mut rig),
+        ["Runs on alpha", "No project", "Own folder"],
+        "no filter: the first machine, no project, a General session"
+    );
+    // the sidebar filters to beta and to a project: the line follows
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.click_label("All machines");
+    rig.click_label("beta");
+    rig.click_label("All projects");
+    rig.click_label("Website");
+    rig.click_label("New");
+    assert_eq!(rig.desk().start_page(), Some("home"));
+    assert_eq!(line(&mut rig), ["Runs on beta", "Website", "Own folder"]);
+    rig.type_text("ship it");
+    let (machine, create) = send(&mut rig, &ledger);
+    assert_eq!(machine, "beta");
+    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    assert!(create.general && create.cwd.is_empty());
+}
+
+#[test]
+fn at_opens_a_picker_that_filters_moves_and_takes_a_mention_as_a_chip() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("fix the tests @");
+    assert_eq!(
+        rows(&mut rig),
+        [
+            "Research",
+            "Website",
+            "alpha",
+            "beta",
+            "Use existing directory\u{2026}"
+        ]
+    );
+    rig.type_text("w");
+    assert_eq!(rows(&mut rig), ["Website"]);
+    // backspace widens the query again; Down and Up move the keyboard's
+    // row, round the ends
+    key(&mut rig, Key::Backspace, code::BACKSPACE);
+    rig.type_text("s");
+    assert_eq!(rows(&mut rig), ["Research", "Website"]);
+    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(0));
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    key(&mut rig, Key::Down, code::ARROW_DOWN);
+    key(&mut rig, Key::Up, code::ARROW_UP);
+    assert_eq!(rig.desk().start_picker().map(|(_, at)| at), Some(1));
+    // Tab takes it: a chip, and the query leaves the text
+    key(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(rig.desk().start_mentions(), ["Website"]);
+    assert_eq!(rig.desk().start_picker(), None);
+    assert_eq!(line(&mut rig)[1], "Website");
+    assert!(rig.center_of("Website").is_some(), "the chip is drawn");
+    rig.type_text("first");
+    let (_, create) = send(&mut rig, &ledger);
+    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let sent = ledger.sent.lock().expect("sent").clone();
+    assert!(
+        matches!(&sent[0].1, Command::Submit { text, .. } if text == "fix the tests first"),
+        "a mention is context, not words of the message: {sent:?}"
+    );
+}
+
+#[test]
+fn escape_closes_the_picker_and_keeps_the_text_and_the_page() {
+    let (mut rig, ledger) = rig();
+    open_a_session(&mut rig, &ledger);
+    rig.type_text("hello @re");
+    assert!(rig.desk().start_picker().is_some());
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_picker(), None);
+    assert_eq!(rig.desk().start_page(), Some("home"), "the page stays");
+    // the text is kept: typing on reopens the picker on the same query
+    rig.type_text("s");
+    assert_eq!(rows(&mut rig), ["Research"]);
+    // a second Escape closes it, a third leaves the page
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_page(), None);
+}
+
+#[test]
+fn backspace_at_the_start_of_the_box_removes_a_chip_as_one_unit() {
+    let (mut rig, _ledger) = rig();
+    rig.type_text("@beta");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    assert_eq!(line(&mut rig)[0], "Runs on beta");
+    // with words after the chip, Backspace deletes the words first
+    rig.type_text("ab");
+    key(&mut rig, Key::Backspace, code::BACKSPACE);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    key(&mut rig, Key::Backspace, code::BACKSPACE);
+    assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    // at the start, the chip goes whole
+    key(&mut rig, Key::Backspace, code::BACKSPACE);
+    assert!(rig.desk().start_mentions().is_empty(), "the chip is gone");
+    assert_eq!(line(&mut rig)[0], "Runs on alpha");
+}
+
+#[test]
+fn a_second_project_is_refused_in_the_old_words_and_the_prompt_stays() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("@res");
+    rig.enter(false);
+    rig.type_text("go @web");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_notice(), Some(ONE_PROJECT));
+    rig.pump();
+    assert!(rig.center_of(ONE_PROJECT).is_some(), "the refusal is drawn");
+    assert_eq!(rig.desk().start_mentions(), ["Research"]);
+    assert!(
+        created(&ledger).is_empty(),
+        "Enter took no row and sent nothing"
+    );
+    // the picker is still on the query; Escape keeps the words
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_page(), Some("home"));
+}
+
+#[test]
+fn a_typed_directory_runs_in_place_on_the_machine_it_was_named_on() {
+    let (mut rig, ledger) = rig();
+    // the action puts `@dir:` in the box and the path is typed after it
+    rig.type_text("@dir");
+    assert_eq!(rows(&mut rig), ["Use existing directory\u{2026}"]);
+    rig.enter(false);
+    assert_eq!(rows(&mut rig), ["Type a directory"]);
+    rig.type_text("src");
+    rig.enter(false);
+    assert_eq!(
+        rig.desk().start_notice(),
+        Some(ev_desk::start_words::BAD_PATH),
+        "a relative path is refused"
+    );
+    for _ in 0..3 {
+        key(&mut rig, Key::Backspace, code::BACKSPACE);
+    }
+    rig.type_text("~/src/app");
+    assert_eq!(rows(&mut rig), ["~/src/app"]);
+    rig.enter(false);
+    assert_eq!(rig.desk().start_mentions(), ["~/src/app"]);
+    assert_eq!(line(&mut rig), ["Runs on alpha", "No project", "~/src/app"]);
+    // the directory is alpha's: another machine is refused while it is named
+    rig.type_text("@beta");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_notice(), Some(PINNED));
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    for _ in 0.."@beta".len() {
+        key(&mut rig, Key::Backspace, code::BACKSPACE);
+    }
+    rig.type_text("look around");
+    let (machine, create) = send(&mut rig, &ledger);
+    assert_eq!(machine, "alpha");
+    assert_eq!(create.cwd, "~/src/app");
+    assert!(!create.general);
+}
+
+#[test]
+fn accepting_with_no_match_sends_nothing_and_a_slash_is_text() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("@zzz");
+    assert!(rows(&mut rig).is_empty(), "no row answers @zzz");
+    rig.pump();
+    assert!(rig.center_of(NO_MATCH).is_some());
+    rig.enter(false);
+    assert!(
+        created(&ledger).is_empty(),
+        "Enter with no row sent nothing"
+    );
+    assert_eq!(rig.desk().start_page(), Some("home"));
+    // Home has no slash commands: a first message with `/` is words
+    for _ in 0.."@zzz".len() {
+        key(&mut rig, Key::Backspace, code::BACKSPACE);
+    }
+    rig.type_text("/new later");
+    send(&mut rig, &ledger);
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let sent = ledger.sent.lock().expect("sent").clone();
+    assert!(
+        matches!(&sent[0].1, Command::Submit { text, .. } if text == "/new later"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_word_of_the_line_opens_the_picker_for_its_kind_and_a_pick_replaces() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("plan the release");
+    rig.click_label("Change project");
+    assert_eq!(rows(&mut rig), ["Research", "Website"]);
+    rig.enter(false);
+    assert_eq!(rig.desk().start_mentions(), ["Research"]);
+    // the project's word changes it: a pick replaces, it is not refused
+    rig.click_label("Change project");
+    rig.type_text("web");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_mentions(), ["Website"]);
+    assert_eq!(rig.desk().start_notice(), None);
+    // opened from the line and left untouched, Escape takes the query away
+    rig.click_label("Change machine");
+    assert_eq!(rows(&mut rig), ["alpha", "beta"]);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_picker(), None);
+    let (_, create) = send(&mut rig, &ledger);
+    assert_eq!(create.project_id.as_deref(), Some("p2"));
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let sent = ledger.sent.lock().expect("sent").clone();
+    assert!(
+        matches!(&sent[0].1, Command::Submit { text, .. } if text == "plan the release"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn mentions_survive_leaving_and_reopening_the_page() {
+    let (mut rig, ledger) = rig();
+    open_a_session(&mut rig, &ledger);
+    rig.type_text("@res");
+    rig.enter(false);
+    rig.type_text("half a thought");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().start_page(), None);
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_mentions(), ["Research"]);
+    assert_eq!(line(&mut rig)[1], "Research");
+}
+
+#[test]
+fn a_catalog_that_is_still_being_asked_for_says_so() {
+    let ledger = Arc::new(Ledger::default());
+    ledger.hold_projects.store(true, Ordering::SeqCst);
+    let mut rig = rig_with(&ledger);
+    rig.type_text("@");
+    rig.pump();
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
+    ledger.hold_projects.store(false, Ordering::SeqCst);
+    rig.settle("the catalog is in", |desk| {
+        desk.project_choices().len() == 3
+    });
+    rig.pump();
+    assert_eq!(rows(&mut rig)[..2], ["Research", "Website"]);
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
+}

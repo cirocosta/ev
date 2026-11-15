@@ -1,0 +1,400 @@
+//! The `@` mentions of the new-session page (`docs/ev-view/composer.md`,
+//! "Mentions in a new session"): what a query is, what the picker lists
+//! for it, and which combinations a session refuses.
+//!
+//! A mention is context for the session the page creates, never text of
+//! the first message: taking one removes its `@query` from the box and
+//! shows it as a chip in the box, which Backspace removes as one unit.
+//! The kinds are the old page's that this viewer can create: a project,
+//! a directory used in place, and the machine (the old page chose it with
+//! buttons). Copies of a repository or a folder need a session with
+//! volume inputs, which the data plane cannot create yet, so the picker
+//! does not offer them.
+//!
+//! Everything here is pure: the page calls [`entries`] when the query or
+//! the lists change, not every frame.
+
+use std::ops::Range;
+
+/// What the old page says when a second project is taken.
+pub const ONE_PROJECT: &str =
+    "Only one project can organize a session. Remove the existing project mention first.";
+/// What it says when a second directory is taken.
+pub const ONE_DIRECTORY: &str =
+    "Only one directory can be used. Remove the existing directory mention first.";
+/// What it says when the machine changes under a directory, which
+/// belongs to the machine it was named on.
+pub const PINNED: &str = "Context is pinned to its executing server. Remove the marked mentions before changing server; your prompt is retained.";
+/// What this page says when a second machine is taken.
+pub const ONE_MACHINE: &str =
+    "Only one machine can run a session. Remove the existing machine mention first.";
+/// The picker's line when nothing matches.
+pub const NO_MATCH: &str = "No matches. Try a project, a machine, or a directory.";
+/// The picker's line while a machine's projects are being asked for.
+pub const LOADING: &str = "Loading projects\u{2026}";
+
+/// What a mention names.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Machine,
+    Project,
+    Directory,
+}
+
+impl Kind {
+    /// The prefix of its token, as typed after `@`.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Kind::Machine => "machine:",
+            Kind::Project => "project:",
+            Kind::Directory => "dir:",
+        }
+    }
+}
+
+/// A taken mention.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mention {
+    /// The machine whose server runs the session, by name.
+    Machine(String),
+    /// The project that organizes the session.
+    Project { id: String, name: String },
+    /// A directory on the machine, used in place.
+    Directory(String),
+}
+
+impl Mention {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Mention::Machine(_) => Kind::Machine,
+            Mention::Project { .. } => Kind::Project,
+            Mention::Directory(_) => Kind::Directory,
+        }
+    }
+
+    /// What its chip reads.
+    pub fn label(&self) -> &str {
+        match self {
+            Mention::Machine(name) | Mention::Directory(name) | Mention::Project { name, .. } => {
+                name
+            }
+        }
+    }
+}
+
+/// What taking an entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// The mention becomes a chip.
+    Take(Mention),
+    /// "Use existing directory...": the query becomes `@dir:`, and the
+    /// path is typed in the box.
+    TypeDirectory,
+    /// A line that names what to type; taking it says why it cannot.
+    Hint,
+}
+
+/// A row of the picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub label: String,
+    /// What the row is, or why it cannot be taken.
+    pub detail: &'static str,
+    pub pick: Pick,
+    /// The sentence a refused take shows; `None` for a row that can be
+    /// taken.
+    pub refused: Option<&'static str>,
+}
+
+/// The `@` query before the caret: the range from the `@` to the caret
+/// and the text after the `@`. An `@` counts at the start or after
+/// whitespace, and the query holds no whitespace. A selection is no
+/// caret.
+pub fn query(text: &str, (anchor, head): (usize, usize)) -> Option<(Range<usize>, &str)> {
+    if anchor != head || head > text.len() || !text.is_char_boundary(head) {
+        return None;
+    }
+    let before = &text[..head];
+    let at = before.rfind('@')?;
+    if at > 0 && !before[..at].ends_with(char::is_whitespace) {
+        return None;
+    }
+    let typed = &before[at + 1..];
+    (!typed.contains(char::is_whitespace)).then_some((at..head, typed))
+}
+
+/// What the picker draws from.
+pub struct Catalog<'a> {
+    /// The machines as `(name, label)`.
+    pub machines: &'a [(String, String)],
+    /// The projects as `(id, name)`.
+    pub projects: &'a [(String, String)],
+    /// The mentions taken.
+    pub taken: &'a [Mention],
+    /// The kind a context chip opened the picker to change: a mention of
+    /// it is replaced, not refused.
+    pub replacing: Option<Kind>,
+}
+
+impl Catalog<'_> {
+    /// Whether a mention of `kind` is taken and not being replaced.
+    fn holds(&self, kind: Kind) -> bool {
+        self.replacing != Some(kind) && self.taken.iter().any(|m| m.kind() == kind)
+    }
+
+    /// Why a mention of `kind` cannot be taken: a short reason for the
+    /// row and the sentence for a take.
+    fn refusal(&self, kind: Kind) -> Option<(&'static str, &'static str)> {
+        match kind {
+            Kind::Project if self.holds(Kind::Project) => {
+                Some(("A project is already selected", ONE_PROJECT))
+            }
+            Kind::Directory if self.holds(Kind::Directory) => {
+                Some(("A directory is already selected", ONE_DIRECTORY))
+            }
+            Kind::Machine if self.holds(Kind::Directory) => {
+                Some(("Remove the directory to change machine", PINNED))
+            }
+            Kind::Machine if self.holds(Kind::Machine) => {
+                Some(("A machine is already chosen", ONE_MACHINE))
+            }
+            _ => None,
+        }
+    }
+
+    fn entry(&self, label: &str, detail: &'static str, mention: Mention) -> Entry {
+        let refusal = self.refusal(mention.kind());
+        Entry {
+            label: label.to_owned(),
+            detail: refusal.map_or(detail, |(why, _)| why),
+            refused: refusal.map(|(_, sentence)| sentence),
+            pick: Pick::Take(mention),
+        }
+    }
+}
+
+/// The most rows of mentions the picker lists before its actions.
+pub const MAX_ROWS: usize = 12;
+
+/// The rows for `typed` (the query after `@`): the projects and machines
+/// whose token holds it, best matches first, then a typed directory, then
+/// the actions. Matching ignores case.
+pub fn entries(typed: &str, catalog: &Catalog) -> Vec<Entry> {
+    let query = typed.to_lowercase();
+    let mut ranked: Vec<(u8, Entry)> = Vec::new();
+    let rank = |kind: Kind, name: &str| -> Option<u8> {
+        let name = name.to_lowercase();
+        let token = format!("{}{name}", kind.prefix());
+        let bare = query.strip_prefix(kind.prefix()).unwrap_or(&query);
+        if !token.contains(&query) && !name.contains(bare) {
+            return None;
+        }
+        Some(if name == bare {
+            0
+        } else if name.starts_with(bare) {
+            1
+        } else {
+            2
+        })
+    };
+    for (id, name) in catalog.projects.iter().filter(|(id, _)| !id.is_empty()) {
+        if let Some(r) = rank(Kind::Project, name) {
+            let mention = Mention::Project {
+                id: id.clone(),
+                name: name.clone(),
+            };
+            ranked.push((r, catalog.entry(name, "Project", mention)));
+        }
+    }
+    // one machine is no choice
+    if catalog.machines.len() > 1 {
+        for (name, _) in catalog.machines {
+            if let Some(r) = rank(Kind::Machine, name) {
+                let mention = Mention::Machine(name.clone());
+                ranked.push((r, catalog.entry(name, "Machine", mention)));
+            }
+        }
+    }
+    // stable: the catalog's own order within a rank
+    ranked.sort_by_key(|(r, _)| *r);
+    let mut rows: Vec<Entry> = ranked.into_iter().map(|(_, e)| e).take(MAX_ROWS).collect();
+    let refusal = catalog.refusal(Kind::Directory);
+    if let Some(path) = typed.strip_prefix(Kind::Directory.prefix()) {
+        if crate::start::check_path(path).is_ok() {
+            let mention = Mention::Directory(path.to_owned());
+            rows.insert(
+                0,
+                catalog.entry(path, "Uses your existing files directly", mention),
+            );
+        } else {
+            rows.insert(
+                0,
+                Entry {
+                    label: "Type a directory".to_owned(),
+                    detail: "An absolute path, or one under ~",
+                    pick: Pick::Hint,
+                    refused: Some(refusal.map_or(crate::start::BAD_PATH, |(_, s)| s)),
+                },
+            );
+        }
+    } else if offers_directory(&query) {
+        rows.push(Entry {
+            label: "Use existing directory\u{2026}".to_owned(),
+            detail: refusal.map_or("Work directly in an existing directory", |(why, _)| why),
+            pick: Pick::TypeDirectory,
+            refused: refusal.map(|(_, s)| s),
+        });
+    }
+    rows
+}
+
+/// Whether "Use existing directory..." answers `query`: an empty one, or
+/// the start of one of its words.
+fn offers_directory(query: &str) -> bool {
+    let q = query.trim_end_matches(':');
+    q.is_empty()
+        || ["dir", "directory", "existing", "folder"]
+            .iter()
+            .any(|w| w.starts_with(q))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn projects() -> Vec<(String, String)> {
+        vec![
+            (String::new(), "Unassigned".into()),
+            ("p1".into(), "Research".into()),
+            ("p2".into(), "Website".into()),
+            ("p3".into(), "Re".into()),
+        ]
+    }
+
+    fn machines() -> Vec<(String, String)> {
+        vec![
+            ("alpha".into(), "alpha".into()),
+            ("beta".into(), "beta".into()),
+        ]
+    }
+
+    fn labels(rows: &[Entry]) -> Vec<&str> {
+        rows.iter().map(|e| e.label.as_str()).collect()
+    }
+
+    #[test]
+    fn a_query_starts_at_an_at_sign_after_space_and_ends_at_the_caret() {
+        let text = "fix @proj then";
+        assert_eq!(query(text, (9, 9)), Some((4..9, "proj")));
+        assert_eq!(query(text, (5, 5)), Some((4..5, "")));
+        // past a space the query is over
+        assert_eq!(query(text, (14, 14)), None);
+        // an address is not a mention
+        assert_eq!(query("mail a@b", (8, 8)), None);
+        // a selection is not a caret
+        assert_eq!(query(text, (4, 9)), None);
+        assert_eq!(query("@", (1, 1)), Some((0..1, "")));
+    }
+
+    #[test]
+    fn an_empty_query_lists_projects_machines_and_the_directory_action() {
+        let (p, m) = (projects(), machines());
+        let catalog = Catalog {
+            machines: &m,
+            projects: &p,
+            taken: &[],
+            replacing: None,
+        };
+        let rows = entries("", &catalog);
+        assert_eq!(
+            labels(&rows),
+            [
+                "Research",
+                "Website",
+                "Re",
+                "alpha",
+                "beta",
+                "Use existing directory\u{2026}"
+            ]
+        );
+        // one machine is not offered
+        let one = vec![("alpha".to_owned(), "alpha".to_owned())];
+        let single = Catalog {
+            machines: &one,
+            ..catalog
+        };
+        assert!(!labels(&entries("", &single)).contains(&"alpha"));
+    }
+
+    #[test]
+    fn typing_filters_with_exact_and_prefix_matches_first() {
+        let (p, m) = (projects(), machines());
+        let catalog = Catalog {
+            machines: &m,
+            projects: &p,
+            taken: &[],
+            replacing: None,
+        };
+        assert_eq!(labels(&entries("re", &catalog)), ["Re", "Research"]);
+        assert_eq!(labels(&entries("project:web", &catalog)), ["Website"]);
+        assert_eq!(labels(&entries("BET", &catalog)), ["beta"]);
+        assert_eq!(
+            labels(&entries("dir", &catalog)),
+            ["Use existing directory\u{2026}"]
+        );
+        assert_eq!(labels(&entries("zzz", &catalog)), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_typed_directory_is_offered_once_its_path_can_be_sent() {
+        let (p, m) = (projects(), machines());
+        let catalog = Catalog {
+            machines: &m,
+            projects: &p,
+            taken: &[],
+            replacing: None,
+        };
+        let rows = entries("dir:~/src/app", &catalog);
+        assert_eq!(
+            rows[0].pick,
+            Pick::Take(Mention::Directory("~/src/app".into()))
+        );
+        let rows = entries("dir:src", &catalog);
+        assert_eq!(rows[0].pick, Pick::Hint);
+        assert_eq!(rows[0].refused, Some(crate::start::BAD_PATH));
+    }
+
+    #[test]
+    fn a_second_project_or_directory_is_refused_in_the_old_words() {
+        let (p, m) = (projects(), machines());
+        let taken = vec![
+            Mention::Project {
+                id: "p1".into(),
+                name: "Research".into(),
+            },
+            Mention::Directory("/srv/app".into()),
+        ];
+        let catalog = Catalog {
+            machines: &m,
+            projects: &p,
+            taken: &taken,
+            replacing: None,
+        };
+        let rows = entries("", &catalog);
+        assert_eq!(rows[0].refused, Some(ONE_PROJECT));
+        let machine = rows.iter().find(|e| e.label == "alpha").expect("alpha");
+        assert_eq!(machine.refused, Some(PINNED));
+        let action = rows.last().expect("the action");
+        assert_eq!(action.refused, Some(ONE_DIRECTORY));
+        assert_eq!(
+            entries("dir:/tmp", &catalog)[0].refused,
+            Some(ONE_DIRECTORY)
+        );
+        // a context chip that changes the project replaces it
+        let replacing = Catalog {
+            replacing: Some(Kind::Project),
+            ..catalog
+        };
+        assert_eq!(entries("", &replacing)[0].refused, None);
+    }
+}

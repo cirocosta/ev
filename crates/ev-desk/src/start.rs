@@ -9,6 +9,13 @@
 //! new start with a new id. While the request runs the page takes the
 //! first message; on success the session opens in a tab and the message
 //! goes out as its first input. Nothing here deletes what a server made.
+//!
+//! Home says where the session will run (machine, project, directory),
+//! from its `@` mentions and, for what no mention names, the sidebar's
+//! machine and project filters ([`Desk::context`]); see `crate::mention`
+//! for the picker and its rules.
+
+use std::ops::Range;
 
 use ev_client::Create;
 use ev_live::{Command, SessionKey, SubmitMode};
@@ -16,7 +23,9 @@ use ev_ui::{TextFieldState, Ui};
 
 use crate::app::Desk;
 use crate::chrome::empty;
+use crate::chrome::mentions::{Line, PickerView};
 use crate::chrome::start::{self, DirectoryFacts, NO_SERVER, PrepFacts};
+use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
 use crate::wiring::Mail;
 
 /// What the directory page says of a path it will not send.
@@ -57,6 +66,64 @@ pub(crate) struct Start {
     pub errant: String,
     pub focus: bool,
     pub prep: Option<Prep>,
+    /// Home's mentions, in the order taken.
+    pub mentions: Vec<Mention>,
+    /// The machine a directory mention was named on: the directory is
+    /// that machine's, whatever the sidebar's filter says later.
+    pub pinned: Option<String>,
+    /// Counts the changes of `mentions`, for what is made from them.
+    pub rev: u64,
+    /// The picker, while the box holds an `@` query.
+    pub picker: Option<Picker>,
+    /// Escape closed the picker at this revision of the box: it opens
+    /// again when the text changes.
+    pub dismissed: Option<u64>,
+    /// A word of the line asked to change its kind: the query whose `@`
+    /// is at this offset replaces that kind's mention.
+    pub replacing: Option<(usize, MentionKind)>,
+    /// The line under the box, and what it was made from.
+    pub line: Line,
+    made: Option<LineKey>,
+    /// Why Home did not take a mention.
+    pub notice: Option<&'static str>,
+}
+
+/// The picker of Home's mentions.
+pub(crate) struct Picker {
+    /// The query after the `@`.
+    pub typed: String,
+    /// Where `@query` is in the box.
+    pub range: Range<usize>,
+    pub entries: Vec<Entry>,
+    /// The row the keyboard is on.
+    pub at: usize,
+    /// A machine's projects are being asked for.
+    pub loading: bool,
+    /// The kind it replaces, opened from the line.
+    pub replacing: Option<MentionKind>,
+    /// What the rows were made from.
+    made: PickerKey,
+}
+
+/// What the picker's rows are made from: the box's revision, the
+/// mentions, and the generations of the machines and projects.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct PickerKey {
+    text: u64,
+    caret: usize,
+    rev: u64,
+    machines: u64,
+    projects: u64,
+}
+
+/// What the line under the box is made from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LineKey {
+    rev: u64,
+    machines: u64,
+    projects: u64,
+    machine: Option<String>,
+    project: Option<String>,
 }
 
 impl Start {
@@ -70,8 +137,53 @@ impl Start {
             errant: String::new(),
             focus: true,
             prep: None,
+            mentions: Vec::new(),
+            pinned: None,
+            rev: 0,
+            picker: None,
+            dismissed: None,
+            replacing: None,
+            line: Line::default(),
+            made: None,
+            notice: None,
         }
     }
+
+    fn changed_mentions(&mut self) {
+        self.rev += 1;
+        self.notice = None;
+        if !self
+            .mentions
+            .iter()
+            .any(|m| m.kind() == MentionKind::Directory)
+        {
+            self.pinned = None;
+        }
+    }
+
+    /// Removes `@query` at `range` from the box, with the space after it
+    /// when it stood alone.
+    fn cut(&mut self, range: Range<usize>) {
+        let text = self.message.text();
+        let alone = range.start == 0 || text[..range.start].ends_with(char::is_whitespace);
+        let end = if alone && text[range.end..].starts_with(' ') {
+            range.end + 1
+        } else {
+            range.end
+        };
+        self.message.select(range.start, end);
+        self.message.insert("");
+    }
+}
+
+/// Where a session from Home runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Context {
+    pub machine: Option<String>,
+    /// The project's id.
+    pub project: Option<String>,
+    /// The directory used in place; `None` is a General session.
+    pub directory: Option<String>,
 }
 
 /// A directory path as the form checks it: lexically, since the
@@ -127,6 +239,32 @@ impl Desk {
         })
     }
 
+    /// The words of Home's mentions, as their chips read, in order.
+    pub fn start_mentions(&self) -> Vec<String> {
+        self.start.as_ref().map_or_else(Vec::new, |s| {
+            s.mentions.iter().map(|m| m.label().to_owned()).collect()
+        })
+    }
+
+    /// The rows of Home's picker and the one the keyboard is on, while it
+    /// shows.
+    pub fn start_picker(&self) -> Option<(Vec<String>, usize)> {
+        let picker = self.start.as_ref()?.picker.as_ref()?;
+        let rows = picker.entries.iter().map(|e| e.label.clone()).collect();
+        Some((rows, picker.at))
+    }
+
+    /// What Home's line under the box says: machine, project, place.
+    pub fn start_line(&self) -> Option<[&str; 3]> {
+        let line = &self.start.as_ref()?.line;
+        Some([&line.machine, &line.project, &line.place])
+    }
+
+    /// Why Home did not take a mention, while it says so.
+    pub fn start_notice(&self) -> Option<&'static str> {
+        self.start.as_ref()?.notice
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {
@@ -158,6 +296,11 @@ impl Desk {
                 };
                 field.set_text(kept);
             }
+            if kind == Kind::Home {
+                let (mentions, pinned) = &self.start_context_kept;
+                page.mentions.clone_from(mentions);
+                page.pinned.clone_from(pinned);
+            }
             self.start = Some(page);
         } else if let Some(start) = &mut self.start {
             start.focus = true;
@@ -188,7 +331,10 @@ impl Desk {
             return;
         }
         match start.kind {
-            Kind::Home => start.message.text().clone_into(&mut self.start_kept.0),
+            Kind::Home => {
+                start.message.text().clone_into(&mut self.start_kept.0);
+                self.start_context_kept = (start.mentions.clone(), start.pinned.clone());
+            }
             Kind::Directory => start.path.text().clone_into(&mut self.start_kept.1),
         }
     }
@@ -220,22 +366,283 @@ impl Desk {
         self.filters.project.clone().filter(|p| !p.is_empty())
     }
 
-    /// Asks for a General session from Home with `text` as its first
-    /// message.
+    /// Where a session from Home runs: what its mentions name, else the
+    /// machine a directory was named on, else the sidebar's filters.
+    pub(crate) fn context(&self, start: &Start) -> Context {
+        let mut context = Context::default();
+        for mention in &start.mentions {
+            match mention {
+                Mention::Machine(name) => context.machine = Some(name.clone()),
+                Mention::Project { id, .. } => context.project = Some(id.clone()),
+                Mention::Directory(path) => context.directory = Some(path.clone()),
+            }
+        }
+        if context.machine.is_none() {
+            context.machine = start.pinned.clone().or_else(|| self.default_machine());
+        }
+        if context.project.is_none() {
+            context.project = self.filtered_project();
+        }
+        context
+    }
+
+    /// Asks for a session from Home with `text` as its first message, where
+    /// its context says.
     fn begin_home(&mut self, text: String) {
-        let Some(machine) = self.default_machine() else {
+        let Some(start) = &self.start else {
+            return;
+        };
+        let context = self.context(start);
+        let Some(machine) = context.machine else {
             self.notify(NO_SERVER.to_owned());
             return;
         };
+        let title = match &context.directory {
+            Some(path) => format!("New session in {} on {machine}", base_name(path)),
+            None => format!("New General session on {machine}"),
+        };
         let create = Create {
             id: ev_client::new_input_id(),
-            general: true,
-            project_id: self.filtered_project(),
+            general: context.directory.is_none(),
+            cwd: context.directory.unwrap_or_default(),
+            project_id: context.project,
             ..Create::default()
         };
-        let title = format!("New General session on {machine}");
         let first = Some((text, ev_client::new_input_id()));
         self.begin(machine, create, title, first);
+    }
+
+    /// Makes the line under Home's box again when what it says changed.
+    fn refresh_line(&self, start: &mut Start) {
+        let (machines, projects) = (self.dir_taken, self.projects_taken);
+        let same = start.made.as_ref().is_some_and(|k| {
+            k.rev == start.rev
+                && k.machines == machines
+                && k.projects == projects
+                && k.machine == self.filters.machine
+                && k.project == self.filters.project
+        });
+        if same {
+            return;
+        }
+        let context = self.context(start);
+        let project = match &context.project {
+            None => "No project".to_owned(),
+            Some(id) => start
+                .mentions
+                .iter()
+                .find_map(|m| match m {
+                    Mention::Project { id: i, name } if i == id => Some(name.clone()),
+                    _ => None,
+                })
+                .or_else(|| {
+                    self.side_projects
+                        .iter()
+                        .find(|(i, _)| i == id)
+                        .map(|(_, name)| name.clone())
+                })
+                .unwrap_or_else(|| "Project unavailable".to_owned()),
+        };
+        start.line = Line {
+            machine: context
+                .machine
+                .as_ref()
+                .map_or_else(|| NO_SERVER.to_owned(), |m| format!("Runs on {m}")),
+            project,
+            place: context.directory.unwrap_or_else(|| "Own folder".to_owned()),
+            machines: self.side_machines.len() > 1,
+        };
+        start.made = Some(LineKey {
+            rev: start.rev,
+            machines,
+            projects,
+            machine: self.filters.machine.clone(),
+            project: self.filters.project.clone(),
+        });
+    }
+
+    /// Opens, follows or closes Home's picker by the `@` query before the
+    /// caret; its rows are made again only when what they come from
+    /// changed.
+    fn refresh_picker(&self, start: &mut Start) {
+        let revision = start.message.revision();
+        let selection = start.message.selection();
+        let Some((range, typed)) = mention::query(start.message.text(), selection) else {
+            start.picker = None;
+            start.replacing = None;
+            return;
+        };
+        if start.dismissed == Some(revision) {
+            start.picker = None;
+            return;
+        }
+        start.dismissed = None;
+        let key = PickerKey {
+            text: revision,
+            caret: selection.1,
+            rev: start.rev,
+            machines: self.dir_taken,
+            projects: self.projects_taken,
+        };
+        if start.picker.as_ref().is_some_and(|p| p.made == key) {
+            return;
+        }
+        let replacing = start
+            .replacing
+            .filter(|(at, _)| *at == range.start)
+            .map(|(_, kind)| kind);
+        if replacing.is_none() {
+            start.replacing = None;
+        }
+        let catalog = Catalog {
+            machines: &self.side_machines,
+            projects: &self.side_projects,
+            taken: &start.mentions,
+            replacing,
+        };
+        let entries = mention::entries(typed, &catalog);
+        // a new query starts at its best match; new lists under the same
+        // query keep the keyboard's row on the same words
+        let at = start
+            .picker
+            .as_ref()
+            .filter(|p| p.typed == typed)
+            .and_then(|p| p.entries.get(p.at))
+            .and_then(|old| entries.iter().position(|e| e.label == old.label))
+            .unwrap_or(0);
+        start.picker = Some(Picker {
+            typed: typed.to_owned(),
+            range,
+            entries,
+            at,
+            loading: self.wiring.hub().projects_asking(),
+            replacing,
+            made: key,
+        });
+    }
+
+    /// Takes row `at` of the picker: a mention becomes a chip and its
+    /// query leaves the box; a refused row says why and changes nothing.
+    fn take_mention(&self, start: &mut Start, at: usize) {
+        let Some(picker) = &start.picker else {
+            return;
+        };
+        // with no row, accepting takes nothing and sends nothing
+        let Some(entry) = picker.entries.get(at) else {
+            return;
+        };
+        if let Some(why) = entry.refused {
+            start.notice = Some(why);
+            return;
+        }
+        let (range, replacing) = (picker.range.clone(), picker.replacing);
+        match entry.pick.clone() {
+            Pick::Take(taken) => {
+                let machine = self.context(start).machine;
+                start.cut(range);
+                if let Some(kind) = replacing {
+                    start.mentions.retain(|m| m.kind() != kind);
+                }
+                if taken.kind() == MentionKind::Directory {
+                    start.pinned = machine;
+                }
+                start.mentions.push(taken);
+                start.changed_mentions();
+                start.picker = None;
+                start.replacing = None;
+            }
+            Pick::TypeDirectory => {
+                start.message.select(range.start, range.end);
+                start.message.insert("@dir:");
+                if let Some(kind) = replacing {
+                    start.replacing = Some((range.start, kind));
+                }
+            }
+            Pick::Hint => {}
+        }
+    }
+
+    /// A word of the line under the box: a query for its kind at the end
+    /// of the box, whose pick replaces that kind's mention.
+    fn change_mention(start: &mut Start, kind: MentionKind) {
+        let text = start.message.text();
+        let space = if text.is_empty() || text.ends_with(char::is_whitespace) {
+            ""
+        } else {
+            " "
+        };
+        let end = text.len();
+        start.message.select(end, end);
+        start.message.insert(&format!("{space}@{}", kind.prefix()));
+        start.replacing = Some((end + space.len(), kind));
+        start.dismissed = None;
+        start.focus = true;
+    }
+
+    /// Escape in the picker: it closes and the text stays, but a query the
+    /// line put there and nothing was typed after goes with it.
+    fn dismiss_mention(start: &mut Start) {
+        if let Some(picker) = &start.picker
+            && let Some((at, kind)) = start.replacing
+            && picker.range.start == at
+            && picker.typed == kind.prefix()
+        {
+            let range = picker.range.clone();
+            start.cut(range);
+        }
+        start.replacing = None;
+        start.picker = None;
+        start.dismissed = Some(start.message.revision());
+    }
+
+    /// Applies what the reader did to Home's mentions; whether anything
+    /// changed.
+    fn apply_home(&self, start: &mut Start, out: &empty::HomeOut) -> bool {
+        let mut changed = out.changed;
+        if let Some(at) = out.remove.filter(|&at| at < start.mentions.len()) {
+            start.mentions.remove(at);
+            start.changed_mentions();
+            start.focus = true;
+            changed = true;
+        }
+        if out.keys.pop {
+            start.mentions.pop();
+            start.changed_mentions();
+            changed = true;
+        }
+        if out.keys.moved != 0
+            && let Some(picker) = &mut start.picker
+            && !picker.entries.is_empty()
+        {
+            let n = picker.entries.len().cast_signed();
+            picker.at = (picker.at.cast_signed() + out.keys.moved)
+                .rem_euclid(n)
+                .cast_unsigned();
+            changed = true;
+        }
+        if out.keys.take
+            && let Some(at) = start.picker.as_ref().map(|p| p.at)
+        {
+            self.take_mention(start, at);
+            changed = true;
+        }
+        if let Some(at) = out.clicked {
+            self.take_mention(start, at);
+            start.focus = true;
+            changed = true;
+        }
+        if out.keys.dismiss || out.dismissed {
+            Self::dismiss_mention(start);
+            changed = true;
+        }
+        if let Some(kind) = out.change {
+            Self::change_mention(start, kind);
+            changed = true;
+        }
+        if out.changed {
+            start.notice = None;
+        }
+        changed
     }
 
     /// Asks for a session from the directory page: General, or in the
@@ -301,7 +708,10 @@ impl Desk {
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         // sent: nothing is kept for the next page
         match kind {
-            Kind::Home => self.start_kept.0.clear(),
+            Kind::Home => {
+                self.start_kept.0.clear();
+                self.start_context_kept = (Vec::new(), None);
+            }
             Kind::Directory => self.start_kept.1.clear(),
         }
         let start = self.start.get_or_insert_with(|| Start::new(kind));
@@ -364,6 +774,41 @@ impl Desk {
         }
     }
 
+    /// Declares Home and applies what the reader did: the first message
+    /// when one was sent, and whether Escape left the page.
+    fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> (Option<String>, bool) {
+        self.refresh_picker(start);
+        self.refresh_line(start);
+        let picker = start.picker.as_ref().map(|p| PickerView {
+            entries: &p.entries,
+            at: p.at,
+            loading: p.loading,
+        });
+        let facts = empty::HomeFacts {
+            height: ui.input().size.h,
+            mentions: &start.mentions,
+            line: &start.line,
+            picker,
+            notice: start.notice,
+        };
+        let out = empty::home(
+            ui,
+            &self.styles,
+            &facts,
+            &mut start.message,
+            &mut start.focus,
+            &mut self.marks,
+        );
+        if self.apply_home(start, &out) {
+            // the picker and the line follow in the next frame
+            self.refresh_picker(start);
+            self.again = true;
+        }
+        let sent =
+            (out.submitted && !out.keys.take).then(|| start.message.text().trim().to_owned());
+        (sent, out.escaped)
+    }
+
     /// Declares the page that starts a session, and applies what the
     /// reader did on it.
     pub(crate) fn declare_start(&mut self, ui: &mut Ui) {
@@ -402,26 +847,13 @@ impl Desk {
                 }
             }
         } else if start.kind == Kind::Home {
-            let machine = self.only_machine();
-            let page = empty::Facts {
-                height: ui.input().size.h,
-                any_sessions: self.sidebar.snapshot().total > 0,
-                machine: machine.as_deref(),
-            };
-            let out = empty::home(
-                ui,
-                &self.styles,
-                &page,
-                &mut start.message,
-                &mut start.focus,
-            );
-            if out.submitted {
-                let text = start.message.text().trim().to_owned();
+            let (sent, escaped) = self.declare_home(ui, &mut start);
+            if let Some(text) = sent {
                 self.start = Some(start);
                 self.begin_home(text);
                 return;
             }
-            keep = !out.escaped;
+            keep = !escaped;
         } else {
             let machines = self.side_machines.clone();
             let chosen = start.machine.clone().or_else(|| self.default_machine());

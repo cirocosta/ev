@@ -1945,8 +1945,9 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 
 /// The field: the old viewer's box. The feed's ground for fill, a 1 point
 /// muted border (30% idle, 55% focused, in place of the toolkit's ring),
-/// 8 points of radius, 12 of padding, the accent for the caret.
-fn field_style(ui: &Ui) -> TextFieldStyle {
+/// 8 points of radius, 12 of padding, the accent for the caret. Home's
+/// box is the same field.
+pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t);
     style.max_lines = MAX_LINES;

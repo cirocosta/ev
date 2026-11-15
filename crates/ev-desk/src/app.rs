@@ -231,6 +231,9 @@ pub struct Desk {
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
+    /// Home's mentions and the machine its directory was named on, kept
+    /// with its words.
+    pub(crate) start_context_kept: (Vec<crate::mention::Mention>, Option<String>),
     /// Views of a kind this version does not know, read from the records
     /// and written back as they were.
     pub(crate) unknown_views: Vec<crate::record::workbench::OpenView>,
@@ -518,6 +521,7 @@ impl Desk {
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
             start_kept: (String::new(), String::new()),
+            start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
             strip_widths: crate::chrome::titlebar::Widths::default(),
             icons: Icons::new(cx.atlas.clone()),

@@ -13,11 +13,13 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
-use super::controls::{Button, Kind, button};
+use super::controls::{Button, Kind as ButtonKind, button};
+use super::{composer, mentions};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, height, scale, slots};
+use crate::mention::{Kind, Mention};
+use crate::theme::{Styles, Type, height, scale, slots, space};
 
 /// What the page needs to know.
 #[derive(Copy, Clone, Debug)]
@@ -60,31 +62,68 @@ fn sized(base: TextStyle, size: f32, weight_font: Option<ev_draw::text::FontId>)
     }
 }
 
-/// What the reader did on the pages.
-// independent things a frame's clicks can say, not a state machine
-#[allow(clippy::struct_excessive_bools)]
+/// What the reader did on the card.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
-    /// A message was sent from the Home box.
-    pub submitted: bool,
-    /// Escape in the Home box.
-    pub escaped: bool,
     /// "New directory session".
     pub directory: bool,
     /// "Start without a project".
     pub general: bool,
 }
 
-/// The new-session page, under the strip's 36 points. `focus`
-/// puts the keyboard in the box.
-pub fn home(
+/// What Home shows besides its box.
+pub(crate) struct HomeFacts<'a> {
+    /// The window's height, for where the heading sits.
+    pub height: f32,
+    /// The mentions taken, as chips in the box.
+    pub mentions: &'a [Mention],
+    /// Where the session will run.
+    pub line: &'a mentions::Line,
+    /// The picker, while the box holds an `@` query.
+    pub picker: Option<mentions::PickerView<'a>>,
+    /// Why a mention or a start was refused.
+    pub notice: Option<&'a str>,
+}
+
+/// What the reader did on Home.
+// independent things a frame's keys and clicks can say, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HomeOut {
+    /// A message was sent from the box.
+    pub submitted: bool,
+    /// Escape in the box, not taken by the picker.
+    pub escaped: bool,
+    /// The box's text changed.
+    pub changed: bool,
+    /// Keys the picker and the chips took.
+    pub keys: mentions::Keys,
+    /// A row of the picker was clicked.
+    pub clicked: Option<usize>,
+    /// A press outside the picker and the box.
+    pub dismissed: bool,
+    /// The remove control of a chip.
+    pub remove: Option<usize>,
+    /// A word of the line under the box: change that part.
+    pub change: Option<Kind>,
+}
+
+/// The placeholder of Home's box.
+pub const PLACEHOLDER: &str = "Send a message. Type @ to add context";
+
+/// The new-session page, under the strip's 36 points: the heading, the
+/// box (the composer's field, with the taken mentions as chips before the
+/// text), the line that says where the session runs, and the picker.
+/// `focus` puts the keyboard in the box.
+pub(crate) fn home(
     ui: &mut Ui,
     styles: &Styles,
-    facts: &Facts,
+    facts: &HomeFacts,
     message: &mut TextFieldState,
     focus: &mut bool,
-) -> Out {
-    let mut out = Out::default();
+    marks: &mut Vec<Mark>,
+) -> HomeOut {
+    let mut out = HomeOut::default();
     let t = ui.theme();
     let background = t.background;
     // the old page measures from the window's top, where the bar is
@@ -109,17 +148,22 @@ pub fn home(
                 top: (top - height::STRIP).max(0.0),
                 bottom: 0.0,
             })
-            .gap(12.0);
+            .gap(space::S8);
         ui.container(Id::new("column"), &column, |ui| {
-            let heading = sized(styles.body, 24.0, None);
-            // the heading's 39-point line and the 8 points under it
+            let heading = TextStyle {
+                font: styles.fonts.bold,
+                size: Type::DISPLAY.size,
+                line_height: Type::DISPLAY.line,
+                ..styles.body
+            };
+            // the heading's text on the box's text edge, 16 above the box
             let gap = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(47.0))
+                .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges {
-                    left: 0.0,
-                    right: 0.0,
+                    left: space::S12,
+                    right: space::S12,
                     top: 0.0,
-                    bottom: 8.0,
+                    bottom: space::S8,
                 })
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("heading-box"), &gap, |ui| {
@@ -130,60 +174,86 @@ pub fn home(
                     false,
                 );
             });
-            let message_box = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(48.0))
-                .fill(background)
-                // the old box's ring while it has the keyboard: the muted
-                // ink at 0.55 opacity
-                .border(
-                    1.0,
-                    Paint::Indexed {
-                        index: ev_draw::color::PaletteIndex(ev_ui::slot::TEXT_DIM),
-                        alpha: 140,
-                    },
-                )
-                .radius(8.0)
-                .padding(Edges::xy(10.0, 0.0))
-                .align(Align::Start, Align::Center);
-            ui.group(
-                Id::new("message"),
-                Role::Group,
-                "New session message",
-                &message_box,
-                |ui| {
-                    if std::mem::take(focus) {
-                        ui.focus(Id::new("message-field"));
-                    }
-                    let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
-                    field.text = styles.body;
-                    field.placeholder = TextStyle {
-                        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-                        ..styles.body
-                    };
-                    field.padding = Edges::xy(0.0, 0.0);
-                    field.fill = None;
-                    field.border = None;
-                    // the box around it draws the ring
-                    // a ring of no ink: `None` would give the toolkit's own
-                    field.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
-                    field.radius = 0.0;
-                    let response = ui.text_field(
-                        Id::new("message-field"),
-                        message,
-                        "Send a message. Type @ to add context",
-                        &field,
-                    );
-                    out.submitted = response.submitted && !message.text().trim().is_empty();
-                    out.escaped = response.escaped;
-                },
-            );
-            if let Some(machine) = facts.machine {
-                let note = format!("Runs on {machine}");
-                ui.label(Id::new("runs-on"), &note, &styles.control_muted, false);
+            message_box(ui, styles, facts, message, focus, marks, &mut out);
+            if let Some(view) = &facts.picker {
+                let picked = mentions::picker(ui, styles, Id::new("message"), view);
+                out.clicked = picked.clicked;
+                out.dismissed = picked.dismissed;
+            }
+            out.change = mentions::line(ui, styles, facts.line);
+            if let Some(notice) = facts.notice {
+                let at = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::xy(space::S12, 0.0));
+                ui.container(Id::new("notice-box"), &at, |ui| {
+                    ui.label(Id::new("notice"), notice, &styles.error, true);
+                });
             }
         });
     });
     out
+}
+
+/// The box: the composer's field (its edge, radius, padding and caret),
+/// drawn by a row that holds the chips and then the text, so that the
+/// chips sit in the box. The row draws the field's edge, focused or not.
+fn message_box(
+    ui: &mut Ui,
+    styles: &Styles,
+    facts: &HomeFacts,
+    message: &mut TextFieldState,
+    focus: &mut bool,
+    marks: &mut Vec<Mark>,
+    out: &mut HomeOut,
+) {
+    let field = composer::field_style(ui);
+    let id = Id::new("message");
+    let full = Id::within(ui.scoped(id), Id::new("message-field"));
+    let edge = if ui.focused() == Some(full) {
+        field.focus_border
+    } else {
+        field.border
+    };
+    let mut style = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .radius(field.radius)
+        .padding(field.padding)
+        .align(Align::Start, Align::Start);
+    if let Some(fill) = field.fill {
+        style = style.fill(fill);
+    }
+    if let Some((width, paint)) = edge {
+        style = style.border(width, paint);
+    }
+    ui.group(id, Role::Group, "New session message", &style, |ui| {
+        out.remove = mentions::chips(ui, styles, facts.mentions, marks);
+        if std::mem::take(focus) {
+            ui.focus(Id::new("message-field"));
+        }
+        let at_start = message.selection() == (0, 0);
+        out.keys = mentions::keys(
+            ui,
+            full,
+            facts.picker.is_some(),
+            at_start,
+            !facts.mentions.is_empty(),
+        );
+        let mut inner = field;
+        inner.padding = Edges::all(0.0);
+        inner.fill = None;
+        inner.border = None;
+        inner.radius = 0.0;
+        // the row draws the edge: a ring of no ink, as `None` would give
+        // the toolkit's own
+        inner.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
+        // while the picker shows, Tab takes its row instead of moving focus
+        inner.wants_tabs = facts.picker.is_some();
+        let response = ui.text_field(Id::new("message-field"), message, PLACEHOLDER, &inner);
+        out.submitted = response.submitted && !message.text().trim().is_empty();
+        // Escape that closed the picker does not close the page
+        out.escaped = response.escaped && !out.keys.dismiss;
+        out.changed = response.changed;
+    });
 }
 
 /// The card: "Ready when you are", or the first-session words.
@@ -247,14 +317,14 @@ fn actions(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, out: &mut Out) {
         styles,
         None,
         Id::new("new-directory"),
-        Button::new(Kind::Primary, "New directory session"),
+        Button::new(ButtonKind::Primary, "New directory session"),
     );
     out.general = button(
         ui,
         styles,
         Some(marks),
         Id::new("start-general"),
-        Button::new(Kind::Ghost, "Start without a project").icon(Icon::Plus),
+        Button::new(ButtonKind::Ghost, "Start without a project").icon(Icon::Plus),
     );
 }
 

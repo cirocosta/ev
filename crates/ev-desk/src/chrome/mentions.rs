@@ -1,0 +1,341 @@
+//! What Home draws of its mentions (`crate::mention`): the chips inside
+//! the box, the line under it that says where the session will run, and
+//! the picker that floats under the box while it holds an `@` query.
+//!
+//! ```text
+//!  What would you like to do?
+//!  ┌──────────────────────────────────────────────┐
+//!  │ (Research ×) fix the flaky test @mach        │
+//!  └──────────────────────────────────────────────┘
+//!  ┌ alpha                              Machine ┐
+//!  │ beta                               Machine │
+//!  └────────────────────────────────────────────┘
+//!  Runs on alpha · Research · Own folder
+//! ```
+//!
+//! The keyboard stays in the box: Up and Down move the picker's row,
+//! Return and Tab take it, Escape closes the picker and keeps the text
+//! (`keys`). The row the keyboard is on is a fill, not a ring.
+
+use ev_draw::color::Paint;
+use ev_draw::text::TextStyle;
+use ev_host::{Event, Key, KeyState};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
+
+use crate::icons::{Icon, Mark};
+use crate::mention::{Entry, Kind, LOADING, Mention, NO_MATCH};
+use crate::theme::{Styles, Type, height, icon, radius, role, space};
+
+/// The picker's width: room for a project's name and what the row is.
+pub const PICKER_WIDTH: f32 = 360.0;
+
+/// The words of the line under the box, made when what they say
+/// changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    /// "Runs on alpha", or that no server answers.
+    pub machine: String,
+    /// The project's name, or "No project".
+    pub project: String,
+    /// The directory, or "Own folder" for a General session.
+    pub place: String,
+    /// The machine can be changed: there is more than one.
+    pub machines: bool,
+}
+
+/// What the picker shows.
+pub struct PickerView<'a> {
+    pub entries: &'a [Entry],
+    /// The row the keyboard is on.
+    pub at: usize,
+    /// A machine's projects are being asked for.
+    pub loading: bool,
+}
+
+/// What the keys asked of the picker and the chips in a frame.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keys {
+    /// Up and Down, summed.
+    pub moved: isize,
+    /// Return or Tab.
+    pub take: bool,
+    /// Escape.
+    pub dismiss: bool,
+    /// Backspace at the start of the box.
+    pub pop: bool,
+}
+
+/// Takes the keys of the box `field` (its full id) that belong to the
+/// picker (while `picking`) or to the chips (Backspace at the start, with
+/// `chips` taken), before the box sees them: a taken key neither sends
+/// nor moves focus. Escape is seen by the box all the same.
+pub fn keys(ui: &Ui, field: Id, picking: bool, at_start: bool, chips: bool) -> Keys {
+    let mut keys = Keys::default();
+    for e in ui.events() {
+        if e.consumed() || e.target != Some(field) {
+            continue;
+        }
+        let Event::Key(key) = &e.event else {
+            continue;
+        };
+        if key.state != KeyState::Down {
+            continue;
+        }
+        let m = key.modifiers;
+        if m.ctrl() || m.alt() || m.meta() || m.shift() {
+            continue;
+        }
+        match key.key {
+            Key::Up if picking => keys.moved -= 1,
+            Key::Down if picking => keys.moved += 1,
+            Key::Enter | Key::Tab if picking => keys.take = true,
+            Key::Escape if picking => keys.dismiss = true,
+            Key::Backspace if at_start && chips => keys.pop = true,
+            _ => continue,
+        }
+        e.consume();
+    }
+    keys
+}
+
+/// The chips of the taken mentions, inside the box before the text;
+/// returns the one whose remove control was clicked.
+pub fn chips(
+    ui: &mut Ui,
+    styles: &Styles,
+    mentions: &[Mention],
+    marks: &mut Vec<Mark>,
+) -> Option<usize> {
+    let mut removed = None;
+    let label = TextStyle {
+        paint: Paint::indexed(role::TEXT),
+        ..styles.small
+    };
+    for (at, mention) in mentions.iter().enumerate() {
+        // a pill: half its height for corners, the label 8 in from its
+        // left, the remove control flush on its right
+        let chip = Style::row()
+            .size(
+                Sizing::fit(0.0, PICKER_WIDTH / 2.0),
+                Sizing::Fixed(height::INLINE),
+            )
+            .padding(Edges {
+                left: space::S8,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .radius(height::INLINE / 2.0)
+            .fill(Paint::indexed(role::FILL_2))
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("chip").with(at as u64), &chip, |ui| {
+            ui.label_truncated(Id::new("l"), mention.label(), &label);
+            let x = Style::row()
+                .size(Sizing::Fixed(height::INLINE), Sizing::Fixed(height::INLINE))
+                .radius(height::INLINE / 2.0)
+                .align(Align::Center, Align::Center);
+            let r = ui.clickable(
+                Id::new("remove"),
+                Role::Button,
+                "Remove context",
+                &x,
+                |ui, _| {
+                    marks.push(Mark {
+                        id: ui.scoped(Id::new("i")),
+                        icon: Icon::X,
+                        size: icon::SMALL,
+                        slot: role::TEXT_2,
+                    });
+                    let glyph =
+                        Style::row().size(Sizing::Fixed(icon::SMALL), Sizing::Fixed(icon::SMALL));
+                    ui.container(Id::new("i"), &glyph, |_| {});
+                },
+            );
+            if r.clicked() {
+                removed = Some(at);
+            }
+        });
+        ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+    }
+    removed
+}
+
+/// The line under the box: where the session runs, its project and its
+/// directory, each a quiet control that opens the picker for its kind.
+/// Its text lands on the box's text edge: the row starts `S4` in and each
+/// control pads its label by `S8`.
+pub fn line(ui: &mut Ui, styles: &Styles, words: &Line) -> Option<Kind> {
+    let mut asked = None;
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+        .padding(Edges {
+            left: space::S4,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .align(Align::Start, Align::Center);
+    let dot = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.small
+    };
+    ui.container(Id::new("context"), &row, |ui| {
+        let parts = [
+            (
+                Kind::Machine,
+                "Change machine",
+                words.machine.as_str(),
+                words.machines,
+            ),
+            (
+                Kind::Project,
+                "Change project",
+                words.project.as_str(),
+                true,
+            ),
+            (
+                Kind::Directory,
+                "Change directory",
+                words.place.as_str(),
+                true,
+            ),
+        ];
+        for (n, (kind, name, text, live)) in parts.into_iter().enumerate() {
+            if n > 0 {
+                ui.label(Id::new("dot").with(n as u64), "\u{b7}", &dot, false);
+            }
+            let id = Id::new("part").with(n as u64);
+            if quiet(ui, styles, id, (name, text), live) {
+                asked = Some(kind);
+            }
+        }
+    });
+    asked
+}
+
+/// A word of the line: the second text tone, a `fill_1` under the pointer.
+/// `name` is what a screen reader says of the control.
+fn quiet(ui: &mut Ui, styles: &Styles, id: Id, (name, text): (&str, &str), live: bool) -> bool {
+    let node = ui.scoped(id);
+    let mut style = Style::row()
+        .size(Sizing::fit(0.0, PICKER_WIDTH), Sizing::Fixed(height::SMALL))
+        .padding(Edges::xy(space::S8, 0.0))
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Center);
+    if live && ui.hovered() == Some(node) {
+        style = style.fill(Paint::indexed(role::FILL_1));
+    }
+    let draw = |ui: &mut Ui| ui.label_truncated(Id::new("l"), text, &styles.small);
+    if live {
+        ui.control(id, Role::Button, name, &style, |ui, _| draw(ui))
+            .clicked()
+    } else {
+        ui.group(id, Role::None, text, &style, draw);
+        false
+    }
+}
+
+/// What a frame of the picker says.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PickerOut {
+    /// The row clicked.
+    pub clicked: Option<usize>,
+    /// A press outside it.
+    pub dismissed: bool,
+}
+
+/// The picker, floating under the node `under` (declared in this scope),
+/// its left edge on that node's.
+pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> PickerOut {
+    let mut out = PickerOut::default();
+    let float = Id::new("mention-picker");
+    // a press in the box moves the caret, and the query decides
+    if ui.pressed_outside(float) && ui.pressed_outside(under) {
+        out.dismissed = true;
+        return out;
+    }
+    let t = ui.theme();
+    let (raised, line) = (t.raised, t.border);
+    let panel = Style::column()
+        .size(Sizing::Fixed(PICKER_WIDTH), Sizing::FIT)
+        .fill(raised)
+        .border(1.0, line)
+        .radius(radius::FLOAT)
+        // optical: 6 inside a 12 surface keeps the rows' corners concentric
+        .padding(Edges::all(6.0));
+    let at = Anchor::Node {
+        id: under,
+        side: Side::Below,
+        align: Align::Start,
+        offset: ev_draw::geom::Point::new(0.0, space::S4),
+    };
+    let placed = ui.rect(float).is_some();
+    let name = TextStyle {
+        font: styles.fonts.regular,
+        size: Type::UI.size,
+        line_height: Type::UI.line,
+        paint: Paint::indexed(role::TEXT),
+        ..styles.body
+    };
+    let refused = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..name
+    };
+    ui.floating(float, at, &panel, |ui| {
+        for (n, entry) in view.entries.iter().enumerate() {
+            let mut style = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S8, 0.0))
+                .gap(space::S8)
+                .radius(radius::CONTROL)
+                .align(Align::Start, Align::Center);
+            if n == view.at {
+                // the keyboard's row: the fill the other menus show it with
+                style = style.fill(ui.theme().row_focus);
+            }
+            let text = if entry.refused.is_some() {
+                &refused
+            } else {
+                &name
+            };
+            let r = ui.clickable(
+                Id::new("row").with(n as u64),
+                Role::MenuItem,
+                &entry.label,
+                &style,
+                |ui, _| {
+                    let words = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("words"), &words, |ui| {
+                        ui.label_truncated(Id::new("l"), &entry.label, text);
+                    });
+                    ui.label(Id::new("d"), entry.detail, &styles.small, false);
+                },
+            );
+            if r.clicked() {
+                out.clicked = Some(n);
+            }
+        }
+        let note = if view.loading {
+            Some(LOADING)
+        } else if view.entries.is_empty() {
+            Some(NO_MATCH)
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            let style = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S8, 0.0))
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("note"), &style, |ui| {
+                ui.label_truncated(Id::new("l"), note, &styles.small);
+            });
+        }
+    });
+    if !placed {
+        ui.request_frame();
+    }
+    out
+}

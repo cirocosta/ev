@@ -118,6 +118,7 @@ mod sidebar_moved_row;
 mod slash;
 mod slash_chips;
 mod start;
+mod start_mentions;
 mod strip_overflow;
 mod strip_resize;
 mod table_cut;
