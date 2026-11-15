@@ -310,6 +310,8 @@ pub struct Composer {
     stopping: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
+    /// Focus this picker's button in the next frame.
+    pub focus_picker: Option<Which>,
     /// The revision of the field the records last saw.
     saved: u64,
     /// The node of the field in the last frame that declared it.
@@ -1607,7 +1609,14 @@ fn controls(
             model: &composer.now.0,
             effort: &composer.now.1,
         };
-        out.pick = picker::show(ui, styles, &mut composer.open, &facts, marks);
+        out.pick = picker::show(
+            ui,
+            styles,
+            &mut composer.open,
+            &mut composer.focus_picker,
+            &facts,
+            marks,
+        );
         ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
         // the status takes the room between the pickers and the buttons
         let status = Style::row()

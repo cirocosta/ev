@@ -166,6 +166,7 @@ pub fn show(
     ui: &mut Ui,
     styles: &Styles,
     open: &mut Option<Which>,
+    focus: &mut Option<Which>,
     facts: &Facts,
     marks: &mut Vec<Mark>,
 ) -> Out {
@@ -179,6 +180,10 @@ pub fn show(
             Which::Effort => facts.effort_label(),
         };
         trigger(ui, styles, open, which, label, marks);
+        if *focus == Some(which) {
+            *focus = None;
+            ui.focus(trigger_id(which));
+        }
         menu(ui, styles, open, which, facts, &mut out);
     }
     out

@@ -529,6 +529,14 @@ impl Desk {
         }
     }
 
+    /// Moves the keyboard to a picker's button under the box.
+    pub fn focus_picker(&mut self, which: crate::chrome::picker::Which) {
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.composer.focus_picker = Some(which);
+            self.again = true;
+        }
+    }
+
     /// Moves the keyboard to the feed.
     pub fn focus_feed(&mut self) {
         self.focus_feed = true;

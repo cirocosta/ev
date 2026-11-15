@@ -561,6 +561,10 @@ enum Pose {
     SlashTyped,
     /// The sidebar's search box focused, with a query in it.
     SidebarSearch,
+    /// The effort picker's button with the keyboard on it.
+    PickerEffort,
+    /// The model picker's button with the keyboard on it.
+    PickerModel,
     /// A terminal tab on the synthetic shell, in a state of its own.
     Terminal(Scene),
     /// The Plan line of a plan that is ready.
@@ -630,7 +634,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 116] = [
+const SHOTS: [Shot; 119] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -880,6 +884,24 @@ const SHOTS: [Shot; 116] = [
         "129-sidebar-search-focus-light",
         MESSAGES,
         false,
+        Pose::SidebarSearch,
+    ),
+    shot(
+        "124-picker-effort-focus-light",
+        MESSAGES,
+        false,
+        Pose::PickerEffort,
+    ),
+    shot(
+        "125-picker-model-focus-dark",
+        MESSAGES,
+        true,
+        Pose::PickerModel,
+    ),
+    shot(
+        "126-sidebar-search-focus-dark",
+        MESSAGES,
+        true,
         Pose::SidebarSearch,
     ),
 ];
@@ -1532,6 +1554,8 @@ impl Auto {
                     ),
                 ]);
             }
+            Pose::PickerEffort => desk.focus_picker(crate::chrome::picker::Which::Effort),
+            Pose::PickerModel => desk.focus_picker(crate::chrome::picker::Which::Model),
             Pose::SidebarSearch => {
                 desk.filters.field.set_text("mul");
                 desk.filters.focus = true;
