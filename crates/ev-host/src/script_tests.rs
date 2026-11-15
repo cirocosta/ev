@@ -1,7 +1,7 @@
 use std::thread;
 
 use super::*;
-use crate::event::{FrameKind, Pointer, PointerKind};
+use crate::event::{Pointer, PointerKind};
 use crate::keys::Modifiers;
 use crate::types::Rect;
 
@@ -639,9 +639,4 @@ fn sync_and_lead_are_recorded() {
         script.window(two).expect("open").frame_lead(),
         Some(Duration::from_millis(2))
     );
-}
-
-#[test]
-fn frame_kinds_are_comparable() {
-    assert_ne!(FrameKind::Clock, FrameKind::Immediate);
 }
