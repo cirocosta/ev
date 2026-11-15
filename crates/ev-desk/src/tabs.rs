@@ -18,7 +18,7 @@ use ev_live::SessionKey;
 /// The most tabs open at once.
 pub const MAX_TABS: usize = 12;
 /// How many closed tabs "Reopen Closed Tab" remembers.
-pub const REOPEN: usize = 20;
+pub const REOPEN: usize = 12;
 
 /// One open tab.
 pub struct Tab<T> {
