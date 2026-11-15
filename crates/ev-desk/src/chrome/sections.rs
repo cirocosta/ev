@@ -17,6 +17,7 @@ use ev_live::{Hub, SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::controls::{Button, Kind, button_styled};
 use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
 use crate::theme::slots;
@@ -1167,25 +1168,12 @@ fn goal(
     ui.label(Id::new("objective"), &goal.objective, &look.text, true);
 }
 
-/// A goal's button: 22 high, 12 points, muted; faint and inert while a
-/// change of the goal is on its way (the old viewer has no look for that).
+/// A goal's button, on the button component: Ghost, so that three of
+/// them in a row stay quiet; disabled while a change of the goal is on its
+/// way.
 fn action(ui: &mut Ui, look: &Look, id: &'static str, label: &str, enabled: bool) -> bool {
-    let style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(22.0))
-        .padding(Edges::xy(8.0, 0.0))
-        .radius(5.0)
-        .align(Align::Center, Align::Center);
-    if !enabled {
-        let faint = ink(&look.small, slots::FAINT);
-        ui.group(Id::new(id), Role::Button, label, &style, |ui| {
-            ui.label(Id::new("l"), label, &faint, false);
-        });
-        return false;
-    }
-    ui.clickable(Id::new(id), Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &look.small, false);
-    })
-    .clicked()
+    let spec = Button::new(Kind::Ghost, label).enabled(enabled);
+    button_styled(ui, look.button, None, Id::new(id), spec, None)
 }
 
 /// The plan: its title and progress, its goal, and its steps.

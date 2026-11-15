@@ -321,6 +321,19 @@ pub fn button(
 pub fn button_as(
     ui: &mut Ui,
     styles: &Styles,
+    marks: Option<&mut Vec<Mark>>,
+    id: Id,
+    spec: Button<'_>,
+    shown: Option<State>,
+) -> bool {
+    button_styled(ui, styles.row_title_new, marks, id, spec, shown)
+}
+
+/// [`button_as`] for a caller that holds the label's text style (the
+/// `ui` role at weight 500) and not the window's [`Styles`].
+pub fn button_styled(
+    ui: &mut Ui,
+    label: TextStyle,
     mut marks: Option<&mut Vec<Mark>>,
     id: Id,
     spec: Button<'_>,
@@ -352,7 +365,7 @@ pub fn button_as(
     let text = TextStyle {
         paint: Paint::indexed(look.ink),
         line_height: Type::UI.line,
-        ..styles.row_title_new
+        ..label
     };
     let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
     let mut body = |ui: &mut Ui| {
