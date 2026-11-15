@@ -320,7 +320,7 @@ impl Desk {
     }
 
     /// Puts the file's tab on screen.
-    pub(crate) fn show_file(&mut self, serial: u64) {
+    pub fn show_file(&mut self, serial: u64) {
         let Some(session) = self.file_tabs.get(serial).map(|t| t.session.clone()) else {
             return;
         };

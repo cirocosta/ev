@@ -1082,6 +1082,16 @@ impl Rig {
         )
     }
 
+    /// Like `with_records`, with shells from `source`.
+    pub fn with_records_and_terminals(
+        journal: &str,
+        dir: &std::path::Path,
+        source: Arc<dyn ev_live::TerminalSource>,
+    ) -> (Rig, Bus) {
+        TERMINALS.with(|cell| *cell.borrow_mut() = Some(source));
+        Self::with_records(journal, dir)
+    }
+
     /// Like `with_bus`, with shells from `source`.
     pub fn with_bus_and_terminals(
         journal: &str,
