@@ -54,8 +54,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.touch();
         }
         self.absorb();
-        self.sweep_step();
         if !self.dirty {
+            self.sweep_step();
             return self.last.clone();
         }
         let mut started = None;
@@ -75,7 +75,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let (visible, placeholders, unready) = self.survey();
         self.schedule(0);
         self.warm_dirty = false;
+        // the sweep judges chunks against the window of this layout: after a
+        // snapshot that moved rows, the window of the last one is off by
+        // as many rows as moved
         self.plan_sweep();
+        self.sweep_step();
         #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
         let layout = SurfaceLayout {
             needs_frame: unready > 0,

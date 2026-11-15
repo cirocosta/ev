@@ -124,6 +124,74 @@ fn the_retention_sweep_keeps_its_place_when_a_snapshot_arrives_every_frame() {
     );
 }
 
+/// The sweep's position is a chunk and the rows before it. Rows inserted
+/// or deleted before it move that prefix by far more than the retention
+/// window; if the prefix were not repaired the sweep would judge chunks
+/// against a window in the wrong place, letting go of the rows in view
+/// and keeping the distant ones.
+#[test]
+fn the_retention_sweep_survives_insertions_and_deletions_before_its_cursor() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let mut list = rows(30_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    // distant rows are prepared, then the reader goes to the tail
+    for id in (1..=6000u64).step_by(100) {
+        jump(&mut rig, &mut surface, &pool, id);
+    }
+    let walked = surface.stats().chunks_retained;
+    assert!(walked > 800, "{walked} chunks retained in the walk");
+    surface.scroll_to(Anchor::Tail);
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    // the sweep runs on, and gets past the 16th index chunk
+    for _ in 0..6 {
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    for n in 0..240u64 {
+        // rows come and go far above the reader, then the tail updates:
+        // two snapshots a frame
+        let (next, changes) = match n % 3 {
+            0 => insert(
+                &list,
+                100,
+                (0..1500).map(|k| row(200_000 + n * 2000 + k, 0)).collect(),
+            ),
+            1 => remove(&list, 40..1040),
+            _ => grow(&list, list.len() - 1, 1),
+        };
+        list = next.clone();
+        surface.set_rows(next, &changes);
+        let (next, changes) = grow(&list, list.len() - 1, 1);
+        list = next.clone();
+        surface.set_rows(next, &changes);
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    let retained = surface.stats().chunks_retained;
+    assert!(retained < 400, "retained {retained} of {walked} chunks");
+    // the viewport was warmed once and kept: no row in view was built
+    // twice for one revision
+    let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
+    assert_eq!((layout.placeholders, layout.needs_frame), (0, false));
+    let in_view: Vec<(u64, u32)> = layout
+        .rows_in_view
+        .clone()
+        .filter_map(|i| list.0.get(i).map(|r| (r.id, r.rev)))
+        .collect();
+    assert!(in_view.len() >= 3, "{} rows in view", in_view.len());
+    let log = rig.prepare.log.lock().unwrap();
+    for (id, rev) in in_view {
+        let built = log.iter().filter(|e| e.0 == id && e.1 == rev).count();
+        assert!(
+            built <= 1,
+            "row {id} revision {rev} was built {built} times"
+        );
+    }
+}
+
 #[test]
 fn arena_ranges_are_released_with_the_chunks() {
     let mut rig = Rig::new();
