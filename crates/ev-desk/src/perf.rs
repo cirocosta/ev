@@ -67,7 +67,8 @@ pub const CASES: &[Case] = &[
         "desk.archives_10k_scroll",
         ARCHIVES_BUDGET,
         archives_10k_scroll,
-    ),
+    )
+    .zero_alloc(),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -1266,7 +1267,8 @@ fn draft_scroll_10k(run: &mut Run) {
 /// microseconds. Measured with the null presenter on an M4 Pro, on a
 /// host whose load was 17 to 24 (the gauge warns above 6): p50 32 to 96
 /// µs and p95 132 to 184 µs over 5 and 9 rounds, 217 kilo-instructions a
-/// frame, no allocation but a stray 2 in the worst frame of one run. The
+/// frame, no allocation (a stray 2 once came from the sidebar settling
+/// after the listing, which the case now waits out). The
 /// budget is about twice the slowest p95 seen, so a quiet host passes
 /// with room and a frame that reads the records pays for it. The old
 /// viewer's case for the same list had a budget of 8,333 µs. It is never
@@ -1357,6 +1359,20 @@ fn archives_10k_scroll(run: &mut Run) {
         bench.desk().open_archives();
         bench.nudge();
         bench.settle(&mut |d| d.archive_records() == Some(10_000) && d.archive_ready());
+        // the hub answers the sidebar's filter after the listing: its rows
+        // and totals settle in frames of their own, and a sample must not
+        // be one of them (the allocation trap found those, at the
+        // sidebar's `title_line` and `thousands`, never the page)
+        let mut held = (0, 0);
+        bench.settle(&mut |d| {
+            let generation = d.sidebar().snapshot().generation;
+            held = if held.0 == generation {
+                (generation, held.1 + 1)
+            } else {
+                (generation, 0)
+            };
+            held.1 >= 3
+        });
         // walk the path once so that every row on it is prepared
         for _ in 0..STEPS {
             bench.desk().archive_scroll(40.0);
