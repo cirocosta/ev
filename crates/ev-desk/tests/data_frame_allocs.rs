@@ -23,7 +23,7 @@ const TURNS: usize = 12;
 /// The most allocations the frames of one taken-in turn may make, over
 /// the measured turns. It stood at 56 when the test was written; lower
 /// it as allocations go, never raise it to make a change pass.
-const BOUND: u64 = 56;
+const BOUND: u64 = 40;
 
 thread_local! {
     /// The backtraces of the allocations, when `EV_ALLOC_SITES` is set.

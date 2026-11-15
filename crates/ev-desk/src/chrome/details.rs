@@ -13,12 +13,13 @@
 //! section header, the title) starts 8 points to the left of its text,
 //! which is the old viewer's negative margin.
 
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_live::status::Tone;
-use ev_live::{SessionKey, SessionSnap};
+use ev_live::{SessionFacts, SessionKey, SessionSnap};
 use ev_protocol::Time;
 use ev_ui::{
     Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
@@ -218,6 +219,8 @@ struct Key {
     turns: u32,
     input: i64,
     output: i64,
+    /// What the turns cost, as the bits of the reported figure.
+    cost: u64,
     /// Running, closed, an approval, a question: one bit each.
     flags: u8,
     status: u8,
@@ -229,6 +232,8 @@ struct Key {
 #[derive(Default)]
 struct Texts {
     key: Option<Key>,
+    /// The facts the parts of the text were built from.
+    facts: Option<Arc<SessionFacts>>,
     tone: Option<Tone>,
     word: &'static str,
     detail: String,
@@ -260,6 +265,7 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
         turns: snap.totals.turns,
         input: snap.totals.input_tokens,
         output: snap.totals.output_tokens,
+        cost: snap.totals.cost_usd.map_or(0, f64::to_bits),
         flags: u8::from(running)
             | u8::from(snap.closed) << 1
             | u8::from(snap.approval.is_some()) << 2
@@ -289,24 +295,47 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
     }
 }
 
+/// A count of tokens in the fewest characters, written where it is
+/// shown: `840`, `12.5k`, `2.0M`.
+struct Tokens(i64);
+
+impl fmt::Display for Tokens {
+    #[allow(clippy::cast_precision_loss)] // one decimal of a count
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ..1000 => write!(out, "{}", self.0),
+            1000..1_000_000 => write!(out, "{:.1}k", self.0 as f64 / 1e3),
+            _ => write!(out, "{:.1}M", self.0 as f64 / 1e6),
+        }
+    }
+}
+
 /// Tokens in the fewest characters: `840`, `12.5k`, `2.0M`.
-#[allow(clippy::cast_precision_loss)] // one decimal of a count
 pub fn tokens(count: i64) -> String {
-    match count {
-        ..1000 => count.to_string(),
-        1000..1_000_000 => format!("{:.1}k", count as f64 / 1e3),
-        _ => format!("{:.1}M", count as f64 / 1e6),
+    Tokens(count).to_string()
+}
+
+/// A cost worth showing: reported and not zero.
+fn shows_cost(usd: f64) -> bool {
+    !(usd.is_nan() || usd <= 0.0)
+}
+
+/// A cost as `$0.0042` or `$1.27`.
+struct Cost(f64);
+
+impl fmt::Display for Cost {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            x if x < 0.0001 => out.write_str("<$0.0001"),
+            x if x < 1.0 => write!(out, "${x:.4}"),
+            x => write!(out, "${x:.2}"),
+        }
     }
 }
 
 /// A provider-reported cost: `$0.0042`, `$1.27`; none when unreported.
 pub fn cost(usd: f64) -> Option<String> {
-    match usd {
-        x if x.is_nan() || x <= 0.0 => None,
-        x if x < 0.0001 => Some("<$0.0001".into()),
-        x if x < 1.0 => Some(format!("${x:.4}")),
-        x => Some(format!("${x:.2}")),
-    }
+    shows_cost(usd).then(|| Cost(usd).to_string())
 }
 
 /// A path under the home directory, written from `~`.
@@ -346,57 +375,109 @@ fn directory(snap: &SessionSnap, listed: &str) -> String {
 }
 
 impl Texts {
-    /// Builds the text again when what it reads changed.
+    /// Builds the text again when what it reads changed, and of that
+    /// text only the parts whose own source changed: a session that
+    /// streams replaces its facts every turn, but its permissions, its
+    /// directory and its start do not change with them.
     fn update(&mut self, snap: &SessionSnap, id: &str, listed: &Arc<str>, now: Time) {
         let key = key_of(snap, listed, now);
         if self.key == Some(key) {
             return;
         }
-        self.key = Some(key);
-        let status = snap.state_line(now);
-        self.tone = Some(status.tone);
-        self.word = status.word;
-        self.detail = status.detail;
-        self.cwd = directory(snap, listed);
-        self.workspace = tilde(&self.cwd);
+        let before = self.key.replace(key);
+        // the facts the parts below were built from, kept alive so that
+        // their address cannot name another allocation
+        let old = self.facts.replace(Arc::clone(&snap.facts));
         let facts = &*snap.facts;
-        self.settings = [&*facts.provider, &*snap.model, &*snap.effort]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        // an empty provider is codex, as the old inspector shows it
-        if facts.provider.is_empty() && !self.settings.is_empty() {
-            self.settings.insert_str(0, "codex ");
+        let first = before.is_none();
+        let (was, old) = (before.unwrap_or_default(), old.as_deref());
+        let changed =
+            |part: fn(&SessionFacts, &SessionFacts) -> bool| old.is_none_or(|old| part(old, facts));
+
+        if first
+            || was.facts != key.facts
+            || was.activity != key.activity
+            || was.flags != key.flags
+            || was.status != key.status
+            || was.tick != key.tick
+        {
+            let status = snap.state_line(now);
+            self.tone = Some(status.tone);
+            self.word = status.word;
+            self.detail = status.detail;
         }
-        self.permissions = format!("Permissions: {}", facts.permissions);
-        let short: String = id.chars().take(12).collect();
-        self.started = match facts.created {
-            Some(created) => format!(
-                "Started {} \u{b7} ",
-                crate::zone::local(created, "%b %-d, %H:%M")
-            ),
-            None => String::new(),
-        };
-        self.id = short;
-        let totals = &snap.totals;
-        self.usage.clear();
-        if totals.turns > 0 {
-            self.usage = format!(
-                "{} {} \u{b7} {} in \u{b7} {} out",
-                totals.turns,
-                if totals.turns == 1 { "turn" } else { "turns" },
-                tokens(totals.input_tokens),
-                tokens(totals.output_tokens),
-            );
-            if let Some(cost) = totals.cost_usd.and_then(cost) {
-                self.usage.push_str(" \u{b7} ");
-                self.usage.push_str(&cost);
+        // the fallback to the rows' setup is read while the facts have no
+        // directory, so a key change tries again then
+        if first
+            || was.listed != key.listed
+            || self.cwd.is_empty()
+            || changed(|o, n| o.cwd != n.cwd || o.pod_workspace != n.pod_workspace)
+        {
+            self.cwd = directory(snap, listed);
+            self.workspace = tilde(&self.cwd);
+        }
+        if first
+            || was.model != key.model
+            || was.effort != key.effort
+            || changed(|o, n| o.provider != n.provider)
+        {
+            self.settings = [&*facts.provider, &*snap.model, &*snap.effort]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            // an empty provider is codex, as the old inspector shows it
+            if facts.provider.is_empty() && !self.settings.is_empty() {
+                self.settings.insert_str(0, "codex ");
             }
         }
-        self.companion.clear();
-        if let Some(usage) = &facts.companion_usage {
-            companion_lines(usage, &mut self.companion);
+        if changed(|o, n| o.permissions != n.permissions) {
+            self.permissions.clear();
+            self.permissions.push_str("Permissions: ");
+            self.permissions.push_str(&facts.permissions);
+        }
+        if first || changed(|o, n| o.created != n.created) {
+            self.started = match facts.created {
+                Some(created) => format!(
+                    "Started {} \u{b7} ",
+                    crate::zone::local(created, "%b %-d, %H:%M")
+                ),
+                None => String::new(),
+            };
+        }
+        if first {
+            self.id = id.chars().take(12).collect();
+        }
+        if first
+            || was.turns != key.turns
+            || was.input != key.input
+            || was.output != key.output
+            || was.cost != key.cost
+        {
+            self.usage.clear();
+            let totals = &snap.totals;
+            if totals.turns > 0 {
+                use std::fmt::Write;
+                // the buffer keeps its room: a turn that ends is text,
+                // not a new string
+                let _ = write!(
+                    self.usage,
+                    "{} {} \u{b7} {} in \u{b7} {} out",
+                    totals.turns,
+                    if totals.turns == 1 { "turn" } else { "turns" },
+                    Tokens(totals.input_tokens),
+                    Tokens(totals.output_tokens),
+                );
+                if let Some(usd) = totals.cost_usd.filter(|usd| shows_cost(*usd)) {
+                    let _ = write!(self.usage, " \u{b7} {}", Cost(usd));
+                }
+            }
+        }
+        if changed(|o, n| o.companion_usage != n.companion_usage) {
+            self.companion.clear();
+            if let Some(usage) = &facts.companion_usage {
+                companion_lines(usage, &mut self.companion);
+            }
         }
     }
 }
