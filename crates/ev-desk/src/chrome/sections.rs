@@ -744,9 +744,16 @@ pub(super) fn show(
         .goal
         .as_ref()
         .filter(|g| g.status != ev_protocol::GOAL_CLEARED && !g.objective.trim().is_empty());
-    section(ui, look, marks, closed, "Goal", "", |ui, _| {
-        goal(ui, look, rows, edit, snap, explicit, change, out);
-    });
+    if explicit.is_none() && snap.description().is_none() && !edit.is(Field::Description) {
+        // nothing to say: one faint line, with the way to say it
+        empty_line(ui, look, "No goal", "Set a goal", || {
+            edit.start(Field::Description, "");
+        });
+    } else {
+        section(ui, look, marks, closed, "Goal", "", |ui, _| {
+            goal(ui, look, rows, edit, snap, explicit, change, out);
+        });
+    }
     if let Some(label) = facts
         .label
         .as_ref()
@@ -1178,6 +1185,24 @@ fn goal(
 /// A goal's button, on the button component: Ghost, so that three of
 /// them in a row stay quiet; disabled while a change of the goal is on its
 /// way.
+/// A section with nothing in it: its words in the faint ink and its action
+/// as a ghost button on the same line.
+fn empty_line(ui: &mut Ui, look: &Look, text: &str, label: &str, on: impl FnOnce()) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(24.0))
+        .padding(Edges::xy(8.0, 0.0))
+        .align(Align::Start, Align::Center);
+    let mut clicked = false;
+    ui.container(Id::new("empty-line"), &row, |ui| {
+        ui.label(Id::new("none"), text, &ink(&look.text, slots::FAINT), false);
+        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+        clicked = action(ui, look, "set", label, true, false);
+    });
+    if clicked {
+        on();
+    }
+}
+
 fn action(
     ui: &mut Ui,
     look: &Look,
