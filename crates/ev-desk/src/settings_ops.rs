@@ -112,6 +112,8 @@ impl Desk {
     pub(crate) fn pose_settings_key_late(&mut self, shot: crate::auto::KeyShot) {
         use crate::auto::KeyShot;
         let state = &mut self.settings.providers;
+        // the key row and its controls are below the fold
+        state.scroll_to = Some(100_000.0);
         match shot {
             KeyShot::Pending => state.busy = true,
             KeyShot::Saved => crate::settings::providers::KEY_SAVED.clone_into(&mut state.status),
@@ -185,6 +187,7 @@ impl Desk {
             self.settings.shortcuts.show(self.keys.keymap());
         }
         let tab = self.settings.tab;
+        let scroll_to = self.settings.providers.scroll_to.take();
         if matches!(tab, Tab::Providers | Tab::Defaults)
             && self.settings.providers.needs_load()
             && let Some(machine) = self.settings_machine()
@@ -208,6 +211,7 @@ impl Desk {
             tab,
             &mut page,
             settings::Parts {
+                scroll_to,
                 top: |ui: &mut Ui, page: &mut Page| {
                     if page.state.general.confirming {
                         page.banner = general::banner(

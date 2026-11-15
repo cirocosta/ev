@@ -150,6 +150,9 @@ pub struct Parts<T, B, F> {
     pub body: B,
     /// The footer, above the window's bottom edge.
     pub footer: F,
+    /// Scrolls the body to this offset once (clamped to the content): a
+    /// pose that must show a part of the page below the fold.
+    pub scroll_to: Option<f32>,
 }
 
 /// The page: the navigation and, beside it, the title of `tab`, its
@@ -200,7 +203,11 @@ where
             ui.spacer(Sizing::GROW, Sizing::Fixed(24.0));
             column(ui, "settings-top", 0.0, |ui| (parts.top)(ui, cx));
             let scroll = Style::column().size(Sizing::GROW, Sizing::GROW);
-            ui.scroll(Id::new("settings-scroll").with(tab as u64), &scroll, |ui| {
+            let scroll_id = Id::new("settings-scroll").with(tab as u64);
+            if let Some(offset) = parts.scroll_to {
+                ui.set_scroll_offset(scroll_id, offset);
+            }
+            ui.scroll(scroll_id, &scroll, |ui| {
                 column(ui, "settings-body", 16.0, |ui| (parts.body)(ui, cx));
                 ui.spacer(Sizing::GROW, Sizing::Fixed(32.0));
             });

@@ -138,6 +138,8 @@ pub struct Providers {
     /// its first edit: the key is dropped when another connection takes
     /// the selection, and a key goes only to this one.
     pub key_for: Option<String>,
+    /// The next frame scrolls the page to this offset (a pose).
+    pub scroll_to: Option<f32>,
     /// The next frame puts the keyboard in the key field.
     pub focus_key: bool,
     /// Each role's fields: model, effort, budget, voice.
