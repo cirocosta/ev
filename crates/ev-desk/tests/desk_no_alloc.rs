@@ -95,15 +95,12 @@ fn a_steady_frame_allocates_nothing() {
     );
 }
 
-// Known to fail about once in a few hundred runs, more under load, and
-// it is not the window's own code: the first allocation of the failing
-// frame is the arena's free list growing its `nodes` vector
-// (`FreeList::insert`, from `collect` in `render`, ev-draw/src/arena.rs)
-// when the chunks that the frame released fragment it past the largest
-// count it has had. Which chunks are released in which frame follows
-// how many rows the surface prepared before its time budget ended,
-// which load moves. The fix is to reserve the list's nodes when a block
-// opens, in ev-draw; the test is left as it is until that lands.
+// This test failed about once in thirty runs until the arena kept room
+// for its free list (ev-draw/src/arena.rs, `FreeList::reserve`): the
+// frame that released chunks could fragment the list past the largest
+// count it had had, and grow it. Which chunks a frame releases follows
+// how many rows the surface prepared before its time budget ended, which
+// load moves; a failure here is that allocation back, or another like it.
 #[test]
 fn a_scroll_frame_allocates_nothing() {
     let mut rig = rig();
