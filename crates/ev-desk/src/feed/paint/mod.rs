@@ -43,6 +43,7 @@ pub mod shell;
 pub mod text;
 pub mod tool;
 pub mod turn;
+pub mod visual;
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -176,7 +177,7 @@ pub struct Canvas<'a, 'b> {
     pub st: Styles,
     shapes: &'a ShapeCache,
     /// Where the pictures come from, and the session they belong to.
-    pub pictures: &'a Pictures,
+    pub pictures: &'a Arc<Pictures>,
     pub session: &'a SessionKey,
     pub cx: &'a mut PrepareCx<'b>,
     pub row: &'a FeedRow,
@@ -405,7 +406,7 @@ impl Prepare for FeedPrepare {
         match row.body() {
             RowBody::Turn(_) => turn::ESTIMATE_TURN,
             RowBody::TurnEnd(end) => turn::estimate_end(end, w),
-            RowBody::Text(block) => text::estimate(st, row, block, w),
+            RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
             RowBody::Tool(_) | RowBody::Child(_) => LINE + 2.0,
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),
             RowBody::Diff(chunk) => detail::estimate_diff(chunk),

@@ -99,6 +99,22 @@ impl FeedTab {
             .collect()
     }
 
+    /// Scrolls the wide diagram at `index` sideways by `by` points (the
+    /// painter clamps the position to the diagram).
+    pub fn pan(&mut self, index: usize, by: f32) {
+        let Some(row) = self.list.rows().get(index) else {
+            return;
+        };
+        let id = row.id.0;
+        let mut pans = (**self.list.pans()).clone();
+        let now = pans.get(&id).copied().unwrap_or(0.0);
+        pans.insert(id, (now + by).max(0.0));
+        self.list = self.list.with_pans(std::sync::Arc::new(pans));
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &[one(index)]);
+    }
+
     /// Switches the diagram at `index` between its drawing and its source.
     pub fn toggle_source(&mut self, index: usize) {
         let Some(row) = self.list.rows().get(index) else {

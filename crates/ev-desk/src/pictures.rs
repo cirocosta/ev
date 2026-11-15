@@ -29,7 +29,8 @@ use std::time::Duration;
 
 use ev_draw::image::{ImageKey, ImageStore, Pixels};
 use ev_live::{RequestError, SessionKey};
-use ev_raster::{Raster, decode};
+use ev_raster::diagram::{self, Colors, Diagram, Themed};
+use ev_raster::{Raster, decode, svg};
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 
@@ -80,6 +81,25 @@ pub struct Pictures {
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
     dark: AtomicBool,
+    /// The diagrams laid out so far, by the key of their source.
+    layouts: Arc<Mutex<Layouts>>,
+    /// A laid-out diagram in the colors of one theme (`true`: dark).
+    themed: Mutex<FxHashMap<(ImageKey, bool), Arc<Themed>>>,
+}
+
+/// The diagrams laid out so far, by the key of their source.
+type Layouts = FxHashMap<ImageKey, Result<Arc<Diagram>, String>>;
+
+/// Where the layout of a diagram stands.
+#[derive(Clone)]
+pub enum Layout {
+    /// A worker lays it out; the row guesses its height and paints again
+    /// when it is done.
+    Pending,
+    /// Laid out: its size and scene are known.
+    Ready(Arc<Diagram>),
+    /// It does not parse: the words of `ev-mermaid`, with the line.
+    Failed(String),
 }
 
 impl Pictures {
@@ -90,6 +110,8 @@ impl Pictures {
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             dark: AtomicBool::new(true),
+            layouts: Arc::default(),
+            themed: Mutex::new(FxHashMap::default()),
         }
     }
 
@@ -163,6 +185,119 @@ impl Pictures {
                 ctx.set_size(w, h);
             })?;
             pixels_of(raster)
+        });
+        key
+    }
+
+    /// Starts laying out the Mermaid `source` unless it is known, and
+    /// says where it stands. The key names the layout; a row whose layout
+    /// is pending notes it with [`Pictures::note`].
+    pub fn layout(&self, source: &str) -> (ImageKey, Layout) {
+        use ev_draw::image::ImageState;
+        let key = ImageKey::of(source.as_bytes()).derive(&[3]);
+        let (text, table) = (source.to_owned(), Arc::clone(&self.layouts));
+        self.store.request(key, move |_| {
+            let made = diagram::layout(&text).map(Arc::new);
+            let status = made.as_ref().map(|_| ()).map_err(Clone::clone);
+            table.lock().insert(key, made);
+            status?;
+            // the store holds pixels for a key: this stands for the layout
+            Pixels::from_straight(1, 1, vec![0; 4])
+        });
+        let state = match self.store.get(key) {
+            ImageState::Ready(_) => match self.layouts.lock().get(&key) {
+                Some(Ok(diagram)) => Layout::Ready(Arc::clone(diagram)),
+                Some(Err(reason)) => Layout::Failed(reason.clone()),
+                // evicted and being laid out again
+                None => Layout::Pending,
+            },
+            ImageState::Failed(reason) => Layout::Failed(reason.to_string()),
+            ImageState::Pending { .. } => Layout::Pending,
+        };
+        if matches!(state, Layout::Pending) {
+            self.store.watch(key);
+        }
+        (key, state)
+    }
+
+    /// The size of the Mermaid `source` in diagram units, when it is laid
+    /// out already: for an estimate, which starts nothing.
+    pub fn laid_out_size(&self, source: &str) -> Option<(f32, f32)> {
+        let key = ImageKey::of(source.as_bytes()).derive(&[3]);
+        match self.layouts.lock().get(&key) {
+            Some(Ok(diagram)) => Some(diagram.size()),
+            _ => None,
+        }
+    }
+
+    /// The diagram `key` laid out, in the colors of `dark`.
+    pub fn themed(&self, key: ImageKey, dark: bool) -> Result<Arc<Themed>, String> {
+        let diagram = match self.layouts.lock().get(&key) {
+            Some(Ok(diagram)) => Arc::clone(diagram),
+            Some(Err(reason)) => return Err(reason.clone()),
+            None => return Err("the diagram is not laid out".to_owned()),
+        };
+        Ok(Arc::clone(
+            self.themed.lock().entry((key, dark)).or_insert_with(|| {
+                diagram.themed(if dark {
+                    Colors::dark()
+                } else {
+                    Colors::light()
+                })
+            }),
+        ))
+    }
+
+    /// The key of tile (`col`, `row`) of the diagram `layout` in a theme
+    /// at `per_unit` device pixels to a diagram unit.
+    pub fn tile_key(
+        layout: ImageKey,
+        dark: bool,
+        per_unit: f32,
+        (col, row): (u32, u32),
+    ) -> ImageKey {
+        let colors = if dark {
+            Colors::dark()
+        } else {
+            Colors::light()
+        };
+        layout.derive(&[
+            colors.id(),
+            u64::from(per_unit.to_bits()),
+            u64::from(col),
+            u64::from(row),
+        ])
+    }
+
+    /// Declares a tile of a diagram: it rasterizes when a frame nears it,
+    /// not before (`register`, not `request`).
+    pub fn register_tile(
+        self: &Arc<Self>,
+        layout: ImageKey,
+        key: ImageKey,
+        dark: bool,
+        per_unit: f32,
+        at: (u32, u32, u32, u32),
+    ) {
+        let pictures = Arc::clone(self);
+        let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
+        self.store.register(key, Some((at.2, at.3)), move |_| {
+            let themed = pictures.themed(layout, dark)?;
+            pixels_of(themed.tile(per_unit, col, row)?)
+        });
+    }
+
+    /// Declares the raster of the SVG `source` at `size` pixels, loaded
+    /// now. The key holds the size, so a scale or a column that changes
+    /// it makes a new picture and the old one stays until the new is
+    /// ready.
+    pub fn request_svg(&self, source: &str, size: (u32, u32)) -> ImageKey {
+        let key =
+            ImageKey::of(source.as_bytes()).derive(&[4, u64::from(size.0), u64::from(size.1)]);
+        let text = source.to_owned();
+        self.store.register(key, Some(size), move |_| {
+            let picture = svg::prepare(&text)?;
+            pixels_of(picture.render(size.0, size.1)?)
         });
         key
     }

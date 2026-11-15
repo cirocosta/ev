@@ -1,0 +1,316 @@
+//! Diagrams and pictures in an answer: a closed `mermaid` fence and a
+//! closed `svg` fence, each on a panel with a label (`mermaid`, `svg`) and
+//! a switch to the fence's text. **Source** shows the text and
+//! **Diagram** brings the drawing back.
+//!
+//! **Mermaid.** A worker lays the diagram out the first time a row asks
+//! (the row guesses a height and paints again when the layout lands).
+//! The drawing is tiles in the colors of the theme on screen: a theme
+//! switch rasterizes the tiles again and the other theme's tiles stay
+//! until the new ones are ready. A diagram wider than the column is
+//! scaled down to no less than 75 percent; past that, the panel clips it
+//! and two arrows in its header scroll it sideways. A diagram that does
+//! not parse shows its source with the reason under it, `mermaid:
+//! <error>`.
+//!
+//! **SVG.** The raster is at most 600 points tall and no wider than the
+//! column, at the size of the picture rounded up to a rung of a ladder so
+//! that nearby column widths share one raster. A picture that cannot be
+//! drawn shows its source and `svg: <reason>`.
+//!
+//! The data plane makes a diagram block of a `mermaid` fence only; a
+//! fence in `svg` stays code, and is a picture here when it is one row.
+
+use ev_draw::color::{Paint, Rgba};
+use ev_draw::geom::Rect;
+use ev_draw::image::{ImageDraw, ImageKey, ImageState, ImageStyle, Placed, place_image_with};
+use ev_draw::instance::Instance;
+use ev_live::row::model::TextBlock;
+use ev_raster::svg;
+use ev_ui::slot;
+
+use super::{Canvas, lined, tint};
+use crate::feed::hit::Hit;
+use crate::pictures::{Layout, Pictures};
+use crate::theme::{MONO_LINE, slots};
+
+/// The most lines of source a panel shows.
+pub const SOURCE_LINES: usize = 400;
+/// Space inside a panel, left and right.
+const PAD: f32 = 12.0;
+/// The panel's header: the label and the switch.
+const HEADER: f32 = 24.0;
+/// The panel's top margin in the row.
+const TOP: f32 = 4.0;
+/// What a diagram's panel guesses before its layout is known.
+const GUESS: f32 = 150.0;
+/// The smallest a wide diagram is drawn at.
+const LEAST_FIT: f32 = 0.75;
+
+/// Whether the code block with `lang` is a picture of its own: an SVG
+/// fence that is one row.
+pub fn is_svg(lang: &str) -> bool {
+    lang == "svg"
+}
+
+/// The height of a Mermaid block, from what is known without starting
+/// anything.
+pub fn estimate_mermaid(pictures: &Pictures, b: &TextBlock, width: f32) -> f32 {
+    match pictures.laid_out_size(&b.text) {
+        Some((w, h)) => {
+            let fit = ((width - 2.0 * PAD) / w).clamp(LEAST_FIT, 1.0);
+            TOP + HEADER + h * fit + PAD + 8.0
+        }
+        None => TOP + GUESS + 8.0,
+    }
+}
+
+/// The height of an SVG block, from its root tag.
+pub fn estimate_svg(b: &TextBlock, width: f32) -> f32 {
+    let drawn = svg::size_hint(&b.text).map_or(GUESS, |logical| {
+        svg::display_size(logical, width - 2.0 * PAD).1
+    });
+    TOP + HEADER + drawn + PAD + 8.0
+}
+
+/// The panel, its label and its switch. Returns the switch's rectangle
+/// when there is one.
+fn chrome(c: &mut Canvas, rect: Rect, label: &str, switch: Option<&str>) {
+    let st = c.st;
+    c.framed(rect, slots::CODE_BG, slot::BORDER, 10.0);
+    c.label(
+        label,
+        tint(st.small, slots::FAINT),
+        rect.x + PAD,
+        rect.y + 4.0,
+    );
+    if let Some(words) = switch {
+        let width = c.label_right(
+            words,
+            tint(st.small, slots::LINK),
+            rect.x + rect.w - PAD,
+            rect.y + 4.0,
+        );
+        let hit = Rect::new(
+            rect.x + rect.w - PAD - width - 6.0,
+            rect.y,
+            width + 12.0,
+            HEADER,
+        );
+        c.hit(hit, Hit::Source);
+    }
+}
+
+/// The source of the block, wrapped in the panel, and a line under it
+/// when there is a reason. Returns the height of the panel's content.
+fn source_view(
+    c: &mut Canvas,
+    b: &TextBlock,
+    (x, y, w): (f32, f32, f32),
+    reason: Option<&str>,
+) -> f32 {
+    let st = c.st;
+    let mut text = String::with_capacity(b.text.len().min(4096));
+    let mut shown = 0;
+    for line in b.text.lines().take(SOURCE_LINES) {
+        if shown > 0 {
+            text.push('\n');
+        }
+        text.push_str(line);
+        shown += 1;
+    }
+    if b.text.lines().count() > shown {
+        text.push_str("\n\u{2026}");
+    }
+    let mut at = y + HEADER;
+    at += c.put(
+        &text,
+        lined(st.mono, MONO_LINE),
+        ev_draw::geom::Point::new(x + PAD, at),
+        Some(w - 2.0 * PAD),
+    );
+    if let Some(reason) = reason {
+        at += 4.0;
+        at += c.put(
+            reason,
+            st.error,
+            ev_draw::geom::Point::new(x + PAD, at),
+            Some(w - 2.0 * PAD),
+        );
+    }
+    at - y + PAD
+}
+
+/// A Mermaid block.
+pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
+    let top = y + TOP;
+    let row = c.row.row_id();
+    if c.row.source() {
+        let h = source_view(c, b, (x, top, w), None);
+        chrome(c, Rect::new(x, top, w, h), "mermaid", Some("Diagram"));
+        return TOP + h + 8.0;
+    }
+    let (layout_key, layout) = c.pictures.layout(&b.text);
+    match layout {
+        Layout::Pending => {
+            // the size is not known yet: a guess, and a paint again when
+            // the layout lands
+            c.pictures.note(layout_key, c.session, row);
+            chrome(c, Rect::new(x, top, w, GUESS), "mermaid", None);
+            TOP + GUESS + 8.0
+        }
+        Layout::Failed(reason) => {
+            let h = source_view(c, b, (x, top, w), Some(&format!("mermaid: {reason}")));
+            chrome(c, Rect::new(x, top, w, h), "mermaid", None);
+            TOP + h + 8.0
+        }
+        Layout::Ready(diagram) => {
+            let (dw, dh) = diagram.size();
+            let inner = w - 2.0 * PAD;
+            let fit = (inner / dw).clamp(LEAST_FIT, 1.0);
+            let shown = dw * fit;
+            let wide = shown > inner + 0.5;
+            let pan = if wide {
+                c.row.pan().clamp(0.0, shown - inner)
+            } else {
+                0.0
+            };
+            let height = HEADER + dh * fit + PAD;
+            let panel = Rect::new(x, top, w, height);
+            chrome(c, panel, "mermaid", Some("Source"));
+            if wide {
+                arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
+            }
+            tiles(
+                c,
+                (layout_key, &diagram),
+                (Rect::new(x + PAD, top + HEADER, inner, dh * fit), fit, pan),
+                row,
+            );
+            TOP + height + 8.0
+        }
+    }
+}
+
+/// The two arrows in a wide diagram's header; a dim one cannot scroll.
+fn arrows(c: &mut Canvas, panel: Rect, (left, right): (bool, bool)) {
+    let st = c.st;
+    // left of the switch, which sits at the right edge
+    let at = panel.x + panel.w - 96.0;
+    for (n, (glyph, live, hit)) in [
+        ("\u{2039}", left, Hit::Pan(false)),
+        ("\u{203A}", right, Hit::Pan(true)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = at + n as f32 * 22.0;
+        let style = if live {
+            tint(st.small, slots::LINK)
+        } else {
+            tint(st.small, slots::FAINT)
+        };
+        c.label(glyph, style, x + 6.0, panel.y + 4.0);
+        if live {
+            c.hit(Rect::new(x, panel.y, 22.0, HEADER), hit);
+        }
+    }
+}
+
+/// The tiles of the diagram in the theme on screen, each cut to the
+/// visible part of the panel.
+fn tiles(
+    c: &mut Canvas,
+    (layout_key, diagram): (ImageKey, &std::sync::Arc<ev_raster::diagram::Diagram>),
+    (area, fit, pan): (Rect, f32, f32),
+    row: u64,
+) {
+    let dark = c.pictures.dark();
+    let factor = c.cx.scale.0;
+    let per_unit = fit * factor;
+    let grid = diagram.grid(per_unit);
+    for tile_row in 0..grid.rows {
+        for col in 0..grid.cols {
+            let Some((px, py, pw, ph)) = grid.tile(col, tile_row) else {
+                continue;
+            };
+            let key =
+                crate::pictures::Pictures::tile_key(layout_key, dark, per_unit, (col, tile_row));
+            let other =
+                crate::pictures::Pictures::tile_key(layout_key, !dark, per_unit, (col, tile_row));
+            c.pictures
+                .register_tile(layout_key, key, dark, per_unit, (px, py, pw, ph));
+            // the other theme's tile, until this one is made: it may
+            // never have been asked for, and then it is nothing
+            let full = Rect::new(
+                area.x + px as f32 / factor - pan,
+                area.y + py as f32 / factor,
+                pw as f32 / factor,
+                ph as f32 / factor,
+            );
+            let visible = full.intersect(area);
+            if visible.w <= 0.0 || visible.h <= 0.0 {
+                continue;
+            }
+            let src = Rect::new(
+                (visible.x - full.x) / full.w,
+                (visible.y - full.y) / full.h,
+                visible.w / full.w,
+                visible.h / full.h,
+            );
+            let store = c.pictures.store();
+            if matches!(store.peek(key), ImageState::Pending { .. }) {
+                c.cx.builder
+                    .back(Instance::quad(visible, Paint::indexed(slots::CODE_BG)));
+                // the store tells when it fails; the row paints again
+                store.watch(key);
+                c.pictures.note(key, c.session, row);
+            }
+            c.cx.builder
+                .image(ImageDraw::new(visible, key).source(src).fallback(other));
+        }
+    }
+}
+
+/// An SVG fence that is one row.
+pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
+    let top = y + TOP;
+    let row = c.row.row_id();
+    let inner = w - 2.0 * PAD;
+    if c.row.source() {
+        let h = source_view(c, b, (x, top, w), None);
+        chrome(c, Rect::new(x, top, w, h), "svg", Some("Diagram"));
+        return TOP + h + 8.0;
+    }
+    let Some(logical) = svg::size_hint(&b.text) else {
+        let h = source_view(c, b, (x, top, w), Some("svg: The SVG has no size"));
+        chrome(c, Rect::new(x, top, w, h), "svg", None);
+        return TOP + h + 8.0;
+    };
+    let display = svg::display_size(logical, inner);
+    // the raster for this display size and scale, from the ladder
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // limits of a picture
+    let limit = (
+        (logical.0 * 2.0).ceil().min(1600.0) as u32,
+        (logical.1 * 2.0).ceil().min(1600.0) as u32,
+    );
+    let size = svg::raster_size(display, c.cx.scale.0, limit);
+    let key = c.pictures.request_svg(&b.text, size);
+    let rect = Rect::new(x + PAD, top + HEADER, display.0, display.1);
+    let style = ImageStyle {
+        placeholder: Paint::Literal(Rgba::TRANSPARENT),
+        ..ImageStyle::default()
+    };
+    let placed = place_image_with(c.cx.builder, rect, key, c.pictures.store(), &style);
+    if let Placed::Failed(reason) = placed {
+        let h = source_view(c, b, (x, top, w), Some(&format!("svg: {reason}")));
+        chrome(c, Rect::new(x, top, w, h), "svg", None);
+        return TOP + h + 8.0;
+    }
+    if matches!(placed, Placed::Pending { .. }) {
+        c.pictures.note(key, c.session, row);
+    }
+    let height = HEADER + display.1 + PAD;
+    chrome(c, Rect::new(x, top, w, height), "svg", Some("Source"));
+    TOP + height + 8.0
+}

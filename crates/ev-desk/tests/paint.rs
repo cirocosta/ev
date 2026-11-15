@@ -447,7 +447,8 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
             .any(|q| (q.rect().h - 1.0).abs() < 0.01 && q.rect().w > 600.0)
     );
     let (_, image) = by(&|k| matches!(k, BlockKind::Image { .. }));
-    assert!(image.has_text("alt text") && image.has_text("https://example.com/i.png"));
+    // a feed message shows the alt text of an image, not the picture
+    assert!(image.has_text("alt text") && !image.has_text("https://example.com/i.png"));
     let (_, code) = by(&|k| matches!(k, BlockKind::Code { .. }));
     assert!(code.has_text("rust") && code.has_text("fn main"));
 }
@@ -1300,4 +1301,205 @@ fn an_image_that_cannot_load_says_so_in_its_place_once_the_store_has_failed_it()
     assert!(failed.has_text("Image failed"), "{:?}", failed.texts());
     assert!(failed.has_text("no blobs"), "{:?}", failed.texts());
     assert!(!failed.can_hit(Hit::Preview(0)));
+}
+
+// ---- diagrams, SVG pictures and images in answers ----
+
+const FLOW: &str = "```mermaid\nflowchart LR\n  A[Start] --> B[Parse] --> C[Check]\n```\n";
+const WIDE: &str = "```mermaid\nflowchart LR\n  A[First step] --> B[Second step] --> C[Third step] --> D[Fourth step] --> E[Fifth step] --> F[Sixth step] --> G[Seventh step]\n```\n";
+const BROKEN: &str = "```mermaid\npie title Nothing\n  \"a\" : 1\n```\n";
+const SVG: &str = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\"><rect width=\"200\" height=\"100\" fill=\"#3366cc\"/></svg>\n```\n";
+
+/// The only row of a one-block answer.
+fn only(list: &FeedList) -> FeedRow {
+    assert_eq!(list.len(), 1, "one block");
+    at(list, 0)
+}
+
+/// Paints `row`, waits for the layout or raster the first paint started,
+/// and paints it again.
+fn settled(bench: &Bench, row: &FeedRow, width: f32) -> Painted {
+    let _ = bench.paint(row, width, 2.0);
+    assert!(
+        bench
+            .prepare
+            .pictures
+            .store()
+            .wait_idle(std::time::Duration::from_secs(20)),
+        "the worker finished"
+    );
+    bench.paint(row, width, 2.0)
+}
+
+#[test]
+fn a_mermaid_diagram_guesses_a_height_then_draws_tiles_in_the_current_theme() {
+    let bench = Bench::new();
+    let row = only(&markdown(FLOW, Role::Answer));
+    // the first paint does not know the layout: a panel and its label
+    let first = bench.paint(&row, 780.0, 2.0);
+    assert!(first.has_text("mermaid"));
+    assert_eq!(first.chunk.images().len(), 0);
+    let drawn = settled(&bench, &row, 780.0);
+    assert!(drawn.has_text("mermaid") && drawn.has_text("Source"));
+    assert!(drawn.can_hit(Hit::Source));
+    let tiles = drawn.chunk.images();
+    assert_ne!(tiles.len(), 0, "the diagram is tiles");
+    assert_ne!(
+        drawn.height, first.height,
+        "the real size replaced the guess"
+    );
+    // the tiles are of the dark theme (the default) with the light
+    // theme's as what stands in until they are made
+    let dark = ev_desk::pictures::Pictures::key("x", ev_desk::pictures::Variant::Full);
+    let _ = dark;
+    bench.prepare.pictures.set_dark(false);
+    let light = bench.paint(&row, 780.0, 2.0);
+    assert_eq!(light.chunk.images().len(), tiles.len());
+    assert_ne!(
+        light.chunk.images()[0].key,
+        tiles[0].key,
+        "new keys for the new colors"
+    );
+    assert_eq!(
+        light.chunk.images()[0].fallback,
+        tiles[0].key,
+        "the old tiles stand in until the new ones are ready"
+    );
+}
+
+#[test]
+fn the_source_switch_shows_the_fence_text_and_diagram_brings_the_drawing_back() {
+    let bench = Bench::new();
+    let row = only(&markdown(FLOW, Role::Answer));
+    let drawing = settled(&bench, &row, 780.0);
+    let source = bench.paint(&row.clone().showing_source(), 780.0, 2.0);
+    assert!(source.has_text("flowchart LR"), "{:?}", source.texts());
+    assert!(source.has_text("Diagram"), "the switch back");
+    assert_eq!(source.chunk.images().len(), 0);
+    assert!(source.can_hit(Hit::Source));
+    assert!(!drawing.has_text("flowchart LR"));
+}
+
+#[test]
+fn a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it() {
+    let bench = Bench::new();
+    let row = only(&markdown(BROKEN, Role::Answer));
+    let painted = settled(&bench, &row, 780.0);
+    assert!(
+        painted.has_text("pie title Nothing"),
+        "{:?}",
+        painted.texts()
+    );
+    let reason = painted
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("mermaid: "))
+        .unwrap_or_else(|| panic!("the reason: {:?}", painted.texts()));
+    assert!(reason.to_lowercase().contains("pie"), "{reason}");
+    assert_eq!(painted.chunk.images().len(), 0);
+}
+
+#[test]
+fn a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways() {
+    let bench = Bench::new();
+    let row = only(&markdown(WIDE, Role::Answer));
+    let wide = settled(&bench, &row, 420.0);
+    let size = bench
+        .prepare
+        .pictures
+        .laid_out_size(match row.body() {
+            RowBody::Text(t) => &t.text,
+            _ => unreachable!(),
+        })
+        .expect("laid out");
+    // the panel is as tall as the diagram at 75 percent plus its header
+    assert!(
+        size.0 * 0.75 > 420.0 - 48.0,
+        "the diagram is wider than the column"
+    );
+    let tiles = wide.chunk.images();
+    assert_ne!(tiles.len(), 0);
+    // nothing of it is drawn outside the panel
+    let (left, width) = (16.0, 420.0 - 32.0);
+    for tile in tiles {
+        assert!(
+            tile.rect.x >= left - 0.01 && tile.rect.x + tile.rect.w <= left + width + 0.01,
+            "{:?}",
+            tile.rect
+        );
+    }
+    // only the right arrow works at the start
+    assert!(wide.can_hit(Hit::Pan(true)) && !wide.can_hit(Hit::Pan(false)));
+    let panned = bench.paint(&row.clone().panned(120.0), 420.0, 2.0);
+    assert!(panned.can_hit(Hit::Pan(true)) && panned.can_hit(Hit::Pan(false)));
+    // a diagram that fits has no arrows
+    let small = only(&markdown(FLOW, Role::Answer));
+    let fits = settled(&bench, &small, 780.0);
+    assert!(!fits.can_hit(Hit::Pan(true)) && !fits.can_hit(Hit::Pan(false)));
+}
+
+#[test]
+fn an_svg_fence_is_a_picture_with_its_label_and_a_source_switch() {
+    let bench = Bench::new();
+    let row = only(&markdown(SVG, Role::Answer));
+    let drawn = bench.paint(&row, 780.0, 2.0);
+    assert!(drawn.has_text("svg") && drawn.has_text("Source"));
+    assert_eq!(drawn.chunk.images().len(), 1);
+    // its own size, 200 by 100 points, on a panel
+    let rect = drawn.chunk.images()[0].rect;
+    assert!(
+        (rect.w - 200.0).abs() < 0.01 && (rect.h - 100.0).abs() < 0.01,
+        "{rect:?}"
+    );
+    let source = bench.paint(&row.clone().showing_source(), 780.0, 2.0);
+    assert!(source.has_text("<svg"), "{:?}", source.texts());
+    assert_eq!(source.chunk.images().len(), 0);
+    // a picture shows at most 600 points tall
+    let tall = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"2000\"><rect width=\"100\" height=\"2000\"/></svg>\n```\n";
+    let tall = only(&markdown(tall, Role::Answer));
+    let rect = bench.paint(&tall, 780.0, 2.0).chunk.images()[0].rect;
+    assert!((rect.h - 600.0).abs() < 0.01 && rect.w < 100.0, "{rect:?}");
+    // a picture in a narrow column is no wider than it
+    let narrow = bench.paint(&row, 220.0, 2.0);
+    assert!(narrow.chunk.images()[0].rect.w <= 220.0 - 32.0 - 24.0 + 0.01);
+}
+
+#[test]
+fn an_svg_that_cannot_be_drawn_shows_its_source_and_the_reason() {
+    let bench = Bench::new();
+    let bad = "```svg\n<svg width=\"10\" height=\"10\"><script>alert(1)</script></svg>\n```\n";
+    let row = only(&markdown(bad, Role::Answer));
+    let painted = settled(&bench, &row, 780.0);
+    assert!(painted.has_text("<script>"), "{:?}", painted.texts());
+    assert!(
+        painted.texts().iter().any(|t| t.starts_with("svg: ")),
+        "{:?}",
+        painted.texts()
+    );
+    assert_eq!(painted.chunk.images().len(), 0);
+}
+
+#[test]
+fn an_image_in_an_answer_shows_its_alt_text_and_never_fetches_its_source() {
+    let bench = Bench::new();
+    for source in [
+        "https://example.com/i.png",
+        "docs/a.png",
+        "file:///etc/passwd",
+    ] {
+        let list = markdown(&format!("![the architecture](<{source}>)\n"), Role::Answer);
+        let row = only(&list);
+        let painted = bench.paint(&row, 780.0, 2.0);
+        assert!(
+            painted.has_text("the architecture"),
+            "{source}: {:?}",
+            painted.texts()
+        );
+        assert!(!painted.has_text(source), "the source is not shown");
+        assert!(
+            painted.chunk.images().is_empty(),
+            "nothing is drawn or loaded"
+        );
+    }
+    assert_eq!(bench.prepare.pictures.store().stats().entries, 0);
 }
