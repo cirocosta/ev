@@ -799,6 +799,9 @@ pub struct NoteRow {
     pub text: Arc<str>,
     /// More text of the note: a mail's body, a diagnostic.
     pub detail: Arc<str>,
+    /// The lines a file edit added and removed, which the row draws at
+    /// its right as a tool call does; zero for any other note.
+    pub lines: (u64, u64),
 }
 
 #[derive(Debug, PartialEq)]

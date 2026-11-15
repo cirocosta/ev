@@ -26,6 +26,7 @@ fn row(id: u64, text: &str) -> Row {
             kind: NoteKind::Close,
             text: text.into(),
             detail: "".into(),
+            lines: (0, 0),
         })),
     }
 }

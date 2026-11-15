@@ -2145,3 +2145,57 @@ fn a_table_draws_no_rule_after_its_last_row() {
         .collect();
     assert_eq!(rules, [1, 1, 0], "the header's and the first row's");
 }
+
+/// The rows of a journal of `lines`, folded as the data plane folds them.
+fn rows_of(lines: &str) -> FeedList {
+    let events: Vec<Event> = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("an event"))
+        .collect();
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(events.into_iter().map(|e| Signal::Event(Box::new(e))));
+    FeedList::new(
+        folder.snapshot(Duration::ZERO).rows,
+        Arc::new(Folds::default()),
+    )
+}
+
+/// The painted text of the file edit that `client` saved in a session.
+fn edit_note(client: &str) -> Painted {
+    let head = crate::common::journal(&[("q", "a")]);
+    let edit = serde_json::json!({"seq":7,"time":"2026-10-18T10:00:09Z","type":"file.edit",
+        "file_edit":{"client":client,"edit":{"path":"/w/calc.py","added":2,"removed":1,
+        "before_hash":"0123456789abcdef","after_hash":"fedcba9876543210"}}});
+    let list = rows_of(&format!("{head}\n{edit}"));
+    let row = (0..list.len())
+        .filter_map(|at| list.get(at))
+        .find(|r| matches!(r.body(), RowBody::Note(n) if n.kind == NoteKind::FileEdit))
+        .expect("the edit's row");
+    Bench::new().paint(&row, 780.0, 1.0)
+}
+
+#[test]
+fn a_viewers_save_reads_you_edited_with_the_counts_apart_at_the_right() {
+    let painted = edit_note("ev-desk-10ce-18e85754e3232ba8");
+    let texts = painted.texts();
+    assert!(
+        texts.iter().any(|t| t == "You edited ./calc.py"),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "+2") && texts.iter().any(|t| t == "-1"),
+        "{texts:?}"
+    );
+    assert!(!painted.has_text("ev-desk-"), "the id is not shown");
+}
+
+#[test]
+fn another_clients_save_reads_edited_outside_the_session() {
+    let texts = edit_note("ev-cli-7").texts();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Edited outside the session: ./calc.py"),
+        "{texts:?}"
+    );
+}

@@ -119,10 +119,10 @@ fn every_note_has_a_row_with_the_products_words() {
         let row = note_row(&note, None, "/work");
         assert_eq!((row.kind, &*row.text), (kind, text), "{note:?}");
     }
-    let edit = Note::FileEdit {
+    let edit = |client: &str| Note::FileEdit {
         time,
         edit: ev_protocol::FileEdit {
-            client: "me".into(),
+            client: client.into(),
             edit: ev_protocol::EditFacts {
                 path: "/work/a.rs".into(),
                 added: 2,
@@ -131,8 +131,14 @@ fn every_note_has_a_row_with_the_products_words() {
             },
         },
     };
-    assert_eq!(
-        &*note_row(&edit, None, "/work").text,
-        "Human edit by me: ./a.rs (+2, -1)"
-    );
+    // a viewer's save is the reader's own edit; the id of the client is
+    // not shown, and the counts are drawn by the row, not in its text
+    for viewer in ["ev-desk-10ce-18e85754e3232ba8", "ev-view-1-2"] {
+        let row = note_row(&edit(viewer), None, "/work");
+        assert_eq!(&*row.text, "You edited ./a.rs", "{viewer}");
+        assert_eq!(row.lines, (2, 1));
+    }
+    let other = note_row(&edit("ev-cli-7"), None, "/work");
+    assert_eq!(&*other.text, "Edited outside the session: ./a.rs");
+    assert_eq!(other.lines, (2, 1));
 }

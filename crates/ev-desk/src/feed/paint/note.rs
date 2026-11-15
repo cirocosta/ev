@@ -60,6 +60,9 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         NoteKind::Mode | NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
     let top = 6.0;
+    // a file edit's counts sit at the right as a tool call's do
+    let counts = n.lines != (0, 0);
+    let w = if counts { w - 90.0 } else { w };
     let glyph_color = if n.kind == NoteKind::Error {
         slots::FAILED
     } else {
@@ -73,6 +76,9 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
             Point::new(x + 18.0, top),
             Some(w - 18.0),
         );
+    if counts {
+        super::tool::right_side(c, ("", 0), "", n.lines, (c.right(), top));
+    }
     if !n.detail.is_empty() {
         y += 2.0;
         y += c.put(&n.detail, st.faint, Point::new(x + 18.0, y), Some(w - 18.0));

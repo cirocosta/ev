@@ -128,6 +128,7 @@ fn row(n: u64) -> Row {
             kind: NoteKind::Close,
             text: "row".into(),
             detail: "".into(),
+            lines: (0, 0),
         })),
     }
 }

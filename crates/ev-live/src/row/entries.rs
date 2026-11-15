@@ -78,6 +78,7 @@ pub(super) fn note(kind: NoteKind, text: impl Into<Arc<str>>, detail: &str) -> N
         kind,
         text: text.into(),
         detail: detail.into(),
+        lines: (0, 0),
     }
 }
 
@@ -169,17 +170,21 @@ pub fn note_row(note_: &Note, turn: Option<&Turn>, cwd: &str) -> NoteRow {
             "Earlier messages compacted for the model",
             "",
         ),
-        Note::FileEdit { edit, .. } => note(
-            NoteKind::FileEdit,
-            format!(
-                "Human edit by {}: {} (+{}, -{})",
-                edit.client,
-                hints::workspace_path(&edit.edit.path, cwd),
-                edit.edit.added,
-                edit.edit.removed
-            ),
-            "",
-        ),
+        Note::FileEdit { edit, .. } => {
+            let path = hints::workspace_path(&edit.edit.path, cwd);
+            // the server records which client saved; a viewer's save is
+            // the reader's own, and an id means nothing to a reader
+            let text = if edit.client.starts_with("ev-desk-") || edit.client.starts_with("ev-view-")
+            {
+                format!("You edited {path}")
+            } else {
+                format!("Edited outside the session: {path}")
+            };
+            NoteRow {
+                lines: (edit.edit.added, edit.edit.removed),
+                ..note(NoteKind::FileEdit, text, "")
+            }
+        }
         Note::Close { .. } => note(NoteKind::Close, "Session closed", ""),
         Note::Voice { voice, .. } => note(
             NoteKind::Voice,
