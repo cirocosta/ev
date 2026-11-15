@@ -279,6 +279,7 @@ impl Faces {
     }
 
     #[allow(clippy::cast_precision_loss)] // a cell index in a line of at most 500
+    #[allow(clippy::too_many_lines)] // one run: backgrounds, glyphs, lines
     fn run(&mut self, backend: &Backend, run: &GridRun, text: &str, line: &LineBuf, pane: u32) {
         let m = self.metrics;
         let inverse = run.attrs & attr::INVERSE != 0;
@@ -310,7 +311,7 @@ impl Faces {
         } else {
             let mut x = x0;
             for (_, width, cluster, _) in clusters_of_run(line, run, text) {
-                if cluster != " " {
+                if cluster != " " && !self.cell_drawing(cluster, x, fg) {
                     let g = self.glyphs(backend, face, cluster);
                     self.emit(&g, x, paint);
                 }
@@ -333,6 +334,125 @@ impl Faces {
                 paint,
             ));
         }
+    }
+
+    /// Draws a box-drawing or block-element character as rectangles that
+    /// fill the cell edge to edge, so lines join across cells and rows
+    /// whatever the font's line height is (a font's own glyphs stop short
+    /// of a line that is taller than they are). False for any other
+    /// character, which a glyph draws.
+    // one table of shapes: the names are the cell's width and height and
+    // the arms' lengths, and the counts are far below any precision limit
+    #[allow(
+        clippy::many_single_char_names,
+        clippy::too_many_lines,
+        clippy::cast_precision_loss
+    )]
+    fn cell_drawing(&mut self, cluster: &str, x: f32, fg: u32) -> bool {
+        let mut chars = cluster.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return false;
+        };
+        let m = self.metrics;
+        let snap = |v: f32| (v * m.scale).round() / m.scale;
+        let color = rgba(fg);
+        let quad = |this: &mut Self, rx: f32, ry: f32, rw: f32, rh: f32, alpha: u8| {
+            if rw > 0.0 && rh > 0.0 {
+                this.builder.fore(Instance::quad(
+                    Rect::new(x + rx, ry, rw, rh),
+                    Paint::Literal(color.with_alpha(alpha)),
+                ));
+            }
+        };
+        let (w, h) = (m.cell_w, m.line_h);
+        if let Some((l, r, u, d)) = line_weights(c) {
+            let light = snap((self.size * 0.075).max(1.0 / m.scale)).max(1.0 / m.scale);
+            let (cx, cy) = (snap(w / 2.0), snap(h / 2.0));
+            let t = |weight: u8| if weight > 1 { light * 2.0 } else { light };
+            let half = |weight: u8| snap(t(weight) / 2.0);
+            let reach = [l, r, u, d].into_iter().map(t).fold(0.0, f32::max) / 2.0;
+            // each arm runs from the cell's edge to past the center by
+            // half the thickest arm, so corners and crosses are solid
+            if l > 0 {
+                quad(self, 0.0, cy - half(l), cx + snap(reach), t(l), 255);
+            }
+            if r > 0 {
+                quad(
+                    self,
+                    cx - snap(reach),
+                    cy - half(r),
+                    w - cx + snap(reach),
+                    t(r),
+                    255,
+                );
+            }
+            if u > 0 {
+                quad(self, cx - half(u), 0.0, t(u), cy + snap(reach), 255);
+            }
+            if d > 0 {
+                quad(
+                    self,
+                    cx - half(d),
+                    cy - snap(reach),
+                    t(d),
+                    h - cy + snap(reach),
+                    255,
+                );
+            }
+            return true;
+        }
+        let n = u32::from(c);
+        let eighths = |k: f32, whole: f32| snap(whole * k / 8.0);
+        match n {
+            0x2580 => quad(self, 0.0, 0.0, w, eighths(4.0, h), 255),
+            0x2581..=0x2588 => {
+                let k = (n - 0x2580) as f32;
+                let top = h - eighths(k, h);
+                quad(self, 0.0, top, w, h - top, 255);
+            }
+            0x2589..=0x258f => quad(self, 0.0, 0.0, eighths((0x2590 - n) as f32, w), h, 255),
+            0x2590 => quad(self, eighths(4.0, w), 0.0, w - eighths(4.0, w), h, 255),
+            0x2591 => quad(self, 0.0, 0.0, w, h, 64),
+            0x2592 => quad(self, 0.0, 0.0, w, h, 128),
+            0x2593 => quad(self, 0.0, 0.0, w, h, 192),
+            0x2594 => quad(self, 0.0, 0.0, w, eighths(1.0, h), 255),
+            0x2595 => quad(self, w - eighths(1.0, w), 0.0, eighths(1.0, w), h, 255),
+            0x2596..=0x259f => {
+                // quadrants: upper left, upper right, lower left, lower right
+                const Q: [[bool; 4]; 10] = [
+                    [false, false, true, false],
+                    [false, false, false, true],
+                    [true, false, false, false],
+                    [true, false, true, true],
+                    [true, false, false, true],
+                    [true, true, true, false],
+                    [true, true, false, true],
+                    [false, true, false, false],
+                    [false, true, true, false],
+                    [false, true, true, true],
+                ];
+                let (hw, hh) = (eighths(4.0, w), eighths(4.0, h));
+                for (on, (qx, qy)) in Q[(n - 0x2596) as usize].into_iter().zip([
+                    (0.0, 0.0),
+                    (hw, 0.0),
+                    (0.0, hh),
+                    (hw, hh),
+                ]) {
+                    if on {
+                        quad(
+                            self,
+                            qx,
+                            qy,
+                            if qx > 0.0 { w - hw } else { hw },
+                            if qy > 0.0 { h - hh } else { hh },
+                            255,
+                        );
+                    }
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn emit(&mut self, glyphs: &GlyphsOf, x: f32, paint: Paint) {
@@ -369,6 +489,45 @@ fn entry_glyphs(entry: Option<&Entry>) -> GlyphsOf {
         _ => {}
     }
     GlyphsOf { items }
+}
+
+/// The arms of a box-drawing character: left, right, up, down, each 0
+/// (none), 1 (light) or 2 (heavy). Double lines draw heavy; rounded
+/// corners and dashes draw as their square, solid kin.
+fn line_weights(c: char) -> Option<(u8, u8, u8, u8)> {
+    Some(match c {
+        '─' | '┄' | '┈' | '╌' => (1, 1, 0, 0),
+        '━' | '┅' | '┉' | '╍' | '═' => (2, 2, 0, 0),
+        '│' | '┆' | '┊' | '╎' => (0, 0, 1, 1),
+        '┃' | '┇' | '┋' | '╏' | '║' => (0, 0, 2, 2),
+        '┌' | '╭' => (0, 1, 0, 1),
+        '┏' | '╔' => (0, 2, 0, 2),
+        '┐' | '╮' => (1, 0, 0, 1),
+        '┓' | '╗' => (2, 0, 0, 2),
+        '└' | '╰' => (0, 1, 1, 0),
+        '┗' | '╚' => (0, 2, 2, 0),
+        '┘' | '╯' => (1, 0, 1, 0),
+        '┛' | '╝' => (2, 0, 2, 0),
+        '├' => (0, 1, 1, 1),
+        '┣' | '╠' => (0, 2, 2, 2),
+        '┤' => (1, 0, 1, 1),
+        '┫' | '╣' => (2, 0, 2, 2),
+        '┬' => (1, 1, 0, 1),
+        '┳' | '╦' => (2, 2, 0, 2),
+        '┴' => (1, 1, 1, 0),
+        '┻' | '╩' => (2, 2, 2, 0),
+        '┼' => (1, 1, 1, 1),
+        '╋' | '╬' => (2, 2, 2, 2),
+        '╴' => (1, 0, 0, 0),
+        '╵' => (0, 0, 1, 0),
+        '╶' => (0, 1, 0, 0),
+        '╷' => (0, 0, 0, 1),
+        '╸' => (2, 0, 0, 0),
+        '╹' => (0, 0, 2, 0),
+        '╺' => (0, 2, 0, 0),
+        '╻' => (0, 0, 0, 2),
+        _ => return None,
+    })
 }
 
 fn backend_use(builder: &mut ChunkBuilder, backend: &Backend) {
