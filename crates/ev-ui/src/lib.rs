@@ -33,6 +33,7 @@ mod context;
 mod core;
 mod driver;
 mod geometry;
+pub mod grid;
 mod id;
 mod input;
 mod interact;
@@ -44,6 +45,8 @@ mod node;
 mod paint;
 #[cfg(feature = "perf")]
 pub mod perf;
+#[cfg(feature = "perf")]
+pub mod perf_grid;
 #[cfg(feature = "perf")]
 pub mod perf_surface;
 #[cfg(feature = "perf")]
