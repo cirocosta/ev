@@ -1,0 +1,188 @@
+//! A long streamed block does not cost more per delta as it grows: the
+//! live rows of one long paragraph or one open code fence are cut into
+//! final rows, which a later delta neither rebuilds nor copies. The
+//! tests check it by structure (the rows before the last are the same
+//! allocations from one snapshot to the next); the perf cases
+//! `live.stream.*` measure the bytes.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_live::row::internals::{MAX_LINES, parse};
+use ev_live::row::{BlockKind, Role, TextBlock};
+use ev_live::{Folder, RowBody, SessionSnap, Signal};
+use serde_json::{Value, json};
+
+const DELTA: usize = 48;
+/// The most bytes a live paragraph row holds: the cut, and the sentence
+/// it waits for.
+const ROW_MAX: usize = 2048 + 400;
+
+fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
+    let mut value = json!({"seq": seq, "time": "2026-10-18T22:21:56+02:00", "type": kind});
+    value[kind.replace('.', "_")] = payload.clone();
+    Signal::Event(Box::new(serde_json::from_value(value).expect("event")))
+}
+
+fn open_turn() -> Folder {
+    let mut folder = Folder::new("s".into());
+    folder.apply(vec![
+        event(1, "session", &json!({"id": "s", "cwd": "/w"})),
+        event(2, "turn.start", &json!({"id": "t1"})),
+        event(
+            3,
+            "message",
+            &json!({"role": "user", "text": "go", "input": ""}),
+        ),
+    ]);
+    folder
+}
+
+fn delta(text: &str, offset: usize) -> Signal {
+    let end = (offset + DELTA).min(text.len());
+    event(
+        0,
+        "text",
+        &json!({"turn": "t1", "offset": offset, "delta": &text[offset..end]}),
+    )
+}
+
+fn answer_rows(snap: &SessionSnap) -> Vec<&TextBlock> {
+    snap.rows
+        .iter()
+        .filter_map(|row| match &*row.body {
+            RowBody::Text(block) if block.role == Role::Answer => Some(block),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Streams `text`, checking after each delta that the rows before the
+/// last are the allocations of the snapshot before; returns the last
+/// snapshot and how many times a row was added before the last.
+fn stream(text: &str, mut check: impl FnMut(&SessionSnap)) -> Arc<SessionSnap> {
+    let mut folder = open_turn();
+    let mut prev = Arc::new(folder.snapshot(Duration::ZERO));
+    for offset in (0..text.len()).step_by(DELTA) {
+        folder.apply([delta(text, offset)]);
+        let snap = Arc::new(folder.snapshot(Duration::ZERO));
+        let before = prev.rows.len();
+        for at in 0..before.saturating_sub(1) {
+            let (a, b) = (prev.rows.get(at).unwrap(), snap.rows.get(at).unwrap());
+            assert!(
+                Arc::ptr_eq(&a.body, &b.body) && a.rev == b.rev,
+                "row {at} of {before} was built again at offset {offset}"
+            );
+        }
+        check(&snap);
+        prev = snap;
+    }
+    prev
+}
+
+/// Prose of single-line sentences: no line break and no block boundary.
+fn paragraph(size: usize) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    while out.len() < size {
+        let _ = write!(out, "Sentence {n} of the one long paragraph streams in. ");
+        n += 1;
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+
+#[test]
+fn a_long_paragraph_streams_in_bounded_final_rows() {
+    let text = paragraph(96 << 10);
+    let last = stream(&text, |snap| {
+        for block in answer_rows(snap) {
+            assert!(
+                block.text.len() <= ROW_MAX,
+                "a row of {} bytes",
+                block.text.len()
+            );
+        }
+    });
+    let rows = answer_rows(&last);
+    assert!(rows.len() > 30, "{} rows", rows.len());
+    assert!(rows.iter().all(|b| b.kind == BlockKind::Paragraph));
+    let joined: Vec<&str> = rows.iter().map(|b| &*b.text).collect();
+    assert_eq!(joined.join(" "), text, "nothing lost or repeated at a cut");
+    // only the last row is live.
+    assert!(rows.last().unwrap().live);
+    assert!(rows[..rows.len() - 1].iter().all(|b| !b.live));
+}
+
+fn code(lines: usize) -> String {
+    let mut out = String::from("```rust\n");
+    for n in 1..=lines {
+        let _ = writeln!(out, "    let value_{n} = compute({n}); // line {n}");
+    }
+    out
+}
+
+#[test]
+fn an_open_code_fence_streams_in_rows_of_the_rules_own_size() {
+    let text = code(1000);
+    let last = stream(&text, |snap| {
+        for block in answer_rows(snap) {
+            assert!(block.text.lines().count() <= MAX_LINES);
+        }
+    });
+    // the rows are the ones the parser gives the whole fence: the same
+    // text, kind and line numbers.
+    let whole = parse(&text, Role::Answer);
+    let streamed = answer_rows(&last);
+    assert_eq!(streamed.len(), whole.blocks.len());
+    for (at, (got, want)) in streamed.iter().zip(&whole.blocks).enumerate() {
+        assert_eq!(got.kind, want.kind, "row {at}");
+        assert_eq!(got.text, want.text, "row {at}");
+    }
+}
+
+#[test]
+fn a_fence_that_closes_after_a_cut_ends_cleanly_and_the_recorded_message_replaces_the_rows() {
+    let text = format!("{}```\n\nAfter the code.", code(130));
+    let mut folder = open_turn();
+    for offset in (0..text.len()).step_by(DELTA) {
+        folder.apply([delta(&text, offset)]);
+        drop(folder.snapshot(Duration::ZERO));
+    }
+    let streamed = folder.snapshot(Duration::ZERO);
+    let kinds: Vec<String> = answer_rows(&streamed)
+        .iter()
+        .map(|b| match &b.kind {
+            BlockKind::Code { first_line, .. } => format!("code:{first_line}"),
+            BlockKind::Paragraph => "p".to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["code:1", "code:41", "code:81", "code:121", "p"]);
+    // the message arrives: the rows are those of a direct parse.
+    folder.apply([event(
+        4,
+        "message",
+        &json!({"role": "assistant", "text": text}),
+    )]);
+    let recorded = folder.snapshot(Duration::ZERO);
+    let whole = parse(&text, Role::Answer);
+    let got = answer_rows(&recorded);
+    assert_eq!(got.len(), whole.blocks.len());
+    for (got, want) in got.iter().zip(&whole.blocks) {
+        assert_eq!((&got.kind, &got.text), (&want.kind, &want.text));
+        assert!(!got.live);
+    }
+}
+
+#[test]
+fn text_that_is_not_one_long_paragraph_or_fence_is_not_cut() {
+    // a list item stays one row however long: the cut is for paragraphs
+    // and fences, and says so.
+    let text = format!("- {}", paragraph(8 << 10));
+    let last = stream(&text, |_| {});
+    let rows = answer_rows(&last);
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(rows[0].kind, BlockKind::ListItem { .. }));
+}
