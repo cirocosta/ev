@@ -1168,7 +1168,8 @@ impl Editor {
         let style = Style {
             padding: Edges::xy(12.0, 4.0),
             gap: 8.0,
-            height: Sizing::Fixed(32.0),
+            // a 28-point control with 4 above and below
+            height: Sizing::Fixed(36.0),
             align_cross: Align::Center,
             fill: Some(fill),
             border: Some((1.0, border)),
@@ -1198,13 +1199,13 @@ impl Editor {
                 ui.focus(self.id);
             }
             ui.label(Id::new("count"), &count, &caption, false);
-            if ui.button(Id::new("prev"), "Prev").clicked() {
+            if notice_button(ui, Id::new("prev"), "Prev", false) {
                 self.doc.find_step(true);
             }
-            if ui.button(Id::new("next"), "Next").clicked() {
+            if notice_button(ui, Id::new("next"), "Next", false) {
                 self.doc.find_step(false);
             }
-            if ui.button(Id::new("close"), "Close").clicked() {
+            if notice_button(ui, Id::new("close"), "Close", true) {
                 self.doc.close_find_bar();
                 ui.focus(self.id);
             }
@@ -1240,7 +1241,7 @@ impl Editor {
             });
             if !busy {
                 for (i, (label, control)) in buttons.iter().enumerate() {
-                    if notice_button(ui, Id::new("b").with(i as u64), label) {
+                    if notice_button(ui, Id::new("b").with(i as u64), label, false) {
                         pressed = Some(*control);
                     }
                 }
@@ -1262,7 +1263,7 @@ impl Editor {
 /// buttons, which the editor cannot name by role. The theme's hover paint
 /// is the quiet fill, and the toolkit's hover and press overlays step it
 /// up.
-fn notice_button(ui: &mut Ui, id: Id, label: &str) -> bool {
+fn notice_button(ui: &mut Ui, id: Id, label: &str, ghost: bool) -> bool {
     let theme = ui.theme().clone();
     let style = Style {
         padding: Edges::xy(12.0, 0.0),
@@ -1270,7 +1271,9 @@ fn notice_button(ui: &mut Ui, id: Id, label: &str) -> bool {
         radius: 6.0,
         align_main: Align::Center,
         align_cross: Align::Center,
-        fill: Some(theme.hover),
+        // a ghost button has no fill at rest; the toolkit's hover overlay
+        // is its hover
+        fill: if ghost { None } else { Some(theme.hover) },
         ..Style::row()
     };
     let text = TextStyle {
