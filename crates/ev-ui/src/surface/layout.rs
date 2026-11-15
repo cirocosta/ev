@@ -54,6 +54,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.touch();
         }
         self.absorb();
+        if self.viewport.is_empty() {
+            return self.collapse();
+        }
         if !self.dirty {
             self.sweep_step();
             return self.last.clone();
@@ -93,6 +96,25 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.dirty = unready > 0;
         self.last = layout.clone();
         layout
+    }
+
+    /// The answer for a viewport with no area (a collapsed pane): no rows in
+    /// view, nothing prepared inline, no job planned. The next layout with
+    /// an area starts from scratch.
+    #[allow(clippy::cast_possible_truncation)] // the lossy f32 values are documented
+    fn collapse(&mut self) -> SurfaceLayout {
+        self.view.cursor = None;
+        self.view.end = 0;
+        self.dirty = true;
+        self.last = SurfaceLayout {
+            needs_frame: false,
+            content_height: self.index.total() as f32,
+            scroll: self.resolve_scroll() as f32,
+            rows_in_view: 0..0,
+            visible_rows: 0,
+            placeholders: 0,
+        };
+        self.last.clone()
     }
 
     /// Prepares the rows around the anchor for a viewport of `size` at
@@ -306,12 +328,16 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let row = self.index.row(&cursor);
             let top = viewport.y + y as f32;
             let clip = Rect::new(viewport.x, top, viewport.w, row.height).intersect(viewport);
-            let slot = frame.slot(Slot::new(Point::new(viewport.x, top), clip, 1.0));
-            if let Some(held) = &row.data.held {
-                frame.draw(&held.chunk, slot);
-            } else {
-                let rect = Rect::new(0.0, 0.0, viewport.w, row.height);
-                frame.mid(Instance::quad(rect, PLACEHOLDER).radius(4.0), slot);
+            // an empty clip means "unclipped" to a slot: a row that shows
+            // nothing gets none
+            if !clip.is_empty() {
+                let slot = frame.slot(Slot::new(Point::new(viewport.x, top), clip, 1.0));
+                if let Some(held) = &row.data.held {
+                    frame.draw(&held.chunk, slot);
+                } else {
+                    let rect = Rect::new(0.0, 0.0, viewport.w, row.height);
+                    frame.mid(Instance::quad(rect, PLACEHOLDER).radius(4.0), slot);
+                }
             }
             y += f64::from(row.height);
             if !self.index.skip(&mut cursor) {
