@@ -429,7 +429,10 @@ pub(super) fn set_marked_text(
 
 /// `unmarkText`: the input method accepts the marked text as it stands.
 pub(super) fn unmark_text(shared: &WindowShared) {
-    if let Some(marked) = shared.marked.borrow_mut().take() {
+    // a separate statement: the handler runs inside `post_text` and may
+    // call `update`, which borrows `marked` again.
+    let marked = shared.marked.borrow_mut().take();
+    if let Some(marked) = marked {
         shared.touched.set(true);
         post_text(shared, TextEvent::Commit(marked.text));
     }

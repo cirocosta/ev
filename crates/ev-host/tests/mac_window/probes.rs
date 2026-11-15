@@ -10,10 +10,10 @@ use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent,
     NSEventModifierFlags, NSEventType, NSTextInputClient, NSView, NSWindow,
 };
-use objc2_foundation::{NSPoint, NSString};
+use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
 
-use super::{LOG, fail, log_len, since};
+use super::{LOG, REACT, React, fail, log_len, since};
 
 /// What a probe works on.
 pub struct Env {
@@ -326,4 +326,88 @@ pub fn plain_resize(env: &Env) {
     check(frames == [true], || {
         format!("resize frame with transaction: {frames:?}, events {events:?}")
     });
+}
+
+fn commits_of(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Text(TextEvent::Commit(s), _) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A commit whose handler ends text input: `unmarkText` must not hold the
+/// marked-text borrow while the handler runs, or `update` aborts the
+/// process with `RefCell already borrowed`.
+pub fn commit_ends_input(env: &Env) {
+    let Some(client) = ev_host::mac::input_client(&env.window) else {
+        fail("no input client".into());
+        return;
+    };
+    ev_host::mac::set_marked_text(&env.window, "ni", (2, 2), None);
+    let mark = log_len();
+    REACT.with(|r| r.set(React::EndInput));
+    client.unmarkText();
+    REACT.with(|r| r.set(React::Off));
+    let commits = commits_of(&since(mark));
+    check(commits == ["ni"], || format!("commits {commits:?}"));
+    check(!client.hasMarkedText(), || "marked text survived".into());
+}
+
+/// A compose whose handler replaces, then ends, the text input.
+pub fn compose_changes_input(env: &Env) {
+    let Some(client) = ev_host::mac::input_client(&env.window) else {
+        fail("no input client".into());
+        return;
+    };
+    let mark = log_len();
+    REACT.with(|r| r.set(React::ReplaceInput));
+    ev_host::mac::set_marked_text(&env.window, "ni", (2, 2), None);
+    REACT.with(|r| r.set(React::EndInput));
+    ev_host::mac::set_marked_text(&env.window, "nih", (3, 3), None);
+    REACT.with(|r| r.set(React::Off));
+    let composed = since(mark)
+        .iter()
+        .filter(|e| matches!(e, Event::Text(TextEvent::Compose { .. }, _)))
+        .count();
+    check(composed == 2, || {
+        format!("{composed} compose events, wanted 2")
+    });
+    check(!client.hasMarkedText(), || {
+        "ending input left marked text".into()
+    });
+}
+
+/// The other paths that end a composition and post: an empty marked text
+/// (cancel) and `insertText:` (commit), each with a handler that ends
+/// text input.
+pub fn cancel_and_insert_end_input(env: &Env) {
+    let Some(client) = ev_host::mac::input_client(&env.window) else {
+        fail("no input client".into());
+        return;
+    };
+    ev_host::mac::set_marked_text(&env.window, "ni", (2, 2), None);
+    let mark = log_len();
+    REACT.with(|r| r.set(React::EndInput));
+    ev_host::mac::set_marked_text(&env.window, "", (0, 0), None);
+    REACT.with(|r| r.set(React::Off));
+    let cancels = since(mark)
+        .iter()
+        .filter(|e| matches!(e, Event::Text(TextEvent::CancelCompose, _)))
+        .count();
+    check(cancels == 1, || format!("{cancels} cancels, wanted 1"));
+    ev_host::mac::set_marked_text(&env.window, "ni", (2, 2), None);
+    let mark = log_len();
+    REACT.with(|r| r.set(React::EndInput));
+    let text = NSString::from_str("ni");
+    // SAFETY: the string is an NSString and the range is a plain value.
+    #[allow(unsafe_code)]
+    unsafe {
+        client.insertText_replacementRange(&text, NSRange::new(NSNotFound.cast_unsigned(), 0));
+    }
+    REACT.with(|r| r.set(React::Off));
+    let commits = commits_of(&since(mark));
+    check(commits == ["ni"], || format!("insert commits {commits:?}"));
 }
