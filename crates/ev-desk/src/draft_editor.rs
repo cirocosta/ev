@@ -432,15 +432,6 @@ impl Desk {
         let Some(draft) = composer.draft.as_mut() else {
             return;
         };
-        // the answer the composer queued is taken now; the one that
-        // reaches the inbox later is out of date and is dropped
-        let ticket = draft.host.newest_ticket();
-        let loaded = crate::document::Loaded {
-            text: composer.field.text().to_owned(),
-            version: Some(composer.field.revision().to_string()),
-            head: None,
-        };
-        draft.host.answer(ticket, Answer::Loaded(Ok(loaded)));
         let editor = draft.host.editor_mut();
         if staged != Staged::Normal {
             let cx = Cx::default();
