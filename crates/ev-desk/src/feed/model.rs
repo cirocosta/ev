@@ -124,6 +124,9 @@ pub struct FeedRow {
     found: Option<Found>,
     /// What a pending approval asks to allow.
     call: Option<Arc<Call>>,
+    /// What answering the pending approval asks of the reader and that it
+    /// is on its way, one fact a line.
+    note: Option<Arc<str>>,
     /// How many times the row's pictures asked for it to paint again.
     bump: u32,
     /// The row shows its source instead of its drawing (a diagram).
@@ -175,6 +178,18 @@ impl FeedRow {
         self.next
     }
 
+    /// What answering the approval that waits asks of the reader.
+    pub fn note(&self) -> Option<&Arc<str>> {
+        self.note.as_ref()
+    }
+
+    /// A row with a note under its buttons, for painters' tests.
+    #[must_use]
+    pub fn with_note(mut self, note: &str) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
     /// What a pending approval asks to allow, when the rows name it.
     pub fn call(&self) -> Option<&Arc<Call>> {
         self.call.as_ref()
@@ -212,6 +227,7 @@ impl FeedRow {
             clip: None,
             found: None,
             call: None,
+            note: None,
             bump: 0,
             source: false,
             pan: 0.0,
@@ -338,6 +354,16 @@ impl Row for FeedRow {
             Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
             None => rev,
         };
+        let rev = match &self.note {
+            Some(note) => {
+                let mut hasher = rustc_hash::FxHasher::default();
+                std::hash::Hash::hash(&**note, &mut hasher);
+                #[allow(clippy::cast_possible_truncation)] // a hash
+                let print = std::hash::Hasher::finish(&hasher) as u32;
+                rev.wrapping_mul(0x2545_F491) ^ print
+            }
+            None => rev,
+        };
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
@@ -404,6 +430,8 @@ pub struct FeedList {
     sources: Arc<FxHashSet<u64>>,
     /// How far each wide diagram is scrolled sideways, by row id.
     pans: Arc<FxHashMap<u64, f32>>,
+    /// What answering the approval that waits asks of the reader.
+    note: Option<Arc<str>>,
 }
 
 impl FeedList {
@@ -419,7 +447,23 @@ impl FeedList {
             bumps: Arc::default(),
             sources: Arc::default(),
             pans: Arc::default(),
+            note: None,
         }
+    }
+
+    /// The same rows with `note` under the buttons of the approval that
+    /// waits.
+    #[must_use]
+    pub fn with_note(&self, note: Option<Arc<str>>) -> Self {
+        Self {
+            note,
+            ..self.clone()
+        }
+    }
+
+    /// The note the approval that waits shows.
+    pub fn note(&self) -> Option<&Arc<str>> {
+        self.note.as_ref()
     }
 
     /// The same rows with the pictures of rows `ids` asked to paint
@@ -561,19 +605,16 @@ impl FeedList {
         if self.history_folded && matches!(&*row.body, RowBody::Turn(_)) {
             default = Fold::Closed;
         }
-        // what a pending approval asks to allow: a long call folds to a
-        // few lines, and a click on the card shows all of it
-        let call = match &*row.body {
-            RowBody::Approval(a) if a.decision == ev_live::row::model::Decision::Pending => {
-                super::paint::call::of_approval(&self.rows, index)
-            }
-            _ => None,
-        };
+        // a pending approval folds a long effect to a few lines, and a
+        // click on the row shows all of it
+        let mut note = None;
         if let RowBody::Approval(a) = &*row.body
             && a.decision == ev_live::row::model::Decision::Pending
-            && super::paint::call::detail(&a.effect, call.as_deref(), false).2 > 0
         {
-            default = Fold::Closed;
+            if super::paint::ask::hidden_lines(a) > 0 {
+                default = Fold::Closed;
+            }
+            note.clone_from(&self.note);
         }
         // a row of a cut message is open when the message is
         let open = match &clip {
@@ -591,7 +632,8 @@ impl FeedList {
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
-            call,
+            call: None,
+            note,
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
             pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),

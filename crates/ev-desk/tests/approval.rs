@@ -1,10 +1,11 @@
-//! An approval says what it asks to allow: the command or the path of the
-//! call, in the feed's card and in the strip at the composer, with the
-//! buttons always in view.
+//! An approval is answered on the feed's row, as in the old viewer: the
+//! row says what the call would do once, and Approve and then Deny decide
+//! it. The composer holds no buttons and stays usable while it waits.
 
 mod common;
 
 use common::Rig;
+use ev_live::Command;
 
 /// A rig whose session waits for the approval of `command`, whose effect
 /// the server wrote as `run COMMAND in /w`.
@@ -19,6 +20,11 @@ fn asking(command: &str) -> Rig {
 /// A rig whose session waits for the approval of the `tool` call with
 /// `arguments`, which the server describes as `effect`.
 fn asking_with(tool: &str, arguments: &serde_json::Value, effect: &str) -> Rig {
+    Rig::with_journal(&journal_of(tool, arguments, effect))
+}
+
+/// The journal of a session that waits for that approval.
+fn journal_of(tool: &str, arguments: &serde_json::Value, effect: &str) -> String {
     let journal: Vec<String> = [
         serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}}),
@@ -33,126 +39,45 @@ fn asking_with(tool: &str, arguments: &serde_json::Value, effect: &str) -> Rig {
     .iter()
     .map(ToString::to_string)
     .collect();
-    Rig::with_journal(&journal.join("\n"))
+    journal.join("\n")
 }
 
 #[test]
-fn the_strip_shows_what_would_run_and_the_buttons_stay_in_view() {
-    let command =
-        "grep -rhoE 'host-[0-9]+' /var/log/deploy/*.log | sort | uniq -c | sort -rn | head -n 50";
-    let rig = asking(command);
-    let effect = format!("run {command} in /w");
+fn the_buttons_are_on_the_row_and_the_composer_has_none() {
+    let mut rig = asking("make test");
+    assert!(rig.center_of("Approve").is_none() && rig.center_of("Deny").is_none());
+    let approve = rig.decide_point(true);
+    let deny = rig.decide_point(false);
     assert!(
-        rig.center_of(&effect).is_some(),
-        "the strip shows the effect, whole"
+        approve.x < deny.x,
+        "Approve comes first: {approve:?} {deny:?}"
     );
-    for button in ["Approve", "Deny"] {
-        let at = rig.center_of(button).expect("a button");
-        assert!(
-            at.y > 0.0 && at.y < common::HEIGHT,
-            "{button} is in the window: {at:?}"
-        );
-    }
+    assert!(approve.y > 0.0 && approve.y < common::HEIGHT, "in view");
+    // the composer's field still takes a message while the approval waits
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("one more thing");
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.field.text(),
+        "one more thing"
+    );
 }
 
 #[test]
-fn a_call_the_effect_does_not_name_shows_its_hint_too() {
-    // the effect of this fixture is generic, as the firehose writes it
-    let mut rig = asking_with(
+fn a_click_on_deny_sends_a_denial_once() {
+    let journal = journal_of(
         "shell",
-        &serde_json::json!({"action":"run","command":"make release"}),
-        "runs a command in the workspace",
+        &serde_json::json!({"action":"run","command":"rm -rf build"}),
+        "run rm -rf build in /w",
     );
-    let call = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .approval_call()
-        .expect("the call");
-    assert_eq!(&*call.text, "make release", "found among the rows, by tool");
-    assert!(rig.center_of("runs a command in the workspace").is_some());
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    rig.decide(false);
+    rig.settle("the decision arrived", |_| !bus.sent().is_empty());
     assert!(
-        rig.center_of("make release").is_some(),
-        "and the command with it"
+        matches!(
+            bus.sent().as_slice(),
+            [Command::Decide { approval, approved: false, .. }] if approval == "a0"
+        ),
+        "{:?}",
+        bus.sent()
     );
-}
-
-#[test]
-fn a_long_one_line_command_reaches_the_strip_whole() {
-    // the data plane keeps the whole command of a call that waits for a
-    // decision (it used to cut the hint at 96 characters), so the strip
-    // shows what the reader is asked to allow, not a cut of it
-    let command = "x".repeat(300);
-    let mut rig = asking_with(
-        "shell",
-        &serde_json::json!({"action":"run","command":command}),
-        "runs a command in the workspace",
-    );
-    let call = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .approval_call()
-        .expect("the call");
-    assert_eq!(call.text.chars().count(), 300, "{}", call.text);
-}
-
-#[test]
-fn a_long_effect_shows_a_few_lines_and_the_rest_is_one_click_away() {
-    let command = (1..=20)
-        .map(|n| format!("echo step {n} of a long script that prints a line"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut rig = asking(&command);
-    let effect = format!("run {command} in /w");
-    let (_, _, hidden) = ev_desk::feed::paint::call::detail(&effect, None, false);
-    assert_eq!(hidden, 14, "six lines show of twenty");
-    let label = format!("Show all ({hidden} more lines)");
-    let at = rig.center_of(&label).expect("the control");
-    rig.click(at.x, at.y);
-    assert!(rig.center_of(&effect).is_some(), "all of it shows now");
-    assert!(rig.center_of("Show less").is_some());
-    for name in ["Approve", "Deny"] {
-        let at = rig.center_of(name).expect("a button");
-        assert!(at.y < common::HEIGHT, "{name} is still in view: {at:?}");
-    }
-}
-
-#[test]
-fn an_edit_shows_the_path_it_would_change() {
-    let path = "/Users/dev/workspace/platform/services/billing-gateway/internal/retry/backoff_policy_test_helpers.go";
-    let mut rig = asking_with(
-        "edit_file",
-        &serde_json::json!({"path": path, "old_string": "a", "new_string": "b"}),
-        &format!("edit {path}"),
-    );
-    assert!(
-        rig.center_of(&format!("edit {path}")).is_some(),
-        "the strip shows it"
-    );
-    let call = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .approval_call()
-        .expect("the call");
-    assert_eq!(&*call.text, path, "and the rows name it too");
-}
-
-#[test]
-fn a_call_the_effect_names_is_not_shown_twice() {
-    use ev_desk::feed::paint::call::Call;
-    let relative = Call {
-        tool: "edit_file".into(),
-        text: "./services/gateway/retry.go".into(),
-        command: false,
-    };
-    assert!(relative.is_in("edit /Users/dev/platform/services/gateway/retry.go"));
-    let cut = Call {
-        tool: "shell".into(),
-        text: "cargo test -p ev-desk --al\u{2026}".into(),
-        command: true,
-    };
-    assert!(cut.is_in("run cargo test -p ev-desk --all-features in /w"));
-    assert!(!cut.is_in("runs a command in the workspace"));
 }

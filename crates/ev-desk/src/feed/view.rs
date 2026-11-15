@@ -579,6 +579,28 @@ impl FeedTab {
             .row_rect(self.list.rows().get(range.start)?.id.0)
     }
 
+    /// What answering the approval that waits asks of the reader, one
+    /// fact a line (or none): the row of the approval paints again when
+    /// it changes.
+    pub fn set_approval_note(&mut self, note: Option<&str>) {
+        if self.list.note().map(|n| &**n) == note {
+            return;
+        }
+        self.list = self.list.with_note(note.map(Into::into));
+        let rows = self.list.rows();
+        let waiting = (0..rows.len()).rev().take(400).find(|&at| {
+            rows.get(at).is_some_and(|row| {
+                matches!(&*row.body, ev_live::RowBody::Approval(a)
+                    if a.decision == ev_live::row::model::Decision::Pending)
+            })
+        });
+        if let Some(at) = waiting {
+            self.view
+                .surface_mut()
+                .set_rows(self.list.clone(), &[super::model::one(at)]);
+        }
+    }
+
     /// The command or path of the call the pending approval is about.
     pub fn approval_call(&mut self) -> Option<Arc<super::paint::call::Call>> {
         if self

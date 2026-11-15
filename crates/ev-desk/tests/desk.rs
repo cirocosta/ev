@@ -168,9 +168,8 @@ fn the_approve_button_sends_a_decide_request_and_the_approval_goes() {
         desk.feed().is_some_and(|f| f.snapshot().approval.is_some())
     });
     rig.pump();
-    assert!(rig.center_of("Approve").is_some());
-    assert!(rig.center_of("Deny").is_some());
-    rig.click_label("Approve");
+    let _deny = rig.decide_point(false);
+    rig.decide(true);
     // the journal writes the decision, and the approval leaves the snapshot
     rig.settle("the approval was decided", |desk| {
         desk.feed().is_some_and(|f| f.snapshot().approval.is_none())

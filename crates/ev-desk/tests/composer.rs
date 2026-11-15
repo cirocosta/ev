@@ -233,10 +233,11 @@ fn escape_stops_a_running_turn_and_otherwise_returns_to_the_feed() {
 
 #[test]
 fn approve_and_deny_send_the_decision() {
-    for (label, approved) in [("Approve", true), ("Deny", false)] {
+    for approved in [true, false] {
         let (mut rig, bus) = Rig::with_bus(&head("idle", 6));
-        assert!(rig.center_of(label).is_some());
-        rig.click_label(label);
+        // the buttons are on the feed's approval row, not in the composer
+        assert!(rig.center_of("Approve").is_none() && rig.center_of("Deny").is_none());
+        rig.decide(approved);
         settle_sent(&mut rig, &bus, 1);
         let Command::Decide {
             approval,

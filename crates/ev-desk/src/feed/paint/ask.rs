@@ -1,44 +1,62 @@
 //! Rows that wait for the reader or plan the work: approvals, questions
 //! and the turn's plan.
 //!
-//! An approval that waits is a bordered card: "Requested approval", the
-//! tool, what the call would do (four lines), and where to decide; the
-//! composer holds the buttons. A decided approval is one line:
-//! "Approved" or "Denied" (or the recorded reason), the tool and the first
-//! line of the effect. A question that waits shows its queries and their
-//! options with "Answer in composer"; once answered it shows each query
-//! and the reader's reply, and when withdrawn the reason.
+//! An approval that waits is not a card, as in the old viewer: a line
+//! with the state "Requested approval" in the accent and the tool, the
+//! effect the server wrote (four lines, then "Show all (N more lines)"),
+//! and the row of buttons, Approve and then Deny, with what answering
+//! asks of the reader ("Answering takes control from ...", "Sending").
+//! The effect shows once: the call's own text (`ApprovalRow::subject`)
+//! follows it only when the effect does not already say it. A decided
+//! approval is one line: "Approved", "Denied" or the recorded reason,
+//! then the tool and the first line of the effect. A question that waits
+//! shows its queries and their options with "Answer in composer"; once
+//! answered it shows each query and the reader's reply, and when
+//! withdrawn the reason.
 
 use ev_draw::geom::{Point, Rect};
+use ev_draw::text::TextStyle;
 use ev_live::row::{
     ApprovalRow, Decision, PlanRow, QueryRow, QuestionRow, QuestionState, StepStatus,
 };
 use ev_ui::slot;
 
-use super::call;
-use super::{Canvas, chevron, lines_guess, tint};
+use super::{Canvas, LABEL, chevron, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::theme::{MONO_LINE, slots};
 
 const PAD: f32 = 14.0;
 const SETTLED: f32 = 30.0;
+/// The height of an approval's line, settled or waiting.
+const LINE: f32 = 24.0;
+/// How far the effect and the buttons sit in from the row's edge.
+pub const INDENT: f32 = 22.0;
+/// The lines of the effect that show before "Show all".
+const EFFECT_LINES: usize = 4;
+/// The height of the "Show all" link's line.
+const LINK_LINE: f32 = 20.0;
+/// The space above the buttons.
+const BUTTONS_GAP: f32 = 4.0;
+/// The height of a button: 12-point text and 4 above and below.
+pub const BUTTON: f32 = 26.0;
+/// The space between the two buttons.
+const BUTTONS_APART: f32 = 8.0;
+/// The padding of a button, right and left.
+const BUTTON_PAD: f32 = 12.0;
 
 pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     if a.decision != Decision::Pending {
-        return SETTLED;
+        return LINE;
     }
-    let (effect, call, hidden) = call::detail(&a.effect, row.call().map(|c| &**c), row.open());
-    let room = width - 2.0 * PAD - 2.0 * CALL_PAD;
-    let mut lines = lines_guess(&effect, room, 7.2);
-    if let Some(call) = &call {
-        lines += lines_guess(call, room, 7.2);
-    }
-    16.0 + 24.0
-        + lines * MONO_LINE
-        + 2.0 * CALL_PAD
-        + 28.0
-        + if hidden > 0 || row.open() { 22.0 } else { 0.0 }
+    let (text, hidden) = asked(a, row.open());
+    let lines = lines_guess(&text, width - INDENT - 8.0, 7.2);
+    let link = if hidden > 0 || row.open() {
+        LINK_LINE
+    } else {
+        0.0
+    };
+    LINE + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON
 }
 
 pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
@@ -80,62 +98,71 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool) -> f32 {
         + 8.0
 }
 
-/// Space inside the box a call is shown in.
-const CALL_PAD: f32 = 8.0;
+/// What a waiting approval asks to allow: the effect the server wrote,
+/// and the call's own text when the effect does not say it; the first
+/// lines unless `full`, and how many lines are left out.
+fn asked(a: &ApprovalRow, full: bool) -> (String, usize) {
+    let effect = a.effect.trim();
+    let subject = a.subject.trim();
+    let text = if subject.is_empty() || effect.contains(subject) {
+        effect.to_owned()
+    } else {
+        format!("{effect}\n{subject}")
+    };
+    let lines = text.lines().count();
+    if full || lines <= EFFECT_LINES + 1 {
+        return (text, 0);
+    }
+    let kept = text.lines().take(EFFECT_LINES).collect::<Vec<_>>();
+    (kept.join("\n"), lines - EFFECT_LINES)
+}
+
+/// The most lines of an approval's text that stay folded: the row's
+/// default fold is closed when there are some.
+pub fn hidden_lines(a: &ApprovalRow) -> usize {
+    asked(a, false).1
+}
 
 /// An approval.
 pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
+    let first = x + INDENT;
+    let top = (LINE - LABEL) / 2.0;
     if a.decision != Decision::Pending {
-        let (glyph, word, color) = match a.decision {
-            Decision::Approved => ("\u{2713}", "Approved", slots::RUNNING),
-            _ => ("\u{2715}", "Denied", slots::FAILED),
+        let (word, color) = match a.decision {
+            Decision::Approved => ("Approved", slots::ADDED),
+            _ if a.reason.trim().is_empty() => ("Denied", slots::FAILED),
+            _ => ("", slots::FAINT),
         };
-        c.label(glyph, tint(st.small, color), x, 7.0);
         let reason = a.reason.trim();
-        let said = if reason.is_empty() { word } else { reason };
-        let said = c.fit(said, tint(st.title, color), w * 0.4);
-        let mut at = x + 18.0;
-        at += c.label(&said, tint(st.title, color), at, 7.0) + 10.0;
-        at += c.label(&a.tool, st.mono_dim, at, 7.0) + 10.0;
-        let first = a.effect.lines().next().unwrap_or("");
-        let room = x + w - at;
-        let first = c.fit(first, st.faint, room);
-        c.label(&first, st.faint, at, 7.0);
-        return SETTLED;
+        let said = if word.is_empty() { reason } else { word };
+        let said = c.fit(said, tint(st.small, color), w * 0.4);
+        let mut at = first;
+        at += c.label(&said, tint(st.small, color), at, top) + 6.0;
+        let text = a.effect.trim();
+        let line = text.lines().next().unwrap_or("");
+        let more = if text.lines().nth(1).is_some() {
+            " ..."
+        } else {
+            ""
+        };
+        let summary = format!("{} \u{b7} {line}{more}", a.tool);
+        let summary = c.fit(&summary, st.small, x + w - at);
+        c.label(&summary, st.small, at, top);
+        return LINE;
     }
-    let top = 6.0;
-    let inner = w - 2.0 * PAD;
-    let mut y = top + 12.0;
-    let head = tint(st.title, slots::WAITING);
-    let used = c.label("Requested approval", head, x + PAD, y);
-    c.label(&a.tool, st.mono_dim, x + PAD + used + 10.0, y);
-    y += 26.0;
-    // what the reader is asked to allow, in the monospace font and a box:
-    // the effect the server wrote, and the call's command or path when the
-    // effect does not say it; a few lines unless they ask for all
+    let head = tint(st.small, ev_ui::slot::ACCENT);
+    let used = c.label("Requested approval", head, first, top);
+    c.label(&a.tool, st.small, first + used + 6.0, top);
+    let mut y = LINE;
+    // what the reader is asked to allow, in the monospace font: a few
+    // lines unless they ask for all
     let open = c.row.open();
-    let (effect, call, hidden) = call::detail(&a.effect, c.row.call().map(|k| &**k), open);
-    let style = super::lined(st.mono, MONO_LINE);
-    let room = inner - 2.0 * CALL_PAD;
-    for text in std::iter::once(effect).chain(call) {
-        if text.is_empty() {
-            continue;
-        }
-        let used = c.put(
-            &text,
-            style,
-            Point::new(x + PAD + CALL_PAD, y + CALL_PAD),
-            Some(room),
-        );
-        c.framed(
-            Rect::new(x + PAD, y, inner, used + 2.0 * CALL_PAD),
-            slots::CODE_BG,
-            slot::BORDER,
-            6.0,
-        );
-        y += used + 2.0 * CALL_PAD + 6.0;
+    let (text, hidden) = asked(a, open);
+    if !text.is_empty() {
+        let style = super::lined(tint(st.mono, slot::TEXT_DIM), MONO_LINE);
+        y += c.put(&text, style, Point::new(first, y), Some(w - INDENT - 8.0));
     }
     if hidden > 0 || open {
         let words = if open {
@@ -143,24 +170,44 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
         } else {
             format!("Show all ({hidden} more lines)")
         };
-        let width = c.label(&words, tint(st.small, slots::LINK), x + PAD, y + 2.0);
-        c.hit(
-            Rect::new(x + PAD - 4.0, y - 2.0, width + 8.0, 22.0),
-            Hit::Fold,
-        );
-        y += 22.0;
+        let width = c.label(&words, tint(st.small, slots::LINK), first, y + 2.0);
+        c.hit(Rect::new(first - 4.0, y, width + 8.0, LINK_LINE), Hit::Fold);
+        y += LINK_LINE;
     }
-    y += 8.0;
-    let hint = if a.required {
-        "A person must decide: Approve or Deny below."
-    } else {
-        "Approve or Deny below."
+    y += BUTTONS_GAP;
+    // Approve in the accent, then Deny; 12-point medium text
+    let button = TextStyle {
+        size: 12.0,
+        line_height: LABEL,
+        ..st.row_title_new
     };
-    c.label(hint, st.faint, x + PAD, y);
-    y += 26.0;
-    let rect = Rect::new(x, top, w, y - top);
-    c.framed(rect, slot::SURFACE, slots::WAITING, 8.0);
-    y + 8.0
+    let mut at = first;
+    for (name, approve) in [("Approve", true), ("Deny", false)] {
+        let (fill, ink) = if approve {
+            (ev_ui::slot::ACCENT, slots::ON_ACCENT)
+        } else {
+            (ev_ui::slot::HOVER, ev_ui::slot::TEXT)
+        };
+        let width = c.width(name, button) + 2.0 * BUTTON_PAD;
+        let rect = Rect::new(at, y, width, BUTTON);
+        c.quad(rect, fill, 6.0);
+        c.label(
+            name,
+            tint(button, ink),
+            at + BUTTON_PAD,
+            y + (BUTTON - LABEL) / 2.0,
+        );
+        c.hit(rect, Hit::Decide(approve));
+        at += width + BUTTONS_APART;
+    }
+    // what answering asks of the reader, and that it is on its way
+    if let Some(note) = c.row.note() {
+        for line in note.lines() {
+            at += 4.0;
+            at += c.label(line, st.faint, at, y + (BUTTON - LABEL) / 2.0) + 8.0;
+        }
+    }
+    y + BUTTON
 }
 
 fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> f32 {

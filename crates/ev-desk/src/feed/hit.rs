@@ -38,6 +38,8 @@ pub enum Hit {
     /// Scrolls a diagram wider than its column sideways: `false` left,
     /// `true` right.
     Pan(bool),
+    /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
+    Decide(bool),
 }
 
 const KIND_SHIFT: u32 = 32;
@@ -57,6 +59,7 @@ impl Hit {
             Self::Preview(index) => (9, u64::from(index)),
             Self::Source => (10, 0),
             Self::Pan(right) => (11, u64::from(right)),
+            Self::Decide(approved) => (12, u64::from(approved)),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -79,6 +82,7 @@ impl Hit {
             9 => Self::Preview(u32::try_from(payload).ok()?),
             10 => Self::Source,
             11 => Self::Pan(payload != 0),
+            12 => Self::Decide(payload != 0),
             _ => return None,
         })
     }
@@ -105,6 +109,8 @@ mod tests {
             Hit::Source,
             Hit::Pan(false),
             Hit::Pan(true),
+            Hit::Decide(false),
+            Hit::Decide(true),
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");
