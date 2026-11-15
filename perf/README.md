@@ -4,6 +4,11 @@
 `make view-perf` compares with. [ev-desk architecture](../docs/ev-desk/README.md#measuring-ev-gauge)
 explains the harness and the cases.
 
+[canvas-baseline.json](canvas-baseline.json) is the baseline that
+`make canvas-perf` compares with: one diagram tile drawn by `ev-canvas`
+(`tile.scene` and `tile.render`) and by resvg (`tile.resvg`), measured on
+an Apple M2.
+
 ## Reference: the viewer that ev-desk replaces
 
 The old viewer was removed from the tree. These numbers are a historical

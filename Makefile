@@ -1,6 +1,6 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
-	desk desk-check desk-test desk-perf desk-perf-baseline \
+	desk desk-check desk-test desk-perf desk-perf-baseline canvas-perf canvas-perf-baseline \
 	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
 	macos-app macos-icon macos-test
 
@@ -122,6 +122,14 @@ view-perf:
 view-perf-baseline:
 	cargo build --release -p ev-desk --features perf
 	"$(CARGO_TARGET_DIR)/release/ev-view" perf --write-baseline
+
+# diagram tiles drawn by ev-canvas against resvg; needs an Apple GPU. The
+# baseline is perf/canvas-baseline.json.
+canvas-perf:
+	cargo run --release -p ev-canvas --example perf
+
+canvas-perf-baseline:
+	cargo run --release -p ev-canvas --example perf -- --write-baseline
 
 # the desk-* names are older spellings of the view-* targets above.
 desk: view

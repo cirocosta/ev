@@ -34,7 +34,9 @@ objc2-metal = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-# the tests compare with resvg on ev-raster's diagrams
+# the tests compare with resvg on ev-raster's diagrams, and the perf
+# example measures both
+ev-gauge = { workspace = true }
 ev-raster = { path = "../ev-raster" }
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 

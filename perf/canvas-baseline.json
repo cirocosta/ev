@@ -1,0 +1,101 @@
+{
+  "note": "",
+  "cases": {
+    "comb.render": {
+      "p50_ns": 39208,
+      "p95_ns": 53542,
+      "p99_ns": 121750,
+      "max_ns": 121750,
+      "samples": 16,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 132691,
+      "notes": {
+        "gpu_us": 2855.682375,
+        "wall_us": 3231.2890625
+      }
+    },
+    "comb.resvg": {
+      "p50_ns": 20093083,
+      "p95_ns": 20526833,
+      "p99_ns": 23718958,
+      "max_ns": 23718958,
+      "samples": 16,
+      "over_8ms": 80,
+      "over_16ms": 80,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 311648349,
+      "notes": {}
+    },
+    "comb.scene": {
+      "p50_ns": 6125,
+      "p95_ns": 6208,
+      "p99_ns": 8542,
+      "max_ns": 8542,
+      "samples": 16,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 117946,
+      "notes": {}
+    },
+    "tile.render": {
+      "p50_ns": 23125,
+      "p95_ns": 34458,
+      "p99_ns": 54625,
+      "max_ns": 92000,
+      "samples": 121,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 155089,
+      "notes": {
+        "gpu_us": 68.56920661157025,
+        "wall_us": 292.01036363636365
+      }
+    },
+    "tile.resvg": {
+      "p50_ns": 298709,
+      "p95_ns": 959458,
+      "p99_ns": 1246917,
+      "max_ns": 1428708,
+      "samples": 121,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 4069553,
+      "notes": {}
+    },
+    "tile.scene": {
+      "p50_ns": 14500,
+      "p95_ns": 54958,
+      "p99_ns": 75166,
+      "max_ns": 80708,
+      "samples": 121,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 202012,
+      "notes": {}
+    }
+  }
+}

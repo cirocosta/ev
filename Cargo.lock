@@ -1170,6 +1170,7 @@ dependencies = [
 name = "ev-canvas"
 version = "0.1.0"
 dependencies = [
+ "ev-gauge",
  "ev-raster",
  "objc2",
  "objc2-foundation",

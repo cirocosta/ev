@@ -65,7 +65,7 @@ flowchart TD
 | `ev-gauge` | Perf cases, samples, counting allocator, instruction counters, baseline comparison | none |
 | `ev-fonts` | The bundled IBM Plex Sans and Mono files as bytes, with their license; the old viewer and the diagram code include the same files | none |
 | `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-raster` and `ev-fonts` in its tests |
-| `ev-canvas` | SVG trees drawn into textures by Metal, on a worker thread: paths filled and stroked in plain colors, which is what a diagram tile is; it refuses a tree that needs more, and it is exact only for paths like a diagram's, so SVG from anywhere else stays with `ev-raster` | none; `ev-raster` in its tests |
+| `ev-canvas` | SVG trees drawn into textures by Metal, on a worker thread: paths filled and stroked in plain colors, which is what a diagram tile is; it refuses a tree that needs more, and it is exact only for paths like a diagram's, so SVG from anywhere else stays with `ev-raster` | none; `ev-raster` and `ev-gauge` in its tests and perf cases |
 | `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
 | `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge`; `ev-raster` in its demo |
