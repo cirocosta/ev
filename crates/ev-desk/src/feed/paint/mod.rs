@@ -10,6 +10,8 @@
 //! | [`message`] | The rows of one prompt or answer together |
 //! | [`ask`] | `Approval`, `Question`, `Plan` |
 //! | [`note`] | `Note`, `Memory`, `Setup`, `Thinking` |
+//! | [`shell`] | `Originals` |
+//! | [`attach`] | `Attachments` |
 //!
 //! This is the one place that reads `ev_live::RowBody`. Every painter is
 //! a pure function of the row (with what [`FeedRow`] says of its
@@ -29,6 +31,7 @@
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
 pub mod ask;
+pub mod attach;
 pub mod call;
 pub mod detail;
 pub mod find;
@@ -36,6 +39,7 @@ pub mod fmt;
 pub mod group;
 pub mod message;
 pub mod note;
+pub mod shell;
 pub mod text;
 pub mod tool;
 pub mod turn;
@@ -392,6 +396,8 @@ impl Prepare for FeedPrepare {
             RowBody::Memory(m) => note::estimate_memory(m, w, shown),
             RowBody::Note(n) => note::estimate_note(n, w),
             RowBody::Setup(_) => note::ESTIMATE_SETUP,
+            RowBody::Originals(_) => shell::HEIGHT,
+            RowBody::Attachments(a) => attach::estimate(a, w),
             RowBody::Thinking(_) => note::HEAD,
         }
     }
@@ -416,6 +422,8 @@ impl Prepare for FeedPrepare {
             RowBody::Memory(memory) => note::memory(&mut c, memory),
             RowBody::Note(n) => note::note(&mut c, n),
             RowBody::Setup(setup) => note::setup(&mut c, setup),
+            RowBody::Originals(head) => shell::originals(&mut c, head),
+            RowBody::Attachments(items) => attach::attachments(&mut c, items),
             RowBody::Thinking(head) => note::thinking(&mut c, head),
         };
         c.finish(height)

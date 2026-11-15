@@ -592,10 +592,9 @@ impl Desk {
         if generation != self.requests_seen {
             self.requests = self.wiring.requests().load();
             self.requests_seen = generation;
+            let hub = self.wiring.hub();
             for tab in self.tabs.iter_mut() {
-                tab.data
-                    .composer
-                    .observe(&self.requests, &tab.key, generation);
+                tab.data.composer.observe(hub, &self.requests, &tab.key);
             }
         }
         let hub = self.wiring.hub();
@@ -772,7 +771,7 @@ impl Desk {
 
     /// Sends the decision of the approval that waits.
     pub(crate) fn decide(&mut self, approved: bool) {
-        let Some(tab) = self.tabs.active_tab() else {
+        let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
         let Some(approval) = &tab.data.snapshot().approval else {
@@ -783,7 +782,8 @@ impl Desk {
             approved,
             reason: String::new(),
         };
-        self.wiring.hub().request(&tab.key, command);
+        let id = self.wiring.hub().request(&tab.key, command);
+        tab.data.composer.loose(id);
     }
 
     /// The id the active session has in the sidebar.

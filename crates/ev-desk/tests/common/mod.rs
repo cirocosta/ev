@@ -354,11 +354,14 @@ pub struct Fixture {
     pub events: Vec<ev_protocol::Event>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     /// Errors for the next commands, front first; empty: accept.
-    pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     /// The client that controls the session, as the live frame says.
     pub controller: String,
     /// While set, commands wait before they are answered.
     pub hold: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, an interrupt waits before it is answered and other
+    /// commands do not: an unrelated command that stays pending.
+    pub stall: Arc<std::sync::atomic::AtomicBool>,
     /// Events the server records after the replay: `Bus::append` fills it.
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
 }
@@ -375,6 +378,7 @@ impl Fixture {
             refusals: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
+            stall: Arc::default(),
             later: Arc::default(),
         }
     }
@@ -428,14 +432,18 @@ impl ev_live::Source for Fixture {
         command: ev_live::Command,
     ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
         let (commands, refusals) = (Arc::clone(&self.commands), Arc::clone(&self.refusals));
-        let hold = Arc::clone(&self.hold);
+        let (hold, stall) = (Arc::clone(&self.hold), Arc::clone(&self.stall));
         Box::pin(async move {
-            while hold.load(std::sync::atomic::Ordering::SeqCst) {
+            let stalls = |command: &ev_live::Command| {
+                matches!(command, ev_live::Command::Interrupt { .. })
+                    && stall.load(std::sync::atomic::Ordering::SeqCst)
+            };
+            while hold.load(std::sync::atomic::Ordering::SeqCst) || stalls(&command) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
             commands.lock().expect("commands").push(command);
             match refusals.lock().expect("refusals").pop_front() {
-                Some(why) => Err(ev_live::RequestError::new(&why)),
+                Some(error) => Err(error),
                 None => Ok(()),
             }
         })
@@ -453,8 +461,9 @@ impl ev_live::Source for Fixture {
 /// The handles of a fixture's recorded commands and refusals.
 pub struct Bus {
     pub hold: Arc<std::sync::atomic::AtomicBool>,
+    pub stall: Arc<std::sync::atomic::AtomicBool>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
-    pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
 }
 
@@ -477,12 +486,28 @@ impl Bus {
         self.hold.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Makes interrupts wait (`true`) or answer (`false`) while other
+    /// commands answer.
+    pub fn stall_stops(&self, on: bool) {
+        self.stall.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Refuses the next command with `why`.
     pub fn refuse(&self, why: &str) {
-        self.refusals
-            .lock()
-            .expect("refusals")
-            .push_back(why.to_owned());
+        self.fail(ev_live::RequestError::new(why));
+    }
+
+    /// Refuses the next command because `client` controls the session,
+    /// as the client source reports it.
+    pub fn refuse_control(&self, client: &str) {
+        self.fail(ev_live::RequestError::NotController {
+            controller: client.into(),
+        });
+    }
+
+    /// Refuses the next command with `error`.
+    pub fn fail(&self, error: ev_live::RequestError) {
+        self.refusals.lock().expect("refusals").push_back(error);
     }
 }
 
@@ -507,6 +532,7 @@ impl Rig {
         controller.clone_into(&mut fixture.controller);
         let bus = Bus {
             hold: Arc::clone(&fixture.hold),
+            stall: Arc::clone(&fixture.stall),
             commands: Arc::clone(&fixture.commands),
             refusals: Arc::clone(&fixture.refusals),
             later: Arc::clone(&fixture.later),

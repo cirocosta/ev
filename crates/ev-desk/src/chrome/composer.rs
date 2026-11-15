@@ -14,25 +14,27 @@
 //! product's sentence shows above it (`Could not send: <error>. Your
 //! message is back in the box.`), and sending the same text again reuses
 //! the input id, so a message that reached the server after all is not
-//! recorded twice (the server accepts an input id once). The hub's
-//! `Requests` slot says how a request ended, with one gap: it carries the
-//! failure of a request by id but not its success, so a request counts as
-//! accepted when the slot published again after the send, nothing of the
-//! session waits, and no failure names the request.
+//! recorded twice (the server accepts an input id once). The composer
+//! decides from [`Outcome`] of its own request id in the hub's
+//! `Requests` slot and from nothing else: a session that went idle, the
+//! count of commands that wait, or the last error can belong to another
+//! command. Once it acted on an outcome it acknowledges it, so the hub
+//! forgets it; commands it does not wait for (a claim, a stop) are
+//! acknowledged when they finish.
 //!
 //! **Modes.** [`Send`] says what a send means: steer the running turn or
-//! queue for after it. [`command`] is the one place that maps it to a
-//! request; the data plane's `Command::Submit` carries no mode yet, so both
-//! map to it (a message sent while a turn runs is queued by the server).
+//! queue for after it. [`command`] is the one place that maps it to the
+//! data plane's `SubmitMode`, which the client sends as the input's
+//! `mode`.
 //!
 //! **Control.** When another client controls the session, the first
 //! Enter asks to confirm and the second takes control (`Command::Claim`)
 //! and then sends; the button "Take control and send" does it on the first
 //! click; Stop, approvals and answers take control on their first action.
-//! [`classify`] is the one place that reads a request's error text to
-//! tell a refusal for control from a closed session from any other
-//! failure; it reads today's text and is where the data plane's typed
-//! error will go.
+//! [`classify`] is the one place that tells a refusal for control
+//! (`RequestError::NotController`, which names the controller) from a
+//! closed session from any other failure. The footer and the takeover
+//! prompt name the controller in the product's words ([`who`]).
 //!
 //! **Questions.** A pending question's options show here as buttons
 //! (single choice: one click answers the query) or toggles with a Send
@@ -50,7 +52,8 @@ use std::collections::HashSet;
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
-use ev_live::{Command, Hub, RequestId, Requests, SessionKey};
+use ev_live::Outcome as Answer;
+use ev_live::{Command, Hub, RequestError, RequestId, Requests, SessionKey, SubmitMode};
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
@@ -69,12 +72,28 @@ pub enum Send {
     Queue,
 }
 
-/// The request that carries `text` as input `id` in `mode`. The data
-/// plane's `Command::Submit` has no mode (every submit is `queue`), so
-/// both modes map to it; this is the one function to change when it does.
+/// The request that carries `text` as input `id` in `mode`.
 pub fn command(text: String, id: String, mode: Send) -> Command {
-    let _ = mode;
-    Command::Submit { text, id }
+    let mode = match mode {
+        Send::Steer => SubmitMode::Steer,
+        Send::Queue => SubmitMode::Queue,
+    };
+    Command::Submit { text, id, mode }
+}
+
+/// How the product names a controlling client: by what it is, never by
+/// its id. A viewer's ids start with `ev-view-` (or `ev-desk-`), a child
+/// session's parent with `subagent-`, `?` is a client that did not say.
+pub fn who(client: &str) -> &'static str {
+    if client.is_empty() || client == "?" {
+        "another client"
+    } else if client.starts_with("ev-view-") || client.starts_with("ev-desk-") {
+        "another viewer"
+    } else if client.starts_with("subagent-") {
+        "its parent session"
+    } else {
+        "a terminal"
+    }
 }
 
 /// What asking to discard a pending input came to.
@@ -123,26 +142,20 @@ pub enum Failure {
     Other,
 }
 
-/// Tells what a request's error text says. The error is a string today;
-/// when the data plane carries a typed error, this function reads it
-/// instead.
-pub fn classify(error: &str) -> Failure {
-    let lower = error.to_lowercase();
-    if lower.contains("not_controller")
-        || lower.contains("not the controller")
-        || lower.contains("another client")
-        || lower.contains("controlled by")
-    {
-        Failure::Control
-    } else if lower.contains("session is closed") || lower.contains("closed session") {
-        Failure::Closed
-    } else {
-        Failure::Other
+/// Tells what a failed request says: the data plane's typed error for
+/// a refusal for control, and its closed-session message otherwise.
+pub fn classify(error: &RequestError) -> Failure {
+    match error {
+        RequestError::NotController { .. } => Failure::Control,
+        RequestError::Failed(message) if message.to_lowercase().contains("session is closed") => {
+            Failure::Closed
+        }
+        RequestError::Failed(_) => Failure::Other,
     }
 }
 
 /// The sentence the product shows for a failed send.
-fn failure_text(error: &str) -> String {
+fn failure_text(error: &RequestError) -> String {
     match classify(error) {
         Failure::Control => {
             "Another client took control first; your message is back in the box".to_owned()
@@ -161,8 +174,6 @@ struct Sent {
     /// box, and a failure puts back.
     text: String,
     mode: Send,
-    /// The requests slot's generation when it was sent.
-    generation: u64,
 }
 
 /// Where the reader is in answering a pending question.
@@ -190,10 +201,15 @@ pub struct Composer {
     answering: Answering,
     /// The client that controls the session when it is not this one.
     other: Option<String>,
+    /// The controller a refusal named, for when the snapshot has not.
+    refused_by: Option<String>,
     /// The footer that says so.
     control_text: String,
     /// The first Enter asked to take control; the next one does.
     confirm: Option<Send>,
+    /// Commands sent without waiting for their outcome: acknowledged
+    /// when they finish, so the hub does not keep them.
+    loose: Vec<RequestId>,
     /// Pending inputs whose removal waits for the server.
     discarding: HashSet<String>,
     /// The reader asked to see all of the call the approval is about,
@@ -292,6 +308,24 @@ impl Composer {
         self.confirm.is_some()
     }
 
+    /// What the first Enter asks: who controls the session, in the
+    /// product's words, and what the next Enter does.
+    pub fn takeover_prompt(&self) -> String {
+        let client = self
+            .other
+            .as_deref()
+            .or(self.refused_by.as_deref())
+            .unwrap_or_default();
+        let name = who(client);
+        let mut chars = name.chars();
+        let head = chars.next().map(|c| c.to_uppercase().collect::<String>());
+        format!(
+            "{}{} controls this session. Press Enter again to take control and send.",
+            head.unwrap_or_default(),
+            chars.as_str()
+        )
+    }
+
     /// Takes the controller from the session's snapshot: the text of the
     /// footer is made when it changes, not every frame.
     pub fn set_controller(&mut self, client: &str, ours: bool) {
@@ -301,7 +335,7 @@ impl Composer {
             self.control_text = self
                 .other
                 .as_ref()
-                .map(|c| format!("Control retained by {c}"))
+                .map(|c| format!("Control retained by {}", who(c)))
                 .unwrap_or_default();
             self.confirm = None;
         }
@@ -316,7 +350,6 @@ impl Composer {
         &mut self,
         hub: &Hub,
         session: &SessionKey,
-        generation: u64,
         (mode, closed): (Send, bool),
     ) -> bool {
         let text = self.field.text().trim_end().to_owned();
@@ -324,7 +357,7 @@ impl Composer {
             return false;
         }
         if closed {
-            self.error = Some(failure_text("session is closed"));
+            self.error = Some(failure_text(&RequestError::new("session is closed")));
             return false;
         }
         if self.other.is_some() && self.confirm.is_none() {
@@ -332,38 +365,24 @@ impl Composer {
             return false;
         }
         self.confirm = None;
-        self.send(hub, session, generation, (mode, text));
+        self.send(hub, session, (mode, text));
         true
     }
 
     /// Takes control and sends: the button's first click.
-    pub fn take_control_and_send(
-        &mut self,
-        hub: &Hub,
-        session: &SessionKey,
-        generation: u64,
-        mode: Send,
-    ) -> bool {
+    pub fn take_control_and_send(&mut self, hub: &Hub, session: &SessionKey, mode: Send) -> bool {
         self.confirm = Some(mode);
-        self.submit(hub, session, generation, (mode, false))
+        self.submit(hub, session, (mode, false))
     }
 
-    fn send(
-        &mut self,
-        hub: &Hub,
-        session: &SessionKey,
-        generation: u64,
-        (mode, text): (Send, String),
-    ) {
+    fn send(&mut self, hub: &Hub, session: &SessionKey, (mode, text): (Send, String)) {
         // the text of a failed send goes out under its old id: the server
         // knows whether it ever arrived
         let input = match self.retry.take() {
             Some((id, was)) if was == text => id,
             _ => ev_client::new_input_id(),
         };
-        if self.other.is_some() {
-            hub.request(session, Command::Claim);
-        }
+        self.claim_if_needed(hub, session);
         let text_sent = text.clone();
         let request = hub.request(session, command(text, input.clone(), mode));
         self.error = None;
@@ -372,7 +391,6 @@ impl Composer {
             input,
             text: text_sent,
             mode,
-            generation,
         });
     }
 
@@ -405,51 +423,85 @@ impl Composer {
 
     /// Takes control before an action that does so on its first use
     /// (Stop, a decision, an answer), when another client has it.
-    pub fn claim_if_needed(&self, hub: &Hub, session: &SessionKey) {
+    pub fn claim_if_needed(&mut self, hub: &Hub, session: &SessionKey) {
         if self.other.is_some() {
-            hub.request(session, Command::Claim);
+            let id = hub.request(session, Command::Claim);
+            self.loose.push(id);
         }
     }
 
-    /// Reads the outcome of what was sent from `requests` (published as
-    /// `generation`): a failure keeps the draft and shows its error, an
-    /// acceptance clears the field.
-    pub fn observe(&mut self, requests: &Requests, session: &SessionKey, generation: u64) {
-        let failure = requests.last_error(session);
-        if let Some(sent) = &self.sent {
-            if let Some(f) = failure.filter(|f| f.id == sent.request) {
-                if classify(&f.error.0) == Failure::Control {
-                    // the server says another client has it: ask to take it
-                    self.confirm = Some(sent.mode);
+    /// Records a command the composer does not wait for (a stop, a
+    /// decision): its outcome is acknowledged when it finishes.
+    pub fn loose(&mut self, id: RequestId) {
+        self.loose.push(id);
+    }
+
+    /// Reads the outcome of what was sent from `requests`: a failure keeps
+    /// the draft and shows its error, an acceptance clears the field. Only
+    /// the outcome of the composer's own request counts, and it is
+    /// acknowledged once acted on.
+    pub fn observe(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        self.loose
+            .retain(|id| match requests.outcome(session, *id) {
+                Some(Answer::Pending) => true,
+                Some(_) => {
+                    hub.acknowledge(session, *id);
+                    false
                 }
-                self.error = Some(failure_text(&f.error.0));
-                // the failed text is back in the box without losing what
-                // was typed since (the old viewer's `composer::stack`)
-                let merged = stack(&sent.text, self.field.text());
-                if merged != self.field.text() {
-                    self.field.set_text(&merged);
+                // acknowledged or dropped for the bound
+                None => false,
+            });
+        if let Some(sent) = self.sent.clone() {
+            match requests.outcome(session, sent.request) {
+                Some(Answer::Failed(error)) => {
+                    if let RequestError::NotController { controller } = error {
+                        // the server says another client has it: ask to
+                        // take it
+                        self.confirm = Some(sent.mode);
+                        if !controller.is_empty() {
+                            self.refused_by = Some(controller.to_string());
+                        }
+                    }
+                    self.error = Some(failure_text(error));
+                    // the failed text is back in the box without losing
+                    // what was typed since (the old viewer's
+                    // `composer::stack`)
+                    let merged = stack(&sent.text, self.field.text());
+                    if merged != self.field.text() {
+                        self.field.set_text(&merged);
+                    }
+                    self.retry = Some((sent.input, sent.text));
+                    self.sent = None;
+                    hub.acknowledge(session, sent.request);
                 }
-                self.retry = Some((sent.input.clone(), sent.text.clone()));
-                self.sent = None;
-            } else if generation > sent.generation && requests.pending(session) == 0 {
-                // only the accepted text leaves the box: what was typed
-                // while the request was outstanding stays
-                let left = remainder(self.field.text(), &sent.text);
-                if left != self.field.text() {
-                    self.field.set_text(&left);
+                Some(Answer::Accepted) => {
+                    // only the accepted text leaves the box: what was
+                    // typed while the request was outstanding stays
+                    let left = remainder(self.field.text(), &sent.text);
+                    if left != self.field.text() {
+                        self.field.set_text(&left);
+                    }
+                    self.error = None;
+                    self.retry = None;
+                    self.sent = None;
+                    hub.acknowledge(session, sent.request);
                 }
-                self.error = None;
-                self.retry = None;
-                self.sent = None;
+                Some(Answer::Pending) | None => {}
             }
         }
         if let Some(request) = self.answering.sent {
-            if let Some(f) = failure.filter(|f| f.id == request) {
-                self.error = Some(failure_text(&f.error.0));
-                self.answering.sent = None;
-                self.answering.replies.clear();
-            } else if requests.pending(session) == 0 {
-                self.answering = Answering::default();
+            match requests.outcome(session, request) {
+                Some(Answer::Failed(error)) => {
+                    self.error = Some(failure_text(error));
+                    self.answering.sent = None;
+                    self.answering.replies.clear();
+                    hub.acknowledge(session, request);
+                }
+                Some(Answer::Accepted) => {
+                    self.answering = Answering::default();
+                    hub.acknowledge(session, request);
+                }
+                Some(Answer::Pending) | None => {}
             }
         }
     }
@@ -581,20 +633,14 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
                 ui.label(Id::new("error"), error, &failed, true);
             }
             if composer.confirm.is_some() {
-                ui.label(
-                    Id::new("confirm"),
-                    "Another client controls this session. Press Enter again to take control and send.",
-                    &waiting,
-                    true,
-                );
+                let prompt = composer.takeover_prompt();
+                ui.label(Id::new("confirm"), &prompt, &waiting, true);
             }
             if let Some(question) = view.question {
                 question_panel(ui, composer, question, &mut out);
             }
             if let Some(approval) = &view.approval {
-                let strip = Style::column()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .gap(6.0);
+                let strip = Style::column().size(Sizing::GROW, Sizing::FIT).gap(6.0);
                 ui.container(Id::new("approval"), &strip, |ui| {
                     ui.label(Id::new("what"), approval.tool, &caption, false);
                     // what the reader is asked to allow, in the monospace
@@ -866,25 +912,48 @@ mod tests {
 
     #[test]
     fn errors_are_told_apart_in_one_place() {
+        let control = RequestError::NotController {
+            controller: "terminal-1".into(),
+        };
+        assert_eq!(classify(&control), Failure::Control);
+        // the words of a plain failure never make it a refusal for control
         assert_eq!(
-            classify("not_controller: take control first"),
-            Failure::Control
+            classify(&RequestError::new("not_controller")),
+            Failure::Other
         );
         assert_eq!(
-            classify("another client controls this session"),
-            Failure::Control
+            classify(&RequestError::new("the session is closed")),
+            Failure::Closed
         );
-        assert_eq!(classify("the session is closed"), Failure::Closed);
-        assert_eq!(classify("the server is down"), Failure::Other);
+        let down = RequestError::new("the server is down");
+        assert_eq!(classify(&down), Failure::Other);
         assert_eq!(
-            failure_text("the server is down"),
+            failure_text(&down),
             "Could not send: the server is down. Your message is back in the box."
         );
         assert_eq!(
-            failure_text("not_controller"),
+            failure_text(&control),
             "Another client took control first; your message is back in the box"
         );
-        assert_eq!(failure_text("session is closed"), "This session is closed");
+        assert_eq!(
+            failure_text(&RequestError::new("session is closed")),
+            "This session is closed"
+        );
+    }
+
+    #[test]
+    fn a_controller_is_named_as_the_product_names_it() {
+        assert_eq!(who("ev-view-1f-2a"), "another viewer");
+        assert_eq!(who("subagent-3f2a"), "its parent session");
+        assert_eq!(who("0123456789abcdef"), "a terminal");
+        assert_eq!(who("?"), "another client");
+        assert_eq!(who(""), "another client");
+        let mut c = Composer::default();
+        c.set_controller("subagent-3f2a", false);
+        assert_eq!(
+            c.takeover_prompt(),
+            "Its parent session controls this session. Press Enter again to take control and send."
+        );
     }
 
     #[test]
@@ -921,13 +990,17 @@ mod tests {
     }
 
     #[test]
-    fn both_modes_map_to_a_submit_until_the_data_plane_carries_one() {
-        for mode in [Send::Steer, Send::Queue] {
+    fn the_two_modes_map_to_the_two_submit_modes() {
+        for (mode, wire) in [
+            (Send::Steer, SubmitMode::Steer),
+            (Send::Queue, SubmitMode::Queue),
+        ] {
             assert_eq!(
                 command("hi".into(), "id1".into(), mode),
                 Command::Submit {
                     text: "hi".into(),
-                    id: "id1".into()
+                    id: "id1".into(),
+                    mode: wire
                 }
             );
         }
