@@ -6,8 +6,6 @@
 use crate::archive_rig;
 use crate::common;
 
-use std::sync::atomic::Ordering;
-
 use archive_rig::{World, click_box, closed, rig, session};
 use common::Rig;
 use ev_host::{Key, Modifiers, code};
@@ -32,7 +30,7 @@ fn start_held_deletion(rig: &mut Rig, world: &World) {
     rig.settle("the records", |desk| desk.archive_records() == Some(2));
     rig.pump();
     click_box(rig, 0);
-    world.hold.store(true, Ordering::SeqCst);
+    world.hold_requests(true);
     rig.click_label("Delete");
     rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
     rig.pump();
@@ -46,7 +44,7 @@ fn leaving_the_page_during_a_deletion_still_reports_it_and_closes_the_tabs() {
     start_held_deletion(&mut rig, &world);
     rig.desk().close_archives();
     assert!(!rig.desk().archives_open());
-    world.hold.store(false, Ordering::SeqCst);
+    world.hold_requests(false);
     rig.settle("the report", |desk| {
         desk.notice()
             .is_some_and(|n| n.contains("Deleted 1 session"))
@@ -66,7 +64,7 @@ fn keys_do_not_stop_a_deletion_that_runs_and_a_second_confirm_sends_nothing() {
     assert_eq!(rig.desk().archive_dialog(), Some("running"));
     assert!(rig.desk().archives_open());
     rig.click_label("Deleting...");
-    world.hold.store(false, Ordering::SeqCst);
+    world.hold_requests(false);
     rig.settle("the deletion", |desk| desk.archive_records() == Some(1));
     assert_eq!(world.calls(), ["delete newer"], "one deletion, once");
     assert_eq!(
@@ -95,7 +93,7 @@ fn a_report_of_an_earlier_deletion_is_not_taken_for_the_next_ones() {
         None,
         "no dialog while a deletion runs"
     );
-    world.hold.store(false, Ordering::SeqCst);
+    world.hold_requests(false);
     rig.settle("the report", |desk| {
         desk.notice()
             .is_some_and(|n| n.contains("Deleted 1 session"))

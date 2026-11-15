@@ -4,7 +4,6 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ev_desk::app::Setup;
@@ -27,11 +26,50 @@ pub struct Wire {
     pub forget_deleted: bool,
 }
 
+/// A gate a request waits at while it is closed: no sleeping, the
+/// waiter wakes when it opens.
+#[derive(Clone)]
+pub struct Gate(Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Gate {
+    fn new() -> Self {
+        Self(Arc::new(tokio::sync::watch::channel(false).0))
+    }
+
+    /// Closes the gate (`true`) or opens it.
+    pub fn close(&self, closed: bool) {
+        self.0.send_replace(closed);
+    }
+
+    async fn pass(&self) {
+        let mut open = self.0.subscribe();
+        let _ = open.wait_for(|closed| !*closed).await;
+    }
+}
+
 #[derive(Clone)]
 pub struct World {
     pub wire: Arc<Mutex<Wire>>,
     pub relist: Arc<tokio::sync::Notify>,
-    pub hold: Arc<AtomicBool>,
+    /// Archive and delete requests wait here.
+    pub hold: Gate,
+    /// What a refresh of the machines answers, when it is not `Ok(None)`.
+    pub fresh: Arc<Mutex<ev_live::Relisted>>,
+    /// A plan waits here before it reads the machines.
+    pub plan_gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl World {
+    /// Holds (`true`) or lets through the requests of archives and deletes.
+    pub fn hold_requests(&self, held: bool) {
+        self.hold.close(held);
+    }
+
+    /// Holds (`true`) or lets through the planning of a deletion.
+    pub fn hold_plans(&self, held: bool) {
+        *self.plan_gate.0.lock().expect("gate") = held;
+        self.plan_gate.1.notify_all();
+    }
 }
 
 impl World {
@@ -119,6 +157,22 @@ impl Source for Scripted {
         })
     }
 
+    fn peers(&self) -> Option<Vec<Arc<str>>> {
+        // the planning of a deletion asks here: it waits while the test
+        // holds plans, on the runtime thread that runs it
+        let (held, opened) = &*self.world.plan_gate;
+        let mut held = held.lock().expect("gate");
+        while *held {
+            held = opened.wait(held).expect("gate");
+        }
+        Some(Vec::new())
+    }
+
+    fn relist(&self) -> ev_live::BoxFuture<'static, ev_live::Relisted> {
+        let fresh = self.world.fresh.lock().expect("fresh").clone();
+        Box::pin(async move { fresh })
+    }
+
     fn archive(
         &self,
         session: SessionKey,
@@ -126,9 +180,7 @@ impl Source for Scripted {
     ) -> ev_live::BoxFuture<'static, Result<(), ArchiveError>> {
         let world = self.world.clone();
         Box::pin(async move {
-            while world.hold.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
+            world.hold.pass().await;
             let answer = {
                 let mut wire = world.wire.lock().expect("wire");
                 wire.calls.push(format!(
@@ -160,9 +212,7 @@ impl Source for Scripted {
     ) -> ev_live::BoxFuture<'static, Result<(), DeleteError>> {
         let world = self.world.clone();
         Box::pin(async move {
-            while world.hold.load(Ordering::SeqCst) {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
+            world.hold.pass().await;
             let answer = {
                 let mut wire = world.wire.lock().expect("wire");
                 wire.calls.push(format!("delete {}", session.id));
@@ -231,7 +281,9 @@ pub fn rig(sessions: Vec<Summary>) -> (Rig, World) {
             ..Wire::default()
         })),
         relist: Arc::new(tokio::sync::Notify::new()),
-        hold: Arc::default(),
+        hold: Gate::new(),
+        fresh: Arc::new(Mutex::new(Ok(None))),
+        plan_gate: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
     };
     let fixture = Fixture::parse(&journal(&[("hi", "hello")]));
     let source = Arc::new(Scripted {
