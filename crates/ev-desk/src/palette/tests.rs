@@ -246,13 +246,13 @@ fn summary(i: usize, title: &str) -> Arc<Summary> {
 }
 
 fn directory(rows: &Tree<Arc<Summary>>, generation: u64) -> DirectorySnap {
-    DirectorySnap {
-        rows: rows.clone(),
-        generation,
-        // the list of changes is the diff of the two
-        full: true,
-        ..DirectorySnap::empty()
-    }
+    // field by field: the snapshot also holds a private index by key
+    let mut snap = DirectorySnap::empty();
+    snap.rows = rows.clone();
+    snap.generation = generation;
+    // the list of changes is the diff of the two
+    snap.full = true;
+    snap
 }
 
 /// A palette over `n` sessions, with every item built.
