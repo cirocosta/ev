@@ -48,6 +48,7 @@ pub mod internals {
     //! Pieces the crate's own tests and perf cases reach.
     pub use super::blocks::{MAX_LINES, Parsed, plain};
     pub use super::markdown::{parse, parse_with_parser};
+    pub use super::shell::{preview as shell_preview, title as shell_title};
     pub use super::tools::verb;
 
     /// The detail rows of a result's text, as a count (for tests and cases).

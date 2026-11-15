@@ -24,6 +24,9 @@ ev-protocol.workspace = true
 parking_lot = "0.12"
 pulldown-cmark.workspace = true
 rustc-hash = "2.1"
+# the product reads a shell script with a Bash grammar to preview it.
+tree-sitter = "0.26"
+tree-sitter-bash = "0.25"
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }

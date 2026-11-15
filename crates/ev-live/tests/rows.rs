@@ -453,10 +453,12 @@ fn a_tool_result_raises_only_its_own_rows() {
 
     folder.apply(vec![event(
         json!({"seq": 6, "time": "2026-10-18T22:21:58.000000+02:00",
-        "type": "message", "message": {"role": "tool", "tool_call_id": "c1", "text": "a\nb"}}),
+        "type": "message", "message": {"role": "tool", "tool_call_id": "c1",
+            "text": "{\"id\":\"sh1\",\"running\":false,\"exit_code\":0,\"output\":\"a\\nb\"}"}}),
     )]);
     let done = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&done.rows), "TUXo");
+    // the command and the kept output.
+    assert_eq!(shape(&done.rows), "TUXoo");
     let (before, after) = (row(&running, 2), row(&done, 2));
     assert_eq!(before.id, after.id, "a result does not change the id");
     assert!(after.rev > before.rev);
@@ -465,7 +467,7 @@ fn a_tool_result_raises_only_its_own_rows() {
         panic!("tool");
     };
     assert_eq!((&*now.name, now.state), ("shell", ToolState::Done));
-    assert_eq!(output_of(&done, 2), "a\nb");
+    assert_eq!(output_of(&done, 2), "ls\na\nb");
     assert!(row(&running, 1).same(row(&done, 1)));
     assert!(
         Arc::ptr_eq(&now.name, &tool.name) && Arc::ptr_eq(&now.hint, &tool.hint),

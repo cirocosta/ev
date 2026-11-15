@@ -462,13 +462,22 @@ fn build_tool(
     // name and hint rarely change: a rebuild shares the old ones, unless
     // the hint reads the result.
     let shared = match prev {
-        Some(RowBody::Tool(line)) if !matches!(call.name.as_str(), "edit_file" | "write_file") => {
+        Some(RowBody::Tool(line))
+            if !matches!(call.name.as_str(), "edit_file" | "write_file")
+                && line.process.is_some() == surface.is_some() =>
+        {
             Some((Arc::clone(&line.name), Arc::clone(&line.hint)))
         }
         _ => None,
     };
-    let (name, hint) =
-        shared.unwrap_or_else(|| (tool_name(&call.name), hints::shared_hint(tool, cx.cwd)));
+    let (name, hint) = shared.unwrap_or_else(|| {
+        let hint = if surface.is_some() {
+            hints::surface_title(tool)
+        } else {
+            hints::shared_hint(tool, cx.cwd)
+        };
+        (tool_name(&call.name), hint)
+    });
 
     let (added, removed) = tools::changes(call, result);
     // the details go after the line's slot, which is filled at the end.
