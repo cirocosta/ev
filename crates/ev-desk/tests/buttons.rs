@@ -250,3 +250,41 @@ fn the_focused_editor_has_no_frame() {
     assert!(rings(&rig).is_empty(), "{:?}", rings(&rig));
     let _ = slots::FAINT;
 }
+
+/// The widths and paints of the field edges drawn on screen.
+fn edges(rig: &Rig, paint: Paint) -> Vec<f32> {
+    rig.script
+        .handler()
+        .presenter()
+        .0
+        .resolved()
+        .map(|(instance, _)| instance)
+        .filter(|i| i.border_width() > 0.0 && i.border_paint() == paint)
+        .map(|i| i.border_width())
+        .collect()
+}
+
+#[test]
+fn the_composer_edge_steps_from_line_strong_to_text_2_when_it_has_focus() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    let key = rig.desk().sidebar().key_at(0).expect("a session");
+    rig.desk().open_session(&key);
+    rig.ready();
+    let resting = Paint::indexed(role::LINE_STRONG);
+    let focused = Paint::indexed(role::TEXT_2);
+    let label = ["Send a message", "Steer the running turn"]
+        .into_iter()
+        .find(|l| rig.rect_of(l).is_some())
+        .expect("the composer's field");
+    let at = node(&rig, label);
+    assert!(edges(&rig, resting).iter().any(|w| near(*w, 1.0)), "rest");
+    assert!(
+        edges(&rig, focused).is_empty(),
+        "no focused edge before a click"
+    );
+    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
+    rig.pump();
+    assert!(edges(&rig, focused).iter().any(|w| near(*w, 1.5)), "focus");
+    assert!(rings(&rig).is_empty(), "and no ring");
+}

@@ -318,10 +318,6 @@ fn panel_body(
     out: &mut Out,
 ) {
     let t = ui.theme();
-    let muted = Paint::Indexed {
-        index: ev_draw::color::PaletteIndex(ev_ui::slot::TEXT_DIM),
-        alpha: 77,
-    };
     // the field
     let outer = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
@@ -332,8 +328,7 @@ fn panel_body(
     field_style.radius = 8.0;
     field_style.padding = Edges::xy(12.0, 8.0);
     field_style.fill = Some(background);
-    field_style.border = Some((1.0, muted));
-    field_style.focus_border = Some((1.0, muted));
+    crate::chrome::controls::field_edge(&mut field_style);
     field_style.caret = t.accent;
     field_style.placeholder = TextStyle {
         paint: Paint::indexed(ev_ui::slot::TEXT_DIM),

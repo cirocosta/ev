@@ -5,7 +5,7 @@
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, Type, height, icon, radius, role, slots, space};
@@ -362,4 +362,13 @@ pub fn button_as(
         ui.group(id, Role::None, spec.label, &style, |ui| body(ui));
         false
     }
+}
+
+/// The edge of a text field that shows its box: `line_strong` at one
+/// point, stepping to `text_2` at one and a half while the field has
+/// focus. It stays clear while the caret is in the off phase of its
+/// blink, and no ring is needed.
+pub fn field_edge(style: &mut TextFieldStyle) {
+    style.border = Some((1.0, Paint::indexed(role::LINE_STRONG)));
+    style.focus_border = Some((1.5, Paint::indexed(role::TEXT_2)));
 }

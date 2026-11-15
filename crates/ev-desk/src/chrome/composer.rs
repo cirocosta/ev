@@ -69,7 +69,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextF
 
 use crate::chrome::answer;
 use crate::chrome::attach::Attachments;
-use crate::chrome::controls::{Button, Kind, button};
+use crate::chrome::controls::{self, Button, Kind, button};
 use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
@@ -1927,17 +1927,12 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
 /// 8 points of radius, 12 of padding, the accent for the caret.
 fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
-    let muted = |alpha: u8| Paint::Indexed {
-        index: ev_draw::color::PaletteIndex(ev_ui::slot::TEXT_DIM),
-        alpha,
-    };
     let mut style = TextFieldStyle::from_theme(t);
     style.max_lines = MAX_LINES;
     style.radius = 8.0;
     style.padding = Edges::xy(12.0, 12.0);
     style.fill = Some(t.background);
-    style.border = Some((1.0, muted(77)));
-    style.focus_border = Some((1.0, muted(140)));
+    controls::field_edge(&mut style);
     style.caret = t.accent;
     style.placeholder = TextStyle {
         paint: Paint::indexed(ev_ui::slot::TEXT_DIM),

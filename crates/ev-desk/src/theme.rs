@@ -921,4 +921,14 @@ mod tests {
             assert!(misses.is_empty(), "dark={dark}: {misses:#?}");
         }
     }
+
+    #[test]
+    fn a_focused_field_edge_differs_from_its_resting_edge_by_three_to_one() {
+        for dark in [false, true] {
+            let p = palette(dark);
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            let ratio = contrast(at(role::TEXT_2), at(role::LINE_STRONG));
+            assert!(ratio >= 3.0, "dark={dark}: {ratio:.2}");
+        }
+    }
 }
