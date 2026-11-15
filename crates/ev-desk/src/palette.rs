@@ -555,6 +555,13 @@ impl Palette {
         self.ranker.built()
     }
 
+    /// Candidates the searches of this palette went over so far,
+    /// wherever they ran.
+    #[cfg(feature = "probe")]
+    pub fn visited(&self) -> u64 {
+        self.ranker.visited()
+    }
+
     /// Asks for the files when the scope needs them and none were asked:
     /// returns whether the window should ask the data plane.
     pub fn wants_files(&mut self) -> bool {

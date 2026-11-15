@@ -383,3 +383,39 @@ fn a_list_asked_for_an_older_generation_of_items_does_not_replace_a_newer_one() 
     assert!(labels(&palette).contains(&"session 3 renamed"));
     assert!(!labels(&palette).contains(&"session 3"));
 }
+
+#[test]
+fn a_small_scope_visits_only_its_own_items_after_a_large_all() {
+    let rows: Tree<Arc<Summary>> = (0..50_000)
+        .map(|i| summary(i, &format!("session {i}")))
+        .collect();
+    let actions = (0..3)
+        .map(|i| {
+            Item::new(
+                "Action",
+                format!("Action {i}"),
+                String::new(),
+                Target::Action(Action::Quit),
+            )
+        })
+        .collect();
+    let mut palette = Palette::new(actions, Scope::All);
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    assert_eq!(palette.len(), 50_003, "All lists everything");
+    let built = palette.built_off_thread();
+    let before = palette.visited();
+    palette.choose_scope(Scope::Actions);
+    palette.settle();
+    assert_eq!(palette.len(), 3);
+    assert_eq!(
+        palette.visited() - before,
+        3,
+        "the suggestions walk the actions"
+    );
+    let before = palette.visited();
+    palette.filter("action 1");
+    palette.settle();
+    assert_eq!(palette.visited() - before, 3, "a query walks the actions");
+    assert_eq!(palette.built_off_thread(), built, "nothing is rebuilt");
+}
