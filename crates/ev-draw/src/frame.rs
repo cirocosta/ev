@@ -12,7 +12,7 @@
 //! layer.
 //!
 //! Draw order: for each layer in order, its `back` spans in call order,
-//! its `mid` instances, its `fore` spans in call order, its `over`
+//! its image draws in call order (see `crate::image`), its `mid` instances, its `fore` spans in call order, its `over`
 //! instances. Within a layer, rows of one list never overlap, so one
 //! `back`-then-`fore` pass is right for them; between layers, everything
 //! of a higher layer is above everything of a lower one. `mid` and `over`
@@ -27,6 +27,7 @@ use crate::arena::Range;
 use crate::chunk::Chunk;
 use crate::color::Rgba;
 use crate::geom::{Point, Rect, Scale, Size};
+use crate::image::ImageDraw;
 use crate::instance::Instance;
 
 /// Per-draw state that retained chunks do not carry.
@@ -66,10 +67,11 @@ impl Slot {
 pub struct LayerId(pub u32);
 
 /// What one layer of a frame holds, in the order it is drawn:
-/// `back`, `mid`, `fore`, `over`.
+/// `back`, `images`, `mid`, `fore`, `over`.
 #[derive(Copy, Clone, Debug)]
 pub struct Layer<'a> {
     pub back: &'a [Span],
+    pub images: &'a [(ImageDraw, SlotId)],
     pub mid: &'a [(Instance, SlotId)],
     pub fore: &'a [Span],
     pub over: &'a [(Instance, SlotId)],
@@ -79,6 +81,7 @@ pub struct Layer<'a> {
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 struct Start {
     back: u32,
+    image: u32,
     mid: u32,
     fore: u32,
     over: u32,
@@ -101,6 +104,7 @@ impl<'a> Iterator for Layers<'a> {
         // a layer ends where the next begins; the last one at the lists' ends
         let end = frame.starts.get(at + 1).copied().unwrap_or(Start {
             back: len32(frame.back.len()),
+            image: len32(frame.images.len()),
             mid: len32(frame.mid.len()),
             fore: len32(frame.fore.len()),
             over: len32(frame.over.len()),
@@ -108,6 +112,7 @@ impl<'a> Iterator for Layers<'a> {
         self.next += 1;
         Some(Layer {
             back: &frame.back[start.back as usize..end.back as usize],
+            images: &frame.images[start.image as usize..end.image as usize],
             mid: &frame.mid[start.mid as usize..end.mid as usize],
             fore: &frame.fore[start.fore as usize..end.fore as usize],
             over: &frame.over[start.over as usize..end.over as usize],
@@ -151,7 +156,8 @@ pub struct Frame {
     fore: Vec<Span>,
     mid: Vec<(Instance, SlotId)>,
     over: Vec<(Instance, SlotId)>,
-    /// Where each layer starts in the four lists; never empty after `begin`.
+    images: Vec<(ImageDraw, SlotId)>,
+    /// Where each layer starts in the five lists; never empty after `begin`.
     starts: Vec<Start>,
     signature: u64,
     /// One more than the highest atlas slot id any instance names; 0 for
@@ -188,6 +194,7 @@ impl Frame {
             fore: Vec::new(),
             mid: Vec::new(),
             over: Vec::new(),
+            images: Vec::new(),
             starts: vec![Start::default()],
             signature: SEED,
             slot_limit: 0,
@@ -205,6 +212,7 @@ impl Frame {
         self.fore.clear();
         self.mid.clear();
         self.over.clear();
+        self.images.clear();
         self.starts.clear();
         self.starts.push(Start::default());
         self.signature = SEED;
@@ -217,6 +225,7 @@ impl Frame {
     pub fn layer(&mut self) -> LayerId {
         let start = Start {
             back: len32(self.back.len()),
+            image: len32(self.images.len()),
             mid: len32(self.mid.len()),
             fore: len32(self.fore.len()),
             over: len32(self.over.len()),
@@ -274,6 +283,19 @@ impl Frame {
             self.fore.push(Span { range: fore, slot });
             self.signature = fold(self.signature, 2, fore, slot);
         }
+        self.images
+            .extend(chunk.images().iter().map(|draw| (*draw, slot)));
+    }
+
+    /// An image draw of the current layer, between its backs and its
+    /// transient `mid` instances: a picture that belongs to no chunk.
+    pub fn image(&mut self, draw: ImageDraw, slot: SlotId) {
+        self.images.push((draw, slot));
+    }
+
+    /// The image draws of every layer, bottom layer first.
+    pub fn image_draws(&self) -> &[(ImageDraw, SlotId)] {
+        &self.images
     }
 
     /// A transient instance of the current layer, between its backs and

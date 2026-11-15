@@ -6,8 +6,8 @@
 //! frames that could still read them are done.
 //!
 //! A [`ChunkBuilder`] is reusable: keep one per prepare thread. `finish`
-//! allocates only the two boxed slices that the chunk keeps (hits and
-//! texts), and nothing when a chunk has none.
+//! allocates only the boxed slices that the chunk keeps (hits, texts and
+//! image draws), and nothing when a chunk has none.
 //!
 //! Staleness: glyph and image instances name atlas slots, and an atlas that
 //! runs out of pages starts a new epoch (see `crate::atlas`), after which
@@ -23,6 +23,7 @@ use std::sync::Arc;
 use crate::arena::{Arena, Lease, Range};
 use crate::atlas::{Atlas, GlyphKey};
 use crate::geom::{Point, Rect, Scale, Size};
+use crate::image::ImageDraw;
 use crate::instance::Instance;
 use crate::text::{Lines, Shaped, Shaper};
 
@@ -50,6 +51,7 @@ pub struct Chunk {
     size: Size,
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
+    images: Box<[ImageDraw]>,
     epoch: Option<u64>,
     /// One more than the highest atlas slot id an instance names, or 0.
     slot_limit: u32,
@@ -79,6 +81,12 @@ impl Chunk {
 
     pub fn texts(&self) -> &[PlacedText] {
         &self.texts
+    }
+
+    /// The image draws, in paint order: after `back`, before `fore`. They
+    /// name images by key; the renderer finds the pixels.
+    pub fn images(&self) -> &[ImageDraw] {
+        &self.images
     }
 
     /// The atlas epoch the chunk was built in, or `None` when it holds no
@@ -123,6 +131,7 @@ pub struct ChunkBuilder {
     fore: Vec<Instance>,
     hits: Vec<Hit>,
     texts: Vec<PlacedText>,
+    images: Vec<ImageDraw>,
     epoch: Option<u64>,
 }
 
@@ -139,6 +148,12 @@ impl ChunkBuilder {
     /// Adds a foreground instance (a shape or icon).
     pub fn fore(&mut self, instance: Instance) {
         self.fore.push(instance);
+    }
+
+    /// Adds an image draw. Images paint after the chunk's `back` and
+    /// before its `fore`, in the order added.
+    pub fn image(&mut self, draw: ImageDraw) {
+        self.images.push(draw);
     }
 
     /// Records that the chunk uses slots of `atlas`, so that the chunk can
@@ -318,12 +333,15 @@ impl ChunkBuilder {
         let hits = Box::from(self.hits.as_slice());
         self.hits.clear();
         let texts = self.texts.drain(..).collect();
+        let images = Box::from(self.images.as_slice());
+        self.images.clear();
         Chunk {
             back,
             fore,
             size,
             hits,
             texts,
+            images,
             epoch: self.epoch.take(),
             slot_limit,
         }

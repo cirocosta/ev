@@ -227,3 +227,64 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
   }
   return colors[layer].read(texel) * in.fill.a;
 }
+
+// ---- images ----
+//
+// One image is one draw of a 4-vertex strip. The CPU has done the work
+// that needs the frame's numbers (snapping to whole device pixels, the
+// slot's offset), so the stages only place the quad, cut it to the clip,
+// and sample. The texture holds premultiplied sRGB values; they blend in
+// gamma space like every color here. The texture binds past the atlas's 32.
+
+// the same layout as the Rust `Params` (64 bytes)
+struct ImageParams {
+  float4 rect;   // low x, low y, high x, high y, device pixels
+  float4 clip;   // device pixels
+  float4 uv;     // u0, v0, u1, v1
+  float4 shape;  // radius (device pixels), opacity, viewport width and height
+};
+
+struct ImageOut {
+  float4 position [[position]];
+  float2 uv;
+  float2 local;              // device pixels from the center
+  float4 geometry [[flat]];  // half width, half height, radius, opacity
+};
+
+vertex ImageOut image_vertex(uint vertex_id [[vertex_id]],
+                             constant ImageParams &p [[buffer(6)]]) {
+  ImageOut out;
+  out.position = float4(2.0, 2.0, 0.0, 1.0);  // off screen: draws nothing
+  out.uv = float2(0.0);
+  out.local = float2(0.0);
+  out.geometry = float4(0.0);
+  float2 low = p.rect.xy;
+  float2 size = p.rect.zw - low;
+  if (!(size.x > 0.0 && size.y > 0.0)) {
+    return out;
+  }
+  float2 quad_low = max(low, p.clip.xy);
+  float2 quad_high = min(p.rect.zw, p.clip.zw);
+  if (!(quad_high.x > quad_low.x && quad_high.y > quad_low.y)) {
+    return out;
+  }
+  float2 corner = float2(vertex_id & 1u, vertex_id >> 1);
+  float2 at = mix(quad_low, quad_high, corner);
+  out.position = float4(at.x / p.shape.z * 2.0 - 1.0, 1.0 - at.y / p.shape.w * 2.0, 0.0, 1.0);
+  out.uv = mix(p.uv.xy, p.uv.zw, (at - low) / size);
+  float2 half_size = size * 0.5;
+  out.local = at - (low + half_size);
+  out.geometry = float4(half_size, min(p.shape.x, min(half_size.x, half_size.y)), p.shape.y);
+  return out;
+}
+
+fragment float4 image_fragment(ImageOut in [[stage_in]],
+                               texture2d<float> image [[texture(32)]]) {
+  constexpr sampler linear_clamp(filter::linear, address::clamp_to_edge);
+  float4 color = image.sample(linear_clamp, in.uv);
+  float coverage = 1.0;
+  if (in.geometry.z > 0.0) {
+    coverage = saturate(0.5 - round_distance(in.local, in.geometry.xy, in.geometry.z));
+  }
+  return color * (coverage * in.geometry.w);
+}
