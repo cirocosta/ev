@@ -107,6 +107,26 @@ impl<T> Slot<T> {
         self.inner.generation.load(Ordering::Acquire)
     }
 
+    /// The newest snapshot and a generation it is at least as new as: what
+    /// a reader keeps to know later whether the slot moved on. The
+    /// generation is read first, so a publish between the two reads makes
+    /// the snapshot newer than the generation, and the reader only loads
+    /// once more; the other order would pair an old snapshot with a new
+    /// generation, and the reader would take the old one for current
+    /// until the next publish.
+    pub fn load_with_generation(&self) -> (Arc<T>, u64) {
+        self.paired(|| {})
+    }
+
+    /// [`load_with_generation`](Self::load_with_generation) with
+    /// `between` run between its two reads, for the test that publishes
+    /// there.
+    fn paired(&self, between: impl FnOnce()) -> (Arc<T>, u64) {
+        let generation = self.generation();
+        between();
+        (self.load(), generation)
+    }
+
     /// Replaces the snapshot, raises the generation, and wakes the UI if
     /// the slot is watched. The replaced `Arc` is dropped here, on the
     /// publisher's thread, unless a reader still holds a clone.
@@ -174,6 +194,24 @@ mod tests {
             seen.fetch_add(1, Ordering::SeqCst);
         });
         (wakes, calls)
+    }
+
+    #[test]
+    fn a_publish_between_the_reads_never_pairs_an_old_snapshot_with_a_newer_generation() {
+        let (wakes, _) = counting();
+        // each value is the number of publishes that made it current
+        let slot = Slot::new(Arc::new(0u64), &wakes);
+        slot.publish(Arc::new(1));
+        let (snap, generation) = slot.paired(|| slot.publish(Arc::new(2)));
+        assert!(
+            *snap >= generation,
+            "snapshot {snap} paired with generation {generation}: it would pass for current"
+        );
+        // the reader that kept the pair sees the slot moved on, and the
+        // next pair is current
+        assert_ne!(slot.generation(), generation);
+        let (snap, generation) = slot.load_with_generation();
+        assert_eq!((*snap, generation), (2, 2));
     }
 
     #[test]

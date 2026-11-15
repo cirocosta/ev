@@ -161,14 +161,17 @@ impl FeedTab {
         compact: bool,
     ) -> Self {
         let slot = hub.open(key.clone());
-        let published = slot.load();
+        // one read of the pair: a publish between a load and a separate
+        // read of the generation would leave the tab taking an old
+        // snapshot for the newest
+        let (published, newest) = slot.load_with_generation();
         // a long session whose follow is already warm: its rows are taken
         // as a catch-up is, off the frame (see `catch_up`), from an empty
         // tab whose first sync starts the worker
         let (snap, generation) = if published.rows.len() > CATCH_UP_ROWS {
             (Arc::new(SessionSnap::connecting(Arc::clone(&key.id))), 0)
         } else {
-            (Arc::clone(&published), slot.generation())
+            (Arc::clone(&published), newest)
         };
         let folds = Folds {
             expanded: restore.expanded.iter().copied().collect(),
@@ -211,7 +214,7 @@ impl FeedTab {
             glance_title: Arc::clone(&published.title),
             glance_dot: snapshot_dot(&published),
             glance_settled: settled(&published),
-            glance_seen: slot.generation(),
+            glance_seen: newest,
             slot,
             snap,
             seen: generation,
@@ -358,11 +361,10 @@ impl FeedTab {
         if let Some(changed) = self.take_catch_up(hub, cx) {
             return changed;
         }
-        let generation = self.slot.generation();
-        if generation == self.seen {
+        if self.slot.generation() == self.seen {
             return false;
         }
-        let next = self.slot.load();
+        let (next, generation) = self.slot.load_with_generation();
         if Arc::ptr_eq(&next, &self.snap) {
             self.seen = generation;
             return false;
@@ -458,11 +460,10 @@ impl FeedTab {
     /// Takes the title and the dot from the newest snapshot without
     /// showing its rows: what a background tab needs.
     pub fn glance(&mut self, hub: &Hub) {
-        let generation = self.slot.generation();
-        if generation == self.glance_seen {
+        if self.slot.generation() == self.glance_seen {
             return;
         }
-        let next = self.slot.load();
+        let (next, generation) = self.slot.load_with_generation();
         self.glance_seen = generation;
         self.glance_title = Arc::clone(&next.title);
         self.glance_dot = snapshot_dot(&next);

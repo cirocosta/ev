@@ -207,8 +207,8 @@ impl Views {
             None => hub.open_terminal(session, options),
         };
         let serial = self.next_serial();
-        let snap = handle.slot().load();
-        let seen = handle.slot().generation();
+        // one read of the pair, as a feed tab opens (`Slot::load_with_generation`)
+        let (snap, seen) = handle.slot().load_with_generation();
         let mut tab = TermTab {
             serial,
             session: session.clone(),
