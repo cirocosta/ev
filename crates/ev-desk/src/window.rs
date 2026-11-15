@@ -24,6 +24,9 @@ fn options() -> WindowOptions {
         size: crate::entry::window_size(std::env::var("EV_DESK_WINDOW").ok().as_deref())
             .unwrap_or(SIZE),
         min_size: (640.0, 420.0),
+        // the toolbar is the title bar: the content runs under it and the
+        // traffic lights sit on it (old `main.rs`)
+        transparent_titlebar: true,
         // latch input 3 ms before the refresh: fresh input, and a frame
         // takes far less (measured on the M4 Pro at 120 Hz by ev-host)
         frame_lead: Some(Duration::from_millis(3)),

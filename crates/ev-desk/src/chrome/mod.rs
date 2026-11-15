@@ -4,11 +4,16 @@
 //! none of them keeps state of its own beyond cached text.
 
 pub mod composer;
+pub mod controls;
+pub mod empty;
 pub mod header;
+pub mod inspector;
 pub mod message;
 pub mod search;
+pub mod side;
 pub mod statusbar;
 pub mod titlebar;
+pub mod toolbar;
 
 use ev_live::{SessionSnap, Status};
 

@@ -33,10 +33,16 @@ pub enum Action {
     GoTab(u8),
     /// Open the Settings page.
     Settings,
+    /// Show or hide the right panel.
+    ToggleInspector,
+    /// The tab visited before this one.
+    Back,
+    /// The tab Back came from.
+    Forward,
 }
 
 /// Menu command numbers: the action's index in this list plus one.
-const MENU: [Action; 11] = [
+const MENU: [Action; 14] = [
     Action::Quit,
     Action::ToggleSidebar,
     Action::CloseTab,
@@ -48,6 +54,9 @@ const MENU: [Action; 11] = [
     Action::GoTab(2),
     Action::GoTab(3),
     Action::GoTab(9),
+    Action::ToggleInspector,
+    Action::Back,
+    Action::Forward,
 ];
 
 impl Action {
@@ -71,14 +80,19 @@ impl Action {
             Action::CloseTab => "app.close_tab",
             Action::ReopenTab => "app.reopen_tab",
             Action::Settings => "app.settings",
-            Action::NextTab | Action::PreviousTab | Action::GoTab(_) => return None,
+            Action::ToggleInspector => "app.inspector",
+            Action::NextTab
+            | Action::PreviousTab
+            | Action::GoTab(_)
+            | Action::Back
+            | Action::Forward => return None,
         })
     }
 }
 
 /// The keys the product fixes: tab navigation. The table reserves them,
 /// so no command can take them.
-const FIXED: [(&str, Action); 12] = [
+const FIXED: [(&str, Action); 14] = [
     ("cmd-shift-]", Action::NextTab),
     ("cmd-}", Action::NextTab),
     ("cmd-shift-[", Action::PreviousTab),
@@ -91,6 +105,9 @@ const FIXED: [(&str, Action); 12] = [
     ("cmd-6", Action::GoTab(6)),
     ("cmd-7", Action::GoTab(7)),
     ("cmd-8", Action::GoTab(8)),
+    // after the shifted brackets: a shifted press must find those first
+    ("cmd-[", Action::Back),
+    ("cmd-]", Action::Forward),
 ];
 
 /// The key bindings in force.
@@ -131,6 +148,7 @@ impl Keys {
                 Action::CloseTab,
                 Action::ReopenTab,
                 Action::Settings,
+                Action::ToggleInspector,
             ]
             .into_iter()
             .find(|a| a.command() == Some(entry.id));
@@ -162,13 +180,18 @@ impl Keys {
             },
             Menu {
                 title: "View".to_owned(),
-                items: vec![item("Toggle Sidebar", Action::ToggleSidebar)],
+                items: vec![
+                    item("Toggle Sidebar", Action::ToggleSidebar),
+                    item("Toggle Inspector", Action::ToggleInspector),
+                ],
             },
             Menu {
                 title: "Window".to_owned(),
                 items: vec![
                     item("Next Tab", Action::NextTab),
                     item("Previous Tab", Action::PreviousTab),
+                    item("Back", Action::Back),
+                    item("Forward", Action::Forward),
                 ],
             },
         ]

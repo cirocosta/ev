@@ -21,6 +21,10 @@ use serde_json::Value;
 pub const INSPECTOR: f32 = 280.;
 /// The narrowest and widest inspector.
 pub const INSPECTOR_RANGE: (f32, f32) = (220., 640.);
+/// A drag that leaves the inspector narrower than this hides it.
+pub const INSPECTOR_FOLD: f32 = 150.;
+/// The least the transcript keeps while the inspector widens.
+pub const TRANSCRIPT: f32 = 420.;
 /// The sidebar's width when nothing chose another.
 pub const SIDEBAR: f32 = 272.;
 /// The narrowest and widest sidebar.

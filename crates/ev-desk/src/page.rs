@@ -23,20 +23,44 @@ use ev_draw::frame::Slot as DrawSlot;
 use ev_draw::geom::Point;
 use ev_draw::instance::Instance;
 use ev_host::Cursor;
-use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
-use crate::chrome::titlebar::{tab_bar, tab_width};
+use crate::chrome::titlebar::{shows_strip, tab_bar};
+use crate::chrome::{empty, inspector, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::theme::{size, slots};
+
+/// What the toolbar shows, built from the window's fields in place so the
+/// borrow is of those fields alone.
+macro_rules! facts {
+    ($s:expr) => {
+        toolbar::Facts {
+            can_back: $s.history.can_back(),
+            can_forward: $s.history.can_forward(),
+            sidebar_open: $s.sidebar_open,
+            sidebar_width: $s.sidebar_width,
+            compact: $s.compact.on(),
+            // under the overlay too, which covers it: the bar keeps its width
+            panel_toggle: $s.panel_mode() != inspector::Mode::Docked,
+            main_width: $s.main_width(),
+            title: $s
+                .tabs
+                .active_tab()
+                .filter(|_| !$s.settings_open)
+                .map(|_| $s.header.title()),
+        }
+    };
+}
 
 impl Desk {
     /// Declares the window for one frame.
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
+        self.marks.clear();
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
@@ -45,55 +69,75 @@ impl Desk {
                     self.sidebar_column(ui);
                 }
                 self.main_column(ui);
+                self.inspector_column(ui);
             });
-            let trace = self.meter.line(ui);
-            let text = StatusText {
-                total: &self.texts.status_total,
-                trace,
-            };
-            status_bar(ui, &self.sidebar.snapshot().machines, &text);
+            // the old window has no status bar: only a trace shows one
+            if let Some(trace) = self.meter.line(ui) {
+                let text = StatusText {
+                    total: &self.texts.status_total,
+                    trace: Some(trace),
+                };
+                status_bar(ui, &self.sidebar.snapshot().machines, &text);
+            }
         });
     }
 
     fn sidebar_column(&mut self, ui: &mut Ui) {
         let t = ui.theme();
-        let (surface, heading, caption) = (t.surface, t.heading, t.caption);
-        let style = Style::column()
+        let (surface, border) = (t.surface, t.border);
+        let facts = facts!(self);
+        let window = ui.input().size;
+        let outer = Style::row()
             .size(Sizing::Fixed(self.sidebar_width), Sizing::GROW)
             .fill(surface);
         let mut clicked = None;
         let mut keys = SideKeys::default();
         let mut focused = false;
-        ui.container(Id::new("side"), &style, |ui| {
-            let head = Style::column()
-                .size(Sizing::GROW, Sizing::Fixed(size::SIDEBAR_HEADER))
-                .padding(Edges::xy(14.0, 8.0))
-                .gap(2.0);
-            ui.container(Id::new("head"), &head, |ui| {
-                ui.label(Id::new("title"), "Sessions", &heading, false);
-                ui.label(
-                    Id::new("counts"),
-                    &self.texts.sidebar_counts,
-                    &caption,
-                    false,
+        let mut acts = std::mem::take(&mut self.toolbar_acts);
+        let mut marks = std::mem::take(&mut self.marks);
+        let mut side_out = side::Out::default();
+        ui.container(Id::new("side"), &outer, |ui| {
+            let inner = Style::column().size(Sizing::GROW, Sizing::GROW);
+            ui.container(Id::new("side-inner"), &inner, |ui| {
+                toolbar::sidebar_bar(ui, &self.styles, &facts, &mut marks, &mut acts);
+                let choices = side::Choices {
+                    machines: &self.side_machines,
+                    projects: &self.side_projects,
+                };
+                side_out = side::header(
+                    ui,
+                    &self.styles,
+                    &mut self.filters,
+                    &choices,
+                    &mut marks,
+                    (window.w, window.h),
                 );
+                // the keyboard moves a cursor over the rows before the surface
+                // takes the arrow keys to scroll
+                let list = ui.scoped(Id::new("sidebar-list"));
+                if self.sidebar.take_focus() {
+                    ui.focus(Id::new("sidebar-list"));
+                }
+                keys = sidebar_keys(ui, list);
+                let response = self.sidebar.view().declare(ui);
+                // Enter on the focused list is a click the toolkit made, with no
+                // pointer: it opens the row the cursor is on
+                if response.response.clicked() && response.click.is_none() {
+                    keys.open = true;
+                }
+                clicked = response.click.map(|click| click.hit.index);
+                focused = response.response.focused();
+                archive_footer(ui, &self.styles);
             });
-            // the keyboard moves a cursor over the rows before the surface
-            // takes the arrow keys to scroll
-            let list = ui.scoped(Id::new("sidebar-list"));
-            if self.sidebar.take_focus() {
-                ui.focus(Id::new("sidebar-list"));
-            }
-            keys = sidebar_keys(ui, list);
-            let response = self.sidebar.view().declare(ui);
-            // Enter on the focused list is a click the toolkit made, with no
-            // pointer: it opens the row the cursor is on
-            if response.response.clicked() && response.click.is_none() {
-                keys.open = true;
-            }
-            clicked = response.click.map(|click| click.hit.index);
-            focused = response.response.focused();
+            // the edge: one hairline, the sidebar's right border
+            let edge = Style::row()
+                .size(Sizing::Fixed(1.0), Sizing::GROW)
+                .fill(border);
+            ui.container(Id::new("edge"), &edge, |_| {});
         });
+        self.marks = marks;
+        self.toolbar_acts = acts;
+        self.side_outcome(side_out);
         // the order of the rows holds still while the pointer is on the
         // sidebar or it has the keyboard
         let over = ui
@@ -106,25 +150,104 @@ impl Desk {
             self.again = true;
         }
         self.sidebar_keys(keys, focused, ui);
+        // the grip: a strip over the edge, 6 points wide, that resizes
+        let height = ui.rect(Id::new("side")).map_or(0.0, |r| r.h);
+        let at = Float::Node {
+            id: Id::new("side"),
+            side: Side::Right,
+            align: Align::Start,
+            offset: Point::new(-size::GRIP / 2.0, 0.0),
+        };
         let grip = Style::row()
-            .size(Sizing::Fixed(size::GRIP), Sizing::GROW)
-            .fill(surface)
+            .size(Sizing::Fixed(size::GRIP), Sizing::Fixed(height))
             .cursor(Cursor::ResizeHorizontal);
-        let response = ui.clickable(
-            Id::new("grip"),
-            Role::None,
-            "Resize Sidebar",
-            &grip,
-            |_, _| {},
-        );
-        if let Some(drag) = response.drag() {
-            self.set_sidebar_width(self.sidebar_width + drag.delta.x);
-            if drag.ended {
-                self.remember_layout();
+        ui.floating(Id::new("grip-float"), at, &grip, |ui| {
+            let response = ui.clickable(
+                Id::new("grip"),
+                Role::None,
+                "Resize Sidebar",
+                &Style::row().size(Sizing::GROW, Sizing::GROW),
+                |_, _| {},
+            );
+            if let Some(drag) = response.drag() {
+                let (from, wanted) = self
+                    .sidebar_drag
+                    .unwrap_or((self.sidebar_width, self.sidebar_width));
+                let wanted = wanted + drag.delta.x;
+                self.drag_sidebar_to(wanted, from);
+                self.sidebar_drag = (!drag.ended).then_some((from, wanted));
+                if drag.ended {
+                    self.remember_layout();
+                }
             }
-        }
+        });
         if let Some(index) = clicked {
             self.click_row(index);
+        }
+    }
+
+    /// The right panel, beside a session.
+    fn inspector_column(&mut self, ui: &mut Ui) {
+        if self.settings_open || self.tabs.active().is_none() {
+            return;
+        }
+        let mode = self.panel_mode();
+        let overlay = mode == inspector::Mode::Overlay;
+        if mode == inspector::Mode::Collapsed {
+            return;
+        }
+        let mut out = inspector::Out::default();
+        if overlay {
+            // over the right of the session, which keeps its width
+            let height = ui.input().size.h;
+            let at = Float::Window {
+                x: Align::End,
+                y: Align::Start,
+                offset: Point::default(),
+            };
+            let style =
+                Style::row().size(Sizing::Fixed(self.inspector_width), Sizing::Fixed(height));
+            ui.floating(Id::new("inspector-overlay"), at, &style, |ui| {
+                out = inspector::panel(
+                    ui,
+                    &self.styles,
+                    self.inspector_tab,
+                    self.inspector_width,
+                    true,
+                    &mut self.marks,
+                );
+            });
+        } else {
+            out = inspector::panel(
+                ui,
+                &self.styles,
+                self.inspector_tab,
+                self.inspector_width,
+                false,
+                &mut self.marks,
+            );
+        }
+        if let Some(tab) = out.tab {
+            self.inspector_tab = tab;
+            self.again = true;
+        }
+        if out.toggle {
+            self.toggle_inspector();
+        }
+        if let Some((delta, ended)) = out.drag {
+            // the width the pointer asks for, from where the drag began;
+            // the panel is on the right, so dragging left widens it
+            let (from, wanted) = self
+                .inspector_drag
+                .unwrap_or((self.inspector_width, self.inspector_width));
+            let wanted = wanted - delta;
+            let room =
+                ui.input().size.w - self.sidebar_width * f32::from(u8::from(self.sidebar_open));
+            self.drag_inspector_to(wanted, room, from);
+            self.inspector_drag = (!ended).then_some((from, wanted));
+            if ended {
+                self.remember_layout();
+            }
         }
     }
 
@@ -139,24 +262,50 @@ impl Desk {
                 ui.retain_scope(Id::new("tab").with(tab.serial));
             }
         }
-        let width = tab_width(self.tab_area(ui), self.tabs.len());
+        let window = ui.input().size;
+        let machine = self.only_machine();
+        let strip = shows_strip(self.tabs.len());
         ui.container(Id::new("main"), &style, |ui| {
-            tab_bar(ui, &self.tabs, width, &mut self.actions);
+            let facts = facts!(self);
+            toolbar::main_bar(
+                ui,
+                &self.styles,
+                &facts,
+                &mut self.marks,
+                &mut self.toolbar_acts,
+            );
             if self.settings_open {
                 notice(ui, "Settings is not built yet", "Press Escape to go back.");
-            } else if self.tabs.active().is_some() {
-                self.feed_page(ui);
-            } else {
-                notice(ui, "No session open", "Open one from the sidebar.");
+                return;
             }
+            if self.tabs.active().is_none() {
+                let page = empty::Facts {
+                    height: window.h,
+                    any_sessions: self.sidebar.snapshot().total > 0,
+                    machine: machine.as_deref(),
+                };
+                if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
+                    empty::home(ui, &self.styles, &page);
+                } else {
+                    empty::ready(ui, &self.styles, &page, &mut self.marks);
+                }
+                return;
+            }
+            if strip {
+                tab_bar(
+                    ui,
+                    &self.styles,
+                    &self.tabs,
+                    &mut self.marks,
+                    &mut self.actions,
+                );
+            }
+            self.feed_page(ui);
         });
     }
 
-    /// The active tab: the status line, the feed, the composer.
+    /// The active tab: the feed and the composer.
     fn feed_page(&mut self, ui: &mut Ui) {
-        if self.header.show(ui, self.compact.on()) {
-            self.set_compact(!self.compact.on());
-        }
         let (mut click, mut jump, mut copy) = (None, false, None);
         let mut keys = FeedKeys::default();
         let accent = ui.theme().accent;
@@ -309,6 +458,7 @@ impl Desk {
             self.paint_selection(cx);
             self.paint_cursor(cx);
         }
+        self.icons.paint(cx, &self.marks);
         if !self.settings_open
             && let Some(tab) = self.tabs.active_tab_mut()
         {
@@ -322,35 +472,30 @@ impl Desk {
         }
     }
 
-    /// Marks the session open in the active tab: a tint under its row and
-    /// a bar at its edge, drawn as transient instances over the row's
-    /// chunk so the chunk is not prepared again when the tab changes.
+    /// Marks the session open in the active tab with a card, as the old
+    /// viewer does: a rounded fill under the row's text, drawn as a
+    /// transient instance over the row's chunk so the chunk is not
+    /// prepared again when the tab changes. The row under the pointer
+    /// gets the hover fill, and the row the keyboard is on the selected
+    /// one.
     fn paint_selection(&mut self, cx: &mut PaintCx) {
-        let Some(id) = self.active_row_id() else {
-            return;
-        };
-        let Some(list) = self.sidebar.view().rect(cx) else {
-            return;
-        };
-        let Some(row) = self.sidebar.view().surface().row_rect(id) else {
-            return;
-        };
-        let clip = row.intersect(list);
-        if clip.w <= 0.0 || clip.h <= 0.0 {
-            return;
+        let selected = self.active_row_id();
+        if let Some(id) = selected {
+            self.paint_card(cx, id, Paint::indexed(slots::SELECTED));
         }
-        let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
-        cx.frame()
-            .mid(Instance::quad(row, Paint::indexed(slots::SELECTED)), slot);
-        let bar = ev_draw::geom::Rect::new(row.x, row.y + 6.0, 3.0, row.h - 12.0);
-        cx.frame().mid(
-            Instance::quad(bar, Paint::indexed(ev_ui::slot::ACCENT)).radius(1.5),
-            slot,
-        );
+        let hovered = self
+            .sidebar
+            .view()
+            .hover()
+            .filter(|h| h.present)
+            .map(|h| h.id)
+            .filter(|id| Some(*id) != selected);
+        if let Some(id) = hovered {
+            self.paint_card(cx, id, Paint::indexed(ev_ui::slot::HOVER));
+        }
     }
 
-    /// Marks the row the keyboard is on with a ring, as a transient
-    /// instance over the row's chunk.
+    /// The card of the row the keyboard is on.
     fn paint_cursor(&mut self, cx: &mut PaintCx) {
         let Some(at) = self.sidebar.cursor() else {
             return;
@@ -358,6 +503,13 @@ impl Desk {
         let Some(id) = self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r)) else {
             return;
         };
+        self.paint_card(cx, id, Paint::indexed(slots::SELECTED));
+    }
+
+    /// A card of `paint` behind the row `id`, when it is in view: 12 points
+    /// in from the sidebar's edges and the row's own indent, with a
+    /// 6-point corner.
+    fn paint_card(&mut self, cx: &mut PaintCx, id: u64, paint: Paint) {
         let Some(list) = self.sidebar.view().rect(cx) else {
             return;
         };
@@ -368,14 +520,28 @@ impl Desk {
         if clip.w <= 0.0 || clip.h <= 0.0 {
             return;
         }
-        let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
-        let ring = ev_draw::geom::Rect::new(row.x + 4.0, row.y + 1.0, row.w - 8.0, row.h - 2.0);
-        cx.frame().mid(
-            Instance::quad(ring, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
-                .radius(6.0)
-                .border(1.5, Paint::indexed(ev_ui::slot::FOCUS)),
-            slot,
+        let depth = self.visible_depth(id);
+        let left = crate::sidebar::card_left(depth);
+        let card = ev_draw::geom::Rect::new(
+            row.x + left,
+            row.y,
+            (row.w - left - crate::sidebar::PAD).max(0.0),
+            row.h,
         );
+        let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
+        cx.frame()
+            .mid(Instance::quad(card, paint).radius(6.0), slot);
+    }
+
+    /// The depth of the row `id` among the rows in view.
+    fn visible_depth(&mut self, id: u64) -> u8 {
+        let Some(range) = self.sidebar.view().layout().map(|l| l.rows_in_view.clone()) else {
+            return 0;
+        };
+        range
+            .filter_map(|at| self.sidebar.row(at))
+            .find(|row| ev_ui::surface::Row::id(row) == id)
+            .map_or(0, |row| row.summary.depth)
     }
 
     /// Whether a surface on screen has rows waiting for the pool.
@@ -388,6 +554,33 @@ impl Desk {
                 .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
         side || feed
     }
+}
+
+/// The "Archive" footer: a hairline above a 32-point row of muted text.
+/// The archive page does not exist yet, so the row is drawn and inert.
+fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles) {
+    let t = ui.theme();
+    let border = t.border;
+    let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
+    ui.container(Id::new("archive-footer"), &outer, |ui| {
+        let line = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(1.0))
+            .fill(border);
+        ui.container(Id::new("line"), &line, |_| {});
+        let pad = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(40.0))
+            .padding(Edges::xy(12.0, 4.0));
+        ui.container(Id::new("pad"), &pad, |ui| {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(32.0))
+                .padding(Edges::xy(8.0, 0.0))
+                .radius(6.0)
+                .align(Align::Start, Align::Center);
+            ui.group(Id::new("archive"), Role::Button, "Archive", &row, |ui| {
+                ui.label(Id::new("l"), "Archive", &styles.control_muted, false);
+            });
+        });
+    });
 }
 
 /// A centered message in place of the feed.

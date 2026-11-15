@@ -87,6 +87,40 @@ pub fn ellipsize<'a>(
     Cow::Owned(format!("{kept}{ELLIPSIS}"))
 }
 
+/// `text` as it fits in `max` logical pixels, cut after the last glyph
+/// that fits and without an ellipsis, as the old sidebar cuts a title: the
+/// text itself when it fits. Only the first line is considered.
+pub fn clip<'a>(
+    cache: &ShapeCache,
+    shaper: &dyn Shaper,
+    text: &'a str,
+    style: TextStyle,
+    max: f32,
+) -> Cow<'a, str> {
+    let text = first_line(text);
+    if text.is_empty() || max <= 0.0 {
+        return Cow::Borrowed("");
+    }
+    let laid = cache.shape(shaper, text, &[run(text, style)]);
+    if laid.width() <= max {
+        return Cow::Borrowed(text);
+    }
+    let mut used = 0.0;
+    let mut cut = text.len();
+    for glyph in laid.glyphs() {
+        if used + glyph.advance > max {
+            cut = glyph.cluster as usize;
+            break;
+        }
+        used += glyph.advance;
+    }
+    let mut end = cut.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Cow::Borrowed(&text[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use ev_draw::color::Paint;
@@ -134,6 +168,22 @@ mod tests {
         assert!(text.starts_with(kept));
         let longer = &text[..=kept.len()];
         assert!(width(&format!("{longer}{ELLIPSIS}")) > max);
+    }
+
+    #[test]
+    fn a_clipped_text_is_the_longest_prefix_that_fits() {
+        let shapes = ShapeCache::new(1 << 20);
+        let text = "a title that is far too long for this little box";
+        let max = width(text) / 2.0;
+        let out = clip(&shapes, &FixedShaper, text, style(), max);
+        assert!(text.starts_with(&*out) && out.len() < text.len());
+        assert!(width(&out) <= max + 0.01);
+        let longer = &text[..=out.len()];
+        assert!(width(longer) > max);
+        assert!(matches!(
+            clip(&shapes, &FixedShaper, "short", style(), 500.0),
+            Cow::Borrowed("short")
+        ));
     }
 
     #[test]

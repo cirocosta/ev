@@ -19,6 +19,8 @@ pub mod dump;
 pub mod entry;
 pub mod feed;
 mod feed_ops;
+mod history;
+pub mod icons;
 pub mod instance;
 pub mod keys;
 pub mod log;

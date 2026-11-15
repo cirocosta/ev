@@ -29,12 +29,12 @@ fn a_click_on_a_sidebar_row_opens_the_session_and_a_second_click_shows_its_tab()
     rig.ready();
     assert!(rig.desk().tabs().is_empty());
     let wanted = rig.desk().sidebar().key_at(0).expect("a listed session");
-    // the first row is under the sidebar's header
-    rig.click(100.0, 80.0);
+    // the first row is under the toolbar (46) and the filters (108)
+    rig.click(100.0, 180.0);
     assert_eq!(rig.desk().tabs().len(), 1);
     assert_eq!(rig.desk().active_key(), Some(&wanted));
     // the same row again finds the tab instead of making another
-    rig.click(100.0, 80.0);
+    rig.click(100.0, 180.0);
     assert_eq!(rig.desk().tabs().len(), 1);
     // and the session is followed: its snapshot arrives
     rig.ready();

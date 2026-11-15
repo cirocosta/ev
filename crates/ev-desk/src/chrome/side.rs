@@ -1,0 +1,507 @@
+//! The sidebar's header, as the old viewer draws it: the "Sessions" title
+//! with "+ New" and "More", the search field, and the machine and project
+//! filters.
+//!
+//! ```text
+//!  Sessions                 + New  More      <- 24 points tall
+//!  [ (o) Search sessions            ]       <- 28 points, a border
+//!  All machines v    All projects v         <- 24 points each
+//! ```
+//!
+//! The block has 8 points of padding and 8 between its rows. The filters
+//! open menus as floating layers under their trigger (232 wide at most,
+//! 288 tall at most); choosing an item closes the menu and changes the
+//! filter. "+ New" and the pages "More" leads to do not exist yet: they are
+//! drawn, and choosing them does nothing but close the menu (Settings
+//! opens the Settings page).
+
+use ev_draw::color::Paint;
+use ev_ui::{
+    Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
+};
+
+use super::controls::{IconButton, icon_button};
+use crate::icons::{Icon, Mark};
+use crate::sidebar::filter::Spec;
+use crate::theme::{Styles, slots};
+
+/// The menus the header opens.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Menu {
+    /// The machine filter.
+    Machine,
+    /// The project filter.
+    Project,
+    /// The "More" menu.
+    More,
+}
+
+/// What a "More" item leads to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum More {
+    /// "New in directory...": not built.
+    Directory,
+    /// "Manage projects...": not built.
+    Projects,
+    /// "Settings...".
+    Settings,
+    /// "Connect machine...": not built.
+    Connect,
+    /// "Archives...": not built.
+    Archives,
+}
+
+/// The filters' state.
+#[derive(Default)]
+pub struct Filters {
+    /// The search field.
+    pub field: TextFieldState,
+    /// The machine chosen, by name.
+    pub machine: Option<String>,
+    /// The project chosen, by key (the empty key is "Unassigned").
+    pub project: Option<String>,
+    /// The menu open.
+    pub menu: Option<Menu>,
+    /// Focus the search field in the next frame.
+    pub focus: bool,
+}
+
+impl Filters {
+    /// What the filters ask for now.
+    pub fn spec(&self) -> Spec {
+        Spec {
+            query: self.field.text().to_owned(),
+            machine: self.machine.clone(),
+            project: self.project.clone(),
+        }
+    }
+}
+
+/// What the reader did in the header in a frame.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Out {
+    /// The query, the machine or the project changed.
+    pub changed: bool,
+    /// "+ New".
+    pub new: bool,
+    /// An item of the "More" menu.
+    pub more: Option<More>,
+}
+
+/// A choice of a filter menu: the key it sets and what it says.
+pub type Choice = (String, String);
+
+/// The machines and projects the menus list.
+pub struct Choices<'a> {
+    /// `(name, label)` of each machine.
+    pub machines: &'a [Choice],
+    /// `(key, label)` of each project.
+    pub projects: &'a [Choice],
+}
+
+const ITEMS: [(More, &str); 5] = [
+    (More::Directory, "New in directory\u{2026}"),
+    (More::Projects, "Manage projects\u{2026}"),
+    (More::Settings, "Settings\u{2026}"),
+    (More::Connect, "Connect machine\u{2026}"),
+    (More::Archives, "Archives\u{2026}"),
+];
+
+/// The label of the chosen key, or `all`.
+fn label_of<'a>(choices: &'a [Choice], chosen: Option<&'a String>, all: &'a str) -> &'a str {
+    chosen.map_or(all, |key| {
+        choices
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or(key.as_str(), |(_, label)| label.as_str())
+    })
+}
+
+/// Declares the block. `width` is the window's width, which bounds the
+/// menus.
+pub fn header(
+    ui: &mut Ui,
+    styles: &Styles,
+    filters: &mut Filters,
+    choices: &Choices,
+    marks: &mut Vec<Mark>,
+    window: (f32, f32),
+) -> Out {
+    let mut out = Out::default();
+    let surface = ui.theme().surface;
+    let block = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .fill(surface)
+        .padding(Edges::all(8.0))
+        .gap(8.0);
+    ui.container(Id::new("filters"), &block, |ui| {
+        title_row(ui, styles, filters, choices, &mut out, window, marks);
+        search(ui, styles, filters, marks, &mut out);
+        let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+        ui.container(Id::new("chips"), &chips, |ui| {
+            let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
+            trigger(ui, styles, &mut filters.menu, Menu::Machine, machine, marks);
+            menu(
+                ui,
+                styles,
+                filters,
+                choices,
+                &mut out,
+                window,
+                Menu::Machine,
+            );
+            let project = label_of(choices.projects, filters.project.as_ref(), "All projects");
+            trigger(ui, styles, &mut filters.menu, Menu::Project, project, marks);
+            menu(
+                ui,
+                styles,
+                filters,
+                choices,
+                &mut out,
+                window,
+                Menu::Project,
+            );
+        });
+    });
+    out
+}
+
+fn trigger_id(menu: Menu) -> Id {
+    match menu {
+        Menu::Machine => Id::new("trigger-machine"),
+        Menu::Project => Id::new("trigger-project"),
+        Menu::More => Id::new("trigger-more"),
+    }
+}
+
+/// "Sessions", "+ New" and "More".
+fn title_row(
+    ui: &mut Ui,
+    styles: &Styles,
+    filters: &mut Filters,
+    choices: &Choices,
+    out: &mut Out,
+    window: (f32, f32),
+    marks: &mut Vec<Mark>,
+) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(24.0))
+        .gap(6.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("title-row"), &row, |ui| {
+        let title = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("title-box"), &title, |ui| {
+            ui.label_truncated(Id::new("title"), "Sessions", &styles.side_title);
+        });
+        // the new-session page does not exist yet: "+ New" is drawn, inert
+        let new = Style::row()
+            .size(Sizing::FIT, Sizing::Fixed(24.0))
+            .padding(Edges::xy(8.0, 0.0))
+            .gap(4.0)
+            .radius(5.0)
+            .align(Align::Center, Align::Center);
+        let accent = ev_draw::text::TextStyle {
+            paint: Paint::indexed(ev_ui::slot::ACCENT),
+            ..styles.control
+        };
+        ui.group(Id::new("new"), Role::Button, "New", &new, |ui| {
+            let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
+            marks.push(Mark {
+                id: ui.scoped(Id::new("plus")),
+                icon: Icon::Plus,
+                size: 12.0,
+                slot: ev_ui::slot::ACCENT,
+            });
+            ui.container(Id::new("plus"), &glyph, |_| {});
+            ui.label(Id::new("l"), "New", &accent, false);
+        });
+        more_trigger(ui, styles, filters, out, choices, window);
+    });
+}
+
+fn more_trigger(
+    ui: &mut Ui,
+    styles: &Styles,
+    filters: &mut Filters,
+    out: &mut Out,
+    choices: &Choices,
+    window: (f32, f32),
+) {
+    let open = filters.menu == Some(Menu::More);
+    let mut style = Style::row()
+        .size(Sizing::Fixed(38.0), Sizing::Fixed(24.0))
+        .padding(Edges::xy(6.0, 0.0))
+        .radius(5.0)
+        .align(Align::Start, Align::Center);
+    if open {
+        style = style.fill(Paint::indexed(slots::SELECTED));
+    }
+    let r = ui.clickable(
+        trigger_id(Menu::More),
+        Role::Button,
+        "More",
+        &style,
+        |ui, _| {
+            ui.label(Id::new("l"), "More", &styles.control, false);
+        },
+    );
+    if r.clicked() {
+        filters.menu = if open { None } else { Some(Menu::More) };
+    }
+    menu(ui, styles, filters, choices, out, window, Menu::More);
+}
+
+/// The search field, with its magnifier and a button that clears it.
+fn search(
+    ui: &mut Ui,
+    styles: &Styles,
+    filters: &mut Filters,
+    marks: &mut Vec<Mark>,
+    out: &mut Out,
+) {
+    let t = ui.theme();
+    let (background, border) = (t.background, t.border);
+    let box_style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(28.0))
+        .fill(background)
+        .border(1.0, border)
+        .padding(Edges::xy(8.0, 0.0))
+        .gap(6.0)
+        .radius(5.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("search"), &box_style, |ui| {
+        let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
+        marks.push(Mark {
+            id: ui.scoped(Id::new("magnifier")),
+            icon: Icon::Search,
+            size: 12.0,
+            slot: slots::FAINT,
+        });
+        ui.container(Id::new("magnifier"), &glyph, |_| {});
+        if std::mem::take(&mut filters.focus) {
+            ui.focus(Id::new("search-field"));
+        }
+        let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
+        style.text = styles.control;
+        style.placeholder = ev_draw::text::TextStyle {
+            paint: Paint::indexed(slots::FAINT),
+            ..styles.control
+        };
+        style.padding = Edges::xy(0.0, 0.0);
+        style.fill = None;
+        style.border = None;
+        style.radius = 0.0;
+        let field = ui.text_field(
+            Id::new("search-field"),
+            &mut filters.field,
+            "Search sessions",
+            &style,
+        );
+        if field.changed {
+            out.changed = true;
+        }
+        if field.escaped && !filters.field.is_empty() {
+            filters.field.clear();
+            out.changed = true;
+        }
+        if !filters.field.is_empty() {
+            let clear = IconButton {
+                size: (18.0, 18.0),
+                icon: 11.0,
+                radius: 5.0,
+                on: false,
+                enabled: true,
+            };
+            if icon_button(ui, marks, Id::new("clear"), "Clear search", Icon::X, clear) {
+                filters.field.clear();
+                filters.focus = true;
+                out.changed = true;
+            }
+        }
+    });
+}
+
+/// A filter's trigger: the chosen label and a chevron.
+fn trigger(
+    ui: &mut Ui,
+    styles: &Styles,
+    state: &mut Option<Menu>,
+    kind: Menu,
+    label: &str,
+    marks: &mut Vec<Mark>,
+) {
+    let open = *state == Some(kind);
+    let mut style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(24.0))
+        .padding(Edges::xy(6.0, 0.0))
+        .gap(4.0)
+        .radius(5.0)
+        .align(Align::Start, Align::Center);
+    if open {
+        style = style.fill(Paint::indexed(slots::SELECTED));
+    }
+    let r = ui.clickable(trigger_id(kind), Role::Button, label, &style, |ui, _| {
+        let text = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("text"), &text, |ui| {
+            ui.label_truncated(Id::new("l"), label, &styles.control);
+        });
+        let chevron = Style::row().size(Sizing::Fixed(10.0), Sizing::Fixed(10.0));
+        marks.push(Mark {
+            id: ui.scoped(Id::new("chevron")),
+            icon: Icon::ChevronDown,
+            size: 10.0,
+            slot: slots::FAINT,
+        });
+        ui.container(Id::new("chevron"), &chevron, |_| {});
+    });
+    if r.clicked() {
+        *state = if open { None } else { Some(kind) };
+    }
+}
+
+/// The open menu, a floating layer under its trigger. It is declared right
+/// after the trigger, in the trigger's scope, which is where the float
+/// finds the node it hangs from.
+fn menu(
+    ui: &mut Ui,
+    styles: &Styles,
+    filters: &mut Filters,
+    choices: &Choices,
+    out: &mut Out,
+    window: (f32, f32),
+    kind: Menu,
+) {
+    if filters.menu != Some(kind) {
+        return;
+    }
+    let trigger = trigger_id(kind);
+    if ui.pressed_outside(trigger) {
+        filters.menu = None;
+        return;
+    }
+    let t = ui.theme();
+    let (raised, border) = (t.raised, t.border);
+    let width = (window.0 - 16.0).clamp(1.0, 232.0);
+    let height = (window.1 - 16.0).clamp(1.0, 288.0);
+    let panel = Style::column()
+        .size(Sizing::Fixed(width), Sizing::fit(0.0, height))
+        .fill(raised)
+        .border(1.0, border)
+        .radius(7.0)
+        .padding(Edges::xy(0.0, 4.0));
+    let at = Anchor::Node {
+        id: trigger,
+        side: Side::Below,
+        align: Align::Start,
+        offset: ev_draw::geom::Point::new(0.0, 4.0),
+    };
+    let mut chosen: Option<Pick> = None;
+    ui.floating(
+        Id::new("menu").with(kind as u64),
+        at,
+        &panel,
+        |ui| match kind {
+            Menu::Machine => {
+                let all = filters.machine.is_none();
+                if item(ui, styles, 0, "All machines", all) {
+                    chosen = Some(Pick::Machine(None));
+                }
+                for (at, (key, label)) in choices.machines.iter().enumerate() {
+                    let on = filters.machine.as_ref() == Some(key);
+                    if item(ui, styles, at as u64 + 1, label, on) {
+                        chosen = Some(Pick::Machine(Some(key.clone())));
+                    }
+                }
+            }
+            Menu::Project => {
+                let all = filters.project.is_none();
+                if item(ui, styles, 0, "All projects", all) {
+                    chosen = Some(Pick::Project(None));
+                }
+                for (at, (key, label)) in choices.projects.iter().enumerate() {
+                    let on = filters.project.as_ref() == Some(key);
+                    if item(ui, styles, at as u64 + 1, label, on) {
+                        chosen = Some(Pick::Project(Some(key.clone())));
+                    }
+                }
+            }
+            Menu::More => {
+                for (at, (what, label)) in ITEMS.iter().enumerate() {
+                    if item(ui, styles, at as u64, label, false) {
+                        chosen = Some(Pick::More(*what));
+                    }
+                }
+            }
+        },
+    );
+    match chosen {
+        Some(Pick::Machine(machine)) => {
+            filters.machine = machine;
+            out.changed = true;
+        }
+        Some(Pick::Project(project)) => {
+            filters.project = project;
+            out.changed = true;
+        }
+        Some(Pick::More(what)) => out.more = Some(what),
+        None => return,
+    }
+    filters.menu = None;
+}
+
+enum Pick {
+    Machine(Option<String>),
+    Project(Option<String>),
+    More(More),
+}
+
+/// One item of a menu: 27 points tall, 4 in from the panel's edges, the
+/// chosen one filled and checked.
+fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> bool {
+    let mut style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(27.0))
+        .padding(Edges::xy(8.0, 0.0))
+        .gap(8.0)
+        .radius(5.0)
+        .align(Align::Start, Align::Center);
+    if chosen {
+        style = style.fill(Paint::indexed(slots::SELECTED));
+    }
+    // 4 points of margin each side, as the old items have
+    let outer = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(27.0))
+        .padding(Edges::xy(4.0, 0.0));
+    let mut clicked = false;
+    ui.container(Id::new("item-box").with(at), &outer, |ui| {
+        clicked = ui
+            .clickable(
+                Id::new("item").with(at),
+                Role::Button,
+                label,
+                &style,
+                |ui, _| {
+                    let text = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("text"), &text, |ui| {
+                        ui.label_truncated(Id::new("l"), label, &styles.control);
+                    });
+                    if chosen {
+                        // a floating layer paints above the icons, so the
+                        // check is a glyph of the font
+                        let accent = ev_draw::text::TextStyle {
+                            paint: Paint::indexed(ev_ui::slot::ACCENT),
+                            ..styles.control
+                        };
+                        ui.label(Id::new("check"), "\u{2713}", &accent, false);
+                    }
+                },
+            )
+            .clicked();
+    });
+    clicked
+}
