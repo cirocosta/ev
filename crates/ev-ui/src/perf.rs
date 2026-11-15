@@ -22,6 +22,7 @@ use ev_host::{Event, Modifiers, Pointer, PointerKind, Script, Time, WindowId, Wi
 
 use crate::core::Core;
 use crate::layout::{self, Env};
+use crate::perf_grid as grid;
 use crate::perf_text_field as field;
 use crate::{Align, Anchor, App, Driver, Id, NullPresenter, Role, Sizing, Style, Theme, Ui};
 
@@ -44,6 +45,9 @@ pub const CASES: &[Case] = &[
     Case::new("ui.field.type_64k_p1024", 400, field::typing_64k_p1024),
     Case::new("ui.field.type_64k_p8192", 600, field::typing_64k_p8192),
     Case::new("ui.field.select_drag", 30, field::select_drag),
+    Case::new("ui.grid.steady", 30, grid::steady).zero_alloc(),
+    Case::new("ui.grid.redraw", 2500, grid::redraw),
+    Case::new("ui.grid.scroll_burst", 500, grid::scroll_burst),
 ];
 
 const SAMPLES: usize = 300;
