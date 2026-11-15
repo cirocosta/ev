@@ -298,6 +298,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             Anchor::Tail => None,
         };
         let scroll_before = self.resolve_scroll();
+        let sweep_row = self.sweep.row();
         let mut removed = std::mem::take(&mut self.removed);
         for change in changes {
             self.apply_change(&rows, change, &mut removed);
@@ -309,9 +310,35 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         // and no cursor of the old shape is ever followed
         self.view.cursor = None;
         self.view.end = 0;
-        self.sweep.restart();
+        self.resume_sweep(sweep_row, changes);
         self.fix_anchor(before, changes, scroll_before);
         self.touch();
+    }
+
+    /// Keeps the retention sweep at the row it had reached, moved by the
+    /// changes before it. A snapshot that restarted it would leave the
+    /// chunks past the first few frames' reach for good when a snapshot
+    /// arrives every frame, because a layout visits only a few chunks.
+    fn resume_sweep(&mut self, row: usize, changes: &[Change]) {
+        let mut at = row.cast_signed();
+        for change in changes {
+            if change.old.end <= row {
+                at += change.new.len().cast_signed() - change.old.len().cast_signed();
+            } else {
+                if change.old.start < row {
+                    // inside rows that were replaced: start over them
+                    at = change.new.start.cast_signed();
+                }
+                break;
+            }
+        }
+        match usize::try_from(at).ok().filter(|&r| r < self.index.len()) {
+            Some(row) => {
+                let cursor = self.index.cursor(row);
+                self.sweep.move_to(cursor.chunk(), cursor.chunk_start());
+            }
+            None => self.sweep.restart(),
+        }
     }
 
     fn apply_change(&mut self, rows: &L, change: &Change, removed: &mut Vec<Removed<Entry>>) {
