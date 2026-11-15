@@ -300,3 +300,46 @@ fn only_the_terminal_on_screen_is_watched() {
     rig.settle("the close", |desk| desk.terms().closing() == 0);
     assert_eq!(watched(&mut rig), [true]);
 }
+
+#[test]
+fn the_tab_is_named_by_the_program_or_the_start_directory() {
+    let (mut rig, _source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let label = |rig: &mut Rig| {
+        rig.desk()
+            .terms()
+            .shown_tab()
+            .expect("shown")
+            .label()
+            .to_owned()
+    };
+    assert_eq!(label(&mut rig), "project", "the directory's name");
+    rig.type_text("title build");
+    rig.enter(false);
+    rig.settle("the program's title", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.label() == "build")
+    });
+}
+
+#[test]
+fn a_terminal_the_server_does_not_have_is_not_called_connecting() {
+    let (mut rig, source) = rig();
+    rig.desk()
+        .attach_terminal("0123456789abcdef0123456789abcdef");
+    rig.settle("lost", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| matches!(t.snapshot().status, Status::Lost(_)))
+    });
+    assert_eq!(source.stats().starts, 0);
+    let tab = rig.desk().terms().shown_tab().expect("shown");
+    assert!(
+        !tab.snapshot().detail.contains("connecting"),
+        "{}",
+        tab.snapshot().detail
+    );
+    assert!(tab.label().contains("no replacement was created"));
+}

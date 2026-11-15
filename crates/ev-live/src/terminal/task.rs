@@ -204,6 +204,15 @@ impl Task {
         snap.status = self.status.clone();
         snap.input_error.clone_from(&self.input_error);
         snap.internal_error.clone_from(&self.internal_error);
+        if let Status::Lost(reason) = &self.status {
+            // as the old viewer: a failed terminal names its tab by the
+            // failure; and a terminal whose directory is not known is not
+            // "connecting" when it is lost
+            snap.title = Arc::clone(reason);
+            if self.cwd.is_none() {
+                snap.detail = Arc::clone(&self.session.machine);
+            }
+        }
         snap.closing = self.close.is_some();
         snap.close_acks = self.close_acks;
         self.replica.fill(&mut snap);

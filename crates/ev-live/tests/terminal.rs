@@ -143,8 +143,8 @@ fn a_terminal_starts_goes_live_and_shows_what_is_typed() {
     assert_eq!(&*first.detail, "mac · connecting");
     wait_for("live", || handle.slot().load().status.is_live());
     let snap = handle.slot().load();
-    assert_eq!(&*snap.detail, "mac · /synthetic/s1");
-    assert_eq!(&*snap.title, "s1", "the start directory's name");
+    assert_eq!(&*snap.detail, "mac · /synthetic/project");
+    assert_eq!(&*snap.title, "project", "the start directory's name");
     assert_eq!((snap.size.cols, snap.size.rows), (80, 24));
     assert!(snap.cursor.is_some());
     assert!(snap.colors.is_some());
@@ -211,7 +211,7 @@ fn a_restore_attaches_and_never_starts() {
     let stats = rig.source.stats();
     assert_eq!(stats.starts, 1, "restoring never starts a replacement");
     assert_eq!(stats.attaches, 2);
-    assert_eq!(&*restored.slot().load().detail, "mac · /synthetic/s1");
+    assert_eq!(&*restored.slot().load().detail, "mac · /synthetic/project");
 }
 
 #[test]
@@ -231,6 +231,11 @@ fn restoring_a_terminal_the_server_lost_says_so_and_starts_nothing() {
     };
     assert!(reason.contains("no replacement was created"), "{reason}");
     assert_eq!(rig.source.stats().starts, 0);
+    // a terminal that is gone is not connecting: its line names the
+    // machine, and its tab the failure, as the old viewer's does
+    let snap = handle.slot().load();
+    assert_eq!(&*snap.detail, "mac");
+    assert_eq!(snap.title, reason);
     assert_eq!(
         &*handle.slot().load().id,
         "0123456789abcdef0123456789abcdef",

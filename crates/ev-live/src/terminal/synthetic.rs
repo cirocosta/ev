@@ -185,8 +185,8 @@ struct Shell {
     exited: Mutex<Option<Ended>>,
 }
 
-fn session_dir(session: &SessionKey) -> String {
-    format!("/synthetic/{}", session.id)
+fn session_dir(_session: &SessionKey) -> String {
+    "/synthetic/project".to_owned()
 }
 
 impl TerminalSource for SyntheticTerminals {
