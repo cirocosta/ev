@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ev_client::{Act, Create, Models, NotifySignal};
-use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event, FileContent};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -292,6 +292,30 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
         let _ = (session, path);
         Box::pin(async { Err(RequestError::new("this source lists no files")) })
+    }
+
+    /// The text of one file of `session`'s workspace (`path` is relative
+    /// to it) and its version. A source that has no files keeps this
+    /// default, which refuses.
+    fn read_file(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<FileContent, crate::FileReadError>> {
+        let _ = (session, path);
+        Box::pin(async { Err(RequestError::new("this source reads no files").into()) })
+    }
+
+    /// Saves `file.content` as `file.path` if the file still has
+    /// `file.version`, once. A source that has no files keeps this
+    /// default, which refuses.
+    fn save_file(
+        &self,
+        session: SessionKey,
+        file: FileContent,
+    ) -> BoxFuture<'static, Result<FileContent, crate::SaveError>> {
+        let _ = (session, file);
+        Box::pin(async { Err(RequestError::new("this source saves no files").into()) })
     }
 
     /// Streams directory changes: full listings and/or deltas, until

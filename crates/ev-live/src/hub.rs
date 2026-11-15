@@ -33,6 +33,7 @@ use tokio_util::task::TaskTracker;
 use crate::directory::{
     Directory, DirectorySnap, DirectoryUpdate, FILTERED_EVERY, Filter, SessionKey,
 };
+use crate::file::{FileReadError, SaveError};
 use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
@@ -48,7 +49,7 @@ use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
 use ev_client::Models;
 use ev_client::{FactChange, FactDraft, MemoryList, Proposal};
-use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, Version};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, FileContent, Version};
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -1019,17 +1020,54 @@ impl Hub {
         self.files(future, done);
     }
 
-    /// Runs a file request under the bound on how many run and wait.
-    fn files<T: Send + 'static>(
+    /// The text of one file of `session`'s workspace (`path` is relative
+    /// to it) with the version the server gives it, for a file tab. `done`
+    /// runs on a runtime thread with the file (shared, not copied) or the
+    /// typed reason there is none: a file the server does not serve as
+    /// text (binary, over [`MAX_FILE_BYTES`]), a missing one, or a failed
+    /// request. It follows the bound of [`Hub::list_dir`]; the session's
+    /// machine decides the transport, remote machines included.
+    pub fn read_file(
         &self,
-        future: BoxFuture<'static, Result<T, RequestError>>,
-        done: impl FnOnce(Result<Arc<T>, RequestError>) + Send + 'static,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(Result<Arc<FileContent>, FileReadError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .read_file(session.clone(), path.to_owned());
+        self.files(future, done);
+    }
+
+    /// Saves `file.content` as `file.path` of `session`'s workspace if
+    /// the file still has `file.version` (the one a read gave), once: a
+    /// save is never sent again. `done` runs on a runtime thread with
+    /// the saved file and its new version, or a [`SaveError`]: a
+    /// version conflict carries what the server has now and writes
+    /// nothing; a lost connection is `Uncertain`. It follows the bound of
+    /// [`Hub::list_dir`].
+    pub fn save_file(
+        &self,
+        session: &SessionKey,
+        file: FileContent,
+        done: impl FnOnce(Result<Arc<FileContent>, SaveError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.save_file(session.clone(), file);
+        self.files(future, done);
+    }
+
+    /// Runs a file request under the bound on how many run and wait.
+    fn files<T: Send + 'static, E: From<RequestError> + Send + 'static>(
+        &self,
+        future: BoxFuture<'static, Result<T, E>>,
+        done: impl FnOnce(Result<Arc<T>, E>) + Send + 'static,
     ) {
         let inner = Arc::clone(&self.inner);
         if inner.files_waiting.fetch_add(1, Ordering::AcqRel) >= FILE_WAITING + FILE_REQUESTS {
             inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
             inner.handle.spawn(async move {
-                done(Err(RequestError::new("too many file requests")));
+                done(Err(RequestError::new("too many file requests").into()));
             });
             return;
         }

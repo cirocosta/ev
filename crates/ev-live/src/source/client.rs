@@ -312,6 +312,22 @@ impl Source for ClientSource {
         ))
     }
 
+    fn read_file(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<ev_protocol::FileContent, crate::FileReadError>> {
+        Box::pin(requests::read_file(Arc::clone(&self.inner), session, path))
+    }
+
+    fn save_file(
+        &self,
+        session: SessionKey,
+        file: ev_protocol::FileContent,
+    ) -> BoxFuture<'static, Result<ev_protocol::FileContent, crate::SaveError>> {
+        Box::pin(requests::save_file(Arc::clone(&self.inner), session, file))
+    }
+
     fn journal_path(
         &self,
         session: SessionKey,

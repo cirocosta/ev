@@ -1,0 +1,202 @@
+//! Reading and saving one text file of a session's workspace: the typed
+//! answers of [`Hub::read_file`](crate::Hub::read_file) and
+//! [`Hub::save_file`](crate::Hub::save_file).
+//!
+//! The server serves text only: UTF-8 without a NUL, at most
+//! [`MAX_FILE_BYTES`], a regular file. It refuses anything else with the
+//! code `invalid` and words, so the kind of a refusal is read from those
+//! words here, once, and the application matches on a type.
+
+use std::sync::Arc;
+
+use ev_client::Error;
+use ev_protocol::FileContent;
+
+use crate::request::RequestError;
+
+/// The most bytes of text the server reads or saves.
+pub const MAX_FILE_BYTES: usize = 1 << 20;
+
+/// Why the server does not serve a file as text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// Not UTF-8 text.
+    Binary,
+    /// Larger than [`MAX_FILE_BYTES`].
+    Oversized,
+    /// The server's one message for a file that is binary or oversized,
+    /// which it does not tell apart.
+    BinaryOrOversized,
+    /// Another `invalid` refusal (a special file, a path the server does
+    /// not allow); the message says which.
+    Other,
+}
+
+/// Why a file was not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileReadError {
+    /// The server will not serve the file as text.
+    Unsupported {
+        kind: Unsupported,
+        message: Arc<str>,
+    },
+    /// There is no such file.
+    Missing(Arc<str>),
+    /// The request failed: the connection, the machine, the bound on
+    /// file requests, or another refusal.
+    Failed(RequestError),
+}
+
+impl From<RequestError> for FileReadError {
+    fn from(error: RequestError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl std::fmt::Display for FileReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported { message, .. } | Self::Missing(message) => f.write_str(message),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+/// Why a file was not saved. In every case the caller still has its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file changed on the server since the version the save named.
+    /// Nothing was written. `server` is what the server has now: `None`
+    /// when it could not be read again (deleted, or unsupported now).
+    Conflict { server: Option<Arc<FileContent>> },
+    /// The save may or may not have happened: the connection was lost,
+    /// or the server replaced the file but could not confirm it. It was
+    /// not sent again.
+    Uncertain(Arc<str>),
+    /// Another client controls the session.
+    NotController,
+    /// The server refused with this code and these words (`invalid` for
+    /// text it will not take, `not_found`, ...).
+    Refused { code: Arc<str>, message: Arc<str> },
+    /// The request failed before it was sent: the machine is unknown, or
+    /// there are too many file requests.
+    Failed(RequestError),
+}
+
+impl From<RequestError> for SaveError {
+    fn from(error: RequestError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict { .. } => f.write_str("the file changed on the server"),
+            Self::Uncertain(message) | Self::Refused { message, .. } => f.write_str(message),
+            Self::NotController => f.write_str("another client controls this session"),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+fn words(error: &Error) -> Arc<str> {
+    match error {
+        Error::Refused { text, .. } if !text.is_empty() => text.as_str().into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// The typed reason a read failed.
+pub(crate) fn read_error(error: &Error) -> FileReadError {
+    let message = words(error);
+    match error.code() {
+        Some("not_found") => FileReadError::Missing(message),
+        Some("invalid") => {
+            let kind = if message.contains("UTF-8 text of at most") {
+                Unsupported::BinaryOrOversized
+            } else if message.contains("UTF-8") {
+                Unsupported::Binary
+            } else if message.contains("at most 1 MB") {
+                Unsupported::Oversized
+            } else {
+                Unsupported::Other
+            };
+            FileReadError::Unsupported { kind, message }
+        }
+        _ => FileReadError::Failed(RequestError::Failed(message)),
+    }
+}
+
+/// The typed reason a save failed, without the conflict's `server`,
+/// which the caller reads.
+pub(crate) fn save_error(error: &Error) -> SaveError {
+    let message = words(error);
+    match (error, error.code()) {
+        (_, Some("conflict")) => SaveError::Conflict { server: None },
+        (_, Some("not_controller")) => SaveError::NotController,
+        (_, Some("saved_uncertain")) => SaveError::Uncertain(message),
+        (Error::Io(_), _) => SaveError::Uncertain(
+            format!("{message}; the save may have completed")
+                .as_str()
+                .into(),
+        ),
+        (Error::Refused { code, .. }, _) => SaveError::Refused {
+            code: code.as_str().into(),
+            message,
+        },
+        _ => SaveError::Failed(RequestError::Failed(message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str, text: &str) -> Error {
+        Error::Refused {
+            status: 400,
+            code: code.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn the_servers_words_become_kinds() {
+        let kind = |text| match read_error(&refused("invalid", text)) {
+            FileReadError::Unsupported { kind, .. } => kind,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(kind("file must contain UTF-8 text"), Unsupported::Binary);
+        assert_eq!(
+            kind("file must be UTF-8 text of at most 1 MB"),
+            Unsupported::BinaryOrOversized
+        );
+        assert_eq!(
+            kind("file must be a regular text file of at most 1 MB"),
+            Unsupported::Oversized
+        );
+        assert_eq!(
+            kind("file has unsupported special permissions"),
+            Unsupported::Other
+        );
+        assert!(matches!(
+            read_error(&refused("not_found", "no such file or directory")),
+            FileReadError::Missing(_)
+        ));
+    }
+
+    #[test]
+    fn a_lost_connection_is_uncertain_and_a_conflict_is_not() {
+        let io = Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(matches!(save_error(&io), SaveError::Uncertain(_)));
+        assert!(matches!(
+            save_error(&refused("conflict", "file changed")),
+            SaveError::Conflict { server: None }
+        ));
+        assert_eq!(
+            save_error(&refused("not_controller", "x")),
+            SaveError::NotController
+        );
+    }
+}

@@ -95,6 +95,11 @@ struct State {
     /// The listing and the git status of a directory, by session and path.
     dirs: HashMap<(String, String), Value>,
     statuses: HashMap<(String, String), Value>,
+    /// The text and version of a file, by session and path; a save that
+    /// names another version is refused `conflict`.
+    files: HashMap<(String, String), (String, String)>,
+    /// What reading a file answers instead of its text: status, code, words.
+    file_refusals: HashMap<(String, String), (u16, String, String)>,
     /// What a route outside the session's own answers, by method and path
     /// (the query left out): a status and a body.
     routes: HashMap<(String, String), (u16, Value)>,
@@ -167,6 +172,8 @@ impl FakeServer {
                 streams: HashMap::new(),
                 dirs: HashMap::new(),
                 statuses: HashMap::new(),
+                files: HashMap::new(),
+                file_refusals: HashMap::new(),
                 listing: b"[]".to_vec(),
                 etag: 1,
                 down: false,
@@ -256,6 +263,28 @@ impl FakeServer {
     pub fn set_dir_status(&self, id: &str, path: &str, status: Value) {
         self.with(|s| {
             s.statuses.insert((id.into(), path.into()), status);
+        });
+    }
+
+    /// The text of the file `path` of `id`'s workspace and its version.
+    pub fn set_file(&self, id: &str, path: &str, content: &str, version: &str) {
+        self.with(|s| {
+            s.files
+                .insert((id.into(), path.into()), (content.into(), version.into()));
+        });
+    }
+
+    /// The text and version of a file now.
+    pub fn file(&self, id: &str, path: &str) -> Option<(String, String)> {
+        self.with(|s| s.files.get(&(id.to_owned(), path.to_owned())).cloned())
+    }
+
+    /// Makes reading the file `path` of `id` fail with this status, code
+    /// and words, as the server does for a file that is not text.
+    pub fn refuse_file(&self, id: &str, path: &str, status: u16, code: &str, text: &str) {
+        self.with(|s| {
+            s.file_refusals
+                .insert((id.into(), path.into()), (status, code.into(), text.into()));
         });
     }
 
@@ -717,6 +746,7 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                 ("GET", route @ ("files" | "files/status")) => {
                     files_route(shared, stream, (id, route), query).await
                 }
+                ("GET" | "PUT", "file") => file_route(shared, stream, id, request, query).await,
                 ("POST", "label") => label_route(shared, stream, id).await,
                 ("POST", "blobs") => upload_route(shared, stream, id, request).await,
                 ("GET", blob) if blob.starts_with("blobs/") => {
@@ -742,6 +772,64 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                 _ => refuse(stream, 404, "not_found", "no such route").await,
             }
         }
+    }
+}
+
+/// A file's text for a read, or a save that checks the version.
+async fn file_route(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    id: &str,
+    request: &Request,
+    query: &str,
+) -> io::Result<()> {
+    let json_type = [("Content-Type", "application/json".to_owned())];
+    let wanted = query
+        .split('&')
+        .find_map(|p| p.strip_prefix("path="))
+        .map(percent_decoded)
+        .unwrap_or_default();
+    if request.method == "GET" {
+        let (held, refusal) = {
+            let state = shared.state.lock();
+            let key = (id.to_owned(), wanted.clone());
+            (
+                state.files.get(&key).cloned(),
+                state.file_refusals.get(&key).cloned(),
+            )
+        };
+        if let Some((status, code, text)) = refusal {
+            return refuse(stream, status, &code, &text).await;
+        }
+        return match held {
+            Some((content, version)) => {
+                let body = json!({"path": wanted, "content": content, "version": version});
+                respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+            }
+            None => refuse(stream, 404, "not_found", "no such file or directory").await,
+        };
+    }
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let path = body["path"].as_str().unwrap_or_default().to_owned();
+    let outcome = {
+        let mut state = shared.state.lock();
+        let key = (id.to_owned(), path.clone());
+        match state.files.get(&key).cloned() {
+            None => Err((404, "not_found", "no such file or directory")),
+            Some((_, version)) if body["version"].as_str() != Some(version.as_str()) => {
+                Err((409, "conflict", "file changed; reload it before saving"))
+            }
+            Some((_, version)) => {
+                let content = body["content"].as_str().unwrap_or_default().to_owned();
+                let next = format!("{version}+");
+                state.files.insert(key, (content.clone(), next.clone()));
+                Ok(json!({"path": path, "content": content, "version": next}))
+            }
+        }
+    };
+    match outcome {
+        Ok(saved) => respond(stream, 200, &json_type, saved.to_string().as_bytes()).await,
+        Err((status, code, text)) => refuse(stream, status, code, text).await,
     }
 }
 

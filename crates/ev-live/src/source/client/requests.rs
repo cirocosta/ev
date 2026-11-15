@@ -319,6 +319,44 @@ pub(super) async fn file_status(
         .map_err(|error| RequestError::new(&message(&error)))
 }
 
+/// The text of one file of the session's workspace.
+pub(super) async fn read_file(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+) -> Result<ev_protocol::FileContent, crate::FileReadError> {
+    transport_of(&inner, &session.machine)
+        .await?
+        .file(&session.id, &path)
+        .await
+        .map_err(|error| crate::file::read_error(&error))
+}
+
+/// Saves a file once. A version conflict reads the file again, so the
+/// answer carries what the server has now.
+pub(super) async fn save_file(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    file: ev_protocol::FileContent,
+) -> Result<ev_protocol::FileContent, crate::SaveError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    // the file's own changes show in the next git status, not in a command.
+    match transport.save_file(&session.id, &file).await {
+        Ok(saved) => Ok(saved),
+        Err(error) => match crate::file::save_error(&error) {
+            crate::SaveError::Conflict { .. } => {
+                let server = transport
+                    .file(&session.id, &file.path)
+                    .await
+                    .ok()
+                    .map(Arc::new);
+                Err(crate::SaveError::Conflict { server })
+            }
+            other => Err(other),
+        },
+    }
+}
+
 /// Uploads an image to the session's server. The attachment is named as
 /// the image is, which the server does not do.
 pub(super) async fn upload(

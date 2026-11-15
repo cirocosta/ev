@@ -4,6 +4,7 @@
 
 pub mod directory;
 mod facts;
+pub mod file;
 pub mod firehose;
 pub mod hub;
 pub mod notifications;
@@ -30,6 +31,7 @@ pub use directory::{
     TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
+pub use file::{FileReadError, MAX_FILE_BYTES, SaveError, Unsupported};
 pub use firehose::{Firehose, Params};
 pub use hub::{
     Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, NotificationsWatch,
@@ -53,7 +55,7 @@ pub use ev_client::{
     Act, Create, FactChange, FactDraft, MemoryList, Models, Notification, NotifySignal, Proposal,
     Provider,
 };
-pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileEntry};
+pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
 pub use ev_protocol::{Fact, Version, WorkProject};
 pub use source::{ClientConfig, ClientSource};
 
