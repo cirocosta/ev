@@ -7,8 +7,9 @@ use ev_host::{Command, Event, KeyState, PointerKind, TextEvent, Time, code};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent,
-    NSEventModifierFlags, NSEventType, NSTextInputClient, NSView, NSWindow,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
+    NSTextInputClient, NSView, NSWindow, NSWindowButton,
 };
 use objc2_foundation::{NSNotFound, NSPoint, NSRange, NSString};
 use objc2_quartz_core::CACurrentMediaTime;
@@ -471,4 +472,58 @@ pub fn cancel_and_insert_end_input(env: &Env) {
     REACT.with(|r| r.set(React::Off));
     let commits = commits_of(&since(mark));
     check(commits == ["ni"], || format!("insert commits {commits:?}"));
+}
+
+/// A button's top-left corner from the window's top-left corner, in
+/// points.
+fn button_at(env: &Env, which: NSWindowButton) -> Option<(f64, f64)> {
+    let button = env.window.standardWindowButton(which)?;
+    let r = button.convertRect_toView(button.bounds(), None);
+    let top = env.window.frame().size.height - (r.origin.y + r.size.height);
+    Some((r.origin.x, top))
+}
+
+/// `Window::set_traffic_lights` put the close button where it was told
+/// to, and the other two after it; a resize does not undo it.
+pub fn traffic_lights_stay(env: &Env) {
+    let near = |at: Option<(f64, f64)>, want: (f64, f64)| {
+        at.is_some_and(|(x, y)| (x - want.0).abs() < 0.5 && (y - want.1).abs() < 0.5)
+    };
+    let close = button_at(env, NSWindowButton::CloseButton);
+    check(near(close, (20.0, 24.0)), || {
+        format!("close button at {close:?}, wanted (20, 24)")
+    });
+    let step = button_at(env, NSWindowButton::MiniaturizeButton)
+        .zip(close)
+        .map(|(m, c)| m.0 - c.0);
+    let zoom = button_at(env, NSWindowButton::ZoomButton);
+    check(
+        step.is_some_and(|s| s > 4.0) && near(zoom, (20.0 + 2.0 * step.unwrap_or(0.0), 24.0)),
+        || format!("zoom button at {zoom:?} with step {step:?}"),
+    );
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(480.0, 340.0));
+    let after = button_at(env, NSWindowButton::CloseButton);
+    check(near(after, (20.0, 24.0)), || {
+        format!("close button at {after:?} after a resize, wanted (20, 24)")
+    });
+}
+
+/// `Window::set_appearance` makes the window dark or light whatever the
+/// system is.
+// AppKit's appearance names are statics, which Rust reads as unsafe
+#[allow(unsafe_code)]
+pub fn appearance_is_forced(env: &Env, dark: bool) {
+    // SAFETY: the names are AppKit's own constants.
+    let want = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    let name = env.window.appearance().map(|a| a.name());
+    check(name.as_deref() == Some(want), || {
+        format!("window appearance {name:?}, wanted dark={dark}")
+    });
 }

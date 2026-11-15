@@ -149,6 +149,22 @@ pub trait Window {
     /// Starts moving the window with the pointer, for a custom title bar.
     /// Call it from a pointer-down event.
     fn start_drag(&mut self);
+    /// Does what a double click on the title bar does: zoom the window,
+    /// minimize it, or nothing, as the user's system setting says
+    /// (`AppleActionOnDoubleClick`). Call it from a pointer-down event
+    /// with `clicks == 2` on a custom title bar.
+    fn titlebar_double_click(&mut self);
+    /// Places the close, minimize and zoom buttons of a window with a
+    /// transparent title bar: `position` is where the close button's
+    /// top-left corner sits, in logical pixels from the window's top-left
+    /// corner; the other two follow at the system's spacing. The window
+    /// keeps them there across resizes and full screen. Without a
+    /// transparent title bar it moves them inside the title bar.
+    fn set_traffic_lights(&mut self, position: (f32, f32));
+    /// Makes the window light or dark whatever the system is, for the
+    /// title bar's buttons and the system's own controls. It does not
+    /// change `Host::appearance`.
+    fn set_appearance(&mut self, appearance: Appearance);
     /// The concrete window, so a platform module can reach what the
     /// portable trait leaves out (on macOS, the Metal layer).
     fn as_any(&mut self) -> &mut dyn Any;

@@ -15,11 +15,12 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSApplication, NSBackingStoreType, NSWindow, NSWindowButton, NSWindowDelegate,
+    NSWindowOcclusionState, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
 };
 use objc2_metal::MTLPixelFormat;
 use objc2_quartz_core::CAMetalLayer;
@@ -30,7 +31,9 @@ use super::cursor;
 use super::guard::{guard, try_appkit};
 use super::input::{self, Marked};
 use super::view::EvView;
-use crate::{Cursor, Event, Modifiers, TextInput, Time, Window, WindowId, WindowOptions};
+use crate::{
+    Appearance, Cursor, Event, Modifiers, TextInput, Time, Window, WindowId, WindowOptions,
+};
 
 /// State shared by the window's callbacks. See the module contract.
 pub(super) struct WindowShared {
@@ -65,6 +68,9 @@ pub(super) struct WindowShared {
     pub(super) programmatic: Cell<bool>,
     /// A file drag over the view carries files.
     pub(super) drag_has_files: Cell<bool>,
+    /// Where the close button sits, when the program placed the traffic
+    /// lights: `AppKit` lays them out again on every resize.
+    pub(super) traffic_lights: Cell<Option<(f32, f32)>>,
 }
 
 impl WindowShared {
@@ -86,6 +92,7 @@ impl WindowShared {
             reported: Cell::new(((0.0, 0.0), 0.0)),
             programmatic: Cell::new(false),
             drag_has_files: Cell::new(false),
+            traffic_lights: Cell::new(None),
         })
     }
 
@@ -155,6 +162,18 @@ define_class!(
             });
         }
 
+        // AppKit lays the title bar's buttons out again after a resize
+        // and after full screen: the program's place is put back.
+        #[unsafe(method(windowDidResize:))]
+        fn did_resize(&self, n: &NSNotification) {
+            guard(|| self.keep_traffic_lights(n));
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn did_exit_full_screen(&self, n: &NSNotification) {
+            guard(|| self.keep_traffic_lights(n));
+        }
+
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn did_change_occlusion(&self, n: &NSNotification) {
             guard(|| self.visibility(n));
@@ -185,12 +204,54 @@ impl WindowDelegate {
         }
     }
 
+    fn keep_traffic_lights(&self, notification: &NSNotification) {
+        let object = notification.object();
+        let Some(window) = object.and_then(|o| o.downcast::<NSWindow>().ok()) else {
+            return;
+        };
+        self.with(|shared| {
+            if let Some(at) = shared.traffic_lights.get() {
+                place_traffic_lights(&window, at);
+            }
+        });
+    }
+
     fn visibility(&self, notification: &NSNotification) {
         let object = notification.object();
         let Some(window) = object.and_then(|o| o.downcast::<NSWindow>().ok()) else {
             return;
         };
         self.with(|shared| shared.set_visible(window_visible(&window)));
+    }
+}
+
+/// Puts the close button's top-left corner at `(x, y)` from the window's
+/// top-left corner, and the minimize and zoom buttons after it at the
+/// spacing the system laid them out with. The buttons live in the title
+/// bar's own view, whose y axis points up and whose height is the
+/// window's frame less its content layout area.
+pub(super) fn place_traffic_lights(window: &NSWindow, (x, y): (f32, f32)) {
+    // the system places them itself in full screen
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+    let (Some(close), Some(minimize), Some(zoom)) = (
+        window.standardWindowButton(NSWindowButton::CloseButton),
+        window.standardWindowButton(NSWindowButton::MiniaturizeButton),
+        window.standardWindowButton(NSWindowButton::ZoomButton),
+    ) else {
+        return;
+    };
+    let bar = window.frame().size.height - window.contentLayoutRect().size.height;
+    let mut frame = close.frame();
+    // the spacing is read before the buttons move
+    let step = minimize.frame().origin.x - frame.origin.x;
+    let mut at = NSPoint::new(f64::from(x), bar - f64::from(y) - frame.size.height);
+    for button in [&close, &minimize, &zoom] {
+        frame = button.frame();
+        frame.origin = at;
+        button.setFrame(frame);
+        at.x += step;
     }
 }
 
@@ -390,6 +451,35 @@ impl Window for MacWindow {
         if let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() {
             self.window.performWindowDragWithEvent(&event);
         }
+    }
+
+    fn titlebar_double_click(&mut self) {
+        // the user's choice in System Settings; zoom when none is set
+        let action = NSUserDefaults::standardUserDefaults()
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+            .map(|s| s.to_string());
+        match action.as_deref() {
+            Some("None") => {}
+            Some("Minimize") => self.window.miniaturize(None),
+            _ => self.window.zoom(None),
+        }
+    }
+
+    fn set_traffic_lights(&mut self, position: (f32, f32)) {
+        self.shared.traffic_lights.set(Some(position));
+        place_traffic_lights(&self.window, position);
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance) {
+        // SAFETY: the names are AppKit's own constants.
+        let name = unsafe {
+            match appearance {
+                Appearance::Light => NSAppearanceNameAqua,
+                Appearance::Dark => NSAppearanceNameDarkAqua,
+            }
+        };
+        self.window
+            .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
