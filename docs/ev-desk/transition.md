@@ -53,7 +53,8 @@ the old viewer). These workflows are missing as a whole:
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Canvas, dictation, voice | Not built |
-| Machine page, archives, memory page, timeline | Not built |
+| Archives page, archiving, deleting archived sessions | Built: the library with search and a virtual list, archive from a row menu and `/archive` (at once, no confirmation), delete with its confirmation and refusals. Not built: the archive review page (summary, labels, discarding a kept workspace), the sidebar's hover icon and drag to Archive, the trash icon and the menu's Delete |
+| Machine page, memory page, timeline | Not built |
 | Sound and system notifications | Not built. The bell and its panel work |
 
 What does work, with tests through the window: the sidebar with nested
