@@ -414,3 +414,34 @@ fn the_retry_and_remove_buttons_of_a_chip_work_by_click() {
     rig.click_label("Remove");
     assert_eq!(chips(&mut rig).len(), 0);
 }
+
+#[test]
+fn the_chips_of_a_send_in_flight_cannot_be_removed_or_retried() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    // a staged pick makes a Configure go first, so the Submit is built
+    // later from what the send captured
+    rig.click_label("Default effort");
+    rig.settle("the lists arrived", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.pump();
+    rig.click_label("high");
+    rig.pump();
+    bus.hold(true);
+    rig.cmd('l', code::L);
+    send(&mut rig, "with a pick");
+    bus.await_entered(1);
+    // no button to click, and the window's own call finds it locked
+    let id = the_chip(&mut rig);
+    assert!(rig.center_of("Remove").is_none());
+    rig.desk().remove_attachment(id);
+    assert_eq!(chips(&mut rig).len(), 1, "the image still goes with it");
+    bus.hold(false);
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+    assert_eq!(submits(&bus)[0].1, vec!["blob-1".to_owned()]);
+    rig.settle("the sent image left", |desk| {
+        desk.feed().is_some_and(|f| f.composer.attach.is_empty())
+    });
+}

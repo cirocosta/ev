@@ -47,6 +47,7 @@ pub struct Out {
 pub fn show(
     ui: &mut Ui,
     chips: &Attachments,
+    locked: &[u64],
     thumbs: &mut Vec<Thumb>,
     marks: &mut Vec<Mark>,
 ) -> Out {
@@ -138,16 +139,20 @@ pub fn show(
                     &faint
                 };
                 ui.label(Id::new("detail"), &chip.detail, style, false);
-                // a chip whose file is gone has nothing to try again
-                if bad && chip.can_retry() {
+                // a chip of a send in flight stays as it is; one whose file
+                // is gone has nothing to try again
+                let free = !locked.contains(&chip.id);
+                if bad && chip.can_retry() && free {
                     ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
                     if button(ui, marks, "retry", "Retry", Icon::RotateCw) {
                         out.retry = Some(chip.id);
                     }
                 }
-                ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
-                if button(ui, marks, "remove", "Remove", Icon::X) {
-                    out.remove = Some(chip.id);
+                if free {
+                    ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+                    if button(ui, marks, "remove", "Remove", Icon::X) {
+                        out.remove = Some(chip.id);
+                    }
                 }
             });
         }

@@ -145,7 +145,7 @@ impl Desk {
             return;
         };
         let key = tab.key.clone();
-        if let Some(work) = tab.data.composer.attach.retry(chip) {
+        if let Some(work) = tab.data.composer.retry_chip(chip) {
             tab.data.composer.dismiss();
             self.attach_start(&key, work);
         }
@@ -157,7 +157,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        tab.data.composer.attach.remove(chip);
+        tab.data.composer.remove_chip(chip);
         tab.data.composer.dismiss();
         self.forget_icons();
         self.again = true;

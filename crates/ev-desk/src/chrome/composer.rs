@@ -382,6 +382,27 @@ impl Composer {
         }
     }
 
+    /// The chips the send in flight carries: they stay as they are until
+    /// the server answers, as the old viewer's `locked` chips did.
+    pub fn locked_chips(&self) -> &[u64] {
+        self.sent.as_ref().map_or(&[], |sent| &sent.chips)
+    }
+
+    /// Removes a chip unless a send in flight carries it.
+    pub fn remove_chip(&mut self, id: u64) {
+        if !self.locked_chips().contains(&id) {
+            self.attach.remove(id);
+        }
+    }
+
+    /// Tries a failed chip again unless a send in flight carries it.
+    pub fn retry_chip(&mut self, id: u64) -> Option<crate::chrome::attach::Work> {
+        if self.locked_chips().contains(&id) {
+            return None;
+        }
+        self.attach.retry(id)
+    }
+
     /// What the record keeps of the images when they changed since the
     /// last call.
     pub fn changed_chips(&mut self) -> Option<Vec<SavedChip>> {
@@ -1283,8 +1304,17 @@ pub fn show(
                 });
             }
             out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
-            out.chips =
-                crate::chrome::chips::show(ui, &composer.attach, &mut composer.thumbs, marks);
+            let locked = composer
+                .sent
+                .as_ref()
+                .map_or(&[][..], |sent| &sent.chips[..]);
+            out.chips = crate::chrome::chips::show(
+                ui,
+                &composer.attach,
+                locked,
+                &mut composer.thumbs,
+                marks,
+            );
             if std::mem::take(&mut composer.focus) {
                 ui.focus(Id::new("field"));
             }
