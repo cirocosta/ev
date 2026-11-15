@@ -57,8 +57,8 @@ fn drag(rig: &mut Rig, dy: f32) {
     rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, from)));
     rig.pump();
     pointer(rig, PointerKind::Down, from, 1);
-    for step in 1..=4 {
-        let at = (from.0, from.1 + dy * step as f32 / 4.0);
+    for step in [0.25_f32, 0.5, 0.75, 1.0] {
+        let at = (from.0, from.1 + dy * step);
         pointer(rig, PointerKind::Moved, at, 1);
     }
     pointer(rig, PointerKind::Up, (from.0, from.1 + dy), 1);
