@@ -1150,14 +1150,21 @@ fn goal(
             } else {
                 ("Pause", GoalAct::Pause)
             };
-            if action(ui, look, "act", label, !change.busy) {
+            if action(ui, look, "act", label, !change.busy, true) {
                 out.goal = Some(act);
             }
-            if action(ui, look, "edit", "Edit", !change.busy) {
+            if action(ui, look, "edit", "Edit", !change.busy, false) {
                 edit.start(Field::Goal, &goal.objective);
             }
         }
-        if action(ui, look, "clear", "Clear", !change.busy) {
+        if action(
+            ui,
+            look,
+            "clear",
+            "Clear",
+            !change.busy,
+            !(active || paused),
+        ) {
             out.goal = Some(GoalAct::Clear);
         }
     });
@@ -1171,8 +1178,17 @@ fn goal(
 /// A goal's button, on the button component: Ghost, so that three of
 /// them in a row stay quiet; disabled while a change of the goal is on its
 /// way.
-fn action(ui: &mut Ui, look: &Look, id: &'static str, label: &str, enabled: bool) -> bool {
-    let spec = Button::new(Kind::Ghost, label).enabled(enabled);
+fn action(
+    ui: &mut Ui,
+    look: &Look,
+    id: &'static str,
+    label: &str,
+    enabled: bool,
+    first: bool,
+) -> bool {
+    let spec = Button::new(Kind::Ghost, label)
+        .enabled(enabled)
+        .flush(first);
     button_styled(ui, look.button, None, Id::new(id), spec, None)
 }
 

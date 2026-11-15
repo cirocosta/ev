@@ -247,6 +247,11 @@ pub struct Button<'a> {
     /// What a screen reader says when it is not the label ("Record Quit"
     /// on a button that reads "Record").
     pub name: Option<&'a str>,
+    /// The first button of a row that starts on its column's text edge: no
+    /// padding before the label. The toolkit does not lay out a negative
+    /// margin, so the box cannot bleed past the edge; a hover fill hugs the
+    /// label on that side.
+    pub flush: bool,
 }
 
 impl<'a> Button<'a> {
@@ -259,6 +264,7 @@ impl<'a> Button<'a> {
             icon_after: false,
             enabled: true,
             name: None,
+            flush: false,
         }
     }
 
@@ -285,6 +291,12 @@ impl<'a> Button<'a> {
     #[must_use]
     pub fn enabled(self, enabled: bool) -> Self {
         Self { enabled, ..self }
+    }
+
+    /// The same, starting flush on the column's text edge.
+    #[must_use]
+    pub fn flush(self, flush: bool) -> Self {
+        Self { flush, ..self }
     }
 
     /// The same, with the name a screen reader says.
@@ -355,7 +367,12 @@ pub fn button_styled(
     let name = spec.name.unwrap_or(spec.label);
     let mut style = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-        .padding(Edges::xy(space::S12, 0.0))
+        .padding(Edges {
+            left: if spec.flush { 0.0 } else { space::S12 },
+            right: space::S12,
+            top: 0.0,
+            bottom: 0.0,
+        })
         .gap(space::S8)
         .radius(radius::CONTROL)
         .align(Align::Center, Align::Center);

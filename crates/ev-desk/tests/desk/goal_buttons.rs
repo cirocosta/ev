@@ -44,3 +44,33 @@ fn the_goal_actions_are_28_tall_ghost_buttons() {
         assert!(!filled, "{label} is ghost at rest");
     }
 }
+
+#[test]
+fn the_goal_actions_text_starts_on_the_columns_left_edge() {
+    let journal = format!(
+        "{}\n{}",
+        journal_titled("A named session", &[("hi", "hello")]),
+        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer"}}"#
+    );
+    let mut rig = Rig::with_journal(&journal);
+    rig.desk().show_details();
+    rig.nudge();
+    let geometry = rig.script.handler().geometry();
+    let lefts = |label: &str| -> Vec<f32> {
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .filter(|n| n.label() == label && n.rect().y >= 80.0 && n.rect().x >= 272.0)
+            .map(|n| n.rect().x)
+            .collect()
+    };
+    let edge = lefts("Ship the viewer")[0];
+    // the first button is flush: its box and its text both start on the edge
+    let pause = lefts("Pause");
+    assert!(pause.len() >= 2, "a box and its text: {pause:?}");
+    let (boxed, text) = (pause[0], pause[1]);
+    assert!(
+        (text - edge).abs() < 0.6,
+        "text at {text}, column at {edge}"
+    );
+    assert!((boxed - edge).abs() < 0.6, "the box starts flush: {boxed}");
+}
