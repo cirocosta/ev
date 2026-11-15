@@ -15,6 +15,8 @@
 //!   frame on the scripted interval. `after` past the journal's end is
 //!   `409` `cursor`, an unknown session `404` `not_found`, both as the
 //!   `{"error","code"}` body of the real errors.
+//! - `GET /v1/sessions/{id}/blobs/{reference}`: the scripted bytes of a
+//!   blob (`set_blob`), `404` `not_found` for any other.
 //! - `POST /v1/sessions/{id}/commands`: answers `{"seq": N}`; a client
 //!   other than the controller gets `409` `not_controller`, and
 //!   `control.claim` makes the caller the controller.
@@ -91,6 +93,7 @@ struct State {
     sessions: HashMap<String, Journal>,
     controllers: HashMap<String, String>,
     faults: VecDeque<Fault>,
+    blobs: HashMap<(String, String), Vec<u8>>,
     seen: Vec<Seen>,
     /// Raised to end every open event stream.
     kill: u64,
@@ -147,6 +150,7 @@ impl FakeServer {
                 sessions: HashMap::new(),
                 controllers: HashMap::new(),
                 faults: VecDeque::new(),
+                blobs: HashMap::new(),
                 seen: Vec::new(),
                 kill: 0,
             }),
@@ -255,6 +259,14 @@ impl FakeServer {
     }
 
     /// Makes `id` a session whose journal is `lines`, one record each.
+    /// Makes the server hold `bytes` as blob `reference` of session `id`.
+    pub fn set_blob(&self, id: &str, reference: &str, bytes: &[u8]) {
+        self.with(|s| {
+            s.blobs
+                .insert((id.to_owned(), reference.to_owned()), bytes.to_vec());
+        });
+    }
+
     pub fn set_journal(&self, id: &str, lines: Vec<String>) {
         self.with(|s| {
             let journal = s.sessions.entry(id.into()).or_default();
@@ -580,6 +592,26 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                     events(shared, stream, id, after).await
                 }
                 ("POST", "commands") => command(shared, stream, id, request).await,
+                ("GET", blob) if blob.starts_with("blobs/") => {
+                    let held = shared
+                        .state
+                        .lock()
+                        .blobs
+                        .get(&(id.to_owned(), blob["blobs/".len()..].to_owned()))
+                        .cloned();
+                    match held {
+                        Some(bytes) => {
+                            respond(
+                                stream,
+                                200,
+                                &[("Content-Type", "application/octet-stream".into())],
+                                &bytes,
+                            )
+                            .await
+                        }
+                        None => refuse(stream, 404, "not_found", "no such blob").await,
+                    }
+                }
                 _ => refuse(stream, 404, "not_found", "no such route").await,
             }
         }

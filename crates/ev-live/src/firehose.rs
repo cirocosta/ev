@@ -42,6 +42,8 @@ pub(crate) mod journal;
 
 use journal::{Journal, Rng, Waits};
 
+mod png;
+
 /// How long a live batch spans: within the 1 to 5 ms of a real stream.
 const BATCH_EVERY: Duration = Duration::from_millis(2);
 /// Persisted events per replay batch.
@@ -249,6 +251,15 @@ impl Source for Firehose {
             queue.send(Call { command, reply }).map_err(|_| ended())?;
             outcome.await.unwrap_or_else(|_| Err(ended()))
         })
+    }
+
+    fn blob(
+        &self,
+        _session: SessionKey,
+        reference: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
+        // every reference "holds" a generated picture
+        Box::pin(async move { Ok(Arc::from(png::picture(&reference))) })
     }
 
     fn watch(

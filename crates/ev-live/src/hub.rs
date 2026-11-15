@@ -362,6 +362,27 @@ impl Hub {
         id
     }
 
+    /// Loads the blob `reference` of `session` (the hex hash an
+    /// attachment names) and calls `done` with its bytes, or with why it
+    /// could not, from a runtime thread. It never blocks the caller, and
+    /// `done` must not block either. A blob is not a command: it has no
+    /// request id and changes no outcome.
+    pub fn blob(
+        &self,
+        session: &SessionKey,
+        reference: &str,
+        done: impl FnOnce(Result<Arc<[u8]>, RequestError>) + Send + 'static,
+    ) {
+        let inner = &self.inner;
+        let load = inner.source.blob(session.clone(), Arc::from(reference));
+        inner.tasks.spawn_on(
+            async move {
+                done(load.await);
+            },
+            &inner.handle,
+        );
+    }
+
     /// Drops the outcome of command `id` of `session` from
     /// [`Hub::requests`], once the UI has acted on it. It never waits; a
     /// command that still waits keeps its `Pending` outcome.
