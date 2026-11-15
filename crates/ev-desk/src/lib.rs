@@ -23,6 +23,7 @@ mod feed_ops;
 mod files_ops;
 mod history;
 pub mod icons;
+pub mod inbox;
 pub mod instance;
 pub mod keys;
 pub mod log;

@@ -14,13 +14,13 @@
 //! title and the buttons of the session, 24 points in from both edges.
 //!
 //! What has no feature behind it yet is drawn in place and disabled:
-//! the bell and the timeline. Home has no page
+//! the timeline. Home has no page
 //! to go to until the new-session page exists. A press on the bar's own
 //! background moves the window (see `Desk::event`).
 
 use ev_draw::color::Paint;
 use ev_live::summary::EditTotals;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::controls::{IconButton, icon_button, text_button};
 use crate::icons::{Icon, Mark};
@@ -41,6 +41,8 @@ pub enum Act {
     ToggleCompact,
     /// The right panel's toggle.
     ToggleInspector,
+    /// The bell: opens or closes the notification panel.
+    ToggleInbox,
 }
 
 /// What the toolbar shows besides the theme.
@@ -69,6 +71,10 @@ pub struct Facts<'a> {
     /// children it follows, which the summary does not carry (see
     /// `docs/ev-desk/parity.md`).
     pub edits: Option<EditTotals>,
+    /// The bell's count as text: empty for none, `9+` past nine.
+    pub badge: &'a str,
+    /// The notification panel, when it is open.
+    pub inbox: Option<&'a crate::inbox::View>,
 }
 
 /// The room the traffic lights take before the navigation controls.
@@ -146,24 +152,49 @@ fn navigation(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Vec<Act>) {
     });
 }
 
-/// The notification bell: 28 points square, an icon of 15. There are no
-/// notifications yet, so it is the quiet one and does nothing.
-fn bell(ui: &mut Ui, marks: &mut Vec<Mark>) {
+/// The notification bell: 28 points square, an icon of 15, a small blue
+/// count at its corner when something is unread, and the panel under it
+/// while it is open.
+fn bell(
+    ui: &mut Ui,
+    styles: &Styles,
+    facts: &Facts,
+    window: (f32, f32),
+    marks: &mut Vec<Mark>,
+    out: &mut Vec<Act>,
+    panel: &mut crate::inbox::Out,
+) {
     let look = IconButton {
         size: (28.0, 28.0),
         icon: 15.0,
         radius: 7.0,
-        on: false,
-        enabled: false,
+        on: facts.inbox.is_some(),
+        enabled: true,
     };
-    icon_button(
-        ui,
-        marks,
-        Id::new("bell"),
-        "Notification center",
-        Icon::Bell,
-        look,
-    );
+    let id = Id::new("bell");
+    if icon_button(ui, marks, id, "Notification center", Icon::Bell, look) {
+        out.push(Act::ToggleInbox);
+    }
+    if !facts.badge.is_empty() {
+        let pill = Style::row()
+            .size(Sizing::FIT, Sizing::Fixed(13.0))
+            .padding(Edges::xy(3.5, 0.0))
+            .fill(Paint::indexed(slots::QUESTION))
+            .radius(6.5)
+            .align(Align::Center, Align::Center);
+        let at = Anchor::Inside {
+            id,
+            x: Align::End,
+            y: Align::Start,
+            offset: ev_draw::geom::Point::new(-1.0, 2.0),
+        };
+        ui.floating(Id::new("bell-count"), at, &pill, |ui| {
+            ui.label(Id::new("l"), facts.badge, &styles.badge, false);
+        });
+    }
+    if let Some(view) = facts.inbox {
+        super::inbox::panel(ui, styles, view, id, window, panel);
+    }
 }
 
 /// The sidebar's half of the bar, for a sidebar `facts.sidebar_width`
@@ -174,7 +205,9 @@ pub fn sidebar_bar(
     facts: &Facts,
     marks: &mut Vec<Mark>,
     out: &mut Vec<Act>,
+    panel: &mut crate::inbox::Out,
 ) {
+    let window = ui.input().size;
     let inline = inline_navigation(facts.sidebar_width);
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(size::BAR))
@@ -202,7 +235,7 @@ pub fn sidebar_bar(
             out.push(Act::ToggleSidebar);
         }
         ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(1.0));
-        bell(ui, marks);
+        bell(ui, styles, facts, (window.w, window.h), marks, out, panel);
     });
     if !inline {
         // too narrow for the traffic lights and the controls on one row

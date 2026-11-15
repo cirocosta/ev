@@ -26,6 +26,9 @@ pub struct Staged {
     controller: String,
     /// The blobs the sessions keep, by reference.
     blobs: HashMap<String, Arc<[u8]>>,
+    /// What the notification stream of every machine starts with, when
+    /// the world has one.
+    notices: Option<Vec<ev_live::Notification>>,
 }
 
 impl Staged {
@@ -39,7 +42,15 @@ impl Staged {
             journals,
             controller: String::new(),
             blobs: HashMap::new(),
+            notices: None,
         }
+    }
+
+    /// The same source whose servers stream `notices` as their snapshot.
+    #[must_use]
+    pub fn with_notifications(mut self, notices: Vec<ev_live::Notification>) -> Self {
+        self.notices = Some(notices);
+        self
     }
 
     /// The same source with `client` controlling its sessions.
@@ -140,6 +151,105 @@ impl Source for Staged {
     ) -> BoxFuture<'static, Result<ev_live::Models, ev_live::RequestError>> {
         Box::pin(async { Ok(models()) })
     }
+
+    fn watch_notifications(
+        &self,
+        machine: Arc<str>,
+        out: tokio::sync::mpsc::UnboundedSender<ev_live::NotifySignal>,
+    ) -> BoxFuture<'static, Result<(), ev_live::RequestError>> {
+        let notices = self.notices.clone();
+        Box::pin(async move {
+            let Some(notices) = notices else {
+                return Err(ev_live::RequestError::new(
+                    "this world has no notifications",
+                ));
+            };
+            // the notifications belong to the first machine only
+            let mine = if &*machine == "alpha" {
+                notices
+            } else {
+                Vec::new()
+            };
+            let _ = out.send(ev_live::NotifySignal::Snapshot(mine));
+            std::future::pending::<()>().await;
+            Ok(())
+        })
+    }
+}
+
+/// The notifications of the inbox world: an approval, a failed turn, a
+/// finished one and a quiet note from today, and one from two days ago.
+pub fn notifications() -> Vec<ev_live::Notification> {
+    let now = crate::showcase::NOW_MS;
+    let at = |minutes: i64| {
+        chrono::DateTime::from_timestamp_millis(now - minutes * 60_000)
+            .map(|t| t.to_rfc3339())
+            .unwrap_or_default()
+    };
+    let note = |id: &str,
+                kind: &str,
+                level: &str,
+                title: &str,
+                detail: &str,
+                ago: i64,
+                actions: serde_json::Value| {
+        serde_json::from_value(json!({
+            "id": id, "kind": kind, "level": level, "title": title, "detail": detail,
+            "state": "s", "created": at(ago), "updated": at(ago),
+            "target": {"session": "p0000001", "repo": "github.com/acme/atlas"},
+            "actions": actions,
+        }))
+        .unwrap_or_else(|e| panic!("a notification: {e}"))
+    };
+    vec![
+        note(
+            "n1",
+            "approval",
+            "important",
+            "Approval needed",
+            "Fix the flaky scheduler test: shell rm -rf build",
+            2,
+            json!([{"id": "approve", "label": "Approve", "effect": "approve", "primary": true},
+                   {"id": "deny", "label": "Deny", "effect": "deny"}]),
+        ),
+        note(
+            "n2",
+            "failed",
+            "important",
+            "Turn failed",
+            "Port the label routine: context deadline exceeded",
+            3,
+            json!([{"id": "retry", "label": "Retry", "effect": "retry", "primary": true}]),
+        ),
+        note(
+            "n3",
+            "finished",
+            "normal",
+            "Finished",
+            "Review the scheduler design",
+            4,
+            json!([]),
+        ),
+        note(
+            "n4",
+            "subagents",
+            "quiet",
+            "3 subagents finished",
+            "Read the scheduler",
+            5,
+            json!([]),
+        ),
+        note(
+            "n5",
+            "jev",
+            "important",
+            "Jev: not done",
+            "Add the parser: the checks the request calls for were not shown to pass",
+            2 * 24 * 60,
+            json!([{"id": "continue", "label": "Continue", "effect": "steer", "primary": true},
+                   {"id": "dismiss", "label": "Dismiss", "effect": "dismiss"}]),
+        ),
+    ]
 }
 
 /// What the staged server offers the pickers.

@@ -170,6 +170,8 @@ pub struct Desk {
     pub(crate) pictures: Arc<Pictures>,
     pub(crate) config: Config,
     pub(crate) inbox: Arc<Inbox>,
+    /// The notification inbox: the bell's count and its panel.
+    pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
     pub(crate) sidebar: Sidebar,
     pub(crate) sidebar_open: bool,
@@ -425,12 +427,14 @@ impl Desk {
         let pictures = Arc::new(Pictures::new(store_of(cx, images), fetch_of(&wiring)));
         pictures.set_dark(dark);
         let inbox = inbox_of(cx, owner.as_mut());
+        let notices = crate::inbox::Notices::new(wiring.hub());
         let mut desk = Desk {
             cx: cx.clone(),
             wiring,
             pictures,
             config,
             inbox,
+            notices,
             tabs: Tabs::default(),
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -731,6 +735,7 @@ impl Desk {
             }
         }
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
+        self.notices = crate::inbox::Notices::new(self.wiring.hub());
         self.pictures.set_fetch(fetch_of(&self.wiring));
         self.preview = None;
         self.notice = None;
@@ -760,6 +765,8 @@ impl Desk {
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
+        self.notices.take();
+        self.notices.build((self.clock)());
         let generation = self.wiring.requests().generation();
         if generation != self.requests_seen {
             self.requests = self.wiring.requests().load();
@@ -1095,6 +1102,8 @@ impl Desk {
             self.hub_rows.expand = self.hub_rows.expand.filter(|&at| generation <= at);
             self.texts.update(&next);
             self.side_machines = machine_choices(&next);
+            let names: Vec<Arc<str>> = next.machines.iter().map(|m| Arc::clone(&m.name)).collect();
+            self.notices.follow(self.wiring.hub(), &names);
             self.sidebar.apply(next, generation, self.wiring.hub());
         }
     }
@@ -1136,6 +1145,10 @@ impl Desk {
                 Act::ToggleSidebar => self.toggle_sidebar(),
                 Act::ToggleCompact => self.set_compact(!self.compact.on()),
                 Act::ToggleInspector => self.toggle_inspector(),
+                Act::ToggleInbox => {
+                    self.notices.open = !self.notices.open;
+                    self.again = true;
+                }
             }
         }
         self.toolbar_acts = acts;
@@ -1221,6 +1234,7 @@ impl App for Desk {
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();
         self.apply_toolbar_acts();
+        self.apply_inbox();
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -1244,6 +1258,7 @@ impl App for Desk {
             return true;
         }
         let mut frame = self.directory_wants_frame();
+        frame |= self.notices.stale();
         frame |= self.requests_want_frame();
         frame |= self.pictures_changed();
         frame |= self

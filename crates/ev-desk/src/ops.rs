@@ -507,6 +507,7 @@ impl Desk {
                     }
                     self.again = true;
                 }
+                Mail::Noticed(ask, answer) => self.noticed(&ask, &answer),
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

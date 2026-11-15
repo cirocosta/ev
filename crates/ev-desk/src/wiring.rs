@@ -124,6 +124,8 @@ pub enum Mail {
     Created(String, Result<SessionKey, String>),
     /// The git status of the names of a folder.
     Status(Asked, String, Result<Arc<ev_live::DirectoryStatus>, String>),
+    /// A server's answer to a request of the notification inbox.
+    Noticed(crate::inbox::Ask, crate::inbox::Answer),
 }
 
 /// Mail for the UI thread, from any thread.
