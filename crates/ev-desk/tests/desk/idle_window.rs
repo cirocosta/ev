@@ -198,3 +198,42 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the effort picker open");
     escape(&mut rig);
 }
+
+#[test]
+fn a_tab_that_caught_up_through_a_worker_rests() {
+    let (mut rig, bus) = window();
+    // covered, the conversation gains more rows than a frame takes
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    let turns: Vec<(String, String)> = (1..80)
+        .map(|n| {
+            let answer: Vec<String> = (0..30)
+                .map(|p| format!("Answer {n}, paragraph {p}."))
+                .collect();
+            (format!("Question {n}"), answer.join("\n\n"))
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = turns
+        .iter()
+        .map(|(q, a)| (q.as_str(), a.as_str()))
+        .collect();
+    bus.append(&common::more_turns(1, &refs));
+    rig.settle("the covered conversation moved on", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.slot().load().rows.len() > 2 * ev_desk::feed::view::CATCH_UP_ROWS)
+    });
+    let gate = rig.desk().feed().expect("a tab").catch_gate();
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    rig.settle("the rows a worker built are in", |desk| {
+        desk.feed().is_some_and(|f| {
+            !f.catching()
+                && !f.stale()
+                && f.view().layout().is_some_and(|l| {
+                    !l.rows_in_view.is_empty() && !l.needs_frame && l.placeholders == 0
+                })
+        })
+    });
+    assert_eq!(gate.started(), 1, "the rows came from a worker");
+    assert_rests(&mut rig, "a tab that caught up through a worker");
+}
