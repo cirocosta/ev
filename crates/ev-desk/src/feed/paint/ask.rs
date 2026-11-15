@@ -22,6 +22,7 @@ use ev_live::row::{
 use ev_ui::slot;
 
 use super::{Canvas, LABEL, chevron, lines_guess, tint};
+use crate::chrome::controls::{Kind, Look, State, look};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::theme::{MONO_LINE, slots};
@@ -38,12 +39,12 @@ const EFFECT_LINES: usize = 4;
 const LINK_LINE: f32 = 20.0;
 /// The space above the buttons.
 const BUTTONS_GAP: f32 = 4.0;
-/// The height of a button: 12-point text and 4 above and below.
-pub const BUTTON: f32 = 26.0;
+/// The height of a button: the control height, as every button has.
+pub const BUTTON: f32 = crate::theme::height::CONTROL;
 /// The space between the two buttons.
 const BUTTONS_APART: f32 = 8.0;
 /// The padding of a button, right and left.
-const BUTTON_PAD: f32 = 12.0;
+const BUTTON_PAD: f32 = crate::theme::space::S12;
 
 pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     if a.decision != Decision::Pending {
@@ -165,22 +166,24 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
         y += LINK_LINE;
     }
     y += BUTTONS_GAP;
-    // Approve in the accent, then Deny; 12-point medium text
+    // Approve answers what waits: the attention button; then Deny, the
+    // secondary one; 13-point medium text like every button
     let button = TextStyle {
-        size: 12.0,
         line_height: LABEL,
         ..st.row_title_new
     };
     let mut at = first;
     for (name, approve) in [("Approve", true), ("Deny", false)] {
-        let (fill, ink) = if approve {
-            (ev_ui::slot::ACCENT, slots::ON_ACCENT)
+        let kind = if approve {
+            Kind::Attention
         } else {
-            (ev_ui::slot::HOVER, ev_ui::slot::TEXT)
+            Kind::Secondary
         };
+        let Look { fill, ink } = look(kind, State::Rest);
+        let fill = fill.map_or(ev_ui::slot::HOVER, |(slot, _)| slot);
         let width = c.width(name, button) + 2.0 * BUTTON_PAD;
         let rect = Rect::new(at, y, width, BUTTON);
-        c.quad(rect, fill, 6.0);
+        c.quad(rect, fill, crate::theme::radius::CONTROL);
         c.label(
             name,
             tint(button, ink),

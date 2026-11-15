@@ -14,6 +14,7 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
+use super::controls::{self, Button, Kind};
 use super::side::Choice;
 use crate::theme::{Styles, scale, slots};
 
@@ -73,31 +74,15 @@ fn dim(base: TextStyle) -> TextStyle {
     }
 }
 
-/// A button 30 points tall: the filled one in the ink, the other with a
-/// hairline.
+/// A page button: the ink one when `primary`, the secondary one
+/// otherwise.
 pub fn button(ui: &mut Ui, styles: &Styles, id: Id, label: &str, primary: bool) -> bool {
-    let t = ui.theme();
-    let border = t.border;
-    let mut style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(30.0))
-        .padding(Edges::xy(14.0, 0.0))
-        .radius(8.0)
-        .align(Align::Center, Align::Center);
-    let medium = styles.crumb_title.font;
-    let text = if primary {
-        style = style.fill(Paint::indexed(ev_ui::slot::TEXT));
-        TextStyle {
-            paint: Paint::indexed(ev_ui::slot::BACKGROUND),
-            ..sized(styles.body, 13.0, Some(medium))
-        }
+    let kind = if primary {
+        Kind::Primary
     } else {
-        style = style.border(1.0, border);
-        sized(styles.body, 13.0, None)
+        Kind::Secondary
     };
-    ui.clickable(id, Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &text, false);
-    })
-    .clicked()
+    controls::button(ui, styles, None, id, Button::new(kind, label))
 }
 
 /// A machine chip: 26 points tall, the chosen one filled.

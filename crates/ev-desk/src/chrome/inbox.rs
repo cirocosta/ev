@@ -10,7 +10,7 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
-use super::controls::text_button;
+use super::controls::{Button, Kind, button};
 use crate::inbox::{Card, Out, View};
 use crate::theme::{Styles, slots};
 
@@ -92,13 +92,12 @@ fn header(ui: &mut Ui, styles: &Styles, view: &View, out: &mut Out) {
         }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if !view.cards.is_empty()
-            && text_button(
+            && button(
                 ui,
+                styles,
+                None,
                 Id::new("read-all"),
-                "Mark all read",
-                &styles.control_muted,
-                Edges::xy(8.0, 4.0),
-                true,
+                Button::new(Kind::Ghost, "Mark all read"),
             )
         {
             out.read_all = true;
@@ -229,19 +228,17 @@ fn buttons(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) 
         } else {
             &action.label
         };
-        let style = if action.primary {
-            &styles.control
+        // approving answers what waits (amber); another primary action is
+        // the ink one; the rest are secondary: the feed's component
+        let kind = if action.effect == "approve" {
+            Kind::Attention
+        } else if action.primary {
+            Kind::Primary
         } else {
-            &styles.control_muted
+            Kind::Secondary
         };
-        if text_button(
-            ui,
-            Id::new("act").with(index as u64),
-            label,
-            style,
-            Edges::xy(10.0, 4.0),
-            !card.busy,
-        ) {
+        let spec = Button::new(kind, label).enabled(!card.busy);
+        if button(ui, styles, None, Id::new("act").with(index as u64), spec) {
             out.act = Some((at, index));
         }
     }

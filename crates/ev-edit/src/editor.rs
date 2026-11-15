@@ -1240,7 +1240,7 @@ impl Editor {
             });
             if !busy {
                 for (i, (label, control)) in buttons.iter().enumerate() {
-                    if ui.button(Id::new("b").with(i as u64), label).clicked() {
+                    if notice_button(ui, Id::new("b").with(i as u64), label) {
                         pressed = Some(*control);
                     }
                 }
@@ -1256,6 +1256,31 @@ impl Editor {
             }
         }
     }
+}
+
+/// A recovery button of the notice: the secondary look of the window's
+/// buttons, which the editor cannot name by role. The theme's hover paint
+/// is the quiet fill, and the toolkit's hover and press overlays step it
+/// up.
+fn notice_button(ui: &mut Ui, id: Id, label: &str) -> bool {
+    let theme = ui.theme().clone();
+    let style = Style {
+        padding: Edges::xy(12.0, 0.0),
+        height: Sizing::Fixed(28.0),
+        radius: 6.0,
+        align_main: Align::Center,
+        align_cross: Align::Center,
+        fill: Some(theme.hover),
+        ..Style::row()
+    };
+    let text = TextStyle {
+        line_height: 18.0,
+        ..theme.body
+    };
+    ui.clickable(id, Role::Button, label, &style, |ui, _| {
+        ui.label(Id::new("l"), label, &text, false);
+    })
+    .clicked()
 }
 
 /// Whether `cursor` is the I-beam's to set: the editor's text area.

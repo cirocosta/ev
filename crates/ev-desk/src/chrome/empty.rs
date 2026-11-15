@@ -15,6 +15,7 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
+use super::controls::{Button, Kind, button};
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, scale, size, slots};
 
@@ -238,55 +239,23 @@ pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>)
     out
 }
 
-/// "New directory session" and "Start without a project".
+/// "New directory session" (the one primary action of the pane) and
+/// "Start without a project" (a ghost button with a plus).
 fn actions(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, out: &mut Out) {
-    let primary = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(30.0))
-        .padding(Edges::xy(14.0, 0.0))
-        .fill(Paint::indexed(ev_ui::slot::TEXT))
-        .radius(8.0)
-        .align(Align::Center, Align::Center);
-    let on_ink = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::BACKGROUND),
-        ..sized(styles.body, 13.0, Some(styles.crumb_title.font))
-    };
-    out.directory = ui
-        .clickable(
-            Id::new("new-directory"),
-            Role::Button,
-            "New directory session",
-            &primary,
-            |ui, _| ui.label(Id::new("l"), "New directory session", &on_ink, false),
-        )
-        .clicked();
-    let plain = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(30.0))
-        .gap(6.0)
-        .align(Align::Start, Align::Center);
-    out.general = ui
-        .clickable(
-            Id::new("start-general"),
-            Role::Button,
-            "Start without a project",
-            &plain,
-            |ui, _| {
-                let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
-                marks.push(Mark {
-                    id: ui.scoped(Id::new("plus")),
-                    icon: Icon::Plus,
-                    size: 12.0,
-                    slot: slots::FAINT,
-                });
-                ui.container(Id::new("plus"), &glyph, |_| {});
-                let muted = sized(styles.body, 13.0, None);
-                let muted = TextStyle {
-                    paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-                    ..muted
-                };
-                ui.label(Id::new("l"), "Start without a project", &muted, false);
-            },
-        )
-        .clicked();
+    out.directory = button(
+        ui,
+        styles,
+        None,
+        Id::new("new-directory"),
+        Button::new(Kind::Primary, "New directory session"),
+    );
+    out.general = button(
+        ui,
+        styles,
+        Some(marks),
+        Id::new("start-general"),
+        Button::new(Kind::Ghost, "Start without a project").icon(Icon::Plus),
+    );
 }
 
 #[cfg(test)]

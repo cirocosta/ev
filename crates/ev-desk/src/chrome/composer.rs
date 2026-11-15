@@ -69,6 +69,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextF
 
 use crate::chrome::answer;
 use crate::chrome::attach::Attachments;
+use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
@@ -1659,7 +1660,7 @@ fn controls(
             } else {
                 "Stop"
             };
-            if stop(ui, label, composer.stopping.is_none(), marks) {
+            if stop(ui, styles, label, composer.stopping.is_none(), marks) {
                 out.action = Some(Action::Stop);
             }
             ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
@@ -1870,70 +1871,21 @@ fn icon(ui: &mut Ui, marks: &mut Vec<Mark>, icon: Icon, size: f32, slot: u8) {
     ui.container(Id::new("icon"), &at, |_| {});
 }
 
-/// The Stop button: a square and the word, in the danger color.
-fn stop(ui: &mut Ui, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
-    let ink = TextStyle {
-        paint: Paint::indexed(slots::FAILED),
-        ..ui.theme().caption
-    };
-    let style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(metrics::BUTTON))
-        .padding(Edges::xy(8.0, 0.0))
-        .gap(6.0)
-        .radius(6.0)
-        .align(Align::Center, Align::Center);
-    let body = |ui: &mut Ui, marks: &mut Vec<Mark>| {
-        icon(ui, marks, Icon::Square, 12.0, slots::FAILED);
-        ui.label(Id::new("l"), label, &ink, false);
-    };
-    if enabled {
-        ui.clickable(Id::new("stop"), Role::Button, label, &style, |ui, _| {
-            body(ui, marks);
-        })
-        .clicked()
-    } else {
-        ui.group(Id::new("stop"), Role::None, label, &style, |ui| {
-            body(ui, marks);
-        });
-        false
-    }
+/// The Stop button: a danger button with a square and the word.
+fn stop(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
+    let spec = Button::new(Kind::Danger, label)
+        .icon(Icon::Square)
+        .enabled(enabled);
+    button(ui, styles, Some(marks), Id::new("stop"), spec)
 }
 
-/// The Send button: the accent when it can send, the hover fill and faint
-/// ink when it cannot.
+/// The Send button: the primary (ink) button when it can send, the
+/// disabled one when it cannot.
 fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
-    let (fill, ink_slot) = if enabled {
-        (Paint::indexed(ev_ui::slot::ACCENT), slots::ON_ACCENT)
-    } else {
-        (Paint::indexed(ev_ui::slot::HOVER), slots::FAINT)
-    };
-    let ink = TextStyle {
-        paint: Paint::indexed(ink_slot),
-        font: styles.row_title_new.font,
-        ..ui.theme().caption
-    };
-    let style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(metrics::BUTTON))
-        .padding(Edges::xy(12.0, 0.0))
-        .gap(6.0)
-        .radius(6.0)
-        .fill(fill)
-        .align(Align::Center, Align::Center);
-    let body = |ui: &mut Ui, marks: &mut Vec<Mark>| {
-        ui.label(Id::new("l"), label, &ink, false);
-        icon(ui, marks, Icon::ArrowUp, 14.0, ink_slot);
-    };
-    if enabled {
-        ui.clickable(Id::new("send"), Role::Button, label, &style, |ui, _| {
-            body(ui, marks);
-        })
-        .clicked()
-    } else {
-        ui.group(Id::new("send"), Role::None, label, &style, |ui| {
-            body(ui, marks);
-        });
-        false
-    }
+    let spec = Button::new(Kind::Primary, label)
+        .icon_after(Icon::ArrowUp)
+        .enabled(enabled);
+    button(ui, styles, Some(marks), Id::new("send"), spec)
 }
 
 /// What the box's keys asked in this frame.
