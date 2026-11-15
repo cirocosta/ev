@@ -381,6 +381,10 @@ pub struct Folder {
     /// it, to stand for a slow derivation.
     #[cfg(feature = "probe")]
     slow: Duration,
+    /// Frames of the stream folded, persisted or not: what the latency
+    /// marks of `trace` count by.
+    #[cfg(feature = "probe")]
+    frames: u64,
     /// Scratch for the regions `rows` recorded, and the empty list that
     /// snapshots without any share.
     changed: Vec<Change>,
@@ -388,6 +392,13 @@ pub struct Folder {
 }
 
 impl Folder {
+    /// The frames of the stream folded so far, and the key of the
+    /// session's latency marks (`trace`).
+    #[cfg(feature = "probe")]
+    fn trace_frames(&self) -> (u64, u64) {
+        (crate::trace::session(&self.id), self.frames)
+    }
+
     /// A folder of an empty session.
     pub fn new(id: Arc<str>) -> Self {
         Self::for_session(
@@ -435,6 +446,8 @@ impl Folder {
             generation: 0,
             #[cfg(feature = "probe")]
             slow: Duration::ZERO,
+            #[cfg(feature = "probe")]
+            frames: 0,
             changed: Vec::new(),
             no_changes: Arc::from([]),
         }
@@ -528,6 +541,10 @@ impl Folder {
     }
 
     fn event(&mut self, event: Box<Event>) {
+        #[cfg(feature = "probe")]
+        {
+            self.frames += 1;
+        }
         if self.streamed.apply(&event) {
             self.pending.stream = true;
             self.pending.news = true;
@@ -1218,6 +1235,17 @@ impl Publisher {
         let built = Instant::now();
         snap.derive = built - started;
         snap.lag = self.oldest.take().map_or(Duration::ZERO, |at| built - at);
+        #[cfg(feature = "probe")]
+        if crate::trace::on() {
+            let (session, folded) = self.folder.trace_frames();
+            crate::trace::mark(
+                crate::trace::Hop::Published,
+                session,
+                snap.generation,
+                folded,
+                built.into_std(),
+            );
+        }
         self.slot.publish(Arc::new(snap));
         self.pace.published(built);
     }
@@ -1296,10 +1324,38 @@ pub(crate) async fn follow_counting(
                     state.end();
                     return;
                 };
+                #[cfg(feature = "probe")]
+                if crate::trace::on() {
+                    let frames = signals
+                        .iter()
+                        .filter(|s| matches!(s, Signal::Event(_)))
+                        .count() as u64;
+                    let (key, so_far) = state.folder.trace_frames();
+                    if frames > 0 {
+                        crate::trace::mark(
+                            crate::trace::Hop::Received,
+                            key,
+                            so_far + 1,
+                            so_far + frames,
+                            received.into_std(),
+                        );
+                    }
+                }
                 let mut rest = signals.into_iter();
                 loop {
                     let was_pending = state.folder.has_pending();
                     state.folder.apply(rest.by_ref().take(CHUNK));
+                    #[cfg(feature = "probe")]
+                    if crate::trace::on() {
+                        let (key, so_far) = state.folder.trace_frames();
+                        crate::trace::mark(
+                            crate::trace::Hop::Applied,
+                            key,
+                            so_far,
+                            0,
+                            std::time::Instant::now(),
+                        );
+                    }
                     if state.folder.replaying() {
                         state.folder.catch_up();
                     }

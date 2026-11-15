@@ -24,6 +24,8 @@ pub mod status;
 pub mod summary;
 mod supervise;
 pub mod terminal;
+#[cfg(feature = "probe")]
+pub mod trace;
 pub mod tree;
 
 pub use directory::{
