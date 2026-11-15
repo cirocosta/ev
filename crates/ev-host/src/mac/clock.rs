@@ -45,6 +45,19 @@ const PLAUSIBLE: std::ops::RangeInclusive<u64> = 1_000_000..=100_000_000;
 /// arming: deliver at once.
 const MIN_ARM: Duration = Duration::from_micros(100);
 
+/// `target` moved to the first refresh after `now`, on the same cadence:
+/// `target` itself while it is ahead. An estimate made when a frame was
+/// queued is for the refresh that followed that moment; a frame that waited
+/// in the queue past it has to be given the one after.
+pub(super) fn refresh_after(now: Time, target: Time, interval: u64) -> Time {
+    if target > now || interval == 0 {
+        return target;
+    }
+    let steps = now.since(target).as_nanos() / u128::from(interval) + 1;
+    let ahead = u64::try_from(steps).unwrap_or(0).saturating_mul(interval);
+    target + Duration::from_nanos(ahead)
+}
+
 /// The state of one window's frame clock. See the module contract.
 pub(super) struct Clock {
     /// A frame was asked for and not yet started.
@@ -337,5 +350,28 @@ impl WindowShared {
             kind: FrameKind::Clock,
         };
         post(Queued::Event(self.id, Event::Frame(frame)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_estimate_the_queue_outwaited_moves_to_the_next_refresh() {
+        let interval = 8_333_333;
+        let target = Time::from_nanos(1_000_000_000);
+        // still ahead: kept
+        let early = Time::from_nanos(999_000_000);
+        assert_eq!(refresh_after(early, target, interval), target);
+        // 37 us past it: the next refresh
+        let late = Time::from_nanos(1_000_037_752);
+        let next = refresh_after(late, target, interval);
+        assert_eq!(next, Time::from_nanos(1_000_000_000 + interval));
+        // many refreshes past it: still ahead of now, on the cadence
+        let long = Time::from_nanos(1_000_000_000 + 5 * interval + 1);
+        let after = refresh_after(long, target, interval);
+        assert_eq!(after, Time::from_nanos(1_000_000_000 + 6 * interval));
+        assert!(after > long);
     }
 }
