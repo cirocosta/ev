@@ -222,3 +222,24 @@ fn the_reset_epoch_rises_on_every_reset() {
     folder.apply(vec![Signal::Reset, Signal::Reset]);
     assert_eq!(snap(&mut folder).reset_epoch, 3);
 }
+
+#[test]
+fn a_turn_whose_text_arrives_is_streaming_not_waiting_for_the_model() {
+    let mut folder = Folder::new("s".into());
+    folder.apply(signals(&load("shell")));
+    folder.apply(vec![at(
+        0,
+        "status",
+        &json!({"activity": "waiting for gpt-6.1-sol"}),
+    )]);
+    assert_eq!(&*snap(&mut folder).activity, "waiting for gpt-6.1-sol");
+    folder.apply(vec![at(
+        0,
+        "text",
+        &json!({"turn": "t", "offset": 0, "delta": "Here is"}),
+    )]);
+    assert_eq!(&*snap(&mut folder).activity, "streaming");
+    // any other word of the server's stands
+    folder.apply(vec![at(0, "status", &json!({"activity": "thinking"}))]);
+    assert_eq!(&*snap(&mut folder).activity, "thinking");
+}

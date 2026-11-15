@@ -572,6 +572,16 @@ impl Folder {
         }
     }
 
+    /// What the session is doing, as far as the snapshot knows: the
+    /// server's `waiting for <model>` stays on its status until the
+    /// answer's end, but a turn whose text is arriving is not waiting.
+    fn shown_activity(&self, prev: Option<&SessionSnap>) -> Arc<str> {
+        if self.activity.starts_with("waiting for ") && !self.streamed.text.is_empty() {
+            return shared_str("streaming", prev.map(|p| &p.activity));
+        }
+        Arc::clone(&self.activity)
+    }
+
     fn set_activity(&mut self, text: &str) {
         if *self.activity != *text {
             self.activity = text.into();
@@ -955,7 +965,7 @@ impl Folder {
             },
             pending,
             gap: self.streamed.gap,
-            activity: Arc::clone(&self.activity),
+            activity: self.shown_activity(prev),
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
