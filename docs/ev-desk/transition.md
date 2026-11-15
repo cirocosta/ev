@@ -45,7 +45,7 @@ the old viewer). These workflows are missing as a whole:
 | --- | --- |
 | Terminal tab | Not built. The data plane and a grid widget exist; no tab |
 | Changes tab, file preview | Not built. `ev-edit` has a source preview; the application does not use it |
-| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; asks before closing unsaved edits and refuses to quit with them. Not built: restoring file tabs, taking control from the tab, Cmd-E, `/files`, a recovery copy, vetoing the window's close button |
+| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Not built: Cmd-E, `/files`, Edit in Changes, a recovery copy |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
 | Settings pages, live shortcut rebinding | A stub page. A changed binding applies at the next start |
 | Columns and panes | Not built: one column with a tab strip |
