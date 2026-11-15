@@ -194,11 +194,25 @@ struct Garbage {
 
 /// What retiring did, for tests and the perf case of the overload.
 #[cfg(feature = "probe")]
-#[derive(Default)]
 struct RetireProbe {
     caller_frees: std::sync::atomic::AtomicU64,
     runtime_frees: std::sync::atomic::AtomicU64,
     peak: std::sync::atomic::AtomicUsize,
+    /// The drainer takes a permit for each pass; a test holds it to stand
+    /// for a runtime that is busy elsewhere.
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+#[cfg(feature = "probe")]
+impl Default for RetireProbe {
+    fn default() -> Self {
+        Self {
+            caller_frees: std::sync::atomic::AtomicU64::new(0),
+            runtime_frees: std::sync::atomic::AtomicU64::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+            gate: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
 }
 
 /// Where retired snapshots were freed, and how many waited at most.
@@ -471,6 +485,20 @@ impl Hub {
             caller_frees: stats.caller_frees.load(Ordering::Relaxed),
             runtime_frees: stats.runtime_frees.load(Ordering::Relaxed),
             peak_backlog: stats.peak.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Stops the runtime from freeing retired snapshots until the guard
+    /// drops, as a runtime busy elsewhere would. Waits for a pass that is
+    /// running to end first.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub fn stall_retirement(&self) -> tokio::sync::OwnedSemaphorePermit {
+        loop {
+            if let Ok(held) = Arc::clone(&self.inner.garbage.stats.gate).try_acquire_owned() {
+                return held;
+            }
+            std::thread::yield_now();
         }
     }
 
@@ -1411,14 +1439,18 @@ async fn garbage_task(inner: Arc<Inner>) {
             () = inner.cancel.cancelled() => return,
             () = inner.garbage.wake.notified() => {}
         }
+        #[cfg(feature = "probe")]
+        let _turn = inner.garbage.stats.gate.acquire().await;
         std::mem::swap(&mut *inner.garbage.items.lock(), &mut spare);
+        #[cfg(feature = "probe")]
+        let freed = spare.len() as u64;
+        spare.clear();
         #[cfg(feature = "probe")]
         inner
             .garbage
             .stats
             .runtime_frees
-            .fetch_add(spare.len() as u64, Ordering::Relaxed);
-        spare.clear();
+            .fetch_add(freed, Ordering::Relaxed);
     }
 }
 
