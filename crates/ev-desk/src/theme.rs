@@ -152,7 +152,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (HOVER, 0x3e3d_3a80),
             (PRESS, 0xffff_ff26),
             (FOCUS, 0x4c8d_ffff),
-            (slots::FAINT, 0x6b68_62ff),
+            (slots::FAINT, 0x7a76_6fff),
             (slots::BUBBLE, 0x2a29_27ff),
             (slots::CODE_BG, 0x2c2a_28ff),
             (slots::RUNNING, 0x86c7_9aff),
@@ -166,19 +166,19 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (SURFACE, 0xefee_e9ff),
             (RAISED, 0xffff_ffff),
             (TEXT, 0x2a29_26ff),
-            (TEXT_DIM, 0x726f_68ff),
-            (ACCENT, 0xb074_26ff),
+            (TEXT_DIM, 0x6b68_61ff),
+            (ACCENT, 0x9a62_18ff),
             (BORDER, 0xe2df_d8ff),
             (HOVER, 0xe1de_d780),
             (PRESS, 0x0000_0026),
             (FOCUS, 0x3567_adff),
-            (slots::FAINT, 0xa3a0_99ff),
+            (slots::FAINT, 0x8784_7cff),
             (slots::BUBBLE, 0xeceb_e6ff),
             (slots::CODE_BG, 0xecea_e4ff),
-            (slots::RUNNING, 0x2d8a_4eff),
-            (slots::WAITING, 0xb074_26ff),
+            (slots::RUNNING, 0x287a_45ff),
+            (slots::WAITING, 0x9a62_18ff),
             (slots::QUESTION, 0x2f6f_dfff),
-            (slots::FAILED, 0xc04a_3eff),
+            (slots::FAILED, 0xb843_3aff),
         ]
     }
 }
@@ -187,7 +187,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 fn more(dark: bool) -> [(u8, u32); 17] {
     if dark {
         [
-            (slots::IDLE, 0x6b68_62ff),
+            (slots::IDLE, 0x7a76_6fff),
             (slots::SELECTED, 0x312f_2cff),
             (slots::LINK, 0x8ab4_f8ff),
             (slots::ON_ACCENT, 0x1b1a_19ff),
@@ -207,12 +207,12 @@ fn more(dark: bool) -> [(u8, u32); 17] {
         ]
     } else {
         [
-            (slots::IDLE, 0xa3a0_99ff),
+            (slots::IDLE, 0x8784_7cff),
             (slots::SELECTED, 0xe2e0_d9ff),
             (slots::LINK, 0x3567_adff),
             (slots::ON_ACCENT, 0xffff_ffff),
-            (slots::ADDED, 0x2d8a_4e17),
-            (slots::REMOVED, 0xc04a_3e17),
+            (slots::ADDED, 0x287a_4517),
+            (slots::REMOVED, 0xb843_3a17),
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
             (slots::ON_ATTENTION, 0xffff_ffff),
@@ -220,8 +220,8 @@ fn more(dark: bool) -> [(u8, u32); 17] {
             (slots::CODE_TEXT, 0x3634_30ff),
             (slots::HUNK, 0x726f_680a),
             (slots::JUMP_EDGE, 0x726f_682e),
-            (slots::ADDED_WORD, 0x2d8a_4e40),
-            (slots::REMOVED_WORD, 0xc04a_3e40),
+            (slots::ADDED_WORD, 0x287a_4540),
+            (slots::REMOVED_WORD, 0xb843_3a40),
             (slots::MODEL, 0xa9b3_c6ff),
             (slots::TOOL, 0xddab_68ff),
         ]
@@ -747,5 +747,79 @@ mod tests {
             palette(true).get(PaletteIndex(slot::BACKGROUND)),
             palette(false).get(PaletteIndex(slot::BACKGROUND))
         );
+    }
+
+    /// WCAG relative luminance of an opaque color.
+    fn luminance(c: Rgba) -> f64 {
+        let lin = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    /// WCAG contrast of `ink` over the opaque `surface`.
+    fn contrast(ink: Rgba, surface: Rgba) -> f64 {
+        let (a, b) = (luminance(ink), luminance(surface));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every (ink, surface, floor) pair the design system allows. The
+    /// faint ink is held to 3:1 only: it is for placeholders, disabled
+    /// items, line numbers and repeated timestamps.
+    fn pairs(dark: bool) -> Vec<(String, f64, f64)> {
+        let p = palette(dark);
+        let at = |slot: u8| p.get(PaletteIndex(slot));
+        let mut out = Vec::new();
+        for (ink, name, floor) in [
+            (role::TEXT, "text", 4.5),
+            (role::TEXT_2, "text_2", 4.5),
+            (role::TEXT_3, "text_3", 3.0),
+        ] {
+            for (surface, on) in [
+                (role::BG, "bg"),
+                (role::BG_SIDE, "bg_side"),
+                (role::BG_RAISED, "bg_raised"),
+            ] {
+                out.push((
+                    format!("{name} on {on}"),
+                    contrast(at(ink), at(surface)),
+                    floor,
+                ));
+            }
+        }
+        // a primary button is an ink fill with the background as its label
+        out.push((
+            "bg on the ink button".into(),
+            contrast(at(role::BG), at(role::TEXT)),
+            4.5,
+        ));
+        out.push((
+            "on_accent on the amber button".into(),
+            contrast(at(role::ON_ACCENT), at(role::ACCENT)),
+            4.5,
+        ));
+        out
+    }
+
+    #[test]
+    fn every_text_role_meets_its_contrast_on_every_surface() {
+        let mut misses = Vec::new();
+        for dark in [false, true] {
+            for (name, ratio, floor) in pairs(dark) {
+                println!(
+                    "{} {name}: {ratio:.2} (need {floor})",
+                    if dark { "dark " } else { "light" }
+                );
+                if ratio < floor {
+                    misses.push(format!("dark={dark} {name}: {ratio:.2} < {floor}"));
+                }
+            }
+        }
+        assert!(misses.is_empty(), "{misses:#?}");
     }
 }
