@@ -390,6 +390,68 @@ impl Desk {
     }
 }
 
+/// What a screenshot shows of a file tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// The file as loaded, NORMAL mode.
+    Normal,
+    /// A line typed in INSERT mode: the tab is dirty.
+    Insert,
+    /// A save that the server refused for a stale version.
+    Conflict,
+    /// A file the server will not serve as text.
+    Binary,
+}
+
+impl Desk {
+    /// Opens `path` of the active session in a file tab and gives it what
+    /// the data plane would, without waiting for it: a screenshot's pose.
+    /// The answer the hub sends later is out of date and is dropped.
+    pub fn stage_file(&mut self, path: &str, text: &str, staged: Staged) {
+        use crate::document::{Answer, LoadFailure, Loaded};
+        let Some(session) = self.tabs.active_tab().map(|tab| tab.key.clone()) else {
+            return;
+        };
+        // each pose starts from no file tabs: poses share one window
+        self.file_tabs.list.clear();
+        self.file_tabs.shown = None;
+        self.open_workspace_file(&session, path, 0);
+        let Some(tab) = self.file_tabs.shown_tab_mut() else {
+            return;
+        };
+        let answer = if staged == Staged::Binary {
+            Answer::Loaded(Err(LoadFailure::Unsupported(
+                "file must contain UTF-8 text".into(),
+            )))
+        } else {
+            Answer::Loaded(Ok(Loaded {
+                text: text.to_owned(),
+                version: Some("v1".into()),
+                head: None,
+            }))
+        };
+        // the load just started is the newest ticket
+        let ticket = tab.host.newest_ticket();
+        tab.host.answer(ticket, answer);
+        tab.describe();
+        let editor = tab.host.editor_mut();
+        if matches!(staged, Staged::Insert | Staged::Conflict) {
+            let cx = ev_edit::doc::Cx::default();
+            let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i'))
+                .with_text("i");
+            editor.document_mut().key(&key, &cx);
+            let typed = ev_host::TextEvent::Commit("// reviewed\n".into());
+            editor.document_mut().text_event(&typed, &cx);
+        }
+        if staged == Staged::Conflict {
+            editor
+                .files
+                .save_failed(Some("conflict"), "the document changed since it was loaded");
+        }
+        self.again = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::normalized;

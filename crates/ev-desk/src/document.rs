@@ -279,6 +279,11 @@ impl<A: Adapter> Host<A> {
         self.saving.is_some()
     }
 
+    /// The ticket of the newest request: what a staged answer names.
+    pub fn newest_ticket(&self) -> u64 {
+        self.tickets
+    }
+
     /// The line the document opens on (from 1).
     pub fn set_line(&mut self, line: usize) {
         self.line = line.max(1);

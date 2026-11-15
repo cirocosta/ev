@@ -506,6 +506,14 @@ enum Pose {
     DetailsCalls,
     /// The Files tab with `crates` and `crates/app` opened.
     Files,
+    /// A Rust file in a file tab, NORMAL mode.
+    FileNormal,
+    /// The same with a line typed: INSERT mode and the dirty mark.
+    FileInsert,
+    /// The same after a save the server refused as stale.
+    FileConflict,
+    /// A file the server will not serve as text.
+    FileBinary,
     /// The palette open on its suggestions.
     Palette,
     /// The palette with `toggle` typed.
@@ -532,7 +540,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 85] = [
+const SHOTS: [Shot; 90] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -678,7 +686,20 @@ const SHOTS: [Shot; 85] = [
     shot("82-inbox-open-light", INBOX, false, Pose::InboxOpen),
     shot("83-inbox-open-dark", INBOX, true, Pose::InboxOpen),
     shot("84-inbox-empty-light", INBOX_EMPTY, false, Pose::InboxOpen),
+    shot("85-file-normal-light", DETAILED, false, Pose::FileNormal),
+    shot("86-file-normal-dark", DETAILED, true, Pose::FileNormal),
+    shot(
+        "87-file-insert-dirty-dark",
+        DETAILED,
+        true,
+        Pose::FileInsert,
+    ),
+    shot("88-file-conflict-dark", DETAILED, true, Pose::FileConflict),
+    shot("89-file-binary-dark", DETAILED, true, Pose::FileBinary),
 ];
+
+/// The file the poses open.
+const FILE_TEXT: &str = "use std::io;\n\n/// Reads a name and greets it.\nfn main() -> io::Result<()> {\n    let mut name = String::new();\n    io::stdin().read_line(&mut name)?;\n    let greeting = format!(\"hello, {}\", name.trim());\n    println!(\"{greeting}\");\n    Ok(())\n}\n";
 
 #[derive(Default)]
 struct Samples {
@@ -1001,6 +1022,34 @@ impl Auto {
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
+            Pose::FileNormal => {
+                desk.show_files(&["crates", "app"]);
+                desk.stage_file(
+                    "crates/app/main.rs",
+                    FILE_TEXT,
+                    crate::file_tabs::Staged::Normal,
+                );
+            }
+            Pose::FileInsert => {
+                desk.show_files(&["crates", "app"]);
+                desk.stage_file(
+                    "crates/app/main.rs",
+                    FILE_TEXT,
+                    crate::file_tabs::Staged::Insert,
+                );
+            }
+            Pose::FileConflict => {
+                desk.show_files(&["crates", "app"]);
+                desk.stage_file(
+                    "crates/app/main.rs",
+                    FILE_TEXT,
+                    crate::file_tabs::Staged::Conflict,
+                );
+            }
+            Pose::FileBinary => {
+                desk.show_files(&["crates", "app"]);
+                desk.stage_file("crates/app/logo.png", "", crate::file_tabs::Staged::Binary);
+            }
             Pose::Palette => desk.toggle_palette(crate::palette::Scope::All),
             Pose::InboxOpen => desk.open_inbox(),
             Pose::PaletteTyped => {
