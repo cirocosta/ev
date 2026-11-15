@@ -2,7 +2,7 @@
 //! screen, also when the view sits at the end of the list, where the
 //! content would otherwise grow upward.
 
-use crate::common;
+use crate::surface_support as common;
 
 use common::*;
 use ev_ui::surface::Anchor;
