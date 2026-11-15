@@ -66,6 +66,12 @@ pub fn tab_bar(
         .size(Sizing::GROW, Sizing::Fixed(size::TABS))
         .fill(background)
         .padding(Edges::xy(8.0, 0.0))
+        .align(Align::Start, Align::Center);
+    // tabs that do not fit scroll within the column, as the old viewer's
+    // strip does (`overflow_x_scroll`), and the selected one is kept in
+    // view when the selection or the number of tabs changes
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(size::TABS))
         .gap(4.0)
         .align(Align::Start, Align::Center);
     // a file or a terminal on screen is the selected tab, not the session
@@ -73,45 +79,90 @@ pub fn tab_bar(
     let active = tabs
         .active()
         .filter(|_| files.shown.is_none() && terms.shown.is_none());
-    ui.container(Id::new("tabs"), &bar, |ui| {
-        for (index, tab) in tabs.iter().enumerate() {
-            let one = One {
-                id: Id::new("tab").with(tab.serial),
-                label: tab.data.label(),
-                dot: tab.data.dot(),
-                selected: active == Some(index),
-                activate: TabAction::Activate(index),
-                close: TabAction::Close(index),
-            };
-            one_tab(ui, styles, marks, out, &one);
+    let selected = active.or_else(|| {
+        if let Some(at) = files.iter().position(|t| Some(t.serial) == files.shown) {
+            return Some(tabs.len() + at);
         }
-        for tab in files.iter() {
-            let one = One {
-                id: Id::new("file-tab").with(tab.serial),
-                label: &tab.label,
-                dot: if tab.dirty() {
-                    slots::WAITING
-                } else {
-                    slots::IDLE
-                },
-                selected: files.shown == Some(tab.serial),
-                activate: TabAction::ActivateFile(tab.serial),
-                close: TabAction::CloseFile(tab.serial),
-            };
-            one_tab(ui, styles, marks, out, &one);
-        }
-        for tab in terms.iter() {
-            let one = One {
-                id: Id::new("term-tab").with(tab.serial),
-                label: tab.label(),
-                dot: slots::IDLE,
-                selected: terms.shown == Some(tab.serial),
-                activate: TabAction::ActivateTerm(tab.serial),
-                close: TabAction::CloseTerm(tab.serial),
-            };
-            one_tab(ui, styles, marks, out, &one);
-        }
+        let at = terms.iter().position(|t| Some(t.serial) == terms.shown)?;
+        Some(tabs.len() + files.len() + at)
     });
+    let count = tabs.len() + files.len() + terms.len();
+    ui.container(Id::new("tabs-bar"), &bar, |ui| {
+        reveal(ui, selected, count);
+        ui.scroll(Id::new("tabs"), &row, |ui| {
+            for (index, tab) in tabs.iter().enumerate() {
+                let one = One {
+                    id: Id::new("tab").with(tab.serial),
+                    label: tab.data.label(),
+                    dot: tab.data.dot(),
+                    selected: active == Some(index),
+                    activate: TabAction::Activate(index),
+                    close: TabAction::Close(index),
+                };
+                one_tab(ui, styles, marks, out, &one);
+            }
+            for tab in files.iter() {
+                let one = One {
+                    id: Id::new("file-tab").with(tab.serial),
+                    label: &tab.label,
+                    dot: if tab.dirty() {
+                        slots::WAITING
+                    } else {
+                        slots::IDLE
+                    },
+                    selected: files.shown == Some(tab.serial),
+                    activate: TabAction::ActivateFile(tab.serial),
+                    close: TabAction::CloseFile(tab.serial),
+                };
+                one_tab(ui, styles, marks, out, &one);
+            }
+            for tab in terms.iter() {
+                let one = One {
+                    id: Id::new("term-tab").with(tab.serial),
+                    label: tab.label(),
+                    dot: slots::IDLE,
+                    selected: terms.shown == Some(tab.serial),
+                    activate: TabAction::ActivateTerm(tab.serial),
+                    close: TabAction::CloseTerm(tab.serial),
+                };
+                one_tab(ui, styles, marks, out, &one);
+            }
+        });
+    });
+}
+
+/// Scrolls the strip so that the selected tab is inside the column,
+/// when the selection or the count changed since the last frame. The
+/// tabs are `size::TAB` wide with a gap of 4, so where a tab lies is
+/// known before layout.
+fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize) {
+    const GAP: f32 = 4.0;
+    let seen = *ui.state::<(Option<usize>, usize)>(Id::new("revealed"));
+    if seen == (selected, count) {
+        return;
+    }
+    let Some(at) = selected else {
+        *ui.state::<(Option<usize>, usize)>(Id::new("revealed")) = (selected, count);
+        return;
+    };
+    // the width of the viewport comes from the frame before: wait for one
+    let Some(view) = ui.rect(Id::new("tabs")) else {
+        ui.request_frame();
+        return;
+    };
+    #[allow(clippy::cast_precision_loss)] // a dozen tabs
+    let left = at as f32 * (size::TAB + GAP);
+    let right = left + size::TAB;
+    let offset = ui.scroll_offset_of(Id::new("tabs"));
+    let target = if left < offset {
+        left
+    } else if right > offset + view.w {
+        right - view.w
+    } else {
+        offset
+    };
+    ui.set_scroll_offset(Id::new("tabs"), target);
+    *ui.state::<(Option<usize>, usize)>(Id::new("revealed")) = (selected, count);
 }
 
 /// What one tab of the strip shows and reports.

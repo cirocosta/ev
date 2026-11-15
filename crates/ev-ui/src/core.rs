@@ -578,6 +578,11 @@ impl Core {
         self.states.get::<ScrollState>(&self.chain, id).offset
     }
 
+    /// Sets the retained scroll offset of a scroll container.
+    pub fn set_scroll_offset(&mut self, id: Id, offset: f32) {
+        self.states.get::<ScrollState>(&self.chain, id).offset = offset.max(0.0);
+    }
+
     /// Ends the frame's bookkeeping after layout and paint: writes back
     /// applied scroll offsets, drops what nothing used, and swaps the
     /// tables, so the frame just built is the one input resolves against.

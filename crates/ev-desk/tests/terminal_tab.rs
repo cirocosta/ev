@@ -343,3 +343,37 @@ fn a_terminal_the_server_does_not_have_is_not_called_connecting() {
     );
     assert!(tab.label().contains("no replacement was created"));
 }
+
+#[test]
+fn a_strip_with_more_tabs_than_fit_keeps_the_shown_tab_inside_its_column() {
+    let (mut rig, _source) = rig();
+    // six sessions of 200 points each do not fit beside the sidebar and
+    // the right panel
+    for n in 0..6 {
+        let key = common::key_of(&rig, n);
+        rig.desk().open_session(&key);
+    }
+    rig.nudge();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.pump();
+    let panel = rig.rect_of("Details").expect("the right panel's tab").0;
+    let tab = rig.rect_of("project").expect("the terminal's tab");
+    assert!(
+        tab.0 >= 0.0 && tab.0 + tab.2 <= panel,
+        "the tab at {tab:?} spills under the panel at {panel}"
+    );
+    // and a session tab shown again is in view too
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    let first = rig
+        .desk()
+        .tabs()
+        .get(0)
+        .expect("tab")
+        .data
+        .label()
+        .to_owned();
+    let tab = rig.rect_of(&first).expect("the first tab");
+    assert!(tab.0 + tab.2 <= panel, "the tab at {tab:?} is clipped");
+}

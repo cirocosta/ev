@@ -202,6 +202,20 @@ impl Ui<'_> {
         self.core.close();
     }
 
+    /// The retained offset of the scroll container `id`.
+    pub fn scroll_offset_of(&mut self, id: Id) -> f32 {
+        let full = self.core.scoped(id);
+        self.core.scroll_offset(full)
+    }
+
+    /// Sets the retained offset of the scroll container `id` (declared in
+    /// the current scope), as the next layout applies it clamped to the
+    /// content. For a container that must keep one child in view.
+    pub fn set_scroll_offset(&mut self, id: Id, offset: f32) {
+        let full = self.core.scoped(id);
+        self.core.set_scroll_offset(full, offset);
+    }
+
     /// A modal layer above the tree: like [`Ui::floating`], and input
     /// below it is blocked, Tab stays inside it, and Escape is reported
     /// to its owner as [`Ui::dismissed`]. The topmost modal float wins.
