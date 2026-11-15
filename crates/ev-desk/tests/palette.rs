@@ -242,3 +242,39 @@ fn cmd_p_does_nothing_without_an_open_session() {
     rig.type_text("file: x");
     assert!(palette(&mut rig).note().contains("Open a session"));
 }
+
+#[test]
+fn an_open_palette_pays_for_the_sessions_that_changed_and_not_for_all_of_them() {
+    // sessions whose summaries change a hundred times a second: what a
+    // generation costs the palette is counted in items the UI thread
+    // built, which no load on the machine changes
+    for sessions in [1_000, 6_000] {
+        let params = ev_live::Params {
+            sessions,
+            summary_changes_per_sec: 100.0,
+            ..calm()
+        };
+        let mut rig = Rig::new_paused(params, 1);
+        rig.settle("every session is listed", |desk| {
+            desk.sidebar().snapshot().total as usize >= sessions
+        });
+        open(&mut rig);
+        rig.settle("the palette has the sessions", |desk| {
+            desk.palette_mut().is_some_and(|p| {
+                p.settle();
+                p.len() >= sessions / 2
+            })
+        });
+        let first = rig.desk().sidebar().snapshot().generation;
+        let before = ev_desk::palette::built_here();
+        rig.settle("generations came in", |desk| {
+            desk.sidebar().snapshot().generation >= first + 5
+        });
+        let generations = rig.desk().sidebar().snapshot().generation - first;
+        let built = ev_desk::palette::built_here() - before;
+        assert!(
+            built <= 3 * generations,
+            "{sessions} sessions: {built} items built in {generations} generations"
+        );
+    }
+}

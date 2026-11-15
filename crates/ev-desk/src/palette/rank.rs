@@ -227,6 +227,13 @@ impl Ranker {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_hook(&self, hook: Hook) {
+        if let Ok(mut slot) = self.shared.hook.lock() {
+            *slot = Some(hook);
+        }
+    }
+
     /// Items the worker built.
     pub fn built(&self) -> u64 {
         self.shared.built.load(Ordering::Relaxed)

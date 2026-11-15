@@ -1,7 +1,9 @@
 //! The palette's model, ported from the old viewer's `root/palette/tests`:
 //! the pieces that do not need the old framework's windows.
 
-use ev_live::SessionKey;
+use std::sync::Mutex;
+
+use ev_live::{DirectorySnap, SessionKey, SessionStatus, Summary, Tree};
 
 use super::*;
 use crate::keys::Action;
@@ -225,4 +227,159 @@ fn restrictive_query_extensions_agree_with_full_scans() {
     let mut full = Palette::new(items, Scope::All);
     full.filter("session 1");
     assert_eq!(labels(&narrowed), labels(&full));
+}
+
+fn summary(i: usize, title: &str) -> Arc<Summary> {
+    Arc::new(Summary {
+        key: key(i),
+        title: title.into(),
+        status: SessionStatus::Idle,
+        updated_ms: 0,
+        parent: None,
+        depth: 0,
+        cwd: "/work".into(),
+        activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
+    })
+}
+
+fn directory(rows: &Tree<Arc<Summary>>, generation: u64) -> DirectorySnap {
+    DirectorySnap {
+        rows: rows.clone(),
+        generation,
+        // the list of changes is the diff of the two
+        full: true,
+        ..DirectorySnap::empty()
+    }
+}
+
+/// A palette over `n` sessions, with every item built.
+fn over(n: usize) -> (Palette, Tree<Arc<Summary>>) {
+    let rows: Tree<Arc<Summary>> = (0..n)
+        .map(|i| summary(i, &format!("session {i}")))
+        .collect();
+    let mut palette = Palette::new(Vec::new(), Scope::All);
+    palette.sync_sessions(&directory(&rows, 1));
+    palette.settle();
+    assert_eq!(palette.len(), n, "every session is a row");
+    (palette, rows)
+}
+
+#[test]
+fn one_changed_session_costs_the_same_items_for_a_thousand_and_fifty_thousand() {
+    let mut built = Vec::new();
+    for n in [1_000, 50_000] {
+        let (mut palette, mut rows) = over(n);
+        rows.set(n / 2, summary(n / 2, "renamed"));
+        let before = built_here();
+        palette.sync_sessions(&directory(&rows, 2));
+        built.push(built_here() - before);
+        palette.settle();
+        assert_eq!(palette.len(), n);
+    }
+    assert_eq!(built, [1, 1], "one item for one session, at any size");
+}
+
+#[test]
+fn a_scope_that_does_not_search_sessions_builds_and_refreshes_none() {
+    let (mut palette, mut rows) = over(2_000);
+    palette.choose_scope(Scope::Files);
+    palette.settle();
+    let before = (built_here(), palette.built_off_thread());
+    rows.set(5, summary(5, "renamed"));
+    assert!(!palette.sessions_behind(3), "files do not search sessions");
+    palette.sync_sessions(&directory(&rows, 2));
+    palette.settle();
+    assert_eq!(
+        (built_here(), palette.built_off_thread()),
+        before,
+        "the session items were not touched"
+    );
+    // back in a scope that has use for them, they catch up
+    palette.choose_scope(Scope::Sessions);
+    assert!(palette.sessions_behind(2));
+    palette.sync_sessions(&directory(&rows, 2));
+    palette.settle();
+    assert_eq!(built_here() - before.0, 1, "only the changed session");
+    palette.filter("renamed");
+    palette.settle();
+    assert_eq!(labels(&palette), ["renamed"]);
+}
+
+#[test]
+fn files_build_no_session_items_and_sessions_no_file_items() {
+    let (mut palette, _rows) = over(2_000);
+    let before = palette.built_off_thread();
+    palette.set_file_paths(Ok((0..600).map(|i| format!("src/f{i}.rs")).collect()));
+    palette.settle();
+    // the files were built, once, by the worker
+    assert_eq!(palette.built_off_thread() - before, 600);
+    assert_eq!(palette.len(), 2_000, "All lists no files");
+}
+
+#[test]
+fn a_result_for_a_superseded_query_is_never_shown() {
+    use std::sync::mpsc;
+    let (mut palette, _rows) = over(2_000);
+    palette.filter("");
+    palette.settle();
+    // park the first search after it has its answer, before it
+    // publishes
+    let (parked, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Arc::new(Mutex::new(released));
+    let (parked, hook_released) = (Mutex::new(parked), Arc::clone(&released));
+    palette.hook(Arc::new(move |kind, seq| {
+        if kind == "rank" {
+            parked.lock().expect("channel").send(seq).expect("reader");
+            hook_released.lock().expect("channel").recv().ok();
+        }
+    }));
+    palette.filter("session 1999");
+    let first = reached.recv().expect("the first search parked");
+    // the reader typed on: a second query is asked while the first waits
+    palette.filter("session 7");
+    release.send(()).expect("worker");
+    let second = reached.recv().expect("the second search parked");
+    assert!(second > first);
+    assert!(!palette.poll(), "nothing was published");
+    assert!(
+        !palette.current() && palette.len() == 2_000,
+        "the rows are still the ones of the first list: nothing of the
+         superseded query shows"
+    );
+    release.send(()).expect("worker");
+    assert!(palette.settle());
+    assert!(palette.current());
+    // the first query's best row would have been "session 1999"
+    assert_eq!(labels(&palette)[0], "session 7");
+    assert_eq!(palette.parsed().text, "session 7");
+}
+
+#[test]
+fn a_list_asked_for_an_older_generation_of_items_does_not_replace_a_newer_one() {
+    use std::sync::mpsc;
+    let (mut palette, mut rows) = over(2_000);
+    let (parked, reached) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (parked, released) = (Mutex::new(parked), Mutex::new(released));
+    palette.hook(Arc::new(move |kind, seq| {
+        if kind == "rank" {
+            parked.lock().expect("channel").send(seq).expect("reader");
+            released.lock().expect("channel").recv().ok();
+        }
+    }));
+    palette.filter("session 3");
+    reached.recv().expect("parked");
+    // a session changed while the list of the old items was parked
+    rows.set(3, summary(3, "session 3 renamed"));
+    palette.sync_sessions(&directory(&rows, 2));
+    release.send(()).expect("worker");
+    reached.recv().expect("the list of the new items parked");
+    release.send(()).expect("worker");
+    palette.settle();
+    assert!(labels(&palette).contains(&"session 3 renamed"));
+    assert!(!labels(&palette).contains(&"session 3"));
 }
