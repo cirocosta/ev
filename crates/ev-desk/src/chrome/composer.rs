@@ -264,6 +264,8 @@ pub struct Composer {
     retry: Option<(String, String)>,
     /// The images above the box.
     pub attach: Attachments,
+    /// The thumbnails of the chips in the last frame, for the paint pass.
+    pub thumbs: Vec<crate::chrome::chips::Thumb>,
     error: Option<String>,
     /// What the reader chose for the question that waits.
     pub form: answer::Form,
@@ -1107,6 +1109,8 @@ pub struct Outcome {
     pub redraw: bool,
     /// An image was pasted into the box: its encoded bytes.
     pub pasted: Option<Vec<u8>>,
+    /// What the reader did to the chips.
+    pub chips: crate::chrome::chips::Out,
 }
 
 /// What a closed session says where the composer was.
@@ -1242,6 +1246,8 @@ pub fn show(
                 });
             }
             out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
+            out.chips =
+                crate::chrome::chips::show(ui, &composer.attach, &mut composer.thumbs, marks);
             if std::mem::take(&mut composer.focus) {
                 ui.focus(Id::new("field"));
             }

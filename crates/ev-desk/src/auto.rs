@@ -30,6 +30,7 @@ use ev_ui::Ui;
 use ev_ui::surface::Anchor;
 
 use crate::app::{Desk, Setup};
+use crate::chrome::attach::State;
 use crate::chrome::composer::Outcome;
 use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
@@ -483,6 +484,11 @@ enum Pose {
     Typed,
     /// Enter pressed once while another client controls the session.
     Takeover,
+    /// Images above the box in every state: ready, uploading, preparing,
+    /// failed.
+    Chips,
+    /// Two images ready and a message typed.
+    ChipsReady,
     /// The links of the answer followed: the shell run it cites, a file.
     Links,
     /// As it opens, once the inputs that wait have lines.
@@ -540,7 +546,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 90] = [
+const SHOTS: [Shot; 93] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -696,6 +702,14 @@ const SHOTS: [Shot; 90] = [
     ),
     shot("88-file-conflict-dark", DETAILED, true, Pose::FileConflict),
     shot("89-file-binary-dark", DETAILED, true, Pose::FileBinary),
+    shot("90-chips-mixed-light", MESSAGES, false, Pose::Chips),
+    shot("91-chips-mixed-dark", MESSAGES, true, Pose::Chips),
+    shot(
+        "92-chips-ready-typed-light",
+        MESSAGES,
+        false,
+        Pose::ChipsReady,
+    ),
 ];
 
 /// The file the poses open.
@@ -1295,6 +1309,41 @@ impl Auto {
                         .set_text("Also check that the retry path keeps the same input id");
                 }
             }
+            Pose::Chips => {
+                desk.focus_composer();
+                desk.stage_chips(&[
+                    (
+                        "Screenshot 1",
+                        State::Ready(staged_attachment(84_213)),
+                        true,
+                    ),
+                    ("Screenshot 2", State::Uploading(62), true),
+                    ("diagram.png", State::Preparing, false),
+                    (
+                        "broken.webp",
+                        State::Failed("This is not an image".into()),
+                        false,
+                    ),
+                ]);
+            }
+            Pose::ChipsReady => {
+                desk.focus_composer();
+                desk.stage_chips(&[
+                    (
+                        "Screenshot 1",
+                        State::Ready(staged_attachment(84_213)),
+                        true,
+                    ),
+                    (
+                        "error-dialog.png",
+                        State::Ready(staged_attachment(2_300_000)),
+                        true,
+                    ),
+                ]);
+                if let Some(feed) = desk.feed() {
+                    feed.composer.field.set_text("What does this dialog mean?");
+                }
+            }
             Pose::Takeover => {
                 desk.focus_composer();
                 if let Some(feed) = desk.feed() {
@@ -1829,5 +1878,17 @@ impl Real {
             .view()
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+}
+
+/// The attachment a staged ready chip holds.
+fn staged_attachment(size: u64) -> ev_protocol::Attachment {
+    ev_protocol::Attachment {
+        reference: "staged".into(),
+        name: String::new(),
+        mime: "image/png".into(),
+        size,
+        width: 0,
+        height: 0,
     }
 }

@@ -395,3 +395,18 @@ fn an_image_alone_is_a_message() {
     rig.settle("the message went", |_| submits(&bus).len() == 1);
     assert_eq!(submits(&bus)[0], (String::new(), vec!["blob-1".to_owned()]));
 }
+
+#[test]
+fn the_retry_and_remove_buttons_of_a_chip_work_by_click() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.refuse_upload("disk full");
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the upload failed", |c| {
+        c.first()
+            .is_some_and(|(_, s)| matches!(s, State::Failed(_)))
+    });
+    rig.click_label("Retry");
+    settle_chips(&mut rig, "the retry is ready", all_ready);
+    rig.click_label("Remove");
+    assert_eq!(chips(&mut rig).len(), 0);
+}

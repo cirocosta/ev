@@ -667,6 +667,7 @@ impl Desk {
                 cx.request_frame();
             }
         }
+        self.paint_chips(cx);
         // last: the preview's layers lie over the surfaces
         self.paint_preview(cx);
     }

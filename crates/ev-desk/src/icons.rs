@@ -84,9 +84,13 @@ pub enum Icon {
     RefreshCw,
     /// A line of the file list that says something went wrong.
     CircleAlert,
+    /// An attachment chip that has no picture yet.
+    Image,
+    /// A chip's Retry.
+    RotateCw,
 }
 
-const SOURCES: [(Icon, &str); 31] = [
+const SOURCES: [(Icon, &str); 33] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -150,6 +154,11 @@ const SOURCES: [(Icon, &str); 31] = [
     (
         Icon::CircleAlert,
         include_str!("../assets/icons/circle-alert.svg"),
+    ),
+    (Icon::Image, include_str!("../assets/icons/image.svg")),
+    (
+        Icon::RotateCw,
+        include_str!("../assets/icons/rotate-cw.svg"),
     ),
 ];
 

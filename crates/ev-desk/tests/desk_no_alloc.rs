@@ -265,6 +265,25 @@ fn slash(text: &str) -> Rig {
     rig
 }
 
+/// A box with images above it, one of each state, and a message typed.
+fn chips() -> Rig {
+    use ev_desk::chrome::attach::State;
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("what is this");
+    let ready = ev_protocol::Attachment {
+        size: 84_213,
+        ..ev_protocol::Attachment::default()
+    };
+    rig.desk().stage_chips(&[
+        ("Screenshot 1", State::Ready(ready), true),
+        ("Screenshot 2", State::Uploading(62), true),
+        ("diagram.png", State::Preparing, false),
+        ("broken.webp", State::Failed("not an image".into()), false),
+    ]);
+    rig
+}
+
 fn palette(text: &str) -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.cmd('k', ev_host::code::K);
@@ -412,6 +431,7 @@ states! {
     a_slash_query_with_no_match_allocates_nothing => slash("/zzzz");
     the_model_picker_open_allocates_nothing => model_picker();
     pending_inputs_listed_allocate_nothing => pending_inputs();
+    attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();

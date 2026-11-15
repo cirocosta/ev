@@ -140,6 +140,31 @@ impl Attachments {
         self.revision
     }
 
+    /// Adds a chip in `state` with no work behind it: a pose of the
+    /// showcase, and a steady state for the allocation test.
+    pub fn stage(&mut self, name: &str, state: State, icon: bool) -> u64 {
+        let id = ticket();
+        let detail = match &state {
+            State::Preparing => "Preparing".to_owned(),
+            State::Uploading(percent) => format!("{percent}%"),
+            State::Ready(attachment) => fmt::bytes(attachment.size),
+            State::Failed(_) => "Failed".to_owned(),
+        };
+        self.chips.push(Chip {
+            id,
+            name: name.to_owned(),
+            state,
+            detail,
+            icon,
+            ticket: ticket(),
+            source: Source::Bytes(Arc::default()),
+            prepared: None,
+            cancel: Arc::default(),
+        });
+        self.revision += 1;
+        id
+    }
+
     /// The ids of chips removed since the last call: their thumbnails
     /// leave the image store.
     pub fn take_gone(&mut self) -> Vec<u64> {

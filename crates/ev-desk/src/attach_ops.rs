@@ -123,6 +123,19 @@ impl Desk {
         self.again = true;
     }
 
+    /// Carries out what the reader did with images in a frame.
+    pub(crate) fn chips_outcome(&mut self, out: &crate::chrome::composer::Outcome) {
+        if let Some(bytes) = out.pasted.clone() {
+            self.attach_paste(bytes);
+        }
+        if let Some(chip) = out.chips.retry {
+            self.retry_attachment(chip);
+        }
+        if let Some(chip) = out.chips.remove {
+            self.remove_attachment(chip);
+        }
+    }
+
     /// Tries a failed image of the active session again.
     pub fn retry_attachment(&mut self, chip: u64) {
         let Some(tab) = self.tabs.active_tab_mut() else {
@@ -144,6 +157,42 @@ impl Desk {
         tab.data.composer.attach.remove(chip);
         tab.data.composer.dismiss();
         self.forget_icons();
+        self.again = true;
+    }
+
+    /// Puts chips in the active session's box without any work behind
+    /// them (a showcase pose, a steady state for the allocation test):
+    /// each has a name, a state and whether it has a picture, a gradient
+    /// made here.
+    pub fn stage_chips(&mut self, chips: &[(&str, crate::chrome::attach::State, bool)]) {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let mut pictures = Vec::new();
+        for (at, (name, state, icon)) in chips.iter().enumerate() {
+            let id = tab.data.composer.attach.stage(name, state.clone(), *icon);
+            if *icon {
+                pictures.push((id, at));
+            }
+        }
+        for (id, at) in pictures {
+            let shade = u8::try_from(60 + at * 50).unwrap_or(255);
+            let rgba: Vec<u8> = (0..40u32 * 40)
+                .flat_map(|p| {
+                    let (x, y) = (p % 40, p / 40);
+                    [
+                        u8::try_from(x * 6).unwrap_or(255),
+                        u8::try_from(y * 6).unwrap_or(255),
+                        shade,
+                        255,
+                    ]
+                })
+                .collect();
+            let _ = self
+                .pictures
+                .store()
+                .insert_rgba(icon_key(id), 40, 40, rgba);
+        }
         self.again = true;
     }
 
@@ -271,5 +320,36 @@ impl Desk {
             self.attach_start(&asked.key, work);
         }
         self.again = true;
+    }
+}
+
+impl Desk {
+    /// Draws the thumbnails of the active session's chips into the
+    /// nodes the frame reserved, dimmed while a chip prepares or uploads.
+    pub(crate) fn paint_chips(&mut self, cx: &mut ev_ui::PaintCx) {
+        use ev_draw::frame::Slot;
+        use ev_draw::geom::{Point, Rect};
+        use ev_draw::image::ImageDraw;
+        if self.covered() {
+            return;
+        }
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let thumbs = &tab.data.composer.thumbs;
+        if thumbs.is_empty() {
+            return;
+        }
+        let frame = cx.frame();
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        for thumb in thumbs {
+            let Some(rect) = cx.rect(thumb.node) else {
+                continue;
+            };
+            let draw = ImageDraw::new(rect, icon_key(thumb.chip))
+                .radius(5.0)
+                .opacity(if thumb.dim { 0.45 } else { 1.0 });
+            cx.frame().image(draw, slot);
+        }
     }
 }
