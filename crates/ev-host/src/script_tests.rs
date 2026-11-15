@@ -549,6 +549,25 @@ fn opening_and_closing_windows_moves_the_focus() {
 }
 
 #[test]
+fn a_wake_sent_before_start_through_the_late_bound_waker_is_delivered() {
+    let mut early = None;
+    let mut script = Script::with_waker(|waker| {
+        // before the handler exists, another thread already holds the waker
+        let other = waker.clone();
+        thread::spawn(move || other.wake()).join().expect("wake");
+        early = Some(waker);
+        Rec::default()
+    });
+    assert!(!script.handler().log.iter().any(|l| l == "wake"));
+    assert!(script.wake_pending());
+    assert!(script.handler().log.iter().any(|l| l == "wake"));
+    // coalesced: nothing more is pending, and the same waker still works
+    assert!(!script.wake_pending());
+    early.expect("waker").wake();
+    assert!(script.wake_pending());
+}
+
+#[test]
 fn activate_counts_and_unminimizes_and_focuses_the_window() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
