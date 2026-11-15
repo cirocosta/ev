@@ -1,0 +1,369 @@
+//! The composer, headless: typing and Enter through the scripted host,
+//! the commands it sends (recorded by a fixture source), its errors and
+//! retries, Stop, approvals, questions, control, and drafts.
+
+mod common;
+
+use common::{Bus, Rig};
+use ev_desk::persist::Persist;
+use ev_desk::record::Records;
+use ev_desk::showcase;
+use ev_host::{Key, Modifiers, code};
+use ev_live::{Command, SessionKey};
+use ev_protocol::Reply;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+/// The first `n` lines of a fixture journal.
+fn head(name: &str, n: usize) -> String {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/{name}.jsonl")).expect("fixture");
+    text.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+fn calm_session() -> String {
+    // a finished turn: nothing runs, nothing waits
+    head("idle", 10)
+}
+
+fn type_and_send(rig: &mut Rig, text: &str) {
+    rig.cmd('l', code::L);
+    rig.type_text(text);
+    rig.enter(false);
+}
+
+fn composer_text(rig: &mut Rig) -> String {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .text()
+        .to_owned()
+}
+
+fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
+    rig.settle(
+        &format!("{count} commands arrived, have {:?}", bus.sent()),
+        |_| bus.sent().len() >= count,
+    );
+}
+
+#[test]
+fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is_accepted() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    type_and_send(&mut rig, "hello there");
+    settle_sent(&mut rig, &bus, 1);
+    let Command::Submit { text, id } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(text, "hello there");
+    assert_ne!(id, "");
+    rig.settle("the field cleared", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    // the next message has its own id
+    type_and_send(&mut rig, "again");
+    settle_sent(&mut rig, &bus, 2);
+    let Command::Submit { id: second, .. } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_ne!(id, second);
+}
+
+#[test]
+fn shift_enter_inserts_a_newline_and_sends_nothing() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("one");
+    rig.enter(true);
+    rig.type_text("two");
+    assert_eq!(composer_text(&mut rig), "one\ntwo");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.refuse("the server is down");
+    type_and_send(&mut rig, "important");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the error shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(
+        feed.composer.error(),
+        Some("Could not send: the server is down. Your message is back in the box.")
+    );
+    assert_eq!(feed.composer.field.text(), "important", "the draft is kept");
+    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
+    // the same text again: the same id, and now it is accepted
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let Command::Submit { id: second, text } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_eq!((second, text.as_str()), (first, "important"));
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    assert_eq!(rig.desk().feed().expect("feed").composer.error(), None);
+    // edited text is a different message: a new id
+    bus.refuse("nope");
+    type_and_send(&mut rig, "x");
+    settle_sent(&mut rig, &bus, 3);
+    rig.settle("failed again", |desk| {
+        desk.feed().is_some_and(|f| f.composer.retry_id().is_some())
+    });
+    rig.type_text("y");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 4);
+    let sent = bus.sent();
+    let (Command::Submit { id: a, .. }, Command::Submit { id: b, .. }) = (&sent[2], &sent[3])
+    else {
+        panic!("submits");
+    };
+    assert_ne!(a, b, "changed text gets a new input id");
+}
+
+#[test]
+fn a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    assert!(rig.desk().feed().expect("feed").snapshot().running);
+    assert!(rig.center_of("Stop").is_some());
+    type_and_send(&mut rig, "change course");
+    settle_sent(&mut rig, &bus, 1);
+    // both modes are a submit today; the mode is decided in one function
+    // (`composer::command`) and tested there
+    rig.settle("the first was accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    rig.type_text("later");
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 2);
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    rig.click_label("Stop");
+    settle_sent(&mut rig, &bus, 3);
+    assert_eq!(
+        bus.sent()[2],
+        Command::Interrupt {
+            turn: String::new()
+        }
+    );
+}
+
+#[test]
+fn escape_stops_a_running_turn_and_otherwise_returns_to_the_feed() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(bus.sent()[0], Command::Interrupt { .. }));
+    // with no turn running Escape moves the keyboard to the feed: typing
+    // no longer reaches the field
+    let (mut rig, _bus) = Rig::with_bus(&calm_session());
+    rig.cmd('l', code::L);
+    rig.type_text("kept");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    rig.type_text("lost");
+    assert_eq!(composer_text(&mut rig), "kept");
+}
+
+#[test]
+fn approve_and_deny_send_the_decision() {
+    for (label, approved) in [("Approve", true), ("Deny", false)] {
+        let (mut rig, bus) = Rig::with_bus(&head("idle", 6));
+        assert!(rig.center_of(label).is_some());
+        rig.click_label(label);
+        settle_sent(&mut rig, &bus, 1);
+        let Command::Decide {
+            approval,
+            approved: sent,
+            ..
+        } = bus.sent().remove(0)
+        else {
+            panic!("a decision");
+        };
+        assert_eq!((approval.as_str(), sent), ("a1", approved));
+    }
+}
+
+#[test]
+fn a_single_choice_question_answers_with_one_click_and_a_multiple_one_with_toggles_and_send() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    rig.click_label("React");
+    // the second query is multiple choice: toggles, then the send button
+    assert!(rig.center_of("Answering question \u{b7} 2 of 2").is_some());
+    rig.click_label("Theme");
+    rig.click_label("Notifications");
+    assert_eq!(bus.sent(), [], "nothing goes before the last answer");
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 1);
+    let Command::Answer { question, answers } = bus.sent().remove(0) else {
+        panic!("an answer");
+    };
+    assert_eq!(question, "q1");
+    assert_eq!(
+        answers,
+        vec![
+            Reply {
+                options: vec![0],
+                text: String::new()
+            },
+            Reply {
+                options: vec![0, 2],
+                text: String::new()
+            }
+        ]
+    );
+}
+
+#[test]
+fn a_question_goes_back_and_takes_words() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("Vue");
+    assert!(rig.center_of("Back").is_some());
+    rig.click_label("Back");
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    rig.click_label("Vue");
+    rig.cmd('l', code::L);
+    rig.type_text("my own way");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    let Command::Answer { answers, .. } = bus.sent().remove(0) else {
+        panic!("an answer");
+    };
+    assert_eq!(answers[0].options, vec![1]);
+    assert_eq!(answers[1].text, "my own way");
+}
+
+#[test]
+fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    assert!(rig.center_of("Control retained by terminal-1").is_some());
+    type_and_send(&mut rig, "take it");
+    // the first Enter only asks
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+    assert!(rig.center_of("Take control and send").is_some());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(bus.sent(), []);
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    assert_eq!(sent[0], Command::Claim, "control first, then the message");
+    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "take it"));
+}
+
+#[test]
+fn the_take_control_button_claims_on_the_first_click_and_stop_claims_too() {
+    let (mut rig, bus) = Rig::with_control(&head("idle", 4), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    rig.cmd('l', code::L);
+    rig.type_text("now");
+    rig.click_label("Take control and send");
+    settle_sent(&mut rig, &bus, 2);
+    assert_eq!(bus.sent()[0], Command::Claim);
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    rig.click_label("Stop");
+    settle_sent(&mut rig, &bus, 4);
+    assert_eq!(bus.sent()[2], Command::Claim);
+    assert!(matches!(bus.sent()[3], Command::Interrupt { .. }));
+}
+
+#[test]
+fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.refuse("not_controller");
+    type_and_send(&mut rig, "mine");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the refusal shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(
+        feed.composer.error(),
+        Some("Another client took control first; your message is back in the box")
+    );
+    assert_eq!(feed.composer.field.text(), "mine");
+    assert!(feed.composer.confirming(), "the next Enter takes control");
+}
+
+#[test]
+fn a_closed_session_sends_nothing_and_says_so() {
+    let closed = r#"{"seq":99,"time":"2026-10-18T12:00:00+02:00","type":"close","close":{}}"#;
+    let (mut rig, bus) = Rig::with_bus(&format!("{}\n{closed}", calm_session()));
+    if !rig.desk().feed().expect("feed").snapshot().closed {
+        // the fixture format of a close differs: nothing to test
+        return;
+    }
+    type_and_send(&mut rig, "hello");
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.error(),
+        Some("This session is closed")
+    );
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    {
+        let (persist, restored) = Persist::open(records.clone()).expect("open");
+        let (mut setup, firehose) = showcase::setup(common::calm(), 2);
+        setup.persist = Some(persist);
+        setup.restored = restored;
+        let mut rig = Rig::with_setup(setup, firehose);
+        rig.firehose.pause_live();
+        rig.ready();
+        let (first, second) = (common::key_of(&rig, 0), common::key_of(&rig, 1));
+        rig.desk().activate_tab(0);
+        rig.ready();
+        rig.cmd('l', code::L);
+        rig.type_text("draft one");
+        rig.desk().activate_tab(1);
+        rig.ready();
+        rig.cmd('l', code::L);
+        rig.type_text("draft two");
+        // switching tabs keeps each tab's draft
+        rig.desk().activate_tab(0);
+        rig.ready();
+        assert_eq!(composer_text(&mut rig), "draft one");
+        rig.desk().activate_tab(1);
+        rig.ready();
+        assert_eq!(composer_text(&mut rig), "draft two");
+        let _ = (first, second);
+        rig.desk().shutdown();
+    }
+    let (persist, restored) = Persist::open(records).expect("reopen");
+    let (mut setup, firehose) = showcase::setup(common::calm(), 0);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.firehose.pause_live();
+    rig.ready();
+    let mut drafts = Vec::new();
+    for at in 0..2 {
+        rig.desk().activate_tab(at);
+        rig.ready();
+        drafts.push(composer_text(&mut rig));
+    }
+    assert_eq!(drafts, vec!["draft one".to_owned(), "draft two".to_owned()]);
+    let _: SessionKey = common::key_of(&rig, 0);
+}

@@ -18,6 +18,7 @@ pub mod cli;
 pub mod dump;
 pub mod entry;
 pub mod feed;
+mod feed_ops;
 pub mod instance;
 pub mod keys;
 pub mod log;

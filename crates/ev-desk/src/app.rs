@@ -189,6 +189,28 @@ pub struct Desk {
     pub(crate) activations: u32,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
+    /// What opens a link: the system's opener, or a test's recorder.
+    pub(crate) opener: Box<dyn FnMut(&str) + Send>,
+    /// Focus the feed in the next frame.
+    pub(crate) focus_feed: bool,
+}
+
+/// Opens `url` with the system's opener. The host's own `open_url` is
+/// out of reach of a click: `ev_ui` hands `App::event` no pointer events,
+/// and a click is handled while the frame is built, where there is no
+/// host. `open` and `xdg-open` take any URL or path.
+fn open_url(url: &str) {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 /// The directory snapshots show the same totals and machines.
@@ -275,6 +297,8 @@ impl Desk {
             quit_requested: false,
             activations: 0,
             again: false,
+            opener: Box::new(open_url),
+            focus_feed: false,
         };
         desk.start(launch, &open);
         desk
@@ -310,6 +334,11 @@ impl Desk {
     pub fn set_script(&mut self, script: Box<dyn Script>) {
         self.script = Some(script);
         self.measuring = true;
+    }
+
+    /// Replaces what opens a link (tests record instead of opening).
+    pub fn set_opener(&mut self, opener: Box<dyn FnMut(&str) + Send>) {
+        self.opener = opener;
     }
 
     /// Sets where captured frames go.
@@ -455,6 +484,11 @@ impl Desk {
         if generation != self.requests_seen {
             self.requests = self.wiring.requests().load();
             self.requests_seen = generation;
+            for tab in self.tabs.iter_mut() {
+                tab.data
+                    .composer
+                    .observe(&self.requests, &tab.key, generation);
+            }
         }
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
@@ -480,6 +514,7 @@ impl Desk {
         }
         self.keep_time(ui);
         self.remember(ui);
+        self.remember_draft();
     }
 
     /// The width the tabs share.
@@ -615,7 +650,9 @@ impl Desk {
             return false;
         };
         let next = self.wiring.requests().load();
-        next.session(&tab.key) != self.requests.session(&tab.key)
+        // a send waits for the word that it was accepted, which changes
+        // nothing a comparison sees
+        tab.data.composer.awaits() || next.session(&tab.key) != self.requests.session(&tab.key)
     }
 }
 
@@ -675,7 +712,15 @@ impl App for Desk {
                 }
             }
             Event::Key(key) => {
-                if let Some(action) = self.keys.action(key) {
+                if key.state == ev_host::KeyState::Down
+                    && key.modifiers.contains(ev_host::Modifiers::META)
+                    && matches!(key.key, ev_host::Key::Char { base: 'l', .. })
+                    && !self.settings_open
+                {
+                    // Cmd-L: the message box
+                    self.focus_composer();
+                    cx.request_frame();
+                } else if let Some(action) = self.keys.action(key) {
                     self.run(action);
                     if self.quit_requested {
                         cx.host().quit();

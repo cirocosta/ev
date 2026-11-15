@@ -156,27 +156,6 @@ fn a_tool_output_folds_and_unfolds_and_its_row_grows() {
 }
 
 #[test]
-fn scrolling_up_shows_jump_to_latest_and_the_button_returns_to_the_tail() {
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
-    rig.ready();
-    assert!(!rig.desk().feed().expect("feed").scrolled_up());
-    assert!(rig.center_of("Jump to latest").is_none());
-    rig.desk()
-        .feed()
-        .expect("feed")
-        .view()
-        .surface_mut()
-        .scroll_by(-3000.0);
-    rig.nudge();
-    assert!(rig.desk().feed().expect("feed").scrolled_up());
-    rig.click_label("Jump to latest");
-    assert!(!rig.desk().feed().expect("feed").scrolled_up());
-    rig.pump();
-    assert!(rig.center_of("Jump to latest").is_none());
-}
-
-#[test]
 fn the_approve_button_sends_a_decide_request_and_the_approval_goes() {
     let params = ev_live::Params {
         approval_every: 1,

@@ -1,49 +1,470 @@
-//! The composer's place at the bottom of the feed.
+//! The composer at the bottom of the feed: a multi-line text field, the
+//! stop button, and what the session waits for (an approval, a question).
 //!
-//! This is a placeholder: a bordered box that says "Message" in muted ink
-//! and, to its right, what the session waits for: Approve and Deny when an
-//! approval is pending, and the state of the request that was sent (the
-//! number of commands in flight, or the error that came back). The text
-//! field comes in a later task: replace [`composer`] and keep its
-//! contract, which reports a click and never sends anything itself.
+//! Follows `docs/ev-view/composer.md` for what exists today: Enter sends,
+//! and during a turn steers it; Cmd-Enter queues the message for the next
+//! turn; Shift-Enter inserts a newline; the field grows to ten lines and
+//! then scrolls; the draft belongs to the session and survives switching
+//! tabs and relaunching; Esc stops a running turn (and otherwise returns
+//! focus to the feed); a running turn shows Stop.
+//!
+//! **Sending.** [`Composer::submit`] sends through the hub with a fresh
+//! input id and keeps the text in the field. The field clears only when
+//! the request is accepted; if it fails, the field keeps the text and the
+//! product's sentence shows above it (`Could not send: <error>. Your
+//! message is back in the box.`), and sending the same text again reuses
+//! the input id, so a message that reached the server after all is not
+//! recorded twice (the server accepts an input id once). The hub's
+//! `Requests` slot says how a request ended, with one gap: it carries the
+//! failure of a request by id but not its success, so a request counts as
+//! accepted when the slot published again after the send, nothing of the
+//! session waits, and no failure names the request.
+//!
+//! **Modes.** [`Send`] says what a send means: steer the running turn or
+//! queue for after it. [`command`] is the one place that maps it to a
+//! request; the data plane's `Command::Submit` carries no mode yet, so both
+//! map to it (a message sent while a turn runs is queued by the server).
+//!
+//! **Control.** When another client controls the session, the first
+//! Enter asks to confirm and the second takes control (`Command::Claim`)
+//! and then sends; the button "Take control and send" does it on the first
+//! click; Stop, approvals and answers take control on their first action.
+//! [`classify`] is the one place that reads a request's error text to
+//! tell a refusal for control from a closed session from any other
+//! failure; it reads today's text and is where the data plane's typed
+//! error will go.
+//!
+//! **Questions.** A pending question's options show here as buttons
+//! (single choice: one click answers the query) or toggles with a Send
+//! button (multiple); typing words and pressing Enter answers a query in
+//! the reader's own words; Back returns to the query before. Each query is
+//! answered in turn, and the last answer sends `Command::Answer`.
+//!
+//! Later tasks, not built: slash commands and their chips, attachments and
+//! images, pending-input rows with "Remove pending input", model and
+//! effort pickers, the modes (search, comment, fork, plan, goal), mentions,
+//! review comments, the draft editor, and voice.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_host::{Event, Key, KeyState, Modifiers};
+use ev_live::{Command, Hub, RequestId, Requests, SessionKey};
+use ev_protocol::{Question, Reply};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::theme::{size, slots};
 
-/// What the composer shows besides its field.
-pub struct ComposerState<'a> {
-    /// The tool call that waits for a decision, as text.
-    pub approval: Option<&'a str>,
-    /// Commands sent for the session and not finished.
-    pub pending: u32,
-    /// Why the last command failed.
-    pub error: Option<&'a str>,
+/// The most lines the field grows to before it scrolls.
+pub const MAX_LINES: u32 = 10;
+
+static INPUTS: AtomicU64 = AtomicU64::new(0);
+
+/// What a send means.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Send {
+    /// Enter during a turn: the model gets the message at its next step.
+    Steer,
+    /// Enter with no turn, or Cmd-Enter: its own turn, after the one that
+    /// runs.
+    Queue,
 }
 
-/// What the reader chose.
+/// The request that carries `text` as input `id` in `mode`. The data
+/// plane's `Command::Submit` has no mode (every submit is `queue`), so
+/// both modes map to it; this is the one function to change when it does.
+pub fn command(text: String, id: String, mode: Send) -> Command {
+    let _ = mode;
+    Command::Submit { text, id }
+}
+
+/// How a failed request reads to the composer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ComposerAction {
+pub enum Failure {
+    /// Another client controls the session.
+    Control,
+    /// The session is closed.
+    Closed,
+    /// Anything else.
+    Other,
+}
+
+/// Tells what a request's error text says. The error is a string today;
+/// when the data plane carries a typed error, this function reads it
+/// instead.
+pub fn classify(error: &str) -> Failure {
+    let lower = error.to_lowercase();
+    if lower.contains("not_controller")
+        || lower.contains("not the controller")
+        || lower.contains("another client")
+        || lower.contains("controlled by")
+    {
+        Failure::Control
+    } else if lower.contains("session is closed") || lower.contains("closed session") {
+        Failure::Closed
+    } else {
+        Failure::Other
+    }
+}
+
+/// The sentence the product shows for a failed send.
+fn failure_text(error: &str) -> String {
+    match classify(error) {
+        Failure::Control => {
+            "Another client took control first; your message is back in the box".to_owned()
+        }
+        Failure::Closed => "This session is closed".to_owned(),
+        Failure::Other => format!("Could not send: {error}. Your message is back in the box."),
+    }
+}
+
+/// An input id no other send of any run shares: the clock, the process
+/// and a counter.
+fn fresh_input_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let n = INPUTS.fetch_add(1, Ordering::Relaxed);
+    format!("desk-{nanos:x}-{:x}-{n}", std::process::id())
+}
+
+/// A send that waits for its outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sent {
+    request: RequestId,
+    input: String,
+    mode: Send,
+    /// The requests slot's generation when it was sent.
+    generation: u64,
+}
+
+/// Where the reader is in answering a pending question.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Answering {
+    /// The question's id.
+    question: String,
+    /// The replies to the queries before the current one.
+    replies: Vec<Reply>,
+    /// The options toggled for the current query (multiple choice).
+    picked: Vec<usize>,
+    /// The answer is on its way.
+    sent: Option<RequestId>,
+}
+
+/// One session's composer.
+#[derive(Default)]
+pub struct Composer {
+    /// The text field's state: the draft.
+    pub field: TextFieldState,
+    sent: Option<Sent>,
+    /// The input id of the last failed send, with the text it carried.
+    retry: Option<(String, String)>,
+    error: Option<String>,
+    answering: Answering,
+    /// The client that controls the session when it is not this one.
+    other: Option<String>,
+    /// The footer that says so.
+    control_text: String,
+    /// The first Enter asked to take control; the next one does.
+    confirm: Option<Send>,
+    /// Focus the field in the next frame.
+    focus: bool,
+    /// The revision of the field the records last saw.
+    saved: u64,
+}
+
+/// What the reader chose, for the window to carry out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Stop the running turn.
+    Stop,
     /// Approve the waiting tool call.
     Approve,
     /// Deny it.
     Deny,
 }
 
-/// Declares the composer and returns what the reader clicked.
-pub fn composer(ui: &mut Ui, state: &ComposerState) -> Option<ComposerAction> {
+/// What the composer shows besides its field.
+pub struct View<'a> {
+    /// The tool call that waits for a decision.
+    pub approval: Option<&'a str>,
+    /// The question that waits for an answer.
+    pub question: Option<&'a Question>,
+    /// A turn runs.
+    pub running: bool,
+    /// The session's journal holds a `close`.
+    pub closed: bool,
+    /// Commands sent for the session and not finished.
+    pub pending: u32,
+}
+
+impl Composer {
+    /// A composer holding `draft`.
+    pub fn new(draft: &str) -> Self {
+        let mut composer = Self::default();
+        composer.field.set_text(draft);
+        composer.saved = composer.field.revision();
+        composer
+    }
+
+    /// Asks for keyboard focus in the next frame.
+    pub fn focus(&mut self) {
+        self.focus = true;
+    }
+
+    /// The text to record as the draft, when it changed since the last
+    /// call.
+    pub fn changed_draft(&mut self) -> Option<&str> {
+        let revision = self.field.revision();
+        (revision != std::mem::replace(&mut self.saved, revision)).then(|| self.field.text())
+    }
+
+    /// What the last failure says, if there was one.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// A send waits for the hub's word.
+    pub fn sending(&self) -> bool {
+        self.sent.is_some() || self.answering.sent.is_some()
+    }
+
+    /// The input id the next send of the same text will carry: the one of
+    /// the failed send, kept for the retry.
+    pub fn retry_id(&self) -> Option<&str> {
+        self.retry.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// The client that controls the session instead of this one.
+    pub fn other_controller(&self) -> Option<&str> {
+        self.other.as_deref()
+    }
+
+    /// Whether the first Enter already asked to take control.
+    pub fn confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// Takes the controller from the session's snapshot: the text of the
+    /// footer is made when it changes, not every frame.
+    pub fn set_controller(&mut self, client: &str, ours: bool) {
+        let other = (!client.is_empty() && !ours).then_some(client);
+        if self.other.as_deref() != other {
+            self.other = other.map(str::to_owned);
+            self.control_text = self
+                .other
+                .as_ref()
+                .map(|c| format!("Control retained by {c}"))
+                .unwrap_or_default();
+            self.confirm = None;
+        }
+    }
+
+    /// Sends the field's text to `session` as `mode`; returns whether a
+    /// request went out. Nothing is sent for empty text, while a send
+    /// waits, or in a closed session (which says so). When another client
+    /// controls the session the first call asks for a confirmation and
+    /// the second takes control and sends.
+    pub fn submit(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        generation: u64,
+        (mode, closed): (Send, bool),
+    ) -> bool {
+        let text = self.field.text().trim_end().to_owned();
+        if text.trim().is_empty() || self.sent.is_some() {
+            return false;
+        }
+        if closed {
+            self.error = Some(failure_text("session is closed"));
+            return false;
+        }
+        if self.other.is_some() && self.confirm.is_none() {
+            self.confirm = Some(mode);
+            return false;
+        }
+        self.confirm = None;
+        self.send(hub, session, generation, (mode, text));
+        true
+    }
+
+    /// Takes control and sends: the button's first click.
+    pub fn take_control_and_send(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        generation: u64,
+        mode: Send,
+    ) -> bool {
+        self.confirm = Some(mode);
+        self.submit(hub, session, generation, (mode, false))
+    }
+
+    fn send(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        generation: u64,
+        (mode, text): (Send, String),
+    ) {
+        // the text of a failed send goes out under its old id: the server
+        // knows whether it ever arrived
+        let input = match self.retry.take() {
+            Some((id, was)) if was == text => id,
+            _ => fresh_input_id(),
+        };
+        if self.other.is_some() {
+            hub.request(session, Command::Claim);
+        }
+        let request = hub.request(session, command(text, input.clone(), mode));
+        self.error = None;
+        self.sent = Some(Sent {
+            request,
+            input,
+            mode,
+            generation,
+        });
+    }
+
+    /// Takes control before an action that does so on its first use
+    /// (Stop, a decision, an answer), when another client has it.
+    pub fn claim_if_needed(&self, hub: &Hub, session: &SessionKey) {
+        if self.other.is_some() {
+            hub.request(session, Command::Claim);
+        }
+    }
+
+    /// Reads the outcome of what was sent from `requests` (published as
+    /// `generation`): a failure keeps the draft and shows its error, an
+    /// acceptance clears the field.
+    pub fn observe(&mut self, requests: &Requests, session: &SessionKey, generation: u64) {
+        let failure = requests.last_error(session);
+        if let Some(sent) = &self.sent {
+            if let Some(f) = failure.filter(|f| f.id == sent.request) {
+                if classify(&f.error.0) == Failure::Control {
+                    // the server says another client has it: ask to take it
+                    self.confirm = Some(sent.mode);
+                }
+                self.error = Some(failure_text(&f.error.0));
+                self.retry = Some((sent.input.clone(), self.field.text().trim_end().to_owned()));
+                self.sent = None;
+            } else if generation > sent.generation && requests.pending(session) == 0 {
+                self.field.clear();
+                self.error = None;
+                self.retry = None;
+                self.sent = None;
+            }
+        }
+        if let Some(request) = self.answering.sent {
+            if let Some(f) = failure.filter(|f| f.id == request) {
+                self.error = Some(failure_text(&f.error.0));
+                self.answering.sent = None;
+                self.answering.replies.clear();
+            } else if requests.pending(session) == 0 {
+                self.answering = Answering::default();
+            }
+        }
+    }
+
+    /// Whether the hub's next word changes what this composer shows.
+    pub fn awaits(&self) -> bool {
+        self.sending()
+    }
+
+    /// Tracks which question is pending, so the answers of one do not
+    /// leak into the next.
+    fn track(&mut self, question: Option<&Question>) {
+        match question {
+            Some(q) if q.id != self.answering.question => {
+                self.answering = Answering {
+                    question: q.id.clone(),
+                    ..Answering::default()
+                };
+            }
+            None if !self.answering.question.is_empty() && self.answering.sent.is_none() => {
+                self.answering = Answering::default();
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends the answer of the current query; the last one sends the
+    /// whole answer.
+    fn reply(&mut self, hub: &Hub, session: &SessionKey, question: &Question, reply: Reply) {
+        self.answering.replies.push(reply);
+        self.answering.picked.clear();
+        if self.answering.replies.len() >= question.questions.len() {
+            let answers = self.answering.replies.clone();
+            self.claim_if_needed(hub, session);
+            let id = hub.request(
+                session,
+                Command::Answer {
+                    question: question.id.clone(),
+                    answers,
+                },
+            );
+            self.answering.sent = Some(id);
+            self.error = None;
+        }
+    }
+}
+
+/// Where the reader's words go while a question waits: they answer the
+/// current query instead of being sent as a message.
+pub fn answer_in_words(
+    composer: &mut Composer,
+    hub: &Hub,
+    session: &SessionKey,
+    question: &Question,
+) -> bool {
+    let text = composer.field.text().trim().to_owned();
+    if text.is_empty() || composer.answering.sent.is_some() {
+        return false;
+    }
+    let options = std::mem::take(&mut composer.answering.picked);
+    composer.reply(hub, session, question, Reply { options, text });
+    composer.field.clear();
+    true
+}
+
+/// What happened in the composer during a frame.
+#[derive(Debug, Default, PartialEq, Eq)]
+// independent facts of one frame, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+pub struct Outcome {
+    /// A button the window carries out.
+    pub action: Option<Action>,
+    /// Enter (or Cmd-Enter, `true`) was pressed with text in the field.
+    pub submitted: Option<bool>,
+    /// "Take control and send" was clicked.
+    pub take_control: bool,
+    /// An option of the current query was clicked.
+    pub option: Option<usize>,
+    /// The Send button of a multiple-choice query was clicked.
+    pub send_picked: bool,
+    /// Back, in a question, was clicked.
+    pub back: bool,
+    /// Escape was pressed in the field.
+    pub escape: bool,
+}
+
+/// Declares the composer and returns what the reader did.
+// the panels of one frame, in order
+#[allow(clippy::too_many_lines)]
+pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
+    composer.track(view.question);
     let t = ui.theme();
-    let (surface, border, caption, body, radius) =
-        (t.surface, t.border, t.caption, t.body, t.radius);
+    let (surface, caption, body, radius) = (t.surface, t.caption, t.body, t.radius);
     let accent_fill = t.accent;
-    let faint = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
-        ..body
-    };
+    let field_style = field_style(ui);
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
+        ..caption
+    };
+    let waiting = TextStyle {
+        paint: Paint::indexed(slots::WAITING),
         ..caption
     };
     let on_accent = TextStyle {
@@ -55,50 +476,282 @@ pub fn composer(ui: &mut Ui, state: &ComposerState) -> Option<ComposerAction> {
         .fill(surface)
         .padding(Edges::xy(size::INSET, 12.0))
         .align(Align::Center, Align::Start);
-    let mut action = None;
+    let mut out = Outcome::default();
     ui.container(Id::new("composer"), &outer, |ui| {
-        let boxed = Style::row()
-            .size(
-                Sizing::grow_between(0.0, size::MEASURE),
-                Sizing::Fixed(46.0),
-            )
-            .padding(Edges::xy(14.0, 0.0))
-            .gap(10.0)
-            .radius(radius + 4.0)
-            .border(1.0, border)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("box"), &boxed, |ui| {
-            ui.label(Id::new("placeholder"), "Message", &faint, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            if let Some(error) = state.error {
-                ui.label(Id::new("error"), error, &failed, false);
+        let column = Style::column()
+            .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
+            .gap(8.0);
+        ui.container(Id::new("column"), &column, |ui| {
+            if let Some(error) = &composer.error {
+                ui.label(Id::new("error"), error, &failed, true);
             }
-            if state.pending > 0 {
+            if composer.confirm.is_some() {
+                ui.label(
+                    Id::new("confirm"),
+                    "Another client controls this session. Press Enter again to take control and send.",
+                    &waiting,
+                    true,
+                );
+            }
+            if let Some(question) = view.question {
+                question_panel(ui, composer, question, &mut out);
+            }
+            if let Some(tool) = view.approval {
+                let row = Style::row().gap(10.0).align(Align::Start, Align::Center);
+                ui.container(Id::new("approval"), &row, |ui| {
+                    ui.label(Id::new("what"), tool, &caption, false);
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                    let deny = ui.button(Id::new("deny"), "Deny");
+                    let approve_style = Style::row()
+                        .padding(Edges::xy(12.0, 6.0))
+                        .fill(accent_fill)
+                        .radius(radius)
+                        .align(Align::Center, Align::Center);
+                    let approve = ui.clickable(
+                        Id::new("approve"),
+                        Role::Button,
+                        "Approve",
+                        &approve_style,
+                        |ui, _| ui.label(Id::new("l"), "Approve", &on_accent, false),
+                    );
+                    if deny.clicked() {
+                        out.action = Some(Action::Deny);
+                    }
+                    if approve.clicked() {
+                        out.action = Some(Action::Approve);
+                    }
+                });
+            }
+            let row = Style::row().gap(8.0).align(Align::Start, Align::End);
+            ui.container(Id::new("input"), &row, |ui| {
+                if std::mem::take(&mut composer.focus) {
+                    ui.focus(Id::new("field"));
+                }
+                let placeholder = if view.question.is_some() {
+                    "Answer in your own words"
+                } else if view.running {
+                    "Steer the running turn"
+                } else {
+                    "Send a message"
+                };
+                let field_id = ui.scoped(Id::new("field"));
+                let field = ui.text_field(
+                    Id::new("field"),
+                    &mut composer.field,
+                    placeholder,
+                    &field_style,
+                );
+                let has_text = !composer.field.text().trim().is_empty();
+                if field.submitted && has_text {
+                    out.submitted = Some(false);
+                } else if has_text && queue_key(ui, field_id) {
+                    out.submitted = Some(true);
+                }
+                if field.changed {
+                    composer.confirm = None;
+                }
+                out.escape = field.escaped;
+                if composer.other.is_some() && has_text && view.question.is_none() {
+                    let take = ui.button(Id::new("take"), "Take control and send");
+                    out.take_control = take.clicked();
+                }
+                if view.running {
+                    let stop = ui.button(Id::new("stop"), "Stop");
+                    if stop.clicked() {
+                        out.action = Some(Action::Stop);
+                    }
+                }
+            });
+            if !composer.control_text.is_empty() {
+                ui.label(Id::new("control"), &composer.control_text, &caption, false);
+            }
+            if view.pending > 0 && composer.sending() {
                 ui.label(Id::new("sending"), "Sending\u{2026}", &caption, false);
             }
-            if let Some(what) = state.approval {
-                ui.label(Id::new("approval"), what, &caption, false);
-                let deny = ui.button(Id::new("deny"), "Deny");
-                let approve_style = Style::row()
+        });
+    });
+    out
+}
+
+/// Whether Cmd-Enter was pressed in the field this frame.
+fn queue_key(ui: &Ui, field: Id) -> bool {
+    ui.events().any(|e| {
+        e.target == Some(field)
+            && matches!(&e.event, Event::Key(k)
+                if k.state == KeyState::Down
+                    && k.key == Key::Enter
+                    && k.modifiers.contains(Modifiers::META))
+    })
+}
+
+/// The field: body text, one to ten lines, the product's frame.
+fn field_style(ui: &Ui) -> TextFieldStyle {
+    let t = ui.theme();
+    let mut style = TextFieldStyle::from_theme(t);
+    style.max_lines = MAX_LINES;
+    style.radius = t.radius + 4.0;
+    style.placeholder = TextStyle {
+        paint: Paint::indexed(slots::FAINT),
+        ..t.body
+    };
+    style
+}
+
+/// The current query of a pending question: its text and options.
+fn question_panel(ui: &mut Ui, composer: &Composer, question: &Question, out: &mut Outcome) {
+    let t = ui.theme();
+    let (caption, body, border, radius, accent) = (t.caption, t.body, t.border, t.radius, t.accent);
+    let step = composer
+        .answering
+        .replies
+        .len()
+        .min(question.questions.len().saturating_sub(1));
+    let Some(query) = question.questions.get(step) else {
+        return;
+    };
+    let panel = Style::column()
+        .padding(Edges::xy(12.0, 10.0))
+        .gap(6.0)
+        .radius(radius)
+        .border(1.0, border);
+    ui.container(Id::new("question"), &panel, |ui| {
+        let head = format!(
+            "Answering question \u{b7} {} of {}",
+            step + 1,
+            question.questions.len()
+        );
+        ui.label(Id::new("head"), &head, &caption, false);
+        ui.label(Id::new("text"), &query.question, &body, true);
+        let options = Style::row().gap(8.0).align(Align::Start, Align::Center);
+        ui.container(Id::new("options"), &options, |ui| {
+            for (index, option) in query.options.iter().enumerate() {
+                let picked = query.multiple && composer.answering.picked.contains(&index);
+                let id = Id::new("option").with(index as u64);
+                let style = Style::row()
                     .padding(Edges::xy(12.0, 6.0))
-                    .fill(accent_fill)
                     .radius(radius)
+                    .border(1.0, if picked { accent } else { border })
                     .align(Align::Center, Align::Center);
-                let approve = ui.clickable(
-                    Id::new("approve"),
-                    Role::Button,
-                    "Approve",
-                    &approve_style,
-                    |ui, _| ui.label(Id::new("l"), "Approve", &on_accent, false),
-                );
-                if deny.clicked() {
-                    action = Some(ComposerAction::Deny);
+                let r = ui.clickable(id, Role::Button, &option.title, &style, |ui, _| {
+                    ui.label(Id::new("l"), &option.title, &body, false);
+                });
+                if r.clicked() {
+                    out.option = Some(index);
                 }
-                if approve.clicked() {
-                    action = Some(ComposerAction::Approve);
+            }
+            if query.multiple {
+                let last = step + 1 >= question.questions.len();
+                let label = if last {
+                    "Send answers"
+                } else {
+                    "Next question"
+                };
+                let send = ui.button(Id::new("send"), label);
+                if send.clicked() {
+                    out.send_picked = true;
+                }
+            }
+            if step > 0 {
+                let back = ui.button(Id::new("back"), "Back");
+                if back.clicked() {
+                    out.back = true;
                 }
             }
         });
     });
-    action
+}
+
+/// Applies a click on option `index` of the current query.
+pub fn pick(
+    composer: &mut Composer,
+    hub: &Hub,
+    session: &SessionKey,
+    question: &Question,
+    index: usize,
+) {
+    let step = composer.answering.replies.len();
+    let Some(query) = question.questions.get(step) else {
+        return;
+    };
+    if query.multiple {
+        if let Some(at) = composer.answering.picked.iter().position(|&i| i == index) {
+            composer.answering.picked.remove(at);
+        } else {
+            composer.answering.picked.push(index);
+        }
+    } else {
+        composer.reply(
+            hub,
+            session,
+            question,
+            Reply {
+                options: vec![index],
+                text: String::new(),
+            },
+        );
+    }
+}
+
+/// Sends the toggled options of a multiple-choice query.
+pub fn send_picked(composer: &mut Composer, hub: &Hub, session: &SessionKey, question: &Question) {
+    let mut options = std::mem::take(&mut composer.answering.picked);
+    options.sort_unstable();
+    composer.reply(
+        hub,
+        session,
+        question,
+        Reply {
+            options,
+            text: String::new(),
+        },
+    );
+}
+
+/// Returns to the query before the current one.
+pub fn back(composer: &mut Composer) {
+    if composer.answering.sent.is_none() {
+        composer.answering.replies.pop();
+        composer.answering.picked.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_are_told_apart_in_one_place() {
+        assert_eq!(
+            classify("not_controller: take control first"),
+            Failure::Control
+        );
+        assert_eq!(
+            classify("another client controls this session"),
+            Failure::Control
+        );
+        assert_eq!(classify("the session is closed"), Failure::Closed);
+        assert_eq!(classify("the server is down"), Failure::Other);
+        assert_eq!(
+            failure_text("the server is down"),
+            "Could not send: the server is down. Your message is back in the box."
+        );
+        assert_eq!(
+            failure_text("not_controller"),
+            "Another client took control first; your message is back in the box"
+        );
+        assert_eq!(failure_text("session is closed"), "This session is closed");
+    }
+
+    #[test]
+    fn both_modes_map_to_a_submit_until_the_data_plane_carries_one() {
+        for mode in [Send::Steer, Send::Queue] {
+            assert_eq!(
+                command("hi".into(), "id1".into(), mode),
+                Command::Submit {
+                    text: "hi".into(),
+                    id: "id1".into()
+                }
+            );
+        }
+    }
 }
