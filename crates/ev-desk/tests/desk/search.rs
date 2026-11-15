@@ -222,8 +222,7 @@ fn a_match_in_the_hidden_part_of_a_cut_prompt_opens_the_prompt() {
 
 #[test]
 fn a_match_in_a_collapsed_group_opens_the_group_and_keeps_compact_on() {
-    let mut rig = Rig::new(common::calm(), 1);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(common::calm(), 1);
     rig.ready();
     rig.desk().set_compact(true);
     rig.pump();

@@ -25,8 +25,7 @@ fn rig() -> Rig {
         replay_events: 3000,
         ..calm()
     };
-    let mut rig = Rig::new(params, 1);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(params, 1);
     rig.ready();
     for _ in 0..30 {
         rig.nudge();
@@ -501,8 +500,7 @@ fn closed_session() -> Rig {
 }
 
 fn home() -> Rig {
-    let mut rig = Rig::new(calm(), 0);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();
     rig.pump();
     assert_eq!(rig.desk().start_page(), Some("home"));
@@ -582,8 +580,8 @@ fn settings(tab: &str) -> Rig {
         settings: Some(dir.path().join("home").join("settings.json")),
         shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
     };
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.firehose.pause_live();
     rig.ready();
     let before = rig.desk().settings_consumed();
     rig.cmd(',', ev_host::code::COMMA);

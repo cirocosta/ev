@@ -521,8 +521,8 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
         let (mut setup, firehose) = showcase::setup(common::calm(), 2);
         setup.persist = Some(persist);
         setup.restored = restored;
+        firehose.pause_live();
         let mut rig = Rig::with_setup(setup, firehose);
-        rig.firehose.pause_live();
         rig.ready();
         let (first, second) = (common::key_of(&rig, 0), common::key_of(&rig, 1));
         rig.desk().activate_tab(0);
@@ -547,8 +547,8 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
     let (mut setup, firehose) = showcase::setup(common::calm(), 0);
     setup.persist = Some(persist);
     setup.restored = restored;
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.firehose.pause_live();
     rig.ready();
     let mut drafts = Vec::new();
     for at in 0..2 {

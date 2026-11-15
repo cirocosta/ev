@@ -31,8 +31,7 @@ fn folded(rig: &mut Rig, id: u64) -> bool {
 }
 
 fn world() -> Rig {
-    let mut rig = Rig::new(calm(), 1);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     assert!(groups(&mut rig).len() >= 2, "the world has groups");
     rig
@@ -128,8 +127,8 @@ fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
         let (mut setup, firehose) = showcase::setup(calm(), 1);
         setup.persist = Some(persist);
         setup.restored = restored;
+        firehose.pause_live();
         let mut rig = Rig::with_setup(setup, firehose);
-        rig.firehose.pause_live();
         rig.ready();
         key = key_of(&rig, 0);
         let all = groups(&mut rig);
@@ -159,8 +158,8 @@ fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
     setup.persist = Some(persist);
     setup.restored = restored;
     setup.open = vec![key];
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.firehose.pause_live();
     rig.ready();
     assert!(rig.desk().compact());
     let feed = rig.desk().feed().expect("feed");

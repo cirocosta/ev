@@ -27,8 +27,8 @@ fn open(records: &Records, follows: usize) -> Rig {
     let (mut setup, firehose) = showcase::setup(common::calm(), follows);
     setup.persist = Some(persist);
     setup.restored = restored;
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.firehose.pause_live();
     rig.ready();
     rig
 }

@@ -11,10 +11,6 @@ use ev_live::{Fold, Params, RowBody};
 use ev_ui::Click;
 use ev_ui::surface::{Anchor, SurfaceHit};
 
-fn pause(rig: &Rig) {
-    rig.firehose.pause_live();
-}
-
 /// The id of the first block of the reader's latest message.
 fn latest_message(rig: &mut Rig) -> u64 {
     let feed = rig.desk().feed().expect("feed");
@@ -101,14 +97,13 @@ fn placing_the_reader_reads_a_constant_number_of_rows() {
 #[test]
 fn a_reader_who_scrolled_before_the_rows_came_is_not_moved() {
     // a long replay, so the wheel comes while the history still arrives
-    let mut rig = Rig::new(
+    let mut rig = Rig::new_paused(
         Params {
             replay_events: 120_000,
             ..calm()
         },
         1,
     );
-    pause(&rig);
     wheel(&mut rig, 120.0);
     rig.ready();
     let want = latest_message(&mut rig);
@@ -122,14 +117,13 @@ fn a_reader_who_scrolled_before_the_rows_came_is_not_moved() {
 
 #[test]
 fn new_rows_and_streaming_text_leave_the_readers_place() {
-    let mut rig = Rig::new(
+    let mut rig = Rig::new_paused(
         Params {
             events_per_sec: 400.0,
             ..calm()
         },
         1,
     );
-    pause(&rig);
     rig.ready();
     let (anchor, before) = {
         let feed = rig.desk().feed().expect("feed");
@@ -255,8 +249,7 @@ fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
 
 #[test]
 fn clicking_a_tool_line_toggles_its_fold_and_the_rows_under_it() {
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     // a row of a tool call that a click can reach on screen
     let (id, index) = {

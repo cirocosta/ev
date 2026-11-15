@@ -19,10 +19,6 @@ fn is_closed_tool(row: &Row) -> bool {
     matches!(&*row.body, RowBody::Tool(_)) && row.fold == Fold::Closed
 }
 
-fn pause(rig: &Rig) {
-    rig.firehose.pause_live();
-}
-
 #[test]
 fn a_click_on_a_sidebar_row_opens_the_session_and_a_second_click_shows_its_tab() {
     let mut rig = Rig::new(calm(), 0);
@@ -109,8 +105,7 @@ fn shortcuts_run_the_products_commands() {
 
 #[test]
 fn a_tool_output_folds_and_unfolds_and_its_row_grows() {
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     let (index, id) = {
         let feed = rig.desk().feed().expect("feed");
@@ -201,8 +196,8 @@ fn state_saved_is_restored_into_a_new_window() {
         let (mut setup, firehose) = showcase::setup(calm(), 3);
         setup.persist = Some(persist);
         setup.restored = restored;
+        firehose.pause_live();
         let mut rig = Rig::with_setup(setup, firehose);
-        pause(&rig);
         rig.ready();
         keys = (0..3).map(|n| key_of(&rig, n)).collect::<Vec<_>>();
         rig.desk().activate_tab(1);
@@ -231,8 +226,8 @@ fn state_saved_is_restored_into_a_new_window() {
     let (mut setup, firehose) = showcase::setup(calm(), 0);
     setup.persist = Some(persist);
     setup.restored = restored;
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    pause(&rig);
     rig.ready();
     assert_eq!(rig.desk().tabs().len(), 3);
     assert_eq!(rig.desk().tabs().active(), Some(1));
@@ -284,8 +279,7 @@ fn a_second_launch_activates_opens_and_waits_for_unlisted_sessions() {
 
 #[test]
 fn a_theme_switch_rebuilds_no_chunk_and_shapes_no_text() {
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     // rows around the view finish preparing: let the pool go quiet first
     for _ in 0..10 {
@@ -409,8 +403,7 @@ fn a_system_quit_flushes_the_records_and_asks_the_host_to_quit() {
 
 #[test]
 fn a_middle_click_closes_a_tab_and_the_title_is_cut_by_the_toolkit() {
-    let mut rig = Rig::new(calm(), 3);
-    pause(&rig);
+    let mut rig = Rig::new_paused(calm(), 3);
     rig.ready();
     let titles: Vec<String> = rig
         .desk()
