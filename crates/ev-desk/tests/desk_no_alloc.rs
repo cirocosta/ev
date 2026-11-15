@@ -332,11 +332,11 @@ states! {
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    the_prompt_page_allocates_nothing => prompt_page();
 }
 
 known! {
     the_palette_with_an_empty_query_allocates_nothing => palette(""), "the palette's view formats and clones per frame";
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle"), "the palette's view formats, clones and lowercases per frame";
-    the_prompt_page_allocates_nothing => prompt_page(), "to be found";
     the_second_question_allocates_nothing => second_question(), "to be found";
 }

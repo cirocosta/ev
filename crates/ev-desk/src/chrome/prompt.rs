@@ -47,7 +47,11 @@ pub enum Load {
     /// The data plane said why there is nothing.
     Failed(String),
     /// The turn's prompt.
-    Ready { number: u32, sections: Vec<Section> },
+    Ready {
+        /// "Turn n", made once with the answer.
+        head: String,
+        sections: Vec<Section>,
+    },
 }
 
 /// The Prompt page of one session's turn.
@@ -72,7 +76,7 @@ impl Page {
     pub fn set(&mut self, answer: Result<&TurnPrompt, &str>) {
         self.load = match answer {
             Ok(prompt) => Load::Ready {
-                number: prompt.number,
+                head: format!("Turn {}", prompt.number),
                 sections: sections(prompt),
             },
             Err(why) => Load::Failed(why.to_owned()),
@@ -146,13 +150,8 @@ pub fn show(ui: &mut Ui, styles: &Styles, page: &mut Page) {
                 false,
             ),
             Load::Failed(why) => ui.label(Id::new("failed"), why, &styles.error, true),
-            Load::Ready { number, sections } => {
-                ui.label(
-                    Id::new("head"),
-                    &format!("Turn {number}"),
-                    &styles.row_title_new,
-                    false,
-                );
+            Load::Ready { head, sections } => {
+                ui.label(Id::new("head"), head, &styles.row_title_new, false);
                 for (at, section) in sections.iter_mut().enumerate() {
                     ui.label(
                         Id::new("title").with(at as u64),
