@@ -2,7 +2,7 @@
 //! reader's latest message, whatever the frames saw of the replay on the
 //! way (`docs/ev-view/feed.md`, "Reading position and live output").
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_live::Params;

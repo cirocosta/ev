@@ -4,7 +4,7 @@
 //! of what a search test asserts; the rig puts the view at the end of the
 //! journal and a test that wants the first match waits for it to be there.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal};
 use ev_host::code;
