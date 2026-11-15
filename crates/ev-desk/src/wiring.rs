@@ -83,6 +83,9 @@ pub enum Mail {
     /// The answer to a request for a turn's prompt: the session, the
     /// turn's row, the prompt or why there is none.
     Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
+    /// What a copy of a shell call puts on the clipboard, or why it
+    /// cannot be made.
+    Copy(Result<String, String>),
 }
 
 /// Mail for the UI thread, from any thread.

@@ -90,7 +90,10 @@ fn a_scroll_frame_allocates_nothing() {
         let allocs = allocations(|| {
             drew = rig.script.frame(window);
         });
-        if n >= 5 {
+        // the "Jump to latest" pill is built the first time the reader is
+        // far enough from the end, which a taller composer moves later in
+        // the scroll: one-time work, not part of a steady frame
+        if n >= 20 {
             assert!(drew, "frame {n} was not drawn: nothing was measured");
             worst = worst.max(allocs);
             total += allocs;

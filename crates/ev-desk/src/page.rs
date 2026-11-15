@@ -393,6 +393,7 @@ impl Desk {
     /// The active tab: the feed and the composer.
     fn feed_page(&mut self, ui: &mut Ui) {
         let (mut click, mut jump, mut copy) = (None, false, None);
+        let mut shell_copy = None;
         let mut keys = FeedKeys::default();
         let focus_feed = std::mem::take(&mut self.focus_feed);
         if let Some(tab) = self.tabs.active_tab_mut() {
@@ -436,11 +437,16 @@ impl Desk {
                 if keys.copy
                     && let Some(hover) = &response.hover
                 {
-                    copy = tab
-                        .data
-                        .row(hover.index)
-                        .filter(|row| row.id.0 == hover.id)
-                        .map(|row| row_text(&row.body));
+                    let hovered = tab.data.row(hover.index).filter(|row| row.id.0 == hover.id);
+                    // a shell call copies its whole transcript, which the
+                    // data plane builds: the rows only hold a cut of it
+                    if hovered.as_ref().is_some_and(|row| {
+                        matches!(&*row.body, ev_live::RowBody::Tool(l) if &*l.name == "shell")
+                    }) {
+                        shell_copy = Some(hover.index);
+                    } else {
+                        copy = hovered.map(|row| row_text(&row.body));
+                    }
                 }
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.jump_mark);
@@ -449,6 +455,9 @@ impl Desk {
         }
         if let Some(text) = copy {
             ui.clipboard_set(&text);
+        }
+        if let Some(index) = shell_copy {
+            self.copy_shell(index);
         }
         if jump && let Some(tab) = self.tabs.active_tab_mut() {
             tab.data.jump_to_latest(ui);
@@ -464,7 +473,6 @@ impl Desk {
     /// state belongs to the session.
     fn composer_page(&mut self, ui: &mut Ui) {
         let requests = std::sync::Arc::clone(&self.requests);
-        self.fetch_models(ui);
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
@@ -512,6 +520,8 @@ impl Desk {
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
             out = show(ui, styles, composer, &view, marks);
         });
+        // a picker that opened asks for its lists in this frame
+        self.fetch_models(ui);
         if out != Outcome::default() {
             self.composer_outcome(&out);
         }

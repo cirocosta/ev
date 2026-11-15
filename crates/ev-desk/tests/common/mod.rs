@@ -459,6 +459,9 @@ pub struct Fixture {
     /// The blobs the session keeps, by reference; a blob not in it yet is
     /// waited for.
     pub blobs: Blobs,
+    /// The journals of other sessions the source serves, by session id:
+    /// the children a parent shows inline.
+    pub children: std::collections::HashMap<String, Vec<ev_protocol::Event>>,
 }
 
 impl Fixture {
@@ -476,6 +479,7 @@ impl Fixture {
             stall: Arc::default(),
             later: Arc::default(),
             blobs: Arc::default(),
+            children: std::collections::HashMap::new(),
         }
     }
 }
@@ -483,12 +487,16 @@ impl Fixture {
 impl ev_live::Source for Fixture {
     fn follow(
         &self,
-        _session: SessionKey,
+        session: SessionKey,
         _after: u64,
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<ev_live::Batch>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        let events = self.events.clone();
+        let events = self
+            .children
+            .get(&*session.id)
+            .unwrap_or(&self.events)
+            .clone();
         let controller = self.controller.clone();
         let later = Arc::clone(&self.later);
         Box::pin(async move {
@@ -684,11 +692,22 @@ impl Rig {
 
     /// Like `with_bus`, for a session that `controller` controls.
     pub fn with_control(journal: &str, controller: &str) -> (Rig, Bus) {
+        Self::with_children(journal, controller, &[])
+    }
+
+    /// Like `with_control`, for a source that also serves the journals of
+    /// `children` (session id and journal), which the parent can show.
+    pub fn with_children(journal: &str, controller: &str, children: &[(&str, &str)]) -> (Rig, Bus) {
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 1,
             ..calm()
         }));
         let mut fixture = Fixture::parse(journal);
+        for (id, text) in children {
+            fixture
+                .children
+                .insert((*id).to_owned(), Fixture::parse(text).events);
+        }
         controller.clone_into(&mut fixture.controller);
         let bus = Bus {
             hold: Arc::clone(&fixture.hold),
