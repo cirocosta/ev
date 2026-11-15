@@ -883,10 +883,7 @@ impl Desk {
         if generation != self.requests_seen {
             self.requests = self.wiring.requests().load();
             self.requests_seen = generation;
-            let hub = self.wiring.hub();
-            for tab in self.tabs.iter_mut() {
-                tab.data.composer.observe(hub, &self.requests, &tab.key);
-            }
+            self.observe_requests();
             self.settle_file_claims();
             // chips an accepted message took with it
             self.forget_icons();
@@ -966,6 +963,15 @@ impl Desk {
             .is_some_and(|l| !l.rows_in_view.is_empty())
         {
             mark(Hop::OpenContent, key, 0, 0, now);
+        }
+    }
+
+    /// Lets every tab's composer follow the fates of its requests, as a
+    /// frame does when the hub published new ones.
+    pub fn observe_requests(&mut self) {
+        let hub = self.wiring.hub();
+        for tab in self.tabs.iter_mut() {
+            tab.data.composer.observe(hub, &self.requests, &tab.key);
         }
     }
 

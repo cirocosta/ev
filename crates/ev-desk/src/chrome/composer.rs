@@ -854,15 +854,16 @@ impl Composer {
     /// The outcome of the `Configure` that goes before a message: its
     /// acceptance sends the message, its failure keeps the draft and says
     /// why, and the message is not sent.
-    fn observe_configure(
-        &mut self,
-        hub: &Hub,
-        requests: &Requests,
-        session: &SessionKey,
-        sent: Sent,
-    ) {
-        match requests.fate(session, sent.request) {
+    fn observe_configure(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        let Some(asked) = self.sent.as_ref().map(|s| s.request) else {
+            return;
+        };
+        // what was sent is taken, not copied, and only when its fate is in
+        match requests.fate(session, asked) {
             Fate::Accepted => {
+                let Some(sent) = self.sent.take() else {
+                    return;
+                };
                 hub.acknowledge(session, sent.request);
                 let request = hub.request(
                     session,
@@ -880,6 +881,9 @@ impl Composer {
                 });
             }
             Fate::Failed(error) => {
+                let Some(sent) = self.sent.take() else {
+                    return;
+                };
                 if let RequestError::NotController { controller } = error {
                     self.confirm = Some(sent.mode);
                     if !controller.is_empty() {
@@ -896,7 +900,6 @@ impl Composer {
                         "Could not switch the model: {error}. Your message is back in the box."
                     ),
                 });
-                self.sent = None;
                 hub.acknowledge(session, sent.request);
             }
             Fate::Unknown => {
@@ -1015,11 +1018,17 @@ impl Composer {
                 Fate::Waiting => {}
             }
         }
-        if let Some(sent) = self.sent.clone().filter(|s| s.configuring) {
-            self.observe_configure(hub, requests, session, sent);
-        } else if let Some(sent) = self.sent.clone() {
-            match requests.fate(session, sent.request) {
+        let asked = self.sent.as_ref().map(|s| (s.request, s.configuring));
+        if let Some((_, true)) = asked {
+            self.observe_configure(hub, requests, session);
+        } else if let Some((asked, false)) = asked {
+            // what was sent is taken, not copied, and only when its fate
+            // is in: a send that waits costs nothing to look at
+            match requests.fate(session, asked) {
                 Fate::Failed(error) => {
+                    let Some(sent) = self.sent.take() else {
+                        return;
+                    };
                     if let RequestError::NotController { controller } = error {
                         // the server says another client has it: ask to
                         // take it
@@ -1037,10 +1046,12 @@ impl Composer {
                         self.field.set_text(&merged);
                     }
                     self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
-                    self.sent = None;
                     hub.acknowledge(session, sent.request);
                 }
                 Fate::Accepted => {
+                    let Some(sent) = self.sent.take() else {
+                        return;
+                    };
                     // only the accepted text leaves the box: what was
                     // typed while the request was outstanding stays
                     let left = remainder(self.field.text(), &sent.text);
@@ -1050,13 +1061,15 @@ impl Composer {
                     self.attach.remove_sent(&sent.chips);
                     self.error = None;
                     self.retry = None;
-                    self.sent = None;
                     if self.staged == sent.staged {
                         self.staged = Staged::default();
                     }
                     hub.acknowledge(session, sent.request);
                 }
                 Fate::Unknown => {
+                    let Some(sent) = self.sent.take() else {
+                        return;
+                    };
                     // the hub dropped the outcome before this read it:
                     // it may have been accepted or have failed. Nothing
                     // is assumed: the text goes back in the box and the
@@ -1068,7 +1081,6 @@ impl Composer {
                         self.field.set_text(&merged);
                     }
                     self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
-                    self.sent = None;
                 }
                 Fate::Waiting => {}
             }
@@ -1099,17 +1111,20 @@ impl Composer {
     /// Follows the command the box sent (a stop, a goal): its text leaves
     /// the box only when the server accepts it, and a failure keeps it.
     fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
-        let Some(sent) = self.slash_sent.clone() else {
+        let Some(asked) = self.slash_sent.as_ref().map(|s| s.request) else {
             return;
         };
-        match requests.fate(session, sent.request) {
+        // taken, not copied, and only when its fate is in
+        match requests.fate(session, asked) {
             Fate::Waiting => {}
             Fate::Accepted => {
+                let Some(sent) = self.slash_sent.take() else {
+                    return;
+                };
                 let left = remainder(self.field.text(), &sent.text);
                 if left != self.field.text() {
                     self.field.set_text(&left);
                 }
-                self.slash_sent = None;
                 hub.acknowledge(session, sent.request);
                 if let Some(done) = sent.done {
                     self.say(done);
@@ -1117,16 +1132,21 @@ impl Composer {
             }
             // the request left and the server may have acted: not a refusal
             Fate::Failed(error) if error.is_uncertain() => {
+                let Some(sent) = self.slash_sent.take() else {
+                    return;
+                };
                 self.error = Some(format!(
                     "Could not confirm the request to {}: {error}. It may have been \
                      applied; your text is still in the box. Check the session before \
                      sending it again.",
                     sent.what
                 ));
-                self.slash_sent = None;
                 hub.acknowledge(session, sent.request);
             }
             Fate::Failed(error) => {
+                let Some(sent) = self.slash_sent.take() else {
+                    return;
+                };
                 self.error = Some(match classify(error) {
                     Failure::Control => {
                         format!("Could not {}: another client took control first", sent.what)
@@ -1134,16 +1154,17 @@ impl Composer {
                     Failure::Closed => CLOSED.to_owned(),
                     Failure::Other => format!("Could not {}: {error}", sent.what),
                 });
-                self.slash_sent = None;
                 hub.acknowledge(session, sent.request);
             }
             // dropped unread: whether the server took it is not known
             Fate::Unknown => {
+                let Some(sent) = self.slash_sent.take() else {
+                    return;
+                };
                 self.error = Some(format!(
                     "The result of trying to {} is unknown. Your text is still in the box.",
                     sent.what
                 ));
-                self.slash_sent = None;
             }
         }
     }
