@@ -135,7 +135,7 @@ impl<R: Row, P: Prepare<Row = R>> Target for Exchange<R, P> {
             width: f32::from_bits(key.width),
         };
         let prepared = self.prepare.prepare(&row, &mut cx);
-        let held = Box::new(Held {
+        let held = Arc::new(Held {
             chunk: prepared.chunk,
             rev: key.rev,
             width: key.width,
@@ -419,7 +419,7 @@ mod tests {
                 scale: 0,
             },
             height: 1.0,
-            held: Box::new(Held {
+            held: Arc::new(Held {
                 chunk: ChunkBuilder::new().finish(Size::new(1.0, 1.0), &arena),
                 rev: 0,
                 width: 0,

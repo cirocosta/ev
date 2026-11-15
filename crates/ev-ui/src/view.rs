@@ -29,6 +29,12 @@
 //! - Hits: a hit id from a row's chunk with the [`LINK`] bit set marks a
 //!   link or button; the cursor is the pointing hand over it.
 //!
+//! - Input resolves against what was on screen: hover, the cursor and a
+//!   click use the rows the last `paint` presented, whatever a snapshot
+//!   did since, so a click in the frame of a snapshot lands on the row
+//!   the reader saw. `SurfaceHit::present` is false when the snapshot
+//!   removed that row: the application ignores such a hit.
+//!
 //! Limits: selection of text across rows is not here; one click is
 //! reported per frame (the last one).
 
@@ -272,7 +278,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         // the row under the pointer may have moved with the scroll
         self.hover = self.pointer.and_then(|p| self.surface.hit(p));
         if let (Some(paint), Some(hover)) = (self.highlight, &self.hover)
-            && let Some(row) = self.surface.row_rect(hover.id)
+            && let Some(row) = self.surface.presented_rect(hover.id)
         {
             let clip = row.intersect(rect);
             let slot = cx.frame().slot(Slot::new(Point::default(), clip, 1.0));

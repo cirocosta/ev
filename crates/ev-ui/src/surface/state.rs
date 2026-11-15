@@ -34,15 +34,17 @@ pub(super) struct Held {
 }
 
 /// A retained chunk in its own allocation. Chunks move between threads
-/// whole: the worker that builds one boxes it, and the box goes back to a
-/// worker to be freed, so the UI thread neither allocates nor frees it.
-pub(super) type HeldBox = Box<Held>;
+/// whole: the worker that builds one wraps it, and the last reference goes
+/// back to a worker to be freed (the UI thread hands over what it drops,
+/// including the references of the presented table), so the UI thread
+/// neither allocates nor frees it.
+pub(super) type HeldBox = Arc<Held>;
 
 /// The surface's payload in the height index.
 pub(super) struct Entry {
     /// The revision the snapshot gave the row.
     pub rev: u32,
-    pub held: Option<Box<Held>>,
+    pub held: Option<HeldBox>,
 }
 
 impl Entry {
@@ -103,6 +105,17 @@ pub(super) struct View {
     pub cursor: Option<Cursor>,
 }
 
+/// A row as the last layout presented it: where it was drawn and the chunk
+/// it drew. Input resolves against these, never against the live index.
+pub(super) struct Shown {
+    pub id: u64,
+    /// The row's index in the snapshot of that layout.
+    pub index: usize,
+    /// The row's rectangle in window coordinates, not clipped.
+    pub rect: Rect,
+    pub held: Option<HeldBox>,
+}
+
 /// How far around the view work is scheduled and chunks are kept, in view
 /// heights.
 pub(super) struct Reach {
@@ -131,6 +144,12 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) clock: Clock,
     pub(super) outstanding: FxHashMap<JobKey, Out>,
     pub(super) view: View,
+    /// The rows the last layout presented, top to bottom, and the
+    /// viewport they were laid out in.
+    pub(super) shown: Vec<Shown>,
+    pub(super) shown_view: Rect,
+    /// The table of the layout before, while a new one is built.
+    pub(super) shown_spare: Vec<Shown>,
     pub(super) last: SurfaceLayout,
     pub(super) dirty: bool,
     /// The jobs around the view are out of date: `warm` plans them again.
@@ -177,6 +196,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             clock: Arc::new(move || origin.elapsed()),
             outstanding: FxHashMap::default(),
             view: View::default(),
+            shown: Vec::new(),
+            shown_view: Rect::default(),
+            shown_spare: Vec::new(),
             last: SurfaceLayout {
                 needs_frame: false,
                 content_height: 0.0,
@@ -305,11 +327,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         self.removed = removed;
         self.rows = Some(rows);
-        // the rows in view are the old snapshot's: until the next layout
-        // picks them again a hit finds nothing and a paint draws nothing,
-        // and no cursor of the old shape is ever followed
-        self.view.cursor = None;
-        self.view.end = 0;
+        // `view.cursor` is of the old shape now, and only a layout reads
+        // it after picking it again; input and paint use the presented
+        // table, which holds what the reader saw
         self.resume_sweep(sweep_row, changes);
         self.fix_anchor(before, changes, scroll_before);
         self.touch();
