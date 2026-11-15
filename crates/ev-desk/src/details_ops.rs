@@ -9,13 +9,29 @@ use ev_ui::Ui;
 
 use crate::app::Desk;
 use crate::chrome::details::{Field, GoalAct, Out};
-use crate::wiring::Mail;
+use crate::wiring::{Mail, Remember};
 
 /// A save that was sent and has not come back.
 pub(crate) struct Save {
     pub key: SessionKey,
     pub request: RequestId,
     pub field: Field,
+    /// The editor that sent it; 0 for a reset, which has none.
+    pub generation: u64,
+    /// The text that was sent.
+    pub sent: String,
+}
+
+/// What a person recognizes a save by: the start of its text.
+fn quoted(text: &str) -> String {
+    const SHOWN: usize = 40;
+    let head: String = text.chars().take(SHOWN).collect();
+    let more = if text.chars().count() > SHOWN {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    format!("\u{201c}{head}{more}\u{201d}")
 }
 
 impl Desk {
@@ -31,8 +47,8 @@ impl Desk {
                 inbox.push(Mail::Journal(answer), &waker);
             });
         }
-        if let Some((field, text)) = out.save.take() {
-            self.save_field(key, field, text);
+        if let Some((field, text, generation)) = out.save.take() {
+            self.save_field(key, field, text, generation);
         }
         if let Some(act) = out.goal.take() {
             let goal = match act {
@@ -56,21 +72,21 @@ impl Desk {
 
     /// Sends the text of an editor: a title or description to the
     /// server's metadata, a goal's new objective, or a fact for memory.
-    fn save_field(&mut self, key: &SessionKey, field: Field, text: String) {
+    fn save_field(&mut self, key: &SessionKey, field: Field, text: String, generation: u64) {
         let hub = self.wiring.hub();
         let command = match field {
             Field::Title => Command::SetMeta {
-                title: Some(text),
+                title: Some(text.clone()),
                 description: None,
                 expect_title: None,
             },
             Field::Description => Command::SetMeta {
                 title: None,
-                description: Some(text),
+                description: Some(text.clone()),
                 expect_title: None,
             },
             Field::Goal => Command::Goal(GoalCommand::Edit {
-                objective: text,
+                objective: text.clone(),
                 budget: 0,
             }),
             Field::Remember => {
@@ -81,11 +97,17 @@ impl Desk {
                     pinned: false,
                 };
                 let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-                let reply = key.clone();
+                let reply = Remember {
+                    key: key.clone(),
+                    generation,
+                    sent: draft.text.clone(),
+                };
                 hub.add_fact(&key.machine, draft, move |answer| {
                     let answer = answer.map(drop).map_err(|e| e.to_string());
                     inbox.push(Mail::Remembered(reply, answer), &waker);
                 });
+                // "Saving" shows on the next frame
+                self.again = true;
                 return;
             }
         };
@@ -94,30 +116,49 @@ impl Desk {
             key: key.clone(),
             request,
             field,
+            generation,
+            sent: text,
         });
         self.again = true;
     }
 
-    /// The store's answer to a fact the reader asked to remember.
-    pub(crate) fn remembered(&mut self, key: &SessionKey, answer: Result<(), String>) {
+    /// The store's answer to a fact the reader asked to remember. It acts
+    /// on the editor that sent it and on no other: a later editor holds
+    /// text the answer knows nothing about. In the same editor, an
+    /// accepted fact closes it only when the text is still what was sent.
+    pub(crate) fn remembered(&mut self, asked: &Remember, answer: Result<(), String>) {
+        let Remember {
+            key,
+            generation,
+            sent,
+        } = asked;
+        let generation = *generation;
         let edit = self
             .details
             .get_mut(key)
-            .and_then(|d| d.edit.as_mut())
-            .filter(|e| e.field == Field::Remember);
-        match (answer, edit) {
-            (Ok(()), Some(_)) => {
-                if let Some(d) = self.details.get_mut(key) {
-                    d.edit = None;
+            .and_then(|d| d.edit.open.as_mut())
+            .filter(|e| e.field == Field::Remember && e.generation == generation);
+        let told = match (answer, edit) {
+            (Ok(()), Some(edit)) => {
+                if edit.state.text().trim() == sent {
+                    if let Some(d) = self.details.get_mut(key) {
+                        d.edit.open = None;
+                    }
+                } else {
+                    edit.saving = false;
                 }
-                self.notify("Remembered for this session".to_owned());
+                "Remembered for this session".to_owned()
             }
-            (Ok(()), None) => self.notify("Remembered for this session".to_owned()),
+            (Ok(()), None) => "Remembered for this session".to_owned(),
             (Err(why), Some(edit)) => {
                 edit.saving = false;
                 edit.error = Some(format!("Could not remember: {why}"));
+                String::new()
             }
-            (Err(why), None) => self.notify(format!("Could not remember: {why}")),
+            (Err(why), None) => format!("Could not remember {}: {why}", quoted(sent)),
+        };
+        if !told.is_empty() {
+            self.notify(told);
         }
         self.again = true;
     }
@@ -175,32 +216,49 @@ impl Desk {
         let hub = self.wiring.hub();
         let requests = Arc::clone(&self.requests);
         let details = &mut self.details;
+        let mut told = Vec::new();
         self.details_saves.retain(|save| {
             let fate = requests.fate(&save.key, save.request);
+            if fate == Fate::Waiting {
+                return true;
+            }
+            // only the editor that sent the save hears of it: a newer one
+            // holds text this answer knows nothing about
             let edit = details
                 .get_mut(&save.key)
-                .and_then(|d| d.edit.as_mut())
-                .filter(|e| e.field == save.field);
-            match fate {
-                Fate::Waiting => return true,
-                Fate::Accepted => {
-                    if edit.is_some()
-                        && let Some(d) = details.get_mut(&save.key)
-                    {
-                        d.edit = None;
-                    }
-                }
-                Fate::Failed(error) => {
-                    if let Some(edit) = edit {
+                .and_then(|d| d.edit.open.as_mut())
+                .filter(|e| e.field == save.field && e.generation == save.generation);
+            match (fate, edit) {
+                (Fate::Waiting, _) => return true,
+                (Fate::Accepted, Some(edit)) => {
+                    if edit.state.text().trim() == save.sent {
+                        if let Some(d) = details.get_mut(&save.key) {
+                            d.edit.open = None;
+                        }
+                    } else {
                         edit.saving = false;
-                        edit.error = Some(format!("Could not save: {error}"));
                     }
                 }
-                Fate::Unknown => return false,
+                (Fate::Accepted, None) => {}
+                (Fate::Failed(error), Some(edit)) => {
+                    edit.saving = false;
+                    edit.error = Some(format!("Could not save: {error}"));
+                }
+                (Fate::Failed(error), None) if save.generation == 0 => {
+                    told.push(format!("Could not save: {error}"));
+                }
+                (Fate::Failed(error), None) => {
+                    told.push(format!("Could not save {}: {error}", quoted(&save.sent)));
+                }
+                // not told yet
+                (Fate::Unknown, _) => return false,
             }
             hub.acknowledge(&save.key, save.request);
             false
         });
+        for line in told {
+            self.notify(line);
+        }
         self.again = true;
     }
 

@@ -49,6 +49,10 @@ pub enum GoalAct {
 /// The editor in the panel.
 pub struct Edit {
     pub field: Field,
+    /// Which opening of an editor this is, from 1: a save carries it, so
+    /// that the answer to a save of an editor that was closed does not
+    /// act on the editor that replaced it. 0 is no editor.
+    pub generation: u64,
     pub state: TextFieldState,
     /// The save was sent and has not come back.
     pub saving: bool,
@@ -63,8 +67,9 @@ pub struct Out {
     pub copy: Option<String>,
     /// The id was clicked: show where the journal is.
     pub journal: bool,
-    /// A field's new text to save (`""` resets it to automatic).
-    pub save: Option<(Field, String)>,
+    /// A field's new text to save (`""` resets it to automatic) and the
+    /// generation of the editor that asked, 0 for a reset.
+    pub save: Option<(Field, String, u64)>,
     /// A change of the goal.
     pub goal: Option<GoalAct>,
     /// "Inspect loaded context and prompt" was chosen.
@@ -78,10 +83,39 @@ pub struct Out {
     pub marks: Option<(usize, Id)>,
 }
 
+/// The editor in the panel, if one is open, and how many were opened.
+#[derive(Default)]
+pub struct Editor {
+    pub open: Option<Edit>,
+    opened: u64,
+}
+
+impl Editor {
+    /// Opens the editor of `field` on `text`, in place of any open one.
+    pub(super) fn start(&mut self, field: Field, text: &str) {
+        self.opened += 1;
+        let mut state = TextFieldState::new();
+        state.set_text(text);
+        self.open = Some(Edit {
+            field,
+            generation: self.opened,
+            state,
+            saving: false,
+            error: None,
+            focus: true,
+        });
+    }
+
+    /// Whether the editor of `field` is open.
+    pub(super) fn is(&self, field: Field) -> bool {
+        self.open.as_ref().is_some_and(|e| e.field == field)
+    }
+}
+
 /// The state of the tab for one session, kept in memory only.
 #[derive(Default)]
 pub struct Details {
-    pub edit: Option<Edit>,
+    pub edit: Editor,
     texts: Texts,
     sections: super::sections::State,
     /// The directory listing's `cwd` of the session, and the listing it
@@ -93,7 +127,7 @@ impl Details {
     /// What the tab's layout depends on besides the snapshot.
     fn shape(&self) -> (Option<Field>, usize, bool) {
         (
-            self.edit.as_ref().map(|e| e.field),
+            self.edit.open.as_ref().map(|e| e.field),
             self.sections.closed.len(),
             self.sections.all_memory(),
         )
@@ -507,11 +541,7 @@ fn overview(
 
 /// The title, which a click turns into its editor, and its origin.
 fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, out: &mut Out) {
-    let editing = details
-        .edit
-        .as_ref()
-        .is_some_and(|edit| edit.field == Field::Title);
-    if editing {
+    if details.edit.is(Field::Title) {
         edit_box(ui, look, &mut details.edit, "Name this session", out);
         return;
     }
@@ -531,7 +561,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
             })
             .clicked();
         if clicked {
-            start_edit(&mut details.edit, Field::Title, title);
+            details.edit.start(Field::Title, title);
         }
     });
     let inset = Style::row()
@@ -579,21 +609,8 @@ pub(super) fn origin(
             )
             .clicked();
         if reset {
-            out.save = Some((field, String::new()));
+            out.save = Some((field, String::new(), 0));
         }
-    });
-}
-
-/// Opens the editor of `field` on `text`.
-pub(super) fn start_edit(slot: &mut Option<Edit>, field: Field, text: &str) {
-    let mut state = TextFieldState::new();
-    state.set_text(text);
-    *slot = Some(Edit {
-        field,
-        state,
-        saving: false,
-        error: None,
-        focus: true,
     });
 }
 
@@ -602,11 +619,11 @@ pub(super) fn start_edit(slot: &mut Option<Edit>, field: Field, text: &str) {
 pub(super) fn edit_box(
     ui: &mut Ui,
     look: &Look,
-    slot: &mut Option<Edit>,
+    editor: &mut Editor,
     placeholder: &str,
     out: &mut Out,
 ) {
-    let Some(edit) = slot.as_mut() else {
+    let Some(edit) = editor.open.as_mut() else {
         return;
     };
     let theme = ui.theme();
@@ -660,9 +677,13 @@ pub(super) fn edit_box(
         Some(true) => {
             edit.saving = true;
             edit.error = None;
-            out.save = Some((edit.field, edit.state.text().trim().to_owned()));
+            out.save = Some((
+                edit.field,
+                edit.state.text().trim().to_owned(),
+                edit.generation,
+            ));
         }
-        Some(false) => *slot = None,
+        Some(false) => editor.open = None,
         None => {}
     }
 }
