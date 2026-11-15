@@ -108,6 +108,8 @@ pub(crate) struct Core {
     pub guides: Option<crate::guides::Guides>,
     /// A window size the application asked for this frame.
     pub resize: Option<(f32, f32)>,
+    /// The menus the application asked for this frame.
+    pub menus: Option<Vec<ev_host::Menu>>,
     /// The timing of the frame being built.
     pub frame_time: FrameTime,
     /// Ids that were declared twice under one parent this frame.
@@ -144,6 +146,7 @@ impl Core {
             capture: None,
             guides: None,
             resize: None,
+            menus: None,
             frame_time: FrameTime::new(Time::default(), Time::default(), 0),
             duplicate_ids: 0,
             nodes_cached: 0,

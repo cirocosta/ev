@@ -877,6 +877,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         {
             w.set_size(width, height);
         }
+        if let Some(menus) = core.menus.take() {
+            host.set_menus(&menus);
+        }
         let wake_at = [core.wake_at.take(), paint_at].into_iter().flatten().min();
         let override_cursor = core.cursor.take();
         let published = core.text_input.take();

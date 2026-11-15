@@ -419,6 +419,13 @@ impl Ui<'_> {
         self.core.resize = Some((width, height));
     }
 
+    /// Replaces the host's menus after this frame: for an application
+    /// whose menu keys changed while it ran, since a key equivalent that
+    /// the menu still holds runs before the application sees the key.
+    pub fn set_menus(&mut self, menus: Vec<ev_host::Menu>) {
+        self.core.menus = Some(menus);
+    }
+
     /// Replaces the palette for this frame and the ones after: a theme
     /// switch. Paints are palette indices, so no chunk is rebuilt.
     pub fn set_palette(&mut self, palette: ev_draw::color::Palette) {
