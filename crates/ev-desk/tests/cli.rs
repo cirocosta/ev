@@ -47,6 +47,23 @@ impl Scratch {
         command.output().expect("run ev-view")
     }
 
+    /// The viewer as `ev view` and the bundle launcher start it: the
+    /// scratch environment plus the variables `ev` adds (`EV_BIN`, the
+    /// `EV_VIEW_EXEC` of an exec launch, `EV_LOGIN_PATH`, a `PATH`).
+    fn run_as_launched(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ev-view"));
+        command
+            .args(args)
+            .env_clear()
+            .envs(self.vars())
+            .env("EV_BIN", "/nonexistent/ev")
+            .env("EV_VIEW_EXEC", "1")
+            .env("EV_LOGIN_PATH", "0")
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null());
+        command.output().expect("run ev-view")
+    }
+
     fn identity(&self) -> Identity {
         let map: HashMap<OsString, OsString> = self
             .vars()
@@ -185,4 +202,117 @@ fn perf_registers_the_live_slot_case() {
         listed.lines().any(|name| name == "live.slot.load"),
         "{listed:?}"
     );
+}
+
+/// The forms `ev view` forwards, each as the viewer is started by `ev
+/// view` (with `EV_VIEW_EXEC`, `EV_BIN`, `EV_LOGIN_PATH` and a `PATH`
+/// set): a window form hands its request to the owner and exits 0.
+#[test]
+fn every_window_form_is_accepted_with_the_environment_ev_adds() {
+    let scratch = Scratch::new();
+    let Role::Owner(mut owner) = Instance::acquire(&scratch.identity()).expect("acquire") else {
+        panic!("expected to own the instance");
+    };
+    let requests = owner.requests().expect("requests");
+    let id = "0123456789abcdef0123456789abcdef";
+    for args in [
+        vec![],
+        vec!["settings"],
+        vec!["open", "abc"],
+        vec!["open", id],
+        vec!["open", "--local", id],
+    ] {
+        let output = scratch.run_as_launched(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+        requests
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("{args:?}: no request reached the owner"));
+    }
+}
+
+#[test]
+fn sessions_and_dump_run_without_a_window_under_the_launch_environment() {
+    let scratch = Scratch::new();
+    let journal = fixture("shell.jsonl");
+    let journal = journal.to_str().expect("utf-8 path");
+    // dump FILE, with --full before or after, and `--` before the file
+    for args in [
+        vec!["dump", journal],
+        vec!["dump", "--full", journal],
+        vec!["dump", journal, "--full"],
+        vec!["dump", "--full", "--", journal],
+    ] {
+        let output = scratch.run_as_launched(&args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+        assert!(!output.stdout.is_empty(), "{args:?}");
+    }
+    // the commands that need the server say so and exit 1; no window opens
+    for args in [
+        vec!["sessions"],
+        vec!["dump", "--live", "abc"],
+        vec!["dump", "--full", "--live", "abc"],
+        vec!["dump", "abc", "--live"],
+        vec!["dump", "--live", "--", "abc"],
+    ] {
+        let output = scratch.run_as_launched(&args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            text(&output.stderr).starts_with("ev-view: local ev server: "),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn forms_the_cli_never_forwards_are_usage_errors_before_any_window() {
+    let scratch = Scratch::new();
+    let id = "0123456789abcdef0123456789abcdef";
+    for args in [
+        vec!["open"],
+        vec!["open", "--local", "abc"],
+        vec!["open", "--local"],
+        vec!["open", "-x"],
+        vec!["settings", "extra"],
+        vec!["sessions", "extra"],
+        vec!["showcase", "--sessions", "x"],
+        vec!["showcase", "--screenshot", "/tmp/x"],
+        // `ev view --exec` strips --exec itself; the viewer never sees it
+        vec!["--exec"],
+        vec!["/some/dir"],
+        vec!["open", "--local", id, "extra"],
+    ] {
+        let output = scratch.run_as_launched(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            text(&output.stderr).starts_with("usage: ev-view"),
+            "{args:?}"
+        );
+    }
+}
+
+/// The two commands whose windows are not built answer, never hang or
+/// panic: the message says what is missing.
+#[test]
+fn commands_whose_window_is_not_built_exit_2_with_a_message() {
+    let scratch = Scratch::new();
+    for command in ["sound-test", "dictation-preview"] {
+        let output = scratch.run(&[command]);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        assert!(
+            text(&output.stderr).starts_with("ev-view: the window is not built yet"),
+            "{command}: {}",
+            text(&output.stderr)
+        );
+    }
 }
