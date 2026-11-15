@@ -271,6 +271,91 @@ fn a_click_reports_the_row_the_hit_and_the_local_point() {
     assert!(!click.double);
 }
 
+/// A list of rows with ids from `first`.
+fn list(first: u64, n: u64) -> List {
+    List(Arc::new((first..first + n).map(R).collect()))
+}
+
+#[test]
+fn removing_the_hovered_rows_between_frames_leaves_no_stale_hit() {
+    let mut env = inline_env(1000);
+    env.rig.send(pointer_move(50.0, 100.0));
+    env.rig.settle();
+    assert_eq!(env.view.borrow().hover().map(|h| h.id), Some(3));
+    // the snapshot loses every row before the next frame
+    env.view.borrow_mut().surface_mut().set_rows(
+        list(1, 0),
+        &[Change {
+            old: 0..1000,
+            new: 0..0,
+        }],
+    );
+    // until a layout picks rows again, nothing is under any point
+    assert!(
+        env.view
+            .borrow()
+            .surface()
+            .hit(ev_draw::geom::Point::new(50.0, 100.0))
+            .is_none()
+    );
+    env.seen.borrow_mut().clear();
+    // a hover and a click arrive in the frame that follows
+    env.rig.send(pointer_move(55.0, 100.0));
+    env.rig.send(pointer_down(55.0, 100.0));
+    env.rig.send(pointer_up(55.0, 100.0));
+    env.rig.settle();
+    assert!(env.seen.borrow().iter().all(|r| r.click.is_none()));
+    assert!(env.view.borrow().hover().is_none());
+    assert!(
+        env.view
+            .borrow()
+            .layout()
+            .is_some_and(|l| l.rows_in_view.is_empty())
+    );
+}
+
+#[test]
+fn replacing_the_hovered_rows_between_frames_hovers_the_new_ones_after_layout() {
+    let mut env = inline_env(1000);
+    env.rig.send(pointer_move(50.0, 100.0));
+    env.rig.settle();
+    assert_eq!(env.view.borrow().hover().map(|h| h.id), Some(3));
+    // every row is replaced by another before the next frame
+    env.view.borrow_mut().surface_mut().set_rows(
+        list(5001, 1000),
+        &[Change {
+            old: 0..1000,
+            new: 0..1000,
+        }],
+    );
+    // the anchor row is gone too: the app puts the view back at the top
+    env.view.borrow_mut().surface_mut().scroll_to_top();
+    assert!(
+        env.view
+            .borrow()
+            .surface()
+            .hit(ev_draw::geom::Point::new(50.0, 100.0))
+            .is_none(),
+        "not the old row 3"
+    );
+    env.rig.send(pointer_move(55.0, 100.0));
+    env.rig.settle();
+    // the view re-resolved the hover against the new rows, after layout
+    let hover = env.view.borrow().hover().cloned();
+    assert_eq!(hover.map(|h| h.id), Some(5003));
+    env.seen.borrow_mut().clear();
+    env.rig.send(pointer_down(55.0, 100.0));
+    env.rig.send(pointer_up(55.0, 100.0));
+    env.rig.settle();
+    let click = env
+        .seen
+        .borrow()
+        .iter()
+        .find_map(|r| r.click.clone())
+        .expect("a click on the new row");
+    assert_eq!(click.hit.id, 5003);
+}
+
 fn cursor(env: &Env) -> Cursor {
     let script = &env.rig.script;
     script.window(env.rig.window).expect("window").cursor()

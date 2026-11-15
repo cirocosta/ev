@@ -304,6 +304,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         self.removed = removed;
         self.rows = Some(rows);
+        // the rows in view are the old snapshot's: until the next layout
+        // picks them again a hit finds nothing and a paint draws nothing,
+        // and no cursor of the old shape is ever followed
+        self.view.cursor = None;
+        self.view.end = 0;
         self.sweep.restart();
         self.fix_anchor(before, changes, scroll_before);
         self.touch();
