@@ -76,9 +76,13 @@ fn the_switches_are_written_with_every_unknown_field_kept() {
     assert!(!rig.desk().settings_dirty());
     // Save changes does nothing while nothing changed
     let before = rig.desk().settings_consumed();
+    let bytes = std::fs::read(&w.settings).expect("read");
     rig.click_label("Save changes");
-    rig.pump();
+    // a save that did start answers from a thread: wait until no worker
+    // holds anything, then look at what the file says
+    rig.settle("no worker holds a write", |d| !d.settings_busy());
     assert_eq!(rig.desk().settings_consumed(), before);
+    assert_eq!(std::fs::read(&w.settings).expect("read"), bytes);
     rig.click_label("Notification sounds switch");
     rig.click_label("System-wide dictation switch");
     assert!(rig.desk().settings_dirty());

@@ -145,13 +145,15 @@ fn a_key_another_command_holds_is_refused_in_the_old_words() {
     );
     let before = rig.desk().settings_consumed();
     rig.click_label("Save");
-    rig.pump();
+    // a write that did start answers from a thread: wait until no worker
+    // holds anything, then look at the file
+    rig.settle("no worker holds a write", |d| !d.settings_busy());
     assert_eq!(
         rig.desk().settings_consumed(),
         before,
-        "nothing was written"
+        "no write was asked for"
     );
-    assert!(!w.shortcuts.exists());
+    assert!(!w.shortcuts.exists(), "nothing was written");
     // the rules of the catalog speak too
     rig.click_label("Cancel");
     rig.click_label("Record Open Settings");
