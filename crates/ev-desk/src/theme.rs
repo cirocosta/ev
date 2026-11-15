@@ -52,6 +52,9 @@ pub mod slots {
     pub const CODE_TEXT: u8 = 33;
     /// The fill of a diff's hunk header: the muted ink at 4 percent.
     pub const HUNK: u8 = 34;
+    /// The hairline of the jump-to-latest button: the muted ink at 18
+    /// percent.
+    pub const JUMP_EDGE: u8 = 35;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -103,7 +106,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 12] {
+fn more(dark: bool) -> [(u8, u32); 13] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -118,6 +121,7 @@ fn more(dark: bool) -> [(u8, u32); 12] {
             (slots::CODE_TINT, 0xe8e6_e112),
             (slots::CODE_TEXT, 0xe2dd_d0ff),
             (slots::HUNK, 0x9d99_900a),
+            (slots::JUMP_EDGE, 0x9d99_902e),
         ]
     } else {
         [
@@ -133,6 +137,7 @@ fn more(dark: bool) -> [(u8, u32); 12] {
             (slots::CODE_TINT, 0x2a29_2612),
             (slots::CODE_TEXT, 0x3634_30ff),
             (slots::HUNK, 0x726f_680a),
+            (slots::JUMP_EDGE, 0x726f_682e),
         ]
     }
 }

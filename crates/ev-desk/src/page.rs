@@ -35,6 +35,64 @@ use crate::chrome::{empty, inspector, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::theme::{size, slots};
 
+/// The jump-to-latest button's side, and how far above the feed's end it
+/// floats.
+const JUMP_SIZE: f32 = 28.0;
+const JUMP_LIFT: f32 = 12.0;
+/// How far the chevron glyph is lifted to center in the button.
+const JUMP_GLYPH_LIFT: f32 = 10.0;
+
+/// The old viewer's "jump to latest": a 28 point square with 6 point
+/// corners and a hairline, 12 points above the feed's end, at the right
+/// edge of the reading column. Returns whether it was clicked.
+fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, small: ev_draw::text::TextStyle) -> bool {
+    let (left, width) = crate::feed::paint::column(area.w);
+    let corner = Float::Inside {
+        id: Id::new("feed"),
+        x: Align::End,
+        y: Align::End,
+        offset: Point::new(-(area.w - left - width), -JUMP_LIFT),
+    };
+    // the whole square is the button; the glyph sits low in its line, so
+    // its padding lifts it
+    let button = Style::row()
+        .size(Sizing::Fixed(JUMP_SIZE), Sizing::Fixed(JUMP_SIZE))
+        .padding(Edges {
+            bottom: JUMP_GLYPH_LIFT,
+            ..Edges::default()
+        })
+        .radius(6.0)
+        .fill(Paint::indexed(ev_ui::slot::BACKGROUND))
+        .border(1.0, Paint::indexed(slots::JUMP_EDGE))
+        .align(Align::Center, Align::Center);
+    let ink = ev_draw::text::TextStyle {
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
+        size: 14.0,
+        line_height: 14.0,
+        ..small
+    };
+    let mut clicked = false;
+    ui.floating_clipped(
+        Id::new("jump"),
+        corner,
+        Id::new("feed"),
+        &Style::row(),
+        |ui| {
+            let r = ui.clickable(
+                Id::new("go"),
+                Role::Button,
+                "Jump to latest",
+                &button,
+                |ui, _| {
+                    ui.label(Id::new("l"), "\u{2304}", &ink, false);
+                },
+            );
+            clicked = r.clicked();
+        },
+    );
+    clicked
+}
+
 /// What the toolbar shows, built from the window's fields in place so the
 /// borrow is of those fields alone.
 macro_rules! facts {
@@ -325,8 +383,6 @@ impl Desk {
     fn feed_page(&mut self, ui: &mut Ui) {
         let (mut click, mut jump, mut copy) = (None, false, None);
         let mut keys = FeedKeys::default();
-        let accent = ui.theme().accent;
-        let body = ui.theme().body;
         let focus_feed = std::mem::take(&mut self.focus_feed);
         if let Some(tab) = self.tabs.active_tab_mut() {
             let below = tab.data.end_below();
@@ -375,32 +431,8 @@ impl Desk {
                         .filter(|row| row.id.0 == hover.id)
                         .map(|row| row_text(&row.body));
                 }
-                if below {
-                    let corner = Float::Inside {
-                        id: Id::new("feed"),
-                        x: Align::End,
-                        y: Align::End,
-                        offset: Point::new(-20.0, -20.0),
-                    };
-                    let pill = Style::row()
-                        .padding(Edges::xy(14.0, 8.0))
-                        .radius(16.0)
-                        .fill(accent)
-                        .align(Align::Center, Align::Center);
-                    ui.floating_clipped(Id::new("jump"), corner, Id::new("feed"), &pill, |ui| {
-                        let on_accent = ev_draw::text::TextStyle {
-                            paint: Paint::indexed(slots::ON_ACCENT),
-                            ..body
-                        };
-                        let r = ui.clickable(
-                            Id::new("go"),
-                            Role::Button,
-                            "Jump to latest",
-                            &Style::row(),
-                            |ui, _| ui.label(Id::new("l"), "Jump to latest", &on_accent, false),
-                        );
-                        jump = r.clicked();
-                    });
+                if below && let Some(area) = ui.rect(Id::new("feed")) {
+                    jump = jump_to_latest(ui, area, self.styles.small);
                 }
             });
         }
