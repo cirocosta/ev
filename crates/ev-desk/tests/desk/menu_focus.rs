@@ -1,7 +1,7 @@
 //! A menu item and Settings' navigation show the keyboard as the
 //! `fill_2` row, not as a ring.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::theme::role;

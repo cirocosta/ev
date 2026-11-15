@@ -1,7 +1,7 @@
 //! The editor's find bar: Prev, Next and Close are 28 tall, with a fill
 //! for the first two and none for Close at rest.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 use ev_host::code;

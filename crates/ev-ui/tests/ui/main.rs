@@ -32,6 +32,7 @@ mod paint;
 mod paste_image;
 mod pointer_events;
 mod retention;
+mod row_focus;
 mod scheduling;
 mod surface_above;
 mod surface_anchor;

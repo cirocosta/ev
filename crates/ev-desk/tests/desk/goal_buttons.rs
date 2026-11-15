@@ -1,6 +1,6 @@
 //! Details' goal actions are the button component: 28 tall, Ghost.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 
@@ -12,12 +12,13 @@ fn the_goal_actions_are_28_tall_ghost_buttons() {
         r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer"}}"#
     );
     let mut rig = Rig::with_journal(&journal);
+    rig.desk().show_details();
     rig.nudge();
     for label in ["Pause", "Edit", "Clear"] {
         let geometry = rig.script.handler().geometry();
         let mut found = (0..geometry.len())
             .filter_map(|i| geometry.node(i))
-            .filter(|n| n.label() == label && n.rect().x >= 900.0)
+            .filter(|n| n.label() == label && n.rect().x >= 272.0 && n.rect().y >= 80.0)
             .map(|n| n.rect());
         let Some(rect) = found.next() else {
             panic!("the {label} button");

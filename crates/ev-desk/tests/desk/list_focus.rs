@@ -1,7 +1,7 @@
 //! Lists show the keyboard as a fill (`fill_2`), never as a ring: the
 //! sidebar's session list and the palette. Read back from the draw list.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::theme::role;

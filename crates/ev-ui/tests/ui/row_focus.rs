@@ -1,7 +1,7 @@
 //! A list or menu item that has the keyboard shows a fill, never a ring,
 //! when the theme rings keyboard focus only; a pointer press clears it.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::events::{key_down, key_up, pointer_down, pointer_move, pointer_up};

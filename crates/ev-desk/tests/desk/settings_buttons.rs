@@ -2,7 +2,7 @@
 //! colors: a row's Record, Clear and Reset are ghost buttons, and an ON
 //! switch is the ink, not amber.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::Files;

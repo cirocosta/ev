@@ -2,7 +2,7 @@
 //! takes its fill from a role, a button is 28 tall, and a ring shows for
 //! the keyboard only.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, journal_titled};
 use ev_desk::chrome::controls::{Kind, Look, State, look};
@@ -278,13 +278,23 @@ fn the_composer_edge_steps_from_line_strong_to_text_2_when_it_has_focus() {
         .find(|l| rig.rect_of(l).is_some())
         .expect("the composer's field");
     let at = node(&rig, label);
+    // a session opens with the keyboard in its box: the focused edge, no ring
+    assert!(edges(&rig, focused).iter().any(|w| near(*w, 1.5)), "focus");
+    assert!(rings(&rig).is_empty(), "and no ring");
+    // a click on the feed takes the keyboard away: the resting edge
+    rig.click(at.x + at.w / 2.0, at.y - 200.0);
+    rig.pump();
     assert!(edges(&rig, resting).iter().any(|w| near(*w, 1.0)), "rest");
     assert!(
         edges(&rig, focused).is_empty(),
-        "no focused edge before a click"
+        "no focused edge once the keyboard left"
     );
+    // a click in the box gives it back
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
     rig.pump();
-    assert!(edges(&rig, focused).iter().any(|w| near(*w, 1.5)), "focus");
+    assert!(
+        edges(&rig, focused).iter().any(|w| near(*w, 1.5)),
+        "focus again"
+    );
     assert!(rings(&rig).is_empty(), "and no ring");
 }

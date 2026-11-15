@@ -1,7 +1,7 @@
 //! Text that is the only place an instruction appears reads in the
 //! second ink (4.5:1), not the faint one: the placeholders of the fields.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::theme::role;
