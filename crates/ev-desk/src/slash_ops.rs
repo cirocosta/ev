@@ -60,11 +60,12 @@ fn change_planning(
     hub: &ev_live::Hub,
     key: &ev_live::SessionKey,
     busy: Option<&str>,
+    saving: bool,
     enabled: bool,
 ) {
     if let Some(why) = busy {
         composer.say(why);
-    } else if composer.sending() {
+    } else if composer.sending() || saving {
         composer.say("Wait for pending saves and messages before changing Plan mode");
     } else {
         composer.claim_if_needed(hub, key);
@@ -116,6 +117,7 @@ impl Desk {
     /// for the open session.
     pub(crate) fn run_slash(&mut self, command: Command, value: Option<String>) {
         let send_key = self.keys.key_of("composer.send");
+        let saving = self.file_tabs().any_saving();
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
@@ -187,9 +189,11 @@ impl Desk {
                 }
                 (Command::Plan, value) => match value.as_deref().map(str::trim) {
                     None | Some("" | "on") => {
-                        change_planning(composer, hub, &key, busy.as_deref(), true);
+                        change_planning(composer, hub, &key, busy.as_deref(), saving, true);
                     }
-                    Some("off") => change_planning(composer, hub, &key, busy.as_deref(), false),
+                    Some("off") => {
+                        change_planning(composer, hub, &key, busy.as_deref(), saving, false);
+                    }
                     Some(_) => composer.say(USAGE),
                 },
                 (Command::Model, Some(model)) => {

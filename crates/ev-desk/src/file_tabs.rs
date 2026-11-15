@@ -87,6 +87,11 @@ impl FileTab {
 }
 
 impl Views {
+    /// Whether a save is out: its outcome is not known yet.
+    pub fn any_file_saving(&self) -> bool {
+        self.file_iter().any(|tab| tab.host.saving())
+    }
+
     /// The first file that quitting would lose: it has unsaved edits, or
     /// a save is out whose outcome is not known.
     pub fn first_blocking_file(&self) -> Option<u64> {
