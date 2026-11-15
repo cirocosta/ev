@@ -78,7 +78,10 @@ fn a_call_the_effect_does_not_name_shows_its_hint_too() {
 }
 
 #[test]
-fn model_gap_a_long_one_line_command_reaches_the_rows_cut_at_96_characters() {
+fn a_long_one_line_command_reaches_the_strip_whole() {
+    // the data plane keeps the whole command of a call that waits for a
+    // decision (it used to cut the hint at 96 characters), so the strip
+    // shows what the reader is asked to allow, not a cut of it
     let command = "x".repeat(300);
     let mut rig = asking_with(
         "shell",
@@ -91,14 +94,7 @@ fn model_gap_a_long_one_line_command_reaches_the_rows_cut_at_96_characters() {
         .expect("feed")
         .approval_call()
         .expect("the call");
-    // the Tool row's hint is cut, and the full command (an Output row of
-    // kind Command) only exists for a command of several lines and once
-    // the call has a result: the strip can show what the rows have
-    assert!(
-        call.text.ends_with('\u{2026}') && call.text.chars().count() <= 97,
-        "{}",
-        call.text
-    );
+    assert_eq!(call.text.chars().count(), 300, "{}", call.text);
 }
 
 #[test]

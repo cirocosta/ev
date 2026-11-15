@@ -9,7 +9,7 @@ use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_host::{Key, Modifiers, code};
-use ev_live::{Command, SessionKey};
+use ev_live::{Command, SessionKey, SubmitMode};
 use ev_protocol::Reply;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -53,7 +53,7 @@ fn enter_sends_the_message_with_a_fresh_input_id_and_the_field_clears_when_it_is
     let (mut rig, bus) = Rig::with_bus(&calm_session());
     type_and_send(&mut rig, "hello there");
     settle_sent(&mut rig, &bus, 1);
-    let Command::Submit { text, id } = bus.sent().remove(0) else {
+    let Command::Submit { text, id, .. } = bus.sent().remove(0) else {
         panic!("a submit");
     };
     assert_eq!(text, "hello there");
@@ -104,7 +104,10 @@ fn a_failed_send_keeps_the_draft_says_why_and_the_retry_reuses_the_input_id() {
     // the same text again: the same id, and now it is accepted
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit { id: second, text } = bus.sent().remove(1) else {
+    let Command::Submit {
+        id: second, text, ..
+    } = bus.sent().remove(1)
+    else {
         panic!("a submit");
     };
     assert_eq!((second, text.as_str()), (first, "important"));
@@ -137,8 +140,6 @@ fn a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues() {
     assert!(rig.center_of("Stop").is_some());
     type_and_send(&mut rig, "change course");
     settle_sent(&mut rig, &bus, 1);
-    // both modes are a submit today; the mode is decided in one function
-    // (`composer::command`) and tested there
     rig.settle("the first was accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
@@ -150,12 +151,52 @@ fn a_running_turn_shows_stop_and_enter_steers_and_cmd_enter_queues() {
     });
     rig.click_label("Stop");
     settle_sent(&mut rig, &bus, 3);
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[0], Command::Submit { text, mode, .. }
+            if text == "change course" && *mode == SubmitMode::Steer),
+        "Enter during a turn steers it: {:?}",
+        sent[0]
+    );
+    assert!(
+        matches!(&sent[1], Command::Submit { text, mode, .. }
+            if text == "later" && *mode == SubmitMode::Queue),
+        "Cmd-Enter queues for the next turn: {:?}",
+        sent[1]
+    );
     assert_eq!(
-        bus.sent()[2],
+        sent[2],
         Command::Interrupt {
             turn: String::new()
         }
     );
+}
+
+#[test]
+fn with_no_turn_running_enter_and_cmd_enter_both_start_a_turn() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    assert!(!rig.desk().feed().expect("feed").snapshot().running);
+    type_and_send(&mut rig, "one");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    rig.type_text("two");
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    settle_sent(&mut rig, &bus, 2);
+    // the data plane's queue mode is what starts a turn on an idle session
+    for command in bus.sent() {
+        assert!(
+            matches!(
+                command,
+                Command::Submit {
+                    mode: SubmitMode::Queue,
+                    ..
+                }
+            ),
+            "{command:?}"
+        );
+    }
 }
 
 #[test]
@@ -251,11 +292,18 @@ fn another_clients_control_asks_to_confirm_then_claims_and_sends() {
         desk.feed()
             .is_some_and(|f| f.composer.other_controller().is_some())
     });
-    assert!(rig.center_of("Control retained by terminal-1").is_some());
+    assert!(rig.center_of("Control retained by a terminal").is_some());
     type_and_send(&mut rig, "take it");
     // the first Enter only asks
     assert!(rig.desk().feed().expect("feed").composer.confirming());
     assert!(rig.center_of("Take control and send").is_some());
+    // the prompt names the controller as the product does, not by its id
+    assert!(
+        rig.center_of(
+            "A terminal controls this session. Press Enter again to take control and send."
+        )
+        .is_some()
+    );
     std::thread::sleep(std::time::Duration::from_millis(30));
     assert_eq!(bus.sent(), []);
     rig.enter(false);
@@ -289,7 +337,7 @@ fn the_take_control_button_claims_on_the_first_click_and_stop_claims_too() {
 #[test]
 fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
-    bus.refuse("not_controller");
+    bus.refuse_control("terminal-1");
     type_and_send(&mut rig, "mine");
     settle_sent(&mut rig, &bus, 1);
     rig.settle("the refusal shows", |desk| {
@@ -302,6 +350,11 @@ fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
     );
     assert_eq!(feed.composer.field.text(), "mine");
     assert!(feed.composer.confirming(), "the next Enter takes control");
+    // the refusal named the controller, and the prompt says who it is
+    assert_eq!(
+        feed.composer.takeover_prompt(),
+        "A terminal controls this session. Press Enter again to take control and send."
+    );
 }
 
 #[test]
@@ -440,9 +493,68 @@ fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
     };
     rig.enter(false);
     settle_sent(&mut rig, &bus, 2);
-    let Command::Submit { id: again, text } = bus.sent().remove(1) else {
+    let Command::Submit {
+        id: again, text, ..
+    } = bus.sent().remove(1)
+    else {
         panic!("a submit");
     };
     assert_eq!(text, "first more");
     assert_ne!(failed, again, "the payload changed, so the id did");
+}
+
+#[test]
+fn two_failed_commands_finishing_before_the_ui_looks_do_not_clear_the_draft() {
+    // the send fails with one error, a Stop clicked meanwhile fails with
+    // another; the session's last error is then the Stop's, and nothing
+    // waits. The composer reads only its own request's outcome.
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    bus.refuse("boom one");
+    bus.refuse("boom two");
+    type_and_send(&mut rig, "important");
+    rig.click_label("Stop");
+    // both commands finish while the window does not run a frame
+    bus.hold(false);
+    let started = std::time::Instant::now();
+    while bus.sent().len() < 2 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    rig.pump();
+    rig.settle("the failure shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(
+        feed.composer.error(),
+        Some("Could not send: boom one. Your message is back in the box."),
+        "the error is the send's, not the later command's"
+    );
+    assert_eq!(feed.composer.field.text(), "important", "the draft stays");
+    assert!(feed.composer.retry_id().is_some());
+    assert!(!feed.composer.sending());
+}
+
+#[test]
+fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
+    let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
+    bus.hold(true);
+    type_and_send(&mut rig, "go on");
+    rig.click_label("Stop");
+    // the send gets through; the stop stays pending
+    bus.stall_stops(true);
+    bus.hold(false);
+    rig.settle("the send was accepted while the stop waits", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    assert!(
+        matches!(bus.sent().as_slice(), [Command::Submit { .. }]),
+        "the stop has not been answered: {:?}",
+        bus.sent()
+    );
+    bus.stall_stops(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(matches!(bus.sent()[1], Command::Interrupt { .. }));
 }

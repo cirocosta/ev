@@ -41,6 +41,8 @@ tokio-util = "0.7"
 ev-server = { path = "../ev-server" }
 # private temp directories that clean up after a failed test.
 tempfile = "3"
+# the fake server of the data plane's tests, which the wire test shares.
+parking_lot = "0.12"
 # the terminal demo and its tests join the data plane to the toolkit.
 ev-draw.workspace = true
 ev-gauge.workspace = true

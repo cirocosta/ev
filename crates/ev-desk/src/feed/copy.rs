@@ -46,5 +46,12 @@ pub fn row_text(body: &RowBody) -> String {
         RowBody::TestCase(case) => case.name.to_string(),
         RowBody::Memory(memory) => memory.label.to_string(),
         RowBody::Setup(setup) => setup.cwd.to_string(),
+        RowBody::Originals(_) => "Original observations".to_owned(),
+        RowBody::Attachments(row) => row
+            .items
+            .iter()
+            .map(|item| item.name.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }

@@ -103,7 +103,6 @@ impl Desk {
 
     /// Carries out what the composer reported in a frame.
     pub fn composer_outcome(&mut self, out: &Outcome) {
-        let generation = self.requests_seen;
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
@@ -127,12 +126,12 @@ impl Desk {
                     composer::answer_in_words(composer, hub, &key, question);
                 }
                 None => {
-                    composer.submit(hub, &key, generation, (mode(queue), snap.closed));
+                    composer.submit(hub, &key, (mode(queue), snap.closed));
                 }
             }
         }
         if out.take_control {
-            composer.take_control_and_send(hub, &key, generation, mode(false));
+            composer.take_control_and_send(hub, &key, mode(false));
         }
         if let (Some(index), Some(question)) = (out.option, question) {
             composer::pick(composer, hub, &key, question, index);
@@ -157,12 +156,13 @@ impl Desk {
         match action {
             Some(Action::Stop) => {
                 composer.claim_if_needed(hub, &key);
-                hub.request(
+                let id = hub.request(
                     &key,
                     Cmd::Interrupt {
                         turn: String::new(),
                     },
                 );
+                composer.loose(id);
             }
             Some(Action::Approve) => {
                 composer.claim_if_needed(hub, &key);
