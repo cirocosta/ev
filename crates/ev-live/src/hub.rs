@@ -424,6 +424,27 @@ impl Hub {
         }
     }
 
+    /// Starts a session on `machine` as `create` says (a directory, or a
+    /// General session; model, effort and permissions empty take the
+    /// server's defaults) and calls `done` with its key, or with why the
+    /// server refused. It returns at once; `done` runs on a runtime thread
+    /// and must not block. Asking again with the same `create.id` answers
+    /// the same session, so a retry after an error that may have lost the
+    /// answer cannot start a second one. The session is not followed: the
+    /// caller opens it.
+    pub fn create_session(
+        &self,
+        machine: &str,
+        create: ev_client::Create,
+        done: impl FnOnce(Result<SessionKey, RequestError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        let machine: Arc<str> = machine.into();
+        self.inner.handle.spawn(async move {
+            done(inner.source.create_session(machine, create).await);
+        });
+    }
+
     /// The models and efforts the server of `machine` offers a session,
     /// for the composer's pickers. It returns at once; `done` runs on a
     /// runtime thread with the answer, or with why there is none (the

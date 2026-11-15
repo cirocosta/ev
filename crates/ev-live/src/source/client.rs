@@ -199,6 +199,18 @@ impl Source for ClientSource {
         Box::pin(requests::models(Arc::clone(&self.inner), machine))
     }
 
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: ev_client::Create,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        Box::pin(requests::create_session(
+            Arc::clone(&self.inner),
+            machine,
+            create,
+        ))
+    }
+
     fn refresh_label(
         &self,
         session: SessionKey,
