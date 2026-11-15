@@ -11,7 +11,7 @@ use common::events::key_char;
 use ev_host::Modifiers;
 use ev_ui::Ui;
 
-type Seen = Rc<RefCell<Vec<Option<Vec<u8>>>>>;
+type Seen = Rc<RefCell<Vec<Option<ev_host::ClipboardImage>>>>;
 
 fn rig(seen: &Seen) -> Rig {
     let seen = Rc::clone(seen);
@@ -21,7 +21,11 @@ fn rig(seen: &Seen) -> Rig {
 }
 
 fn images(seen: &Seen) -> Vec<Vec<u8>> {
-    seen.borrow().iter().flatten().cloned().collect()
+    seen.borrow()
+        .iter()
+        .flatten()
+        .map(ev_host::ClipboardImage::to_vec)
+        .collect()
 }
 
 #[test]

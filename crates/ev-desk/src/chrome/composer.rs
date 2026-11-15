@@ -1110,8 +1110,8 @@ pub struct Outcome {
     pub command: Option<(Slashed, Option<String>)>,
     /// The box changed its own text or highlight: another frame shows it.
     pub redraw: bool,
-    /// An image was pasted into the box: its encoded bytes.
-    pub pasted: Option<Vec<u8>>,
+    /// An image was pasted into the box.
+    pub pasted: Option<ev_host::ClipboardImage>,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }

@@ -413,8 +413,10 @@ impl Host for ScriptHost {
         self.clipboard = Some(text.to_owned());
     }
 
-    fn clipboard_image(&mut self) -> Option<Vec<u8>> {
-        self.clipboard_image.clone()
+    fn clipboard_image(&mut self) -> Option<crate::ClipboardImage> {
+        self.clipboard_image
+            .clone()
+            .map(crate::ClipboardImage::from_bytes)
     }
 
     fn set_menus(&mut self, menus: &[Menu]) {

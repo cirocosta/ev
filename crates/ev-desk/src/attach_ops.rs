@@ -52,6 +52,8 @@ pub fn icon_key(chip: u64) -> ImageKey {
 fn make(source: &Source) -> Result<Arc<Prepared>, String> {
     let raw = match source {
         Source::Bytes(bytes) => Arc::clone(bytes),
+        // the copy out of the pasteboard's data happens here, on the worker
+        Source::Pasted(image) => Arc::new(image.to_vec()),
         Source::Path(path) => {
             let size = std::fs::metadata(path)
                 .map_err(|err| format!("Could not read it: {err}"))?
@@ -90,11 +92,11 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
 
 impl Desk {
     /// An image was pasted into the box of the active session.
-    pub(crate) fn attach_paste(&mut self, bytes: Vec<u8>) {
+    pub(crate) fn attach_paste(&mut self, image: ev_host::ClipboardImage) {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        let work = tab.data.composer.attach.paste(bytes);
+        let work = tab.data.composer.attach.paste(image);
         let key = tab.key.clone();
         tab.data.composer.dismiss();
         self.attach_start(&key, work);
@@ -125,8 +127,8 @@ impl Desk {
 
     /// Carries out what the reader did with images in a frame.
     pub(crate) fn chips_outcome(&mut self, out: &crate::chrome::composer::Outcome) {
-        if let Some(bytes) = out.pasted.clone() {
-            self.attach_paste(bytes);
+        if let Some(image) = out.pasted.clone() {
+            self.attach_paste(image);
         }
         if let Some(chip) = out.chips.retry {
             self.retry_attachment(chip);

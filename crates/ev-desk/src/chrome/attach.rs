@@ -49,6 +49,8 @@ fn ticket() -> u64 {
 #[derive(Clone, Debug)]
 pub enum Source {
     Bytes(Arc<Vec<u8>>),
+    /// The clipboard's data object, copied by the worker.
+    Pasted(ev_host::ClipboardImage),
     Path(PathBuf),
 }
 
@@ -194,10 +196,10 @@ impl Attachments {
     }
 
     /// An image from the clipboard: a chip named `Screenshot N`.
-    pub fn paste(&mut self, bytes: Vec<u8>) -> Work {
+    pub fn paste(&mut self, image: ev_host::ClipboardImage) -> Work {
         self.pasted += 1;
         let name = format!("Screenshot {}", self.pasted);
-        self.add(name, Source::Bytes(Arc::new(bytes)))
+        self.add(name, Source::Pasted(image))
     }
 
     /// Image files dropped: a chip for each, and whether any was skipped
@@ -415,7 +417,7 @@ mod tests {
     #[test]
     fn a_retry_supersedes_the_answer_of_the_step_before_it() {
         let mut chips = Attachments::default();
-        let first = chips.paste(vec![0]);
+        let first = chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]));
         let reply = chips.prepared(ticket_of(&first), Ok(prepared()));
         let upload = reply.work.expect("an upload");
         chips.uploaded(
@@ -437,7 +439,7 @@ mod tests {
     #[test]
     fn what_is_not_ready_names_the_chip_in_the_old_words() {
         let mut chips = Attachments::default();
-        let work = chips.paste(vec![0]);
+        let work = chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]));
         assert_eq!(
             chips.ready().unwrap_err(),
             "Screenshot 1 is still uploading"
@@ -452,8 +454,8 @@ mod tests {
     #[test]
     fn pasted_images_count_up_and_dropped_files_keep_their_names() {
         let mut chips = Attachments::default();
-        chips.paste(vec![0]);
-        chips.paste(vec![0]);
+        chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]));
+        chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]));
         let (work, skipped) = chips.drop_files(&["/x/a.png".into(), "/x/b.txt".into()]);
         assert_eq!((work.len(), skipped), (1, true));
         let names: Vec<_> = chips.chips().iter().map(|c| c.name.as_str()).collect();

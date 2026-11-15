@@ -394,9 +394,10 @@ fn clipboard_roundtrips() {
 #[test]
 fn clipboard_image_is_what_the_test_set() {
     let mut script = Script::new(Rec::default());
-    assert_eq!(script.host_mut().clipboard_image(), None);
+    assert!(script.host_mut().clipboard_image().is_none());
     script.host_mut().clipboard_image = Some(vec![1, 2, 3]);
-    assert_eq!(script.host_mut().clipboard_image(), Some(vec![1, 2, 3]));
+    let image = script.host_mut().clipboard_image().expect("an image");
+    assert_eq!(image.to_vec(), vec![1, 2, 3]);
 }
 
 #[test]

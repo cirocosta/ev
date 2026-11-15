@@ -3,9 +3,64 @@
 //! Coordinates are logical pixels measured from the top-left corner.
 
 use std::ops::{Add, Sub};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::keys::Modifiers;
+
+/// Where the bytes of a clipboard image are held until someone asks for
+/// them: the host keeps the OS's own data object, so the copy happens on
+/// the thread that asks, not on the UI thread that found the image.
+pub trait ImageSource: Send + Sync {
+    /// Copies the encoded bytes out.
+    fn to_vec(&self) -> Vec<u8>;
+}
+
+struct Held(Vec<u8>);
+
+impl ImageSource for Held {
+    fn to_vec(&self) -> Vec<u8> {
+        self.0.clone()
+    }
+}
+
+/// An image the clipboard holds, encoded (PNG, or TIFF when the source
+/// offered no PNG). Cheap to clone and to send to a worker; the bytes are
+/// copied by [`ClipboardImage::to_vec`].
+#[derive(Clone)]
+pub struct ClipboardImage(Arc<dyn ImageSource>);
+
+impl ClipboardImage {
+    /// An image held by `source`.
+    pub fn new(source: impl ImageSource + 'static) -> Self {
+        Self(Arc::new(source))
+    }
+
+    /// An image whose bytes are already in memory.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self::new(Held(bytes))
+    }
+
+    /// Copies the encoded bytes out.
+    pub fn to_vec(&self) -> Vec<u8> {
+        self.0.to_vec()
+    }
+}
+
+impl std::fmt::Debug for ClipboardImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClipboardImage")
+    }
+}
+
+/// The same held image, not equal bytes.
+impl PartialEq for ClipboardImage {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(&self.0), Arc::as_ptr(&other.0))
+    }
+}
+
+impl Eq for ClipboardImage {}
 
 /// Monotonic time in nanoseconds. A newtype so that the scripted host can
 /// fake it and so that it never mixes with wall-clock time.

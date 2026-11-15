@@ -1,9 +1,12 @@
 //! The general pasteboard's plain text and image.
 
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSData, NSString};
+
+use crate::{ClipboardImage, ImageSource};
 
 use super::guard::try_appkit;
 
@@ -30,32 +33,45 @@ pub(super) fn set_text(text: &str) {
     });
 }
 
-/// The general pasteboard's image as encoded bytes: see [`image_of`].
-pub(super) fn image() -> Option<Vec<u8>> {
+/// The general pasteboard's image: see [`image_of`].
+pub(super) fn image() -> Option<ClipboardImage> {
     image_of(&NSPasteboard::generalPasteboard())
 }
 
-/// A pasteboard's image as encoded bytes: PNG, else TIFF (what a
-/// screenshot copied to the clipboard offers, and what most apps put
-/// there). Nothing is decoded here. Takes the board so a test can read a
-/// private one and never touch the user's clipboard.
-fn image_of(board: &NSPasteboard) -> Option<Vec<u8>> {
+/// The pasteboard's data object, kept as it is: copying it out is the
+/// worker's job.
+struct Data(Retained<NSData>);
+
+// SAFETY: an `NSData` that nothing mutates (the pasteboard hands out an
+// immutable one) is safe to read from any thread.
+unsafe impl Send for Data {}
+// SAFETY: as above, reads only.
+unsafe impl Sync for Data {}
+
+impl ImageSource for Data {
+    fn to_vec(&self) -> Vec<u8> {
+        self.0.to_vec()
+    }
+}
+
+/// A pasteboard's image: PNG, else TIFF (what a screenshot copied to the
+/// clipboard offers, and what most apps put there). Nothing is decoded
+/// or copied here. Takes the board so a test can read a private one and
+/// never touch the user's clipboard.
+fn image_of(board: &NSPasteboard) -> Option<ClipboardImage> {
     // SAFETY: reads constants that AppKit defines and never changes.
     let kinds = unsafe { [NSPasteboardTypePNG, NSPasteboardTypeTIFF] };
     try_appkit("pasteboard image read", || {
         kinds
             .iter()
             .find_map(|kind| board.dataForType(kind))
-            .map(|data| data.to_vec())
+            .map(|data| ClipboardImage::new(Data(data)))
     })
     .flatten()
 }
 
 #[cfg(test)]
 mod tests {
-    use objc2::rc::Retained;
-    use objc2_foundation::NSData;
-
     use super::*;
 
     /// A pasteboard of this test alone, released on drop: the general
@@ -88,14 +104,20 @@ mod tests {
     fn a_png_on_a_private_pasteboard_reads_back_as_it_is() {
         let board = Private::new();
         board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
-        assert_eq!(image_of(&board.0).as_deref(), Some(&b"png bytes"[..]));
+        assert_eq!(
+            image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+            Some(&b"png bytes"[..])
+        );
     }
 
     #[test]
     fn a_tiff_alone_reads_back_as_it_is() {
         let board = Private::new();
         board.put(unsafe { NSPasteboardTypeTIFF }, b"tiff bytes");
-        assert_eq!(image_of(&board.0).as_deref(), Some(&b"tiff bytes"[..]));
+        assert_eq!(
+            image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+            Some(&b"tiff bytes"[..])
+        );
     }
 
     #[test]
@@ -103,7 +125,10 @@ mod tests {
         let board = Private::new();
         board.put(unsafe { NSPasteboardTypeTIFF }, b"tiff bytes");
         board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
-        assert_eq!(image_of(&board.0).as_deref(), Some(&b"png bytes"[..]));
+        assert_eq!(
+            image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+            Some(&b"png bytes"[..])
+        );
     }
 
     #[test]
@@ -116,6 +141,6 @@ mod tests {
                     NSPasteboardTypeString
                 })
         );
-        assert_eq!(image_of(&board.0), None);
+        assert!(image_of(&board.0).is_none());
     }
 }

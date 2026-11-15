@@ -27,8 +27,8 @@ pub use event::{
 pub use keys::{Key, Modifiers};
 pub use script::{Script, ScriptHost, ScriptWindow};
 pub use types::{
-    Appearance, Command, Cursor, Menu, MenuItem, Rect, Shortcut, TextInput, Time, WindowId,
-    WindowOptions,
+    Appearance, ClipboardImage, Command, Cursor, ImageSource, Menu, MenuItem, Rect, Shortcut,
+    TextInput, Time, WindowId, WindowOptions,
 };
 pub use waker::Waker;
 
@@ -69,11 +69,11 @@ pub trait Host {
     fn clipboard_text(&mut self) -> Option<String>;
     /// Replaces the clipboard with plain text.
     fn set_clipboard_text(&mut self, text: &str);
-    /// The clipboard's image as encoded bytes (PNG, or TIFF when the
-    /// source offered no PNG), if it holds one. The bytes are copied out
-    /// of the pasteboard; decoding them is the caller's work, off the UI
-    /// thread.
-    fn clipboard_image(&mut self) -> Option<Vec<u8>>;
+    /// The clipboard's image (PNG, or TIFF when the source offered no
+    /// PNG), if it holds one. The bytes stay in the OS's data object
+    /// until [`ClipboardImage::to_vec`], which a worker calls; decoding
+    /// is its work too, off the UI thread.
+    fn clipboard_image(&mut self) -> Option<ClipboardImage>;
     /// Replaces the application menus that follow the host's own
     /// application menu.
     fn set_menus(&mut self, menus: &[Menu]);

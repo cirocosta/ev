@@ -391,11 +391,12 @@ impl Ui<'_> {
         self.core.clipboard.text.as_deref()
     }
 
-    /// The encoded bytes of the clipboard's image, when the newest paste
+    /// The clipboard's image, encoded, when the newest paste
     /// shortcut found an image and no text. It is taken once and is gone
     /// after the frame that saw the shortcut: a widget that wants it
-    /// takes it only while it holds focus. Decoding is for a worker.
-    pub fn take_pasted_image(&mut self) -> Option<Vec<u8>> {
+    /// takes it only while it holds focus. Copying its bytes and decoding
+    /// them are for a worker.
+    pub fn take_pasted_image(&mut self) -> Option<ev_host::ClipboardImage> {
         self.core.clipboard.image.take()
     }
 

@@ -128,7 +128,7 @@ impl Host for MacHost {
         clipboard::set_text(text);
     }
 
-    fn clipboard_image(&mut self) -> Option<Vec<u8>> {
+    fn clipboard_image(&mut self) -> Option<crate::ClipboardImage> {
         clipboard::image()
     }
 
