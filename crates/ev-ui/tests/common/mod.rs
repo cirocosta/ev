@@ -19,6 +19,7 @@ use ev_ui::{App, Driver, EventCx, FrameStats, Geometry, Id, NullPresenter, Paint
 
 pub type Build = Box<dyn FnMut(&mut Ui)>;
 pub type PaintFn = Box<dyn FnMut(&mut PaintCx)>;
+pub type CommandFn = Box<dyn FnMut(&mut EventCx, &Command)>;
 
 /// An application that builds with a closure and records what the driver
 /// hands it.
@@ -30,6 +31,7 @@ pub struct TestApp {
     pub wakes: u32,
     pub wake_result: bool,
     pub builds: u32,
+    pub on_command: Option<CommandFn>,
 }
 
 impl App for TestApp {
@@ -53,7 +55,10 @@ impl App for TestApp {
         self.wake_result
     }
 
-    fn command(&mut self, command: Command) {
+    fn command(&mut self, cx: &mut EventCx, command: Command) {
+        if let Some(hook) = &mut self.on_command {
+            hook(cx, &command);
+        }
         self.commands.push(command);
     }
 }
@@ -111,6 +116,7 @@ pub fn driver_shaped(
         wakes: 0,
         wake_result: false,
         builds: 0,
+        on_command: None,
     };
     Driver::new(
         app,
@@ -181,7 +187,7 @@ impl Rig {
         )
     }
 
-    fn from_driver(width: f32, height: f32, scale: f32, driver: TestDriver) -> Rig {
+    pub fn from_driver(width: f32, height: f32, scale: f32, driver: TestDriver) -> Rig {
         let script = Script::new(driver);
         let window = script.windows()[0];
         let mut rig = Rig { script, window };

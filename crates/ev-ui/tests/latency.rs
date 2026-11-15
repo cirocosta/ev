@@ -65,6 +65,7 @@ fn script() -> Script<Driver<TestApp, Tracking>> {
         wakes: 0,
         wake_result: false,
         builds: 0,
+        on_command: None,
     };
     let driver = Driver::new(
         app,
