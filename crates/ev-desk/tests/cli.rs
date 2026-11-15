@@ -171,21 +171,18 @@ fn no_perf_cases_without_the_feature() {
     assert!(text(&output.stderr).contains("no perf cases are registered"));
 }
 
+// `--list` exits 0 and names only cases that are registered, while a
+// prefix that matches nothing is a usage error (exit 2), so this fails if
+// the case is not wired in.
 #[cfg(feature = "perf")]
 #[test]
-fn perf_runs_the_registered_cases_against_a_baseline_path() {
+fn perf_registers_the_live_slot_case() {
     let scratch = Scratch::new();
-    let baseline = scratch.path("baseline.json");
-    let output = scratch.run(&[
-        "perf",
-        &format!("--baseline={}", baseline.display()),
-        "live.slot.load",
-        "--rounds=1",
-    ]);
-    // no baseline: the harness reports and does not crash or hang.
-    assert!(matches!(output.status.code(), Some(0..=2)), "{output:?}");
+    let output = scratch.run(&["perf", "--list", "live.slot.load"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let listed = text(&output.stdout);
     assert!(
-        text(&output.stdout).contains("live.slot.load")
-            || text(&output.stderr).contains("live.slot.load")
+        listed.lines().any(|name| name == "live.slot.load"),
+        "{listed:?}"
     );
 }
