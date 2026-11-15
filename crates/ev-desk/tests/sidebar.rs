@@ -318,3 +318,92 @@ fn a_restarted_window_takes_the_new_worlds_directory_whose_generation_repeats_th
         });
     }
 }
+
+fn child_of(parent: &str, id: &str, updated_ms: i64) -> Summary {
+    let mut child = summary("alpha", id, SessionStatus::Idle, updated_ms);
+    child.parent = Some(SessionKey::new("alpha", parent));
+    child
+}
+
+fn ids(rig: &mut Rig) -> Vec<String> {
+    let side = rig.desk().sidebar();
+    (0..side.len())
+        .filter_map(|at| side.row(at))
+        .map(|row| match &row.more {
+            Some(more) => more.label(),
+            None => format!("{}@{}", row.summary.key.id, row.depth),
+        })
+        .collect()
+}
+
+#[test]
+fn a_closed_session_and_what_it_started_are_not_listed() {
+    let mut shut_child = child_of("shut", "orphan", SEPTEMBER - 10);
+    shut_child.status = SessionStatus::Idle;
+    let (mut rig, _later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "open", SessionStatus::Idle, SEPTEMBER),
+            child_of("open", "kid", SEPTEMBER - 1),
+            summary("alpha", "shut", SessionStatus::Closed, SEPTEMBER - 5),
+            shut_child,
+        ],
+    )]);
+    // the old sidebar archives a closed session with its subagents
+    rig.settle("the listing", |desk| !desk.sidebar().is_empty());
+    assert_eq!(ids(&mut rig), ["open@0", "kid@1"]);
+    // the full list still holds all four: only the shown rows are filtered
+    assert_eq!(rig.desk().sidebar().snapshot().rows.len(), 4);
+}
+
+#[test]
+fn children_nest_three_deep_with_a_view_more_row_that_the_keyboard_opens() {
+    let mut sessions = vec![summary("alpha", "p", SessionStatus::Idle, SEPTEMBER)];
+    for n in 1..=5 {
+        sessions.push(child_of("p", &format!("k{n}"), SEPTEMBER - n));
+    }
+    let (mut rig, _later) = rig(vec![listing("alpha", sessions)]);
+    assert_eq!(
+        ids(&mut rig),
+        ["p@0", "k1@1", "k2@1", "k3@1", "View more (2)"]
+    );
+    // Down to the "View more" row and Enter: the hub shows the rest
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    for _ in 0..4 {
+        rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    }
+    assert_eq!(rig.desk().sidebar().cursor(), Some(4));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.settle("the rest of the children", |desk| desk.sidebar().len() == 7);
+    assert_eq!(
+        ids(&mut rig),
+        ["p@0", "k1@1", "k2@1", "k3@1", "k4@1", "k5@1", "View less"]
+    );
+    assert_eq!(rig.desk().active_key(), None, "it opened no session");
+    // and the same row folds them again
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.settle("the preview again", |desk| desk.sidebar().len() == 5);
+}
+
+#[test]
+fn the_search_box_filters_in_the_hub_and_nests_the_matches() {
+    let (mut rig, _later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "b", SessionStatus::Idle, SEPTEMBER - 1),
+            child_of("a", "c", SEPTEMBER - 2),
+        ],
+    )]);
+    assert_eq!(ids(&mut rig), ["a@0", "c@1", "b@0"]);
+    // "title of c" is the title of the child: it nests alone, as a root
+    let field = rig.center_of("Search sessions").expect("the search field");
+    rig.click(field.x, field.y);
+    rig.type_text("of c");
+    rig.settle("the hub filtered", |desk| desk.sidebar().len() == 1);
+    assert_eq!(ids(&mut rig), ["c@0"]);
+    assert_eq!(rig.desk().sidebar().snapshot().matched, 1);
+}

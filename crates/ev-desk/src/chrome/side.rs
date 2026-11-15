@@ -22,7 +22,6 @@ use ev_ui::{
 
 use super::controls::{IconButton, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::sidebar::filter::Spec;
 use crate::theme::{Styles, slots};
 
 /// The menus the header opens.
@@ -67,12 +66,22 @@ pub struct Filters {
 }
 
 impl Filters {
-    /// What the filters ask for now.
-    pub fn spec(&self) -> Spec {
-        Spec {
+    /// What the hub's rows follow: the search, the machine, the
+    /// project, and the old sidebar's rule that a closed session, and
+    /// what it started, is archived and not listed.
+    pub fn filter(&self) -> ev_live::Filter {
+        ev_live::Filter {
             query: self.field.text().to_owned(),
-            machine: self.machine.clone(),
-            project: self.project.clone(),
+            machine: self.machine.as_deref().map(Into::into),
+            // the empty key is the sessions with no project: the only
+            // one the menu lists until projects are built
+            project: match self.project.as_deref() {
+                None => ev_live::ProjectFilter::Any,
+                Some("") => ev_live::ProjectFilter::Unassigned,
+                Some(id) => ev_live::ProjectFilter::Id(id.into()),
+            },
+            hide_closed: true,
+            ..ev_live::Filter::default()
         }
     }
 }

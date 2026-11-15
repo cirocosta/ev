@@ -560,7 +560,7 @@ impl Desk {
         range
             .filter_map(|at| self.sidebar.row(at))
             .find(|row| ev_ui::surface::Row::id(row) == id)
-            .map_or(0, |row| row.summary.depth)
+            .map_or(0, |row| row.depth)
     }
 
     /// Whether a surface on screen has rows waiting for the pool.

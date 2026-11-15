@@ -1,6 +1,9 @@
-//! The sidebar: a surface over the directory of every session on every
-//! machine, in the directory's order (attention first, then running, then
-//! recency; children under their parents).
+//! The sidebar: a surface over the directory's `shown` rows, which the
+//! hub builds: every session on every machine in the directory's order
+//! (attention first, then running, then recency), children nested under
+//! their parents with a "View more" row past the third, and the search
+//! and the machine and project menus applied on the hub's runtime
+//! (`Hub::set_directory_filter`).
 //!
 //! The directory changes all the time, so each new snapshot reaches the
 //! surface as `Tree::diff` changes: the surface is told only what moved.
@@ -8,7 +11,6 @@
 //! at the very top stays at the top, so a session that needs attention
 //! appears under their eyes instead of pushing them down.
 
-pub mod filter;
 mod model;
 mod paint;
 pub mod seen;
@@ -19,8 +21,8 @@ use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey};
 use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
-pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
+pub use model::{Mark, More, SidebarList, SidebarRow, age, diff, row_id};
+pub use paint::{MORE_HEIGHT, PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
 pub use seen::SeenIndex;
 
 use crate::theme::{Styles, size};
@@ -50,7 +52,7 @@ impl Sidebar {
             shapes: Arc::clone(&cx.shapes),
         });
         let snap = Arc::new(DirectorySnap::empty());
-        let list = SidebarList::new(snap.rows.clone(), now_ms, false);
+        let list = SidebarList::new(snap.shown.clone(), now_ms, false);
         let mut surface = Surface::new(prepare, &cx.pool);
         surface.set_rows(
             list.clone(),
@@ -87,9 +89,14 @@ impl Sidebar {
         &self.snap
     }
 
-    /// The summary at `index`, for a click.
+    /// The session at `index`, for a click; none for a "View more" row.
     pub fn key_at(&self, index: usize) -> Option<SessionKey> {
         self.list.summary(index).map(|s| s.key.clone())
+    }
+
+    /// What the "View more" row at `index` asks, for a click.
+    pub fn more_at(&self, index: usize) -> Option<More> {
+        self.list.more(index)
     }
 
     /// Shows `next`, which the slot published at `generation`, and hands
@@ -113,7 +120,7 @@ impl Sidebar {
             Arc::from(unreachable)
         };
         // ages move on their own clock (`retime`), not with snapshots
-        let list = SidebarList::new(next.rows.clone(), self.list.now_ms(), multi)
+        let list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
             .with_marks(offline, Arc::clone(self.list.seen()));
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
