@@ -841,33 +841,6 @@ impl FeedList {
         Before::of(row, open)
     }
 
-    /// The row shown above the row at `index` when no surface says, found
-    /// by walking the rows before it. A surface never calls this: it
-    /// knows which rows it hides and passes the row above to
-    /// [`RowList::get_at`], at the cost of its own index. It is the
-    /// reference the surface's answer is tested against, and what `get`
-    /// uses for painters' tests and tools that hold no surface. Not
-    /// always the row before: the rows under a closed fold are hidden,
-    /// so after a closed call the row above is the call, not its result.
-    fn above_by_walk(&self, index: usize, depth: u8) -> Option<usize> {
-        let mut at = index.checked_sub(1)?;
-        let mut shown = at;
-        let mut level = self.read(at).map_or(0, |r| r.depth);
-        while level > depth && at > 0 {
-            at -= 1;
-            let Some(up) = self.read(at) else { break };
-            if up.depth >= level {
-                continue;
-            }
-            level = up.depth;
-            let (default, open) = self.fold_of(at, up);
-            if default != Fold::None && !open {
-                shown = at;
-            }
-        }
-        Some(shown)
-    }
-
     /// The default fold of `row`, at `at`, and whether it is open, as
     /// `feed_row` finds them for a row that is not cut.
     fn fold_of(&self, at: usize, row: &LiveRow) -> (Fold, bool) {
@@ -937,13 +910,11 @@ impl RowList for FeedList {
         self.rows.len()
     }
 
-    /// The row with the row before it found by walking back, for what
-    /// holds no surface. Reads as many rows as a block of nested rows
-    /// that precedes it has.
+    /// The row with the row before it as the row above: right unless a
+    /// closed fold hides rows between them, which only a surface knows.
+    /// The surface calls `get_at`.
     fn get(&self, index: usize) -> Option<FeedRow> {
-        let row = self.feed_row(index)?;
-        let above = self.above_by_walk(index, row.row.depth);
-        Some(self.with_above(row, above))
+        self.get_at(index, index.checked_sub(1))
     }
 
     fn get_at(&self, index: usize, above: Option<usize>) -> Option<FeedRow> {
