@@ -104,10 +104,12 @@ fn a_command_whose_feature_is_not_built_says_so() {
         code::ARROW_LEFT,
     );
     assert_eq!(rig.desk().notice(), Some("Move Tab Left is not built yet"));
-    // Toggle File Preview does nothing without a Markdown file
-    let before = rig.desk().notice().map(str::to_owned);
+    // a file tab has no preview yet: Cmd-Shift-V says so, not nothing
     rig.key(Key::char('v'), shift(), code::V);
-    assert_eq!(rig.desk().notice().map(str::to_owned), before);
+    assert_eq!(
+        rig.desk().notice(),
+        Some("Toggle File Preview is not built yet")
+    );
 }
 
 #[test]
