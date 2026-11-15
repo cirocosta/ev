@@ -271,6 +271,16 @@ impl Desk {
             return;
         }
         let mut out = inspector::Out::default();
+        // the Prompt tab belongs to the session it was opened for
+        let active = self.tabs.active_tab().map(|t| t.key.clone());
+        let page = self
+            .prompt
+            .as_mut()
+            .filter(|p| Some(&p.session) == active.as_ref());
+        if page.is_none() && self.inspector_tab == inspector::Tab::Prompt {
+            self.inspector_tab = inspector::Tab::Details;
+        }
+        let prompt = page;
         if overlay {
             // over the right of the session, which keeps its width
             let height = ui.input().size.h;
@@ -289,6 +299,7 @@ impl Desk {
                     self.inspector_width,
                     true,
                     &mut self.marks,
+                    prompt,
                 );
             });
         } else {
@@ -299,6 +310,7 @@ impl Desk {
                 self.inspector_width,
                 false,
                 &mut self.marks,
+                prompt,
             );
         }
         if let Some(tab) = out.tab {

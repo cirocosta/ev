@@ -27,6 +27,9 @@ pub enum Tab {
     /// The session's details: the one the old panel opens on.
     #[default]
     Details,
+    /// What the model was given for one turn: opened by the turn header's
+    /// "Prompt" control, and listed while it holds one.
+    Prompt,
 }
 
 impl Tab {
@@ -35,6 +38,7 @@ impl Tab {
         match self {
             Tab::Files => "Files",
             Tab::Details => "Details",
+            Tab::Prompt => "Prompt",
         }
     }
 
@@ -43,6 +47,7 @@ impl Tab {
         match self {
             Tab::Files => "Files are not built yet",
             Tab::Details => "Details are not built yet",
+            Tab::Prompt => "Choose Prompt on a turn to read what the model was given",
         }
     }
 }
@@ -98,6 +103,7 @@ pub fn panel(
     width: f32,
     overlay: bool,
     marks: &mut Vec<Mark>,
+    prompt: Option<&mut super::prompt::Page>,
 ) -> Out {
     let t = ui.theme();
     let (surface, border) = (t.surface, t.border);
@@ -124,7 +130,12 @@ pub fn panel(
                 .gap(12.0)
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("bar"), &bar, |ui| {
-                for which in [Tab::Files, Tab::Details] {
+                let tabs: &[Tab] = if prompt.is_some() {
+                    &[Tab::Files, Tab::Details, Tab::Prompt]
+                } else {
+                    &[Tab::Files, Tab::Details]
+                };
+                for &which in tabs {
                     if header(ui, styles, which, which == tab) {
                         out.tab = Some(which);
                     }
@@ -159,11 +170,17 @@ pub fn panel(
                 .size(Sizing::GROW, Sizing::Fixed(1.0))
                 .fill(border);
             ui.container(Id::new("line"), &line, |_| {});
-            let body = Style::column()
-                .size(Sizing::GROW, Sizing::GROW)
-                .padding(Edges::all(16.0));
-            ui.container(Id::new("body"), &body, |ui| {
-                ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true);
+            let body =
+                Style::column()
+                    .size(Sizing::GROW, Sizing::GROW)
+                    .padding(if tab == Tab::Prompt {
+                        Edges::default()
+                    } else {
+                        Edges::all(16.0)
+                    });
+            ui.container(Id::new("body"), &body, |ui| match (tab, prompt) {
+                (Tab::Prompt, Some(page)) => super::prompt::show(ui, styles, page),
+                _ => ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true),
             });
         });
     });

@@ -40,6 +40,9 @@ pub enum Hit {
     Pan(bool),
     /// "Approve" (`true`) or "Deny" (`false`) on an approval that waits.
     Decide(bool),
+    /// The turn header's "Prompt": opens the turn's whole prompt in the
+    /// right panel.
+    Prompt,
 }
 
 const KIND_SHIFT: u32 = 32;
@@ -60,6 +63,7 @@ impl Hit {
             Self::Source => (10, 0),
             Self::Pan(right) => (11, u64::from(right)),
             Self::Decide(approved) => (12, u64::from(approved)),
+            Self::Prompt => (13, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -83,6 +87,7 @@ impl Hit {
             10 => Self::Source,
             11 => Self::Pan(payload != 0),
             12 => Self::Decide(payload != 0),
+            13 => Self::Prompt,
             _ => return None,
         })
     }
@@ -111,6 +116,7 @@ mod tests {
             Hit::Pan(true),
             Hit::Decide(false),
             Hit::Decide(true),
+            Hit::Prompt,
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");

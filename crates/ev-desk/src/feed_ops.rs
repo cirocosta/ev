@@ -92,6 +92,12 @@ impl Desk {
                 .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
             Hit::OpenSettings => self.settings_open = true,
             Hit::Decide(approved) => self.decide(approved),
+            Hit::Prompt => {
+                if matches!(&*row.body, RowBody::Turn(_)) {
+                    let key = tab.key.clone();
+                    self.open_prompt(&key, id);
+                }
+            }
             Hit::Composer => {
                 tab.data.composer.form.message_mode = false;
                 tab.data.composer.form.refocus();
@@ -270,6 +276,31 @@ impl Desk {
         if out.canvas {
             self.notify("Drawing a canvas is not built yet".to_owned());
         }
+        self.again = true;
+    }
+
+    /// Opens the right panel's Prompt tab on the turn whose head row is
+    /// `turn`, and asks the data plane for its whole prompt.
+    pub fn open_prompt(&mut self, key: &SessionKey, turn: u64) {
+        use std::sync::Arc;
+        self.prompt = Some(crate::chrome::prompt::Page::loading(key.clone(), turn));
+        self.inspector_tab = crate::chrome::inspector::Tab::Prompt;
+        // show the panel: docked when it fits, over the session otherwise
+        if self.panel_mode() == crate::chrome::inspector::Mode::Collapsed {
+            if self.panel_fits() {
+                self.inspector_open = true;
+            } else {
+                self.inspector_overlay = true;
+            }
+        }
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let reply = key.clone();
+        self.wiring
+            .hub()
+            .turn_prompt(key, ev_live::RowId(turn), move |answer| {
+                let answer = answer.map(Arc::new).map_err(|e| e.to_string());
+                inbox.push(crate::wiring::Mail::Prompt(reply, turn, answer), &waker);
+            });
         self.again = true;
     }
 

@@ -337,6 +337,18 @@ impl Desk {
                     }
                     self.again = true;
                 }
+                Mail::Prompt(key, turn, answer) => {
+                    if let Some(page) = &mut self.prompt
+                        && page.session == key
+                        && page.turn == turn
+                    {
+                        match &answer {
+                            Ok(prompt) => page.set(Ok(prompt)),
+                            Err(why) => page.set(Err(why)),
+                        }
+                    }
+                    self.again = true;
+                }
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

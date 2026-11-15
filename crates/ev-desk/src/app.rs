@@ -183,6 +183,8 @@ pub struct Desk {
     pub(crate) inspector_overlay: bool,
     /// The right panel's tab.
     pub(crate) inspector_tab: crate::chrome::inspector::Tab,
+    /// The prompt of a turn, which the panel's Prompt tab shows.
+    pub(crate) prompt: Option<crate::chrome::prompt::Page>,
     /// A drag of the panel's edge: the width it started with and the
     /// width the pointer has now.
     pub(crate) inspector_drag: Option<(f32, f32)>,
@@ -402,6 +404,7 @@ impl Desk {
             window_w: 0.0,
             inspector_overlay: pane_open,
             inspector_tab: crate::chrome::inspector::Tab::default(),
+            prompt: None,
             inspector_drag: None,
             sidebar_drag: None,
             filters: Filters::default(),
