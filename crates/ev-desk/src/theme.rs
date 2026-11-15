@@ -38,6 +38,10 @@ pub mod slots {
     pub const ADDED: u8 = 27;
     /// Removed lines of a diff.
     pub const REMOVED: u8 = 28;
+    /// A search match.
+    pub const MATCH: u8 = 29;
+    /// The search match the reader is on.
+    pub const MATCH_CURRENT: u8 = 30;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -89,7 +93,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 6] {
+fn more(dark: bool) -> [(u8, u32); 8] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -98,6 +102,8 @@ fn more(dark: bool) -> [(u8, u32); 6] {
             (slots::ON_ACCENT, 0x1b1a_19ff),
             (slots::ADDED, 0x86c7_9a29),
             (slots::REMOVED, 0xee8f_8629),
+            (slots::MATCH, 0xdca5_5c59),
+            (slots::MATCH_CURRENT, 0xdca5_5cd9),
         ]
     } else {
         [
@@ -107,6 +113,8 @@ fn more(dark: bool) -> [(u8, u32); 6] {
             (slots::ON_ACCENT, 0xffff_ffff),
             (slots::ADDED, 0x2d8a_4e26),
             (slots::REMOVED, 0xc04a_3e26),
+            (slots::MATCH, 0xe3b8_4f8c),
+            (slots::MATCH_CURRENT, 0xf0a0_2ae0),
         ]
     }
 }

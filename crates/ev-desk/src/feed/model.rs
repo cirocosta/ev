@@ -28,6 +28,7 @@ use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
 
 use super::clip::{Clip, ClipKind, Clips};
+use super::search::{Found, Look};
 
 /// Lines of an output chunk that can be followed by another: the
 /// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
@@ -119,6 +120,7 @@ pub struct FeedRow {
     prev_user: bool,
     next: Next,
     clip: Option<Clip>,
+    found: Option<Found>,
 }
 
 impl FeedRow {
@@ -163,6 +165,11 @@ impl FeedRow {
         self.next
     }
 
+    /// The search matches in the row's text, if it has any.
+    pub fn found(&self) -> Option<&Found> {
+        self.found.as_ref()
+    }
+
     /// The row's place in a cut message, when it is in one.
     pub fn clip(&self) -> Option<&Clip> {
         self.clip.as_ref()
@@ -188,7 +195,15 @@ impl FeedRow {
             prev_user,
             next,
             clip: None,
+            found: None,
         }
+    }
+
+    /// A row with search matches, for painters' tests.
+    #[must_use]
+    pub fn found_in(mut self, look: &Look) -> Self {
+        self.found = Found::of(look, self.row.id.0);
+        self
     }
 
     /// A row in a cut message, for painters' tests.
@@ -259,6 +274,10 @@ impl Row for FeedRow {
             | u32::from(self.open)
             | (u32::from(self.prev_user) << 1)
             | ((self.next as u32) << 2);
+        let rev = match &self.found {
+            Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
+            None => rev,
+        };
         match &self.clip {
             None => rev,
             Some(clip) => {
@@ -306,6 +325,8 @@ pub struct FeedList {
     compact: bool,
     /// The messages that are cut.
     clips: Arc<Clips>,
+    /// What a search found.
+    look: Option<Look>,
 }
 
 impl FeedList {
@@ -316,6 +337,7 @@ impl FeedList {
             folds,
             compact: false,
             clips: Arc::default(),
+            look: None,
         }
     }
 
@@ -333,6 +355,15 @@ impl FeedList {
     pub fn with_clips(&self, clips: Arc<Clips>) -> Self {
         Self {
             clips,
+            ..self.clone()
+        }
+    }
+
+    /// The same rows painted with a search's matches (`None`: no search).
+    #[must_use]
+    pub fn with_look(&self, look: Option<Look>) -> Self {
+        Self {
+            look,
             ..self.clone()
         }
     }
@@ -405,6 +436,7 @@ impl FeedList {
             prev_user: prev.is_some_and(|p| Next::of(&p.body) == Next::User),
             next,
             clip,
+            found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
             row: row.clone(),
         })
     }

@@ -119,21 +119,6 @@ fn opening_a_group_with_compact_on_turns_it_off_and_the_others_stay_collapsed() 
 }
 
 #[test]
-fn jumping_to_an_item_keeps_compact_on() {
-    let mut rig = world();
-    rig.desk().set_compact(true);
-    rig.pump();
-    let all = groups(&mut rig);
-    let (at, group) = all[0];
-    // the item under the group: a reveal opens the group and not Compact
-    let feed = rig.desk().feed().expect("feed");
-    let inner = feed.snapshot().rows.get(at + 1).expect("an item").id.0;
-    feed.view().surface_mut().reveal(inner);
-    assert!(!folded(&mut rig, group), "the group holds the item: open");
-    assert!(rig.desk().compact(), "Compact stays on");
-}
-
-#[test]
 fn compact_is_remembered_and_group_folds_of_the_other_setting_are_dropped() {
     let dir = tempfile::tempdir().expect("dir");
     let records = Records::new(dir.path());

@@ -1,0 +1,467 @@
+//! Search in a feed: the state of the "Search this chat" field, the worker
+//! that scans a snapshot's rows, and the matches it publishes.
+//!
+//! The UI thread never reads the rows to search. [`Search::start`] hands
+//! the worker an `Arc` of the snapshot's rows and the query; changing the
+//! query sets the running scan's cancel flag, and the result of a scan
+//! that is no longer the newest is dropped. A finished scan leaves a
+//! [`MatchSet`] (row id and byte range of each match, in row order, with
+//! each row's matches findable by id) and wakes the UI, which swaps it in:
+//! a frame's work is the rows in view looking their own matches up. The
+//! UI thread's own reads of rows (finding a match's row to open what
+//! hides it, refreshing the rows near the view) are counted in
+//! [`Search::ui_rows`].
+//!
+//! States of the field: *editing* (typing a query), *kept* (Enter moved
+//! the focus to the feed and kept the query: `n` and `N` move, `/` edits
+//! again, Esc leaves). Esc while editing a kept query restores it.
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use ev_host::Waker;
+use ev_live::{Row as LiveRow, Tree};
+use ev_ui::TextFieldState;
+use ev_ui::surface::Anchor;
+use rustc_hash::FxHashMap;
+
+use super::paint::find;
+
+/// The most matches counted: past it the count reads `100,000+`.
+pub const CAP: usize = 100_000;
+/// The longest query, in bytes.
+pub const QUERY_LIMIT: usize = 4096;
+
+/// One place the query occurs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    /// The row's id.
+    pub row: u64,
+    /// Its index in the snapshot that was searched: a hint, which a newer
+    /// snapshot can move.
+    pub index: u32,
+    /// The bytes of the row's text.
+    pub range: Range<u32>,
+}
+
+/// The matches of one scan.
+#[derive(Debug, Default)]
+pub struct MatchSet {
+    matches: Vec<Match>,
+    /// Each row's matches: the range of `matches` that belongs to it.
+    by_row: FxHashMap<u64, Range<u32>>,
+    capped: bool,
+    /// Tells two sets apart (a row's paint depends on it).
+    epoch: u64,
+}
+
+static EPOCHS: AtomicU64 = AtomicU64::new(1);
+
+impl MatchSet {
+    /// A set of `matches`, which come in row order.
+    pub fn new(matches: Vec<Match>, capped: bool) -> Self {
+        let mut by_row: FxHashMap<u64, Range<u32>> = FxHashMap::default();
+        for (at, found) in matches.iter().enumerate() {
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            by_row
+                .entry(found.row)
+                .and_modify(|range| range.end = at + 1)
+                .or_insert(at..at + 1);
+        }
+        Self {
+            matches,
+            by_row,
+            capped,
+            epoch: EPOCHS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// How many matches.
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Whether nothing matched.
+    pub fn is_empty(&self) -> bool {
+        self.matches.is_empty()
+    }
+
+    /// The scan stopped at [`CAP`].
+    pub fn capped(&self) -> bool {
+        self.capped
+    }
+
+    /// Tells this set from every other.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The match numbered `at`.
+    pub fn get(&self, at: usize) -> Option<&Match> {
+        self.matches.get(at)
+    }
+
+    /// The matches in a row, and the number of the first among all.
+    pub fn in_row(&self, row: u64) -> Option<(usize, &[Match])> {
+        let range = self.by_row.get(&row)?;
+        let (start, end) = (range.start as usize, range.end as usize);
+        Some((start, &self.matches[start..end]))
+    }
+
+    /// The number of the first match at or after row index `index`.
+    pub fn first_from(&self, index: usize) -> Option<usize> {
+        let at = self.matches.partition_point(|m| (m.index as usize) < index);
+        (at < self.matches.len()).then_some(at)
+    }
+}
+
+/// What a list paints of a search: the matches, and the one the reader is
+/// on.
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    pub set: Arc<MatchSet>,
+    pub current: Option<usize>,
+}
+
+/// A row's share of a [`Look`].
+#[derive(Clone, Debug)]
+pub struct Found {
+    set: Arc<MatchSet>,
+    first: usize,
+    len: usize,
+    current: Option<usize>,
+}
+
+impl Found {
+    /// The row's matches in `look`, if it has any.
+    pub fn of(look: &Look, row: u64) -> Option<Self> {
+        let (first, list) = look.set.in_row(row)?;
+        Some(Self {
+            set: Arc::clone(&look.set),
+            first,
+            len: list.len(),
+            current: look.current,
+        })
+    }
+
+    /// The bytes of each match in the row's text, and whether it is the
+    /// one the reader is on.
+    pub fn ranges(&self) -> impl Iterator<Item = (Range<u32>, bool)> + '_ {
+        (self.first..self.first + self.len).filter_map(|at| {
+            let found = self.set.get(at)?;
+            Some((found.range.clone(), self.current == Some(at)))
+        })
+    }
+
+    /// A number that differs whenever what the row paints of the search
+    /// does.
+    #[allow(clippy::cast_possible_truncation)] // the low bits of an epoch
+    pub fn print(&self) -> u32 {
+        let current = self
+            .current
+            .filter(|at| (self.first..self.first + self.len).contains(at))
+            .map_or(0, |at| {
+                u32::try_from(at - self.first).map_or(u32::MAX, |n| n + 1)
+            });
+        // only the bits of the epoch that differ between sets matter
+        let epoch = (self.set.epoch() & u64::from(u32::MAX)) as u32;
+        epoch.wrapping_mul(0x9E37_79B1) ^ current.wrapping_mul(0x85EB_CA6B)
+    }
+}
+
+/// What the worker leaves for the UI.
+#[derive(Default)]
+struct Shared {
+    done: Mutex<Option<(u64, MatchSet)>>,
+    ready: AtomicBool,
+    scanned: AtomicU64,
+}
+
+/// The state of a feed's search.
+// independent switches of the field, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+pub struct Search {
+    /// The text field of the query.
+    pub field: TextFieldState,
+    /// The query the matches are for.
+    query: String,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    waker: Waker,
+    set: Arc<MatchSet>,
+    current: Option<usize>,
+    /// A scan runs.
+    scanning: bool,
+    /// The reader has not seen the first match of the query yet.
+    jump: bool,
+    /// Enter kept this query: `n` and `N` move.
+    kept: Option<String>,
+    /// The field has the keyboard.
+    editing: bool,
+    /// Focus the field in the next frame.
+    focus: bool,
+    /// Where the reader was when search began.
+    saved: Anchor,
+    /// Rows the UI thread read for the search.
+    ui_rows: u64,
+    /// The snapshot changed since the last scan began.
+    stale: bool,
+    /// The words beside the field.
+    count: String,
+}
+
+impl Search {
+    /// A search that starts where the reader is (`saved`).
+    pub fn new(waker: Waker, saved: Anchor) -> Self {
+        Self {
+            field: TextFieldState::default(),
+            query: String::new(),
+            generation: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            shared: Arc::new(Shared::default()),
+            waker,
+            set: Arc::new(MatchSet::default()),
+            current: None,
+            scanning: false,
+            jump: false,
+            kept: None,
+            editing: true,
+            focus: true,
+            saved,
+            ui_rows: 0,
+            stale: false,
+            count: String::new(),
+        }
+    }
+
+    /// Scans `rows` for `query`, instead of any scan that runs. The scan
+    /// runs on its own thread.
+    pub fn start(&mut self, rows: Tree<LiveRow>, query: &str) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.generation += 1;
+        self.stale = false;
+        query.clone_into(&mut self.query);
+        self.jump = true;
+        if query.is_empty() {
+            self.scanning = false;
+            self.set = Arc::new(MatchSet::default());
+            self.current = None;
+            self.recount();
+            return;
+        }
+        self.scanning = true;
+        self.recount();
+        let (generation, query) = (self.generation, query.to_owned());
+        let (cancel, shared, waker) = (
+            Arc::clone(&self.cancel),
+            Arc::clone(&self.shared),
+            self.waker.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("feed-search".into())
+            .spawn(move || {
+                if let Some(set) = find::scan(&rows, &query, CAP, &cancel, &shared.scanned) {
+                    if let Ok(mut slot) = shared.done.lock() {
+                        *slot = Some((generation, set));
+                    }
+                    shared.ready.store(true, Ordering::Release);
+                    waker.wake();
+                }
+            });
+        if spawned.is_err() {
+            self.scanning = false;
+        }
+    }
+
+    /// Takes the newest scan's result, if one finished since the last
+    /// call. Returns the set that was replaced and whether the reader
+    /// should be taken to the first match.
+    pub fn poll(&mut self) -> Option<Arc<MatchSet>> {
+        if !self.shared.ready.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        let (generation, set) = self.shared.done.lock().ok()?.take()?;
+        if generation != self.generation {
+            // an older query's scan: nothing to show
+            return None;
+        }
+        self.scanning = false;
+        let old = std::mem::replace(&mut self.set, Arc::new(set));
+        // the current match stays when the matches are a newer scan of the
+        // same query (the snapshot grew); a new query starts over
+        if self.current.is_some_and(|at| at >= self.set.len()) {
+            self.current = None;
+        }
+        self.recount();
+        Some(old)
+    }
+
+    /// Whether a finished scan waits to be taken.
+    pub fn ready(&self) -> bool {
+        self.shared.ready.load(Ordering::Acquire)
+    }
+
+    /// Rows the worker read, over all scans.
+    pub fn scanned(&self) -> u64 {
+        self.shared.scanned.load(Ordering::Relaxed)
+    }
+
+    /// Rows the UI thread read for the search.
+    pub fn ui_rows(&self) -> u64 {
+        self.ui_rows
+    }
+
+    /// Counts rows the UI thread read.
+    pub fn touched(&mut self, rows: usize) {
+        self.ui_rows += rows as u64;
+    }
+
+    /// The matches of the newest scan.
+    pub fn set(&self) -> &Arc<MatchSet> {
+        &self.set
+    }
+
+    /// The query the matches are for.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The number of the match the reader is on.
+    pub fn current(&self) -> Option<usize> {
+        self.current
+    }
+
+    /// Whether the reader still has to be taken to the first match.
+    pub fn take_jump(&mut self) -> bool {
+        self.jump && !self.scanning && std::mem::take(&mut self.jump)
+    }
+
+    /// A scan runs.
+    pub fn scanning(&self) -> bool {
+        self.scanning
+    }
+
+    /// Moves to the next or the previous match, wrapping; returns it.
+    pub fn step(&mut self, forward: bool) -> Option<&Match> {
+        let len = self.set.len();
+        if len == 0 {
+            return None;
+        }
+        let next = match (self.current, forward) {
+            (None, true) => 0,
+            (None, false) => len - 1,
+            (Some(at), true) => (at + 1) % len,
+            (Some(at), false) => (at + len - 1) % len,
+        };
+        self.current = Some(next);
+        self.recount();
+        self.set.get(next)
+    }
+
+    /// Puts the reader on the match numbered `at`.
+    pub fn go_to(&mut self, at: usize) -> Option<&Match> {
+        self.current = Some(at).filter(|&at| at < self.set.len());
+        self.recount();
+        self.current.and_then(|at| self.set.get(at))
+    }
+
+    /// What the field shows beside the query: `3/12`, `no match`, or a
+    /// count that ends in `+` at the cap.
+    pub fn count(&self) -> &str {
+        &self.count
+    }
+
+    /// Writes the words of [`Search::count`] again: they change when the
+    /// matches or the reader's place among them do.
+    fn recount(&mut self) {
+        use std::fmt::Write as _;
+        self.count.clear();
+        if self.query.is_empty() {
+            return;
+        }
+        if self.scanning && self.set.is_empty() {
+            self.count.push_str("Searching\u{2026}");
+            return;
+        }
+        if self.set.is_empty() {
+            self.count.push_str("no match");
+            return;
+        }
+        let mut total = String::new();
+        crate::chrome::thousands(self.set.len() as u64, &mut total);
+        let plus = if self.set.capped() { "+" } else { "" };
+        match self.current {
+            Some(at) => {
+                let mut number = String::new();
+                crate::chrome::thousands(at as u64 + 1, &mut number);
+                let _ = write!(self.count, "{number}/{total}{plus}");
+            }
+            None => {
+                let _ = write!(self.count, "{total}{plus}");
+            }
+        }
+    }
+
+    /// Where the reader was when search began.
+    pub fn saved(&self) -> Anchor {
+        self.saved
+    }
+
+    /// Enter in the field: the query is kept and the feed has the focus.
+    pub fn keep(&mut self) {
+        if !self.query.is_empty() {
+            self.kept = Some(self.field.text().to_owned());
+        }
+        self.editing = false;
+    }
+
+    /// Whether a query was kept (Enter) and is not being edited.
+    pub fn is_kept(&self) -> bool {
+        self.kept.is_some() && !self.editing
+    }
+
+    /// `/` in the feed: edit the kept query again.
+    pub fn edit(&mut self) {
+        self.editing = true;
+        self.focus = true;
+    }
+
+    /// Whether the field has the keyboard.
+    pub fn editing(&self) -> bool {
+        self.editing
+    }
+
+    /// Asks for keyboard focus in the field in the next frame.
+    pub fn take_focus(&mut self) -> bool {
+        std::mem::take(&mut self.focus)
+    }
+
+    /// Esc in the field while it edits a kept query: the kept query comes
+    /// back. Returns the query to scan again, when there was one.
+    pub fn restore(&mut self) -> Option<String> {
+        let kept = self.kept.clone()?;
+        self.field.set_text(&kept);
+        self.editing = false;
+        Some(kept)
+    }
+
+    /// Whether the snapshot changed under the matches since they were
+    /// made.
+    pub fn is_stale(&self) -> bool {
+        self.stale && !self.query.is_empty()
+    }
+
+    /// The snapshot changed: the matches may be out of date.
+    pub fn mark_stale(&mut self) {
+        self.stale = true;
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}

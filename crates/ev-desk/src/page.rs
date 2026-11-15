@@ -28,6 +28,7 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui}
 use crate::app::Desk;
 use crate::chrome::composer::{Outcome, View, show};
 use crate::chrome::message;
+use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{tab_bar, tab_width};
 use crate::feed::copy::row_text;
@@ -130,6 +131,7 @@ impl Desk {
             self.set_compact(!self.compact.on());
         }
         let (mut click, mut jump, mut copy) = (None, false, None);
+        let mut keys = FeedKeys::default();
         let accent = ui.theme().accent;
         let body = ui.theme().body;
         let focus_feed = std::mem::take(&mut self.focus_feed);
@@ -141,8 +143,8 @@ impl Desk {
                 }
                 let response = tab.data.view().declare(ui);
                 click.clone_from(&response.click);
-                let (moved, wants_copy) = feed_input(ui, response.response.id());
-                if moved {
+                keys = feed_input(ui, response.response.id());
+                if keys.moved {
                     tab.data.reader_scrolled();
                 }
                 // the message under the pointer shows its controls
@@ -171,7 +173,9 @@ impl Desk {
                         copy = Some(tab.data.message_source(range, role));
                     }
                 }
-                if wants_copy && let Some(hover) = &response.hover {
+                if keys.copy
+                    && let Some(hover) = &response.hover
+                {
                     copy = tab
                         .data
                         .row(hover.index)
@@ -216,6 +220,7 @@ impl Desk {
         if let Some(click) = click {
             self.feed_click(&click);
         }
+        self.feed_keys(keys, ui);
         self.composer_page(ui);
     }
 
@@ -226,6 +231,19 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
+        // the search field takes the composer's place; the draft stays
+        // in the composer and comes back with it
+        let serial = tab.serial;
+        if let Some(search) = tab.data.search() {
+            let mut out = search_bar::Outcome::default();
+            ui.scope(Id::new("tab").with(serial), |ui| {
+                out = search_bar::bar(ui, search);
+            });
+            if out != search_bar::Outcome::default() {
+                self.search_outcome(out, ui);
+            }
+            return;
+        }
         let snap = std::sync::Arc::clone(tab.data.snapshot());
         tab.data
             .composer
@@ -319,23 +337,53 @@ fn notice(ui: &mut Ui, title: &str, hint: &str) {
     });
 }
 
-/// Whether the reader scrolled the feed with a wheel or a key this
-/// frame, and whether they pressed Cmd-C in it.
-fn feed_input(ui: &Ui, feed: Id) -> (bool, bool) {
+/// What the reader did with the keyboard or the wheel over the feed in
+/// a frame.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+// independent facts of one frame, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct FeedKeys {
+    /// A wheel step or a scrolling key.
+    pub(crate) moved: bool,
+    /// Cmd-C.
+    pub(crate) copy: bool,
+    /// `/`: search, or edit the query.
+    pub(crate) slash: bool,
+    /// `n`.
+    pub(crate) next: bool,
+    /// `N`.
+    pub(crate) previous: bool,
+    /// Esc.
+    pub(crate) escape: bool,
+}
+
+/// What the reader did with the wheel or the keys while the feed had them.
+fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
     use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase};
-    let (mut moved, mut copy) = (false, false);
+    let mut keys = FeedKeys::default();
     for e in ui.events().filter(|e| e.target == Some(feed)) {
         match &e.event {
-            Event::Scroll(s) if s.phase != ScrollPhase::MayBegin => moved = true,
-            Event::Key(k) if k.state == KeyState::Down => match k.key {
-                Key::PageUp | Key::PageDown | Key::Up | Key::Down | Key::Home | Key::End => {
-                    moved = true;
+            Event::Scroll(s) if s.phase != ScrollPhase::MayBegin => keys.moved = true,
+            Event::Key(k) if k.state == KeyState::Down => {
+                let plain = !k.modifiers.contains(Modifiers::META)
+                    && !k.modifiers.contains(Modifiers::CTRL)
+                    && !k.modifiers.contains(Modifiers::ALT);
+                match k.key {
+                    Key::PageUp | Key::PageDown | Key::Up | Key::Down | Key::Home | Key::End => {
+                        keys.moved = true;
+                    }
+                    Key::Escape => keys.escape = true,
+                    Key::Char { base: 'c', .. } if k.modifiers.contains(Modifiers::META) => {
+                        keys.copy = true;
+                    }
+                    Key::Char { typed: '/', .. } if plain => keys.slash = true,
+                    Key::Char { typed: 'n', .. } if plain => keys.next = true,
+                    Key::Char { typed: 'N', .. } if plain => keys.previous = true,
+                    _ => {}
                 }
-                Key::Char { base: 'c', .. } if k.modifiers.contains(Modifiers::META) => copy = true,
-                _ => {}
-            },
+            }
             _ => {}
         }
     }
-    (moved, copy)
+    keys
 }

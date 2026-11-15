@@ -30,6 +30,7 @@
 
 pub mod ask;
 pub mod detail;
+pub mod find;
 pub mod fmt;
 pub mod group;
 pub mod message;
@@ -51,6 +52,7 @@ use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
 use super::hit::Hit;
 use super::model::FeedRow;
+use super::search::Found;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, size};
 
@@ -82,6 +84,52 @@ pub fn lined(style: TextStyle, height: f32) -> TextStyle {
         line_height: height,
         ..style
     }
+}
+
+/// `runs`, which cover the bytes of a text from `start`, with a
+/// background under each search match of `found`: a run is cut where a
+/// match begins or ends, and the match the reader is on is stronger.
+pub fn mark(runs: Vec<StyleRun>, start: usize, found: &Found) -> Vec<StyleRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut at = start;
+    for run in runs {
+        let end = at + run.len as usize;
+        let mut from = at;
+        for (range, current) in found.ranges() {
+            let (a, b) = (range.start as usize, range.end as usize);
+            if b <= from || a >= end {
+                continue;
+            }
+            let (a, b) = (a.max(from), b.min(end));
+            if a > from {
+                out.push(StyleRun {
+                    len: u32::try_from(a - from).unwrap_or(u32::MAX),
+                    style: run.style,
+                });
+            }
+            let slot = if current {
+                crate::theme::slots::MATCH_CURRENT
+            } else {
+                crate::theme::slots::MATCH
+            };
+            out.push(StyleRun {
+                len: u32::try_from(b - a).unwrap_or(u32::MAX),
+                style: TextStyle {
+                    background: Some(Paint::indexed(slot)),
+                    ..run.style
+                },
+            });
+            from = b;
+        }
+        if from < end {
+            out.push(StyleRun {
+                len: u32::try_from(end - from).unwrap_or(u32::MAX),
+                style: run.style,
+            });
+        }
+        at = end;
+    }
+    out
 }
 
 /// Prepares the feed's rows.
