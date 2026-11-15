@@ -1,0 +1,75 @@
+# Parity: canvas and dictation
+
+Drawing on images before you send them, and dictation into any app. How
+to read the columns is in [Parity](parity.md). Paths are relative to
+`crates/`.
+
+Nothing of either exists in the new tree. The row model has no
+attachment row and no annotation mark, so a drawn image would have
+nowhere to appear in the feed. `ev-draw` has no image decoder or encoder.
+Dictation lives in the `ev-dictation` and `ev-voice` crates, which the
+new viewer must host the way `ev-view` does; no host exists, and only
+the `EV_VIEW_DICTATION` variable is parsed.
+
+## Canvas
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Clicking an unsent chip, or an image in the transcript, opens the canvas with the Arrow tool, red ink and the medium stroke | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| The pencil "Draw a canvas" in the composer footer opens a blank white sheet | [Canvas](../ev-view/canvas.md) | Missing | None | None | |
+| A blank sheet is two pixels per point of the space left, between 640 and 2048 pixels per side | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply on an unsent chip replaces its image; Cancel leaves it | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply on a transcript image adds a new chip with the marked copy under the same name; Cancel adds nothing; the original is never changed | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply on a blank sheet turns the `Canvas N` chip into the drawing; Cancel removes the chip | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply flattens the marks and uploads the image to the session's server; no file is written on the Mac | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| While composing a new session's first message the image stays in the viewer and uploads on send | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| Apply needs at least one mark; with none it closes like Cancel | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| If the upload fails the canvas stays open with `Could not save the annotation: ...` and Apply can be clicked again | [Canvas: How the result is attached](../ev-view/canvas.md#how-the-result-is-attached) | Missing | None | None | |
+| The Select tool (`v`) selects, moves and resizes a mark by its corner handles | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Arrow (`a`), Rectangle (`r`), Ellipse (`e`) and Line (`l`) draw by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Freehand (`p`) draws a stroke by a drag | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Text (`t`) places a label where you click, then you type | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
+| Colors are red, blue, yellow, green, black; choosing a color or weight with a mark selected restyles it | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Stroke weights Thin (`1`), Medium (`2`), Thick (`3`) are 2, 4, 8 image pixels wide and give labels of 16, 32, 64 | [Canvas: Tools](../ev-view/canvas.md#tools) | Missing | None | None | |
+| Enter or Esc finishes a label; Backspace removes a character; an empty label leaves no mark; letter keys are text while typing | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
+| A label is one line of at most 512 bytes; the Select tool moves and resizes it | [Canvas: Labels](../ev-view/canvas.md#labels) | Missing | None | None | |
+| Cmd-Z or Ctrl-Z undoes; Cmd-Shift-Z or Ctrl-Shift-Z redoes; 512 undo steps are kept | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Delete or Backspace removes the selected mark | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| The wheel or trackpad zooms around the pointer from 0.25x to 8x; Space and drag pans; `0` or `f` fits | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Esc backs out one level: finishes a label, else abandons a stroke, else clears the selection, else closes the canvas | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| The canvas takes every key while open, so viewer shortcuts do not fire behind it | [Canvas: Keys and gestures](../ev-view/canvas.md#keys-and-gestures) | Missing | None | None | |
+| Limits: source image 8 MiB and 16 million pixels; longest side 2048 pixels, larger images scaled down first; exported PNG 8 MiB | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+| Limits: 256 marks per image, 1024 points per freehand stroke, 24,000 drawn segments, smallest resized box 8 pixels | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+| At the segment limit: `This drawing is full. Remove a mark before adding another.` | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+| An oversized source reports `Image exceeds 8 MiB; choose a smaller image` or `Image exceeds 16 million pixels; choose a smaller image` | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+| Marks are vectors until Apply; after it they are pixels, and reopening starts a new set on the flattened image | [Canvas: Limits](../ev-view/canvas.md#limits) | Missing | None | None | |
+
+## Dictation
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Dictation is off by default; Settings > General "Dictation: Off" becomes "Dictation: On" and Save turns it on | [Dictation](../ev-view/dictation.md) | Missing | None | None | |
+| Holding left Option then Space opens the microphone and remembers the focused app; speech is typed and revised as the service corrects | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| Releasing Space or left Option stops the microphone and types the final transcript | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| Esc while holding cancels and deletes what this dictation typed, if the same app still has focus | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| The hotkey needs left Option alone (not right Option, Command, Control, Shift or Fn); the tap swallows that Space press, its repeats and release; the hotkey is not in shortcut settings | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| ev types with synthetic key events, not the clipboard: one Backspace per character after the first difference, then the new tail; line breaks become single spaces | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| Text goes only to the app focused at the press; if another app takes focus the dictation stops with `focus moved to another app; dictation stopped` and typed text stays | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| Only one dictation runs at a time; a press during another is ignored; one dictation records at most 5 minutes | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| States run Idle, Starting, Listening, Transcribing; release or Esc before the microphone opens returns to Idle; an error returns to Idle after 3 seconds | [Dictation: How a dictation runs](../ev-view/dictation.md#how-a-dictation-runs) | Missing | None | None | |
+| A menu bar microphone icon shows `Hold left Option + Space to dictate`, `Starting microphone...`, `Listening...`, `Transcribing...` or the error text | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
+| A capsule above the Dock on every Space shows the live waveform, dims while the microphone starts, stays 3 seconds after an error, ignores clicks and never takes focus | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
+| A short sound plays when listening starts, stops, and on an error | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
+| Closing the last viewer window leaves dictation working; quitting ev stops it | [Dictation: What you see and hear](../ev-view/dictation.md#what-you-see-and-hear) | Missing | None | None | |
+| The first time it is turned on macOS asks for Microphone and Accessibility; ev checks once a second for the Accessibility grant and installs the tap without a relaunch | [Dictation: Permissions](../ev-view/dictation.md#permissions) | Missing | None | None | |
+| Without the grants: `microphone access denied; allow ev in System Settings > Privacy & Security > Microphone`, `allow ev in System Settings > Privacy & Security > Accessibility` | [Dictation: Permissions](../ev-view/dictation.md#permissions) | Missing | None | None | |
+| The `dictation` provider role of the viewer's machine picks the engine (`codex`); ev reads `~/.ev` and `~/.codex` and checks the role before it opens the microphone | [Dictation: Which provider transcribes](../ev-view/dictation.md#which-provider-transcribes) | Missing | None | None | `EV_HOME` and `CODEX_HOME` are parsed (`ev-desk/src/paths.rs`) |
+| If the setting is off at start no tap is created and no grant is asked; turning it off later leaves the tap installed but passing every event through unread | [Dictation: What leaves your machine](../ev-view/dictation.md#what-leaves-your-machine) | Missing | None | None | |
+| The tap reads key codes and modifier flags only, never typed characters, and stores or sends nothing it reads | [Dictation: What leaves your machine](../ev-view/dictation.md#what-leaves-your-machine) | Missing | None | None | |
+| Audio is 16-bit mono PCM at 24 kHz, streamed over a WebSocket to `wss://chatgpt.com/backend-api/dictation/stream` with the Codex login token, asking for English | [Dictation: What leaves your machine](../ev-view/dictation.md#what-leaves-your-machine) | Missing | None | None | Keep the privacy warning |
+| The log `~/Library/Logs/ev-dictation.log` records state changes, errors and character counts, never the transcript; `EV_DICTATION_DEBUG` adds gestures and lengths | [Dictation: What leaves your machine](../ev-view/dictation.md#what-leaves-your-machine) | Missing | None | None | |
+| A transcription error with no next step gets `; try again` appended | [Dictation: Troubleshooting](../ev-view/dictation.md#troubleshooting) | Missing | None | None | |
+| Messages for tap and microphone failures: `keyboard tap refused; grant Accessibility access`, `microphone needs permission in System Settings; restart ev and try again`, `microphone did not start; check microphone permission in System Settings and try again` | [Dictation: Troubleshooting](../ev-view/dictation.md#troubleshooting) | Missing | None | None | |
+| Messages for provider failures: `dictation requires the configured Codex subscription`, `dictation provider role is disabled`, `dictation requires complete Codex credentials; run codex login`, `dictation provider changed; restart dictation to use its new settings` | [Dictation: Troubleshooting](../ev-view/dictation.md#troubleshooting) | Missing | None | None | |
+| Messages for the connection: `dictation could not connect; check the network and try again`, `dictation did not finish in time; try again` (15 seconds), `dictation is already active; finish it and try again` | [Dictation: Troubleshooting](../ev-view/dictation.md#troubleshooting) | Missing | None | None | |
+| With `EV_VIEW_DICTATION=0` the viewer never installs the tap | [Dictation: Troubleshooting](../ev-view/dictation.md#troubleshooting) | Model only (`ev-desk/src/paths.rs`, `Env.dictation`) | unit: `paths.rs` `theme_sounds_and_dictation` | None | The variable is parsed; nothing reads it |

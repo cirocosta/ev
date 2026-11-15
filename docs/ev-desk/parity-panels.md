@@ -1,0 +1,132 @@
+# Parity: panels
+
+The pages and panes besides the feed: machine page, connecting a
+machine, projects, memory, Settings, notifications, archiving, archives,
+deleting, archive review, Changes, the inspector and the timeline. The
+other parts of the old panels area have their own pages:
+[terminal](parity-terminal.md), [planning and forks](parity-planning.md),
+and [canvas and dictation](parity-canvas.md). How to read the columns is
+in [Parity](parity.md).
+
+At this commit none of these exists in the tree. `ev-live` has no
+request for them (its commands are submit, decide, answer, interrupt and
+claim), no health or memory feed, and no notification stream. Every row
+is `Missing` except where noted. Two panes (inspector, timeline) need the
+window that is on a branch, but no part of them is there.
+
+## Machine page, connecting, projects
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Host rows show load, memory, disk and session counts with charts reaching back 2 minutes, and the server build | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | Polled every 3 s in the old viewer |
+| Configured providers list the connections and models, with `Configuration only · credentials and connectivity are not verified` | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Activity shows one lane per session for the last hour: turns, tool calls, approvals | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Projects show each working directory with branch, uncommitted changes and session count | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Running commands are grouped by owning session; "Open session" jumps to it | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| The machine's memory facts show on the page | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Sessions list most recently updated first, 25 per page, with Previous and Next | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Refresh asks the server again; when a poll fails the last report stays with the error | [Panels: Machine page](../ev-view/panels.md#machine-page) | Missing | None | None | |
+| Connect takes an SSH alias or `user@host`; "Find SSH hosts" lists local SSH config and contacts nothing (`No hosts are contacted until you connect`) | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| Connect checks whether ev runs on the host and changes nothing remote | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| "Install and start" copies the worker to `~/.local/share/ev/ssh/bin/` and starts it, after you confirm (`No sudo, downloads or credentials copied...`) | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| "Start Ev" starts the installed server (`No installation or upgrade.`) | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| Advanced exposes the connection name, an SSH config path and the remote socket path | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| A successful connection is saved as an SSH worker; "SSH workers" lists it and "Remove worker" removes it | [Panels: Connect a machine](../ev-view/panels.md#connect-a-machine) | Missing | None | None | |
+| A project is a name and optional description; the page says `Organize sessions. Repositories and folders are optional working-copy inputs...` | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | |
+| The catalog is stored by each machine's server; with several machines you pick the machine first | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | |
+| New project, Save (rename or describe) and Restore project | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | |
+| Delete then Confirm delete removes the catalog entry only; sessions and files stay | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | |
+| "Move to project..." moves only the conversation (`Working directories and files never move.`), only a top-level session, to a non-archived project on the session's machine | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | |
+| "Archive selected project..." lists the project's conversations on every machine, and after "Confirm frozen scope" runs one archive review per conversation, then marks the project archived | [Panels: Projects](../ev-view/panels.md#projects) | Missing | None | None | Later joiners are not included |
+
+## Memory and Settings
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| One memory panel shows in three scopes: the inspector (session), the machine page, a project page | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| "Remember something" adds a fact of one or two sentences; a fact edits in place | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| The X on a fact forgets it; a `Forgot` line offers Undo for 10 seconds; the fact is marked, not erased | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| The arrow on a fact moves it with "Move to" and a scope | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| Accept or Reject a consolidation suggestion (`Suggested: Move to <scope>`, `Suggested: Forget`) | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| In a session's panel, Restore a fact forgotten since the session used it, or Undo a merge | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| A panel draws 40 facts, then "Show N more" | [Panels: Memory](../ev-view/panels.md#memory) | Missing | None | None | |
+| Settings has four tabs: General, Providers, Defaults, Shortcuts | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | `ev view settings` parses (see [launch](parity-launch.md)) |
+| General holds notification sounds, Dictation and SSH workers, stored in `~/.ev/settings.json` (`EV_HOME` moves it) | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | The path is computed (`Paths::settings`) |
+| Providers and Defaults belong to a machine; a save says `Saved. Applies to new work; running tasks keep their selection.` | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+| For a remote machine, connections and login are read-only; Defaults stay editable | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+| Each tab saves with Save; if the file changed on disk the save stops with `Settings changed on disk. Reload before saving` | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+| Reload discards that tab's unsaved edits and asks a second click | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+| Closing Settings with unsaved edits asks "Keep editing" or "Discard and close" | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+| On Providers, "Log out" changes the stored login at once; "Remove connection" takes effect on save | [Panels: Settings](../ev-view/panels.md#settings) | Missing | None | None | |
+
+## Notifications
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| A notification shows as a toast and stays in the center behind the bell, grouped under Today and Earlier; a click opens its session | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| The viewer adds its own entries for the outcome of an operation, such as a deletion | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| `Approval needed` has Approve and Deny; `Question` shows the question's options | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| `Goal paused` has Resume and Clear; `Turn failed` has Retry (asks the model to check what the turn left done and try again) | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| `Jev: not done` and `Jev: uncertain` have Continue and Dismiss; `Finished` has no buttons | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| When another client controls the session the first click arms the button (`Another client has control; click again to take it`) | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| "Mark all read" clears the unread state on the viewer and on the servers; an empty center reads `All caught up` | [Panels: Notifications](../ev-view/panels.md#notifications) | Missing | None | None | |
+| Notification sounds play, and `EV_VIEW_SOUNDS=0` turns them off | [Development: Build and run](../ev-view/development.md#build-and-run) | Missing | unit: `ev-desk/src/paths.rs` `theme_sounds_and_dictation` | None | Only the variable is parsed |
+
+## Archiving, archives, deleting, review
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Archive starts from `/archive`, a session's menu, the hover icon in the sidebar, or a drag onto the sidebar's Archive row | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| Archiving starts at once with no confirmation and no undo | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | Keep this rule; it is a data-removing action |
+| It stops active work in the session and its unarchived subagents, closes them (subagents first), and removes each managed workspace; the history stays | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| A clean or absent workspace is removed and the tab closes | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| Uncommitted files or unpushed commits keep the workspace: `Workspace kept: uncommitted files or unpushed commits prevent cleanup.`; the review opens and "Inspect workspace" opens its files | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| "Retry archive cleanup" (menu) or "Finish archive cleanup" (Archives) retries after you commit and push | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| "Discard changes…" asks `Discard uncommitted files and unpushed commits permanently for MACHINE / SESSION? This cannot be undone.`; "Keep changes" goes back | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| "Discard permanently" removes that workspace and responds to a mouse click only, not the keyboard; each other workspace asks again | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| "Back to chat" leaves the session closed, the workspace in place, cleanup pending | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| `Another client has control. Click the archive button again to take control and archive.` | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| The session's auto-generated summary is stored as the archive's summary; a session without a managed workspace loses no files | [Panels: Archive a session](../ev-view/panels.md#archive-a-session) | Missing | None | None | |
+| Archives is a library, `A place for work worth revisiting`; "Search records" filters by title, summary, label, machine or repository | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| A row reads Reviewed, Not reviewed or Cleanup pending, with the last updated date | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| A record offers "Approved summary" (default), "Full record" (read-only conversation) and "Execution timeline" | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| "Start from context" opens the new-session page with a block citing the summary; "Review this archive" and "Finish archive cleanup" appear by state | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| "Record details" shows the source identifier, repository and retention; cleanup and offline notices stay visible; "Back to app" keeps the sidebar layout | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| Archives keys: Up and Down browse, Enter opens the full record, Tab reaches actions, Cmd-A selects the visible results, Esc clears checked records before leaving | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| A record shows `Workspace removed · Full session record retained`; an offline machine's record stays listed but its full record needs a connection | [Panels: Archives](../ev-view/panels.md#archives) | Missing | None | None | |
+| Delete works from Archives (checkbox, Cmd-click, Shift-click range, "Select all"), the sidebar trash icon on an archived session, or the menu's "Delete..." | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| The dialog says `Delete this archived session?` or `Delete N sessions?`, `Its history and attachments are removed for good.`, `Includes N subagents.`, `Workspace files are not removed.` | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| "Delete permanently" deletes; Cancel, Esc or a click outside leaves everything; unsaved file drafts add a warning | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Deleting a session deletes its archived subagent sessions | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Refusals: `Archive the parent session before deleting its subagent` | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Refusals: `Active subagent history cannot be deleted; archive it separately first` | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Refusals: `Refresh all machines before deleting; a peer is offline` | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Refusals: `Its journal is damaged; repair or remove the file on the server` | [Panels: Delete archived sessions](../ev-view/panels.md#delete-archived-sessions) | Missing | None | None | |
+| Archive review opens when an archive cannot finish, from Archives, or when archiving a project | [Panels: Archive review](../ev-view/panels.md#archive-review) | Missing | None | None | |
+| You may write a summary of at most 16 KiB and up to 12 labels of at most 40 characters each | [Panels: Archive review](../ev-view/panels.md#archive-review) | Missing | None | None | |
+| "Refresh draft" asks for a new suggestion and keeps text you edited; "Archive session" stores the summary and labels and archives | [Panels: Archive review](../ev-view/panels.md#archive-review) | Missing | None | None | |
+| Details lists each workspace as `Removed:` or `Changes remain:` with the error; "Full record" and "Timeline" open the session | [Panels: Archive review](../ev-view/panels.md#archive-review) | Missing | None | None | |
+
+## Changes, inspector, timeline
+
+| Scenario | Old behavior | New | Test | Capture | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Changes lists the files the session and its subagents changed, grouped by machine and directory, with size of change and author | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | The row model has per-call diffs only |
+| It opens as its own tab from the bar's `+N,-N` button, Cmd-Shift-C or `/changes`, or focuses the open one | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| "Net" shows the file's net diff computed by the session's server; "Steps" shows each edit in order | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| "Show in transcript" jumps to the tool call and leaves the Changes tab open | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| "Edit" opens the file in the editor | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| A diff preview shows its first 10 lines, then "Show N more lines" | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| In the tab, `j` and `k` or the arrows pick a file, Enter switches Net and Steps, Esc returns to the conversation's tab | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| The tab keeps the picked file while open; the file list's width lasts while the session is open | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| "Add comment" or "Suggest edit" on a diff line or range writes the comment in the message box and the line shows `Commenting in composer` | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| The conversation takes the keys; if it shared a column with Changes it moves to a column of its own on the left | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| The inspector shows Summary, Goal, Plan, Instructions, Memory, Activity, Tools, Files, Skills, Linked sessions | [Panels: Inspector](../ev-view/panels.md#inspector) | Missing | None | None | |
+| "Set a goal" starts a goal from the inspector; an explicit goal shows state, budget, full Markdown objective and Pause or Resume, Edit, Clear | [Panels: Inspector](../ev-view/panels.md#inspector) | Missing | None | None | See [planning](parity-planning.md) |
+| A field you edited by hand is marked "Edited" with "Reset to auto" | [Panels: Inspector](../ev-view/panels.md#inspector) | Missing | None | None | |
+| "Inspect loaded context and prompt" opens the context the session loaded | [Panels: Inspector](../ev-view/panels.md#inspector) | Missing | None | None | |
+| The working directory copies its full absolute path on click; hover shows the path and machine; a pod session shows the pod workspace; an unavailable directory is a dimmed row that cannot be copied | [Panels: Inspector](../ev-view/panels.md#inspector) | Missing | None | None | |
+| Cmd-R shows or hides the inspector | [Workspace: Sidebar and inspector widths](../ev-view/workspace.md#sidebar-and-inspector-widths) | Missing | None | None | The `inspector_open` record exists |
+| The timeline has Chart (operations over time, a Processes lane for shell commands) and Graph (`Aggregate call time; parallel work adds`) | [Panels: Timeline](../ev-view/panels.md#timeline) | Missing | None | None | |
+| In the chart, a drag focuses a time slice and a double-click on a span zooms; Back and Reset undo the zoom | [Panels: Timeline](../ev-view/panels.md#timeline) | Missing | None | None | |
+| Selecting an operation offers Zoom and "Show in transcript"; "Subagent details: on" or "off" includes or hides subagent operations | [Panels: Timeline](../ev-view/panels.md#timeline) | Missing | None | None | |
