@@ -1145,7 +1145,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        let Some(approval) = &tab.data.snapshot().approval else {
+        let Some(approval) = &tab.data.facts().approval else {
             return;
         };
         let command = Cmd::Decide {

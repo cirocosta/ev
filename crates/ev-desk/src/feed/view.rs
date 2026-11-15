@@ -142,6 +142,9 @@ pub struct FeedTab {
     /// The generation the replay's rule left waiting for more rows: sync
     /// does nothing more until the slot moves past it.
     waited: Option<u64>,
+    /// The session's newest snapshot while the one shown stands in for
+    /// rows a worker builds (a warm open): its facts are the session's.
+    facts: Option<Arc<SessionSnap>>,
     /// A test's hold on the catch-up builds.
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
@@ -179,7 +182,8 @@ impl FeedTab {
         // a long session whose follow is already warm: its rows are taken
         // as a catch-up is, off the frame (see `catch_up`), from an empty
         // tab whose first sync starts the worker
-        let (snap, generation) = if published.rows.len() > CATCH_UP_ROWS {
+        let warm = published.rows.len() > CATCH_UP_ROWS;
+        let (snap, generation) = if warm {
             (Arc::new(SessionSnap::connecting(Arc::clone(&key.id))), 0)
         } else {
             (Arc::clone(&published), newest)
@@ -255,6 +259,7 @@ impl FeedTab {
             catch: None,
             inline_once: false,
             waited: None,
+            facts: None,
             #[cfg(feature = "probe")]
             gate: None,
             prepare,
@@ -275,6 +280,8 @@ impl FeedTab {
         // paint, and the tab's first frame is asked for by whoever opens it
         tab.settle_restore(&mut NoFrame);
         tab.place(&mut NoFrame);
+        // the facts the header shows until the rows are in
+        tab.facts = warm.then(|| Arc::clone(&published));
         hub.retire(published);
         tab
     }
@@ -316,6 +323,15 @@ impl FeedTab {
     /// The snapshot shown.
     pub fn snapshot(&self) -> &Arc<SessionSnap> {
         &self.snap
+    }
+
+    /// The snapshot to read the session's facts from (title, model and
+    /// effort, status, controller, what waits, the plan): the one shown,
+    /// unless it only stands in for rows a worker builds (a warm open),
+    /// and then the session's newest. [`snapshot`](Self::snapshot) is
+    /// the one whose rows are on screen.
+    pub fn facts(&self) -> &Arc<SessionSnap> {
+        self.facts.as_ref().unwrap_or(&self.snap)
     }
 
     /// The generation of the snapshot shown.
@@ -454,6 +470,9 @@ impl FeedTab {
         self.search_stale();
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
+        if let Some(facts) = self.facts.take() {
+            hub.retire(facts);
+        }
         #[cfg(feature = "probe")]
         self.trace_taken();
         self.settle_restore(cx);
@@ -868,6 +887,9 @@ impl FeedTab {
         self.set_watched(false);
         hub.close(&self.key);
         hub.retire(self.snap);
+        if let Some(facts) = self.facts.take() {
+            hub.retire(facts);
+        }
     }
 }
 

@@ -269,7 +269,7 @@ impl Desk {
     fn open_instructions(&mut self, key: &SessionKey) {
         let turn = self.tabs.active_tab().and_then(|tab| {
             tab.data
-                .snapshot()
+                .facts()
                 .rows
                 .iter()
                 .find(|r| matches!(&*r.body, ev_live::RowBody::Turn(_)))

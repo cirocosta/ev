@@ -120,7 +120,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        if tab.data.snapshot().closed {
+        if tab.data.facts().closed {
             return;
         }
         let (work, skipped) = tab.data.composer.attach.drop_files(paths);

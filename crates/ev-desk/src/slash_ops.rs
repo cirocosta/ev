@@ -124,7 +124,7 @@ impl Desk {
         let hub = self.wiring.hub();
         let key = tab.key.clone();
         let (running, busy) = {
-            let snap = tab.data.snapshot();
+            let snap = tab.data.facts();
             (snap.running, snap.facts.planning_busy)
         };
         let composer = &mut tab.data.composer;

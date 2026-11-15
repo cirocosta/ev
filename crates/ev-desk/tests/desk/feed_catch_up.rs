@@ -361,3 +361,44 @@ fn a_replay_waiting_for_more_rows_diffs_once_per_publish() {
         "a frame diffed again a generation it had judged"
     );
 }
+
+#[test]
+fn a_warm_open_shows_the_sessions_facts_while_its_rows_are_built() {
+    let params = ev_live::Params {
+        replay_events: 6_000,
+        ..calm()
+    };
+    let mut rig = Rig::new_paused(params, 1);
+    rig.ready();
+    let key = rig.desk().active_key().cloned().expect("a session");
+    rig.settle("the session is live", |desk| {
+        desk.feed()
+            .is_some_and(|f| matches!(f.snapshot().status, Status::Live))
+    });
+    // what the composer reads of the session: its model and effort
+    let picked = |rig: &mut Rig| rig.desk().feed().map(|f| f.composer.picked());
+    let before = picked(&mut rig);
+    assert!(
+        before.as_ref().is_some_and(|p| !p.1.is_empty()),
+        "the session has a model"
+    );
+    // closed, the follow stays warm; reopened, its rows go to a worker
+    rig.desk().close_tab(0);
+    rig.pump();
+    rig.desk().open_session(&key);
+    let gate = rig.desk().feed().expect("the tab").catch_gate();
+    gate.hold();
+    rig.nudge();
+    assert!(
+        rig.desk().feed().is_some_and(|f| f.catching()),
+        "a worker builds the rows"
+    );
+    assert_eq!(
+        picked(&mut rig),
+        before,
+        "the composer has the session's facts"
+    );
+    gate.release();
+    rig.settle("the tab caught up", caught_up);
+    assert_eq!(picked(&mut rig), before);
+}

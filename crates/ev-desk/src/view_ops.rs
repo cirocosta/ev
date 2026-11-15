@@ -34,7 +34,7 @@ impl Desk {
         self.tabs
             .find(session)
             .and_then(|at| self.tabs.get(at))
-            .map(|tab| Arc::clone(&tab.data.snapshot().facts.cwd))
+            .map(|tab| Arc::clone(&tab.data.facts().facts.cwd))
             .filter(|cwd| !cwd.is_empty())
             .unwrap_or_else(|| Arc::clone(&session.id))
     }
@@ -258,7 +258,7 @@ impl Desk {
             .tabs
             .find(&session)
             .and_then(|at| self.tabs.get(at))
-            .is_some_and(|tab| tab.data.snapshot().running);
+            .is_some_and(|tab| tab.data.facts().running);
         let tree = self.files.entry(session.clone()).or_default();
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut shown = (files::Out::default(), false);
@@ -281,7 +281,7 @@ impl Desk {
             .tabs
             .find(&key)
             .and_then(|at| self.tabs.get(at))
-            .map(|tab| Arc::clone(tab.data.snapshot()))
+            .map(|tab| Arc::clone(tab.data.facts()))
         else {
             return;
         };

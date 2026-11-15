@@ -158,7 +158,7 @@ impl Desk {
             return;
         };
         let session = tab.key.clone();
-        let cwd = Arc::clone(&tab.data.snapshot().facts.cwd);
+        let cwd = Arc::clone(&tab.data.facts().facts.cwd);
         // a path inside the workspace is named by its place in it
         let relative = path
             .strip_prefix(&*cwd)
@@ -196,7 +196,7 @@ impl Desk {
             return;
         };
         let hub = self.wiring.hub();
-        let snap = std::sync::Arc::clone(tab.data.snapshot());
+        let snap = std::sync::Arc::clone(tab.data.facts());
         let key = tab.key.clone();
         let question = snap.question.as_deref();
         let composer = &mut tab.data.composer;

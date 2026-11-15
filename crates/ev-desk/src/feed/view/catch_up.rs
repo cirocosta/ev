@@ -356,6 +356,9 @@ impl FeedTab {
             .garbage
             .send(Box::new((caught.surface, old, catch.base)));
         hub.retire(shown);
+        if let Some(facts) = self.facts.take() {
+            hub.retire(facts);
+        }
         #[cfg(feature = "probe")]
         self.trace_taken();
         self.settle_restore(cx);

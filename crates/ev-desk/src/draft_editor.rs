@@ -123,7 +123,7 @@ impl Desk {
             return;
         };
         let serial = tab.serial;
-        let snapshot = std::sync::Arc::clone(tab.data.snapshot());
+        let snapshot = std::sync::Arc::clone(tab.data.facts());
         let searching = tab.data.search().is_some();
         let composer = &mut tab.data.composer;
         if let Some(draft) = composer.draft.as_mut() {

@@ -503,7 +503,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        let snap = std::sync::Arc::clone(tab.data.snapshot());
+        let snap = std::sync::Arc::clone(tab.data.facts());
         tab.data
             .composer
             .set_controller(&snap.controller.client, snap.controller.ours);

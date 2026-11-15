@@ -152,7 +152,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab() else {
             return;
         };
-        let Some(plan) = tab.data.snapshot().facts.planning.clone() else {
+        let Some(plan) = tab.data.facts().facts.planning.clone() else {
             return;
         };
         let key = tab.key.clone();
@@ -229,7 +229,7 @@ impl Desk {
             Act::Open => {
                 let path = tab
                     .data
-                    .snapshot()
+                    .facts()
                     .facts
                     .planning
                     .as_ref()
@@ -265,7 +265,7 @@ impl Desk {
         let hub = self.wiring.hub();
         let send_key = self.keys.key_of("composer.send");
         let key = tab.key.clone();
-        let snap = Arc::clone(tab.data.snapshot());
+        let snap = Arc::clone(tab.data.facts());
         let composer = &mut tab.data.composer;
         let check = self.plans.entry(key.clone()).or_insert_with(PlanCheck::new);
         if check
@@ -365,7 +365,7 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab() else {
             return;
         };
-        let Some(plan) = tab.data.snapshot().facts.planning.clone() else {
+        let Some(plan) = tab.data.facts().facts.planning.clone() else {
             return;
         };
         let file = ev_live::FileContent {
