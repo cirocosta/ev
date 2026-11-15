@@ -13,13 +13,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat};
 
 use crate::Raster;
 
 /// The longest side an upload keeps: larger screenshots cost the model
 /// more and show it nothing more.
 pub const MAX_SIDE: u32 = 2048;
+/// The most pixels an image may declare, read from its header before any
+/// is made: 50 million admits an 8K screenshot (33 million) and refuses
+/// a few dozen bytes that would decode to hundreds of megabytes.
+pub const MAX_PIXELS: u64 = 50_000_000;
 /// The bytes an upload may be.
 pub const MAX_BYTES: usize = 8 << 20;
 /// A PNG at least this large is compared with a JPEG of the same image.
@@ -50,8 +55,22 @@ pub struct Prepared {
 /// it.
 pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
     let format = image::guess_format(raw).map_err(|_| NOT_AN_IMAGE.to_string())?;
-    let decoded = image::load_from_memory_with_format(raw, format)
-        .map_err(|err| format!("Could not read the image: {err}"))?;
+    let unreadable = |err: image::ImageError| format!("Could not read the image: {err}");
+    let mut header = image::ImageReader::with_format(Cursor::new(raw), format)
+        .into_decoder()
+        .map_err(unreadable)?;
+    let (width, height) = header.dimensions();
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(format!(
+            "Image exceeds {} million pixels",
+            MAX_PIXELS / 1_000_000
+        ));
+    }
+    // a phone's JPEG says how to turn it; the turn goes into the pixels
+    // (a difference from the old viewer, which sent such images sideways)
+    let orientation = header.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(header).map_err(unreadable)?;
+    decoded.apply_orientation(orientation);
     let fits = decoded.width().max(decoded.height()) <= MAX_SIDE;
     let kept = match format {
         ImageFormat::Png => Some("image/png"),
@@ -60,7 +79,11 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
         _ => None,
     };
     let (image, bytes, mime) = match kept {
-        Some(mime) if fits && raw.len() <= MAX_BYTES => (decoded, raw.to_vec(), mime),
+        Some(mime)
+            if fits && raw.len() <= MAX_BYTES && orientation == Orientation::NoTransforms =>
+        {
+            (decoded, raw.to_vec(), mime)
+        }
         _ => {
             let scaled = if fits {
                 decoded
@@ -109,7 +132,16 @@ fn encode(image: &DynamicImage) -> Result<(Vec<u8>, &'static str), String> {
 fn jpeg(image: &DynamicImage) -> Result<Vec<u8>, String> {
     let mut jpeg = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85);
-    DynamicImage::ImageRgb8(image.to_rgb8())
+    // a JPEG has no alpha: transparent pixels go over white, not black
+    let flat = image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let pixel = image::GenericImageView::get_pixel(image, x, y).0;
+        let alpha = u32::from(pixel[3]);
+        let over = |c: u8| {
+            u8::try_from((u32::from(c) * alpha + 255 * (255 - alpha) + 127) / 255).unwrap_or(255)
+        };
+        image::Rgb([over(pixel[0]), over(pixel[1]), over(pixel[2])])
+    });
+    DynamicImage::ImageRgb8(flat)
         .write_with_encoder(encoder)
         .map_err(|err| err.to_string())?;
     Ok(jpeg)
@@ -190,5 +222,107 @@ mod tests {
         for name in ["a.txt", "a", "png"] {
             assert!(!is_image_path(Path::new(name)), "{name}");
         }
+    }
+
+    /// A JPEG with an EXIF orientation spliced in after its start marker
+    /// (the same block `decode.rs` tests with).
+    fn with_orientation(jpeg: &[u8], orientation: u16) -> Vec<u8> {
+        let mut tiff = b"MM\0\x2a\0\0\0\x08".to_vec();
+        tiff.extend([0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1]);
+        tiff.extend(orientation.to_be_bytes());
+        tiff.extend([0, 0, 0, 0, 0, 0]);
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend(tiff);
+        let length = u16::try_from(app1.len() + 2).unwrap();
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xFF, 0xE1]);
+        out.extend(length.to_be_bytes());
+        out.extend(app1);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    /// The header of a PNG of `width` by `height` pixels and nothing else:
+    /// a few dozen bytes that declare as many pixels as they like.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        fn crc(bytes: &[u8]) -> u32 {
+            let mut crc = u32::MAX;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        let mut chunk = b"IHDR".to_vec();
+        chunk.extend(width.to_be_bytes());
+        chunk.extend(height.to_be_bytes());
+        chunk.extend([8, 0, 0, 0, 0]);
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        out.extend(&chunk);
+        out.extend(crc(&chunk).to_be_bytes());
+        // the decoder reads on to the first data chunk: an empty one
+        out.extend([0, 0, 0, 0]);
+        out.extend(b"IDAT");
+        out.extend(crc(b"IDAT").to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn an_image_declaring_too_many_pixels_is_refused_before_any_are_made() {
+        // a few dozen bytes that would decode to 484 MB
+        let refused = prepare(&png_header(11_000, 11_000)).unwrap_err();
+        assert!(refused.starts_with("Image exceeds"), "{refused}");
+        // a 6K screenshot is fine
+        assert!(
+            !prepare(&png_header(6016, 3384))
+                .unwrap_err()
+                .starts_with("Image exceeds")
+        );
+    }
+
+    #[test]
+    fn exif_orientation_turns_the_image_and_its_icon() {
+        let quadrants = image::RgbImage::from_fn(64, 32, |x, y| match (x < 32, y < 16) {
+            (true, true) => image::Rgb([255, 0, 0]),
+            (false, true) => image::Rgb([0, 255, 0]),
+            (true, false) => image::Rgb([0, 0, 255]),
+            (false, false) => image::Rgb([255, 255, 255]),
+        });
+        let mut jpeg = Vec::new();
+        DynamicImage::ImageRgb8(quadrants)
+            .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+            .expect("jpeg");
+        // orientation 6: a quarter turn clockwise to display
+        let raw = with_orientation(&jpeg, 6);
+        let made = prepare(&raw).expect("prepared");
+        assert_eq!((made.width, made.height), (32, 64));
+        assert_ne!(&*made.bytes, raw.as_slice(), "the turn is in the pixels");
+        let sent = image::load_from_memory(&made.bytes).expect("decodes");
+        assert_eq!((sent.width(), sent.height()), (32, 64));
+        // the red top-left quadrant is now at the top right
+        let at = |image: &image::RgbaImage, x, y| image.get_pixel(x, y).0;
+        let sent = sent.to_rgba8();
+        assert!(at(&sent, 28, 4)[0] > 200 && at(&sent, 28, 4)[1] < 80);
+        let icon = image::RgbaImage::from_raw(made.icon.width, made.icon.height, made.icon.rgba)
+            .expect("icon");
+        assert!(at(&icon, 36, 4)[0] > 200 && at(&icon, 36, 4)[1] < 80);
+    }
+
+    #[test]
+    fn transparent_pixels_become_white_in_a_jpeg() {
+        let clear = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            16,
+            image::Rgba([0, 0, 0, 0]),
+        ));
+        let bytes = jpeg(&clear).expect("jpeg");
+        let back = image::load_from_memory(&bytes).expect("decodes").to_rgb8();
+        assert!(back.get_pixel(8, 8).0.iter().all(|c| *c > 240));
     }
 }
