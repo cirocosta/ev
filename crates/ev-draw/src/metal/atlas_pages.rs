@@ -154,8 +154,9 @@ impl AtlasPages {
     }
 
     /// Creates new pages, copies dirty rectangles, and records new slot
-    /// entries. Returns the number of page pixels uploaded.
-    pub(super) fn apply(&mut self, updates: &AtlasUpdates) -> Result<(), MetalError> {
+    /// entries. Returns the bytes of page pixels uploaded.
+    pub(super) fn apply(&mut self, updates: &AtlasUpdates) -> Result<usize, MetalError> {
+        let mut uploaded = 0;
         if updates.reset {
             self.reset()?;
         }
@@ -188,6 +189,7 @@ impl AtlasPages {
                 continue;
             };
             let index = if kind == 1 { COLOR_BASE } else { 0 } + usize::from(layer);
+            uploaded += usize::from(rect.w) * usize::from(rect.h) * bpp;
             // SAFETY: `bound[index]` points at a live page texture held in
             // `self.textures`. `bytes` holds `h` rows of `w * bpp` bytes
             // from the dirty rectangle (the atlas packs them tightly), the
@@ -208,7 +210,7 @@ impl AtlasPages {
             };
             self.set_entry(index as usize, *entry)?;
         }
-        Ok(())
+        Ok(uploaded)
     }
 
     fn add_page(&mut self, kind: u16, size: usize) -> Result<(), MetalError> {

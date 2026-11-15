@@ -56,6 +56,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
@@ -176,6 +177,9 @@ pub struct AtlasUpdates {
     pub epoch: u64,
     /// The first slot id of that epoch: the entry table starts there.
     pub slot_base: u32,
+    /// How long the last `take_updates` waited for the atlas lock, for
+    /// reports.
+    pub lock_wait: Duration,
 }
 
 impl AtlasUpdates {
@@ -406,7 +410,9 @@ impl Atlas {
     /// a rasterization, so a frame can call it on the UI thread.
     pub fn take_updates(&self, out: &mut AtlasUpdates) {
         out.clear();
+        let waiting = Instant::now();
         let mut core = self.inner.core.lock();
+        out.lock_wait = waiting.elapsed();
         let size = self.inner.page_size;
         if core.reported_epoch != core.epoch {
             out.reset = true;

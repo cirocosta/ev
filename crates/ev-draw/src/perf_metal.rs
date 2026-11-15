@@ -26,7 +26,9 @@ use crate::frame::{Frame, Slot, SlotId};
 use crate::geom::{Point, Rect, Scale, Size};
 use crate::instance::Instance;
 use crate::metal::{MetalBlocks, MetalRenderer, OffscreenTarget, Present, Target};
+use crate::perf_workers::Workers;
 use crate::render::RenderStats;
+use crate::text::CoreTextShaper;
 use crate::text::FontId;
 
 const WIDTH: usize = 3024;
@@ -42,6 +44,7 @@ const GLYPHS: u32 = 128;
 
 struct World {
     arena: Arena,
+    atlas: Atlas,
     renderer: RefCell<MetalRenderer>,
     target: RefCell<OffscreenTarget>,
     glyphs: Vec<GlyphSlot>,
@@ -75,7 +78,7 @@ fn build_world() -> Option<World> {
             })
         })
         .collect();
-    let renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas).ok()?;
+    let renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas.clone()).ok()?;
     let target = renderer.create_offscreen(WIDTH, HEIGHT).ok()?;
     let mut builder = ChunkBuilder::new();
     let chunks = (0..CHUNKS)
@@ -83,6 +86,7 @@ fn build_world() -> Option<World> {
         .collect();
     Some(World {
         arena,
+        atlas,
         renderer: RefCell::new(renderer),
         target: RefCell::new(target),
         glyphs,
@@ -161,6 +165,33 @@ fn wait(world: &World) {
     }
 }
 
+/// Fills and renders one frame of `scene`, then waits for the GPU. With
+/// `run` the `render_to` is a timed sample.
+fn render_one(
+    world: &World,
+    (frame, palette): (&mut Frame, &Palette),
+    scene: &Scene,
+    (first, tick): (usize, usize),
+    run: Option<&mut Run>,
+) -> RenderStats {
+    fill(frame, &world.chunks, scene, first, tick);
+    let mut renderer = world.renderer.borrow_mut();
+    let mut offscreen = world.target.borrow_mut();
+    let mut draw = || {
+        let target = Target::Offscreen(&mut offscreen);
+        renderer.render_to(frame, palette, target, Present::Now)
+    };
+    let stats = if let Some(run) = run {
+        run.sample(&mut draw)
+    } else {
+        draw()
+    };
+    drop(offscreen);
+    drop(renderer);
+    wait(world);
+    stats
+}
+
 /// Runs `SAMPLES` frames of `scene`, timing each `render_to`.
 fn render_case(run: &mut Run, scene: &Scene) {
     let Some(world) = WORLD.with(Clone::clone) else {
@@ -171,32 +202,15 @@ fn render_case(run: &mut Run, scene: &Scene) {
     let palette = palette();
     let mut frame = Frame::new();
     let span = CHUNKS - scene.in_view;
-    let mut render = |run: Option<&mut Run>, first: usize, tick: usize| -> RenderStats {
-        fill(&mut frame, &world.chunks, scene, first, tick);
-        let mut renderer = world.renderer.borrow_mut();
-        let mut offscreen = world.target.borrow_mut();
-        let mut draw = || {
-            let target = Target::Offscreen(&mut offscreen);
-            renderer.render_to(&frame, &palette, target, Present::Now)
-        };
-        let stats = if let Some(run) = run {
-            run.sample(&mut draw)
-        } else {
-            draw()
-        };
-        drop(offscreen);
-        drop(renderer);
-        wait(&world);
-        stats
-    };
     // warm the buffers, the first index list and the atlas outside the samples
     for tick in 0..8 {
-        render(None, 0, tick);
+        render_one(&world, (&mut frame, &palette), scene, (0, tick), None);
     }
     let (mut gpu, mut bytes, mut draws, mut first) = (0.0, 0.0, 0.0, 0usize);
     for tick in 8..8 + SAMPLES {
         first = (first + scene.step) % span;
-        let stats = render(Some(run), first, tick);
+        let at = (first, tick);
+        let stats = render_one(&world, (&mut frame, &palette), scene, at, Some(run));
         draws = f64::from(stats.draw_calls);
         bytes += f64::from(stats.slot_bytes + stats.index_bytes + stats.atlas_bytes);
         gpu += world
@@ -305,4 +319,106 @@ pub fn upload(run: &mut Run) {
         recycle(&mut held);
     }
     run.note("instances", 10_000.0);
+}
+
+/// The `scroll` scene rendered each sample while four threads rasterize a
+/// cold corpus (Latin at sixty sizes, CJK, emoji) through CoreText into
+/// the same atlas: what background prepares cost a visible frame whose
+/// chunks do not change. The reported sample is the frame with busy
+/// workers; the notes also give the same frames with idle workers (the
+/// `idle_*` notes), the render thread's wait for the atlas lock, and the
+/// bytes it copied and uploaded per frame.
+pub fn atlas_contention(run: &mut Run) {
+    // its own world: the corpus must be cold, and it fills the atlas
+    let Some(world) = build_world().map(Rc::new) else {
+        println!("draw.metal: skipped, no Metal device");
+        run.record(Sample::default());
+        return;
+    };
+    let scene = Scene {
+        in_view: IN_VIEW,
+        slots: SLOTS,
+        step: 3,
+        layers: 1,
+    };
+    let palette = palette();
+    let mut frame = Frame::new();
+    let span = CHUNKS - scene.in_view;
+    for tick in 0..8 {
+        render_one(&world, (&mut frame, &palette), &scene, (0, tick), None);
+    }
+
+    // the same scene with idle workers: none are running
+    let mut idle = Vec::with_capacity(SAMPLES);
+    let mut first = 0usize;
+    for tick in 8..8 + SAMPLES {
+        first = (first + scene.step) % span;
+        fill(&mut frame, &world.chunks, &scene, first, tick);
+        render_timed(&world, &frame, &palette, &mut idle);
+    }
+
+    // busy workers: four threads rasterizing while the frames render
+    let shaper = Arc::new(CoreTextShaper::new());
+    let misses = world.atlas.stats().misses;
+    let workers = Workers::start(4, &shaper, &world.atlas, &world.arena);
+    // let them get going, so the first sample is not a quiet one
+    std::thread::sleep(Duration::from_millis(50));
+    let (mut waits, mut copied, mut uploaded) = (Vec::new(), Vec::new(), Vec::new());
+    for tick in 8 + SAMPLES..8 + 2 * SAMPLES {
+        first = (first + scene.step) % span;
+        render_one(
+            &world,
+            (&mut frame, &palette),
+            &scene,
+            (first, tick),
+            Some(run),
+        );
+        let cost = world.renderer.borrow().last_atlas_cost();
+        waits.push(cost.lock_wait.as_secs_f64() * 1e6);
+        copied.push(cost.copied_bytes as f64);
+        uploaded.push(cost.uploaded_bytes as f64);
+    }
+    let rasterized = world.atlas.stats().misses - misses;
+    workers.stop();
+
+    let (wait_p50, wait_p99, wait_max) = spread(&mut waits);
+    let (copy_p50, _, copy_max) = spread(&mut copied);
+    let (up_p50, _, up_max) = spread(&mut uploaded);
+    let (idle_p50, idle_p99, idle_max) = spread(&mut idle);
+    run.note("idle_p50_us", idle_p50);
+    run.note("idle_p99_us", idle_p99);
+    run.note("idle_max_us", idle_max);
+    run.note("lock_wait_p50_us", wait_p50);
+    run.note("lock_wait_p99_us", wait_p99);
+    run.note("lock_wait_max_us", wait_max);
+    run.note("copied_kib_p50", copy_p50 / 1024.0);
+    run.note("copied_kib_max", copy_max / 1024.0);
+    run.note("uploaded_kib_p50", up_p50 / 1024.0);
+    run.note("uploaded_kib_max", up_max / 1024.0);
+    run.note("glyphs_rasterized", rasterized as f64);
+    run.note("epoch", world.atlas.epoch() as f64);
+}
+
+/// One timed `render_to` of the already filled `frame`, in microseconds,
+/// then a wait.
+fn render_timed(world: &World, frame: &Frame, palette: &Palette, times: &mut Vec<f64>) {
+    let mut renderer = world.renderer.borrow_mut();
+    let mut offscreen = world.target.borrow_mut();
+    let target = Target::Offscreen(&mut offscreen);
+    let begun = Instant::now();
+    renderer.render_to(frame, palette, target, Present::Now);
+    times.push(begun.elapsed().as_secs_f64() * 1e6);
+    drop(offscreen);
+    drop(renderer);
+    wait(world);
+}
+
+/// The median, 99th percentile and maximum of `values`.
+fn spread(values: &mut [f64]) -> (f64, f64, f64) {
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    values.sort_by(f64::total_cmp);
+    let last = values.len() - 1;
+    (values[last / 2], values[last * 99 / 100], values[last])
 }
