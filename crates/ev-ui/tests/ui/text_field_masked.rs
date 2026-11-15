@@ -228,3 +228,29 @@ fn clear_empties_the_text_and_the_history() {
     f.shortcut('z', META);
     assert_eq!(f.text(), "", "undo brought nothing back");
 }
+
+#[test]
+fn a_masked_field_is_secure_text_for_a_screen_reader_with_no_value() {
+    let mut f = masked("hunter2");
+    f.send(ev_host::Event::Visibility(true));
+    let geo = f.rig.driver().geometry();
+    let node = geo.get(FIELD).expect("the field's node");
+    assert_eq!(node.role(), ev_ui::Role::SecureTextField);
+    // what a screen reader can read: the placeholder, never the text
+    assert_eq!(node.label(), "Message");
+    assert!(node.focusable());
+    drop(geo);
+    f.state.borrow_mut().set_masked(false);
+    f.send(ev_host::Event::Visibility(true));
+    let geo = f.rig.driver().geometry();
+    assert_eq!(geo.get(FIELD).expect("node").role(), ev_ui::Role::TextField);
+}
+
+#[test]
+fn switching_the_mask_is_not_an_edit() {
+    let mut f = masked("abc");
+    let revision = f.state.borrow().revision();
+    f.state.borrow_mut().set_masked(false);
+    f.state.borrow_mut().set_masked(true);
+    assert_eq!(f.state.borrow().revision(), revision);
+}

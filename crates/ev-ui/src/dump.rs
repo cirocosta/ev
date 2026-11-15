@@ -49,6 +49,7 @@ fn kind(role: Role, is_text: bool) -> &'static str {
         Role::Label => "text",
         Role::Tab => "tab",
         Role::TextField => "textfield",
+        Role::SecureTextField => "securetextfield",
         Role::List => "list",
         Role::ListItem => "listitem",
         Role::Menu => "menu",

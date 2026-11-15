@@ -391,7 +391,11 @@ impl Interaction {
             Key::Enter | Key::Space
                 if plain
                     && focused.is_some_and(|i| {
-                        table.has(i, flag::HIT) && table.decl[i].role != Role::TextField
+                        table.has(i, flag::HIT)
+                            && !matches!(
+                                table.decl[i].role,
+                                Role::TextField | Role::SecureTextField
+                            )
                     }) =>
             {
                 if let (true, Some(id)) = (down && !k.repeat, focus) {

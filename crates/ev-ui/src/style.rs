@@ -418,6 +418,9 @@ pub enum Role {
     Tab,
     /// A single or multi-line text field.
     TextField,
+    /// A text field that holds a secret: a screen reader is told it is
+    /// secure text and gets no value (a masked field's own mode).
+    SecureTextField,
     /// A list or a surface of rows.
     List,
     /// A row of a list.
@@ -442,6 +445,7 @@ impl Role {
             Role::Button
                 | Role::Tab
                 | Role::TextField
+                | Role::SecureTextField
                 | Role::List
                 | Role::ListItem
                 | Role::MenuItem

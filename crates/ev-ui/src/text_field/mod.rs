@@ -366,9 +366,11 @@ impl TextFieldState {
     pub fn set_masked(&mut self, masked: bool) {
         if self.masked != masked {
             self.masked = masked;
-            // the published description and the layout both change
+            // the layout shapes again by itself (it remembers the mode it
+            // was built for) and the host is told again; the content, and
+            // so `revision`, is the same
             self.published = None;
-            self.bump(self.clock);
+            self.reveal = true;
         }
     }
 
@@ -688,7 +690,12 @@ impl Ui<'_> {
         };
         self.core.open(&Spec {
             id,
-            role: Role::TextField,
+            // a screen reader is told it is secure text, and no value
+            role: if state.masked {
+                Role::SecureTextField
+            } else {
+                Role::TextField
+            },
             flags: if style.focus_border.is_some() {
                 flag::HIT | flag::FOCUS | flag::NO_RING
             } else {
