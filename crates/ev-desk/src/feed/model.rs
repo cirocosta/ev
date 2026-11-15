@@ -162,7 +162,7 @@ impl FeedRow {
 
     /// A row built outside a list, for painters' tests.
     pub fn standalone(row: LiveRow, open: bool, prev_user: bool, next: Next) -> Self {
-        let default = default_fold(&row.body, row.fold, next == Next::DiffMore);
+        let default = default_fold(&row, next, false);
         Self {
             row,
             open,
@@ -173,16 +173,19 @@ impl FeedRow {
     }
 }
 
-/// The fold a row defaults to, with the data plane's word for it first.
-/// The first chunk of a result that goes on defaults to closed: closed
-/// hides the chunks after it.
-pub fn default_fold(body: &RowBody, fold: Fold, more_after: bool) -> Fold {
-    if fold != Fold::None {
-        return fold;
-    }
-    match body {
+/// The fold a row defaults to: the one function that decides it. The
+/// data plane's word (`Row::fold`) comes first; the first chunk of a
+/// result that goes on defaults to closed (closed hides the chunks after
+/// it); and with `compact` on (the product's viewer-wide setting, which
+/// collapses activity groups) a group defaults to closed. `compact` has
+/// no setting behind it yet, and the model is to carry both defaults of a
+/// group: this is where they switch.
+pub fn default_fold(row: &LiveRow, next: Next, compact: bool) -> Fold {
+    match &*row.body {
+        RowBody::Group(_) if compact && row.fold == Fold::Open => Fold::Closed,
+        _ if row.fold != Fold::None => row.fold,
         RowBody::Output(o) if o.preview && o.lines >= FULL_PREVIEW => Fold::Closed,
-        RowBody::Diff(d) if !d.more && more_after => Fold::Closed,
+        RowBody::Diff(d) if !d.more && next == Next::DiffMore => Fold::Closed,
         _ => Fold::None,
     }
 }
@@ -223,12 +226,18 @@ impl Row for FeedRow {
 pub struct FeedList {
     rows: Tree<LiveRow>,
     folds: Arc<Folds>,
+    /// The viewer-wide Compact setting, which no control sets yet.
+    compact: bool,
 }
 
 impl FeedList {
     /// A list over `rows` with the reader's `folds`.
     pub fn new(rows: Tree<LiveRow>, folds: Arc<Folds>) -> Self {
-        Self { rows, folds }
+        Self {
+            rows,
+            folds,
+            compact: false,
+        }
     }
 
     /// The same folds over newer rows.
@@ -237,6 +246,7 @@ impl FeedList {
         Self {
             rows,
             folds: Arc::clone(&self.folds),
+            compact: self.compact,
         }
     }
 
@@ -256,6 +266,7 @@ impl FeedList {
         Self {
             rows: self.rows.clone(),
             folds: Arc::new(folds),
+            compact: self.compact,
         }
     }
 
@@ -272,7 +283,7 @@ impl FeedList {
             (Some(first), around.next()?)
         };
         let next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
-        let default = default_fold(&row.body, row.fold, next == Next::DiffMore);
+        let default = default_fold(row, next, self.compact);
         Some(FeedRow {
             open: self.folds.is_open(row.id.0, default),
             default,

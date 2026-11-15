@@ -1,6 +1,17 @@
 //! One open session's feed: its follow, the last snapshot shown, the
 //! surface over its rows, the folds, and the scroll anchor.
 //!
+//! **The reader's place.** The feed does not follow new output (see
+//! `docs/ev-view/feed.md`, "Reading position and live output"). When the
+//! session opens, the view scrolls once to the reader's latest message,
+//! unless the records saved a position or the reader already scrolled.
+//! After that, new rows and streaming text leave the place where it is:
+//! the surface is never left on its `Tail` anchor (which sticks to the
+//! end), so [`FeedTab::after_paint`] turns a `Tail` that a scroll to the
+//! end made into the row at the bottom of the view. "Jump to latest"
+//! scrolls to the end once and, through the same conversion, leaves a
+//! row anchor there.
+//!
 //! The tab never reads a transcript: it loads the newest snapshot from
 //! the session's slot when the slot's generation moved, diffs its rows
 //! against the snapshot it showed, and tells the surface what changed. A
@@ -16,12 +27,14 @@
 use std::sync::Arc;
 
 use ev_draw::text::TextStyle;
-use ev_live::{Fold, Hub, SessionKey, SessionSnap, Slot, Status};
+use ev_live::row::model::Role;
+use ev_live::{Fold, Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
 use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
+use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
 use crate::text::ellipsize;
 use crate::theme::Styles;
@@ -41,6 +54,8 @@ pub struct Restore {
 }
 
 /// One session open in a tab.
+// independent switches of the view, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub struct FeedTab {
     key: SessionKey,
     slot: Slot<SessionSnap>,
@@ -63,6 +78,16 @@ pub struct FeedTab {
     label_of: Option<Arc<str>>,
     label_width: f32,
     draft: String,
+    /// The text field, drafts and requests of the session.
+    pub composer: Composer,
+    /// The view still places the reader at their latest message when
+    /// rows arrive: nothing saved a position and the reader has not
+    /// scrolled.
+    placing: bool,
+    /// The anchor the placing set, to tell the reader's scroll from it.
+    placed: Option<Anchor>,
+    /// The end of the feed is below the view.
+    end_below: bool,
 }
 
 impl FeedTab {
@@ -117,6 +142,10 @@ impl FeedTab {
             label_of: None,
             label_width: 0.0,
             draft: restore.draft.clone(),
+            composer: Composer::new(&restore.draft),
+            placing: restore.anchor.is_none(),
+            placed: None,
+            end_below: false,
         };
         tab.view.set_line_height(40.0);
         let all = [Change {
@@ -125,6 +154,7 @@ impl FeedTab {
         }];
         tab.mirror(&all);
         tab.settle_restore();
+        tab.place();
         tab
     }
 
@@ -244,6 +274,7 @@ impl FeedTab {
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
         self.settle_restore();
+        self.place();
         true
     }
 
@@ -274,8 +305,97 @@ impl FeedTab {
                 self.view.surface_mut().scroll_to(anchor);
             }
         } else if self.snap.status == Status::Live {
+            // the saved place is gone: place the reader as a new one
             self.restore = None;
+            self.placing = true;
         }
+    }
+
+    /// Scrolls to the reader's latest message while the view still
+    /// places: rows arrive in a replay, and each batch may bring a later
+    /// message. It ends when the session is live, or when the reader
+    /// scrolled.
+    fn place(&mut self) {
+        if !self.placing || self.restore.is_some() {
+            return;
+        }
+        if self
+            .placed
+            .is_some_and(|a| self.view.surface().anchor() != a)
+        {
+            self.placing = false;
+            return;
+        }
+        let rows = self.list.rows();
+        let target = (0..rows.len()).rev().find_map(|at| {
+            let row = rows.get(at)?;
+            matches!(&*row.body, RowBody::Text(t) if t.role == Role::User).then_some(at)
+        });
+        // the first block of that message
+        let first = target.map(|mut at| {
+            while at > 0
+                && rows
+                    .get(at - 1)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::Text(t) if t.role == Role::User))
+            {
+                at -= 1;
+            }
+            at
+        });
+        let id = first
+            .or(if rows.is_empty() { None } else { Some(0) })
+            .and_then(|at| rows.get(at))
+            .map(|r| r.id.0);
+        if let Some(id) = id {
+            let anchor = Anchor::Row { id, offset: 0.0 };
+            self.view.surface_mut().scroll_to(anchor);
+            self.placed = Some(anchor);
+        }
+        if self.snap.status == Status::Live && id.is_some() {
+            self.placing = false;
+        }
+    }
+
+    /// The reader scrolled: the view no longer places them.
+    pub fn reader_scrolled(&mut self) {
+        self.placing = false;
+        self.restore = None;
+    }
+
+    /// What follows a paint: whether the end of the feed lies below the
+    /// view, and the end of `Tail` (see the module's note). Returns
+    /// whether the first changed, which the pill "Jump to latest" shows.
+    pub fn after_paint(&mut self, view: ev_draw::geom::Rect) -> bool {
+        let below = self
+            .view
+            .layout()
+            .is_some_and(|l| l.scroll + view.h < l.content_height - 1.0);
+        let changed = below != self.end_below;
+        self.end_below = below;
+        let surface = self.view.surface_mut();
+        if surface.anchor() == Anchor::Tail {
+            let bottom = ev_draw::geom::Point::new(view.x + 2.0, view.y + view.h - 2.0);
+            let anchor = surface
+                .hit(bottom)
+                .and_then(|hit| {
+                    let top = surface.row_top(hit.id)?;
+                    Some(Anchor::Row {
+                        id: hit.id,
+                        offset: top - view.y,
+                    })
+                })
+                .or_else(|| {
+                    // the content is shorter than the view: its top
+                    self.list.rows().get(0).map(|r| Anchor::Row {
+                        id: r.id.0,
+                        offset: 0.0,
+                    })
+                });
+            if let Some(anchor) = anchor {
+                surface.scroll_to(anchor);
+            }
+        }
+        changed
     }
 
     /// The scroll anchor, for the records: the recorded one while it
@@ -284,15 +404,39 @@ impl FeedTab {
         self.restore.unwrap_or_else(|| self.view.surface().anchor())
     }
 
-    /// The reader is not following the tail.
-    pub fn scrolled_up(&self) -> bool {
-        self.view.surface().anchor() != Anchor::Tail
+    /// The end of the feed is out of view: the pill "Jump to latest"
+    /// shows.
+    pub fn end_below(&self) -> bool {
+        self.end_below
     }
 
-    /// Follows the tail again.
+    /// Scrolls to the end once. The view does not follow from there: the
+    /// paint turns the `Tail` this sets into a row anchor.
     pub fn jump_to_latest(&mut self) {
         self.restore = None;
+        self.placing = false;
         self.view.surface_mut().scroll_to(Anchor::Tail);
+    }
+
+    /// The row at `index` of the snapshot the view shows.
+    pub fn row(&self, index: usize) -> Option<ev_live::Row> {
+        self.list.rows().get(index).cloned()
+    }
+
+    /// The index of the first chunk of the result the chunk at `index`
+    /// belongs to: the row whose fold shows the later chunks.
+    pub fn head_of_chunks(&self, index: usize) -> usize {
+        let rows = self.list.rows();
+        let mut at = index;
+        while at > 0
+            && rows.get(at).is_some_and(|r| {
+                matches!(&*r.body, RowBody::Output(o) if o.more)
+                    || matches!(&*r.body, RowBody::Diff(d) if d.more)
+            })
+        {
+            at -= 1;
+        }
+        at
     }
 
     /// What the reader chose to open or close.

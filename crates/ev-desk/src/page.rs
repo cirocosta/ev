@@ -26,9 +26,10 @@ use ev_host::Cursor;
 use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
-use crate::chrome::composer::{ComposerAction, ComposerState, composer};
+use crate::chrome::composer::{Outcome, View, show};
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{tab_bar, tab_width};
+use crate::feed::copy::row_text;
 use crate::theme::{size, slots};
 
 impl Desk {
@@ -125,19 +126,30 @@ impl Desk {
     /// The active tab: the status line, the feed, the composer.
     fn feed_page(&mut self, ui: &mut Ui) {
         self.header.show(ui);
-        let (mut toggled, mut jump) = (None, false);
+        let (mut click, mut jump, mut copy) = (None, false, None);
         let accent = ui.theme().accent;
         let body = ui.theme().body;
+        let focus_feed = std::mem::take(&mut self.focus_feed);
         if let Some(tab) = self.tabs.active_tab_mut() {
-            let scrolled = tab.data.scrolled_up();
+            let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
-                let response = tab.data.view().declare(ui);
-                if let Some(click) = &response.click
-                    && click.hit.hit.is_some()
-                {
-                    toggled = Some(click.hit.index);
+                if focus_feed {
+                    ui.focus(Id::new("feed"));
                 }
-                if scrolled {
+                let response = tab.data.view().declare(ui);
+                click.clone_from(&response.click);
+                let (moved, wants_copy) = feed_input(ui, response.response.id());
+                if moved {
+                    tab.data.reader_scrolled();
+                }
+                if wants_copy && let Some(hover) = &response.hover {
+                    copy = tab
+                        .data
+                        .row(hover.index)
+                        .filter(|row| row.id.0 == hover.id)
+                        .map(|row| row_text(&row.body));
+                }
+                if below {
                     let corner = Float::Inside {
                         id: Id::new("feed"),
                         x: Align::End,
@@ -166,33 +178,45 @@ impl Desk {
                 }
             });
         }
+        if let Some(text) = copy {
+            ui.clipboard_set(&text);
+        }
         if jump && let Some(tab) = self.tabs.active_tab_mut() {
             tab.data.jump_to_latest();
             self.again = true;
         }
-        if let Some(index) = toggled {
-            self.toggle_fold(index);
+        if let Some(click) = click {
+            self.feed_click(&click);
         }
-        let choice = self.composer(ui);
-        match choice {
-            Some(ComposerAction::Approve) => self.decide(true),
-            Some(ComposerAction::Deny) => self.decide(false),
-            None => {}
-        }
+        self.composer_page(ui);
     }
 
-    fn composer(&self, ui: &mut Ui) -> Option<ComposerAction> {
-        let tab = self.tabs.active_tab()?;
-        let snap = tab.data.snapshot();
-        let state = self.requests.session(&tab.key);
-        let composer_state = ComposerState {
-            approval: snap.approval.as_ref().map(|a| a.tool.as_str()),
-            pending: state.map_or(0, |s| s.pending),
-            error: state
-                .and_then(|s| s.last_error.as_ref())
-                .map(|f| &*f.error.0),
+    /// The composer of the active tab, declared in the tab's scope so its
+    /// state belongs to the session.
+    fn composer_page(&mut self, ui: &mut Ui) {
+        let requests = std::sync::Arc::clone(&self.requests);
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
         };
-        composer(ui, &composer_state)
+        let snap = std::sync::Arc::clone(tab.data.snapshot());
+        tab.data
+            .composer
+            .set_controller(&snap.controller.client, snap.controller.ours);
+        let view = View {
+            approval: snap.approval.as_ref().map(|a| a.tool.as_str()),
+            question: snap.question.as_deref(),
+            running: snap.running,
+            closed: snap.closed,
+            pending: requests.pending(&tab.key),
+        };
+        let mut out = Outcome::default();
+        let composer = &mut tab.data.composer;
+        ui.scope(Id::new("tab").with(tab.serial), |ui| {
+            out = show(ui, composer, &view);
+        });
+        if out != Outcome::default() {
+            self.composer_outcome(&out);
+        }
     }
 
     /// Paints the two surfaces into the nodes `declare` reserved.
@@ -205,6 +229,12 @@ impl Desk {
             && let Some(tab) = self.tabs.active_tab_mut()
         {
             tab.data.view().paint(cx);
+            if let Some(rect) = tab.data.view().rect(cx)
+                && tab.data.after_paint(rect)
+            {
+                // the pill "Jump to latest" shows or hides
+                cx.request_frame();
+            }
         }
     }
 
@@ -259,4 +289,25 @@ fn notice(ui: &mut Ui, title: &str, hint: &str) {
         ui.label(Id::new("title"), title, &heading, false);
         ui.label(Id::new("hint"), hint, &caption, false);
     });
+}
+
+/// Whether the reader scrolled the feed with a wheel or a key this
+/// frame, and whether they pressed Cmd-C in it.
+fn feed_input(ui: &Ui, feed: Id) -> (bool, bool) {
+    use ev_host::{Event, Key, KeyState, Modifiers, ScrollPhase};
+    let (mut moved, mut copy) = (false, false);
+    for e in ui.events().filter(|e| e.target == Some(feed)) {
+        match &e.event {
+            Event::Scroll(s) if s.phase != ScrollPhase::MayBegin => moved = true,
+            Event::Key(k) if k.state == KeyState::Down => match k.key {
+                Key::PageUp | Key::PageDown | Key::Up | Key::Down | Key::Home | Key::End => {
+                    moved = true;
+                }
+                Key::Char { base: 'c', .. } if k.modifiers.contains(Modifiers::META) => copy = true,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    (moved, copy)
 }

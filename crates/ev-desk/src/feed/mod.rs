@@ -6,6 +6,7 @@
 //! knows what a row looks like (and the only one to rewrite when the
 //! row model changes).
 
+pub mod copy;
 pub mod hit;
 pub mod model;
 pub mod paint;

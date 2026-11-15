@@ -191,6 +191,12 @@ impl Desk {
 
     // -- second launches -------------------------------------------------
 
+    /// Whether the window waits for a machine to list a session `id`
+    /// names.
+    pub fn wants(&self, id: &str) -> bool {
+        self.pending.iter().any(|p| p.id == id)
+    }
+
     /// Waits for a machine to list the session `id` names.
     pub(crate) fn want(&mut self, id: &str, exact: bool) {
         if id.is_empty() {
