@@ -769,7 +769,7 @@ fn a_result_has_a_left_rule_and_no_fill() {
 fn a_diff_has_20_point_tinted_lines_with_bars_and_no_path_header() {
     let bench = Bench::new();
     let row = find(
-        |r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.lines.iter().any(|l| l.kind == DiffKind::Added)),
+        |r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.hidden == 0 && d.lines.iter().any(|l| l.kind == DiffKind::Added)),
     );
     let painted = bench.paint(&row, 780.0, 1.0);
     let RowBody::Diff(chunk) = row.body() else {
@@ -797,6 +797,41 @@ fn a_diff_has_20_point_tinted_lines_with_bars_and_no_path_header() {
             .any(|t| t.contains('+') || t.contains('-')),
         "{:?}",
         painted.texts()
+    );
+}
+
+#[test]
+fn a_long_diff_shows_ten_lines_and_says_how_many_it_hides() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.hidden > 0));
+    let RowBody::Diff(chunk) = row.body() else {
+        unreachable!()
+    };
+    // folded by default: the old viewer's ten lines and its control
+    assert!(!row.open());
+    let closed = bench.paint(&row, 780.0, 1.0);
+    let words = format!("Show {} more lines", chunk.hidden);
+    assert!(closed.has_text(&words), "{:?}", closed.texts());
+    assert!(closed.can_hit(Hit::ShowMore));
+    // opened it shows every line and no control
+    let (_, list) = fixtures()
+        .into_iter()
+        .find(|(_, l)| (0..l.len()).any(|i| l.get(i).is_some_and(|r| r.row_id() == row.row_id())))
+        .expect("its list");
+    let list = opened(&list, &row);
+    let at = (0..list.len())
+        .find(|&i| list.get(i).is_some_and(|r| r.row_id() == row.row_id()))
+        .expect("its row");
+    let full = bench.paint(&list.get(at).expect("the row"), 780.0, 1.0);
+    assert!(!full.has_text("more lines"), "{:?}", full.texts());
+    let line = 20.0;
+    let cut = chunk.lines.len() - 10;
+    // the closed block trades the lines it hides for the 24 point control
+    assert!(
+        (full.height - closed.height - (cut as f32 * line - 24.0)).abs() < 0.5,
+        "{} vs {}",
+        full.height,
+        closed.height
     );
 }
 

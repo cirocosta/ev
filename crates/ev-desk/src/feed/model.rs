@@ -412,7 +412,7 @@ pub fn default_fold(row: &LiveRow, next: Next, compact: bool, clip: Option<&Clip
         {
             Fold::Closed
         }
-        RowBody::Diff(d) if !d.more && next == Next::DiffMore => Fold::Closed,
+        RowBody::Diff(d) if d.hidden > 0 => Fold::Closed,
         _ => Fold::None,
     }
 }
