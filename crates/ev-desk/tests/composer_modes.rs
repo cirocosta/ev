@@ -5,18 +5,8 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 use common::Rig;
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
-
-fn calm() -> String {
-    std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl"))
-        .expect("fixture")
-        .trim_end()
-        .to_owned()
-}
+use common::plan::calm;
 
 const GOAL: &str = r#"{"seq":18,"time":"2026-10-18T10:07:00Z","type":"goal","goal":{"id":"g1","action":"set","objective":"ship it"}}"#;
 const PAUSE: &str =
@@ -24,34 +14,40 @@ const PAUSE: &str =
 const PLAN: &str =
     r#"{"seq":19,"time":"2026-10-18T10:07:01Z","type":"planning","planning":{"enabled":true}}"#;
 
-fn until_shown(rig: &mut Rig, label: &str) {
-    let started = Instant::now();
-    loop {
-        rig.pump();
-        if rig.rect_of(label).is_some() {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "never shown: {label}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+/// The nodes that carry `label`, top to bottom.
+fn nodes_labelled(rig: &Rig, label: &str) -> Vec<f32> {
+    let geometry = rig.script.handler().geometry();
+    let mut found: Vec<f32> = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .filter(|n| n.label() == label)
+        .map(|n| n.rect().y)
+        .collect();
+    found.sort_by(f32::total_cmp);
+    found
 }
 
 #[test]
 fn a_goal_that_works_and_then_pauses_is_named_in_the_footer() {
     let (mut rig, bus) = Rig::with_bus(&format!("{}\n{GOAL}", calm()));
-    until_shown(&mut rig, "Goal mode");
+    rig.until_shown("Goal mode");
     assert!(rig.rect_of("Goal paused").is_none());
     bus.append(PAUSE);
-    until_shown(&mut rig, "Goal paused");
+    rig.until_shown("Goal paused");
     assert!(rig.rect_of("Goal mode").is_none());
 }
 
 #[test]
 fn plan_mode_is_named_before_a_goal_that_works() {
     let (mut rig, _bus) = Rig::with_bus(&format!("{}\n{GOAL}\n{PLAN}", calm()));
-    until_shown(&mut rig, "Plan mode");
+    // the Plan line's label and the footer's words are two nodes: the
+    // footer's is the lower one, below the box
+    rig.settle_frame("the line and the footer name the mode", |rig| {
+        nodes_labelled(rig, "Plan mode").len() == 2
+    });
+    let at = nodes_labelled(&rig, "Plan mode");
+    assert!(
+        at[1] > at[0] + 40.0,
+        "the footer is below the line: {at:?}"
+    );
     assert!(rig.rect_of("Goal mode").is_none());
 }

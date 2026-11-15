@@ -128,3 +128,30 @@ pub fn implementation_input(id: &str, seq: u32, version: &str) -> String {
         r##"{{"seq":{seq},"time":"2026-10-18T10:08:00Z","type":"input","input":{{"id":"{id}","text":"Implement the saved plan.","mode":"steer","implementation":{{"goal":true,"version":"{version}","content":"# Plan"}}}}}}"##
     )
 }
+
+/// Asserts that no command was sent after the first `n`, which the test
+/// has seen arrive. Ends with a marker message, like
+/// `barrier::nothing_was_sent`, which it extends to a window that has
+/// sent something already.
+pub fn nothing_else_was_sent(rig: &mut Rig, bus: &Bus, n: usize) {
+    assert_eq!(bus.sent().len(), n, "the commands the test expected");
+    let sending = rig.desk().feed().is_some_and(|f| f.composer.sending());
+    assert!(!sending, "the box is sending something");
+    if let Some(feed) = rig.desk().feed() {
+        feed.composer.set_box("marker");
+    }
+    rig.nudge();
+    rig.enter(false);
+    rig.settle("the marker reached the source", |_| bus.sent().len() > n);
+    assert_eq!(
+        bus.sent().len(),
+        n + 1,
+        "something was sent before the marker: {:?}",
+        bus.sent()
+    );
+    assert!(
+        matches!(&bus.sent()[n], ev_live::Command::Submit { text, .. } if text == "marker"),
+        "{:?}",
+        bus.sent()
+    );
+}
