@@ -436,3 +436,45 @@ fn undo_and_redo_around_a_committed_save_follow_the_saved_text() {
     assert_eq!(rig.editor().text(), "abcx\n");
     assert!(!rig.editor().dirty());
 }
+
+// --- selection rectangles stay proportional to the rows in view ---
+
+fn selection_rect_count(rig: &Rig) -> usize {
+    let mut n = 0;
+    rig.editor().selection_rects(&mut |_| n += 1);
+    n
+}
+
+#[test]
+fn a_selected_wrapped_line_emits_only_the_rows_in_view() {
+    const HEIGHT: f32 = 400.0;
+    let mut counts = Vec::new();
+    for size in [64usize << 10, 256 << 10, 1 << 20] {
+        let line = "abcdefghij".repeat(size / 10);
+        let text = format!("{line}\nshort\n");
+        let mut rig = Rig::new("a.txt", &text, 800.0, HEIGHT);
+        rig.press('V');
+        assert_eq!(rig.editor().document().selection_ranges().len(), 1);
+        // the logical selection is the whole line and its newline
+        assert_eq!(
+            rig.editor().document().selection_ranges()[0],
+            0..line.len() + 1
+        );
+        for scrolled in [0.0, 5000.0] {
+            rig.editor_mut().scroll_by(scrolled);
+            rig.nudge();
+            let n = selection_rect_count(&rig);
+            // the window holds 20 rows of 20 px; allow a partial row each side
+            assert!(
+                (15..=25).contains(&n),
+                "{size} bytes scrolled {scrolled}: {n} rects"
+            );
+            counts.push(n);
+        }
+    }
+    // the count does not grow with the line
+    assert!(
+        counts.iter().all(|n| n.abs_diff(counts[0]) <= 1),
+        "{counts:?}"
+    );
+}

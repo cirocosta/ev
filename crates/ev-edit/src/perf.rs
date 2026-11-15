@@ -24,6 +24,7 @@ pub const CASES: &[Case] = &[
     Case::new("edit.scroll", 60, scroll).zero_alloc(),
     Case::new("edit.open_50mb", 500_000, open_50mb),
     Case::new("edit.long_line", 500, long_line),
+    Case::new("edit.long_line_selected", 500, long_line_selected),
     Case::new("edit.highlight_edit", 15_000, highlight_edit),
 ];
 
@@ -108,8 +109,8 @@ fn open_50mb(run: &mut Run) {
     run.note("megabytes", text.len() as f64 / 1_048_576.0);
 }
 
-/// A steady frame with a 1 MiB line in view, wrapped.
-fn long_line(run: &mut Run) {
+/// A 1 MiB JSON line.
+fn long_text() -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     let mut i = 0;
@@ -118,6 +119,12 @@ fn long_line(run: &mut Run) {
         i += 1;
     }
     text.push('\n');
+    text
+}
+
+/// A steady frame with a 1 MiB line in view, wrapped.
+fn long_line(run: &mut Run) {
+    let text = long_text();
     let mut rig = Rig::new("a.json", &text, 900.0, 600.0);
     rig.editor_mut().scroll_by(2000.0);
     for _ in 0..40 {
@@ -127,6 +134,25 @@ fn long_line(run: &mut Run) {
         run.sample(|| rig.nudge());
     }
     run.note("rows_in_line", (text.len() / 100) as f64);
+}
+
+/// The same frame with the whole line selected: the selection's rectangles
+/// are the rows in view, not the thousands the line has.
+fn long_line_selected(run: &mut Run) {
+    let text = long_text();
+    let mut rig = Rig::new("a.json", &text, 900.0, 600.0);
+    rig.press('V');
+    rig.editor_mut().scroll_by(2000.0);
+    for _ in 0..40 {
+        rig.nudge();
+    }
+    let mut rects = 0;
+    rig.editor().selection_rects(&mut |_| rects += 1);
+    for _ in 0..SAMPLES {
+        run.sample(|| rig.nudge());
+    }
+    run.note("rows_in_line", (text.len() / 100) as f64);
+    run.note("selection_rects", f64::from(rects));
 }
 
 /// Reparse and re-span after one edit in a 10,000-line file. This runs on
