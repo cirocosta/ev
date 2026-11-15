@@ -109,6 +109,22 @@ impl MatchSet {
         Some((start, &self.matches[start..end]))
     }
 
+    /// The number of `was` in this set: the match with its row and bytes,
+    /// else the nearest one that follows it (by the place it had), else the
+    /// last. `None` for a set with no match.
+    pub fn again(&self, was: &Match) -> Option<usize> {
+        if let Some((first, list)) = self.in_row(was.row)
+            && let Some(at) = list.iter().position(|m| m.range == was.range)
+        {
+            return Some(first + at);
+        }
+        let place = (was.index, was.range.start);
+        let at = self
+            .matches
+            .partition_point(|m| (m.index, m.range.start) < place);
+        (!self.matches.is_empty()).then(|| at.min(self.matches.len() - 1))
+    }
+
     /// The number of the first match at or after row index `index`.
     pub fn first_from(&self, index: usize) -> Option<usize> {
         let at = self.matches.partition_point(|m| (m.index as usize) < index);
@@ -196,6 +212,12 @@ pub struct Search {
     scanning: bool,
     /// The reader has not seen the first match of the query yet.
     jump: bool,
+    /// The match the reader is on when a scan of the same query began:
+    /// found again in the new matches by its row and bytes, so the
+    /// selection stays where it was while the numbers around it move.
+    /// `index` is the hint of where it was, for the nearest one that
+    /// follows when it is gone.
+    selected: Option<Match>,
     /// Enter kept this query: `n` and `N` move.
     kept: Option<String>,
     /// The field has the keyboard.
@@ -226,6 +248,7 @@ impl Search {
             current: None,
             scanning: false,
             jump: false,
+            selected: None,
             kept: None,
             editing: true,
             focus: true,
@@ -238,13 +261,30 @@ impl Search {
 
     /// Scans `rows` for `query`, instead of any scan that runs. The scan
     /// runs on its own thread.
+    ///
+    /// A query that differs from the one the matches are for starts over:
+    /// nothing is selected and the reader is taken to the first match when
+    /// the scan is done. The same query is a refresh of its matches (the
+    /// snapshot moved): the selected match stays selected, found again by
+    /// its row and bytes, and the reader is not moved.
     pub fn start(&mut self, rows: Tree<LiveRow>, query: &str) {
+        let refresh = !query.is_empty() && query == self.query;
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self.stale = false;
-        query.clone_into(&mut self.query);
-        self.jump = true;
+        if refresh {
+            // a refresh that follows another, before the first was taken,
+            // keeps what the first noted
+            if self.selected.is_none() {
+                self.selected = self.current.and_then(|at| self.set.get(at)).cloned();
+            }
+        } else {
+            query.clone_into(&mut self.query);
+            self.jump = true;
+            self.current = None;
+            self.selected = None;
+        }
         if query.is_empty() {
             self.scanning = false;
             self.set = Arc::new(MatchSet::default());
@@ -290,10 +330,11 @@ impl Search {
         }
         self.scanning = false;
         let old = std::mem::replace(&mut self.set, Arc::new(set));
-        // the current match stays when the matches are a newer scan of the
-        // same query (the snapshot grew); a new query starts over
-        if self.current.is_some_and(|at| at >= self.set.len()) {
-            self.current = None;
+        // a newer scan of the same query (the snapshot moved) keeps the
+        // match the reader is on, whatever its number is now; a new query
+        // started with nothing selected
+        if let Some(was) = self.selected.take() {
+            self.current = self.set.again(&was);
         }
         self.recount();
         Some(old)
@@ -463,5 +504,153 @@ impl Search {
 impl Drop for Search {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use ev_live::row::model::{BlockKind, Role, TextBlock};
+    use ev_live::{Fold, RowBody, RowId};
+
+    use super::*;
+
+    fn rows(texts: &[(u64, &str)]) -> Tree<LiveRow> {
+        texts
+            .iter()
+            .map(|(id, text)| LiveRow {
+                id: RowId(*id),
+                rev: 1,
+                depth: 1,
+                fold: Fold::None,
+                body: Arc::new(RowBody::Text(TextBlock {
+                    role: Role::Answer,
+                    kind: BlockKind::Paragraph,
+                    indent: 0,
+                    spans: Arc::from(Vec::new()),
+                    text: (*text).into(),
+                    live: false,
+                    interrupted: false,
+                })),
+            })
+            .collect()
+    }
+
+    fn search() -> Search {
+        let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
+        Search::new(waker, Anchor::Tail)
+    }
+
+    /// Waits for the scan that runs and takes its matches.
+    fn take(search: &mut Search) {
+        let started = Instant::now();
+        while !search.ready() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the scan did not finish"
+            );
+            std::thread::yield_now();
+        }
+        assert!(search.poll().is_some(), "the newest scan's matches");
+    }
+
+    /// What a frame does with a finished scan of a new query: the reader
+    /// goes to the first match.
+    fn arrive(search: &mut Search) {
+        take(search);
+        assert!(search.take_jump(), "a new query takes the reader there");
+        search.go_to(0);
+    }
+
+    /// The row and bytes of the match the reader is on.
+    fn selected(search: &Search) -> Option<(u64, Range<u32>)> {
+        let found = search.set().get(search.current()?)?;
+        Some((found.row, found.range.clone()))
+    }
+
+    #[test]
+    fn a_refresh_of_the_same_query_keeps_the_selected_match() {
+        let mut search = search();
+        let before = rows(&[(1, "foo and foo")]);
+        search.start(before.clone(), "foo");
+        arrive(&mut search);
+        search.step(true);
+        assert_eq!(selected(&search), Some((1, 8..11)), "the second one");
+        // unrelated output arrives and the same query is scanned again
+        let mut after = before;
+        after.push(LiveRow {
+            id: RowId(2),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Text(TextBlock {
+                role: Role::Answer,
+                kind: BlockKind::Paragraph,
+                indent: 0,
+                spans: Arc::from(Vec::new()),
+                text: "something else".into(),
+                live: false,
+                interrupted: false,
+            })),
+        });
+        search.start(after, "foo");
+        take(&mut search);
+        assert!(
+            !search.take_jump(),
+            "a refresh does not take the reader anywhere"
+        );
+        assert_eq!(selected(&search), Some((1, 8..11)));
+        assert_eq!(search.count(), "2/2");
+    }
+
+    #[test]
+    fn a_match_that_appears_before_the_selected_one_shifts_the_ordinal_not_the_selection() {
+        let mut search = search();
+        search.start(rows(&[(1, "bar"), (3, "foo")]), "foo");
+        arrive(&mut search);
+        assert_eq!(selected(&search), Some((3, 0..3)));
+        assert_eq!(search.current(), Some(0));
+        // a row with a match now sits before it
+        search.start(rows(&[(1, "bar"), (2, "a foo"), (3, "foo")]), "foo");
+        take(&mut search);
+        assert!(!search.take_jump());
+        assert_eq!(
+            selected(&search),
+            Some((3, 0..3)),
+            "the same match, found by its row and bytes"
+        );
+        assert_eq!(search.current(), Some(1), "its number moved");
+        assert_eq!(search.count(), "2/2");
+    }
+
+    #[test]
+    fn a_selected_match_that_is_gone_selects_the_nearest_following_without_a_jump() {
+        let mut search = search();
+        search.start(rows(&[(1, "foo"), (2, "foo"), (3, "foo")]), "foo");
+        arrive(&mut search);
+        search.step(true);
+        assert_eq!(selected(&search), Some((2, 0..3)));
+        // the second row no longer has it
+        search.start(rows(&[(1, "foo"), (2, "bar"), (3, "foo")]), "foo");
+        take(&mut search);
+        assert!(!search.take_jump(), "no jump: the view stays where it is");
+        assert_eq!(selected(&search), Some((3, 0..3)));
+    }
+
+    #[test]
+    fn a_changed_query_starts_over_and_jumps() {
+        let mut search = search();
+        search.start(rows(&[(1, "foo"), (2, "foo bar")]), "foo");
+        arrive(&mut search);
+        search.step(true);
+        search.start(rows(&[(1, "foo"), (2, "foo bar")]), "bar");
+        take(&mut search);
+        assert!(
+            search.take_jump(),
+            "a new query takes the reader to its first match"
+        );
+        assert_eq!(search.current(), None, "nothing is selected until it does");
     }
 }

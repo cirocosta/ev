@@ -53,6 +53,12 @@ impl FeedTab {
         (!search.scanning()).then(|| (search.query(), search.set().len()))
     }
 
+    /// Tells the set of matches shown from every other (a rescan makes a
+    /// new one).
+    pub fn search_epoch(&self) -> Option<u64> {
+        self.search.as_ref().map(|s| s.set().epoch())
+    }
+
     /// A finished scan waits for the next frame to take it.
     pub fn search_ready(&self) -> bool {
         self.search.as_ref().is_some_and(Search::ready)

@@ -352,6 +352,54 @@ fn a_query_that_changes_while_a_search_runs_shows_only_the_last() {
 }
 
 #[test]
+fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
+    // two matches in one answer far down the feed; n selects the second;
+    // output that matches nothing arrives and the matches are scanned
+    // again: the second stays selected and the view stays put
+    let filler: Vec<(String, String)> = (0..60)
+        .map(|n| (format!("question {n}"), format!("a long answer number {n}")))
+        .collect();
+    let mut turns: Vec<(&str, &str)> = filler
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    turns[55].1 = "the needle is here, and the needle is also here";
+    let (mut rig, bus) = Rig::with_bus(&journal(&turns));
+    search_for(&mut rig, "needle");
+    rig.enter(false);
+    press(&mut rig, 'n', false);
+    assert_eq!(count(&mut rig), "2/2");
+    rig.pump();
+    let epoch = |rig: &mut Rig| {
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .search()
+            .expect("search")
+            .set()
+            .epoch()
+    };
+    let (anchor, before) = (
+        rig.desk().feed().expect("feed").view().surface().anchor(),
+        epoch(&mut rig),
+    );
+    bus.append(&more_turns(60, &[("unrelated", "output")]));
+    rig.settle("the matches were scanned again", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.found().is_some_and(|(q, n)| q == "needle" && n == 2)
+                && f.search_epoch() != Some(before)
+        })
+    });
+    rig.pump();
+    assert_eq!(count(&mut rig), "2/2", "the second match is still selected");
+    assert_eq!(
+        rig.desk().feed().expect("feed").view().surface().anchor(),
+        anchor,
+        "the view did not move"
+    );
+}
+
+#[test]
 fn escape_leaves_search_and_returns_to_the_place_the_reader_was() {
     let turns: Vec<(String, String)> = (0..60)
         .map(|n| {
