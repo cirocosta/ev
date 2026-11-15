@@ -6,7 +6,10 @@
 //! placeholders, and the hub's numbers. Each phase runs on its own world
 //! (its own firehose and hub, built by [`Desk::restart`]), so the load of
 //! one does not leak into the next. With `--screenshot DIR` it first takes
-//! PNG screenshots of the main states in light and dark.
+//! PNG screenshots of the main states in light and dark. With
+//! `EV_DESK_LAYOUT=DIR` each pose also writes its laid-out tree as JSON
+//! (`ev_ui::Driver::layout_json`), and `EV_DESK_GUIDES=boxes,padding,
+//! gaps,baselines,grid` (or `1`) paints layout guides over each pose.
 //!
 //! Nothing here sends OS input: the phases move the views through the
 //! window's public methods, so there is no input-to-present latency to
@@ -26,8 +29,8 @@ use ev_host::Time;
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
 use ev_live::{Firehose, Params, SessionKey, Source, Status};
-use ev_ui::Ui;
 use ev_ui::surface::Anchor;
+use ev_ui::{Guides, Ui};
 
 use crate::app::{Desk, Setup};
 use crate::chrome::attach::State;
@@ -877,11 +880,19 @@ struct Auto {
     report: Vec<String>,
     failures: Vec<String>,
     display: u64,
+    /// `EV_DESK_LAYOUT=DIR`: a JSON dump of each pose's laid-out tree.
+    layout: Option<PathBuf>,
+    /// `EV_DESK_GUIDES=...`: layout guides painted over each pose.
+    guides: Option<Guides>,
 }
 
 impl Auto {
     fn new(shots: Option<PathBuf>) -> Auto {
         Auto {
+            layout: std::env::var_os("EV_DESK_LAYOUT").map(PathBuf::from),
+            guides: std::env::var("EV_DESK_GUIDES")
+                .ok()
+                .and_then(|list| Guides::parse(&list)),
             shots,
             stage: Stage::ShotWorld(0),
             index: 0,
@@ -1686,6 +1697,11 @@ impl Script for Auto {
         if let (Some(sample), Stage::Phase) = (sample, &self.stage) {
             self.record(desk, sample);
         }
+        // guides belong to the poses: the measured phases never show them
+        ui.set_guides(match self.stage {
+            Stage::Shot { .. } => self.guides,
+            _ => None,
+        });
         match self.stage {
             Stage::ShotWorld(n) => {
                 let only = only_shots();
@@ -1693,7 +1709,7 @@ impl Script for Auto {
                     // a filtered run takes pictures and measures nothing
                     self.finish();
                 }
-                if self.shots.is_none() || n >= SHOTS.len() {
+                if (self.shots.is_none() && self.layout.is_none()) || n >= SHOTS.len() {
                     self.stage = Stage::PhaseWorld(0);
                     return self.frame(desk, ui, None);
                 }
@@ -1758,7 +1774,16 @@ impl Script for Auto {
                     && lists
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
-                    ui.capture(n as u64);
+                    if let Some(dir) = &self.layout {
+                        // the frame before this one: the pose has settled
+                        let path = dir.join(format!("{}.json", shot.name));
+                        if let Err(error) = std::fs::write(&path, ui.layout_json()) {
+                            eprintln!("ev-view: cannot write {}: {error}", path.display());
+                        }
+                    }
+                    if self.shots.is_some() {
+                        ui.capture(n as u64);
+                    }
                     self.stage = Stage::ShotWorld(n + 1);
                 } else if ft.now.since(self.started) > SETTLE && posed.is_none() {
                     self.failures.push(format!("{} never settled", shot.name));
@@ -1843,6 +1868,12 @@ pub fn run(args: &Showcase) -> u8 {
         && let Err(error) = std::fs::create_dir_all(dir)
     {
         eprintln!("ev-view: cannot create {}: {error}", dir.display());
+        return 2;
+    }
+    if let Some(dir) = std::env::var_os("EV_DESK_LAYOUT")
+        && let Err(error) = std::fs::create_dir_all(&dir)
+    {
+        eprintln!("ev-view: cannot create {}: {error}", dir.to_string_lossy());
         return 2;
     }
     let (setup, _) = showcase::setup(STILL.params(), STILL.follows);
