@@ -235,7 +235,7 @@ impl Desk {
                     },
                 )
                 .radius(radius::SMALL)
-                .border(1.0, Paint::indexed(role::LINE_STRONG)),
+                .border(1.0, Paint::indexed(role::TEXT_3)),
                 at,
             );
         }

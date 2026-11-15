@@ -231,7 +231,7 @@ impl Prepare for ArchivePrepare {
                 },
             )
             .radius(radius::SMALL)
-            .border(1.0, Paint::indexed(role::LINE_STRONG)),
+            .border(1.0, Paint::indexed(role::TEXT_3)),
         );
         let room = (width - TEXT_LEFT - TEXT_RIGHT).max(20.0);
         let offline = row.record.offline;
