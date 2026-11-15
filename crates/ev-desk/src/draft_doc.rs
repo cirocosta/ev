@@ -73,7 +73,13 @@ impl DraftAdapter {
                     version,
                 } => {
                     let answer = if version.as_deref() == Some(&*field.revision().to_string()) {
-                        field.set_text(&text);
+                        // text the box already holds is not written: that
+                        // would clear its undo, raise its revision and
+                        // rewrite the persisted draft (`apply_draft` of
+                        // the old viewer skipped it too)
+                        if field.text() != text {
+                            field.set_text(&text);
+                        }
                         Ok(Some(field.revision().to_string()))
                     } else {
                         Err(SaveFailure::Conflict {
@@ -239,6 +245,23 @@ mod tests {
         rig.save(false);
         rig.deliver();
         assert_eq!(rig.field.text(), "XYabc");
+    }
+
+    #[test]
+    fn saving_text_the_composer_already_holds_changes_nothing() {
+        let mut rig = Rig::new("abc");
+        // the reader typed in the box before opening: it has undo steps
+        rig.field.insert("!");
+        rig.host.start();
+        rig.deliver();
+        let (revision, steps) = (rig.field.revision(), rig.field.undo_steps());
+        assert!(steps > 0);
+        rig.save(false);
+        rig.deliver();
+        assert_eq!(rig.field.revision(), revision, "no change, no new revision");
+        assert_eq!(rig.field.undo_steps(), steps, "the box keeps its undo");
+        assert!(!rig.host.saving());
+        assert!(!rig.host.dirty());
     }
 
     #[test]
