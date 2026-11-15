@@ -163,3 +163,33 @@ fn a_source_with_no_blobs_refuses() {
     assert!(error.to_string().contains("no blobs"), "{error}");
     hub.shutdown();
 }
+
+#[test]
+fn a_blobs_handle_loads_from_another_thread_and_goes_quiet_after_shutdown() {
+    let hub = hub(Arc::new(Firehose::new(Params {
+        sessions: 1,
+        ..Params::default()
+    })));
+    let blobs = hub.blobs();
+    let key = SessionKey::new("firehose", ID);
+    let (tx, rx) = mpsc::channel();
+    let (loader, asked) = (blobs.clone(), key.clone());
+    // a thread that owns the handle and borrows no hub
+    std::thread::spawn(move || loader.load(&asked, "aaaa", move |r| tx.send(r).unwrap_or(())))
+        .join()
+        .expect("thread");
+    let bytes = rx.recv_timeout(WAIT).expect("answered").expect("a picture");
+    assert_eq!(&bytes[..4], b"\x89PNG");
+    hub.shutdown();
+    // after shutdown the load is dropped: the waiting side sees the
+    // channel close instead of waiting for ever
+    let (tx, rx) = mpsc::channel::<()>();
+    blobs.load(&key, "aaaa", move |_| tx.send(()).unwrap_or(()));
+    assert!(
+        matches!(
+            rx.recv_timeout(WAIT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ),
+        "done is dropped, not called"
+    );
+}
