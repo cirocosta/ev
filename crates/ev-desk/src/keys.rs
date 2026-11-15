@@ -242,6 +242,9 @@ pub struct Keys {
     keymap: Keymap,
     fixed: Vec<(Chord, Action)>,
     rules: ComposerRules,
+    /// How the message box says to clear it while commands show, made
+    /// once for these bindings.
+    clear_hint: String,
 }
 
 impl Keys {
@@ -263,11 +266,27 @@ impl Keys {
             stop_is_escape: is(ComposerAction::Interrupt, &["escape"]),
             newline_is_native: is(ComposerAction::Newline, &["shift-enter", "alt-enter"]),
         };
+        let clear_hint = {
+            let key = keymap
+                .binding("composer.interrupt")
+                .map(super::shortcuts::Binding::shown)
+                .filter(|shown| !shown.is_empty());
+            key.map_or_else(
+                || "Delete the command text to clear the box".to_owned(),
+                |k| format!("{k} to clear the box"),
+            )
+        };
         Self {
             keymap,
             fixed,
             rules,
+            clear_hint,
         }
+    }
+
+    /// How the message box says to clear it while commands show.
+    pub fn clear_hint(&self) -> &str {
+        &self.clear_hint
     }
 
     /// The product's defaults.

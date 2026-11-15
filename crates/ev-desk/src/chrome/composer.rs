@@ -1214,13 +1214,13 @@ pub fn show(
                     composer.clear_box();
                     composer.eaten = true;
                 } else if taken.pick {
-                    out.command = composer.pick_slash(composer.slash.at, &clear);
+                    out.command = composer.pick_slash(composer.slash.at, clear);
                 }
                 out.redraw |= taken.moved != 0 || taken.clear || taken.pick;
                 composer.refresh_slash(view.stand);
                 if let Some(at) = chips(ui, styles, composer, marks) {
                     composer.slash.at = at;
-                    out.command = composer.pick_slash(at, &clear);
+                    out.command = composer.pick_slash(at, clear);
                     out.redraw = true;
                     composer.refresh_slash(view.stand);
                 }
@@ -1286,7 +1286,7 @@ pub fn show(
                 {
                     composer.armed = Some((command, None));
                 }
-                out.command = composer.pick_slash(composer.slash.at, &clear);
+                out.command = composer.pick_slash(composer.slash.at, clear);
                 out.redraw = true;
             }
         });
@@ -1335,15 +1335,9 @@ fn controls(
         ui.container(Id::new("status"), &status, |ui| {
             if let Some(items) = &composer.slash.items {
                 // the highlighted command's line, or how to clear the box
-                let clear = items
+                let hint = items
                     .get(composer.slash.at)
-                    .is_none()
-                    .then(|| clear_hint(view.keys));
-                let hint = match (items.get(composer.slash.at), &clear) {
-                    (Some(s), _) => s.detail.as_str(),
-                    (None, Some(text)) => text.as_str(),
-                    (None, None) => "",
-                };
+                    .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str());
                 ui.label_truncated(Id::new("hint"), hint, &faint);
             } else if !composer.control_text.is_empty() {
                 ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
@@ -1385,11 +1379,8 @@ fn controls(
 }
 
 /// How the box says to clear it while commands show.
-fn clear_hint(keys: &Keys) -> String {
-    keys.key_of("composer.interrupt").map_or_else(
-        || "Delete the command text to clear the box".to_owned(),
-        |k| format!("{k} to clear the box"),
-    )
+fn clear_hint(keys: &Keys) -> &str {
+    keys.clear_hint()
 }
 
 /// What the keys asked of the chips in this frame.
