@@ -297,6 +297,30 @@ fn a_filter_keeps_what_the_old_viewer_matched() {
 }
 
 #[test]
+fn hiding_closed_sessions_hides_what_they_started_too() {
+    let mut directory = Directory::new();
+    directory.relist(
+        &m(),
+        &[
+            summary("open", None, Idle, 100),
+            summary("kid", Some("open"), Idle, 90),
+            summary("closed kid", Some("open"), SessionStatus::Closed, 80),
+            summary("shut", None, SessionStatus::Closed, 70),
+            summary("orphan", Some("shut"), Idle, 60),
+            summary("last", None, Idle, 10),
+        ],
+    );
+    assert_eq!(directory.snapshot().shown.len(), 6, "listed by default");
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let snap = directory.snapshot();
+    assert_eq!(shape(&snap.shown), ["0 open 1", "1 kid 0", "0 last 0"]);
+    assert_eq!((snap.matched, snap.total), (3, 6));
+}
+
+#[test]
 fn a_text_filter_opens_every_branch_and_a_machine_filter_keeps_the_preview() {
     let mut listing = vec![titled("p", None, "parent child", "m", "")];
     for id in ["a", "b", "c", "d", "e"] {

@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use rustc_hash::FxHashSet;
 
-use super::{SessionKey, Summary};
+use super::{SessionKey, SessionStatus, Summary};
 
 /// How many children a parent shows before "View more".
 pub const PREVIEW: u32 = 3;
@@ -156,6 +156,10 @@ pub struct Filter {
     /// Keep the sessions of this machine.
     pub machine: Option<Arc<str>>,
     pub project: ProjectFilter,
+    /// Leave out the sessions that are closed (archived) and, with them,
+    /// the children they started: the old sidebar lists neither. A
+    /// closed session leaves the rows whatever else the filter says.
+    pub hide_closed: bool,
     /// The names of projects by id, which the application owns: the text
     /// query reads a session's project by name. Sorted by id so equal
     /// filters compare equal.
@@ -165,7 +169,10 @@ pub struct Filter {
 impl Filter {
     /// Whether the filter keeps every session.
     pub fn is_empty(&self) -> bool {
-        self.query.trim().is_empty() && self.machine.is_none() && self.project == ProjectFilter::Any
+        self.query.trim().is_empty()
+            && self.machine.is_none()
+            && self.project == ProjectFilter::Any
+            && !self.hide_closed
     }
 
     /// A text or a project filter shows every matching branch whole, as
@@ -374,8 +381,9 @@ pub(super) fn filtered(
     {
         let mut builder = Builder::new(&mut out, !filter.opens_branches(), expanded);
         // (the session's own depth, how many kept sessions are above and
-        // including it) for each open ancestor.
-        let mut chain: Vec<(u8, u8)> = Vec::new();
+        // including it, whether it is gone with a closed session) for
+        // each open ancestor.
+        let mut chain: Vec<(u8, u8, bool)> = Vec::new();
         let mut project: Option<Arc<str>> = None;
         for summary in rows {
             while chain.last().is_some_and(|top| top.0 >= summary.depth) {
@@ -385,12 +393,16 @@ pub(super) fn filtered(
                 project.clone_from(&summary.project);
             }
             let above = chain.last().map_or(0, |top| top.1);
-            if filter.matches(&summary, project.as_deref(), &words) {
+            // a child of a closed session is archived with it
+            let gone = filter.hide_closed
+                && (summary.status == SessionStatus::Closed
+                    || chain.last().is_some_and(|top| top.2));
+            if !gone && filter.matches(&summary, project.as_deref(), &words) {
                 builder.push(&summary, above);
                 kept += 1;
-                chain.push((summary.depth, above.saturating_add(1)));
+                chain.push((summary.depth, above.saturating_add(1), false));
             } else {
-                chain.push((summary.depth, above));
+                chain.push((summary.depth, above, gone));
             }
         }
         builder.finish();
