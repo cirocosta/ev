@@ -325,6 +325,9 @@ fn body(body: &RowBody, out: &mut String) {
             if d.more {
                 out.push_str(" more");
             }
+            if d.hidden > 0 {
+                let _ = write!(out, " folds {}", d.hidden);
+            }
             for line in d.lines.iter().take(4) {
                 let mark = match line.kind {
                     DiffKind::Context => ' ',
