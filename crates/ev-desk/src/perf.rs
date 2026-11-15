@@ -63,6 +63,11 @@ pub const CASES: &[Case] = &[
     // nothing to promise away
     Case::new("desk.draft_type_10k", 100, draft_type_10k),
     Case::new("desk.draft_scroll_10k", 60, draft_scroll_10k).zero_alloc(),
+    Case::new(
+        "desk.archives_10k_scroll",
+        ARCHIVES_BUDGET,
+        archives_10k_scroll,
+    ),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -81,6 +86,9 @@ struct Spec {
     events: f64,
     replay: usize,
     paused: bool,
+    /// Archived sessions the source lists instead of the firehose's
+    /// (zero: the firehose's own).
+    archived: usize,
 }
 
 const CALM: Spec = Spec {
@@ -90,6 +98,7 @@ const CALM: Spec = Spec {
     events: 2000.0,
     replay: 20_000,
     paused: true,
+    archived: 0,
 };
 
 impl Spec {
@@ -167,6 +176,9 @@ struct Parts {
 fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> World<P> {
     let (mut setup, firehose) = showcase::setup(spec.params(), spec.follows);
     setup.persist = None;
+    if spec.archived > 0 {
+        setup.source = Arc::new(Archived(spec.archived));
+    }
     if spec.paused {
         firehose.pause_live();
     }
@@ -1246,6 +1258,127 @@ fn draft_scroll_10k(run: &mut Run) {
             wheel(bench, -3.0);
             bench.sample(run, &mut sums);
         }
+        finish(bench, run, &sums);
+    });
+}
+
+/// The p95 budget of a scroll frame over 10,000 archived records, in
+/// microseconds. Measured with the null presenter on an M4 Pro, on a
+/// host whose load was 17 to 24 (the gauge warns above 6): p50 32 to 96
+/// µs and p95 132 to 184 µs over 5 and 9 rounds, 217 kilo-instructions a
+/// frame, no allocation but a stray 2 in the worst frame of one run. The
+/// budget is about twice the slowest p95 seen, so a quiet host passes
+/// with room and a frame that reads the records pays for it. The old
+/// viewer's case for the same list had a budget of 8,333 µs. It is never
+/// raised to pass.
+const ARCHIVES_BUDGET: u64 = 400;
+
+/// A source that lists `0` archived sessions of one machine: half of
+/// them reviewed, with a summary and labels, as the old viewer's case
+/// had them.
+struct Archived(usize);
+
+impl ev_live::Source for Archived {
+    fn follow(
+        &self,
+        _: ev_live::SessionKey,
+        _: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let n = self.0;
+        Box::pin(async move {
+            let sessions = (0..n)
+                .map(|i| {
+                    let reviewed = i % 2 == 0;
+                    ev_live::Summary {
+                        key: ev_live::SessionKey::new("local", &format!("archived-{i:06}")),
+                        title: format!(
+                            "Investigate retry ordering and preserve request cancellation {i}"
+                        )
+                        .as_str()
+                        .into(),
+                        status: ev_live::SessionStatus::Closed,
+                        updated_ms: 1_700_000_000_000 - i64::try_from(i).unwrap_or(0) * 60_000,
+                        parent: None,
+                        depth: 0,
+                        cwd: "".into(),
+                        activity: "".into(),
+                        last_turn: None,
+                        project: None,
+                        extra: reviewed.then(|| {
+                            Arc::new(ev_live::Extra {
+                                archive: Some(Arc::new(ev_live::ArchiveLine {
+                                    reviewed: true,
+                                    summary: "Requests preserve cancellation and return the original response.".into(),
+                                    labels: Arc::from([Arc::<str>::from("reliability")]),
+                                    ..ev_live::ArchiveLine::default()
+                                })),
+                                ..ev_live::Extra::default()
+                            })
+                        }),
+                    }
+                })
+                .collect();
+            let _ = out
+                .send(ev_live::DirectoryUpdate::Listing {
+                    machine: "local".into(),
+                    sessions,
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+}
+
+/// `desk.archives_10k_scroll`: the Archives page over 10,000 records,
+/// wheel steps. The UI thread reads only the rows in view: the hub
+/// filtered and sorted the records, and the surface prepares what
+/// scrolls in. A sample is a frame after one step.
+fn archives_10k_scroll(run: &mut Run) {
+    let spec = Spec {
+        sessions: 1,
+        follows: 0,
+        replay: 0,
+        archived: 10_000,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| d.sidebar().snapshot().total >= 10_000);
+        bench.desk().open_archives();
+        bench.nudge();
+        bench.settle(&mut |d| d.archive_records() == Some(10_000) && d.archive_ready());
+        // walk the path once so that every row on it is prepared
+        for _ in 0..STEPS {
+            bench.desk().archive_scroll(40.0);
+            bench.nudge();
+            bench.settle(&mut |d| d.archive_ready());
+        }
+        for _ in 0..STEPS {
+            bench.desk().archive_scroll(-40.0);
+            bench.nudge();
+            bench.settle(&mut |d| d.archive_ready());
+        }
+        for _ in 0..24 {
+            bench.desk().archive_scroll(40.0);
+            bench.nudge();
+            bench.frame();
+        }
+        for _ in 0..STEPS - 24 {
+            bench.desk().archive_scroll(40.0);
+            bench.nudge();
+            bench.sample(run, &mut sums);
+        }
+        run.note("records", 10_000.0);
         finish(bench, run, &sums);
     });
 }

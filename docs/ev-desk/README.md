@@ -327,6 +327,7 @@ The cases that state the goal:
 | `desk.idle` | Background traffic, nothing in view changes | Wakes and frames (zero), CPU |
 | `desk.fetch_after_fold` | Rows in view after a closed call with 100,000 result rows under it | Frame time independent of the hidden rows |
 | `desk.terminal_busy` | A terminal tab on a program that redraws the screen 60 times a second | Frame time, allocations (zero), lines built |
+| `desk.archives_10k_scroll` | The Archives page over 10,000 archived records, wheel steps | Frame time and allocations: the UI thread reads only the rows in view |
 | `desk.palette_*` | The open palette over 1,000, 10,000 or 50,000 sessions (`all`, `query`, `files`; `steady`; `keystroke`) | Frame time and the items the UI thread builds |
 | `desk.draft_type_10k`, `desk.draft_scroll_10k` | The draft editor open on a draft of 10,000 lines: one character typed mid-draft; a steady scroll (budgets are `edit.type`'s and `edit.scroll`'s) | Frame time of the whole window; allocations (scroll: zero) |
 
