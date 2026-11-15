@@ -89,7 +89,7 @@ fn bodies(snap: &SessionSnap) -> Vec<String> {
 fn error_notes(snap: &SessionSnap) -> usize {
     bodies(snap)
         .iter()
-        .filter(|body| body.contains("text: \"event "))
+        .filter(|body| body.contains("Could not read event "))
         .count()
 }
 
@@ -213,6 +213,95 @@ fn a_session_that_is_missing_and_then_present_recovers_through_the_supervisor() 
             .len(),
         3
     );
+    rig.hub.shutdown();
+}
+
+#[test]
+fn an_open_follow_moves_with_its_machine_to_a_new_endpoint_and_keeps_its_cursor() {
+    let alpha = FakeServer::start("alpha");
+    let old = FakeServer::start("ssh:beta");
+    let new = FakeServer::start("ssh:beta");
+    let lines = fixture("idle");
+    // the old endpoint has the first part of the journal; the new one the
+    // same journal and what came after.
+    old.set_journal(&id(1), lines[..9].to_vec());
+    new.set_journal(&id(1), lines.clone());
+    alpha.set_journal(&id(2), lines.clone());
+    alpha.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(old.path())),
+    ]);
+    let rig = rig(config(&alpha));
+    let slot = rig.hub.open(key("ssh:beta", &id(1)));
+    assert_eq!(live(&slot).seq, last_seq(&lines[..9]));
+    wait_for("the stream is open", WAIT, || old.open_streams() == 1);
+    // discovery moves the machine.
+    alpha.set_machines(vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(new.path())),
+    ]);
+    wait_for("the follow reaches the end", WAIT, || {
+        slot.load().seq == last_seq(&lines)
+    });
+    let snap = live(&slot);
+    let reference = rig.hub.open(key("alpha", &id(2)));
+    assert_eq!(bodies(&snap), bodies(&live(&reference)), "the same rows");
+    assert_eq!(snap.reset_epoch, 0, "no reset");
+    assert_eq!(error_notes(&snap), 0, "no gap or repeat");
+    let afters: Vec<String> = new
+        .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+        .into_iter()
+        .map(|s| s.path)
+        .collect();
+    assert_eq!(afters.len(), 1, "{afters:?}");
+    assert!(
+        afters[0].ends_with("after=9"),
+        "from the cursor: {afters:?}"
+    );
+    // the old endpoint is not asked again: its stream is gone and its
+    // connections stop counting.
+    wait_for("the old stream is closed", WAIT, || old.open_streams() == 0);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = old.connections();
+    old.drop_streams();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(old.connections(), before, "the old endpoint is left alone");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_machine_that_goes_and_returns_at_the_same_endpoint_does_not_restart_its_follows() {
+    let alpha = FakeServer::start("alpha");
+    let beta = FakeServer::start("ssh:beta");
+    let lines = fixture("idle");
+    beta.set_journal(&id(1), lines.clone());
+    beta.set_sessions(&entries("bb", 2, "idle"));
+    let both = vec![
+        machine("alpha", true, None),
+        machine("ssh:beta", false, Some(beta.path())),
+    ];
+    alpha.set_machines(both.clone());
+    let mut config = config(&alpha);
+    config.forget_after = Duration::from_millis(300);
+    let rig = rig(config);
+    let slot = rig.hub.open(key("ssh:beta", &id(1)));
+    live(&slot);
+    wait_for("beta lists", WAIT, || directory(&rig).total == 2);
+    wait_for("the stream is open", WAIT, || beta.open_streams() == 1);
+    let streams = beta
+        .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+        .len();
+    // beta is dropped and forgotten, then returns where it was.
+    alpha.set_machines(vec![machine("alpha", true, None)]);
+    wait_for("beta is forgotten", WAIT, || directory(&rig).total == 0);
+    alpha.set_machines(both);
+    wait_for("beta is back", WAIT, || directory(&rig).total == 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let after = beta
+        .seen_where("GET", &format!("/v1/sessions/{}/events", id(1)))
+        .len();
+    assert_eq!(after, streams, "the open follow was left alone");
+    assert_eq!(beta.open_streams(), 1);
     rig.hub.shutdown();
 }
 

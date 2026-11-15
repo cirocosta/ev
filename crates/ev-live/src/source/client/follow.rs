@@ -3,15 +3,16 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ev_client::Transport;
 use ev_protocol::Jitter;
 use tokio::sync::mpsc::Sender;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use super::Inner;
+use super::registry::Routed;
 use crate::directory::SessionKey;
 use crate::source::{Batch, Signal};
 
@@ -26,8 +27,7 @@ const ASK_EVERY: Duration = Duration::from_secs(2);
 const REFUSED_WAIT: Duration = Duration::from_secs(5);
 
 impl Inner {
-    /// The transport of `machine`, once the local server's discovery
-    /// names it. `None` when `cancel` fires first or `out` is closed.
+    /// The route to `machine`, once the local server's discovery names it. `None` when `cancel` fires first or `out` is closed.
     /// After `UNKNOWN_AFTER` the folder is told once, through `out`, and
     /// the wait goes on.
     pub(super) async fn route(
@@ -35,20 +35,20 @@ impl Inner {
         machine: &str,
         cancel: &CancellationToken,
         out: &Sender<Batch>,
-    ) -> Option<Transport> {
+    ) -> Option<Routed> {
         let mut changes = self.registry.subscribe();
         let started = Instant::now();
         let mut said = false;
         loop {
-            if let Some(transport) = self.registry.transport(machine) {
-                return Some(transport);
+            if let Some(route) = self.registry.routed(machine) {
+                return Some(route);
             }
             tokio::select! {
                 () = cancel.cancelled() => return None,
                 _ = self.discover(ASK_EVERY) => {}
             }
-            if let Some(transport) = self.registry.transport(machine) {
-                return Some(transport);
+            if let Some(route) = self.registry.routed(machine) {
+                return Some(route);
             }
             if !said && started.elapsed() >= UNKNOWN_AFTER {
                 said = true;
@@ -72,6 +72,14 @@ impl Inner {
 
 /// Follows `session` until cancelled, its `close` event, a missing
 /// session, or the receiver of `out` is gone.
+///
+/// The follow holds a watch on its machine's endpoint generation. When
+/// discovery moves the machine, the stream in flight is dropped and the
+/// follow starts again on the new transport from `seq`, the last
+/// persisted sequence the folder has: no gap, no repeat, no `Reset`. A
+/// batch is counted in `seq` only after `out` took it, so dropping a
+/// stream between its read and the send repeats the batch rather than
+/// losing it.
 pub(super) async fn run(
     inner: Arc<Inner>,
     session: SessionKey,
@@ -79,25 +87,29 @@ pub(super) async fn run(
     cancel: CancellationToken,
     out: Sender<Batch>,
 ) {
-    let Some(transport) = inner.route(&session.machine, &cancel, &out).await else {
+    let Some(mut route) = inner.route(&session.machine, &cancel, &out).await else {
         return;
     };
-    // the last persisted sequence delivered, to resume after a refusal.
-    let mut seq = after;
+    let seq = AtomicU64::new(after);
     let mut jitter = Jitter::new();
     loop {
-        let result = transport
-            .follow_batches(&session.id, seq, cancel.clone(), |signals| {
-                for signal in &signals {
-                    match signal {
-                        ev_client::Signal::Event(event) if event.seq > 0 => seq = event.seq,
-                        ev_client::Signal::Unreadable(at, _) => seq = *at,
-                        ev_client::Signal::Reset => seq = 0,
-                        _ => {}
-                    }
-                }
+        // state is the truth: a move that happened while no stream was
+        // open (or whose wake was missed) shows here.
+        if let Some((transport, generation)) = inner
+            .registry
+            .moved_since(&session.machine, route.generation)
+        {
+            (route.transport, route.generation) = (transport, generation);
+        }
+        let transport = route.transport.clone();
+        let stream = transport.follow_batches(
+            &session.id,
+            seq.load(Ordering::Acquire),
+            cancel.clone(),
+            |signals| {
+                let next = cursor_after(seq.load(Ordering::Acquire), &signals);
                 let batch = Batch::now(signals.into_iter().map(Signal::from).collect());
-                let (out, cancel) = (&out, &cancel);
+                let (out, cancel, seq) = (&out, &cancel, &seq);
                 async move {
                     // awaiting a full channel is the back-pressure.
                     let sent = tokio::select! {
@@ -105,13 +117,29 @@ pub(super) async fn run(
                         sent = out.send(batch) => sent.is_ok(),
                     };
                     if sent {
+                        seq.store(next, Ordering::Release);
                         ControlFlow::Continue(())
                     } else {
                         ControlFlow::Break(())
                     }
                 }
-            })
-            .await;
+            },
+        );
+        tokio::pin!(stream);
+        let result = loop {
+            tokio::select! {
+                result = &mut stream => break Some(result),
+                () = route.moved_wake() => {
+                    if inner.registry.moved_since(&session.machine, route.generation).is_some() {
+                        break None;
+                    }
+                }
+            }
+        };
+        let Some(result) = result else {
+            // the machine has a new endpoint: the loop head takes it.
+            continue;
+        };
         let error = match result {
             Ok(()) => return,
             Err(error) => error,
@@ -121,15 +149,31 @@ pub(super) async fn run(
             say(&out, &cancel, Signal::Missing).await;
             return;
         }
-        // another refusal: report it and ask again after a wait.
+        // another refusal: report it and ask again after a wait, which a
+        // move of the machine ends.
         if !say(&out, &cancel, Signal::Lost(error.to_string().into())).await {
             return;
         }
         tokio::select! {
             () = cancel.cancelled() => return,
+            () = route.moved_wake() => {}
             () = sleep(jitter.at_least(REFUSED_WAIT)) => {}
         }
     }
+}
+
+/// The cursor after `signals` were delivered: the last persisted
+/// sequence, or zero after a `Reset`.
+fn cursor_after(mut seq: u64, signals: &[ev_client::Signal]) -> u64 {
+    for signal in signals {
+        match signal {
+            ev_client::Signal::Event(event) if event.seq > 0 => seq = event.seq,
+            ev_client::Signal::Unreadable(at, _) => seq = *at,
+            ev_client::Signal::Reset => seq = 0,
+            _ => {}
+        }
+    }
+    seq
 }
 
 /// Sends one signal; whether it went.

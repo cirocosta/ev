@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_client::{Client, Server, Transport};
+use ev_client::{Client, Endpoint, Server, Transport};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use tokio::sync::{Notify, watch};
@@ -33,9 +33,40 @@ pub(super) struct Known {
     client: Client,
 }
 
+/// Where a machine was last reached, kept for as long as the registry
+/// lives, even after the machine is forgotten: a machine that returns at
+/// the same endpoint moved nothing, and an open follow tells by this.
+struct Beacon {
+    endpoint: Endpoint,
+    /// Rises whenever the endpoint (url, socket path or token) changes.
+    generation: u64,
+    /// Holds `generation`; a follow waits on it.
+    moved: watch::Sender<u64>,
+}
+
+/// A follow's route to its machine: the transport, the generation of
+/// the endpoint it was made for, and a wake for when that changes.
+pub(super) struct Routed {
+    pub(super) transport: Transport,
+    pub(super) generation: u64,
+    /// A hint only: look at [`Registry::moved_since`] after each wake.
+    pub(super) moved: watch::Receiver<u64>,
+}
+
+impl Routed {
+    /// Resolves when the machine's endpoint generation may have moved;
+    /// never when the registry is gone.
+    pub(super) async fn moved_wake(&mut self) {
+        if self.moved.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     machines: BTreeMap<Arc<str>, Known>,
+    beacons: BTreeMap<Arc<str>, Beacon>,
     /// The local machine's name, once discovery gave it.
     local_name: Option<Arc<str>>,
     /// Why the last discovery failed; cleared by one that succeeded.
@@ -92,6 +123,29 @@ impl Registry {
             .map(|known| known.transport.clone())
     }
 
+    /// The route to `machine`, with a wake for its endpoint changing. The
+    /// transport and the generation are read together.
+    pub(super) fn routed(&self, machine: &str) -> Option<Routed> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        let beacon = state.beacons.get(machine)?;
+        Some(Routed {
+            transport: known.transport.clone(),
+            generation: beacon.generation,
+            moved: beacon.moved.subscribe(),
+        })
+    }
+
+    /// The transport and generation of `machine` if its endpoint is not
+    /// the one of generation `seen`. A machine that is not held now has
+    /// no news: what a follow has stays good until one returns.
+    pub(super) fn moved_since(&self, machine: &str, seen: u64) -> Option<(Transport, u64)> {
+        let state = self.state.lock();
+        let known = state.machines.get(machine)?;
+        let beacon = state.beacons.get(machine)?;
+        (beacon.generation != seen).then(|| (known.transport.clone(), beacon.generation))
+    }
+
     /// The names of the machines held.
     pub(super) fn names(&self) -> Vec<Arc<str>> {
         self.state.lock().machines.keys().cloned().collect()
@@ -129,7 +183,8 @@ impl Registry {
 
     /// Takes in what a discovery found.
     pub(super) fn found(&self, servers: Vec<Server>, now: Instant) {
-        let mut state = self.state.lock();
+        let mut guard = self.state.lock();
+        let state = &mut *guard;
         let mut changed = state.discovery_error.take().is_some();
         state.discovered = Some(now);
         state.found_once = true;
@@ -153,12 +208,15 @@ impl Registry {
                         known.transport = transport;
                         known.client = server.client;
                         known.generation += 1;
+                        let endpoint = known.client.endpoint().clone();
+                        note_endpoint(&mut state.beacons, &name, &endpoint);
                         known.missing_since = None;
                         changed = true;
                     }
                 }
                 None => {
                     if let Ok(transport) = server.client.transport() {
+                        note_endpoint(&mut state.beacons, &name, server.client.endpoint());
                         state.machines.insert(
                             name,
                             Known {
@@ -180,7 +238,7 @@ impl Registry {
                 changed = true;
             }
         }
-        drop(state);
+        drop(guard);
         if changed {
             self.bump();
         }
@@ -218,6 +276,29 @@ impl Registry {
         drop(state);
         if gone {
             self.bump();
+        }
+    }
+}
+
+/// Records that `name` is reached at `endpoint`, and raises its
+/// generation when that is not where it was.
+fn note_endpoint(beacons: &mut BTreeMap<Arc<str>, Beacon>, name: &Arc<str>, endpoint: &Endpoint) {
+    match beacons.get_mut(name) {
+        Some(beacon) if beacon.endpoint != *endpoint => {
+            beacon.endpoint = endpoint.clone();
+            beacon.generation += 1;
+            beacon.moved.send_replace(beacon.generation);
+        }
+        Some(_) => {}
+        None => {
+            beacons.insert(
+                Arc::clone(name),
+                Beacon {
+                    endpoint: endpoint.clone(),
+                    generation: 0,
+                    moved: watch::channel(0).0,
+                },
+            );
         }
     }
 }

@@ -21,6 +21,12 @@
 //! entity tag, so an unchanged directory costs a `304` and sends nothing.
 //! [`ClientSource::refresh`] lists now, such as after a command.
 //!
+//! A machine's endpoint (URL, socket path or token) has a generation
+//! that rises when discovery moves it. An open follow waits on it and,
+//! on a change, drops its stream and goes on at the new endpoint from
+//! the last sequence it delivered. A machine that is forgotten and
+//! returns at the same endpoint moved nothing.
+//!
 //! Commands: a request is accepted when the server says so; whether it
 //! ran shows in the events of the follow. A refused control claim is
 //! taken and the command sent once more; see `requests`.
