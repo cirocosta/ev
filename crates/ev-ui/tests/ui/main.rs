@@ -47,6 +47,7 @@ mod surface_view;
 mod text_field_edit;
 mod text_field_ime;
 mod text_field_keys;
+mod text_field_masked;
 mod text_field_pointer;
 mod text_field_random;
 mod text_field_switch;

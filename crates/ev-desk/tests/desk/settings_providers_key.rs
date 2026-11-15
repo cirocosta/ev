@@ -3,7 +3,7 @@
 //! the reader leaves, kept when the write fails, and never shown, copied,
 //! logged or put in a message.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::Files;

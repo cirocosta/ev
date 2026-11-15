@@ -2,7 +2,7 @@
 //! every motion and edit on the real text, nothing of the text given to
 //! the clipboard, the input method or the layout dump.
 
-mod common;
+use crate::common;
 
 use common::events::{cancel_compose, commit_replacing, compose};
 use common::field::*;
