@@ -41,6 +41,7 @@ pub const CASES: &[Case] = &[
     ),
     Case::new("live.directory.cycle", 5000, directory_cycle),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
+    Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
     Case::new("live.client.decode_batch", 400, client::decode_batch),
     Case::new("live.client.listing_50k", 30_000, client::listing_50k),
     Case::new("live.markdown.parse", 60, derive::markdown_parse),

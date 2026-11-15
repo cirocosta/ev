@@ -438,9 +438,19 @@ impl Source for Mixed {
     }
 }
 
+/// The replay's persisted events per batch and the folder's chunk: a
+/// batch is folded in `ceil(batch / chunk)` chunks, and the folder yields
+/// between them, so each batch yields at least `3` times.
+const YIELDS_PER_BATCH: u64 = 3;
+
+/// A long replay is folded a chunk at a time, yielding between chunks,
+/// and another follow keeps publishing while it runs. The test counts
+/// both instead of reading a clock: how long a stall lasts is the perf
+/// case `live.hub.replay_lag`'s to measure, since it depends on the
+/// machine's load.
 #[test]
-fn a_long_replay_does_not_stall_another_follow() {
-    let _alone = HEAVY.lock();
+fn a_long_replay_yields_between_chunks_and_another_follow_keeps_publishing() {
+    const REPLAY: usize = 300_000;
     let params = |replay_events| Params {
         seed: 9,
         sessions: 4,
@@ -449,7 +459,7 @@ fn a_long_replay_does_not_stall_another_follow() {
         events_per_sec: 2000.0,
         ..Params::default()
     };
-    let (heavy, light) = (Firehose::new(params(300_000)), Firehose::new(params(500)));
+    let (heavy, light) = (Firehose::new(params(REPLAY)), Firehose::new(params(500)));
     let long = heavy.key(0).expect("key").clone();
     let quick = heavy.key(1).expect("key").clone();
     let source = Arc::new(Mixed {
@@ -458,9 +468,6 @@ fn a_long_replay_does_not_stall_another_follow() {
         light,
     });
     let config = Config {
-        // four workers, the most the default config uses: the replay's
-        // generator, its supervisor and its folder are three hot tasks, and
-        // the bound is about the follow that is not one of them.
         workers: 4,
         publish_interval: INTERVAL,
         ..Config::default()
@@ -472,28 +479,30 @@ fn a_long_replay_does_not_stall_another_follow() {
         Duration::from_secs(10),
         || live.load().status == Status::Live,
     );
+    let yields_before = hub.chunk_yields();
     let long_slot = hub.open(long);
-    // while the long replay runs, the short follow keeps publishing and
-    // its news never waits long.
-    let (mut seen, mut max_lag, mut publishes) = (live.generation(), Duration::ZERO, 0);
-    let started = Instant::now();
-    while long_slot.load().status != Status::Live {
-        assert!(
-            started.elapsed() < Duration::from_secs(120),
-            "the replay ended"
-        );
-        std::thread::sleep(Duration::from_micros(500));
-        if live.generation() != seen {
-            seen = live.generation();
-            max_lag = max_lag.max(live.load().lag);
-            publishes += 1;
-        }
-    }
-    assert!(publishes > 5, "{publishes} publishes during the replay");
-    assert!(
-        max_lag < Duration::from_millis(20),
-        "another follow's news waited {max_lag:?} during a 300,000-event replay"
+    // the other follow's publishes between the replay's first and last.
+    wait_for(
+        "the replay's first publish",
+        Duration::from_secs(60),
+        || long_slot.generation() > 0,
     );
-    assert!(long_slot.load().events >= 300_000);
+    let first = live.generation();
+    wait_for("the replay to end", Duration::from_secs(300), || {
+        long_slot.load().status == Status::Live
+    });
+    let during = live.generation() - first;
+    assert!(
+        during >= 5,
+        "the other follow published {during} times during a {REPLAY}-event replay"
+    );
+    // 512 events a batch, 128 to a chunk: every batch yields between its
+    // chunks, 585 whole batches.
+    let yields = hub.chunk_yields() - yields_before;
+    assert!(
+        yields >= (REPLAY as u64 / 512) * YIELDS_PER_BATCH,
+        "the replaying folder yielded {yields} times"
+    );
+    assert!(long_slot.load().events >= REPLAY as u64);
     hub.shutdown();
 }

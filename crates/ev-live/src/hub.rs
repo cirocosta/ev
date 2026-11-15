@@ -122,6 +122,8 @@ struct Inner {
     requests: Slot<Requests>,
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
+    /// Chunk yields of every folder, see `Hub::chunk_yields`.
+    yields: Arc<AtomicU64>,
     follows: Mutex<Follows>,
     garbage: Garbage,
     tasks: TaskTracker,
@@ -156,6 +158,7 @@ impl Hub {
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
             notes,
             next_request: AtomicU64::new(0),
+            yields: Arc::new(AtomicU64::new(0)),
             wakes,
             config,
             follows: Mutex::new(Follows::default()),
@@ -201,6 +204,13 @@ impl Hub {
         &self.inner.wakes
     }
 
+    /// How many times the folders of this hub gave up their worker
+    /// between the chunks of a long batch. A long replay yields about
+    /// once per chunk; a test reads this to check it does.
+    pub fn chunk_yields(&self) -> u64 {
+        self.inner.yields.load(Ordering::Relaxed)
+    }
+
     /// Runtime tasks alive: four of the hub's own (the directory's source
     /// and folder, the outcomes of commands, and the garbage), two per
     /// follow, and one per session that has sent a command.
@@ -236,12 +246,13 @@ impl Hub {
             &inner.handle,
         );
         inner.tasks.spawn_on(
-            session::follow(
+            session::follow_counting(
                 Folder::for_session(&session, Arc::clone(&inner.config.client)),
                 rx,
                 slot.clone(),
                 cancel.clone(),
                 inner.config.publish_interval,
+                Arc::clone(&inner.yields),
             ),
             &inner.handle,
         );

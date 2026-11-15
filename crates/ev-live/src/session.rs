@@ -37,6 +37,7 @@
 //! until the replay says it again.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
@@ -591,10 +592,25 @@ impl Publisher {
 /// or `cancel` fires.
 pub async fn follow(
     folder: Folder,
+    batches: Receiver<Batch>,
+    slot: Slot<SessionSnap>,
+    cancel: CancellationToken,
+    interval: Duration,
+) {
+    let yields = Arc::new(AtomicU64::new(0));
+    follow_counting(folder, batches, slot, cancel, interval, yields).await;
+}
+
+/// [`follow`], adding to `yields` each time the task gave the worker up
+/// between the chunks of a long batch. A test reads it to check that a
+/// long replay yields; it changes nothing else.
+pub(crate) async fn follow_counting(
+    folder: Folder,
     mut batches: Receiver<Batch>,
     slot: Slot<SessionSnap>,
     cancel: CancellationToken,
     interval: Duration,
+    yields: Arc<AtomicU64>,
 ) {
     let mut state = Publisher {
         folder,
@@ -627,6 +643,7 @@ pub async fn follow(
                         break;
                     }
                     // other follows run between chunks.
+                    yields.fetch_add(1, Ordering::Relaxed);
                     tokio::task::yield_now().await;
                 }
             }
