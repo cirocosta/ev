@@ -113,7 +113,9 @@ impl Document {
             return;
         }
         if key == "enter" && self.visual.is_none() && self.pending.is_empty() {
-            self.events.push(DocEvent::Save);
+            if !self.read_only {
+                self.events.push(DocEvent::Save);
+            }
             return;
         }
         self.dispatch(key);
@@ -181,6 +183,10 @@ impl Document {
     }
 
     fn dispatch(&mut self, key: &str) {
+        if self.read_only && Self::edits_text(key) {
+            self.pending.clear();
+            return;
+        }
         if let Some(prefix) = self.pending.strip_suffix('r') {
             let (count, _) = count_prefix(prefix);
             self.pending.clear();
@@ -203,6 +209,33 @@ impl Document {
             let rest = rest.to_owned();
             self.normal(&rest, count);
         }
+    }
+
+    /// Whether a key starts a command that changes the text: a read-only
+    /// document drops those.
+    fn edits_text(key: &str) -> bool {
+        matches!(
+            key,
+            "i" | "a"
+                | "I"
+                | "A"
+                | "o"
+                | "O"
+                | "x"
+                | "s"
+                | "D"
+                | "C"
+                | "S"
+                | "J"
+                | "p"
+                | "P"
+                | "u"
+                | "U"
+                | "d"
+                | "c"
+                | "r"
+                | "ctrl-r"
+        )
     }
 
     fn operator_input(&mut self, op: char, rest: &str, count: Option<usize>, input: &str) {

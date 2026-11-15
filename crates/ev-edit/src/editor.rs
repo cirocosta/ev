@@ -356,7 +356,11 @@ impl Editor {
         self.hl = None;
         self.hl_window = 0..0;
         self.laid = None;
-        let language = Language::detect(path, &text[..text.len().min(256)]);
+        let mut head = text.len().min(256);
+        while !text.is_char_boundary(head) {
+            head -= 1;
+        }
+        let language = Language::detect(path, &text[..head]);
         if let Some(language) = language
             && text.len() <= MAX_PARSE_BYTES
         {
@@ -386,6 +390,12 @@ impl Editor {
     /// The file's path, as given to [`Editor::open`].
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// Makes the editor read-only: a preview of source.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.doc.set_read_only(read_only);
+        self.footer.key = None;
     }
 
     /// Makes the editor use the draft editor's words and rules.
@@ -568,6 +578,9 @@ impl Editor {
     }
 
     fn save(&mut self, close: bool) {
+        if self.doc.read_only() {
+            return;
+        }
         if let Some((close, generation)) = self.files.begin_save(self.doc.composing(), close) {
             self.events.push(EditorEvent::Save(SaveRequest {
                 text: self.doc.text(),
@@ -968,10 +981,15 @@ impl Editor {
         }
         self.footer.key = Some(key);
         let status = self.doc.status();
-        self.footer.left = if status.is_empty() {
-            self.doc.mode().label().to_owned()
+        let label = if self.doc.read_only() {
+            "PREVIEW"
         } else {
-            format!("{}  {status}", self.doc.mode().label())
+            self.doc.mode().label()
+        };
+        self.footer.left = if status.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{label}  {status}")
         };
         self.footer.right = if self.dirty() {
             format!("Modified  {}", self.doc.position_label())

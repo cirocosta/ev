@@ -510,11 +510,14 @@ impl View {
         }
     }
 
-    /// The cells of a line that the view shows: indices of rows, or of
-    /// blocks of columns when lines do not wrap.
-    pub fn cell_range(&self, rows: usize) -> Range<usize> {
+    /// The cells of a line that the view shows: indices of the rows near
+    /// the view, or of blocks of columns when lines do not wrap.
+    pub fn cell_range(&self, line: &VisLine) -> Range<usize> {
         if self.wrap.is_some() {
-            return 0..rows;
+            // a 1 MiB line has thousands of rows: only those near the view
+            let first = (-line.y / self.lh).floor().max(0.0) as usize;
+            let last = ((self.rect.h - line.y) / self.lh).ceil().max(0.0) as usize;
+            return first.saturating_sub(2)..(last + 2).min(line.rows);
         }
         let first_col = (self.scroll_x / self.cw).floor().max(0.0);
         let cols = (self.text.w / self.cw).ceil() + 2.0;

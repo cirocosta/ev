@@ -162,6 +162,8 @@ pub struct Document {
     /// The cursor moved or the text changed: the view scrolls to show it.
     pub(crate) reveal: bool,
     pub(crate) find: Find,
+    /// The text cannot change: a preview.
+    pub(crate) read_only: bool,
 }
 
 impl Default for Document {
@@ -193,6 +195,7 @@ impl Document {
             events: Vec::new(),
             reveal: true,
             find: Find::default(),
+            read_only: false,
         }
     }
 
@@ -336,6 +339,17 @@ impl Document {
         ]
     }
 
+    /// Makes the document read-only: motions, selection, copy and find work;
+    /// nothing changes the text and INSERT mode never starts.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    /// Whether the document is read-only.
+    pub fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Whether the input method should be on: INSERT mode, or text is
     /// selected, so typing replaces it.
     pub fn wants_text(&self) -> bool {
@@ -361,8 +375,10 @@ impl Document {
     /// cursor at line `line` (from 1).
     pub fn load(&mut self, text: &str, line: usize) {
         let find = std::mem::take(&mut self.find);
+        let read_only = self.read_only;
         *self = Document::new(text);
         self.find = find;
+        self.read_only = read_only;
         self.goto_line(line);
     }
 
@@ -446,6 +462,9 @@ impl Document {
 
     /// Replaces `range`, keeping the INSERT block's bookkeeping.
     pub(crate) fn splice(&mut self, range: Range<usize>, text: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
         if let Some(b) = &mut self.block_insert {
             if range.start < b.at || range.end > b.end || text.contains(['\r', '\n']) {
                 self.block_insert = None;
@@ -473,6 +492,9 @@ impl Document {
     }
 
     pub(crate) fn enter_insert(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.visual = None;
         self.goal = None;
         if self.mode != Mode::Insert {
@@ -532,6 +554,9 @@ impl Document {
 
     /// Undoes one step. In INSERT mode the block closes first.
     pub fn undo(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.finish_composition();
         self.finish_block_insert();
         self.visual = None;
@@ -545,6 +570,9 @@ impl Document {
 
     /// Redoes one step.
     pub fn redo(&mut self) {
+        if self.read_only {
+            return;
+        }
         self.finish_composition();
         self.finish_block_insert();
         self.visual = None;
@@ -584,7 +612,9 @@ impl Document {
         if m.meta() && !m.ctrl() && !m.alt() {
             match (letter, k.key) {
                 (Some('s'), _) => {
-                    self.events.push(DocEvent::Save);
+                    if !self.read_only {
+                        self.events.push(DocEvent::Save);
+                    }
                     return true;
                 }
                 (Some('z'), _) if m.shift() => {
@@ -737,6 +767,9 @@ impl Document {
     /// Enters INSERT mode for typed text, and drops a native selection that
     /// the text replaces.
     fn begin_native_edit(&mut self) {
+        if self.read_only {
+            return;
+        }
         if self.mode != Mode::Insert {
             let sel = self.sel.take();
             self.enter_insert();
@@ -751,7 +784,7 @@ impl Document {
     }
 
     fn commit(&mut self, text: &str, now: Time) {
-        if text.is_empty() {
+        if text.is_empty() || self.read_only {
             return;
         }
         let text = self.normalize_text(text);
