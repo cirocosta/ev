@@ -1686,3 +1686,28 @@ fn an_image_in_an_answer_shows_its_alt_text_and_never_fetches_its_source() {
     }
     assert_eq!(bench.prepare.pictures.store().stats().entries, 0);
 }
+
+#[test]
+fn a_prompt_sets_its_backtick_spans_as_code_and_drops_the_backticks() {
+    let bench = Bench::new();
+    // a user's message is plain text to the data plane
+    let parsed =
+        ev_live::row::internals::plain("what does `pickBatch` do, and **this**?", Role::User);
+    let list = list_of(parsed.blocks);
+    let rows = painted_rows(&list, &bench, 780.0);
+    let painted = &rows[0].1;
+    assert!(painted.has_text("pickBatch"));
+    // one run of text is the shaped line; the backticks are not in it
+    let shown: String = painted.texts().concat();
+    assert!(!shown.contains('`'), "{shown:?}");
+    // other Markdown stays as typed
+    assert!(shown.contains("**this**"), "{shown:?}");
+    // the span has a fill 3 points round, behind the text
+    assert!(
+        painted
+            .back
+            .iter()
+            .any(|q| (q.corner_radius() - 3.0).abs() < 0.01 && q.rect().w < 120.0),
+        "a rounded fill under the code"
+    );
+}

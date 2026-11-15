@@ -26,12 +26,13 @@ use ev_live::row::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
 use super::message::lines_end;
-use super::{Canvas, LABEL, lined, lines_guess, tint};
+use super::{Canvas, LABEL, Placed, lined, lines_guess, tint};
 use super::{table, visual};
 use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
+use crate::feed::search::Found;
 use crate::text::run;
 use crate::theme::{CODE_LINE, Styles, slots};
 
@@ -61,8 +62,8 @@ pub fn span_style(st: &Styles, base: TextStyle, style: SpanStyle) -> TextStyle {
         } else {
             st.fonts.mono
         };
-        s.size = (base.size - 1.5).max(8.0);
-        s.background = Some(Paint::indexed(slots::CODE_BG));
+        // the old viewer sets code at its surroundings' size; the fill is
+        // drawn by `inline`, which can give it its own height and corners
     } else {
         let bold = style.has(SpanStyle::BOLD)
             || base.font == st.fonts.bold
@@ -134,17 +135,36 @@ pub(super) fn inline(
     wrap: f32,
     align: TextAlign,
 ) -> f32 {
+    inline_in(c, block, base, range, (at, wrap, align), None)
+}
+
+/// [`inline`] for a block whose text lost its code delimiters: `ticks`
+/// maps search matches from the source's offsets to the shown ones.
+fn inline_in(
+    c: &mut Canvas,
+    block: &TextBlock,
+    base: TextStyle,
+    range: Range<usize>,
+    (at, wrap, align): (Point, f32, TextAlign),
+    ticks: Option<&Ticks>,
+) -> f32 {
     let text = &block.text[range.clone()];
     if text.is_empty() {
         return 0.0;
     }
     let mut runs = runs(&c.st, base, &block.text, &block.spans, range.clone());
     if let Some(found) = c.row.found() {
-        runs = super::mark(runs, range.start, found);
+        runs = match ticks {
+            Some(ticks) => super::mark_ranges(runs, range.start, &ticks.matches(found)),
+            None => super::mark(runs, range.start, found),
+        };
     }
     let placed = c.put_runs((text, &runs), at, Some(wrap), Some(align));
     let mut rects = Vec::new();
     for (index, span) in block.spans.iter().enumerate() {
+        if span.style.has(SpanStyle::CODE) {
+            code_fill(c, &placed, span, &range, (at, base.size));
+        }
         if span.link.is_none() {
             continue;
         }
@@ -166,6 +186,138 @@ pub(super) fn inline(
         }
     }
     placed.height
+}
+
+/// The fill behind an inline code span, as the old viewer draws it: the
+/// text color at 7 percent, 1.3 times the font size tall, centered on the
+/// line, reaching 2 points past the glyphs on each side (the glyphs do
+/// not move), with 3 point corners.
+fn code_fill(
+    c: &mut Canvas,
+    placed: &Placed,
+    span: &Span,
+    range: &Range<usize>,
+    (at, size): (Point, f32),
+) {
+    let start = (span.range.start as usize).max(range.start);
+    let end = (span.range.end as usize).min(range.end);
+    if start >= end {
+        return;
+    }
+    let local = u32::try_from(start - range.start).unwrap_or(0)
+        ..u32::try_from(end - range.start).unwrap_or(0);
+    let mut rects = Vec::new();
+    placed.lines.selection(&placed.shaped, local, &mut rects);
+    let tall = size * 1.3;
+    for rect in &rects {
+        let middle = at.y + rect.y + rect.h / 2.0;
+        let fill = Rect::new(at.x + rect.x - 2.0, middle - tall / 2.0, rect.w + 4.0, tall);
+        c.quad(fill, slots::CODE_TINT, 3.0);
+    }
+}
+
+/// A prompt's text without the backticks around its code spans: the old
+/// viewer sets a prompt's code spans as code and leaves the rest of the
+/// text as typed.
+struct Ticks {
+    text: String,
+    spans: Vec<Span>,
+    /// `(offset in the source, bytes of delimiters before it)`, by offset.
+    cuts: Vec<(u32, u32)>,
+}
+
+impl Ticks {
+    /// The spans of `src`, or `None` when it has no matched backticks.
+    fn new(src: &str) -> Option<Self> {
+        if !src.contains('`') {
+            return None;
+        }
+        let bytes = src.as_bytes();
+        let run = |from: usize| bytes[from..].iter().take_while(|b| **b == b'`').count();
+        let mut out = Self {
+            text: String::with_capacity(src.len()),
+            spans: Vec::new(),
+            cuts: Vec::new(),
+        };
+        let (mut at, mut copied, mut removed) = (0, 0, 0u32);
+        while at < bytes.len() {
+            if bytes[at] != b'`' {
+                at += 1;
+                continue;
+            }
+            let n = run(at);
+            // the next run of exactly as many backticks closes the span
+            let mut close = at + n;
+            let found = loop {
+                match bytes[close..].iter().position(|b| *b == b'`') {
+                    None => break None,
+                    Some(skip) => {
+                        let start = close + skip;
+                        let len = run(start);
+                        if len == n {
+                            break Some(start);
+                        }
+                        close = start + len;
+                    }
+                }
+            };
+            let Some(close) = found else {
+                at += n;
+                continue;
+            };
+            let mut inner = at + n..close;
+            let body = &src[inner.clone()];
+            // one space on each side goes, unless the span is only spaces
+            if body.len() >= 2
+                && body.starts_with([' ', '\n'])
+                && body.ends_with([' ', '\n'])
+                && !body.trim_matches([' ', '\n']).is_empty()
+            {
+                inner = inner.start + 1..inner.end - 1;
+            }
+            out.text.push_str(&src[copied..at]);
+            let skipped = u32::try_from(inner.start - at).unwrap_or(0);
+            removed += skipped;
+            out.cuts
+                .push((u32::try_from(inner.start).unwrap_or(0), removed));
+            let from = out.text.len();
+            out.text.extend(
+                src[inner.clone()]
+                    .chars()
+                    .map(|c| if c == '\n' { ' ' } else { c }),
+            );
+            out.spans.push(Span {
+                range: u32::try_from(from).unwrap_or(0)..u32::try_from(out.text.len()).unwrap_or(0),
+                style: SpanStyle(SpanStyle::CODE),
+                link: None,
+                target: None,
+            });
+            removed += u32::try_from(close + n - inner.end).unwrap_or(0);
+            out.cuts
+                .push((u32::try_from(close + n).unwrap_or(0), removed));
+            copied = close + n;
+            at = close + n;
+        }
+        if out.spans.is_empty() {
+            return None;
+        }
+        out.text.push_str(&src[copied..]);
+        Some(out)
+    }
+
+    /// The shown offset of the source's `at`.
+    fn shown(&self, at: u32) -> u32 {
+        let before = self.cuts.partition_point(|(from, _)| *from <= at);
+        at - before.checked_sub(1).map_or(0, |n| self.cuts[n].1)
+    }
+
+    /// The matches of `found`, at the shown offsets.
+    fn matches(&self, found: &Found) -> Vec<(Range<u32>, bool)> {
+        found
+            .ranges()
+            .map(|(r, current)| (self.shown(r.start)..self.shown(r.end), current))
+            .collect()
+    }
 }
 
 /// The text style a role reads in.
@@ -386,15 +538,22 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
     let (top, bottom) = if body.bubble { (0.0, 0.0) } else { (GAP, GAP) };
     let indent = f32::from(b.indent) * LIST_INDENT;
     let at = Point::new(body.x + indent, body.y + top);
-    let h = inline(
-        c,
-        b,
-        base,
-        0..body.end,
-        at,
-        body.w - indent,
-        TextAlign::Start,
-    );
+    let place = (at, body.w - indent, TextAlign::Start);
+    let ticks = if body.bubble {
+        Ticks::new(&b.text[..body.end])
+    } else {
+        None
+    };
+    let h = if let Some(ticks) = ticks {
+        let shown = TextBlock {
+            text: ticks.text.as_str().into(),
+            spans: ticks.spans.as_slice().into(),
+            ..b.clone()
+        };
+        inline_in(c, &shown, base, 0..shown.text.len(), place, Some(&ticks))
+    } else {
+        inline_in(c, b, base, 0..body.end, place, None)
+    };
     top + h + bottom
 }
 

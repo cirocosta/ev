@@ -46,6 +46,8 @@ pub mod slots {
     /// The text on the attention blue (the notification count): white in
     /// both palettes.
     pub const ON_ATTENTION: u8 = 31;
+    /// The fill behind inline code: the text color at 7 percent.
+    pub const CODE_TINT: u8 = 32;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -97,7 +99,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 9] {
+fn more(dark: bool) -> [(u8, u32); 10] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -109,6 +111,7 @@ fn more(dark: bool) -> [(u8, u32); 9] {
             (slots::MATCH, 0xdca5_5c59),
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
             (slots::ON_ATTENTION, 0xffff_ffff),
+            (slots::CODE_TINT, 0xe8e6_e112),
         ]
     } else {
         [
@@ -121,6 +124,7 @@ fn more(dark: bool) -> [(u8, u32); 9] {
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
             (slots::ON_ATTENTION, 0xffff_ffff),
+            (slots::CODE_TINT, 0x2a29_2612),
         ]
     }
 }
