@@ -68,6 +68,65 @@ pub mod slots {
     pub const PLACEHOLDER: u8 = 255;
 }
 
+/// The color roles of the design system (issue 874): what a color is for,
+/// as a palette index. New code names a role, never a hex and never a
+/// slot's old purpose; a role holds the value of the slot it points at.
+/// Fills and lines are for surfaces; the text roles are for ink.
+pub mod role {
+    use super::slots;
+    use ev_ui::slot;
+
+    /// The window, the editor and the terminal.
+    pub const BG: u8 = slot::BACKGROUND;
+    /// The sidebar and the lists' regions.
+    pub const BG_SIDE: u8 = slot::SURFACE;
+    /// Floating surfaces and the composer's field only.
+    pub const BG_RAISED: u8 = slot::RAISED;
+    /// The quiet fill: a bubble, a code block, a hunk header, a hover.
+    pub const FILL_1: u8 = slots::BUBBLE;
+    /// The fill of a selected row and of a hovered control.
+    pub const FILL_2: u8 = slots::SELECTED;
+    /// The fill of a pressed control.
+    pub const FILL_3: u8 = slot::PRESS;
+    /// A separator and the edge of a floating surface.
+    pub const LINE: u8 = slot::BORDER;
+    /// The edge of an input.
+    pub const LINE_STRONG: u8 = slot::BORDER;
+    /// Primary ink.
+    pub const TEXT: u8 = slot::TEXT;
+    /// Second ink: anything a reader needs to read that is not primary.
+    pub const TEXT_2: u8 = slot::TEXT_DIM;
+    /// Faint ink: placeholders, disabled items, line numbers and
+    /// timestamps that repeat what is shown elsewhere. Under 4.5:1.
+    pub const TEXT_3: u8 = slots::FAINT;
+    /// "This waits for you", and the primary action that answers it.
+    pub const ACCENT: u8 = slot::ACCENT;
+    /// The label on an accent fill.
+    pub const ON_ACCENT: u8 = slots::ON_ACCENT;
+    /// Keyboard focus, links, and a modified file.
+    pub const BLUE: u8 = slots::LINK;
+    /// Done, added, connected, verified.
+    pub const SUCCESS: u8 = slots::RUNNING;
+    /// Failed, removed, destructive.
+    pub const DANGER: u8 = slots::FAILED;
+    /// An added line's tint.
+    pub const ADDED_BG: u8 = slots::ADDED;
+    /// A removed line's tint.
+    pub const REMOVED_BG: u8 = slots::REMOVED;
+    /// The words that changed in an added line.
+    pub const ADDED_WORD: u8 = slots::ADDED_WORD;
+    /// The words that changed in a removed line.
+    pub const REMOVED_WORD: u8 = slots::REMOVED_WORD;
+    /// A search match.
+    pub const FIND: u8 = slots::MATCH;
+    /// The search match the reader is on.
+    pub const FIND_CURRENT: u8 = slots::MATCH_CURRENT;
+    /// The activity bar's model stretches.
+    pub const CHART_1: u8 = slots::MODEL;
+    /// The activity bar's tool stretches.
+    pub const CHART_2: u8 = slots::TOOL;
+}
+
 /// The colors of a palette: `(slot, 0xRRGGBBAA)`.
 fn colors(dark: bool) -> [(u8, u32); 17] {
     use slot::{ACCENT, BACKGROUND, BORDER, FOCUS, HOVER, PRESS, RAISED, SURFACE, TEXT, TEXT_DIM};
@@ -238,6 +297,156 @@ pub fn make_theme(shaper: &dyn Shaper, dark: bool) -> Theme {
         ..theme.heading
     };
     theme
+}
+
+/// Spacing steps, in points, on a 4-point grid with a 2-point half step.
+/// Inside a control S2 to S8; between related items S4 to S12; between
+/// groups S16 to S24; between regions or turns S32 to S48. A container's
+/// padding is never larger than the gap to its siblings.
+pub mod space {
+    /// Inside a control only: between stacked lines of one item.
+    pub const S2: f32 = 2.0;
+    /// Between a 12-point icon and its label; between list items; between
+    /// tabs.
+    pub const S4: f32 = 4.0;
+    /// Between a 16-point icon and its label; between buttons in a group;
+    /// padding of small controls.
+    pub const S8: f32 = 8.0;
+    /// Default control padding-x; between paragraphs, lists and code in
+    /// one message.
+    pub const S12: f32 = 12.0;
+    /// A region's inset in chrome; between blocks of a turn; the indent
+    /// step in chrome trees.
+    pub const S16: f32 = 16.0;
+    /// Between sections of Details and pages; the indent step in the feed.
+    pub const S24: f32 = 24.0;
+    /// Above a turn; between page sections.
+    pub const S32: f32 = 32.0;
+    /// The reading column's gutter; a page's top.
+    pub const S48: f32 = 48.0;
+}
+
+/// How far a box that holds text extends beyond its text edge, so the
+/// text of every box lands on the column's edge.
+pub mod bleed {
+    /// Reading columns: the feed, Details and pages.
+    pub const READING: f32 = 12.0;
+    /// Chrome columns: the sidebar, trees, menus and the strip.
+    pub const CHROME: f32 = 8.0;
+}
+
+/// Control and row heights, in points.
+pub mod height {
+    /// Tab close, chip remove, clear field (hit area 24); icon 12.
+    pub const INLINE: f32 = 20.0;
+    /// Dense rows: the Files tree, Details rows, tool lines.
+    pub const SMALL: f32 = 24.0;
+    /// Buttons, icon buttons, fields, pickers, chips, menu rows.
+    pub const CONTROL: f32 = 28.0;
+    /// Palette and inbox rows.
+    pub const LIST: f32 = 32.0;
+    /// The single tab strip and the sidebar's top row.
+    pub const STRIP: f32 = 36.0;
+    /// A sidebar row: 8 + 18 + 14 + 8.
+    pub const SESSION_ROW: f32 = 48.0;
+    /// The status bar.
+    pub const STATUS: f32 = 24.0;
+}
+
+/// Corner radii, in points; a pill is half its height. An inner radius is
+/// the outer radius minus the inset.
+pub mod radius {
+    /// Inline code, word highlights in diffs, small tags.
+    pub const SMALL: f32 = 4.0;
+    /// Everything 20 to 28 tall: buttons, rows, fields, tabs, menu items.
+    pub const CONTROL: f32 = 6.0;
+    /// Bubbles, code blocks, output blocks, approval cards.
+    pub const BLOCK: f32 = 8.0;
+    /// Menus, popovers, the palette, the inbox, the composer's field.
+    pub const FLOAT: f32 = 12.0;
+}
+
+/// Icon sides, in points.
+pub mod icon {
+    /// Chevrons, close glyphs, status marks beside 11-12 point text.
+    pub const SMALL: f32 = 12.0;
+    /// Row icons, kind icons and icon buttons beside 13-14 point text.
+    pub const ROW: f32 = 16.0;
+}
+
+/// One of the eight type roles: IBM Plex, weights 400, 500 and 600, whole
+/// sizes and lines. Emphasis is color first, weight second.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Type {
+    /// Size in points.
+    pub size: f32,
+    /// Line height in points.
+    pub line: f32,
+    /// Weight: 400, 500 or 600.
+    pub weight: u16,
+    /// Set in the monospace family.
+    pub mono: bool,
+}
+
+impl Type {
+    /// Page and empty-state titles.
+    pub const DISPLAY: Type = Type::sans(20.0, 28.0, 600);
+    /// Markdown h1 and h2 in the feed; page section headings.
+    pub const TITLE: Type = Type::sans(15.0, 20.0, 600);
+    /// Answers, prompts, thinking, the composer's input.
+    pub const PROSE: Type = Type::sans(14.0, 22.0, 400);
+    /// Sidebar titles, tabs, buttons, menus, the tree, Details rows.
+    pub const UI: Type = Type::sans(13.0, 18.0, 400);
+    /// Meta, the turn header, chips, hints, section labels.
+    pub const LABEL: Type = Type::sans(12.0, 16.0, 400);
+    /// A sidebar's second line, ages, badge counts, key hints.
+    pub const CAPTION: Type = Type::sans(11.0, 14.0, 400);
+    /// Code blocks, tool output, diffs, tool targets.
+    pub const MONO: Type = Type::mono(12.0, 18.0);
+    /// The editor, the terminal, inline code in prose.
+    pub const MONO_VIEW: Type = Type::mono(13.0, 20.0);
+
+    const fn sans(size: f32, line: f32, weight: u16) -> Type {
+        Type {
+            size,
+            line,
+            weight,
+            mono: false,
+        }
+    }
+
+    const fn mono(size: f32, line: f32) -> Type {
+        Type {
+            size,
+            line,
+            weight: 400,
+            mono: true,
+        }
+    }
+
+    /// The same role at another weight (500 for emphasis in `ui`).
+    #[must_use]
+    pub const fn weight(self, weight: u16) -> Type {
+        Type { weight, ..self }
+    }
+
+    /// The text style of the role, painted with palette slot `slot`.
+    pub fn style(self, shaper: &dyn Shaper, slot: u8) -> TextStyle {
+        let font = if self.mono {
+            mono_font(shaper, self.weight)
+        } else {
+            shaper.font(SANS, self.weight, false)
+        };
+        TextStyle {
+            font,
+            size: self.size,
+            line_height: self.line,
+            paint: Paint::indexed(slot),
+            underline: false,
+            strike: false,
+            background: None,
+        }
+    }
 }
 
 /// Body text size and line height.
