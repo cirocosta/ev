@@ -22,7 +22,6 @@ mod button_states;
 mod buttons;
 mod calls_panel;
 mod calls_watch;
-mod changes;
 mod child_machine;
 mod chrome;
 mod cli;

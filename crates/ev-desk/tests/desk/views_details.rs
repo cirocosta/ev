@@ -14,7 +14,7 @@ fn rect_of(rig: &Rig, label: &str) -> ev_draw::geom::Rect {
     let geometry = rig.script.handler().geometry();
     (0..geometry.len())
         .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().y >= 80.0)
+        .find(|n| n.label() == label && n.rect().y >= 40.0)
         .map_or_else(|| panic!("no {label:?} below the strip"), |n| n.rect())
 }
 

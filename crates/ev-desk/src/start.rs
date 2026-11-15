@@ -161,7 +161,6 @@ impl Desk {
     fn leave_page(&mut self) {
         self.again = true;
         self.sync_watches();
-        self.header_for = None;
     }
 
     /// The machine a new session runs on: the one chosen in the sidebar's

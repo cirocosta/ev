@@ -13,7 +13,7 @@ fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
     (0..geometry.len())
         .filter_map(|i| geometry.node(i))
         // below the toolbar and the strip: the view's own, not a tab's
-        .find(|n| n.label() == label && n.rect().x >= from && n.rect().y >= 80.0)
+        .find(|n| n.label() == label && n.rect().x >= from && n.rect().y >= 40.0)
         .map(|n| n.rect())
 }
 

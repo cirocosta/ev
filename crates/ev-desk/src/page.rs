@@ -30,7 +30,7 @@ use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
-use crate::chrome::titlebar::{MenuButton, tab_bar};
+use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, gallery, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
@@ -100,19 +100,6 @@ macro_rules! facts {
             can_forward: $s.history.can_forward(),
             sidebar_open: $s.sidebar_open,
             sidebar_width: $s.sidebar_width,
-            compact: $s.compact.on(),
-            main_width: $s.main_width(),
-            title: $s
-                .tabs
-                .active_tab()
-                .filter(|_| !($s.settings_open || $s.start.is_some()))
-                .map(|_| $s.header.title()),
-            edits: $s
-                .tabs
-                .active_tab()
-                .filter(|_| !($s.settings_open || $s.start.is_some()))
-                .map(|tab| tab.data.snapshot().summary.edits),
-            project: &$s.crumb_project,
             badge: crate::inbox::badge($s.notices.unread()),
             inbox: $s.notices.open.then_some(&$s.notices.view),
         }
@@ -309,14 +296,35 @@ impl Desk {
         self.retain_file_tabs(ui);
         self.retain_views(ui);
         ui.container(Id::new("main"), &style, |ui| {
-            let facts = facts!(self);
-            toolbar::main_bar(
+            // content sits under the strip while the feed is scrolled
+            let edge = self.conversation_shown()
+                && self
+                    .tabs
+                    .active_tab_mut()
+                    .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.scroll > 0.5));
+            let enabled = self.can_open_view();
+            let facts = tabs::Facts {
+                sidebar_open: self.sidebar_open,
+                covered: self.covered(),
+                edge,
+                menu: MenuButton {
+                    enabled,
+                    items: self.view_menu.as_deref().filter(|_| enabled),
+                },
+            };
+            let shaper = std::sync::Arc::clone(&self.cx.shaper);
+            let picked = tabs::strip(
                 ui,
                 &self.styles,
+                (&*shaper, &mut self.strip_widths),
+                &self.tabs,
+                &self.views,
                 &facts,
                 &mut self.marks,
-                &mut self.toolbar_acts,
+                &mut self.mark_clips,
+                &mut self.actions,
             );
+            self.view_menu_out(picked);
             if self.buttons_gallery {
                 gallery::buttons(ui, &self.styles, &mut self.marks);
                 return;
@@ -350,22 +358,6 @@ impl Desk {
                 }
                 return;
             }
-            let enabled = self.can_open_view();
-            let menu = MenuButton {
-                enabled,
-                items: self.view_menu.as_deref().filter(|_| enabled),
-            };
-            let picked = tab_bar(
-                ui,
-                &self.styles,
-                &self.tabs,
-                &self.views,
-                &mut self.marks,
-                &mut self.mark_clips,
-                &mut self.actions,
-                &menu,
-            );
-            self.view_menu_out(picked);
             if self.views.file_shown() {
                 self.file_page(ui);
             } else if self.views.term_shown() {

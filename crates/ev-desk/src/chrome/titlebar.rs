@@ -1,26 +1,38 @@
-//! The tab strip, as the old viewer draws it: 28 points tall below the
-//! toolbar, on the page's own ground, with tabs 200 points wide. The
-//! selected tab has the full ink and a muted line under it; a tab under
-//! the pointer has a hover fill and a close button.
+//! The tab strip: the one row at the top of the content column, 36
+//! points tall, on the page's own ground. It replaces the title bar: the
+//! sidebar's toggle (while the sidebar is hidden), the tabs and the view
+//! menu's "+" are all it holds, and its empty space is the window's drag
+//! region.
 //!
-//! The strip shows whenever a conversation or a view is open, also for
-//! a single tab.
+//! A tab is a pill 28 points tall with a 6-point corner. It leads with a
+//! 6-point status dot (a conversation, or a file with unsaved edits) or a
+//! 16-point icon of its kind (a view), then its label in the `ui` role and
+//! a 20-point close button that shows on the pointer's tab and on the
+//! selected one, with its room kept. A tab is as wide as its label, 96 to
+//! 200 points; they shrink together to 96 before the strip scrolls. The
+//! selected tab has the `fill_2` tone and nothing else: no underline.
 //!
-//! A click on a tab activates it; the close button and a middle click
-//! close it. The title is cut with an ellipsis by the toolkit, to whatever
-//! room the tab leaves it. The strip only reports what the user did
-//! ([`TabAction`]); the application decides what it means. The sidebar's
-//! toggle is in the toolbar, not here.
+//! There is no line under the strip at rest: a hairline shows only while
+//! content sits under it ([`Facts::edge`]).
+//!
+//! The strip only reports what the user did ([`TabAction`]); the
+//! application decides what it means.
+
+use std::hash::{Hash, Hasher};
 
 use ev_draw::color::Paint;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_draw::text::{ShapedGlyph, Shaper, StyleRun};
+use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
+use rustc_hash::{FxHashMap, FxHasher};
 
 use super::controls::{IconButton, icon_button};
+use super::toolbar::LIGHTS;
+use super::viewmenu;
 use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
-use crate::theme::{Styles, height, icon, radius, size, slots};
-use crate::views::{Body, Entry, Views, strip};
+use crate::theme::{Styles, height, icon, radius, slots, space};
+use crate::views::{Body, Entry, Views, strip as order};
 
 /// What the user did in the strip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,128 +59,272 @@ pub enum TabAction {
     ViewMenu,
 }
 
-/// The view menu's button: whether its menu is open, and whether a view
-/// can be opened now.
+/// The view menu's button: whether a view can be opened now, and the
+/// menu's rows while it is open. The menu is declared with the button: a
+/// float names its anchor in the scope of its own declaration.
 pub struct MenuButton<'a> {
-    /// Whether a view can be opened now.
     pub enabled: bool,
-    /// The menu's rows while it is open. It is declared with the button:
-    /// a float names its anchor in the scope of its own declaration.
-    pub items: Option<&'a [super::viewmenu::Item]>,
+    pub items: Option<&'a [viewmenu::Item]>,
 }
 
-/// Declares the strip: each session tab followed by its views.
+/// What the strip shows besides the tabs.
+pub struct Facts<'a> {
+    /// The sidebar shows: the strip does not have to leave room for the
+    /// traffic lights and carry the sidebar's toggle.
+    pub sidebar_open: bool,
+    /// A page covers the conversation (Home, Settings, the empty page):
+    /// no tab is selected.
+    pub covered: bool,
+    /// Content sits under the strip: the hairline shows.
+    pub edge: bool,
+    pub menu: MenuButton<'a>,
+}
+
+/// How wide the labels of the tabs are, measured once for each text.
+#[derive(Default)]
+pub struct Widths {
+    cache: FxHashMap<u64, f32>,
+}
+
+/// More labels than this are forgotten and measured again.
+const REMEMBERED: usize = 512;
+
+impl Widths {
+    /// The width of `label` set in `style`.
+    fn of(&mut self, shaper: &dyn Shaper, style: ev_draw::text::TextStyle, label: &str) -> f32 {
+        let mut hasher = FxHasher::default();
+        label.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(width) = self.cache.get(&key) {
+            return *width;
+        }
+        if self.cache.len() >= REMEMBERED {
+            self.cache.clear();
+        }
+        let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+        let runs = [StyleRun {
+            len: u32::try_from(label.len()).unwrap_or(u32::MAX),
+            style,
+        }];
+        shaper.shape(label, &runs, &mut glyphs);
+        let width = glyphs.iter().map(|g| g.advance).sum::<f32>().ceil();
+        self.cache.insert(key, width);
+        width
+    }
+}
+
+/// What leads a tab's label: nothing, a 6-point status dot or the icon of
+/// a view's kind.
+#[derive(Copy, Clone)]
+enum Lead {
+    None,
+    Dot(u8),
+    Icon(Icon),
+}
+
+impl Lead {
+    /// The room the lead takes with the gap after it.
+    fn room(self) -> f32 {
+        match self {
+            Lead::None => 0.0,
+            Lead::Dot(_) => DOT + space::S8,
+            Lead::Icon(_) => icon::ROW + space::S8,
+        }
+    }
+}
+
+/// What one tab of the strip shows and reports.
+struct One<'a> {
+    id: Id,
+    label: &'a str,
+    lead: Lead,
+    selected: bool,
+    activate: TabAction,
+    close: TabAction,
+}
+
+/// The side of a status dot.
+const DOT: f32 = 6.0;
+/// The narrowest a tab gets before the strip scrolls, and the widest.
+const MIN_TAB: f32 = 96.0;
+const MAX_TAB: f32 = 200.0;
+/// The room kept at the end of the tabs that no tab covers.
+const DRAG: f32 = space::S16;
+/// The close button's side.
+const CLOSE: f32 = height::INLINE;
+
+/// The place of `entry` in the strip, as a tab to declare.
+fn one_of<'a>(
+    tabs: &'a Tabs<FeedTab>,
+    views: &'a Views,
+    entry: Entry,
+    selected: Option<Entry>,
+) -> Option<One<'a>> {
+    match entry {
+        Entry::Tab(index) => {
+            let tab = tabs.get(index)?;
+            Some(One {
+                id: Id::new("tab").with(tab.serial),
+                label: tab.data.label(),
+                lead: match tab.data.dot() {
+                    slots::IDLE => Lead::None,
+                    dot => Lead::Dot(dot),
+                },
+                selected: selected == Some(entry),
+                activate: TabAction::Activate(index),
+                close: TabAction::Close(index),
+            })
+        }
+        Entry::View(serial) => {
+            let view = views.get(serial)?;
+            let selected = selected == Some(entry);
+            Some(match &view.body {
+                Body::File(tab) => One {
+                    id: Id::new("file-tab").with(serial),
+                    label: &tab.label,
+                    // unsaved edits take the icon's place: a dot in the
+                    // warning tone
+                    lead: if tab.dirty() {
+                        Lead::Dot(slots::WAITING)
+                    } else {
+                        Lead::Icon(Icon::FileText)
+                    },
+                    selected,
+                    activate: TabAction::ActivateFile(serial),
+                    close: TabAction::CloseFile(serial),
+                },
+                Body::Terminal(tab) => One {
+                    id: Id::new("term-tab").with(serial),
+                    label: tab.label(),
+                    lead: Lead::Icon(Icon::Terminal),
+                    selected,
+                    activate: TabAction::ActivateTerm(serial),
+                    close: TabAction::CloseTerm(serial),
+                },
+                Body::Files(_) | Body::Details | Body::Prompt(_) => One {
+                    id: Id::new("view-tab").with(serial),
+                    label: view.label(),
+                    lead: Lead::Icon(match &view.body {
+                        Body::Files(_) => Icon::Folder,
+                        Body::Details => Icon::Info,
+                        _ => Icon::MessageSquareText,
+                    }),
+                    selected,
+                    activate: TabAction::ActivateView(serial),
+                    close: TabAction::CloseView(serial),
+                },
+            })
+        }
+    }
+}
+
+/// Declares the strip: each conversation followed by its views, then the
+/// view menu's button. Returns what the reader did in the menu.
 #[allow(clippy::too_many_arguments)] // the pieces of one frame
 #[allow(clippy::too_many_lines)] // one declaration of the strip
-pub fn tab_bar(
+pub fn strip(
     ui: &mut Ui,
     styles: &Styles,
+    (shaper, widths): (&dyn Shaper, &mut Widths),
     tabs: &Tabs<FeedTab>,
     views: &Views,
+    facts: &Facts,
     marks: &mut Vec<Mark>,
     clips: &mut Vec<(usize, usize, Id)>,
     out: &mut Vec<TabAction>,
-    menu: &MenuButton,
-) -> super::viewmenu::Out {
-    let mut chosen = super::viewmenu::Out::default();
-    let background = ui.theme().background;
+) -> viewmenu::Out {
+    let t = ui.theme();
+    let (background, border) = (t.background, t.border);
     let bar = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(size::TABS))
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .fill(background)
-        .padding(Edges::xy(8.0, 0.0))
+        .padding(Edges {
+            left: if facts.sidebar_open { space::S8 } else { 0.0 },
+            right: space::S8,
+            top: 0.0,
+            bottom: 0.0,
+        })
         .align(Align::Start, Align::Center);
-    // tabs that do not fit scroll within the column, as the old viewer's
-    // strip does (`overflow_x_scroll`), and the selected one is kept in
-    // view when the selection or the number of tabs changes
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(size::TABS))
-        .gap(4.0)
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .gap(space::S4)
         .align(Align::Start, Align::Center);
-    // a view on screen is the selected tab, not the session under it
-    let active = tabs.active().filter(|_| views.shown.is_none());
-    let selected = strip(tabs, views).position(|entry| match entry {
-        Entry::Tab(at) => active == Some(at),
-        Entry::View(serial) => views.shown == Some(serial),
-    });
+    // what is selected: a page covers a conversation and its views
+    let selected = (!facts.covered)
+        .then(|| match views.shown {
+            Some(serial) => Some(Entry::View(serial)),
+            None => tabs.active().map(Entry::Tab),
+        })
+        .flatten();
     let count = tabs.len() + views.len();
+    let mut chosen = viewmenu::Out::default();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
-        let width = tab_width(ui.rect(Id::new("tabs")).map(|r| r.w), count);
-        reveal(ui, selected, count, width);
+        if !facts.sidebar_open {
+            // the traffic lights, which sit on the strip, then the toggle
+            ui.spacer(Sizing::Fixed(LIGHTS), Sizing::Fixed(1.0));
+            let toggle = IconButton {
+                size: (height::CONTROL, height::CONTROL),
+                icon: icon::ROW,
+                radius: radius::CONTROL,
+                on: false,
+                enabled: true,
+            };
+            if icon_button(
+                ui,
+                marks,
+                Id::new("sidebar-toggle"),
+                "Toggle Sidebar",
+                Icon::PanelLeft,
+                toggle,
+            ) {
+                out.push(TabAction::ToggleSidebar);
+            }
+            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
+        }
+        let room = ui.rect(Id::new("tabs")).map(|r| r.w);
+        let mut sum = 0.0;
+        for entry in order(tabs, views) {
+            if let Some(one) = one_of(tabs, views, entry, selected) {
+                sum += natural(widths, shaper, styles, &one) + GAP;
+            }
+        }
+        let plan = Plan::new(room, count, sum - GAP);
+        // where the selected tab lies, known before layout
+        let mut left = 0.0;
+        let mut lies = None;
+        for entry in order(tabs, views) {
+            let Some(one) = one_of(tabs, views, entry, selected) else {
+                continue;
+            };
+            let width = plan.width(natural(widths, shaper, styles, &one));
+            if selected == Some(entry) {
+                lies = Some((left, width));
+                break;
+            }
+            left += width + GAP;
+        }
+        reveal(ui, (selected, count, plan.share), lies);
         let (first, scroll) = (marks.len(), ui.scoped(Id::new("tabs")));
         ui.scroll(Id::new("tabs"), &row, |ui| {
-            for entry in strip(tabs, views) {
-                match entry {
-                    Entry::Tab(index) => {
-                        let Some(tab) = tabs.get(index) else {
-                            continue;
-                        };
-                        let one = One {
-                            id: Id::new("tab").with(tab.serial),
-                            label: tab.data.label(),
-                            lead: match tab.data.dot() {
-                                slots::IDLE => Lead::None,
-                                dot => Lead::Dot(dot),
-                            },
-                            selected: active == Some(index),
-                            activate: TabAction::Activate(index),
-                            close: TabAction::Close(index),
-                        };
-                        one_tab(ui, styles, marks, out, &one, width);
-                    }
-                    Entry::View(serial) => {
-                        let Some(view) = views.get(serial) else {
-                            continue;
-                        };
-                        let one = match &view.body {
-                            Body::File(tab) => One {
-                                id: Id::new("file-tab").with(serial),
-                                label: &tab.label,
-                                lead: Lead::Icon(if tab.dirty() {
-                                    Icon::FilePen
-                                } else {
-                                    Icon::FileText
-                                }),
-                                selected: views.shown == Some(serial),
-                                activate: TabAction::ActivateFile(serial),
-                                close: TabAction::CloseFile(serial),
-                            },
-                            Body::Terminal(tab) => One {
-                                id: Id::new("term-tab").with(serial),
-                                label: tab.label(),
-                                lead: Lead::Icon(Icon::Terminal),
-                                selected: views.shown == Some(serial),
-                                activate: TabAction::ActivateTerm(serial),
-                                close: TabAction::CloseTerm(serial),
-                            },
-                            Body::Files(_) | Body::Details | Body::Prompt(_) => One {
-                                id: Id::new("view-tab").with(serial),
-                                label: view.label(),
-                                lead: Lead::Icon(match &view.body {
-                                    Body::Files(_) => Icon::Folder,
-                                    Body::Details => Icon::Info,
-                                    _ => Icon::MessageSquareText,
-                                }),
-                                selected: views.shown == Some(serial),
-                                activate: TabAction::ActivateView(serial),
-                                close: TabAction::CloseView(serial),
-                            },
-                        };
-                        one_tab(ui, styles, marks, out, &one, width);
-                    }
-                }
+            for entry in order(tabs, views) {
+                let Some(one) = one_of(tabs, views, entry, selected) else {
+                    continue;
+                };
+                let width = plan.width(natural(widths, shaper, styles, &one));
+                one_tab(ui, styles, marks, out, &one, width);
             }
         });
         // icons of tabs scrolled out are not drawn: the toolkit does not
         // clip them
         clips.push((first, marks.len(), scroll));
         // never covered by tabs: a place that is always the window's
-        ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(size::TABS));
+        ui.spacer(Sizing::Fixed(DRAG), Sizing::Fixed(height::STRIP));
         let plus = IconButton {
             size: (height::CONTROL, height::CONTROL),
             icon: icon::ROW,
             radius: radius::CONTROL,
-            on: menu.items.is_some(),
-            enabled: menu.enabled,
+            on: facts.menu.items.is_some(),
+            enabled: facts.menu.enabled,
         };
         if icon_button(
             ui,
@@ -180,63 +336,90 @@ pub fn tab_bar(
         ) {
             out.push(TabAction::ViewMenu);
         }
-        if let Some(items) = menu.items {
-            chosen = super::viewmenu::menu(ui, styles, Id::new("view-menu"), items);
+        if let Some(items) = facts.menu.items {
+            chosen = viewmenu::menu(ui, styles, Id::new("view-menu"), items);
+        }
+        if facts.edge {
+            let width = ui.rect(Id::new("tabs-bar")).map_or(0.0, |r| r.w);
+            let at = Anchor::Inside {
+                id: Id::new("tabs-bar"),
+                x: Align::Start,
+                y: Align::End,
+                offset: ev_draw::geom::Point::new(0.0, -1.0),
+            };
+            let line = Style::row()
+                .size(Sizing::Fixed(width), Sizing::Fixed(1.0))
+                .fill(border);
+            ui.floating(Id::new("strip-edge"), at, &line, |_| {});
         }
     });
     chosen
 }
 
-/// The side of a view's kind icon.
-const KIND: f32 = 14.0;
-/// The gap between tabs.
-const GAP: f32 = 4.0;
-/// The narrowest a tab gets before the strip scrolls.
-const MIN_TAB: f32 = 96.0;
-/// The room kept at the strip's end that no tab covers.
-const DRAG: f32 = 40.0;
-
-/// How wide each tab is when `count` share a viewport of `room` points
-/// (unknown on the first frame): `size::TAB`, shrinking evenly to
-/// `MIN_TAB`, below which the strip scrolls.
-fn tab_width(room: Option<f32>, count: usize) -> f32 {
-    let Some(room) = room.filter(|_| count > 0) else {
-        return size::TAB;
-    };
-    #[allow(clippy::cast_precision_loss)] // a dozen tabs
-    let n = count as f32;
-    ((room + GAP) / n - GAP).clamp(MIN_TAB, size::TAB)
+/// How wide the tabs are: each as wide as its label asks (within 96 to
+/// 200) while they all fit in the strip; when they do not, none is wider
+/// than an even share of it, and below 96 the strip scrolls.
+struct Plan {
+    fits: bool,
+    share: f32,
 }
 
-/// Scrolls the strip so that the selected tab is inside the column,
-/// when the selection or the count changed since the last frame. The
-/// tabs are `width` wide with a gap of 4, so where a tab lies is known
-/// before layout.
-fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
-    type Seen = (Option<usize>, usize, u32, u32);
+impl Plan {
+    /// `room` is the viewport's width (unknown on the first frame) and
+    /// `asked` the width of the tabs at their own sizes with their gaps.
+    fn new(room: Option<f32>, count: usize, asked: f32) -> Self {
+        #[allow(clippy::cast_precision_loss)] // a dozen tabs
+        let n = count.max(1) as f32;
+        Plan {
+            fits: room.is_none_or(|room| asked <= room),
+            share: room.map_or(MAX_TAB, |room| {
+                ((room + GAP) / n - GAP).clamp(MIN_TAB, MAX_TAB)
+            }),
+        }
+    }
+
+    fn width(&self, natural: f32) -> f32 {
+        if self.fits {
+            natural
+        } else {
+            natural.min(self.share).max(MIN_TAB)
+        }
+    }
+}
+
+/// The gap between tabs.
+const GAP: f32 = space::S4;
+
+/// The width a tab asks for.
+fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One) -> f32 {
+    let label = widths.of(shaper, styles.control, one.label);
+    (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8).clamp(MIN_TAB, MAX_TAB)
+}
+
+/// Scrolls the strip so that the selected tab, which lies at `(left,
+/// width)` in the row, is inside the column, when the selection, the count
+/// or the widths changed since the last frame.
+fn reveal(ui: &mut Ui, seen: (Option<Entry>, usize, f32), lies: Option<(f32, f32)>) {
+    type Seen = (Option<Entry>, usize, u32, u32);
     // the width of the viewport comes from the frame before: wait for one
     let view = ui.rect(Id::new("tabs"));
-    // a narrower window or a different tab width moves the tab as much as
-    // a different selection does
     let now: Seen = (
-        selected,
-        count,
-        width.to_bits(),
+        seen.0,
+        seen.1,
+        seen.2.to_bits(),
         view.map_or(0, |v| v.w.to_bits()),
     );
     if *ui.state::<Seen>(Id::new("revealed")) == now {
         return;
     }
-    let Some(at) = selected else {
-        *ui.state::<Seen>(Id::new("revealed")) = now;
+    let (Some((left, width)), Some(view)) = (lies, view) else {
+        if lies.is_some() {
+            ui.request_frame();
+        } else {
+            *ui.state::<Seen>(Id::new("revealed")) = now;
+        }
         return;
     };
-    let Some(view) = view else {
-        ui.request_frame();
-        return;
-    };
-    #[allow(clippy::cast_precision_loss)] // a dozen tabs
-    let left = at as f32 * (width + GAP);
     let right = left + width;
     let offset = ui.scroll_offset_of(Id::new("tabs"));
     let target = if left < offset {
@@ -250,25 +433,6 @@ fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
     *ui.state::<Seen>(Id::new("revealed")) = now;
 }
 
-/// What leads a tab's title: nothing, the status dot of a conversation or
-/// the icon of a view's kind.
-#[derive(Copy, Clone)]
-enum Lead {
-    None,
-    Dot(u8),
-    Icon(Icon),
-}
-
-/// What one tab of the strip shows and reports.
-struct One<'a> {
-    id: Id,
-    label: &'a str,
-    lead: Lead,
-    selected: bool,
-    activate: TabAction,
-    close: TabAction,
-}
-
 fn one_tab(
     ui: &mut Ui,
     styles: &Styles,
@@ -277,75 +441,68 @@ fn one_tab(
     tab: &One,
     width: f32,
 ) {
-    let style = Style::column()
-        .size(Sizing::Fixed(width), Sizing::Fixed(size::TABS))
-        .radius(0.0);
+    let mut style = Style::row()
+        .size(Sizing::Fixed(width), Sizing::Fixed(height::CONTROL))
+        .padding(Edges::xy(space::S8, 0.0))
+        .gap(space::S8)
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Center);
+    if tab.selected {
+        style = style.fill(Paint::indexed(slots::SELECTED));
+    }
     let (selected, lead) = (tab.selected, tab.lead);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::GROW)
-            .padding(Edges::xy(8.0, 0.0))
-            .gap(4.0)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("row"), &row, |ui| {
-            match lead {
-                Lead::None => {}
-                Lead::Dot(dot) => {
-                    let mark = Style::row()
-                        .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
-                        .fill(Paint::indexed(dot))
-                        .radius(3.5);
-                    ui.container(Id::new("dot"), &mark, |_| {});
-                }
-                Lead::Icon(icon) => {
-                    marks.push(Mark {
-                        id: ui.scoped(Id::new("kind")),
-                        icon,
-                        size: KIND,
-                        slot: if selected {
-                            ev_ui::slot::TEXT
-                        } else {
-                            ev_ui::slot::TEXT_DIM
-                        },
-                    });
-                    let glyph = Style::row().size(Sizing::Fixed(KIND), Sizing::Fixed(KIND));
-                    ui.container(Id::new("kind"), &glyph, |_| {});
-                }
+        match lead {
+            Lead::None => {}
+            Lead::Dot(dot) => {
+                let mark = Style::row()
+                    .size(Sizing::Fixed(DOT), Sizing::Fixed(DOT))
+                    .fill(Paint::indexed(dot))
+                    .radius(DOT / 2.0);
+                ui.container(Id::new("dot"), &mark, |_| {});
             }
-            let text = if selected {
-                styles.control
-            } else {
-                styles.control_muted
-            };
-            let title = Style::row()
-                .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("title-box"), &title, |ui| {
-                ui.label_truncated(Id::new("title"), tab.label, &text);
-            });
-            let close = IconButton {
-                size: (20.0, 20.0),
-                icon: 12.0,
-                radius: 4.0,
-                on: false,
-                enabled: true,
-            };
-            if response.hovered() {
-                if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
-                    out.push(tab.close);
-                }
-            } else {
-                ui.spacer(Sizing::Fixed(20.0), Sizing::Fixed(20.0));
+            Lead::Icon(kind) => {
+                marks.push(Mark {
+                    id: ui.scoped(Id::new("kind")),
+                    icon: kind,
+                    size: icon::ROW,
+                    slot: if selected {
+                        ev_ui::slot::TEXT
+                    } else {
+                        ev_ui::slot::TEXT_DIM
+                    },
+                });
+                let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
+                ui.container(Id::new("kind"), &glyph, |_| {});
             }
-        });
-        // the line under the selected tab
-        let line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
-        let line = if selected {
-            line.fill(Paint::indexed(ev_ui::slot::TEXT_DIM))
+        }
+        let text = if selected {
+            styles.control
         } else {
-            line
+            styles.control_muted
         };
-        ui.container(Id::new("line"), &line, |_| {});
+        let title = Style::row()
+            .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("title-box"), &title, |ui| {
+            ui.label_truncated(Id::new("title"), tab.label, &text);
+        });
+        let close = IconButton {
+            size: (CLOSE, CLOSE),
+            icon: icon::SMALL,
+            radius: radius::SMALL,
+            on: false,
+            enabled: true,
+        };
+        // shown on the pointer's tab and the selected one; its room is
+        // kept on the others
+        if response.hovered() || selected {
+            if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
+                out.push(tab.close);
+            }
+        } else {
+            ui.spacer(Sizing::Fixed(CLOSE), Sizing::Fixed(CLOSE));
+        }
     });
     if r.clicked() && !out.contains(&tab.close) {
         out.push(tab.activate);

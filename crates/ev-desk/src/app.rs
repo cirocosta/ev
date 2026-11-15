@@ -41,7 +41,7 @@ use crate::record::Compact;
 use crate::shortcuts::Focus;
 use crate::sidebar::{Sidebar, row_id};
 use crate::tabs::Tabs;
-use crate::theme::{Palettes, Styles, make_theme, size};
+use crate::theme::{Palettes, Styles, height, make_theme, size};
 use crate::wiring::{Inbox, Mail, Wiring};
 
 /// The clock ages are measured by, in milliseconds since the epoch.
@@ -182,8 +182,6 @@ pub struct Desk {
     pub(crate) sidebar: Sidebar,
     pub(crate) sidebar_open: bool,
     pub(crate) sidebar_width: f32,
-    /// The window's width, as of the last frame.
-    pub(crate) window_w: f32,
     /// The Details tab's state of each session: folds and the editor, in
     /// memory only.
     pub(crate) details: rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
@@ -230,9 +228,8 @@ pub struct Desk {
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
     pub(crate) projects_taken: u64,
-    /// The project the breadcrumb names, and what it was built for.
-    pub(crate) crumb_project: String,
-    pub(crate) crumb_for: Option<(u64, u64, u64)>,
+    /// How wide the strip's labels are, measured once.
+    pub(crate) strip_widths: crate::chrome::titlebar::Widths,
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
@@ -276,8 +273,6 @@ pub struct Desk {
     pub(crate) requests_seen: u64,
     pub(crate) requests_checked: u64,
     pub(crate) dir_checked: u64,
-    pub(crate) header: crate::chrome::header::Header,
-    pub(crate) header_for: Option<(u64, u64)>,
     pub(crate) texts: Texts,
     pub(crate) actions: Vec<TabAction>,
     pub(crate) tabs_dirty: bool,
@@ -478,7 +473,6 @@ impl Desk {
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
             sidebar_width: restored.sidebar_width,
-            window_w: 0.0,
             details: rustc_hash::FxHashMap::default(),
             mark_clips: Vec::with_capacity(4),
             details_saves: Vec::new(),
@@ -499,8 +493,7 @@ impl Desk {
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
-            crumb_project: crate::sidebar::PROJECT.to_owned(),
-            crumb_for: None,
+            strip_widths: crate::chrome::titlebar::Widths::default(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
             jump_mark: None,
@@ -528,8 +521,6 @@ impl Desk {
             requests_seen: 0,
             requests_checked: 0,
             dir_checked: 0,
-            header: crate::chrome::header::Header::default(),
-            header_for: None,
             texts: Texts::default(),
             actions: Vec::with_capacity(4),
             tabs_dirty: false,
@@ -737,11 +728,6 @@ impl Desk {
         &self.filters
     }
 
-    /// The title the toolbar shows for the active session.
-    pub fn header_title(&self) -> &str {
-        self.header.title()
-    }
-
     /// Whether the Settings page replaces the feed.
     pub fn settings_open(&self) -> bool {
         self.settings_open
@@ -837,9 +823,7 @@ impl Desk {
         // that equals the old world's would never be taken
         self.dir_taken = 0;
         self.projects_taken = 0;
-        self.crumb_for = None;
         self.hub_rows.sent = None;
-        self.header_for = None;
         self.settings_open = false;
         for key in open {
             self.open_tab(key);
@@ -919,14 +903,6 @@ impl Desk {
         }
         self.sync_watches();
         self.sync_terminals();
-        if let Some(tab) = self.tabs.active_tab() {
-            let print = (tab.serial, tab.data.seen());
-            if self.header_for != Some(print) {
-                self.header_for = Some(print);
-                self.header.update(&tab.key, tab.data.snapshot());
-            }
-        }
-        self.sync_crumb();
         self.see_active();
         self.keep_time(ui);
         self.remember(ui);
@@ -1288,7 +1264,6 @@ impl Desk {
                 Act::Forward => self.go_forward(),
                 Act::Home => self.open_home(),
                 Act::ToggleSidebar => self.toggle_sidebar(),
-                Act::ToggleCompact => self.set_compact(!self.compact.on()),
                 Act::ToggleInbox => {
                     self.notices.open = !self.notices.open;
                     self.again = true;
@@ -1312,7 +1287,7 @@ impl Desk {
     /// take their presses before they get here.
     fn press_on_bar(cx: &mut EventCx, p: &ev_host::Pointer) {
         let primary = matches!(p.button, Some(ev_host::Button::Left) | None);
-        if p.kind != ev_host::PointerKind::Down || !primary || p.position.1 >= size::BAR {
+        if p.kind != ev_host::PointerKind::Down || !primary || p.position.1 >= height::STRIP {
             return;
         }
         if let Some(window) = cx.native_window() {
@@ -1359,7 +1334,6 @@ fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
 
 impl App for Desk {
     fn build(&mut self, ui: &mut Ui) {
-        self.window_w = ui.input().size.w;
         let sample = self.measuring.then(|| self.meter.sample(ui)).flatten();
         if let Some(mut script) = self.script.take() {
             script.frame(self, ui, sample.as_ref());

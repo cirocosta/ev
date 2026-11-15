@@ -96,7 +96,12 @@ fn an_empty_query_suggests_and_typing_filters_and_ranks_an_exact_name_first() {
     let suggestions = labels(&mut rig);
     assert!(suggestions.len() > 3, "suggestions show: {suggestions:?}");
     // the open session is not suggested, and appears once you type
-    let open_title = rig.desk().header_title().to_owned();
+    let open_title = rig
+        .desk()
+        .tabs()
+        .active_tab()
+        .map(|tab| tab.data.label().to_owned())
+        .expect("a tab");
     assert!(!suggestions.contains(&open_title));
     rig.type_text("toggle changes");
     assert_eq!(labels(&mut rig)[0], "Toggle Changes");

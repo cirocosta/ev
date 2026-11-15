@@ -49,7 +49,7 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     // the wheel brings the first tab back into the column
     for _ in 0..4 {
         rig.send(Event::Scroll(
-            Scroll::new((600.0, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 60.0)),
+            Scroll::new((600.0, 0.0), ScrollUnit::Pixels).with_position((column + 100.0, 18.0)),
         ));
         rig.pump();
     }

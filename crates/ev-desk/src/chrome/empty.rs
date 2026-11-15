@@ -17,7 +17,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyl
 
 use super::controls::{Button, Kind, button};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, scale, size, slots};
+use crate::theme::{Styles, height, scale, slots};
 
 /// What the page needs to know.
 #[derive(Copy, Clone, Debug)]
@@ -75,7 +75,7 @@ pub struct Out {
     pub general: bool,
 }
 
-/// The new-session page, under a bar of `size::BAR` points. `focus`
+/// The new-session page, under the strip's 36 points. `focus`
 /// puts the keyboard in the box.
 pub fn home(
     ui: &mut Ui,
@@ -106,7 +106,7 @@ pub fn home(
             .padding(Edges {
                 left: scale::READING_INSET,
                 right: scale::READING_INSET,
-                top: (top - size::BAR).max(0.0),
+                top: (top - height::STRIP).max(0.0),
                 bottom: 0.0,
             })
             .gap(12.0);
@@ -201,7 +201,7 @@ pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>)
             left: 24.0,
             right: 24.0,
             top: 24.0,
-            bottom: 24.0 + size::BAR - 18.0,
+            bottom: 24.0 + height::STRIP - 18.0,
         })
         .align(Align::Center, Align::Center);
     ui.container(Id::new("ready"), &page, |ui| {

@@ -9,7 +9,7 @@ use crate::common;
 use common::{Rig, calm};
 use ev_draw::color::Paint;
 use ev_draw::geom::Rect;
-use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+use ev_host::{Button, Event, Modifiers, Pointer, PointerKind, code};
 
 /// The rectangle of the first node with this label that is above `below`.
 fn node(rig: &Rig, label: &str) -> Option<Rect> {
@@ -39,7 +39,7 @@ fn the_window_asks_for_the_old_frame() {
     rig.ready();
     let window = rig.script.window(rig.window).expect("the window");
     // the close button's top-left corner, as the old window puts it
-    assert_eq!(window.traffic_lights(), Some((16.0, 16.0)));
+    assert_eq!(window.traffic_lights(), Some((16.0, 11.0)));
 }
 
 #[test]
@@ -55,8 +55,8 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
         "{back:?}"
     );
     assert!(
-        near(back.y, (46.0 - 28.0) / 2.0),
-        "centered in the 46-point bar: {back:?}"
+        near(back.y, (36.0 - 28.0) / 2.0),
+        "centered in the 36-point row: {back:?}"
     );
     let forward = node(&rig, "Forward (Cmd-])").expect("forward");
     assert!(near(forward.x, 80.0 + 28.0 + 4.0), "{forward:?}");
@@ -81,7 +81,7 @@ fn a_narrow_sidebar_moves_the_navigation_below_the_bar() {
     rig.desk().set_sidebar_width(240.0);
     rig.nudge();
     let back = node(&rig, "Back (Cmd-[)").expect("back");
-    assert!(back.y >= 46.0, "below the 46-point bar: {back:?}");
+    assert!(back.y >= 36.0, "below the 36-point row: {back:?}");
     assert!(near(back.x, 16.0), "{back:?}");
     // the toggle stays 72 points from the edge
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
@@ -103,22 +103,6 @@ fn a_hidden_sidebar_moves_the_toggle_past_the_traffic_lights() {
 }
 
 #[test]
-fn the_session_half_has_the_crumbs_and_the_buttons() {
-    let mut rig = rig_with_session();
-    let title = rig.desk().header_title().to_owned();
-    let crumb = node(&rig, "Unassigned").expect("the project crumb");
-    // 272 of sidebar, 24 of padding
-    assert!(near(crumb.x, 272.0 + 24.0), "{crumb:?}");
-    let name = node(&rig, &title).expect("the title");
-    assert!(name.y < 46.0, "in the bar: {name:?}");
-    let compact = node(&rig, "Compact, off").expect("compact");
-    assert!(
-        near(compact.w, 29.0) && near(compact.h, 21.0),
-        "{compact:?}"
-    );
-}
-
-#[test]
 fn the_tab_strip_shows_for_one_tab_too() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
@@ -135,10 +119,7 @@ fn the_tab_strip_shows_for_one_tab_too() {
         let geometry = rig.script.handler().geometry();
         (0..geometry.len())
             .filter_map(|i| geometry.node(i))
-            // the right panel repeats the session's title: not a tab
-            .any(|n| {
-                n.label() == label && n.rect().y >= 46.0 && n.rect().y < 80.0 && n.rect().x < 900.0
-            })
+            .any(|n| n.label() == label && n.rect().y < 36.0 && n.rect().x >= 272.0)
     };
     assert!(in_strip(&rig, &one), "one tab: the strip shows it");
     rig.desk().open_session(&b);
@@ -148,9 +129,13 @@ fn the_tab_strip_shows_for_one_tab_too() {
         in_strip(&rig, &one) && in_strip(&rig, &two),
         "two tabs: a strip"
     );
-    // each tab is 200 wide and the strip 28 tall
+    // a tab is a pill 28 tall, as wide as its label within 96 to 200
     let tab = node(&rig, &one).expect("tab");
-    assert!(near(tab.w, 200.0) && near(tab.h, 28.0), "{tab:?}");
+    assert!(
+        near(tab.h, 28.0) && (96.0..=200.0).contains(&tab.w),
+        "{tab:?}"
+    );
+    assert!(near(tab.y, 4.0), "centered in the 36-point strip: {tab:?}");
     rig.desk().close_tab(1);
     // closing outside a frame asks for none (a click or a key would have):
     // without the nudge the strip is gone only when a stray frame is due
@@ -228,26 +213,6 @@ fn the_search_field_and_the_machine_menu_filter_the_list() {
 }
 
 #[test]
-fn the_project_crumb_goes_before_the_title_loses_width() {
-    let mut rig = rig_with_session();
-    rig.script.resize(rig.window, (1400.0, 900.0), 2.0);
-    rig.pump();
-    assert!(
-        node(&rig, "Unassigned").is_some_and(|n| n.y < 46.0),
-        "wide: the crumb shows"
-    );
-    // 640 points: 368 for the session, the buttons take most of it
-    rig.script.resize(rig.window, (640.0, 900.0), 2.0);
-    rig.pump();
-    let title = rig.desk().header_title().to_owned();
-    assert!(
-        node(&rig, &title).is_some_and(|n| n.y < 46.0),
-        "the title stays"
-    );
-    assert!(node(&rig, "Unassigned").is_none(), "the crumb is gone");
-}
-
-#[test]
 fn the_empty_pages_say_what_the_old_ones_say() {
     // no session was asked for: the new-session page
     let mut rig = Rig::new(calm(), 0);
@@ -301,6 +266,53 @@ fn a_press_on_the_toolbar_moves_the_window_and_a_double_press_zooms_it() {
         1,
         "a press below the bar moves nothing"
     );
+}
+
+#[test]
+fn the_strip_is_on_every_page_and_only_its_empty_space_moves_the_window() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    // Home: no tab, but the strip, and its button is off
+    assert!(node(&rig, "Open view").is_some_and(|n| n.y < 36.0), "Home");
+    let key = rig.desk().sidebar().key_at(0).expect("a session");
+    rig.desk().open_session(&key);
+    rig.ready();
+    let press = |rig: &mut Rig, x: f32, y: f32| {
+        let at = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position: (x, y),
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+        rig.pump();
+        rig.send(at(PointerKind::Down));
+        rig.pump();
+        rig.send(at(PointerKind::Up));
+        rig.pump();
+    };
+    // a press on the tab is the tab's
+    press(&mut rig, 300.0, 18.0);
+    let window = rig.script.window(rig.window).expect("window");
+    assert_eq!(window.drags_started(), 0, "a tab does not move the window");
+    // the empty strip moves it, below the strip nothing does
+    press(&mut rig, 900.0, 18.0);
+    let window = rig.script.window(rig.window).expect("window");
+    assert_eq!(window.drags_started(), 1);
+    // Settings keeps the strip
+    rig.cmd(',', code::COMMA);
+    rig.nudge();
+    assert!(
+        node(&rig, "Open view").is_some_and(|n| n.y < 36.0),
+        "Settings"
+    );
+    press(&mut rig, 900.0, 18.0);
+    let window = rig.script.window(rig.window).expect("window");
+    assert_eq!(window.drags_started(), 2);
 }
 
 #[test]

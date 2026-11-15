@@ -49,7 +49,7 @@ fn a_save_that_is_out_holds_back_the_mode_switch_and_the_text_stays() {
     rig.settle("the save is sent", |_| bus.file_calls().len() == 2);
     // the file tab covers the session: back to the session tab, where
     // the save stays out
-    rig.click(380.0, 61.0);
+    rig.click(300.0, 18.0);
     rig.pump();
     assert!(rig.desk().file_tabs().any_saving(), "the save is still out");
     rig.cmd('l', code::L);

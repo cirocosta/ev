@@ -159,52 +159,6 @@ impl Desk {
         &self.side_projects
     }
 
-    /// The name of the project of `key` as the breadcrumb shows it: its
-    /// own association, or the nearest ancestor's (a subagent files under
-    /// its parent's), "Project unavailable" for a project the catalog does
-    /// not list, "Unassigned" for none.
-    fn project_of(&self, key: &SessionKey) -> String {
-        let snap = self.sidebar.snapshot();
-        let mut at = snap.session(key);
-        // a cycle is cut by the directory; the depth bounds the walk
-        for _ in 0..=u32::from(at.map_or(0, |s| s.depth)) {
-            let Some(summary) = at else { break };
-            if let Some(id) = &summary.project {
-                let found = self
-                    .filters
-                    .names
-                    .binary_search_by(|(k, _)| (**k).cmp(&**id))
-                    .ok();
-                return found.map_or_else(
-                    || "Project unavailable".to_owned(),
-                    |n| self.filters.names[n].1.to_string(),
-                );
-            }
-            at = summary.parent.as_ref().and_then(|p| snap.session(p));
-        }
-        crate::sidebar::PROJECT.to_owned()
-    }
-
-    /// The project the breadcrumb names.
-    pub fn crumb_project(&self) -> &str {
-        &self.crumb_project
-    }
-
-    /// Rebuilds the breadcrumb's project when the shown session, the
-    /// directory or the catalog changed.
-    pub(crate) fn sync_crumb(&mut self) {
-        let Some(tab) = self.tabs.active_tab() else {
-            return;
-        };
-        let print = (tab.serial, self.dir_taken, self.projects_taken);
-        if self.crumb_for == Some(print) {
-            return;
-        }
-        let name = self.project_of(&tab.key);
-        self.crumb_for = Some(print);
-        self.crumb_project = name;
-    }
-
     /// Gives the menus and the search the project catalog when the data
     /// plane published a new one.
     pub(crate) fn sync_projects(&mut self) {
@@ -357,7 +311,6 @@ impl Desk {
             self.used.push(key);
         }
         self.sync_watches();
-        self.header_for = None;
         self.tabs_dirty = true;
     }
 
@@ -526,16 +479,6 @@ impl Desk {
         self.again = true;
         self.sidebar_open = !self.sidebar_open;
         self.remember_layout();
-    }
-
-    /// The width the content column has now.
-    pub(crate) fn main_width(&self) -> f32 {
-        let sidebar = if self.sidebar_open {
-            self.sidebar_width
-        } else {
-            0.0
-        };
-        (self.window_w - sidebar).max(0.0)
     }
 
     /// One step of a drag of the sidebar's edge, which is `width` wide now

@@ -405,8 +405,6 @@ pub mod space {
 pub mod bleed {
     /// Reading columns: the feed, Details and pages.
     pub const READING: f32 = 12.0;
-    /// Chrome columns: the sidebar, trees, menus and the strip.
-    pub const CHROME: f32 = 8.0;
 }
 
 /// Control and row heights, in points.
@@ -571,16 +569,9 @@ pub mod scale {
 
 /// Chrome sizes, in logical pixels.
 pub mod size {
-    /// The old `BAR`: the toolbar along the top of the window, which also
-    /// holds the traffic lights.
-    pub const BAR: f32 = 46.0;
-    /// The old `TABS`: the tab strip below the toolbar.
-    pub const TABS: f32 = 28.0;
-    /// The old `CHROME`: what the traffic lights and the sidebar toggle
-    /// take at the toolbar's left end while the sidebar is hidden.
-    pub const CHROME: f32 = 96.0;
-    /// Where the close button's top-left corner sits (old `main.rs`).
-    pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 16.0);
+    /// Where the close button's top-left corner sits: 16 in, and 11 down,
+    /// which centers the lights on the 36-point strip.
+    pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 11.0);
     /// One tab's width (old `tabs.rs`).
     pub const TAB: f32 = 200.0;
     /// The status bar's height.
@@ -598,9 +589,6 @@ pub mod size {
     /// the feed has a few words to a line; below this the panel collapses
     /// by itself and its toggle brings it back over the session.
     pub const FEED_MIN: f32 = 520.0;
-    /// The room the bar's crumbs and title need before the project's crumb
-    /// shows: under it the title, the last thing to lose width, has the bar.
-    pub const CRUMB_ROOM: f32 = 300.0;
     /// The sidebar's width when no record says otherwise: it also decides
     /// where the navigation controls sit (old `layout.rs`).
     pub const INLINE_NAVIGATION: f32 = 272.0;
