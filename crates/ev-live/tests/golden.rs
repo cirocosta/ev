@@ -38,7 +38,8 @@ fn names() -> Vec<String> {
     names
 }
 
-fn dump_of(name: &str) -> String {
+/// The dump of a fixture's final rows, and how many rows there are.
+fn dump_of(name: &str) -> (String, usize) {
     let path = format!("{}/{name}.jsonl", fixtures_dir());
     let events: Vec<Event> = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -54,7 +55,7 @@ fn dump_of(name: &str) -> String {
     let snap = folder.snapshot(Duration::ZERO);
     let mut out = String::new();
     ev_live::dump(&snap.rows, &mut out);
-    out
+    (out, snap.rows.len())
 }
 
 /// A line diff: lines only in `old` start with `-`, only in `new` with
@@ -94,7 +95,10 @@ fn every_fixture_matches_its_golden_dump() {
     let bless = std::env::var_os("EV_LIVE_BLESS").is_some_and(|v| v == "1");
     let mut failures = Vec::new();
     for name in names() {
-        let dump = dump_of(&name);
+        let (dump, rows) = dump_of(&name);
+        // a row is one line: a text with a raw newline would shift the
+        // golden's lines against the rows.
+        assert_eq!(dump.lines().count(), rows, "{name}: a line is a row");
         let path = format!("{dir}/{name}.txt");
         if bless {
             std::fs::create_dir_all(&dir).expect("golden dir");
@@ -112,11 +116,4 @@ fn every_fixture_matches_its_golden_dump() {
         "dumps differ from tests/golden (EV_LIVE_BLESS=1 rewrites them):\n{}",
         failures.join("\n")
     );
-}
-
-#[test]
-fn a_dump_is_one_line_per_row() {
-    let dump = dump_of("shell");
-    assert!(dump.lines().count() > 3, "{dump}");
-    assert!(dump.lines().next().is_some_and(|l| l.contains("[turn]")));
 }
