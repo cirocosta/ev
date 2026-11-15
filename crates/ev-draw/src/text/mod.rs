@@ -122,11 +122,34 @@ pub struct ShapedGlyph {
     pub run: u16,
 }
 
+/// Why a [`Shaper`] did not take a font's data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontError(pub String);
+
+impl std::fmt::Display for FontError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FontError {}
+
 /// A text backend.
 pub trait Shaper: Send + Sync {
     /// The font for a family, weight (100..=900) and slant. Called when
     /// styles are built, not per glyph.
     fn font(&self, family: &str, weight: u16, italic: bool) -> FontId;
+
+    /// Makes the font file `bytes` (TrueType or OpenType) available to
+    /// [`Shaper::font`] by its own family name, for this shaper only: no
+    /// file is written and nothing is installed system wide. Registering
+    /// the same data twice is not an error and changes nothing. Call it
+    /// before the first [`Shaper::font`] that should see the face; ids
+    /// already handed out keep their meaning. The default has no way to
+    /// register and says so.
+    fn register(&self, _bytes: &'static [u8]) -> Result<(), FontError> {
+        Err(FontError("this text backend cannot register fonts".into()))
+    }
 
     fn metrics(&self, font: FontId) -> FontMetrics;
 
@@ -155,4 +178,33 @@ pub trait Shaper: Send + Sync {
     /// Draws one glyph into `out`, which arrives empty. Leaving it empty
     /// (a space) is valid. `key.size_q` is in device pixels times four.
     fn rasterize(&self, key: GlyphKey, out: &mut Bitmap);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A backend that does not override `register`.
+    struct Bare;
+
+    impl Shaper for Bare {
+        fn font(&self, _: &str, _: u16, _: bool) -> FontId {
+            FontId(0)
+        }
+        fn metrics(&self, _: FontId) -> FontMetrics {
+            FontMetrics {
+                ascent: 1.0,
+                descent: 0.0,
+                line_gap: 0.0,
+            }
+        }
+        fn shape(&self, _: &str, _: &[StyleRun], _: &mut Vec<ShapedGlyph>) {}
+        fn rasterize(&self, _: GlyphKey, _: &mut Bitmap) {}
+    }
+
+    #[test]
+    fn a_backend_without_registration_says_so() {
+        let error = Bare.register(b"font").unwrap_err();
+        assert!(error.to_string().contains("cannot register"), "{error}");
+    }
 }

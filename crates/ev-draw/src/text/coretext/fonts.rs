@@ -3,15 +3,18 @@
 
 use std::ptr::{self, NonNull};
 
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGFloat, Type};
+use objc2_core_foundation::{
+    CFArray, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGFloat, Type,
+};
 use objc2_core_text::{
-    CTFont, CTFontDescriptor, CTFontSymbolicTraits, CTFontUIFontType, kCTFontAttributeName,
-    kCTFontFamilyNameAttribute, kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontWeightTrait,
+    CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData, CTFontSymbolicTraits,
+    CTFontUIFontType, kCTFontAttributeName, kCTFontFamilyNameAttribute, kCTFontSymbolicTrait,
+    kCTFontTraitsAttribute, kCTFontWeightTrait,
 };
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
 
-use crate::text::{FontId, FontMetrics, LineMetrics};
+use crate::text::{FontError, FontId, FontMetrics, LineMetrics};
 
 /// The size fonts are kept at; copies for other sizes derive from it.
 const REF_SIZE: CGFloat = 16.0;
@@ -35,6 +38,17 @@ pub(super) struct Sized {
     pub color: bool,
 }
 
+/// A face registered from data: private to this shaper, never installed.
+struct Face {
+    /// Lowercase, as requests are compared.
+    family: Box<str>,
+    weight: u16,
+    italic: bool,
+    postscript: String,
+    /// At `REF_SIZE`.
+    font: CFRetained<CTFont>,
+}
+
 struct Entry {
     /// At `REF_SIZE`.
     font: CFRetained<CTFont>,
@@ -46,6 +60,9 @@ struct Entry {
 #[derive(Default)]
 struct Table {
     entries: Vec<Entry>,
+    /// Faces given to `register_data`; a request for their family takes
+    /// the best of them, as the old viewer's matching does.
+    faces: Vec<Face>,
     /// family -> (weight, italic, id) for the requests made so far.
     requests: FxHashMap<Box<str>, Vec<(u16, bool, FontId)>>,
     /// Fonts at `REF_SIZE` by CoreText's own equality, so two requests for
@@ -82,7 +99,11 @@ impl Fonts {
         }
         // CoreText runs outside the lock; a racing thread may do the same
         // work, and the first to insert wins.
-        let font = resolve(family, weight, italic);
+        let font = {
+            let table = self.table.read();
+            registered(&table.faces, family, weight, italic)
+        }
+        .unwrap_or_else(|| resolve(family, weight, italic));
         let mut table = self.table.write();
         if let Some(&(_, _, id)) = table
             .requests
@@ -98,6 +119,42 @@ impl Fonts {
             .or_default()
             .push((weight, italic, id));
         id
+    }
+
+    /// Makes the faces in a font file (a collection may hold several)
+    /// known by their own family names. CoreText reads the data for this
+    /// process only; nothing is installed or written.
+    pub fn register_data(&self, bytes: &[u8]) -> Result<(), FontError> {
+        let data = CFData::from_bytes(bytes);
+        // SAFETY: a live CFData; the answer is an array of descriptors,
+        // empty for data CoreText cannot read.
+        let array = unsafe { CTFontManagerCreateFontDescriptorsFromData(&data) };
+        // SAFETY: the documented contents of the array are descriptors.
+        let array = unsafe { CFRetained::cast_unchecked::<CFArray<CTFontDescriptor>>(array) };
+        let mut found = Vec::new();
+        for descriptor in array.iter() {
+            // SAFETY: a live descriptor made from font data, and a null
+            // matrix, which is the identity.
+            let font = unsafe { CTFont::with_font_descriptor(&descriptor, REF_SIZE, ptr::null()) };
+            found.push(face(font));
+        }
+        if found.is_empty() {
+            return Err(FontError("CoreText cannot read this font data".into()));
+        }
+        let mut table = self.table.write();
+        let mut added = false;
+        for face in found {
+            if table.faces.iter().any(|f| f.postscript == face.postscript) {
+                continue;
+            }
+            table.faces.push(face);
+            added = true;
+        }
+        if added {
+            // requests made before may have fallen back to the system font
+            table.requests.clear();
+        }
+        Ok(())
     }
 
     fn lookup(&self, family: &str, weight: u16, italic: bool) -> Option<FontId> {
@@ -196,6 +253,108 @@ impl Fonts {
         remember(&mut table, id, font);
         id
     }
+}
+
+/// What a registered font is, from CoreText's own reading of it.
+fn face(font: CFRetained<CTFont>) -> Face {
+    // SAFETY: read-only queries on a live font; the traits dictionary
+    // holds a number under the weight key.
+    let (family, postscript, traits, symbolic) = unsafe {
+        (
+            font.family_name().to_string(),
+            font.post_script_name().to_string(),
+            font.traits(),
+            font.symbolic_traits(),
+        )
+    };
+    // SAFETY: CoreText's own constant; the value is a CFNumber when present.
+    let weight = unsafe {
+        let traits = CFRetained::cast_unchecked::<CFDictionary<CFString, CFNumber>>(traits);
+        traits.get(kCTFontWeightTrait)
+    }
+    .and_then(|n| n.as_f64())
+    .map_or(400, css_weight);
+    Face {
+        family: family.to_lowercase().into(),
+        weight,
+        italic: symbolic.contains(CTFontSymbolicTraits::ItalicTrait),
+        postscript,
+        font,
+    }
+}
+
+/// The font for a request among registered faces, or none when the family
+/// has none.
+fn registered(
+    faces: &[Face],
+    family: &str,
+    weight: u16,
+    italic: bool,
+) -> Option<CFRetained<CTFont>> {
+    let family = family.to_lowercase();
+    let of_family: Vec<&Face> = faces.iter().filter(|f| *f.family == *family).collect();
+    let styles: Vec<(u16, bool)> = of_family.iter().map(|f| (f.weight, f.italic)).collect();
+    best_match(&styles, weight, italic).map(|at| of_family[at].font.clone())
+}
+
+/// The index of the face CSS font matching picks, which is what the old
+/// viewer's font-kit did: the slant first (an italic request takes an
+/// italic face when there is one, a normal request a normal one), then the
+/// weight. A weight of 400 tries 500 before going lighter, and 500 tries
+/// 400; a lighter request looks lighter first, a heavier one heavier
+/// first. Nothing synthesizes: bold with no bold face is the nearest
+/// heavier face, or else the heaviest.
+fn best_match(faces: &[(u16, bool)], weight: u16, italic: bool) -> Option<usize> {
+    let styled: Vec<usize> = (0..faces.len()).filter(|&i| faces[i].1 == italic).collect();
+    let pool = if styled.is_empty() {
+        (0..faces.len()).collect()
+    } else {
+        styled
+    };
+    let weight = weight.clamp(1, 1000);
+    let weight_of = |i: usize| faces[i].0;
+    // the nearest face by `key` among those that pass `keep`
+    let nearest = |keep: &dyn Fn(u16) -> bool, key: &dyn Fn(u16) -> u16| {
+        pool.iter()
+            .copied()
+            .filter(|&i| keep(weight_of(i)))
+            .min_by_key(|&i| key(weight_of(i)))
+    };
+    let lighter = || nearest(&|w| w < weight, &|w| weight - w);
+    let heavier = || nearest(&|w| w > weight, &|w| w - weight);
+    if let Some(&exact) = pool.iter().find(|&&i| weight_of(i) == weight) {
+        return Some(exact);
+    }
+    match weight {
+        // between 400 and 500: a heavier face up to 500 first
+        401..=499 => nearest(&|w| w > weight && w <= 500, &|w| w - weight)
+            .or_else(lighter)
+            .or_else(heavier),
+        // 400 looks at 500 first, as the specification has it
+        400 => nearest(&|w| w == 500, &|_| 0)
+            .or_else(lighter)
+            .or_else(heavier),
+        500 => nearest(&|w| w == 400, &|_| 0)
+            .or_else(lighter)
+            .or_else(heavier),
+        ..400 => lighter().or_else(heavier),
+        _ => heavier().or_else(lighter),
+    }
+}
+
+/// The CSS weight nearest a CoreText weight trait: the inverse of
+/// [`weight_trait`] at the hundreds.
+fn css_weight(trait_value: f64) -> u16 {
+    (1..=9u16)
+        .map(|h| h * 100)
+        .min_by(|&a, &b| {
+            let (da, db) = (
+                (weight_trait(a) - trait_value).abs(),
+                (weight_trait(b) - trait_value).abs(),
+            );
+            da.total_cmp(&db)
+        })
+        .unwrap_or(400)
 }
 
 /// Keeps `font` retained and findable by address.
@@ -368,8 +527,43 @@ fn named(family: &str, weight: u16, italic: bool) -> Option<CFRetained<CTFont>> 
 
 #[cfg(test)]
 mod tests {
-    use super::weight_trait;
+    use super::{best_match, css_weight, weight_trait};
 
+    #[test]
+    fn weights_round_trip_through_the_trait() {
+        for w in (1..=9).map(|h| h * 100) {
+            assert_eq!(css_weight(weight_trait(w)), w);
+        }
+    }
+
+    // the faces of IBM Plex Sans: regular, medium, semibold, italic
+    const SANS: [(u16, bool); 4] = [(400, false), (500, false), (600, false), (400, true)];
+    // IBM Plex Mono: regular, medium
+    const MONO: [(u16, bool); 2] = [(400, false), (500, false)];
+
+    #[test]
+    fn matching_follows_css_like_the_old_viewer() {
+        let pick = |faces: &[(u16, bool)], w, i| best_match(faces, w, i).map(|at| faces[at]);
+        // what exists
+        assert_eq!(pick(&SANS, 400, false), Some((400, false)));
+        assert_eq!(pick(&SANS, 500, false), Some((500, false)));
+        assert_eq!(pick(&SANS, 600, false), Some((600, false)));
+        assert_eq!(pick(&SANS, 400, true), Some((400, true)));
+        // missing weights: bold takes the heaviest, light the lightest,
+        // and a heavier request on an italic request still finds italic
+        assert_eq!(pick(&SANS, 700, false), Some((600, false)));
+        assert_eq!(pick(&SANS, 900, false), Some((600, false)));
+        assert_eq!(pick(&SANS, 300, false), Some((400, false)));
+        assert_eq!(pick(&SANS, 100, false), Some((400, false)));
+        assert_eq!(pick(&SANS, 700, true), Some((400, true)));
+        assert_eq!(pick(&SANS, 600, true), Some((400, true)));
+        // mono has no italic and no semibold or bold
+        assert_eq!(pick(&MONO, 400, true), Some((400, false)));
+        assert_eq!(pick(&MONO, 600, false), Some((500, false)));
+        assert_eq!(pick(&MONO, 700, false), Some((500, false)));
+        assert_eq!(pick(&MONO, 300, false), Some((400, false)));
+        assert_eq!(best_match(&[], 400, false), None);
+    }
     #[test]
     fn weights_map_like_appkit() {
         assert!((weight_trait(400) - 0.0).abs() < 1e-9);

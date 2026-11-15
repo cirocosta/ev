@@ -12,6 +12,13 @@
 //!   requests that resolve to one font, give one id, from any thread. The
 //!   fonts CoreText picks for fallback (CJK, emoji, symbols) get ids when
 //!   first seen in a shaped run.
+//! - [`Shaper::register`] reads font data for this shaper only (CoreText
+//!   makes descriptors from the bytes; nothing is installed or written).
+//!   A registered family answers requests by its own name, choosing among
+//!   its faces as CSS font matching does: slant first, then weight (a
+//!   missing weight takes the nearest, heavier first for bold), with no
+//!   synthesized bold or italic. Fallback for characters a registered
+//!   face lacks still goes through CoreText's cascade.
 //! - Shaping makes one `CTLine` per call, with kerning and ligatures at
 //!   CoreText's defaults, and returns its glyphs in visual order. A
 //!   glyph's `cluster` is the UTF-8 byte offset of the text it draws;
@@ -38,7 +45,7 @@ mod raster;
 mod shape;
 
 use crate::atlas::{Bitmap, GlyphKey};
-use crate::text::{FontId, FontMetrics, LineMetrics, ShapedGlyph, Shaper, StyleRun};
+use crate::text::{FontError, FontId, FontMetrics, LineMetrics, ShapedGlyph, Shaper, StyleRun};
 use fonts::Fonts;
 
 /// Shapes and rasterizes with CoreText. Share one behind an `Arc`: every
@@ -77,6 +84,10 @@ unsafe impl Sync for CoreTextShaper {}
 impl Shaper for CoreTextShaper {
     fn font(&self, family: &str, weight: u16, italic: bool) -> FontId {
         self.fonts.font(family, weight, italic)
+    }
+
+    fn register(&self, bytes: &'static [u8]) -> Result<(), FontError> {
+        self.fonts.register_data(bytes)
     }
 
     fn metrics(&self, font: FontId) -> FontMetrics {
