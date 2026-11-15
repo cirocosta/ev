@@ -626,6 +626,13 @@ impl FeedTab {
     pub fn jump_to_row(&mut self, id: u64, cx: &mut impl FrameRequest) {
         self.restore = None;
         self.placing = false;
+        // the folds that hide it open through the reader's folds, as
+        // clicks would: the list stays what says what is open, so a
+        // catch-up built meanwhile is dropped and one built later keeps
+        // them open
+        if let Some(index) = self.view.surface().row_index(id) {
+            self.open_to(index);
+        }
         self.view.reveal(cx, id);
     }
 
@@ -633,16 +640,19 @@ impl FeedTab {
     /// group and the call it sits under), as a click on each would, and
     /// returns the row's id. For scripted views and screenshots.
     pub fn open_to(&mut self, index: usize) -> Option<u64> {
-        let target = self.list.rows().get(index)?;
-        let (id, mut depth) = (target.id.0, target.depth);
+        use ev_ui::surface::{Row as _, RowList as _};
+        // the nesting the surface hides by: the tail of a cut message and
+        // the later chunks of a result sit one level deeper than their row
+        let target = self.list.get(index)?;
+        let (id, mut depth) = (target.id(), target.depth());
         let mut at = index;
         while depth > 0 && at > 0 {
             at -= 1;
-            let Some(row) = self.list.rows().get(at) else {
+            let Some(row) = self.list.get(at) else {
                 break;
             };
-            if row.depth < depth {
-                depth = row.depth;
+            if row.depth() < depth {
+                depth = row.depth();
                 if self.list.fold_at(at).is_some_and(|f| !f.open) {
                     self.toggle(at);
                 }

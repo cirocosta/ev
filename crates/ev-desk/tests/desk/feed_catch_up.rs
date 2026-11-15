@@ -223,3 +223,89 @@ fn a_build_that_fails_leaves_the_tab_to_take_the_snapshot_itself() {
         "one build ran and failed; none was tried again"
     );
 }
+
+#[test]
+fn a_row_jumped_to_stays_shown_when_the_tab_catches_up() {
+    let first = turns(0..40);
+    let (mut rig, bus) = Rig::with_bus(&journal(&refs(&first)));
+    // the answers of the middle are laid out, judged and cut
+    let shown = rig.desk().feed().map_or(0, |f| f.snapshot().rows.len());
+    let middle = rig
+        .desk()
+        .feed()
+        .and_then(|f| f.row(shown / 2))
+        .map(|r| r.id.0)
+        .expect("a row");
+    if let Some(feed) = rig.desk().feed() {
+        feed.reader_scrolled();
+        feed.view().surface_mut().scroll_to(Anchor::Row {
+            id: middle,
+            offset: 0.0,
+        });
+    }
+    rig.nudge();
+    rig.settle("the middle drawn", caught_up);
+    rig.nudge();
+    // a row the cut of its answer hides, and the cut row that hides it
+    let (hidden, cut) = {
+        let feed = rig.desk().feed().expect("a tab");
+        (0..shown)
+            .find_map(|at| {
+                let id = feed.row(at)?.id.0;
+                let cut = feed.cut_row(at)?;
+                let closed = feed.fold_open(cut) == Some(false);
+                let head = feed.row(cut)?.id.0;
+                (closed && cut != at).then_some((id, head))
+            })
+            .expect("a cut answer with a hidden row")
+    };
+    // the details panel's jump: the row shows, its answer opens
+    if let Some(feed) = rig.desk().feed() {
+        feed.jump_to_row(hidden, &mut Frames);
+    }
+    rig.nudge();
+    let open = |rig: &mut Rig| {
+        let feed = rig.desk().feed().expect("a tab");
+        let at = feed.view().surface().row_index(cut).expect("the cut row");
+        (feed.fold_open(at), feed.view().surface().is_folded(cut))
+    };
+    assert_eq!(open(&mut rig), (Some(true), false), "the answer opened");
+    let top = rig
+        .desk()
+        .feed()
+        .and_then(|f| f.view().surface().row_top(hidden))
+        .expect("the row is laid out");
+    // the session moves on while the tab is covered; a worker builds it
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    bus.append(&more_turns(40, &refs(&turns(40..120))));
+    rig.settle("the covered session moved on", |desk| {
+        let rows = desk
+            .tabs()
+            .iter()
+            .next()
+            .map_or(0, |t| t.data.slot().load().rows.len());
+        rows > shown + 2 * ev_desk::feed::view::CATCH_UP_ROWS
+    });
+    rig.desk().set_settings_open(false);
+    rig.nudge();
+    rig.settle("the tab caught up", caught_up);
+    assert_eq!(
+        open(&mut rig),
+        (Some(true), false),
+        "the answer is still open"
+    );
+    let feed = rig.desk().feed().expect("a tab");
+    assert_eq!(
+        feed.view().surface().row_top(hidden),
+        Some(top),
+        "the row held its place"
+    );
+}
+
+/// A frame request the next pump answers anyway.
+struct Frames;
+
+impl ev_ui::FrameRequest for Frames {
+    fn request_frame(&mut self) {}
+}
