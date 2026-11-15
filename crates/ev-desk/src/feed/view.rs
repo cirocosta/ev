@@ -97,7 +97,6 @@ pub struct FeedTab {
     glance_seen: u64,
     /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
-    draft: String,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
     /// The `Child` rows whose sessions are shown inside this feed.
@@ -204,7 +203,6 @@ impl FeedTab {
             judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
-            draft: restore.draft.clone(),
             composer: Composer::new(&restore.draft),
             inline_open: std::collections::HashSet::new(),
             placing: restore.anchor.is_none(),
@@ -700,11 +698,6 @@ impl FeedTab {
     /// What the reader chose to open or close.
     pub fn folds(&self) -> Arc<Folds> {
         Arc::clone(self.list.folds())
-    }
-
-    /// The reader's draft, as the records had it.
-    pub fn restored_draft(&self) -> &str {
-        &self.draft
     }
 
     /// Toggles the fold of the row at `index` when it can fold; returns

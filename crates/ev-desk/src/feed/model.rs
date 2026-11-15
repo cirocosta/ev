@@ -249,14 +249,6 @@ impl FeedRow {
         self.edit_line
     }
 
-    /// The same row for a file change that starts at `line`, for
-    /// painters' tests.
-    #[must_use]
-    pub fn with_edit_line(mut self, line: u32) -> Self {
-        self.edit_line = Some(line);
-        self
-    }
-
     /// What follows the row.
     pub fn next(&self) -> Next {
         self.next
