@@ -42,8 +42,9 @@ fn wheel(rig: &mut Rig, dy: f32) {
 
 #[test]
 fn a_session_opens_at_the_readers_latest_message() {
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
+    // held from the start: a `pause_live` after `new` lets live messages
+    // in after the placing, and the newest one is not where it ended
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     let want = latest_message(&mut rig);
     let feed = rig.desk().feed().expect("feed");
@@ -74,8 +75,7 @@ fn placing_the_reader_reads_a_constant_number_of_rows() {
     // data plane now says where it is (`SessionSnap::latest_user_row`),
     // so placing reads at most the first row, and only while the replay
     // has shown no user message yet: a few reads for a feed of hundreds.
-    let mut rig = Rig::new(calm(), 1);
-    pause(&rig);
+    let mut rig = Rig::new_paused(calm(), 1);
     rig.ready();
     let want = latest_message(&mut rig);
     let feed = rig.desk().feed().expect("feed");
