@@ -36,8 +36,8 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 747 rows: 283 implemented, 79 with data but no screen,
-52 in progress and 333 missing. One row is done by the matrix's own
+The matrix has 747 rows: 288 implemented, 79 with data but no screen,
+52 in progress and 328 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
@@ -57,7 +57,7 @@ the old viewer). These workflows are missing as a whole:
 What does work, with tests through the window: the sidebar with nested
 sessions, search and filters; tabs; the feed with every row kind, folds,
 search, approvals and questions; the composer with send, steer, queue,
-stop, control takeover, drafts, slash commands, and model and effort
+stop, control takeover, drafts, the Ctrl-G draft editor, slash commands, and model and effort
 pickers; the command palette and shortcuts; the Details and Files tabs;
 terminal tabs that survive a restart; the notification
 inbox; starting a session; the second-launch handoff.
