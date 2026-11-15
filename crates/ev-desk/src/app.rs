@@ -801,6 +801,15 @@ impl Desk {
                 tab.data.release(self.wiring.hub());
             }
         }
+        // The showcase's scripted run is the only caller, and it never has
+        // records (`showcase::setup` sets none; only `entry::real_setup`
+        // does). So dropping the terminals here, which cancels the closes
+        // in flight and forgets their ids, can never lose an id from a
+        // saved workbench.
+        debug_assert!(
+            self.persist.is_none(),
+            "restart is for the showcase, which keeps no records"
+        );
         self.terms.detach_all();
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
         if let Some(terminals) = &self.terminal_source {
