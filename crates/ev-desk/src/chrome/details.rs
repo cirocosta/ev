@@ -137,8 +137,27 @@ impl Details {
 
     /// Reads the rows of the calls the panel lists from the data plane
     /// and takes what it answered; see `State::poll_calls`.
-    pub fn poll_calls(&mut self, hub: &ev_live::Hub, key: &SessionKey, waker: &ev_host::Waker) {
+    /// It also keeps the watch of the session's call index while a tool is
+    /// open and the tab is `up`; see `State::watch_calls`.
+    pub fn poll_calls(
+        &mut self,
+        hub: &ev_live::Hub,
+        key: &SessionKey,
+        waker: &ev_host::Waker,
+        up: bool,
+    ) {
+        self.sections.watch_calls(hub, key, up);
         self.sections.poll_calls(hub, key, waker);
+    }
+
+    /// Leaves the session's call index: the tab is not shown.
+    pub fn leave_calls(&mut self) {
+        self.sections.leave_calls();
+    }
+
+    /// Whether the call index is watched.
+    pub fn watches_calls(&self) -> bool {
+        self.sections.watches_calls()
     }
 
     /// Whether the data plane answered a read of the calls' rows that the

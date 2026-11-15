@@ -90,6 +90,37 @@ impl Drop for MemoryWatch {
     }
 }
 
+/// A reader of a session's call index
+/// ([`SessionSummary::calls_of`](crate::summary::SessionSummary::calls_of)):
+/// while one lives, the session's follow keeps the index; dropping it
+/// leaves. Several may watch one session; the last to leave drops the
+/// index.
+#[must_use = "dropping a watch leaves it"]
+pub struct CallsWatch {
+    inner: std::sync::Weak<Inner>,
+    session: SessionKey,
+    incarnation: u64,
+}
+
+impl Drop for CallsWatch {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let mut follows = inner.follows.lock();
+        if let Some(entry) = follows
+            .by_key
+            .get_mut(&self.session)
+            .filter(|entry| entry.incarnation == self.incarnation)
+        {
+            entry.watchers = entry.watchers.saturating_sub(1);
+            if entry.watchers == 0 {
+                let _ = entry.locals.send(Local::WatchCalls(false));
+            }
+        }
+    }
+}
+
 /// How long a memory watch waits before it connects again, at first and
 /// at most.
 const WATCH_BACKOFF: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(30));
@@ -160,6 +191,12 @@ struct Entry {
     locals: UnboundedSender<Local>,
     /// How many opens are not yet closed.
     opened: u32,
+    /// How many [`CallsWatch`]es are alive; the call index is kept while
+    /// there is one.
+    watchers: u32,
+    /// Tells this follow from a later one of the same session, so a guard
+    /// of a follow that ended does not unwatch the next.
+    incarnation: u64,
 }
 
 #[derive(Default)]
@@ -180,6 +217,7 @@ struct Inner {
     requests: Slot<Requests>,
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
+    next_incarnation: AtomicU64,
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     yields: Arc<AtomicU64>,
     follows: Mutex<Follows>,
@@ -236,6 +274,7 @@ impl Hub {
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
             notes,
             next_request: AtomicU64::new(0),
+            next_incarnation: AtomicU64::new(0),
             yields: Arc::new(AtomicU64::new(0)),
             wakes,
             config,
@@ -833,6 +872,30 @@ impl Hub {
         self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
     }
 
+    /// Starts watching the call index of `session`, which must be open:
+    /// the first watcher makes its follow build the index once from the
+    /// transcript, on the runtime (never on the caller's thread), and
+    /// publish it with the next snapshot (`calls_watched`); the follow
+    /// keeps it as calls are folded. `None` when the session is not open.
+    /// Dropping the returned guard leaves; the last to leave drops the
+    /// index and the follow stops recording.
+    pub fn watch_calls(&self, session: &SessionKey) -> Option<CallsWatch> {
+        let mut follows = self.inner.follows.lock();
+        let entry = follows
+            .by_key
+            .get_mut(session)
+            .filter(|entry| entry.opened > 0)?;
+        entry.watchers += 1;
+        if entry.watchers == 1 {
+            let _ = entry.locals.send(Local::WatchCalls(true));
+        }
+        Some(CallsWatch {
+            inner: Arc::downgrade(&self.inner),
+            session: session.clone(),
+            incarnation: entry.incarnation,
+        })
+    }
+
     /// The rows of the calls `calls` of `session`'s summary name (see
     /// [`Call::at`](crate::summary::Call::at)): the details panel reads a
     /// call's hint from its row only when it shows the call, so the
@@ -1127,6 +1190,8 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             queue: None,
             locals,
             opened: 1,
+            watchers: 0,
+            incarnation: inner.next_incarnation.fetch_add(1, Ordering::Relaxed),
         },
     );
     slot

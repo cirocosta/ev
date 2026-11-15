@@ -155,6 +155,8 @@ pub(crate) enum Local {
     Ask(Box<dyn FnOnce(&Folder) + Send>),
     /// Show or hide the child under a `Child` row (see `inline`).
     Inline { call: RowId, open: bool },
+    /// The call index got its first watcher (`true`) or lost its last.
+    WatchCalls(bool),
     /// The session's last tab closed: its children are released.
     Release,
     /// A child the follow watches published a snapshot.
@@ -621,6 +623,7 @@ impl Folder {
             Local::Kept(id) => self.kept(&id),
             Local::Ask(question) => question(self),
             Local::Inline { call, open } => self.inline_child(call, open),
+            Local::WatchCalls(on) => self.watch_calls(on),
             Local::Release => self.release_children(),
             // the follow task reads the child's slot itself.
             Local::ChildChanged(_) => {}
@@ -655,6 +658,24 @@ impl Folder {
             .tool_of(&self.transcript, row)
             .ok_or_else(|| RequestError::new("that row is not a call"))?;
         crate::query::shell_transcript(&self.transcript, at)
+    }
+
+    /// Starts or stops keeping the call index (see
+    /// [`SessionSummary::calls_of`]). Starting builds it once from the
+    /// transcript, with the next snapshot, which comes at once; from then
+    /// on it follows each call folded. Stopping drops it. Unwatched, a
+    /// call folded costs nothing for the index.
+    pub fn watch_calls(&mut self, on: bool) {
+        self.summarizer.watch(on);
+        self.pending.news = true;
+        self.pending.urgent = true;
+    }
+
+    /// How many calls the summary recorded, counting a rebuild: it does
+    /// not move while the index is not watched. For tests.
+    #[doc(hidden)]
+    pub fn calls_recorded(&self) -> u64 {
+        self.summarizer.recorded()
     }
 
     /// The rows of the calls `calls` name (see

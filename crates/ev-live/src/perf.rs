@@ -61,6 +61,16 @@ pub const CASES: &[Case] = &[
     Case::new("live.directory.find_50k", 5000, directory_find),
     Case::new("live.summary.cold_100k", 3_000, summary::cold_100k),
     Case::new("live.summary.publish_100k", 300, summary::publish_100k),
+    Case::new(
+        "live.summary.build_watched_100k",
+        6_000,
+        summary::build_watched_100k,
+    ),
+    Case::new(
+        "live.summary.publish_watched_100k",
+        300,
+        summary::publish_watched_100k,
+    ),
     Case::new("live.child.update", 60, child::child_update),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
