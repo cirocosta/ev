@@ -2,8 +2,7 @@
 //! plan over, on the wire; how a failure after the request left is told
 //! from a refusal; and the facts the Plan line reads from the snapshot.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

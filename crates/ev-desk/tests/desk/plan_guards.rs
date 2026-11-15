@@ -3,7 +3,7 @@
 //! is out holds the switch back, and a word that is no mode is answered
 //! with the usage instead of "No command matches".
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use ev_desk::chrome::composer::Composer;

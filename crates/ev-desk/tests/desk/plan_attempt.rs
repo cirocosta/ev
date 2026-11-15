@@ -4,7 +4,7 @@
 //! saying "Implementing" once the server accepted, until the snapshot
 //! shows what the input did.
 
-mod common;
+use crate::common;
 
 use common::plan::{implementation_input, planning, presented};
 use common::{Bus, Rig};

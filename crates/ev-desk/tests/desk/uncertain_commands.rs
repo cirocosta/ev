@@ -4,7 +4,7 @@
 //! refusal: from the Stop button, the slash chips and Details' goal
 //! controls.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use ev_desk::chrome::composer::Composer;

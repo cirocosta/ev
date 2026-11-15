@@ -3,7 +3,7 @@
 //! while the footer says who has control or what a command does, and a
 //! `/plan` or `/goal` being typed already counts as the mode.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::plan::calm;

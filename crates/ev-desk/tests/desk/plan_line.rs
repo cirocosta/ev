@@ -3,7 +3,7 @@
 //! plan"): its states, the path that opens the file, the note after the
 //! file changed, "Recheck plan", and implementing a ready plan.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::plan::{calm, planning};

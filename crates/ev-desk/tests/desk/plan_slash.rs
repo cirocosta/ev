@@ -3,7 +3,7 @@
 //! what the box keeps until the server answers, and the words of the
 //! old viewer for the refusals.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use ev_desk::chrome::composer::Composer;

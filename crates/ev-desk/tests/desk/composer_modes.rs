@@ -3,7 +3,7 @@
 //! a goal that works or is paused, and Plan mode takes the footer
 //! before a goal does.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::plan::calm;

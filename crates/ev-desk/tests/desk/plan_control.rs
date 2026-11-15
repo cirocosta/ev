@@ -3,7 +3,7 @@
 //! click asks and leaves the box alone, the second takes control and
 //! sends. What the reader typed is never replaced.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::plan::planning;

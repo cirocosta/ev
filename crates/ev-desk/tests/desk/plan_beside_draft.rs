@@ -3,7 +3,7 @@
 //! it, the footer still names the mode, and a draft with unsaved text is
 //! work of the reader's that implementing does not run over.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use common::plan::planning;

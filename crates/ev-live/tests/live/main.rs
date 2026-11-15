@@ -47,6 +47,7 @@ mod memory;
 mod notifications;
 mod pending;
 mod pickers;
+mod planning;
 mod process;
 mod providers;
 mod queries;
