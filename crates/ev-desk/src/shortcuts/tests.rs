@@ -371,3 +371,22 @@ fn the_list_for_a_palette_is_in_catalog_order_with_names() {
     assert_eq!(names.len(), CATALOG.len());
     assert!(names.contains(&"Next Session Needing You"));
 }
+
+#[test]
+fn a_key_pinned_to_its_default_stays_in_the_file() {
+    // a pin equals today's default; a save of another change keeps it
+    let read = Keymap::decode(Some(br#"{"app.quit": "cmd-q"}"#)).unwrap();
+    let saved = read.with("app.minimize", None).unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&saved.encode()).unwrap();
+    assert_eq!(
+        back,
+        serde_json::json!({"app.quit": "cmd-q", "app.minimize": null})
+    );
+    // and what was read is written as read
+    let same: serde_json::Value = serde_json::from_slice(&read.encode()).unwrap();
+    assert_eq!(same, serde_json::json!({"app.quit": "cmd-q"}));
+    // Reset is what removes a pin
+    let reset = saved.reset("app.quit").unwrap();
+    let back: serde_json::Value = serde_json::from_slice(&reset.encode()).unwrap();
+    assert_eq!(back, serde_json::json!({"app.minimize": null}));
+}

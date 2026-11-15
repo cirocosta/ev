@@ -183,17 +183,19 @@ impl Keymap {
         Self::new(overrides)
     }
 
-    /// The file's bytes: only what differs from the defaults, pretty
-    /// printed because people edit it.
+    /// The file's bytes: the overrides as they were read, with the
+    /// changes made since (`144c5067:crates/ev-view/src/shortcuts/store.rs`
+    /// writes the map it holds). A key pinned to what is the default
+    /// today stays in the file, so that a later change of the default
+    /// does not move it. Pretty printed because people edit it.
     pub fn encode(&self) -> Vec<u8> {
-        let changed: BTreeMap<&str, Option<String>> = self
-            .bindings
+        let pinned: BTreeMap<&str, Option<String>> = self
+            .overrides
             .iter()
-            .filter(|binding| binding.modified())
-            .map(|binding| (binding.entry.id, binding.chord.map(|c| c.canonical())))
+            .map(|(id, chord)| (id.as_str(), chord.map(|c| c.canonical())))
             .collect();
         // a map of strings always serializes.
-        serde_json::to_vec_pretty(&changed).unwrap_or_default()
+        serde_json::to_vec_pretty(&pinned).unwrap_or_default()
     }
 
     /// A copy with `id` bound to `chord` (or to no key), checked.
