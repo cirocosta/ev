@@ -40,11 +40,18 @@ use crate::slot::{Slot, Wakes};
 use crate::source::Source;
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
+use ev_client::Models;
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
 /// drops it, so the UI hands it back with [`Hub::retire`].
 const GARBAGE: usize = 256;
+
+/// What a machine's server answered, and when.
+type KeptModels = (Instant, Arc<Models>);
+
+/// How long [`Hub::models`] keeps what a machine's server answered.
+pub const MODELS_TTL: Duration = Duration::from_secs(30);
 
 /// A snapshot the UI is done with.
 pub enum Retired {
@@ -130,6 +137,8 @@ struct Inner {
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     yields: Arc<AtomicU64>,
     follows: Mutex<Follows>,
+    /// What each machine's server offered lately, for [`Hub::models`].
+    models: Mutex<FxHashMap<Arc<str>, KeptModels>>,
     garbage: Garbage,
     tasks: TaskTracker,
     cancel: CancellationToken,
@@ -177,6 +186,7 @@ impl Hub {
             wakes,
             config,
             follows: Mutex::new(Follows::default()),
+            models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(GARBAGE)),
                 wake: Notify::new(),
@@ -420,6 +430,48 @@ impl Hub {
         Blobs {
             inner: Arc::clone(&self.inner),
         }
+    }
+
+    /// The models and efforts the server of `machine` offers a session,
+    /// for the composer's pickers. It returns at once; `done` runs on a
+    /// runtime thread with the answer, or with why there is none (the
+    /// machine is not known, the server did not answer).
+    ///
+    /// An answer is kept for [`MODELS_TTL`], so opening a picker twice
+    /// asks the server once; a failure is not kept. The list changes
+    /// when the server's settings do, so a picker that stays open does
+    /// not need to ask again.
+    pub fn models(
+        &self,
+        machine: &str,
+        done: impl FnOnce(Result<Arc<Models>, RequestError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        let machine: Arc<str> = machine.into();
+        self.inner.handle.spawn(async move {
+            let cached = inner
+                .models
+                .lock()
+                .get(&machine)
+                .filter(|(at, _)| at.elapsed() < MODELS_TTL)
+                .map(|(_, models)| Arc::clone(models));
+            if let Some(models) = cached {
+                done(Ok(models));
+                return;
+            }
+            let answer = inner
+                .source
+                .models(Arc::clone(&machine))
+                .await
+                .map(Arc::new);
+            if let Ok(models) = &answer {
+                inner
+                    .models
+                    .lock()
+                    .insert(machine, (Instant::now(), Arc::clone(models)));
+            }
+            done(answer);
+        });
     }
 
     /// The instructions and the prompt `session` gave the model in the

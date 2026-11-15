@@ -75,6 +75,18 @@ pub enum Command {
     /// already being removed. The row leaves the snapshot when the
     /// server's `discard` event arrives, never before.
     Discard { input: String },
+    /// Switches the session's provider, model or effort from the next
+    /// turn on; an empty field keeps its value. The pickers' choices
+    /// come from [`Hub::models`](crate::Hub::models). Like every command
+    /// but `Claim` it never takes control: another client's control fails
+    /// it as [`RequestError::NotController`]. The change shows in the
+    /// snapshot's `model` and `effort` when the server's event arrives,
+    /// not before.
+    Configure {
+        provider: String,
+        model: String,
+        effort: String,
+    },
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with
     /// [`RequestError::NotController`] is never claimed and sent again

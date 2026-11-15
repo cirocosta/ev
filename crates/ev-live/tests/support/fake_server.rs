@@ -6,6 +6,7 @@
 //!
 //! - `GET /v1/info`: `{"api", "name", "build"}`.
 //! - `GET /v1/machines`: the scripted machines.
+//! - `GET /v1/models`: the scripted models and efforts.
 //! - `GET /v1/sessions`: the scripted listing with an `ETag`; a matching
 //!   `If-None-Match` is a bodyless `304`.
 //! - `GET /v1/sessions/{id}/events?after=N`: `application/x-ndjson`,
@@ -84,6 +85,7 @@ struct State {
     api: u32,
     name: String,
     machines: Vec<Value>,
+    models: Value,
     listing: Vec<u8>,
     etag: u64,
     down: bool,
@@ -141,6 +143,7 @@ impl FakeServer {
                 api: ev_protocol::API,
                 name: name.into(),
                 machines: Vec::new(),
+                models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
                 listing: b"[]".to_vec(),
                 etag: 1,
                 down: false,
@@ -211,6 +214,11 @@ impl FakeServer {
     /// The machines `/v1/machines` lists.
     pub fn set_machines(&self, machines: Vec<Value>) {
         self.with(|s| s.machines = machines);
+    }
+
+    /// The body `/v1/models` answers.
+    pub fn set_models(&self, models: Value) {
+        self.with(|s| s.models = models);
     }
 
     /// Lists `sessions` (entries of the listing) under a new entity tag.
@@ -559,6 +567,10 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
         }
         ("GET", "/v1/machines") => {
             let body = Value::Array(shared.state.lock().machines.clone());
+            respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+        }
+        ("GET", "/v1/models") => {
+            let body = shared.state.lock().models.clone();
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
         ("GET", "/v1/sessions") => {

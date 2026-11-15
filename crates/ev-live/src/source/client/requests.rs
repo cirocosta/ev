@@ -88,6 +88,18 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
             transport.answer(session, &answer).await
         }
         Command::Discard { input } => transport.discard(session, input).await,
+        Command::Configure {
+            provider,
+            model,
+            effort,
+        } => {
+            let change = ev_protocol::Change {
+                provider: provider.clone(),
+                model: model.clone(),
+                effort: effort.clone(),
+            };
+            transport.configure(session, &change).await
+        }
         Command::Interrupt { turn } => transport.interrupt(session, turn).await,
         Command::Claim => transport.claim(session).await,
     }
@@ -133,4 +145,25 @@ pub(super) async fn blob(
         .map_err(|_| RequestError::new("the blob load was cancelled"))?
         .map_err(|error| RequestError::new(&message(&error)))?;
     Ok(Arc::from(bytes))
+}
+
+/// The models and efforts the server of `machine` offers.
+pub(super) async fn models(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<ev_client::Models, RequestError> {
+    let known = inner.registry.transport(&machine);
+    let transport = if let Some(transport) = known {
+        transport
+    } else {
+        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+        inner
+            .registry
+            .transport(&machine)
+            .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?
+    };
+    transport
+        .models()
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))
 }

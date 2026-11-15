@@ -12,6 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ev_client::Models;
 use ev_protocol::Event;
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -125,6 +126,13 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
         let _ = (session, reference);
         Box::pin(async { Err(RequestError::new("this source holds no blobs")) })
+    }
+
+    /// The models and efforts the server of `machine` offers a session.
+    /// A source that has no models keeps this default, which refuses.
+    fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {
+        let _ = machine;
+        Box::pin(async { Err(RequestError::new("this source lists no models")) })
     }
 
     /// Streams directory changes: full listings and/or deltas, until
