@@ -357,13 +357,16 @@ impl Editor {
         }
     }
 
-    fn draw_selection(&self, frame: &mut ev_draw::frame::Frame, flat: ev_draw::frame::SlotId) {
+    fn draw_selection(&mut self, frame: &mut ev_draw::frame::Frame, flat: ev_draw::frame::SlotId) {
         let paint = Paint::indexed(pslot::SELECTION);
-        for range in self.doc.selection_ranges() {
-            self.view.range_rects(&self.doc.buf, &range, |r| {
+        let lines = self.visible_lines();
+        let (doc, view) = (&self.doc, &self.view);
+        self.stats.selection_lines += u32::try_from(doc.visit_selection(lines, |range| {
+            view.range_rects(&doc.buf, &range, |r| {
                 frame.mid(Instance::quad(r, paint), flat);
             });
-        }
+        }))
+        .unwrap_or(u32::MAX);
     }
 
     #[allow(clippy::cast_precision_loss)]

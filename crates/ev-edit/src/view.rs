@@ -230,7 +230,7 @@ impl View {
         self.rect = rect;
         self.cw = m.cw;
         self.lh = m.lh;
-        let digits = buf.line_count().to_string().len().max(3);
+        let digits = (buf.line_count().ilog10() as usize + 1).max(3);
         // digit counts are tiny
         #[allow(clippy::cast_precision_loss)]
         let numbers = digits as f32 * m.cw;

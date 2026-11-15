@@ -162,6 +162,9 @@ pub struct EditorStats {
     pub lines_mapped: u32,
     /// Chunks drawn this frame.
     pub chunks_drawn: u32,
+    /// Ranges computed for the selection this frame: one for an ordinary
+    /// selection, one per line in view for a block.
+    pub selection_lines: u32,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -455,9 +458,9 @@ impl Editor {
     /// The rectangles of the native or VISUAL selection in window
     /// coordinates, one per row, as they were last laid out.
     pub fn selection_rects(&self, push: &mut dyn FnMut(Rect)) {
-        for range in self.doc.selection_ranges() {
+        self.doc.visit_selection(self.visible_lines(), |range| {
             self.view.range_rects(&self.doc.buf, &range, &mut *push);
-        }
+        });
     }
 
     /// The first line in view and the lines the view holds.
