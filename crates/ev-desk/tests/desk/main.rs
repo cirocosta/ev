@@ -116,6 +116,7 @@ mod terminal_queue;
 mod terminal_restore;
 mod terminal_rows;
 mod terminal_tab;
+mod trigger_rest;
 mod turns;
 mod uncertain_commands;
 mod views_conversation;
