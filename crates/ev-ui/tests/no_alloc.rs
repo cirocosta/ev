@@ -337,7 +337,7 @@ fn a_frame_that_copies_cached_subtrees_allocates_nothing() {
 fn freed_text_slots_release_their_payloads_and_steady_frames_still_allocate_nothing() {
     use std::cell::Cell;
 
-    const LABELS: u64 = 30;
+    const LABELS: usize = 30;
     let big = Rc::new(Cell::new(true));
     let flag = big.clone();
     let paragraph = "a long label that wraps over several lines of the box ".repeat(6);
@@ -348,7 +348,7 @@ fn freed_text_slots_release_their_payloads_and_steady_frames_still_allocate_noth
             .fill(Paint::indexed(1));
         ui.container(Id::new("body"), &body, |ui| {
             if flag.get() {
-                for i in 0..LABELS {
+                for i in 0..LABELS as u64 {
                     ui.label(Id::new("big").with(i), &paragraph, &style(10.0), true);
                 }
             } else {
@@ -357,7 +357,7 @@ fn freed_text_slots_release_their_payloads_and_steady_frames_still_allocate_noth
         });
     });
     let weak = rig.driver().text_payloads();
-    assert!(weak.len() >= LABELS as usize, "{} payloads", weak.len());
+    assert!(weak.len() >= LABELS, "{} payloads", weak.len());
     assert!(
         weak.iter()
             .all(|(s, l)| s.strong_count() > 0 && l.strong_count() > 0)
