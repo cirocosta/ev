@@ -37,16 +37,16 @@ fn glyphs(shaper: &CoreTextShaper, text: &str, font: FontId, size: f32) -> Vec<S
 }
 
 #[test]
-fn an_unregistered_family_falls_back_to_the_system_font() {
-    let shaper = CoreTextShaper::new();
-    assert_eq!(
-        shaper.font(SANS, 400, false),
-        shaper.font("system-ui", 400, false)
-    );
-    assert_eq!(
-        shaper.font(MONO, 400, false),
-        shaper.font("system-ui", 400, false)
-    );
+fn an_unknown_family_falls_back_to_the_system_font() {
+    // not a Plex name: a machine may have Plex installed, and CoreText
+    // then finds that copy for a shaper that registered nothing
+    let unknown = "Ev No Such Family 4c1d";
+    for shaper in [CoreTextShaper::new(), registered()] {
+        assert_eq!(
+            shaper.font(unknown, 400, false),
+            shaper.font("system-ui", 400, false)
+        );
+    }
 }
 
 #[test]
@@ -80,14 +80,19 @@ fn registered_plex_differs_from_the_system_font() {
 #[test]
 fn a_request_before_registering_is_remade_after() {
     let shaper = CoreTextShaper::new();
+    // whatever this machine answers: the system font, or an installed Plex
     let before = shaper.font(SANS, 400, false);
+    let metrics_before = shaper.metrics(before);
     for font in ev_fonts::all() {
         shaper.register(font.data).unwrap();
     }
-    let after = shaper.font(SANS, 400, false);
-    assert_ne!(before, after);
-    // the id handed out earlier still means the system font
-    assert_eq!(before, shaper.font("system-ui", 400, false));
+    // 300 was never asked for, so only the registered faces can answer it,
+    // and they answer with Regular: the remade request must agree
+    assert_eq!(shaper.font(SANS, 400, false), shaper.font(SANS, 300, false));
+    // the id handed out earlier still means the font it meant
+    let metrics_after = shaper.metrics(before);
+    assert!((metrics_before.ascent - metrics_after.ascent).abs() < 1e-6);
+    assert!((metrics_before.descent - metrics_after.descent).abs() < 1e-6);
 }
 
 #[test]

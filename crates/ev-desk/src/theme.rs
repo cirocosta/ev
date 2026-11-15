@@ -406,13 +406,8 @@ mod tests {
     #[test]
     fn the_styles_ask_for_plex_once_it_is_registered() {
         use ev_draw::text::CoreTextShaper;
-        let bare = CoreTextShaper::new();
-        let styles = Styles::new(&bare);
-        // without Plex a request falls back: sans to the system font, and
-        // code to the system monospace, not to a proportional font
-        assert_eq!(styles.fonts.regular, bare.font("system-ui", 400, false));
-        assert_eq!(styles.fonts.mono, bare.font("ui-monospace", 400, false));
-
+        // no claim about a shaper without the bundled fonts: a machine may
+        // have Plex installed, and CoreText then answers with that copy
         let shaper = CoreTextShaper::new();
         for font in ev_fonts::all() {
             shaper.register(font.data).unwrap();
