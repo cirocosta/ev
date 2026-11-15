@@ -8,7 +8,16 @@
 #                             [--no-motion] [--keep]
 #
 # macOS only; the terminal needs Screen Recording (for screencapture) and
-# Accessibility (to resize windows). Everything runs against a scratch
+# Accessibility (to resize windows and to post input).
+#
+# THIS MOVES THE REAL POINTER AND TYPES INTO THE ACTIVE APPLICATION.
+# Before each capture the pointer is parked in the bottom-right corner of
+# the main display, over neither viewer window (a resting pointer made a
+# hover chip appear in one capture); a scenario with `steps` clicks, types
+# or hovers through scripts/parity-input.swift, which posts to the HID
+# event tap with the viewer active (events posted to a process id never
+# reach the window). The pointer returns to where it was when the run
+# ends. Leave the machine alone while it runs. Everything runs against a scratch
 # server in /tmp/ev-pairs-PID: its own EV_STATE, EV_HOME, CODEX_HOME and
 # HOME, so neither viewer can reach a personal server or hand its launch
 # to a running viewer (the instance identity holds the socket path).
@@ -22,6 +31,8 @@ BIN=$TARGET/release
 W=${EV_PAIRS_WORK:-/tmp/ev-pairs-$$}
 STATE=$W/state
 TOOLS=$W/parity-tools
+INPUT=$W/parity-input
+POINTER=
 OUT=
 SKIP_BUILD=0
 MOTION=1
@@ -83,6 +94,7 @@ stop_pid() {
 }
 
 cleanup() {
+    if [ -n "$POINTER" ]; then "$INPUT" warp $POINTER 2>/dev/null || true; fi
     stop_pid "$VPID"
     stop_pid "$SERVER_PID"
     stop_pid "$MOCK_PID"
@@ -114,6 +126,12 @@ swiftc -O "$ROOT/scripts/parity-capture.swift" -o "$TOOLS" 2>&1 | grep -v '^$' >
     log "cannot build the swift helper"
     exit 1
 }
+swiftc -O "$ROOT/scripts/parity-input.swift" -o "$INPUT" 2>&1 | grep -v '^$' >&2 || true
+[ -x "$INPUT" ] || {
+    log "cannot build the input helper"
+    exit 1
+}
+POINTER=$("$INPUT" where)
 
 # ---- manifest ----------------------------------------------------------
 
@@ -142,7 +160,9 @@ for s in m["scenario"]:
     themes = ",".join(s.get("themes", d.get("themes", ["light", "dark"])))
     print("\t".join(["S", cell(s["id"]), cell(s["title"]), cell(journal), opened,
           cell(s.get("size", d.get("size", "1440x900"))), themes,
-          cell(s.get("after")), cell(s.get("manual"))]))
+          cell(s.get("after")), cell(s.get("manual")),
+          cell("|".join(s.get("steps_old", []))),
+          cell("|".join(s.get("steps_new", [])))]))
 PY
 }
 
@@ -338,10 +358,43 @@ quit_viewer() {
     VPID=
 }
 
+# runs the steps of a scenario against the viewer VPID: "click X Y [N]",
+# "type TEXT" (a backslash n is Return), "key NAME", "hover X Y" and
+# "wait SECONDS", with X Y in points from the top-left of the window
+# (title bar included, as in the capture)
+run_steps() { # STEPS (separated by |)
+    local step verb rest
+    [ -n "$1" ] || return 0
+    while IFS= read -r step; do
+        verb=${step%% *}
+        rest=${step#"$verb"}
+        rest=${rest# }
+        case $verb in
+        click) "$INPUT" click "$VPID" $rest ;;
+        hover) "$INPUT" hover "$VPID" $rest ;;
+        key) "$INPUT" key "$VPID" "$rest" ;;
+        type) "$INPUT" type "$VPID" "$rest" ;;
+        wait) sleep "$rest" ;;
+        *)
+            log "unknown step: $step"
+            return 1
+            ;;
+        esac
+        sleep 0.4
+    done <<<"${1//|/$'\n'}"
+}
+
 # one capture of one viewer: FILE
 capture_viewer() { # OLD|NEW THEME SIZE AFTER FILE ARGS...
-    local which=$1 theme=$2 size=$3 after=$4 file=$5
+    local which=$1 theme=$2 size=$3 after=$4 file=$5 steps=
+    case $which in old) steps=$STEPS_OLD ;; new) steps=$STEPS_NEW ;; esac
     shift 5
+    if [ -n "$CUR_SID" ] && [ -f "$W/pristine/$CUR_SID.jsonl" ]; then
+        # the other viewer's typed turns are not part of this capture
+        stop_server
+        cp "$W/pristine/$CUR_SID.jsonl" "$STATE/sessions/$CUR_SID.jsonl"
+        start_server
+    fi
     launch_viewer "$which" "$theme" "$size" "$@"
     if ! fit_window "$VPID" "$size"; then
         log "$which: no window of $size; see $W/$which.log"
@@ -353,6 +406,8 @@ capture_viewer() { # OLD|NEW THEME SIZE AFTER FILE ARGS...
         stop_server
         sleep 3
     fi
+    "$INPUT" park
+    run_steps "${steps#-}" || log "$which: steps failed"
     capture_stable "$file"
     quit_viewer
     if [ "$after" = disconnect ]; then start_server; fi
@@ -379,15 +434,24 @@ selected() { # ID
 setup_state
 declare -A SESSION
 M_FPS= M_SKIP= M_SECONDS= M_RESIZE= M_RESIZE_AT=
+STEPS_OLD= STEPS_NEW= CUR_SID=
 ROWS=$W/rows.tsv
 manifest >"$ROWS"
 
 # journals first: the server lists what it finds when it starts
-while IFS=$'\t' read -r kind id title journal opened size themes after manual; do
+while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new; do
     [ "$kind" = S ] || continue
     selected "$id" || continue
     case $journal in
-    gen:* | fixture:*) SESSION[$id]=$(install_journal "$journal") ;;
+    gen:* | fixture:*)
+        SESSION[$id]=$(install_journal "$journal")
+        # a scenario that types sends turns to the server, which append
+        # to the journal: keep a pristine copy for each capture to start from
+        if [ "$steps_old$steps_new" != -- ]; then
+            mkdir -p "$W/pristine"
+            cp "$STATE/sessions/${SESSION[$id]}.jsonl" "$W/pristine/"
+        fi
+        ;;
     esac
 done <"$ROWS"
 
@@ -408,12 +472,13 @@ if [ $need_live = 1 ]; then
     done <"$ROWS"
 fi
 
-while IFS=$'\t' read -r kind id title journal opened size themes after manual; do
+while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new; do
     if [ "$kind" = M ]; then
         M_FPS=$id M_SKIP=$title M_SECONDS=$journal M_RESIZE=$opened M_RESIZE_AT=$size
         continue
     fi
     selected "$id" || continue
+    STEPS_OLD=$steps_old STEPS_NEW=$steps_new
     {
         echo
         echo "## $title"
@@ -422,12 +487,13 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual; d
     } >>"$INDEX_BODY"
     if [ "$manual" != - ]; then
         {
-            echo "- status: manual (typed input cannot be posted to either viewer, see Findings)"
+            echo "- status: manual (no scripted steps for this scenario)"
             echo "- steps: $manual"
         } >>"$INDEX_BODY"
         continue
     fi
     sid=${SESSION[$id]:-}
+    CUR_SID=$sid
     case $opened in
     session) args=(open "$sid") ;;
     missing)
