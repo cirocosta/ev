@@ -30,7 +30,6 @@ use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::clip::{Clip, ClipKind, Clips};
-use super::paint::call::Call;
 use super::search::{Found, Look};
 
 /// Lines of an output chunk that can be followed by another: the
@@ -177,8 +176,6 @@ pub struct FeedRow {
     next: Next,
     clip: Option<Clip>,
     found: Option<Found>,
-    /// What a pending approval asks to allow.
-    call: Option<Arc<Call>>,
     /// What answering the pending approval asks of the reader and that it
     /// is on its way, one fact a line.
     note: Option<Arc<str>>,
@@ -277,11 +274,6 @@ impl FeedRow {
         self
     }
 
-    /// What a pending approval asks to allow, when the rows name it.
-    pub fn call(&self) -> Option<&Arc<Call>> {
-        self.call.as_ref()
-    }
-
     /// The search matches in the row's text, if it has any.
     pub fn found(&self) -> Option<&Found> {
         self.found.as_ref()
@@ -317,7 +309,6 @@ impl FeedRow {
             next,
             clip: None,
             found: None,
-            call: None,
             note: None,
             bump: 0,
             source: false,
@@ -355,18 +346,6 @@ impl FeedRow {
     /// Whether the row shows its source instead of its drawing.
     pub fn source(&self) -> bool {
         self.source
-    }
-
-    /// A row with a call, for painters' tests.
-    #[must_use]
-    pub fn with_call(mut self, call: Arc<Call>) -> Self {
-        if let RowBody::Approval(a) = &*self.row.body
-            && super::paint::call::detail(&a.effect, Some(&call), false).2 > 0
-        {
-            self.default = Fold::Closed;
-        }
-        self.call = Some(call);
-        self
     }
 
     /// A row with search matches, for painters' tests.
@@ -494,10 +473,6 @@ impl Row for FeedRow {
             | ((self.next as u32) << 4);
         let rev = match self.edit_line {
             Some(line) => rev.wrapping_mul(0x9E37_79B1) ^ line,
-            None => rev,
-        };
-        let rev = match &self.call {
-            Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
             None => rev,
         };
         let rev = match &self.note {
@@ -817,7 +792,6 @@ impl FeedList {
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
-            call: None,
             note,
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),

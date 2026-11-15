@@ -32,7 +32,6 @@
 
 pub mod ask;
 pub mod attach;
-pub mod call;
 pub mod detail;
 pub mod find;
 pub mod fmt;
