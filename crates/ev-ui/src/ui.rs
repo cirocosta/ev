@@ -112,7 +112,40 @@ impl Ui<'_> {
         self.text_node(id, text, style, false, truncate);
     }
 
+    /// Like [`Ui::label_truncated`], with the byte `marks` of `text` in
+    /// `mark`'s style (the matches of a query): one shaping, so the cut
+    /// and its ellipsis come where the whole text runs out of room,
+    /// whatever the style of the characters at the cut. `marks` are
+    /// sorted, do not overlap and lie inside the first line of `text`.
+    pub fn label_marked(
+        &mut self,
+        id: Id,
+        text: &str,
+        style: &TextStyle,
+        marks: &[std::ops::Range<usize>],
+        mark: &TextStyle,
+    ) {
+        let marked = crate::text_cache::Marked {
+            ranges: marks,
+            style: mark,
+        };
+        self.text_with(id, text, style, &marked, false, Truncate::End);
+    }
+
     fn text_node(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool, truncate: Truncate) {
+        let plain = crate::text_cache::Marked { ranges: &[], style };
+        self.text_with(id, text, style, &plain, wrap, truncate);
+    }
+
+    fn text_with(
+        &mut self,
+        id: Id,
+        text: &str,
+        style: &TextStyle,
+        marked: &crate::text_cache::Marked<'_>,
+        wrap: bool,
+        truncate: Truncate,
+    ) {
         let at = self
             .core
             .open(&Self::spec(id, Role::Label, 0, &Style::default(), text));
@@ -127,9 +160,13 @@ impl Ui<'_> {
             .get(at)
             .filter(|d| d.id == full && d.label != NONE)
             .map(|d| c.prev.labels[d.label as usize].slot);
-        let sizes = c
-            .texts
-            .label_truncating(self.shaper, full, hint, text, style, wrap, truncate);
+        let sizes = if marked.ranges.is_empty() {
+            c.texts
+                .label_truncating(self.shaper, full, hint, text, style, wrap, truncate)
+        } else {
+            c.texts
+                .label_marked(self.shaper, (full, hint), (text, style), marked)
+        };
         let t = &mut c.table;
         t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);
         t.hot[at].flags |= flag::TEXT;

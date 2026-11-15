@@ -270,3 +270,47 @@ fn text_after_a_newline_is_not_shown() {
     let env = env("abc\ndefghij", 100.0, Truncate::End, false);
     assert_eq!(env.xs(), run(0.0, 3));
 }
+
+#[test]
+fn a_marked_label_is_cut_where_the_plain_one_is() {
+    let rig = |width: f32, marks: &'static [std::ops::Range<usize>]| {
+        let hit = TextStyle {
+            paint: Paint::indexed(5),
+            ..style()
+        };
+        Rig::with_shaper(
+            400.0,
+            100.0,
+            1.0,
+            Arc::new(Probe {
+                calls: Arc::new(AtomicU32::new(0)),
+                loose_marks: false,
+            }),
+            move |ui: &mut Ui| {
+                let boxed = Style::row().size(Sizing::Fixed(width), Sizing::Fixed(20.0));
+                ui.container(BOX, &boxed, |ui| {
+                    if marks.is_empty() {
+                        ui.label_truncated(TITLE, "abcdefghij", &style());
+                    } else {
+                        ui.label_marked(TITLE, "abcdefghij", &style(), marks, &hit);
+                    }
+                });
+            },
+        )
+    };
+    let xs = |rig: &Rig| -> Vec<f32> {
+        rig.driver()
+            .presenter()
+            .0
+            .resolved()
+            .filter(|(i, _)| i.glyph_slot().is_some())
+            .map(|(i, _)| i.rect().x)
+            .collect()
+    };
+    // the cut falls inside a mark and across the end of one
+    for marks in [&[3..9][..], &[0..2, 4..5, 8..10]] {
+        let (plain, marked) = (rig(40.0, &[]), rig(40.0, marks));
+        assert_eq!(xs(&marked), xs(&plain), "{marks:?}");
+        assert_eq!(xs(&marked), run(0.0, 6), "abcde and the ellipsis");
+    }
+}
