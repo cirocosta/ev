@@ -1,0 +1,372 @@
+//! How a row of the feed looks: one small module per family of rows.
+//!
+//! | Module | Rows |
+//! | --- | --- |
+//! | [`turn`] | `Turn`, `TurnEnd` |
+//! | [`text`] | `Text`: Markdown blocks of messages, answers and thinking |
+//! | [`tool`] | `Tool`, `Child` |
+//! | [`detail`] | `Output`, `Diff`, `Tests`, `TestFile`, `TestCase` |
+//! | [`group`] | `Group` |
+//! | [`ask`] | `Approval`, `Question`, `Plan` |
+//! | [`note`] | `Note`, `Memory`, `Setup`, `Thinking` |
+//!
+//! This is the one place that reads `ev_live::RowBody`. Every painter is
+//! a pure function of the row (with what [`FeedRow`] says of its
+//! neighbors), the width and the styles: it runs on the prepare pool's
+//! threads and on the UI thread within a budget, shapes text only through
+//! the shared [`ShapeCache`], and draws colors as palette indices. A
+//! painter returns its row's whole height, spacing included, so rows
+//! stack with no help from the surface. Rows indent by their nesting.
+//!
+//! `estimate` guesses a height without shaping: it counts lines from the
+//! bytes of a text and the width, and stays within a factor of two of the
+//! real height for the rows of the data plane's fixtures.
+
+// counts of lines and characters, far below f32 precision
+#![allow(clippy::cast_precision_loss)]
+// painters are geometry: x, y, w and h are the names the work has
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
+pub mod ask;
+pub mod detail;
+pub mod fmt;
+pub mod group;
+pub mod note;
+pub mod text;
+pub mod tool;
+pub mod turn;
+
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use ev_draw::color::Paint;
+use ev_draw::geom::{Point, Rect, Size};
+use ev_draw::instance::Instance;
+use ev_draw::text::{Align, Lines, ShapeCache, Shaped, StyleRun, TextStyle};
+use ev_live::RowBody;
+use ev_ui::slot;
+use ev_ui::surface::{Prepare, PrepareCx, Prepared};
+
+use super::hit::Hit;
+use super::model::FeedRow;
+use crate::text::{ellipsize, run};
+use crate::theme::{Styles, size};
+
+/// Indentation of one nesting level, in logical pixels.
+pub const INDENT: f32 = 16.0;
+/// The height of the one-line rows (a tool call, a group header).
+pub const LINE: f32 = 28.0;
+/// The line height of single-line labels, so mixed sizes share a baseline.
+pub const LABEL: f32 = 18.0;
+
+/// Where a row's text goes: the column's left edge and width.
+pub fn column(width: f32) -> (f32, f32) {
+    let inner = (width - 2.0 * size::INSET).max(120.0);
+    let w = inner.min(size::MEASURE);
+    (size::INSET + (inner - w) / 2.0, w)
+}
+
+/// `style` in the palette color `slot`.
+pub fn tint(style: TextStyle, slot: u8) -> TextStyle {
+    TextStyle {
+        paint: Paint::indexed(slot),
+        ..style
+    }
+}
+
+/// `style` with a line `height` tall.
+pub fn lined(style: TextStyle, height: f32) -> TextStyle {
+    TextStyle {
+        line_height: height,
+        ..style
+    }
+}
+
+/// Prepares the feed's rows.
+pub struct FeedPrepare {
+    /// The text styles.
+    pub styles: Styles,
+    /// Shaped text kept across rows.
+    pub shapes: Arc<ShapeCache>,
+}
+
+/// Shaped text put in a chunk.
+pub struct Placed {
+    pub shaped: Arc<Shaped>,
+    pub lines: Arc<Lines>,
+    /// The lines' height.
+    pub height: f32,
+}
+
+/// What a painter draws with: the chunk under construction, the shared
+/// shapes, and the row's geometry.
+pub struct Canvas<'a, 'b> {
+    pub st: Styles,
+    shapes: &'a ShapeCache,
+    pub cx: &'a mut PrepareCx<'b>,
+    pub row: &'a FeedRow,
+    /// The left edge of the row's content, with its indentation.
+    pub left: f32,
+    /// The width of the row's content.
+    pub w: f32,
+    /// The left edge of the column, without indentation.
+    pub col_left: f32,
+    /// The width of the column.
+    pub col_w: f32,
+}
+
+impl<'a, 'b> Canvas<'a, 'b> {
+    pub fn new(p: &'a FeedPrepare, cx: &'a mut PrepareCx<'b>, row: &'a FeedRow) -> Self {
+        let (col_left, col_w) = column(cx.width);
+        let indent = indent_of(row);
+        Self {
+            st: p.styles,
+            shapes: &p.shapes,
+            cx,
+            row,
+            left: col_left + indent,
+            w: (col_w - indent).max(80.0),
+            col_left,
+            col_w,
+        }
+    }
+
+    /// The right edge of the content.
+    pub fn right(&self) -> f32 {
+        self.left + self.w
+    }
+
+    /// Shapes `text` in `runs` through the cache.
+    pub fn shape(&self, text: &str, runs: &[StyleRun]) -> Arc<Shaped> {
+        self.shapes.shape(self.cx.shaper, text, runs)
+    }
+
+    /// The width of `text` in one `style`.
+    pub fn width(&self, text: &str, style: TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        self.shape(text, &[run(text, style)]).width()
+    }
+
+    /// The advance of one character of the monospace font.
+    pub fn mono_advance(&self) -> f32 {
+        self.width("0", self.st.mono).max(1.0)
+    }
+
+    /// `text` cut to `max` pixels with an ellipsis.
+    pub fn fit<'t>(&self, text: &'t str, style: TextStyle, max: f32) -> Cow<'t, str> {
+        ellipsize(self.shapes, self.cx.shaper, text, style, max)
+    }
+
+    /// Puts `runs` over `text` at `at`, wrapped to `wrap` and aligned in
+    /// it when asked.
+    pub fn put_runs(
+        &mut self,
+        (text, runs): (&str, &[StyleRun]),
+        at: Point,
+        wrap: Option<f32>,
+        align: Option<Align>,
+    ) -> Placed {
+        let shaped = self.shape(text, runs);
+        let mut lines = Lines::default();
+        shaped.wrap(wrap, &mut lines);
+        if let (Some(align), Some(width)) = (align, wrap) {
+            lines.align(align, width);
+        }
+        let height = lines.size.h;
+        let lines = Arc::new(lines);
+        self.cx.builder.text(
+            at,
+            &shaped,
+            &lines,
+            self.cx.shaper,
+            self.cx.atlas,
+            self.cx.scale,
+        );
+        Placed {
+            shaped,
+            lines,
+            height,
+        }
+    }
+
+    /// Puts `text` in one style at `at`, wrapped to `wrap`; returns the
+    /// height of its lines.
+    pub fn put(&mut self, text: &str, style: TextStyle, at: Point, wrap: Option<f32>) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        self.put_runs((text, &[run(text, style)]), at, wrap, None)
+            .height
+    }
+
+    /// A one-line label at `(x, y)`; returns its width.
+    pub fn label(&mut self, text: &str, style: TextStyle, x: f32, y: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let style = lined(style, LABEL);
+        self.put(text, style, Point::new(x, y), None);
+        self.width(text, style)
+    }
+
+    /// A one-line label that ends at `right`; returns its width.
+    pub fn label_right(&mut self, text: &str, style: TextStyle, right: f32, y: f32) -> f32 {
+        let style = lined(style, LABEL);
+        let width = self.width(text, style);
+        if width > 0.0 {
+            self.put(text, style, Point::new(right - width, y), None);
+        }
+        width
+    }
+
+    /// A rectangle in palette color `slot`.
+    pub fn quad(&mut self, rect: Rect, slot: u8, radius: f32) {
+        let instance = Instance::quad(rect, Paint::indexed(slot));
+        self.cx.builder.back(if radius > 0.0 {
+            instance.radius(radius)
+        } else {
+            instance
+        });
+    }
+
+    /// A rectangle filled with palette color `fill` and bordered with
+    /// `border`.
+    pub fn framed(&mut self, rect: Rect, fill: u8, border: u8, radius: f32) {
+        self.cx.builder.back(
+            Instance::quad(rect, Paint::indexed(fill))
+                .radius(radius)
+                .border(1.0, Paint::indexed(border)),
+        );
+    }
+
+    /// A block background whose corners are rounded at the top and
+    /// the bottom only where the block starts or ends: where it
+    /// continues into the next row the edge is square.
+    pub fn block_bg(&mut self, rect: Rect, slot: u8, radius: f32, top: bool, bottom: bool) {
+        let r = radius.min(rect.h / 2.0);
+        match (top, bottom) {
+            (true, true) => self.quad(rect, slot, radius),
+            (false, false) => self.quad(rect, slot, 0.0),
+            (true, false) => {
+                self.quad(rect, slot, radius);
+                self.quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), slot, 0.0);
+            }
+            (false, true) => {
+                self.quad(rect, slot, radius);
+                self.quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), slot, 0.0);
+            }
+        }
+    }
+
+    /// A hairline across `[x, x + w)` at `y`.
+    pub fn rule(&mut self, x: f32, y: f32, w: f32) {
+        if w > 0.0 {
+            self.quad(Rect::new(x, y, w, 1.0), slot::BORDER, 0.0);
+        }
+    }
+
+    /// A region that answers a click.
+    pub fn hit(&mut self, rect: Rect, hit: Hit) {
+        self.cx.builder.hit(rect, hit.id());
+    }
+
+    /// The chunk: draws the indent guides and ends the row at `height`
+    /// (rounded up to whole pixels).
+    pub fn finish(self, height: f32) -> Prepared {
+        let height = height.ceil().max(1.0);
+        let n = self.row.nesting();
+        // a guide for each level the row sits inside, from the group or
+        // call that opened it down the whole row
+        for level in 1..n {
+            let x = self.col_left + f32::from(level - 1) * INDENT + 5.0;
+            self.cx.builder.back(Instance::quad(
+                Rect::new(x, 0.0, 1.0, height),
+                Paint::indexed(slot::BORDER),
+            ));
+        }
+        let chunk = self
+            .cx
+            .builder
+            .finish(Size::new(self.cx.width, height), self.cx.arena);
+        Prepared { height, chunk }
+    }
+}
+
+/// The indentation of a row: nothing for the turn and its items, one
+/// step for each level below.
+pub fn indent_of(row: &FeedRow) -> f32 {
+    f32::from(row.nesting().saturating_sub(1)) * INDENT
+}
+
+/// The chevron of a row that folds.
+pub fn chevron(open: bool) -> &'static str {
+    if open { "\u{25BE}" } else { "\u{25B8}" }
+}
+
+/// How many lines `text` takes in `width` pixels at `per_char` pixels a
+/// character, counting bytes and no shaping.
+pub fn lines_guess(text: &str, width: f32, per_char: f32) -> f32 {
+    let per_line = (width / per_char).max(8.0);
+    let mut lines = 0.0;
+    for line in text.split('\n').take(400) {
+        lines += (line.len() as f32 / per_line).ceil().max(1.0);
+    }
+    lines
+}
+
+impl Prepare for FeedPrepare {
+    type Row = FeedRow;
+
+    fn estimate(&self, row: &FeedRow, width: f32) -> f32 {
+        let (_, col_w) = column(width);
+        let w = (col_w - indent_of(row)).max(80.0);
+        let st = &self.styles;
+        // rows that do not fold show everything
+        let shown = !row.foldable() || row.open();
+        match row.body() {
+            RowBody::Turn(_) => turn::ESTIMATE_TURN,
+            RowBody::TurnEnd(end) => turn::estimate_end(end, w),
+            RowBody::Text(block) => text::estimate(st, row, block, w),
+            RowBody::Tool(_) | RowBody::Child(_) => LINE + 2.0,
+            RowBody::Output(chunk) => detail::estimate_output(chunk, w),
+            RowBody::Diff(chunk) => detail::estimate_diff(chunk),
+            RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
+            RowBody::TestCase(case) => detail::estimate_case(case, w),
+            RowBody::Group(_) => LINE + 4.0,
+            RowBody::Approval(a) => ask::estimate_approval(a, w),
+            RowBody::Question(q) => ask::estimate_question(q, w),
+            RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
+            RowBody::Memory(m) => note::estimate_memory(m, w, shown),
+            RowBody::Note(n) => note::estimate_note(n, w),
+            RowBody::Setup(_) => note::ESTIMATE_SETUP,
+            RowBody::Thinking(_) => note::HEAD,
+        }
+    }
+
+    fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
+        let mut c = Canvas::new(self, cx, row);
+        let height = match row.body() {
+            RowBody::Turn(head) => turn::turn(&mut c, head),
+            RowBody::TurnEnd(end) => turn::end(&mut c, end),
+            RowBody::Text(block) => text::block(&mut c, block),
+            RowBody::Tool(line) => tool::tool(&mut c, line),
+            RowBody::Child(child) => tool::child(&mut c, child),
+            RowBody::Output(chunk) => detail::output(&mut c, chunk),
+            RowBody::Diff(chunk) => detail::diff(&mut c, chunk),
+            RowBody::Tests(head) => detail::tests(&mut c, head),
+            RowBody::TestFile(file) => detail::test_file(&mut c, file),
+            RowBody::TestCase(case) => detail::test_case(&mut c, case),
+            RowBody::Group(head) => group::group(&mut c, head),
+            RowBody::Approval(approval) => ask::approval(&mut c, approval),
+            RowBody::Question(question) => ask::question(&mut c, question),
+            RowBody::Plan(plan) => ask::plan(&mut c, plan),
+            RowBody::Memory(memory) => note::memory(&mut c, memory),
+            RowBody::Note(n) => note::note(&mut c, n),
+            RowBody::Setup(setup) => note::setup(&mut c, setup),
+            RowBody::Thinking(head) => note::thinking(&mut c, head),
+        };
+        c.finish(height)
+    }
+}

@@ -7,7 +7,7 @@
 //! uses the system fonts because the new stack shapes with CoreText.
 
 use ev_draw::color::{Paint, Palette, PaletteIndex, Rgba};
-use ev_draw::text::{Shaper, TextStyle};
+use ev_draw::text::{FontId, Shaper, TextStyle};
 use ev_ui::{Theme, slot};
 
 /// Palette slots the window adds to the toolkit's ten.
@@ -34,6 +34,10 @@ pub mod slots {
     pub const LINK: u8 = 25;
     /// The text on the accent fill.
     pub const ON_ACCENT: u8 = 26;
+    /// Added lines of a diff.
+    pub const ADDED: u8 = 27;
+    /// Removed lines of a diff.
+    pub const REMOVED: u8 = 28;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -85,13 +89,15 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 4] {
+fn more(dark: bool) -> [(u8, u32); 6] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
             (slots::SELECTED, 0x312f_2cff),
             (slots::LINK, 0x8ab4_f8ff),
             (slots::ON_ACCENT, 0x1b1a_19ff),
+            (slots::ADDED, 0x86c7_9a29),
+            (slots::REMOVED, 0xee8f_8629),
         ]
     } else {
         [
@@ -99,6 +105,8 @@ fn more(dark: bool) -> [(u8, u32); 4] {
             (slots::SELECTED, 0xe2e0_d9ff),
             (slots::LINK, 0x3567_adff),
             (slots::ON_ACCENT, 0xffff_ffff),
+            (slots::ADDED, 0x2d8a_4e26),
+            (slots::REMOVED, 0xc04a_3e26),
         ]
     }
 }
@@ -200,10 +208,23 @@ pub mod size {
     pub const MEASURE: f32 = 860.0;
 }
 
+/// The fonts the rows pick from. Inline spans mix them.
+#[derive(Copy, Clone)]
+pub struct Fonts {
+    pub regular: FontId,
+    pub bold: FontId,
+    pub italic: FontId,
+    pub bold_italic: FontId,
+    pub mono: FontId,
+    pub mono_bold: FontId,
+}
+
 /// The text styles of the rows and the chrome. `Copy`, so the pool's
 /// painters hold their own.
 #[derive(Copy, Clone)]
 pub struct Styles {
+    /// The fonts behind the styles.
+    pub fonts: Fonts,
     /// Body text.
     pub body: TextStyle,
     /// Emphasized body text.
@@ -242,6 +263,14 @@ impl Styles {
             background: None,
         };
         Styles {
+            fonts: Fonts {
+                regular,
+                bold: semibold,
+                italic: shaper.font("system-ui", 400, true),
+                bold_italic: shaper.font("system-ui", 600, true),
+                mono,
+                mono_bold: shaper.font("ui-monospace", 600, false),
+            },
             body: style(regular, TEXT, TEXT_LINE, slot::TEXT),
             bold: style(semibold, TEXT, TEXT_LINE, slot::TEXT),
             title: style(semibold, 13.0, 18.0, slot::TEXT),

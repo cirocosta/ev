@@ -1,0 +1,72 @@
+//! Small formatters of the numbers a row shows. They write what the
+//! product writes: `0.6s`, `2m 5s`, `2.5k`, `$0.0123`.
+
+/// A duration: `450ms`, `4.2s`, `2m 5s`, `1h 3m`.
+pub fn duration(ms: u64) -> String {
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let secs = ms / 1000;
+    if secs < 10 {
+        return format!("{}.{}s", secs, (ms % 1000) / 100);
+    }
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let (mins, rest) = (secs / 60, secs % 60);
+    if mins < 60 {
+        return format!("{mins}m {rest}s");
+    }
+    format!("{}h {}m", mins / 60, mins % 60)
+}
+
+/// A token count: `51`, `2.5k`, `1.2M`.
+#[allow(clippy::cast_precision_loss)] // a display figure
+pub fn tokens(n: i64) -> String {
+    let n = n.max(0);
+    if n < 1000 {
+        n.to_string()
+    } else if n < 1_000_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
+}
+
+/// A cost in dollars with the precision small costs need.
+pub fn cost(usd: f64) -> String {
+    if usd >= 1.0 {
+        format!("${usd:.2}")
+    } else {
+        format!("${usd:.4}")
+    }
+}
+
+/// `n` and its noun in the right number.
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_like_the_product() {
+        assert_eq!(duration(450), "450ms");
+        assert_eq!(duration(4200), "4.2s");
+        assert_eq!(duration(12_000), "12s");
+        assert_eq!(duration(125_000), "2m 5s");
+        assert_eq!(duration(3_780_000), "1h 3m");
+    }
+
+    #[test]
+    fn tokens_and_costs_are_short() {
+        assert_eq!(tokens(51), "51");
+        assert_eq!(tokens(2500), "2.5k");
+        assert_eq!(tokens(1_250_000), "1.2M");
+        assert_eq!(cost(0.0123), "$0.0123");
+        assert_eq!(cost(3.456), "$3.46");
+        assert_eq!(count(1, "line", "lines"), "1 line");
+    }
+}
