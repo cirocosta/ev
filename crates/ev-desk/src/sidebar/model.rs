@@ -275,6 +275,16 @@ impl SidebarList {
         }
     }
 
+    /// The same list over `rows`, which hold the same sessions in the
+    /// same order.
+    #[must_use]
+    pub fn with_rows(&self, rows: Tree<Shown>) -> Self {
+        Self {
+            rows,
+            ..self.clone()
+        }
+    }
+
     /// Whether a search opens every branch.
     pub fn searching(&self) -> bool {
         self.searching

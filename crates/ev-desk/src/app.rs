@@ -287,6 +287,10 @@ pub struct Desk {
     pub(crate) requests_seen: u64,
     pub(crate) requests_checked: u64,
     pub(crate) dir_checked: u64,
+    /// The generation last examined while the sidebar held its order, and
+    /// the last one its shown rows took in place.
+    dir_held_seen: u64,
+    dir_held_applied: u64,
     pub(crate) texts: Texts,
     pub(crate) actions: Vec<TabAction>,
     pub(crate) tabs_dirty: bool,
@@ -541,6 +545,8 @@ impl Desk {
             requests_seen: 0,
             requests_checked: 0,
             dir_checked: 0,
+            dir_held_seen: 0,
+            dir_held_applied: 0,
             texts: Texts::default(),
             actions: Vec::with_capacity(4),
             tabs_dirty: false,
@@ -840,6 +846,7 @@ impl Desk {
         self.texts = Texts::default();
         self.requests = Arc::new(Requests::default());
         (self.requests_seen, self.requests_checked, self.dir_checked) = (0, 0, 0);
+        (self.dir_held_seen, self.dir_held_applied) = (0, 0);
         // the new directory counts its generations from the start: one
         // that equals the old world's would never be taken
         self.dir_taken = 0;
@@ -932,6 +939,13 @@ impl Desk {
 
     /// The order of the sidebar's rows holds still: the pointer is over it
     /// or it has the keyboard. An empty sidebar has no order to hold.
+    /// The generation of the directory the window last examined while
+    /// the sidebar held its order: a barrier for a test that asserts no
+    /// frame was asked for.
+    pub fn held_directory_seen(&self) -> u64 {
+        self.dir_held_seen
+    }
+
     fn holds_order(&self) -> bool {
         self.sidebar_held && !self.sidebar.is_empty()
     }
@@ -1160,13 +1174,23 @@ impl Desk {
 
     fn directory_wants_frame(&mut self) -> bool {
         let generation = self.wiring.directory().generation();
-        if generation == self.dir_taken
-            || generation == self.dir_checked
-            || (self.holds_order()
-                && !self.hub_rows.waits
-                && self.hub_rows.expand.is_none_or(|at| generation <= at))
-        {
+        if generation == self.dir_taken || generation == self.dir_checked {
             return false;
+        }
+        if self.holds_order()
+            && !self.hub_rows.waits
+            && self.hub_rows.expand.is_none_or(|at| generation <= at)
+        {
+            // the order holds; a row in view whose facts moved still
+            // shows them, and nothing else wakes the window
+            if generation == self.dir_held_seen {
+                return false;
+            }
+            self.dir_held_seen = generation;
+            let next = self.wiring.directory().load();
+            let differs = self.sidebar.held_differs(&next);
+            self.wiring.hub().retire(next);
+            return differs;
         }
         self.dir_checked = generation;
         if self.sidebar_open {
@@ -1250,6 +1274,15 @@ impl Desk {
                 self.wiring.hub().refresh_projects(&machine);
             }
             self.sidebar.apply(next, generation, self.wiring.hub());
+        } else if generation != self.dir_taken
+            && generation != self.dir_held_applied
+            && self.holds_order()
+        {
+            // held: the rows in view take the new facts where they are
+            let next = self.wiring.directory().load();
+            self.dir_held_applied = generation;
+            self.sidebar.hold_apply(&next);
+            self.wiring.hub().retire(next);
         }
     }
 

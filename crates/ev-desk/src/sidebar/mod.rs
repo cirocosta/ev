@@ -17,7 +17,7 @@ pub mod seen;
 
 use std::sync::Arc;
 
-use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey};
+use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey, SidebarBody};
 use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
@@ -282,6 +282,69 @@ impl Sidebar {
             old: range.clone(),
             new: range,
         });
+        self.view
+            .surface_mut()
+            .set_rows(list.clone(), &self.changes);
+        self.list = list;
+    }
+
+    /// The rows around the view, which a held list keeps current.
+    fn near_view(&self) -> std::ops::Range<usize> {
+        let len = self.list.len();
+        let view = self
+            .view
+            .layout()
+            .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
+        view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len)
+    }
+
+    /// The row at `index` with the session's facts from `next`, when
+    /// `next` has newer ones. Only the facts of the row change: its
+    /// place, its depth and what its branch hides are as shown.
+    fn fresher(&self, index: usize, next: &DirectorySnap) -> Option<ev_live::SidebarRow> {
+        let row = self.list.rows().get(index)?;
+        let SidebarBody::Session { summary, .. } = &row.body else {
+            return None;
+        };
+        let newer = next.session(&summary.key)?;
+        if Arc::ptr_eq(newer, summary) || **newer == **summary {
+            return None;
+        }
+        let mut row = row.clone();
+        if let SidebarBody::Session { summary, .. } = &mut row.body {
+            *summary = Arc::clone(newer);
+        }
+        Some(row)
+    }
+
+    /// While the order is held: whether a row near the view has newer
+    /// facts in `next`. A new or gone session is not a difference here:
+    /// it waits for the hold to end.
+    pub fn held_differs(&self, next: &DirectorySnap) -> bool {
+        self.near_view()
+            .any(|index| self.fresher(index, next).is_some())
+    }
+
+    /// While the order is held: takes the facts of `next` for the rows
+    /// near the view, each in its place. The snapshot shown stays the
+    /// one the hold began with, so the rest, and the order, apply when it
+    /// ends. The work is bounded by the rows near the view.
+    pub fn hold_apply(&mut self, next: &DirectorySnap) {
+        let mut rows = self.list.rows().clone();
+        self.changes.clear();
+        for index in self.near_view() {
+            if let Some(row) = self.fresher(index, next) {
+                rows.set(index, row);
+                self.changes.push(Change {
+                    old: index..index + 1,
+                    new: index..index + 1,
+                });
+            }
+        }
+        if self.changes.is_empty() {
+            return;
+        }
+        let list = self.list.with_rows(rows);
         self.view
             .surface_mut()
             .set_rows(list.clone(), &self.changes);

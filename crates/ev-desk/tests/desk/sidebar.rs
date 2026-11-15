@@ -571,3 +571,93 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.center_of("Open").is_none());
 }
+
+fn upsert(later: &Arc<Mutex<Vec<DirectoryUpdate>>>, session: Summary) {
+    later
+        .lock()
+        .expect("later")
+        .push(DirectoryUpdate::Changes(vec![
+            ev_live::SummaryChange::Upsert(session),
+        ]));
+}
+
+fn held_rig() -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "b", SessionStatus::Idle, JUNE),
+            summary("alpha", "c", SessionStatus::Idle, JUNE - 1000),
+        ],
+    )]);
+    pointer(&mut rig, 120.0, 300.0);
+    (rig, later)
+}
+
+fn order(rig: &mut Rig) -> Vec<String> {
+    let side = rig.desk().sidebar();
+    (0..side.len())
+        .filter_map(|at| side.row(at))
+        .map(|row| row.summary.key.id.to_string())
+        .collect()
+}
+
+#[test]
+fn a_held_sidebar_shows_a_rows_new_status_in_its_place_and_releases_the_order() {
+    let (mut rig, later) = held_rig();
+    // "c" starts running, which sorts it first once the hold ends
+    upsert(
+        &later,
+        summary("alpha", "c", SessionStatus::Running, SEPTEMBER + 1),
+    );
+    rig.settle("the row shows Working where it was", |desk| {
+        desk.sidebar()
+            .row(2)
+            .is_some_and(|r| r.mark() == Mark::Working)
+    });
+    assert_eq!(order(&mut rig), ["a", "b", "c"], "the order held");
+    // the pointer leaves: the order is the directory's
+    pointer(&mut rig, 900.0, 300.0);
+    rig.settle("the order follows", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| &*r.summary.key.id == "c")
+    });
+}
+
+#[test]
+fn a_held_sidebar_keeps_new_rows_waiting_until_the_hold_ends() {
+    let (mut rig, later) = held_rig();
+    upsert(
+        &later,
+        summary("alpha", "c", SessionStatus::Running, SEPTEMBER + 1),
+    );
+    upsert(&later, summary("alpha", "d", SessionStatus::Idle, JUNE));
+    // "c" shows its change: the directory with "d" was consumed by then
+    rig.settle("c updated", |desk| {
+        desk.sidebar()
+            .row(2)
+            .is_some_and(|r| r.mark() == Mark::Working)
+            && desk.held_directory_seen() >= desk.hub().directory().generation()
+    });
+    assert_eq!(order(&mut rig), ["a", "b", "c"], "no new row while held");
+    pointer(&mut rig, 900.0, 300.0);
+    rig.settle("the new row arrives", |desk| desk.sidebar().len() == 4);
+}
+
+#[test]
+fn a_held_sidebar_asks_for_no_frame_when_a_shown_row_did_not_change() {
+    let (mut rig, later) = held_rig();
+    rig.pump();
+    let moved = rig.desk().sidebar().snapshot().generation;
+    // the same facts again: a new snapshot, nothing to show
+    upsert(&later, summary("alpha", "b", SessionStatus::Idle, JUNE));
+    rig.settle("the directory moved on and was examined", |desk| {
+        let generation = desk.hub().directory().generation();
+        generation > moved && desk.held_directory_seen() >= generation
+    });
+    let frames = rig.frames();
+    rig.pump();
+    assert_eq!(rig.frames(), frames, "nothing asked for a frame");
+    assert_eq!(order(&mut rig), ["a", "b", "c"]);
+}
