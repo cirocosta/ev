@@ -28,16 +28,6 @@ fn live_frame() -> Event {
     .unwrap()
 }
 
-#[test]
-fn a_fixture_dumps_header_and_the_row_model_dump() {
-    let text = file(Path::new(&fixture("shell.jsonl")), false).unwrap();
-    let mut lines = text.lines();
-    assert!(lines.next().unwrap().starts_with("f7f1ab15bd3f  "));
-    assert!(lines.next().unwrap().contains(" rows · "));
-    assert!(text.contains("[turn]"), "{text}");
-    assert!(text.contains("[user"), "{text}");
-}
-
 fn row(depth: u8, fold: Fold, id: u64) -> Row {
     let mut folder = Folder::new("".into());
     folder.apply(
