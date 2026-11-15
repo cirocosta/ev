@@ -65,6 +65,16 @@ pub(super) fn update(view: &EvView, shared: &WindowShared, input: Option<TextInp
     }
 }
 
+/// Drops the marked text and the input method's copy of it, with no
+/// event, whether or not the input method stays on.
+pub(super) fn end_composition(view: &EvView, shared: &WindowShared) {
+    if shared.marked.borrow_mut().take().is_some()
+        && let Some(context) = view.inputContext()
+    {
+        context.discardMarkedText();
+    }
+}
+
 /// `AppKit` modifier flags as the handler's.
 pub(super) fn modifiers(flags: NSEventModifierFlags) -> Modifiers {
     let mut out = Modifiers::NONE;

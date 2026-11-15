@@ -356,6 +356,10 @@ impl Window for MacWindow {
         super::input::update(&self.view, &self.shared, input);
     }
 
+    fn end_composition(&mut self) {
+        super::input::end_composition(&self.view, &self.shared);
+    }
+
     fn is_focused(&self) -> bool {
         self.window.isKeyWindow()
     }

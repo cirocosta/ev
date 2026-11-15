@@ -125,6 +125,13 @@ pub trait Window {
     /// through it, so dead keys and composition work, and `AppKit` reads the
     /// caret rectangle from here between frames.
     fn set_text_input(&mut self, input: Option<TextInput>);
+    /// Ends the composition in progress now, if any, and tells the input
+    /// method to drop its marked text, without any event: the application
+    /// has already taken the marked text as typed. Call it before
+    /// `set_text_input` hands the input method to another owner, so that
+    /// the old owner's composition does not carry into the new one; the
+    /// host only drops it by itself when the input method goes off.
+    fn end_composition(&mut self);
     /// Whether the window is the key window.
     fn is_focused(&self) -> bool;
     /// False when the window is fully occluded or minimized.

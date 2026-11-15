@@ -421,6 +421,13 @@ fn window_state_is_observable() {
         .expect("open")
         .set_text_input(None);
     assert_eq!(script.window(id).expect("open").text_input(), None);
+    script
+        .host_mut()
+        .window(id)
+        .expect("open")
+        .end_composition();
+    let w = script.window(id).expect("open");
+    assert_eq!((w.text_input_updates(), w.composition_ends()), (2, 1));
 
     script.host_mut().window(id).expect("open").minimize();
     assert!(!script.window(id).expect("open").is_visible());

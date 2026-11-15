@@ -247,6 +247,9 @@ pub struct Driver<A: App, P: Presenter> {
     stats: FrameStats,
     cursor: Option<Cursor>,
     text_input: Option<ev_host::TextInput>,
+    /// The node that owns the host's text input: the one whose
+    /// description the host holds.
+    text_owner: Option<Id>,
     /// When the host timer for `request_frame_at` fires, if armed.
     timer: Option<Time>,
     input_nanos: u64,
@@ -287,6 +290,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             stats: FrameStats::default(),
             cursor: None,
             text_input: None,
+            text_owner: None,
             timer: None,
             input_nanos: 0,
             oldest_input: None,
@@ -751,12 +755,34 @@ impl<A: App, P: Presenter> Driver<A, P> {
         // a node that says its description did not change leaves the host's
         // copy alone: nothing is built or compared
         let unchanged = wanted.is_none() && kept.is_some() && kept == focus;
-        if !(unchanged && self.text_input.is_some()) && wanted != self.text_input {
+        let owner = if wanted.is_some() {
+            focus
+        } else if unchanged && self.text_input.is_some() {
+            self.text_owner
+        } else {
+            None
+        };
+        // another node (or none) owns the input method now: whatever the
+        // old owner was composing is over. Its field took the marked text
+        // as typed when it lost focus (the commit policy of `AppKit`), so
+        // the host drops its own copy before the new owner describes
+        // itself; equal descriptions of two nodes do not skip the update
+        let handover = owner != self.text_owner;
+        if handover
+            && self.text_input.is_some()
+            && let Some(w) = self.window.and_then(|id| host.window(id))
+        {
+            w.end_composition();
+        }
+        if !(unchanged && self.text_input.is_some() && !handover)
+            && (wanted != self.text_input || handover)
+        {
             if let Some(w) = self.window.and_then(|id| host.window(id)) {
                 w.set_text_input(wanted.clone());
             }
             self.text_input = wanted;
         }
+        self.text_owner = owner;
         if again {
             self.want(host);
         }
