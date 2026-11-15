@@ -1401,7 +1401,16 @@ impl App for Desk {
                 }
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),
-            Event::CloseRequested => self.shutdown(),
+            Event::CloseRequested => {
+                // the close button asks what a quit asks; `handled` keeps
+                // the window open, as the driver defines it
+                if self.quit_blocked() {
+                    cx.handled();
+                    cx.request_frame();
+                } else {
+                    self.shutdown();
+                }
+            }
             _ => {}
         }
         // what a key asked of the host (minimize) goes out now

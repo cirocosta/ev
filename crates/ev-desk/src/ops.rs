@@ -495,13 +495,23 @@ impl Desk {
     pub(crate) fn quit(&mut self) {
         // as the old viewer: unsaved file edits refuse the quit, and the
         // reader saves or discards them first (nothing keeps a copy)
-        if let Some(serial) = self.file_tabs.first_blocking() {
-            self.show_file(serial);
-            self.notify(QUIT_BLOCKED.to_owned());
+        if self.quit_blocked() {
             return;
         }
         self.shutdown();
         self.quit_requested = true;
+    }
+
+    /// Whether unsaved file edits stop the window from ending: it shows
+    /// the first such file and says why. A quit and the window's close
+    /// button ask the same question.
+    pub(crate) fn quit_blocked(&mut self) -> bool {
+        let Some(serial) = self.file_tabs.first_blocking() else {
+            return false;
+        };
+        self.show_file(serial);
+        self.notify(QUIT_BLOCKED.to_owned());
+        true
     }
 
     /// Writes the records and releases the instance: before the process
