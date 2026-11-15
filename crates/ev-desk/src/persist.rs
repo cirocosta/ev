@@ -17,7 +17,6 @@
 //! (terminals, files) that column had.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::thread::JoinHandle;
@@ -543,11 +542,6 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
     }
-}
-
-/// Where the records of a state directory are.
-pub fn records_in(state: impl Into<PathBuf>) -> Records {
-    Records::new(state)
 }
 
 #[cfg(test)]

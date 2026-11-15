@@ -223,11 +223,6 @@ impl Tree {
         }
     }
 
-    /// Whether a listing of `path` was asked for.
-    pub fn was_asked(&self, path: &str) -> bool {
-        self.asked.contains_key(path)
-    }
-
     /// The folders that show: the root and the open ones. A Refresh asks
     /// for them again, keeping what is on screen until they answer.
     pub fn visible(&self) -> Vec<String> {
