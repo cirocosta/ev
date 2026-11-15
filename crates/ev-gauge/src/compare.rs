@@ -12,6 +12,9 @@ const MAX_FACTOR: u64 = 2;
 /// ... and this much over it, needs at least this many samples to count.
 const MAX_FLOOR_NS: u64 = 1_000_000;
 const MAX_MIN_SAMPLES: u64 = 20;
+/// A pooled p99 over this many times the budget is a recurring hitch
+/// the p95 does not show.
+const TAIL_FACTOR: u64 = 4;
 /// Allocation growth beyond this percent ...
 const ALLOCS_PERCENT: u64 = 1;
 /// ... and this many allocations, unless the baseline median is zero.
@@ -39,6 +42,8 @@ pub(crate) struct Env {
 pub(crate) enum Finding {
     Slower,
     Max,
+    /// The p99 of every timed round is over [`TAIL_FACTOR`] times the budget.
+    Tail,
     OverBudget,
     Allocs,
     /// An allocation in a case declared allocation-free.
@@ -51,6 +56,7 @@ impl Finding {
         match self {
             Self::Slower => "SLOWER",
             Self::Max => "MAX",
+            Self::Tail => "TAIL",
             Self::OverBudget => "OVER BUDGET",
             Self::Allocs | Self::ZeroAlloc => "ALLOCS",
             Self::Instr => "INSTR",
@@ -60,6 +66,7 @@ impl Finding {
     fn warning_word(self) -> &'static str {
         match self {
             Self::Slower => "warn:slower",
+            Self::Tail => "warn:tail",
             _ => "warn:max",
         }
     }
@@ -135,6 +142,10 @@ pub(crate) fn compare(
         {
             timing.push(Finding::Max);
         }
+    }
+    // the budget is for p95; the tail may be 4 times it.
+    if stats.samples >= MAX_MIN_SAMPLES && stats.p99_ns > budget_ns.saturating_mul(TAIL_FACTOR) {
+        timing.push(Finding::Tail);
     }
     if stats.p95_ns > budget_ns {
         out.failures.push(Finding::OverBudget);
@@ -253,6 +264,31 @@ mod tests {
             )
             .failed()
         );
+    }
+
+    #[test]
+    fn a_tail_over_four_budgets_fails_as_tail_and_only_warns_under_load() {
+        let tail = |s: &mut Stats| s.p99_ns = 4_000_001;
+        let over = |env| {
+            let mut now = stats();
+            tail(&mut now);
+            compare(&now, None, 1_000_000, Declared::default(), env)
+        };
+        let out = over(CALM);
+        assert_eq!(out.word(), "TAIL");
+        assert!(out.failed());
+        let mut busy = CALM;
+        busy.loaded = true;
+        let out = over(busy);
+        assert!(!out.failed());
+        assert_eq!(out.word(), "warn:tail");
+        // exactly four budgets passes; so does a tail with few samples.
+        let mut now = stats();
+        now.p99_ns = 4_000_000;
+        assert!(!compare(&now, None, 1_000_000, Declared::default(), CALM).failed());
+        now.p99_ns = 9_000_000;
+        now.samples = 19;
+        assert!(!compare(&now, None, 1_000_000, Declared::default(), CALM).failed());
     }
 
     #[test]

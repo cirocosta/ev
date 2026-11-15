@@ -23,12 +23,16 @@ pub struct Sample {
     pub instructions: u64,
 }
 
-/// Statistics of one case: p50, p95 and p99 from its best round; the
-/// max, the frame counts and the counts over every timed round.
+/// Statistics of one case. p50 and p95 come from its best round: they
+/// are the noise-resistant values the gate compares. The tail comes from
+/// every timed round, so a clean round cannot hide a recurring hitch:
+/// p99, max and the frame counts. Throughput-like notes stay with the
+/// best round.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Stats {
     pub p50_ns: u64,
     pub p95_ns: u64,
+    /// The 99th percentile of every sample of every timed round.
     pub p99_ns: u64,
     /// The slowest sample of any timed round.
     pub max_ns: u64,
@@ -95,10 +99,12 @@ fn timing(samples: &[Sample]) -> Stats {
     }
 }
 
-/// Stats of a case: p50, p95 and p99 from the round with the lowest p95
-/// (the first on a tie); max, frame counts and allocation extremes over
-/// every round, so a hitch in a discarded round still shows. Counts
-/// are medians over every sample of every round.
+/// Stats of a case: p50 and p95 from the round with the lowest p95 (the
+/// first on a tie), and its notes. The tail is not the best round's: p99,
+/// max, the frame counts and the allocation extremes span every timed
+/// round, so a hitch in a discarded round still shows (a clean round
+/// must not hide a recurring one from the gate). Allocation counts are
+/// medians over every sample of every round.
 /// `None` when no round recorded a sample.
 pub(crate) fn summarize(rounds: &[Round]) -> Option<Stats> {
     let best = rounds
@@ -114,7 +120,10 @@ pub(crate) fn summarize(rounds: &[Round]) -> Option<Stats> {
         })?;
     let (mut stats, round) = best;
     let all = || rounds.iter().flat_map(|r| &r.samples);
-    stats.max_ns = all().map(|s| s.nanos).max().unwrap_or(0);
+    let mut pooled: Vec<u64> = all().map(|s| s.nanos).collect();
+    pooled.sort_unstable();
+    stats.p99_ns = percentile(&pooled, 99);
+    stats.max_ns = pooled.last().copied().unwrap_or(0);
     stats.over_8ms = all().filter(|s| s.nanos > FRAME_120_NS).count() as u64;
     stats.over_16ms = all().filter(|s| s.nanos > FRAME_60_NS).count() as u64;
     stats.allocs = median(all().map(|s| s.allocs).collect());
@@ -187,6 +196,27 @@ mod tests {
         assert_eq!(stats.max_ns, 20_000_000);
         assert_eq!(stats.over_8ms, 2);
         assert_eq!(stats.over_16ms, 1);
+    }
+
+    #[test]
+    fn the_tail_spans_all_rounds_and_the_best_round_keeps_p50_and_p95() {
+        // 200 samples a round. The hitch round has 6 samples of 30 ms (3%
+        // of its samples, 1.5% of the pool), so the pool's p99 is a hitch;
+        // the clean round has the lowest p95.
+        let mut hitchy = vec![1_000_000; 194];
+        hitchy.extend([30_000_000; 6]);
+        let mut clean = vec![900_000; 199];
+        clean.push(1_100_000);
+        // the hitch round goes first and is discarded as not the best.
+        let stats = summarize(&[round(&hitchy), round(&clean)]).unwrap();
+        assert_eq!(stats.p50_ns, 900_000, "p50 from the best round");
+        assert_eq!(stats.p95_ns, 900_000, "p95 from the best round");
+        assert_eq!(stats.samples, 200);
+        assert_eq!(stats.max_ns, 30_000_000, "max from every round");
+        assert_eq!(stats.p99_ns, 30_000_000, "p99 from every round");
+        // the best round alone would say otherwise.
+        assert_eq!(timing(&round(&clean).samples).p99_ns, 900_000);
+        assert_eq!(stats.over_16ms, 6);
     }
 
     #[test]
