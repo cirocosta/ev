@@ -30,11 +30,16 @@ pub(super) fn set_text(text: &str) {
     });
 }
 
-/// The pasteboard's image as encoded bytes: PNG, else TIFF (what a
-/// screenshot copied to the clipboard offers, and what most apps put
-/// there). Nothing is decoded here.
+/// The general pasteboard's image as encoded bytes: see [`image_of`].
 pub(super) fn image() -> Option<Vec<u8>> {
-    let board = NSPasteboard::generalPasteboard();
+    image_of(&NSPasteboard::generalPasteboard())
+}
+
+/// A pasteboard's image as encoded bytes: PNG, else TIFF (what a
+/// screenshot copied to the clipboard offers, and what most apps put
+/// there). Nothing is decoded here. Takes the board so a test can read a
+/// private one and never touch the user's clipboard.
+fn image_of(board: &NSPasteboard) -> Option<Vec<u8>> {
     // SAFETY: reads constants that AppKit defines and never changes.
     let kinds = unsafe { [NSPasteboardTypePNG, NSPasteboardTypeTIFF] };
     try_appkit("pasteboard image read", || {
@@ -44,4 +49,73 @@ pub(super) fn image() -> Option<Vec<u8>> {
             .map(|data| data.to_vec())
     })
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSData;
+
+    use super::*;
+
+    /// A pasteboard of this test alone, released on drop: the general
+    /// one is the user's clipboard and no test touches it.
+    struct Private(Retained<NSPasteboard>);
+
+    impl Private {
+        fn new() -> Self {
+            Self(NSPasteboard::pasteboardWithUniqueName())
+        }
+
+        fn put(&self, kind: &objc2_app_kit::NSPasteboardType, bytes: &[u8]) {
+            assert!(
+                self.0
+                    .setData_forType(Some(&NSData::with_bytes(bytes)), kind)
+            );
+        }
+    }
+
+    impl Drop for Private {
+        fn drop(&mut self) {
+            // SAFETY: `releaseGlobally` takes no arguments and returns
+            // nothing; the board is ours and nothing uses it afterwards.
+            // The generated bindings leave it out (deprecated).
+            unsafe { objc2::msg_send![&*self.0, releaseGlobally] }
+        }
+    }
+
+    #[test]
+    fn a_png_on_a_private_pasteboard_reads_back_as_it_is() {
+        let board = Private::new();
+        board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
+        assert_eq!(image_of(&board.0).as_deref(), Some(&b"png bytes"[..]));
+    }
+
+    #[test]
+    fn a_tiff_alone_reads_back_as_it_is() {
+        let board = Private::new();
+        board.put(unsafe { NSPasteboardTypeTIFF }, b"tiff bytes");
+        assert_eq!(image_of(&board.0).as_deref(), Some(&b"tiff bytes"[..]));
+    }
+
+    #[test]
+    fn the_png_wins_when_both_are_there() {
+        let board = Private::new();
+        board.put(unsafe { NSPasteboardTypeTIFF }, b"tiff bytes");
+        board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
+        assert_eq!(image_of(&board.0).as_deref(), Some(&b"png bytes"[..]));
+    }
+
+    #[test]
+    fn text_alone_is_no_image() {
+        let board = Private::new();
+        assert!(
+            board
+                .0
+                .setString_forType(&NSString::from_str("words"), unsafe {
+                    NSPasteboardTypeString
+                })
+        );
+        assert_eq!(image_of(&board.0), None);
+    }
 }
