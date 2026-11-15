@@ -309,3 +309,55 @@ struct Frames;
 impl ev_ui::FrameRequest for Frames {
     fn request_frame(&mut self) {}
 }
+
+#[test]
+fn a_replay_waiting_for_more_rows_diffs_once_per_publish() {
+    use ev_live::session::diffs_here;
+    // the tab opens with the replay, which publishes many rows at a time
+    let params = ev_live::Params {
+        replay_events: 60_000,
+        ..calm()
+    };
+    let mut rig = Rig::new_paused(params, 1);
+    let (mut waits, mut repeated) = (0u32, 0u64);
+    let mut waited = None;
+    let started = std::time::Instant::now();
+    while !(caught_up(rig.desk())
+        && rig
+            .desk()
+            .feed()
+            .is_some_and(|f| matches!(f.snapshot().status, Status::Live)))
+    {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "the replay ends"
+        );
+        let look = |rig: &mut Rig| {
+            let feed = rig.desk().feed().expect("a tab");
+            (feed.slot().generation(), feed.stale(), feed.catching())
+        };
+        let (before, _, catching) = look(&mut rig);
+        let diffs = diffs_here();
+        // one frame, which takes no wake: what it diffs is its own choice
+        rig.send(ev_host::Event::Visibility(true));
+        rig.pool.run_pending(usize::MAX);
+        rig.script.frame(rig.window);
+        let diffs = diffs_here() - diffs;
+        let (after, newer, catching_after) = look(&mut rig);
+        if before == after && newer && !catching && !catching_after {
+            // the frame judged this generation and left it waiting
+            if waited == Some(before) {
+                repeated += diffs;
+            }
+            waited = Some(before);
+            waits += 1;
+        }
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(waits > 0, "the replay never waited for more rows");
+    assert_eq!(
+        repeated, 0,
+        "a frame diffed again a generation it had judged"
+    );
+}

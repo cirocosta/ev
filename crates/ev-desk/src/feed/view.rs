@@ -139,6 +139,9 @@ pub struct FeedTab {
     /// A build failed: the next snapshot is taken here, whatever it
     /// changes.
     inline_once: bool,
+    /// The generation the replay's rule left waiting for more rows: sync
+    /// does nothing more until the slot moves past it.
+    waited: Option<u64>,
     /// A test's hold on the catch-up builds.
     #[cfg(feature = "probe")]
     gate: Option<catch_up::CatchGate>,
@@ -251,6 +254,7 @@ impl FeedTab {
             search: None,
             catch: None,
             inline_once: false,
+            waited: None,
             #[cfg(feature = "probe")]
             gate: None,
             prepare,
@@ -372,7 +376,10 @@ impl FeedTab {
         if let Some(changed) = self.take_catch_up(hub, cx) {
             return changed;
         }
-        if self.slot.generation() == self.seen {
+        let newest = self.slot.generation();
+        // a generation already judged to wait for more rows: nothing to
+        // do until the slot moves on (no load, no diff)
+        if newest == self.seen || self.waited == Some(newest) {
             return false;
         }
         let (next, generation) = self.slot.load_with_generation();
@@ -412,6 +419,7 @@ impl FeedTab {
             // are as many as the rows shown, so the builds double in size
             // and a replay of n rows costs it about 2n rows in all
             let wait = !settled(&next) && size < self.list.rows().len();
+            self.waited = wait.then_some(generation);
             if wait || self.start_catch_up(&next, generation, &list) {
                 // the rows shown stay those of the snapshot shown until
                 // the worker's are in

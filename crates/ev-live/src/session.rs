@@ -254,6 +254,19 @@ pub struct SessionSnap {
     pub full: bool,
 }
 
+#[cfg(feature = "probe")]
+thread_local! {
+    static DIFFS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the calling thread asked a snapshot for its changes
+/// since another ([`SessionSnap::changes_since`], a tree diff unless the
+/// publisher recorded them). A test reads it on the window's thread.
+#[cfg(feature = "probe")]
+pub fn diffs_here() -> u64 {
+    DIFFS_HERE.with(std::cell::Cell::get)
+}
+
 impl SessionSnap {
     /// Puts into `out` the regions that turn `old_rows`, the rows of the
     /// snapshot the reader last applied (generation `seen_generation`),
@@ -267,6 +280,8 @@ impl SessionSnap {
             out.clear();
             return;
         }
+        #[cfg(feature = "probe")]
+        DIFFS_HERE.with(|count| count.set(count.get() + 1));
         let recorded =
             (!self.full && seen_generation == self.prev_generation).then_some(&*self.changes);
         self.rows.changes_from(old_rows, recorded, Row::same, out);
