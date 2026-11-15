@@ -45,6 +45,8 @@ data.
 ```mermaid
 flowchart TD
     D["ev-desk (application)"] --> U["ev-ui (toolkit)"]
+    D --> E["ev-edit (editor, preview)"]
+    E --> U
     D --> L["ev-live (data plane)"]
     U --> H["ev-host (OS windows and input)"]
     U --> R["ev-draw (text, chunks, renderer)"]
@@ -59,6 +61,7 @@ flowchart TD
 | `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
 | `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
+| `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
 | `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | all of the above, `ev-mermaid`, `ev-visuals` |
 

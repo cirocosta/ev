@@ -33,3 +33,5 @@ check_crate ev-host host 'ev-host|ev-gauge'
 check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
 check_crate ev-desk desk 'ev-desk|ev-ui|ev-draw|ev-host|ev-live|ev-gauge|ev-client|ev-protocol|ev-mermaid|ev-visuals'
+# ev-edit: the buffer, highlighting, and the editor and preview widgets, built on the toolkit.
+check_crate ev-edit edit 'ev-edit|ev-ui|ev-draw|ev-host|ev-gauge'
