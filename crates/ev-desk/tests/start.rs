@@ -169,10 +169,11 @@ fn a_refusal_shows_its_words_and_a_retry_asks_again_under_the_same_id() {
         .push_back("the disk is full".into());
     rig.type_text("hello");
     rig.enter(false);
-    rig.settle("the refusal shows", |desk| {
-        desk.start_page() == Some("starting")
+    rig.settle("the refusal is the page's state", |desk| {
+        desk.start_failure() == Some("Could not start the session: the disk is full")
     });
-    rig.settle("the words are on the page", |_| true);
+    // the frame that took the refusal drew its words
+    rig.pump();
     assert!(
         rig.center_of("Could not start the session: the disk is full")
             .is_some()

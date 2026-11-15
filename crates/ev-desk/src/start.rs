@@ -121,6 +121,12 @@ impl Desk {
         })
     }
 
+    /// Why the server did not start the session the page waits for, when
+    /// it refused.
+    pub fn start_failure(&self) -> Option<&str> {
+        self.start.as_ref()?.prep.as_ref()?.failed.as_deref()
+    }
+
     /// "Start without a project" on the card: a General session on the
     /// default machine, at once.
     pub(crate) fn start_general(&mut self) {
