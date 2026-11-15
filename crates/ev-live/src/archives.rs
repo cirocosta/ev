@@ -186,6 +186,46 @@ fn collect(dir: &DirectorySnap) -> Vec<ArchiveRecord> {
     records
 }
 
+/// What the archived part of `dir` is, as one number and a count: the
+/// identities of the summaries that are records, and which machines are
+/// offline. A summary is a new allocation when it changes, and the
+/// builder holds the ones it listed, so an address that matches is the
+/// same summary. It reads the rows once and builds and clones nothing:
+/// the scan is what a tick of a live session costs, not a list that is
+/// collected and sorted to be found equal.
+fn fingerprint(dir: &DirectorySnap, closed_above: &mut Vec<bool>) -> (u64, usize) {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut count = 0;
+    let mut mix = |value: u64| {
+        hash = (hash ^ value).wrapping_mul(0x0100_0000_01b3);
+    };
+    for machine in dir.machines.iter() {
+        if matches!(machine.status, MachineStatus::Lost(_)) {
+            mix(Arc::as_ptr(&machine.name).cast::<u8>() as usize as u64);
+        }
+    }
+    closed_above.clear();
+    for summary in &dir.rows {
+        closed_above.truncate(usize::from(summary.depth));
+        let inherited = closed_above.last().copied().unwrap_or(false);
+        let closed = summary.status == SessionStatus::Closed;
+        closed_above.push(inherited || closed);
+        if closed || inherited || is_reviewed(summary) {
+            count += 1;
+            mix(Arc::as_ptr(summary) as usize as u64);
+        }
+    }
+    (hash, count)
+}
+
+fn is_reviewed(summary: &Summary) -> bool {
+    summary
+        .extra
+        .as_ref()
+        .and_then(|e| e.archive.as_ref())
+        .is_some_and(|a| a.reviewed)
+}
+
 /// The region between the rows that two lists share at their ends.
 fn region(
     old: &[ArchiveRecord],
@@ -265,6 +305,13 @@ pub(crate) struct Builder {
     taken: Option<u64>,
     shown: Option<Arc<str>>,
     built: u64,
+    /// What the records of the list were when it was built: a directory
+    /// that reads the same builds nothing.
+    print: Option<(u64, usize)>,
+    scratch: Vec<bool>,
+    /// How many lists this builder collected: a test proves a quiet
+    /// directory collects none.
+    pub(crate) lists: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Builder {
@@ -282,14 +329,18 @@ impl Builder {
     ) -> Option<ArchiveSnap> {
         let mut changed = false;
         if self.taken != Some(generation) {
-            let next = collect(dir);
-            #[cfg(feature = "probe")]
-            LISTS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.taken = Some(generation);
-            if region(&self.all, &next).is_some() {
-                self.all = next;
-                self.haystacks = None;
-                changed = true;
+            let print = fingerprint(dir, &mut self.scratch);
+            if self.print != Some(print) {
+                let next = collect(dir);
+                self.lists
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.print = Some(print);
+                if region(&self.all, &next).is_some() {
+                    self.all = next;
+                    self.haystacks = None;
+                    changed = true;
+                }
             }
         }
         if !changed && self.shown.as_ref() == Some(query) {
@@ -313,6 +364,7 @@ impl Builder {
             self.all = Vec::new();
             self.haystacks = None;
             self.shown = None;
+            self.print = None;
         }
         held
     }
@@ -325,8 +377,12 @@ pub(crate) async fn run(
     mut control: watch::Receiver<Control>,
     cancel: CancellationToken,
     interval: Duration,
+    lists: Arc<std::sync::atomic::AtomicU64>,
 ) {
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        lists,
+        ..Builder::default()
+    };
     loop {
         let wanted = control.borrow_and_update().clone();
         let mut generation = 0;

@@ -328,6 +328,8 @@ struct Inner {
     archive_control: tokio::sync::watch::Sender<crate::archives::Control>,
     /// Set when the first opening of the library starts its task.
     archive_task: std::sync::Once,
+    /// How many archive lists the task collected.
+    archive_lists: Arc<std::sync::atomic::AtomicU64>,
     /// Where the follows of notifications send what their servers
     /// stream: the task that folds it starts with the first follow.
     notice_messages: std::sync::OnceLock<UnboundedSender<crate::notifications::Msg>>,
@@ -396,6 +398,7 @@ impl Hub {
             archives: Slot::new(Arc::default(), &wakes),
             archive_control,
             archive_task: std::sync::Once::new(),
+            archive_lists: Arc::default(),
             notice_messages: std::sync::OnceLock::new(),
             notes,
             next_request: AtomicU64::new(0),
@@ -484,6 +487,7 @@ impl Hub {
                     self.inner.archive_control.subscribe(),
                     self.inner.cancel.clone(),
                     self.inner.config.publish_interval,
+                    Arc::clone(&self.inner.archive_lists),
                 );
                 self.inner.tasks.spawn_on(task, &self.inner.handle);
             });
@@ -499,6 +503,16 @@ impl Hub {
             }
             changed
         });
+    }
+
+    /// How many archive lists the library's task collected (a test that
+    /// proves a directory that moved without changing a record collects
+    /// none).
+    #[cfg(feature = "probe")]
+    pub fn archive_lists_built(&self) -> u64 {
+        self.inner
+            .archive_lists
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Archives `key` with the subagents under it that are not archived

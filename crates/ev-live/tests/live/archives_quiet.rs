@@ -125,6 +125,12 @@ fn a_live_session_that_ticks_builds_no_archive_snapshot() {
             hub.wakes().take();
         }
     }
+    // nothing was built either: the ticks collected no list at all
+    assert_eq!(
+        hub.archive_lists_built(),
+        1,
+        "only the first list was collected, not one per tick"
+    );
     // an archived record arrives: its snapshot is the next one built
     at.store(100, std::sync::atomic::Ordering::SeqCst);
     step.notify_one();
@@ -133,5 +139,10 @@ fn a_live_session_that_ticks_builds_no_archive_snapshot() {
         slot.load().built,
         first + 1,
         "the ticks of a live session built no snapshot"
+    );
+    assert_eq!(
+        hub.archive_lists_built(),
+        2,
+        "and the late record, one more"
     );
 }

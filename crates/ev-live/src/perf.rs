@@ -42,8 +42,10 @@ pub const CASES: &[Case] = &[
     Case::new("live.replay.long_turn", 2_000_000, stream::replay_long_turn),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),
-    // report-only until a number says what to promise (see the case)
-    Case::new("live.archives.tick_10k", 1_000_000, archives_tick_10k),
+    // measured 62 to 67 us p50 before the fingerprint, 24 us and no
+    // allocation after, on a loaded host: the budget is about eight times
+    // the p95 seen
+    Case::new("live.archives.tick_10k", 200, archives_tick_10k).zero_alloc(),
     Case::new("live.directory.filter_50k", 20_000, directory_filter_50k),
     Case::new(
         "live.directory.remove_parents",
