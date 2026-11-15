@@ -74,9 +74,13 @@ pub enum Icon {
     Loader,
     /// Copies a message.
     Copy,
+    /// The composer's "Draw a canvas".
+    Pencil,
+    /// The composer's Send.
+    ArrowUp,
 }
 
-const SOURCES: [(Icon, &str); 26] = [
+const SOURCES: [(Icon, &str); 28] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -130,6 +134,8 @@ const SOURCES: [(Icon, &str); 26] = [
     ),
     (Icon::Loader, include_str!("../assets/icons/loader.svg")),
     (Icon::Copy, include_str!("../assets/icons/copy.svg")),
+    (Icon::Pencil, include_str!("../assets/icons/pencil.svg")),
+    (Icon::ArrowUp, include_str!("../assets/icons/arrow-up.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

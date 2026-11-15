@@ -344,7 +344,7 @@ fn the_take_control_button_claims_on_the_first_click_and_stop_claims_too() {
     rig.settle("accepted", |desk| {
         desk.feed().is_some_and(|f| f.composer.field.is_empty())
     });
-    rig.click_label("Stop");
+    rig.click_label("Take control and stop");
     settle_sent(&mut rig, &bus, 4);
     assert_eq!(bus.sent()[2], Command::Claim);
     assert!(matches!(bus.sent()[3], Command::Interrupt { .. }));
@@ -876,4 +876,40 @@ fn a_failed_configure_does_not_submit_and_keeps_the_draft_and_the_pick() {
     rig.enter(false);
     settle_sent(&mut rig, &bus, 3);
     assert!(matches!(bus.sent()[2], Command::Submit { .. }));
+}
+
+#[test]
+fn stop_sits_left_of_send_and_send_stays_while_a_turn_runs() {
+    let (rig, _bus) = Rig::with_bus(&head("idle", 4));
+    let stop = rig.center_of("Stop").expect("Stop");
+    let send = rig.center_of("Send").expect("Send stays beside Stop");
+    assert!(stop.x < send.x, "Stop {stop:?} is left of Send {send:?}");
+    assert!((stop.y - send.y).abs() < 2.0, "on one row");
+    // with no turn there is no Stop, and Send is where it was
+    let (calm, _bus) = Rig::with_bus(&calm_session());
+    assert!(calm.center_of("Stop").is_none());
+    assert!(calm.center_of("Send").is_some());
+}
+
+#[test]
+fn the_send_button_is_off_without_text_and_sends_with_it() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    // empty: a click on Send asks nothing
+    rig.click_label("Send");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(bus.sent(), []);
+    rig.cmd('l', code::L);
+    rig.type_text("by button");
+    rig.pump();
+    rig.click_label("Send");
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "by button"));
+}
+
+#[test]
+fn the_pencil_says_the_canvas_is_not_built_and_sends_nothing() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.click_label("Draw a canvas");
+    rig.settle("the notice shows", |desk| desk.notice().is_some());
+    assert_eq!(bus.sent(), []);
 }

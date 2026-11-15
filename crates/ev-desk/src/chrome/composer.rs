@@ -60,9 +60,10 @@ use ev_live::{
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
+use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
-use crate::icons::Mark;
+use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, size, slots};
 
 /// The most lines the field grows to before it scrolls.
@@ -246,6 +247,8 @@ pub struct Composer {
     pub models_asked: Option<Time>,
     /// The session's own model and effort, from its snapshot.
     now: (String, String),
+    /// The stop request that is on its way: the button says "Stopping".
+    stopping: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
     /// The revision of the field the records last saw.
@@ -538,6 +541,13 @@ impl Composer {
         self.deciding.is_some()
     }
 
+    /// Records the stop that was sent: the button reads "Stopping" until
+    /// it finishes.
+    pub fn stop_sent(&mut self, id: RequestId) {
+        self.stopping = Some(id);
+        self.loose.push(id);
+    }
+
     /// Records a command the composer does not wait for (a stop, a
     /// decision): its outcome is acknowledged when it finishes.
     pub fn loose(&mut self, id: RequestId) {
@@ -560,6 +570,11 @@ impl Composer {
                 None => false,
             });
         self.observe_discards(hub, requests, session);
+        if let Some(id) = self.stopping
+            && !matches!(requests.outcome(session, id), Some(Answer::Pending))
+        {
+            self.stopping = None;
+        }
         if let Some(id) = self.deciding {
             match requests.outcome(session, id) {
                 Some(Answer::Failed(error)) => {
@@ -764,6 +779,8 @@ pub struct Outcome {
     pub escape: bool,
     /// A model or an effort was picked.
     pub pick: picker::Out,
+    /// The pencil was clicked.
+    pub canvas: bool,
 }
 
 /// What a closed session says where the composer was.
@@ -780,8 +797,7 @@ pub fn show(
     marks: &mut Vec<Mark>,
 ) -> Outcome {
     composer.track(view.question);
-    let t = ui.theme();
-    let (surface, caption) = (t.surface, t.caption);
+    let caption = ui.theme().caption;
     let field_style = field_style(ui);
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
@@ -791,14 +807,19 @@ pub fn show(
         paint: Paint::indexed(slots::WAITING),
         ..caption
     };
+    // no fill: the feed's ground shows behind the box; 12 above, 16 below
     let outer = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .fill(surface)
-        .padding(Edges::xy(size::INSET, 12.0))
+        .padding(Edges {
+            left: size::INSET,
+            top: metrics::TOP,
+            right: size::INSET,
+            bottom: metrics::BOTTOM,
+        })
         .align(Align::Center, Align::Start);
     let mut out = Outcome::default();
     if view.closed {
-        // a closed session accepts no input: the line takes the field's
+        // a closed session accepts no input: the line takes the box's
         // place, as in the old viewer (the draft stays with the tab)
         let faint = TextStyle {
             paint: Paint::indexed(slots::FAINT),
@@ -810,86 +831,239 @@ pub fn show(
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
-        let column = Style::column()
-            .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
-            .gap(8.0);
+        let column = Style::column().size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT);
         ui.container(Id::new("column"), &column, |ui| {
+            // notices: 8 in from the box, 4 above it
+            let notice = Edges {
+                left: 8.0,
+                top: 0.0,
+                right: 8.0,
+                bottom: 4.0,
+            };
+            let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(notice);
             if let Some(error) = &composer.error {
-                ui.label(Id::new("error"), error, &failed, true);
+                ui.container(Id::new("error-box"), &line, |ui| {
+                    ui.label(Id::new("error"), error, &failed, true);
+                });
             }
             if composer.confirm.is_some() {
                 let prompt = composer.takeover_prompt();
-                ui.label(Id::new("confirm"), &prompt, &waiting, true);
+                ui.container(Id::new("confirm-box"), &line, |ui| {
+                    ui.label(Id::new("confirm"), &prompt, &waiting, true);
+                });
+            }
+            if view.pending > 0 && composer.sending() {
+                ui.container(Id::new("sending-box"), &line, |ui| {
+                    ui.label(Id::new("sending"), "Sending\u{2026}", &waiting, false);
+                });
             }
             out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
             if let Some(question) = view.question {
                 question_panel(ui, composer, question, &mut out);
             }
-            let row = Style::row()
-                .size(Sizing::GROW, Sizing::FIT)
-                .gap(8.0)
-                .align(Align::Start, Align::End);
-            ui.container(Id::new("input"), &row, |ui| {
-                if std::mem::take(&mut composer.focus) {
-                    ui.focus(Id::new("field"));
-                }
-                let placeholder = if view.question.is_some() {
-                    "Answer in your own words"
-                } else if view.running {
-                    "Steer the running turn"
-                } else {
-                    "Send a message"
-                };
-                let field_id = ui.scoped(Id::new("field"));
-                let field = ui.text_field(
-                    Id::new("field"),
-                    &mut composer.field,
-                    placeholder,
-                    &field_style,
-                );
-                let has_text = !composer.field.text().trim().is_empty();
-                if field.submitted && has_text {
-                    out.submitted = Some(false);
-                } else if has_text && queue_key(ui, field_id) {
-                    out.submitted = Some(true);
-                }
-                if field.changed {
-                    composer.confirm = None;
-                }
-                out.escape = field.escaped;
-                if composer.other.is_some() && has_text && view.question.is_none() {
-                    let take = ui.button(Id::new("take"), "Take control and send");
-                    out.take_control = take.clicked();
-                }
-                if view.running {
-                    let stop = ui.button(Id::new("stop"), "Stop");
-                    if stop.clicked() {
-                        out.action = Some(Action::Stop);
-                    }
-                }
-            });
-            let controls = Style::row()
-                .size(Sizing::GROW, Sizing::FIT)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("controls"), &controls, |ui| {
-                let facts = picker::Facts {
-                    models: composer.models.as_deref(),
-                    staged: &composer.staged,
-                    model: &composer.now.0,
-                    effort: &composer.now.1,
-                };
-                out.pick = picker::show(ui, styles, &mut composer.open, &facts, marks);
-                if !composer.control_text.is_empty() {
-                    ui.spacer(Sizing::Fixed(12.0), Sizing::Fixed(1.0));
-                    ui.label(Id::new("control"), &composer.control_text, &caption, false);
-                }
-            });
-            if view.pending > 0 && composer.sending() {
-                ui.label(Id::new("sending"), "Sending\u{2026}", &caption, false);
+            if std::mem::take(&mut composer.focus) {
+                ui.focus(Id::new("field"));
             }
+            let placeholder = if view.question.is_some() {
+                "Answer in your own words"
+            } else if view.running {
+                "Steer the running turn"
+            } else {
+                "Send a message"
+            };
+            let field_id = ui.scoped(Id::new("field"));
+            let field = ui.text_field(
+                Id::new("field"),
+                &mut composer.field,
+                placeholder,
+                &field_style,
+            );
+            let has_text = !composer.field.text().trim().is_empty();
+            if field.submitted && has_text {
+                out.submitted = Some(false);
+            } else if has_text && queue_key(ui, field_id) {
+                out.submitted = Some(true);
+            }
+            if field.changed {
+                composer.confirm = None;
+            }
+            out.escape = field.escaped;
+            controls(ui, styles, composer, view, marks, &mut out);
         });
     });
     out
+}
+
+/// The row under the box: the pickers, who controls the session, the
+/// pencil, Stop (when a turn can be stopped) and Send. Stop sits to the
+/// left of Send; it never takes Send's place.
+fn controls(
+    ui: &mut Ui,
+    styles: &Styles,
+    composer: &mut Composer,
+    view: &View,
+    marks: &mut Vec<Mark>,
+    out: &mut Outcome,
+) {
+    let caption = ui.theme().caption;
+    let faint = TextStyle {
+        paint: Paint::indexed(slots::FAINT),
+        ..caption
+    };
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::fit(metrics::CONTROLS, f32::INFINITY))
+        .padding(Edges {
+            left: 0.0,
+            top: metrics::CONTROLS_GAP,
+            right: 0.0,
+            bottom: 0.0,
+        })
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("controls"), &row, |ui| {
+        let facts = picker::Facts {
+            models: composer.models.as_deref(),
+            staged: &composer.staged,
+            model: &composer.now.0,
+            effort: &composer.now.1,
+        };
+        out.pick = picker::show(ui, styles, &mut composer.open, &facts, marks);
+        ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
+        // the status takes the room between the pickers and the buttons
+        let status = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("status"), &status, |ui| {
+            if !composer.control_text.is_empty() {
+                ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
+            }
+        });
+        let other = composer.other.is_some();
+        if pencil(ui, marks) {
+            out.canvas = true;
+        }
+        ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+        if view.running {
+            let label = if composer.stopping.is_some() {
+                "Stopping\u{2026}"
+            } else if other {
+                "Take control and stop"
+            } else {
+                "Stop"
+            };
+            if stop(ui, label, composer.stopping.is_none(), marks) {
+                out.action = Some(Action::Stop);
+            }
+            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+        }
+        let has_text = !composer.field.text().trim().is_empty();
+        let enabled = has_text && !composer.sending();
+        let label = if other && view.question.is_none() {
+            "Take control and send"
+        } else {
+            "Send"
+        };
+        if send(ui, styles, label, enabled, marks) {
+            if other && view.question.is_none() {
+                out.take_control = true;
+            } else {
+                out.submitted = Some(false);
+            }
+        }
+    });
+}
+
+/// The pencil: "Draw a canvas", 28 points square.
+fn pencil(ui: &mut Ui, marks: &mut Vec<Mark>) -> bool {
+    let style = Style::row()
+        .size(Sizing::Fixed(28.0), Sizing::Fixed(28.0))
+        .radius(6.0)
+        .align(Align::Center, Align::Center);
+    let r = ui.clickable(
+        Id::new("pencil"),
+        Role::Button,
+        "Draw a canvas",
+        &style,
+        |ui, _| icon(ui, marks, Icon::Pencil, 15.0, slots::FAINT),
+    );
+    r.clicked()
+}
+
+/// An icon centered in a node of its own size.
+fn icon(ui: &mut Ui, marks: &mut Vec<Mark>, icon: Icon, size: f32, slot: u8) {
+    marks.push(Mark {
+        id: ui.scoped(Id::new("icon")),
+        icon,
+        size,
+        slot,
+    });
+    let at = Style::row().size(Sizing::Fixed(size), Sizing::Fixed(size));
+    ui.container(Id::new("icon"), &at, |_| {});
+}
+
+/// The Stop button: a square and the word, in the danger color.
+fn stop(ui: &mut Ui, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
+    let ink = TextStyle {
+        paint: Paint::indexed(slots::FAILED),
+        ..ui.theme().caption
+    };
+    let style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(metrics::BUTTON))
+        .padding(Edges::xy(8.0, 0.0))
+        .gap(6.0)
+        .radius(6.0)
+        .align(Align::Center, Align::Center);
+    let body = |ui: &mut Ui, marks: &mut Vec<Mark>| {
+        icon(ui, marks, Icon::Square, 12.0, slots::FAILED);
+        ui.label(Id::new("l"), label, &ink, false);
+    };
+    if enabled {
+        ui.clickable(Id::new("stop"), Role::Button, label, &style, |ui, _| {
+            body(ui, marks);
+        })
+        .clicked()
+    } else {
+        ui.group(Id::new("stop"), Role::None, label, &style, |ui| {
+            body(ui, marks);
+        });
+        false
+    }
+}
+
+/// The Send button: the accent when it can send, the hover fill and faint
+/// ink when it cannot.
+fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
+    let (fill, ink_slot) = if enabled {
+        (Paint::indexed(ev_ui::slot::ACCENT), slots::ON_ACCENT)
+    } else {
+        (Paint::indexed(ev_ui::slot::HOVER), slots::FAINT)
+    };
+    let ink = TextStyle {
+        paint: Paint::indexed(ink_slot),
+        font: styles.row_title_new.font,
+        ..ui.theme().caption
+    };
+    let style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(metrics::BUTTON))
+        .padding(Edges::xy(12.0, 0.0))
+        .gap(6.0)
+        .radius(6.0)
+        .fill(fill)
+        .align(Align::Center, Align::Center);
+    let body = |ui: &mut Ui, marks: &mut Vec<Mark>| {
+        ui.label(Id::new("l"), label, &ink, false);
+        icon(ui, marks, Icon::ArrowUp, 14.0, ink_slot);
+    };
+    if enabled {
+        ui.clickable(Id::new("send"), Role::Button, label, &style, |ui, _| {
+            body(ui, marks);
+        })
+        .clicked()
+    } else {
+        ui.group(Id::new("send"), Role::None, label, &style, |ui| {
+            body(ui, marks);
+        });
+        false
+    }
 }
 
 /// Whether Cmd-Enter was pressed in the field this frame.
@@ -903,12 +1077,23 @@ fn queue_key(ui: &Ui, field: Id) -> bool {
     })
 }
 
-/// The field: body text, one to ten lines, the product's frame.
+/// The field: the old viewer's box. The feed's ground for fill, a 1 point
+/// muted border (30% idle, 55% focused, in place of the toolkit's ring),
+/// 8 points of radius, 12 of padding, the accent for the caret.
 fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
+    let muted = |alpha: u8| Paint::Indexed {
+        index: ev_draw::color::PaletteIndex(ev_ui::slot::TEXT_DIM),
+        alpha,
+    };
     let mut style = TextFieldStyle::from_theme(t);
     style.max_lines = MAX_LINES;
-    style.radius = t.radius + 4.0;
+    style.radius = 8.0;
+    style.padding = Edges::xy(12.0, 12.0);
+    style.fill = Some(t.background);
+    style.border = Some((1.0, muted(77)));
+    style.focus_border = Some((1.0, muted(140)));
+    style.caret = t.accent;
     style.placeholder = TextStyle {
         paint: Paint::indexed(slots::FAINT),
         ..t.body
