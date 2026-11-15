@@ -282,8 +282,13 @@ impl Rig {
 /// A finished session of one turn for each `(prompt, answer)`: what the
 /// fixture source replays.
 pub fn journal(turns: &[(&str, &str)]) -> String {
+    journal_titled("", turns)
+}
+
+/// Like [`journal`], for a session called `title`.
+pub fn journal_titled(title: &str, turns: &[(&str, &str)]) -> String {
     let head = serde_json::json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","settings":{"model":"m","permissions":"ask"}}});
+        "id":"0123456789abcdef0123456789abcdef","cwd":"/w","title":title,"settings":{"model":"m","permissions":"ask"}}});
     format!("{head}\n{}", more_turns(0, turns))
 }
 
