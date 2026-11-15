@@ -19,7 +19,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, Image, Refreshed, RequestError, UploadError};
+use crate::request::{
+    Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -175,6 +177,33 @@ pub trait Source: Send + Sync + 'static {
                 reason: "this source takes no images".into(),
             })
         })
+    }
+
+    /// Asks the memory store of `machine`'s server. A server with memory
+    /// off refuses. A source that has no memory keeps this default, which
+    /// refuses.
+    fn memory(
+        &self,
+        machine: Arc<str>,
+        request: MemoryRequest,
+    ) -> BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
+        let _ = (machine, request);
+        Box::pin(async { Err(RequestError::new("this source keeps no memory")) })
+    }
+
+    /// Streams the versions `machine`'s memory store writes after `after`
+    /// into `out`, until the stream ends or fails (which it reports) or
+    /// `out` is closed. A version with `seq` zero is the store's `ready`
+    /// frame or a keep-alive. Reconnecting is the caller's job. A source
+    /// that has no memory keeps this default, which refuses.
+    fn watch_memory(
+        &self,
+        machine: Arc<str>,
+        after: u64,
+        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = (machine, after, out);
+        Box::pin(async { Err(RequestError::new("this source keeps no memory")) })
     }
 
     /// One directory of `session`'s workspace (`path` is relative to it;

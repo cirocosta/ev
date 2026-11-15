@@ -22,7 +22,9 @@ use ev_protocol::{Answer, Decision, Input};
 
 use super::Inner;
 use crate::directory::SessionKey;
-use crate::request::{Command, GoalCommand, Image, Refreshed, RequestError, UploadError};
+use crate::request::{
+    Command, GoalCommand, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+};
 
 /// How long a request waits for discovery to name its machine.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
@@ -354,4 +356,66 @@ pub(super) async fn upload(
         }) if code.is_empty() => Err(UploadError::Unsupported { name }),
         Err(error) => Err(failed(message(&error))),
     }
+}
+
+/// One question or change for the memory store of `machine`'s server.
+pub(super) async fn memory(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    request: MemoryRequest,
+) -> Result<MemoryAnswer, RequestError> {
+    let transport = transport_of(&inner, &machine).await?;
+    let refused = |error: Error| RequestError::new(&message(&error));
+    Ok(match request {
+        MemoryRequest::Session(session) => MemoryAnswer::List(Arc::new(
+            transport.session_memory(&session).await.map_err(refused)?,
+        )),
+        MemoryRequest::Scope { level, scope } => MemoryAnswer::List(Arc::new(
+            transport.memory(&level, &scope).await.map_err(refused)?,
+        )),
+        MemoryRequest::Add(draft) => {
+            MemoryAnswer::Fact(Arc::new(transport.add_fact(&draft).await.map_err(refused)?))
+        }
+        MemoryRequest::Change { id, change } => MemoryAnswer::Fact(Arc::new(
+            transport.change_fact(&id, &change).await.map_err(refused)?,
+        )),
+        MemoryRequest::History { id, session } => MemoryAnswer::Versions(
+            transport
+                .fact_history(&id, &session)
+                .await
+                .map_err(refused)?
+                .into(),
+        ),
+        MemoryRequest::Proposals => {
+            MemoryAnswer::Proposals(transport.proposals().await.map_err(refused)?.into())
+        }
+        MemoryRequest::Decide { id, accept } => {
+            transport
+                .decide_proposal(&id, accept)
+                .await
+                .map_err(refused)?;
+            MemoryAnswer::Done
+        }
+    })
+}
+
+/// The versions of a machine's memory store, until the stream ends.
+pub(super) async fn watch_memory(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    after: u64,
+    out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
+) -> Result<(), RequestError> {
+    let transport = transport_of(&inner, &machine).await?;
+    let ended = transport
+        .watch_memory(after, |version| {
+            // a closed receiver is the caller leaving.
+            if out.send(version).is_ok() {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                std::ops::ControlFlow::Break(())
+            }
+        })
+        .await;
+    ended.map_err(|error| RequestError::new(&message(&error)))
 }

@@ -95,6 +95,12 @@ struct State {
     /// The listing and the git status of a directory, by session and path.
     dirs: HashMap<(String, String), Value>,
     statuses: HashMap<(String, String), Value>,
+    /// What a route outside the session's own answers, by method and path
+    /// (the query left out): a status and a body.
+    routes: HashMap<(String, String), (u16, Value)>,
+    /// What each connection to a stream route gets, in turn: the lines of
+    /// its body. A connection after the last gets nothing, and ends.
+    streams: HashMap<String, VecDeque<Vec<String>>>,
     /// What a label refresh answers, by session.
     labels: HashMap<String, Value>,
     listing: Vec<u8>,
@@ -157,6 +163,8 @@ impl FakeServer {
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
                 sessions_directory: "/srv/ev/sessions".into(),
                 labels: HashMap::new(),
+                routes: HashMap::new(),
+                streams: HashMap::new(),
                 dirs: HashMap::new(),
                 statuses: HashMap::new(),
                 listing: b"[]".to_vec(),
@@ -249,6 +257,21 @@ impl FakeServer {
         self.with(|s| {
             s.statuses.insert((id.into(), path.into()), status);
         });
+    }
+
+    /// What `method` `path` (no query) answers: a status and a JSON body.
+    pub fn set_route(&self, method: &str, path: &str, status: u16, body: Value) {
+        self.with(|s| {
+            s.routes
+                .insert((method.into(), path.into()), (status, body));
+        });
+    }
+
+    /// Queues what the next connection to `path` (no query) gets as its
+    /// body, one record a line, before the server ends it.
+    pub fn push_stream(&self, path: &str, lines: &[Value]) {
+        let lines = lines.iter().map(Value::to_string).collect();
+        self.with(|s| s.streams.entry(path.into()).or_default().push_back(lines));
     }
 
     /// What a label refresh of `id` answers.
@@ -595,6 +618,39 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
     }
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
+    }
+    let scripted = {
+        let path = request.path.split('?').next().unwrap_or_default();
+        shared
+            .state
+            .lock()
+            .routes
+            .get(&(request.method.clone(), path.to_owned()))
+            .cloned()
+    };
+    let streamed = {
+        let path = request.path.split('?').next().unwrap_or_default();
+        let mut state = shared.state.lock();
+        state
+            .streams
+            .get_mut(path)
+            .map(|queue| queue.pop_front().unwrap_or_default())
+    };
+    if let Some(lines) = streamed {
+        let mut body = lines.join("\n");
+        body.push('\n');
+        let kind = [("Content-Type", "application/x-ndjson".to_owned())];
+        let _ = respond(&mut stream, 200, &kind, body.as_bytes()).await;
+        return;
+    }
+    if let Some((status, body)) = scripted {
+        let json_type = [("Content-Type", "application/json".to_owned())];
+        let _ = if status == 200 {
+            respond(&mut stream, 200, &json_type, body.to_string().as_bytes()).await
+        } else {
+            refuse(&mut stream, status, "refused", &body.to_string()).await
+        };
+        return;
     }
     let _ = route(&shared, &mut stream, &request).await;
 }
