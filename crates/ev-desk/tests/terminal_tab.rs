@@ -377,3 +377,187 @@ fn a_strip_with_more_tabs_than_fit_keeps_the_shown_tab_inside_its_column() {
     let tab = rig.rect_of(&first).expect("the first tab");
     assert!(tab.0 + tab.2 <= panel, "the tab at {tab:?} is clipped");
 }
+
+/// What the shells received from the viewer, without the housekeeping.
+fn received(source: &SyntheticTerminals) -> Vec<ev_live::terminal::WireInput> {
+    source
+        .stats()
+        .inputs
+        .into_iter()
+        .filter(|input| {
+            !matches!(
+                input,
+                ev_live::terminal::WireInput::Resize(_)
+                    | ev_live::terminal::WireInput::Appearance(_)
+            )
+        })
+        .collect()
+}
+
+/// Waits until the shells have received `n` inputs (they travel through
+/// the data plane's task) and returns them.
+fn received_n(
+    rig: &mut Rig,
+    source: &SyntheticTerminals,
+    n: usize,
+) -> Vec<ev_live::terminal::WireInput> {
+    rig.settle("the inputs arrived", |_| received(source).len() >= n);
+    received(source)
+}
+
+fn key(name: &str, modifiers: u8) -> ev_live::terminal::WireInput {
+    ev_live::terminal::WireInput::Key(ev_protocol::terminal::Key {
+        name: name.to_owned(),
+        text: String::new(),
+        modifiers,
+    })
+}
+
+#[test]
+fn control_and_option_combinations_reach_the_shell_as_named_keys_with_modifiers() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let sent = |rig: &mut Rig, c: char, hardware: u16, modifiers: Modifiers| {
+        rig.key(Key::char(c), modifiers, hardware);
+    };
+    sent(&mut rig, 'c', code::C, Modifiers::CTRL);
+    sent(&mut rig, 'd', code::D, Modifiers::CTRL);
+    // Ctrl-W is the shell's (delete a word), not Close Tab
+    sent(&mut rig, 'w', code::W, Modifiers::CTRL);
+    // Option acts as Meta
+    sent(&mut rig, 'b', code::B, Modifiers::ALT);
+    assert_eq!(
+        received_n(&mut rig, &source, 4),
+        [key("c", 4), key("d", 4), key("w", 4), key("b", 2)]
+    );
+    assert_eq!(rig.desk().terms().len(), 1, "Ctrl-W closed nothing");
+}
+
+#[test]
+fn a_paste_is_sent_as_a_paste_and_a_composition_only_when_committed() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.script.host_mut().clipboard = Some("pasted text".to_owned());
+    rig.cmd('v', code::V);
+    assert_eq!(
+        received_n(&mut rig, &source, 1),
+        [ev_live::terminal::WireInput::Paste(
+            "pasted text".to_owned()
+        )]
+    );
+    // the composition is not drawn nor sent; the commit is
+    rig.send(ev_host::Event::Text(
+        ev_host::TextEvent::Compose {
+            text: "e".to_owned(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    rig.type_text("\u{e9}");
+    // the commit is behind the composition in the same queue: when it
+    // has arrived, the composition would have
+    let all = received_n(&mut rig, &source, 2);
+    assert_eq!(
+        all,
+        [
+            ev_live::terminal::WireInput::Paste("pasted text".to_owned()),
+            ev_live::terminal::WireInput::Text("\u{e9}".to_owned())
+        ],
+        "a composition sends nothing"
+    );
+}
+
+fn wheel(rig: &mut Rig, dy: f32) {
+    let mut scroll = ev_host::Scroll::new((0.0, dy), ev_host::ScrollUnit::Lines);
+    // over the grid
+    scroll.position = (600.0, 400.0);
+    rig.send(ev_host::Event::Scroll(scroll));
+    rig.pump();
+}
+
+#[test]
+fn the_wheel_moves_through_the_scrollback_and_a_key_returns_to_the_live_screen() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.type_text("burst 200\n");
+    rig.settle("the output", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().history_len() > 100)
+    });
+    let at_bottom = |rig: &mut Rig| {
+        rig.desk()
+            .terms()
+            .shown_tab()
+            .expect("shown")
+            .view()
+            .at_bottom()
+    };
+    assert!(at_bottom(&mut rig));
+    let sent = received(&source).len();
+    wheel(&mut rig, 5.0);
+    assert!(
+        !at_bottom(&mut rig),
+        "the wheel went back into the scrollback"
+    );
+    // any key returns to the live screen, then sends; it is also the
+    // barrier behind which a wheel that had sent something would show
+    rig.key(Key::char('x'), Modifiers::NONE, code::X);
+    assert!(at_bottom(&mut rig));
+    assert_eq!(received_n(&mut rig, &source, sent + 1).len(), sent + 1);
+}
+
+#[test]
+fn the_wheel_in_a_full_screen_program_sends_nothing_as_in_the_old_viewer() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    rig.type_text("top\n");
+    rig.settle("the program runs", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().lines().any(|l| l.text.starts_with("top - ")))
+    });
+    let sent = received(&source).len();
+    wheel(&mut rig, 5.0);
+    wheel(&mut rig, -5.0);
+    rig.key(Key::char('x'), Modifiers::NONE, code::X);
+    assert_eq!(
+        received_n(&mut rig, &source, sent + 1).len(),
+        sent + 1,
+        "the old viewer's wheel only scrolls its own scrollback; it reports nothing to the program"
+    );
+}
+
+#[test]
+fn keys_go_only_to_the_terminal_on_screen() {
+    let (mut rig, _source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let first = rig.desk().terms().shown.expect("shown");
+    new_terminal(&mut rig);
+    live(&mut rig);
+    rig.type_text("echo only here");
+    rig.enter(false);
+    rig.settle("the echo", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().lines().any(|l| l.text == "only here"))
+    });
+    // not the message box of the session under the terminal
+    assert_eq!(
+        rig.desk().feed().expect("feed").composer.field.text(),
+        "",
+        "nothing reached the composer"
+    );
+    // not the terminal that is hidden
+    rig.desk().show_terminal(first);
+    rig.pump();
+    let hidden = screen(&mut rig);
+    assert!(!hidden.contains("only here"), "{hidden}");
+}
