@@ -1584,6 +1584,15 @@ fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
     taken
 }
 
+/// What the row of chips remembers between frames.
+#[derive(Default)]
+struct ChipsView {
+    /// The highlighted chip of the last frame.
+    at: usize,
+    /// Where the row is to scroll to in the next frame.
+    to: Option<f32>,
+}
+
 /// The row of chips above the box; returns the one clicked.
 fn chips(
     ui: &mut Ui,
@@ -1605,7 +1614,20 @@ fn chips(
         })
         .align(Align::Start, Align::Center)
         .clip();
-    ui.container(Id::new("chips"), &row, |ui| {
+    // more chips than fit: the row scrolls, and the highlighted chip is
+    // brought into view when the highlight moves (the old viewer clipped
+    // the row and left the rest out of reach)
+    let view = ui.rect(Id::new("chips"));
+    let memory = ui.state::<ChipsView>(Id::new("chips-view"));
+    let moved = memory.at != composer.slash.at;
+    memory.at = composer.slash.at;
+    // the offset worked out in the last frame is set before the row is
+    // declared: a scroll container reads its offset when it opens
+    if let Some(to) = memory.to.take() {
+        ui.set_scroll_offset(Id::new("chips"), to);
+    }
+    let mut bring = None;
+    ui.scroll(Id::new("chips"), &row, |ui| {
         if items.is_empty() {
             let none = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(24.0))
@@ -1651,8 +1673,31 @@ fn chips(
             if r.clicked() {
                 clicked = Some(at);
             }
+            if lit
+                && moved
+                && let (Some(view), Some(chip)) = (view, ui.rect(Id::new("chip").with(at as u64)))
+            {
+                // how far the row must move for the chip to be whole in it
+                bring = Some(if chip.x < view.x {
+                    chip.x - view.x
+                } else {
+                    ((chip.x + chip.w) - (view.x + view.w)).max(0.0)
+                });
+            }
         }
     });
+    if moved {
+        let offset = ui.scroll_offset_of(Id::new("chips"));
+        let to = if composer.slash.at == 0 {
+            0.0
+        } else {
+            (offset + bring.unwrap_or(0.0)).max(0.0)
+        };
+        if (to - offset).abs() > f32::EPSILON {
+            ui.state::<ChipsView>(Id::new("chips-view")).to = Some(to);
+            ui.request_frame();
+        }
+    }
     clicked
 }
 
