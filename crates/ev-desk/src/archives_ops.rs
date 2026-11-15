@@ -216,6 +216,21 @@ impl Desk {
             let at = slot(cx, clip);
             let card = Rect::new(row.x + 6.0, row.y + 2.0, row.w - 12.0, row.h - 4.0);
             cx.frame().mid(Instance::quad(card, paint).radius(6.0), at);
+            // the card lies over the row's own outline of the box: draw
+            // it again over the card
+            let outer = Rect::new(row.x + BOX_LEFT, row.y + (row.h - BOX) / 2.0, BOX, BOX);
+            cx.frame().mid(
+                Instance::quad(
+                    outer,
+                    Paint::Indexed {
+                        index: ev_draw::color::PaletteIndex(ev_ui::slot::BACKGROUND),
+                        alpha: 0,
+                    },
+                )
+                .radius(3.0)
+                .border(1.0, Paint::indexed(ev_ui::slot::BORDER)),
+                at,
+            );
         }
         for index in range {
             let Some(record) = page.record(index) else {
