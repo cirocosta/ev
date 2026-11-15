@@ -289,6 +289,15 @@ pub struct Desk {
     pub(crate) preview: Option<crate::preview::Preview>,
     /// Where the last frame declared the preview and where it drew it.
     pub(crate) preview_frame: crate::preview::Placed,
+    /// The command palette, while it is open.
+    pub(crate) palette: Option<crate::palette::Palette>,
+    /// The folders the palette asked the data plane to list for its
+    /// Files scope since it opened.
+    pub(crate) palette_folders: usize,
+    /// The sessions shown, the last one most recently.
+    pub(crate) used: Vec<SessionKey>,
+    /// Where the keyboard could be, as the last frame declared it.
+    pub(crate) focused: crate::palette_ops::Focused,
 }
 
 impl Desk {
@@ -496,6 +505,10 @@ impl Desk {
             notice: None,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
+            palette: None,
+            palette_folders: 0,
+            used: Vec::new(),
+            focused: crate::palette_ops::Focused::default(),
         };
         desk.apply_seen();
         desk.restore(launch, &open);
@@ -983,6 +996,9 @@ impl Desk {
     fn reach_host(&mut self, cx: &mut EventCx) {
         if std::mem::take(&mut self.activate) {
             cx.host().activate();
+        }
+        if self.quit_requested {
+            cx.host().quit();
         }
         if std::mem::take(&mut self.minimize) {
             let id = cx.window();

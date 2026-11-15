@@ -1,0 +1,233 @@
+//! The command palette through the window (`docs/ev-view/commands.md`,
+//! "Palette"): how it opens, what it lists, what Enter does for each
+//! kind, and where the keyboard goes back to.
+
+mod common;
+
+use common::{Rig, calm};
+use ev_desk::palette::{Palette, Scope, Target};
+use ev_host::{Key, Modifiers, code};
+
+fn open(rig: &mut Rig) {
+    rig.cmd('k', code::K);
+    assert!(rig.desk().palette().is_some(), "Cmd-K opens the palette");
+}
+
+fn palette(rig: &mut Rig) -> &Palette {
+    rig.desk().palette().expect("the palette is open")
+}
+
+fn labels(rig: &mut Rig) -> Vec<String> {
+    let p = palette(rig);
+    (0..p.len())
+        .filter_map(|at| p.row(at))
+        .map(|item| item.label.clone())
+        .collect()
+}
+
+fn press(rig: &mut Rig, key: Key) {
+    rig.key(key, Modifiers::NONE, 0);
+}
+
+fn composer_text(rig: &mut Rig) -> String {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .text()
+        .to_owned()
+}
+
+#[test]
+fn cmd_k_opens_in_all_and_the_same_key_or_escape_closes_it_with_the_keyboard_back_in_the_box() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    rig.cmd('l', code::L);
+    rig.type_text("draft ");
+    open(&mut rig);
+    assert_eq!(palette(&mut rig).scope(), Scope::All);
+    // the query takes the typing, not the box below
+    rig.type_text("close");
+    assert_eq!(palette(&mut rig).query.text(), "close");
+    assert_eq!(composer_text(&mut rig), "draft ");
+    rig.cmd('k', code::K);
+    assert!(rig.desk().palette().is_none(), "the same key closes it");
+    rig.type_text("more");
+    assert_eq!(composer_text(&mut rig), "draft more", "focus came back");
+    open(&mut rig);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.desk().palette().is_none(), "Escape closes it");
+    rig.type_text("!");
+    assert_eq!(composer_text(&mut rig), "draft more!");
+}
+
+#[test]
+fn the_palette_is_modal_and_a_click_outside_closes_it() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    // a click on the toolbar's Home button below the layer goes nowhere
+    let before = rig.desk().start_page();
+    rig.click_label("Home");
+    assert_eq!(rig.desk().start_page(), before, "input below is blocked");
+    assert!(rig.desk().palette().is_some(), "the click did not run Home");
+    // a click on the window outside the panel closes it
+    rig.click(600.0, 700.0);
+    assert!(rig.desk().palette().is_none());
+}
+
+#[test]
+fn an_empty_query_suggests_and_typing_filters_and_ranks_an_exact_name_first() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    let suggestions = labels(&mut rig);
+    assert!(suggestions.len() > 3, "suggestions show: {suggestions:?}");
+    // the open session is not suggested, and appears once you type
+    let open_title = rig.desk().header_title().to_owned();
+    assert!(!suggestions.contains(&open_title));
+    rig.type_text("toggle changes");
+    assert_eq!(labels(&mut rig)[0], "Toggle Changes");
+    // an action's second column is its key now
+    assert_eq!(
+        palette(&mut rig).row(0).expect("a row").detail,
+        "Cmd-Shift-C"
+    );
+    // an exact name beats a name that merely contains it
+    rig.cmd('a', code::A);
+    rig.type_text("quit");
+    assert_eq!(labels(&mut rig)[0], "Quit");
+}
+
+#[test]
+fn scopes_change_by_prefix_by_ctrl_digit_and_by_click() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    rig.type_text("action: tab");
+    assert_eq!(palette(&mut rig).scope(), Scope::Actions);
+    let found = labels(&mut rig);
+    assert!(found.contains(&"Close Tab".to_owned()), "{found:?}");
+    assert!(!found.contains(&"Quit".to_owned()), "{found:?}");
+    assert!(
+        !found.contains(&"Open Palette".to_owned()),
+        "Open Palette is not an action of the list"
+    );
+    rig.cmd('a', code::A);
+    rig.type_text("x");
+    for (digit, scope) in [
+        (2, Scope::Sessions),
+        (3, Scope::Commands),
+        (4, Scope::Actions),
+        (5, Scope::Machines),
+        (6, Scope::Files),
+        (1, Scope::All),
+    ] {
+        let (c, hw) = common::digit(digit);
+        rig.key(Key::char(c), Modifiers::CTRL, hw);
+        assert_eq!(palette(&mut rig).scope(), scope, "Ctrl-{digit}");
+        assert_eq!(palette(&mut rig).query.text(), "x", "the query stays");
+    }
+    rig.click_label("Machines");
+    assert_eq!(palette(&mut rig).scope(), Scope::Machines);
+    rig.click_label("Actions");
+    assert_eq!(palette(&mut rig).scope(), Scope::Actions);
+}
+
+#[test]
+fn up_and_down_wrap_and_enter_or_tab_runs_an_action() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    rig.type_text("action: ");
+    let count = palette(&mut rig).len();
+    assert_eq!(palette(&mut rig).selected(), Some(0));
+    press(&mut rig, Key::Up);
+    assert_eq!(palette(&mut rig).selected(), Some(count - 1), "Up wraps");
+    press(&mut rig, Key::Down);
+    assert_eq!(palette(&mut rig).selected(), Some(0), "Down wraps");
+    // Enter runs the action: Toggle Sidebar
+    rig.cmd('a', code::A);
+    rig.type_text("action: toggle sidebar");
+    assert!(rig.desk().sidebar_open());
+    press(&mut rig, Key::Enter);
+    assert!(rig.desk().palette().is_none());
+    assert!(!rig.desk().sidebar_open(), "the action ran");
+    // Tab runs the selected row too
+    open(&mut rig);
+    rig.type_text("action: toggle sidebar");
+    press(&mut rig, Key::Tab);
+    assert!(rig.desk().sidebar_open());
+    assert!(rig.desk().palette().is_none());
+}
+
+#[test]
+fn enter_on_a_session_opens_it_and_on_a_command_writes_it_into_the_box() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    let other = common::key_of(&rig, 7);
+    open(&mut rig);
+    rig.type_text(&other.id[..12]);
+    // a pasted ID prefix finds the session
+    let first = palette(&mut rig).row(0).expect("a row").target.clone();
+    assert_eq!(first, Target::Session(other.clone()));
+    press(&mut rig, Key::Enter);
+    assert_eq!(rig.desk().active_key(), Some(&other));
+    // Commands: the command goes into the box and does not run
+    open(&mut rig);
+    rig.type_text("command: model");
+    assert_eq!(labels(&mut rig)[0], "/model");
+    press(&mut rig, Key::Enter);
+    assert_eq!(composer_text(&mut rig), "/model ");
+    assert!(rig.desk().palette().is_none());
+}
+
+#[test]
+fn a_machine_row_says_its_page_is_not_built_and_quit_runs_from_the_palette() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    rig.type_text("machine: ");
+    press(&mut rig, Key::Enter);
+    assert_eq!(rig.desk().notice(), Some("Machine pages are not built yet"));
+    open(&mut rig);
+    rig.type_text("action: quit");
+    press(&mut rig, Key::Enter);
+    assert!(rig.desk().quit_requested());
+}
+
+#[test]
+fn cmd_p_lists_the_workspace_files_asked_for_folder_by_folder_and_opens_one() {
+    let (mut rig, bus) = Rig::with_bus(&common::journal(&[("hi", "hello")]));
+    rig.cmd('p', code::P);
+    assert_eq!(palette(&mut rig).scope(), Scope::Files);
+    rig.settle("the root is asked for", |_| bus.dir_calls() == [""]);
+    bus.answer_dir(0, Ok(&["src/", "README.md"]));
+    // the folder found in the listing is asked for too
+    rig.settle("src is asked for", |_| bus.dir_calls() == ["", "src"]);
+    bus.answer_dir(1, Ok(&["main.rs", "lib.rs"]));
+    rig.settle("the files are listed", |desk| {
+        desk.palette().is_some_and(|p| p.len() == 3)
+    });
+    rig.type_text("main");
+    assert_eq!(labels(&mut rig), ["main.rs"]);
+    press(&mut rig, Key::Enter);
+    assert_eq!(
+        rig.desk().notice(),
+        Some("Cannot open src/main.rs: file tabs are not built yet")
+    );
+}
+
+#[test]
+fn cmd_p_does_nothing_without_an_open_session() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    assert!(rig.desk().tabs().is_empty());
+    rig.cmd('p', code::P);
+    assert!(rig.desk().palette().is_none());
+    // Cmd-K still opens, and Files then says there is no session
+    open(&mut rig);
+    rig.type_text("file: x");
+    assert!(palette(&mut rig).note().contains("Open a session"));
+}

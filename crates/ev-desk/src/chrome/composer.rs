@@ -240,6 +240,8 @@ pub struct Composer {
     focus: bool,
     /// The revision of the field the records last saw.
     saved: u64,
+    /// The node of the field in the last frame that declared it.
+    pub field_id: Option<Id>,
 }
 
 /// What the reader chose, for the window to carry out.
@@ -924,6 +926,7 @@ pub fn show(
                 "Send a message"
             };
             let field_id = ui.scoped(Id::new("field"));
+            composer.field_id = Some(field_id);
             // Enter sends while it is the key of Send Message; with any
             // other key the field must not take Enter for a send
             let mut style = field_style;

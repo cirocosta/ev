@@ -29,6 +29,8 @@ pub mod log;
 pub mod meter;
 mod ops;
 mod page;
+pub mod palette;
+mod palette_ops;
 pub mod paths;
 #[cfg(feature = "perf")]
 pub mod perf;
@@ -41,6 +43,7 @@ pub mod sessions;
 pub mod shortcuts;
 pub mod showcase;
 pub mod sidebar;
+pub mod slash;
 mod start;
 /// The words of the pages that start a session.
 pub mod start_words {
