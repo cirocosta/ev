@@ -970,6 +970,9 @@ fn a_pending_approval_card_shows_the_command_in_a_box_and_folds_a_long_one() {
             body: Arc::new(RowBody::Approval(ev_live::row::model::ApprovalRow {
                 tool: "shell".into(),
                 effect: "runs a command in the workspace".into(),
+                call_id: "".into(),
+                call: None,
+                subject: "".into(),
                 required: false,
                 decision: ev_live::row::model::Decision::Pending,
                 reason: "".into(),

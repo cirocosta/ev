@@ -94,14 +94,9 @@ pub fn filter_rows(snap: &DirectorySnap, spec: &Spec) -> Tree<Arc<Summary>> {
 pub fn with_rows(snap: &DirectorySnap, rows: Tree<Arc<Summary>>) -> DirectorySnap {
     DirectorySnap {
         rows,
-        running: snap.running,
-        waiting: snap.waiting,
-        total: snap.total,
-        machines: Arc::clone(&snap.machines),
-        generation: snap.generation,
         changes: Arc::from([]),
-        prev_generation: snap.prev_generation,
         full: true,
+        ..snap.clone()
     }
 }
 
@@ -214,6 +209,9 @@ mod tests {
             depth,
             cwd: "/work/atlas".into(),
             activity: "".into(),
+            last_turn: None,
+            project: None,
+            extra: None,
         })
     }
 

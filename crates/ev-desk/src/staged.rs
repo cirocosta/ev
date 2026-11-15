@@ -174,6 +174,9 @@ fn summary(
         depth: 0,
         cwd: "".into(),
         activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
     }
 }
 
