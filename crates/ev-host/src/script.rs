@@ -434,10 +434,18 @@ impl<H: Handler> Script<H> {
     /// Starts the handler: calls `Handler::start`, then delivers the
     /// events that it caused.
     pub fn new(handler: H) -> Self {
-        let mut script = Self {
-            handler,
-            host: ScriptHost::new(),
-        };
+        Self::with_waker(|_| handler)
+    }
+
+    /// Like [`Script::new`], for a handler that needs the host's
+    /// [`Waker`] to exist before it does (an application whose data plane
+    /// starts threads first). `handler` receives the waker the script
+    /// polls: a wake sent through it, even before `Handler::start` runs,
+    /// is delivered by the next [`Script::wake_pending`].
+    pub fn with_waker(handler: impl FnOnce(Waker) -> H) -> Self {
+        let host = ScriptHost::new();
+        let handler = handler(host.waker.clone());
+        let mut script = Self { handler, host };
         script.handler.start(&mut script.host);
         script.drain();
         script
