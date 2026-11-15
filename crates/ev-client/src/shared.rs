@@ -153,7 +153,7 @@ impl Transport {
             .map_err(|_| timeout_error())?
     }
 
-    async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
+    pub(crate) async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
         &self,
         path: &str,
     ) -> Result<T, Error> {
@@ -310,6 +310,45 @@ impl Transport {
             return Err(refusal(reply.status, &reply.body));
         }
         crate::decode(&path, &reply.body)
+    }
+
+    /// Sends `body` as JSON with `method` to `path` once and decodes the
+    /// answer, as [`Client::send`] and [`Client::exchange`] do.
+    pub(crate) async fn send_json<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<T, Error> {
+        let request = self
+            .request(method, path)
+            .header("Content-Type", "application/json")
+            .body(encode(body)?);
+        let reply = self.exchange(request, 16 << 20).await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        decode_off_worker(path, reply.body).await
+    }
+
+    /// [`Transport::send_json`] for an answer the caller drops, which may
+    /// be empty.
+    pub(crate) async fn send_unit(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<(), Error> {
+        let request = self
+            .request(method, path)
+            .header("Content-Type", "application/json")
+            .body(encode(body)?);
+        let reply = self.exchange(request, 16 << 20).await?;
+        if reply.status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(reply.status, &reply.body))
+        }
     }
 
     /// Sends input. The server accepts an input id once, so a request that
