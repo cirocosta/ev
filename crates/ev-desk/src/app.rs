@@ -284,6 +284,12 @@ impl Desk {
         any
     }
 
+    /// How many images the store is loading now: a screenshot waits for
+    /// none.
+    pub fn pictures_pending(&self) -> usize {
+        self.pictures.store().stats().pending
+    }
+
     /// The notice the status bar shows, if there is one.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_ref().map(|n| n.text.as_str())
@@ -648,6 +654,8 @@ impl Desk {
         }
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
         self.pictures.set_fetch(fetch_of(&self.wiring));
+        self.preview = None;
+        self.notice = None;
         self.showcase = Some(firehose);
         self.sidebar = Sidebar::new(&self.cx, self.styles, (self.clock)());
         self.apply_seen();
