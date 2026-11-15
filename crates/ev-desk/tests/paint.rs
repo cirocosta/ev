@@ -1914,7 +1914,7 @@ fn the_closing_note_is_text_set_into_a_rule() {
         .back
         .iter()
         .chain(&painted.fore)
-        .map(|i| i.rect())
+        .map(ev_draw::instance::Instance::rect)
         .filter(|r| (r.h - 1.0).abs() < 0.01)
         .collect();
     lines.sort_by(|a, b| a.x.total_cmp(&b.x));
