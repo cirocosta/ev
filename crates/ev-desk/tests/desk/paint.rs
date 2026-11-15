@@ -687,22 +687,20 @@ fn a_call_is_an_18_point_line_with_icons_in_the_gutter_of_its_level() {
     let painted = bench.paint(&nested, 780.0, 1.0);
     // one label line, with the 4 of a group's rows above it
     assert!((content(&nested, &painted) - 18.0).abs() < 0.01);
-    // a chevron and a mark are vector icons of 10 and 12 points that hang
-    // in the 24 point gutter of the call's level, one level (24) in from
-    // the column's edge (48) for a call in a group
+    // the call's one glyph is its kind icon, 16 points, centered in the
+    // 24 point gutter of its level: one level (24) in from the column's
+    // edge (48) for a call in a group, so 4 points into the gutter; no
+    // chevron beside it
     let icons: Vec<(f32, f32)> = painted
         .fore
         .iter()
-        .filter(|i| i.glyph_slot().is_some() && i.rect().w <= 12.0)
+        .filter(|i| i.glyph_slot().is_some() && i.rect().w >= 10.0)
         .map(|i| (i.rect().x, i.rect().w))
         .collect();
-    assert!(
-        icons.contains(&(48.0 + 24.0, 10.0)),
-        "the chevron: {icons:?}"
-    );
-    assert!(
-        icons.contains(&(48.0 + 24.0 + 10.0, 12.0)),
-        "the mark: {icons:?}"
+    assert_eq!(
+        icons,
+        [(48.0 + 24.0 + 4.0, 16.0)],
+        "one glyph in the gutter"
     );
     // no rule hangs beside the rows: the indentation carries the structure
     assert!(

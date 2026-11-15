@@ -68,11 +68,11 @@ use crate::theme::{Styles, size};
 /// starts one level after its origin, and what is nested under it starts
 /// there. Every line of the feed starts at 0, 24 or 48 from the column.
 pub const LEVEL: f32 = 24.0;
-/// The sides of the icons that hang in a level's gutter: the chevron at
-/// the level's origin, the mark beside it, 2 points of air before the
-/// text.
-pub const GUTTER_CHEVRON: f32 = 10.0;
-pub const GUTTER_ICON: f32 = 12.0;
+/// The glyphs that hang in a level's 24 point gutter, one to a gutter,
+/// centered in it: a fold chevron of 12 points (6 on each side) or a
+/// kind icon of 16 (4 on each side).
+pub const GUTTER_CHEVRON: f32 = 12.0;
+pub const GUTTER_KIND: f32 = 16.0;
 /// The height of the one-line rows of an activity (a tool call, a group
 /// header): one label line.
 pub const LINE: f32 = LABEL;
@@ -405,9 +405,33 @@ impl<'a, 'b> Canvas<'a, 'b> {
         };
         self.icon(
             icon,
-            Point::new(x, top + (line - GUTTER_CHEVRON) / 2.0),
+            Point::new(
+                x + (LEVEL - GUTTER_CHEVRON) / 2.0,
+                top + (line - GUTTER_CHEVRON) / 2.0,
+            ),
             GUTTER_CHEVRON,
             crate::theme::slots::FAINT,
+        );
+    }
+
+    /// A kind icon in the gutter of the level whose origin is `x`,
+    /// centered on a line of `line` points that starts at `top`, in the
+    /// palette color `ink`.
+    pub fn gutter_kind(
+        &mut self,
+        icon: crate::icons::Icon,
+        ink: u8,
+        x: f32,
+        (top, line): (f32, f32),
+    ) {
+        self.icon(
+            icon,
+            Point::new(
+                x + (LEVEL - GUTTER_KIND) / 2.0,
+                top + (line - GUTTER_KIND) / 2.0,
+            ),
+            GUTTER_KIND,
+            ink,
         );
     }
 

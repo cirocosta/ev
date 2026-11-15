@@ -9,11 +9,11 @@
 
 use std::borrow::Cow;
 
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::Rect;
 use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
 
-use super::{Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt, tint};
+use super::{Canvas, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::icons::Icon;
@@ -95,26 +95,10 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let (x, right) = (c.left, c.right());
     let (top, bottom) = (0.0, 0.0);
     let text = top + (LINE - LABEL) / 2.0;
-    if c.row.foldable() {
-        let chevron = if c.row.open() {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
-        c.icon(
-            chevron,
-            Point::new(x, top + (LINE - GUTTER_CHEVRON) / 2.0),
-            GUTTER_CHEVRON,
-            slots::FAINT,
-        );
-    }
+    // one glyph in the gutter: the kind icon; whether the call is open
+    // shows by its output below it
     let (icon, ink) = mark(&line.name, line.state);
-    c.icon(
-        icon,
-        Point::new(x + GUTTER_CHEVRON, top + (LINE - GUTTER_ICON) / 2.0),
-        GUTTER_ICON,
-        ink,
-    );
+    c.gutter_kind(icon, ink, x, (top, LINE));
     // the icons hang in the gutter; the text starts one level in
     let at = x + LEVEL;
 
@@ -203,24 +187,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
         "interrupted" | "cancelled" => (Icon::Square, slots::WAITING),
         _ => (Icon::Circle, slots::FAINT),
     };
-    // the chevron says whether the child's rows are open below the row
-    let chevron = if c.row.inline() {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
-    c.icon(
-        chevron,
-        Point::new(x, top + (LINE - GUTTER_CHEVRON) / 2.0),
-        GUTTER_CHEVRON,
-        slots::FAINT,
-    );
-    c.icon(
-        glyph,
-        Point::new(x + GUTTER_CHEVRON, top + (LINE - GUTTER_ICON) / 2.0),
-        GUTTER_ICON,
-        color,
-    );
+    c.gutter_kind(glyph, color, x, (top, LINE));
     let pill_w = c.width("Open", st.small) + 20.0;
     let pill = Rect::new(right - pill_w, top, pill_w, LINE);
     c.framed(pill, slot::SURFACE, slot::BORDER, 6.0);

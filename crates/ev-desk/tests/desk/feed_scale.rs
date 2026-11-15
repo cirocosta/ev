@@ -51,7 +51,7 @@ fn lists() -> Vec<(String, FeedList)> {
 #[test]
 fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
     let heap = Arc::new(HeapBlocks::new());
-    let arena = Arena::new(heap, 1 << 16);
+    let arena = Arena::new(heap.clone(), 1 << 16);
     let atlas = Atlas::default();
     let prepare = FeedPrepare::new(
         ev_desk::theme::Styles::new(&FixedShaper),
@@ -79,6 +79,29 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
                 .iter()
                 .map(|t| t.origin.x)
                 .filter(|x| *x < COLUMN + 100.0);
+            // glyphs in a gutter: the icons left of where the text starts,
+            // and the glyph characters set in the gutter (a test case's
+            // mark); one to a 24 point gutter on a line
+            let text_left = prepared
+                .chunk
+                .texts()
+                .iter()
+                .map(|t| t.origin.x)
+                .filter(|x| *x < COLUMN + 100.0)
+                .fold(f32::MAX, f32::min);
+            let mut gutters = std::collections::BTreeMap::<(i32, i32), u32>::new();
+            for icon in heap
+                .read(prepared.chunk.fore())
+                .into_iter()
+                .filter(|i| i.glyph_slot().is_some() && i.rect().x + i.rect().w <= text_left + 0.5)
+            {
+                let r = icon.rect();
+                let gutter = ((r.x + r.w / 2.0 - (COLUMN - 24.0)) / 24.0).floor() as i32;
+                *gutters.entry((gutter, (r.y / 8.0) as i32)).or_default() += 1;
+            }
+            if gutters.values().any(|n| *n > 1) {
+                off.push(format!("{name} row {at}: two glyphs in one gutter"));
+            }
             let Some(left) = texts.reduce(f32::min) else {
                 continue;
             };

@@ -156,7 +156,10 @@ fn lined_faint(st: &crate::theme::Styles) -> TextStyle {
 fn footer_line(c: &mut Canvas, text: &str, (x, y): (f32, f32), ink: u8) -> (f32, f32) {
     c.icon(
         Icon::ChevronDown,
-        Point::new(x - LEVEL, y + (FOOTER - GUTTER_CHEVRON) / 2.0),
+        Point::new(
+            x - LEVEL + (LEVEL - GUTTER_CHEVRON) / 2.0,
+            y + (FOOTER - GUTTER_CHEVRON) / 2.0,
+        ),
         GUTTER_CHEVRON,
         ink,
     );
@@ -398,7 +401,10 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
         y += FOOTER_GAP;
         c.icon(
             Icon::ChevronDown,
-            Point::new(x - LEVEL, y + (FOOTER - GUTTER_CHEVRON) / 2.0),
+            Point::new(
+                x - LEVEL + (LEVEL - GUTTER_CHEVRON) / 2.0,
+                y + (FOOTER - GUTTER_CHEVRON) / 2.0,
+            ),
             GUTTER_CHEVRON,
             slot::TEXT_DIM,
         );

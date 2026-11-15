@@ -20,7 +20,6 @@ use ev_ui::slot;
 
 use super::{Canvas, LABEL, LEVEL, fmt, lines_guess, tint};
 use crate::feed::hit::Hit;
-use crate::icons::Icon;
 use crate::theme::slots;
 
 /// A turn header's height: one line; the 24 above it is the gap above.
@@ -40,18 +39,10 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     let x = c.left;
     let top = 0.0;
     let text = top;
-    let chevron = if c.row.open() {
-        Icon::ChevronDown
-    } else {
-        Icon::ChevronRight
-    };
-    c.icon(
-        chevron,
-        Point::new(x, top + (ROW - 12.0) / 2.0),
-        12.0,
-        slots::FAINT,
-    );
-    let mut at = x + LEVEL;
+    // the label is on edge 0 like prose; the chevron hangs in the 24
+    // points left of it
+    c.gutter_chevron(c.row.open(), x - LEVEL, (top, ROW));
+    let mut at = x;
     let title = format!("Turn {}", head.number);
     at += c.label(&title, st.turn_title, at, text) + 8.0;
     let time = crate::zone::local(head.start, "%H:%M");
