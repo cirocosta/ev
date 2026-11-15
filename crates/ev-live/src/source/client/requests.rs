@@ -2,11 +2,13 @@
 //!
 //! Contract: `Ok` means the server accepted the command and nothing more;
 //! what it did shows in the events of the follow. The server answers
-//! `not_controller` when another client controls the session: the command
-//! then claims control (taking it from that client, as the old viewer's
-//! steering does when it knows another client has it) and is sent once
-//! more. A claim is never retried after another refusal, and never made
-//! for a `Claim` command, which is the claim itself. Only a submit is sent
+//! `not_controller` when another client controls the session. That is
+//! reported as [`RequestError::NotController`] and nothing else happens:
+//! the command is not sent again and control is not claimed, because
+//! taking a session from another client needs the user's confirmation.
+//! Only a `Claim` command takes control (the control claim is the one
+//! command the server does not check), and the user's confirmed second
+//! step is a `Claim` followed by the command again. Only a submit is sent
 //! again after a transport error, by the client, because its input id
 //! makes a second delivery harmless; a decision, an answer or an
 //! interrupt that is lost in transit is reported, not repeated.
@@ -39,19 +41,19 @@ pub(super) async fn run(
             RequestError::new(&format!("machine {} is not known", session.machine))
         })?
     };
-    let mut result = send(&transport, &session.id, &command).await;
-    if let Err(error) = &result
-        && error.code() == Some("not_controller")
-        && !matches!(command, Command::Claim)
-    {
-        result = match transport.claim(&session.id).await {
-            Ok(()) => send(&transport, &session.id, &command).await,
-            Err(error) => Err(error),
-        };
-    }
+    let result = send(&transport, &session.id, &command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
-    result.map_err(|error| RequestError::new(&message(&error)))
+    result.map_err(|error| {
+        if error.code() == Some("not_controller") {
+            // the refusal does not name the client; the hub does.
+            RequestError::NotController {
+                controller: "".into(),
+            }
+        } else {
+            RequestError::new(&message(&error))
+        }
+    })
 }
 
 async fn send(transport: &Transport, session: &str, command: &Command) -> Result<(), Error> {

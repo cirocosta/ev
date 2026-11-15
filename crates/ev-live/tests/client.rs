@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    ClientConfig, ClientSource, Command, Config, DirectorySnap, Hub, MachineStatus, RequestId,
-    SessionKey, SessionSnap, Slot, Source, Status, Wakes,
+    ClientConfig, ClientSource, Command, Config, DirectorySnap, Hub, MachineStatus, RequestError,
+    RequestId, SessionKey, SessionSnap, Slot, Source, Status, Wakes,
 };
 use fake_server::{Attempt, FakeServer, Fault, fixture, machine, session};
 use parking_lot::Mutex;
@@ -788,14 +788,52 @@ fn commands_reach_the_server_with_their_bodies() {
     rig.hub.shutdown();
 }
 
+fn submit(text: &str, id: &str) -> Command {
+    Command::Submit {
+        text: text.into(),
+        id: id.into(),
+        mode: ev_live::SubmitMode::Steer,
+    }
+}
+
 #[test]
-fn a_refusal_for_control_claims_it_and_sends_the_command_once_more() {
+fn a_command_refused_for_control_fails_without_claiming_or_retrying() {
     let server = FakeServer::start("alpha");
     server.set_journal(&id(1), fixture("idle"));
     server.set_controller(&id(1), "someone-else");
     let rig = rig(config(&server));
     let key = key("alpha", &id(1));
-    live(&rig.hub.open(key.clone()));
+    let slot = rig.hub.open(key.clone());
+    // the snapshot says who controls the session, and that it is not us.
+    let snap = live(&slot);
+    assert_eq!(&*snap.controller.client, "someone-else");
+    assert!(!snap.controller.ours);
+
+    let request = send(
+        &rig,
+        &key,
+        submit("steer", "0123456789abcdef0123456789abcdef"),
+    );
+    // one request reached the server: no claim, no second try.
+    assert_eq!(types(&server, &id(1)), ["input.submit"]);
+    assert_eq!(server.controller(&id(1)), "someone-else");
+    // the outcome names the request and the client that controls.
+    let requests = rig.hub.requests().load();
+    let failure = requests.last_error(&key).expect("the refusal");
+    assert_eq!(failure.id, request);
+    assert_eq!(
+        failure.error,
+        RequestError::NotController {
+            controller: "someone-else".into()
+        }
+    );
+    assert!(failure.error.is_not_controller());
+    assert_eq!(
+        failure.error.to_string(),
+        "someone-else controls this session"
+    );
+
+    // an interrupt is refused the same way.
     send(
         &rig,
         &key,
@@ -803,12 +841,52 @@ fn a_refusal_for_control_claims_it_and_sends_the_command_once_more() {
             turn: String::new(),
         },
     );
+    assert_eq!(types(&server, &id(1)), ["input.submit", "turn.interrupt"]);
+    assert_eq!(server.controller(&id(1)), "someone-else");
+    rig.hub.shutdown();
+}
+
+#[test]
+fn a_claim_then_the_command_succeeds_and_only_the_claim_takes_control() {
+    let server = FakeServer::start("alpha");
+    server.set_journal(&id(1), fixture("idle"));
+    server.set_controller(&id(1), "someone-else");
+    let rig = rig(config(&server));
+    let key = key("alpha", &id(1));
+    let slot = rig.hub.open(key.clone());
+    live(&slot);
+
+    let refused = send(
+        &rig,
+        &key,
+        submit("steer", "0123456789abcdef0123456789abcdef"),
+    );
+    assert_eq!(server.controller(&id(1)), "someone-else");
+
+    // the user confirmed: claim, then the same command again.
+    send(&rig, &key, Command::Claim);
+    assert_eq!(server.controller(&id(1)), "test-client");
+    send(
+        &rig,
+        &key,
+        submit("steer", "0123456789abcdef0123456789abcdef"),
+    );
     assert_eq!(
         types(&server, &id(1)),
-        ["turn.interrupt", "control.claim", "turn.interrupt"]
+        ["input.submit", "control.claim", "input.submit"]
     );
-    assert_eq!(server.controller(&id(1)), "test-client");
-    assert!(rig.hub.requests().load().last_error(&key).is_none());
+    // the failure that is shown is still the refused request's.
+    let requests = rig.hub.requests().load();
+    assert_eq!(requests.last_error(&key).map(|f| f.id), Some(refused));
+    assert_eq!(requests.pending(&key), 0);
+
+    // the server's control frame makes the snapshot ours.
+    server.push_frame(
+        &id(1),
+        r#"{"time":"2026-10-18T12:00:00Z","type":"control","control":{"client":"test-client"}}"#,
+    );
+    wait_for("the snapshot is ours", WAIT, || slot.load().controller.ours);
+    assert_eq!(&*slot.load().controller.client, "test-client");
     rig.hub.shutdown();
 }
 
@@ -860,7 +938,7 @@ fn a_command_the_server_refuses_shows_in_requests_with_its_message() {
     let requests = rig.hub.requests().load();
     let failure = requests.last_error(&key).expect("an error");
     assert_eq!(failure.id, request);
-    assert_eq!(&*failure.error.0, "scripted refusal");
+    assert_eq!(&*failure.error.to_string(), "scripted refusal");
     // a refused decision is not sent again.
     assert_eq!(types(&server, &id(1)), ["approval.decide"]);
     rig.hub.shutdown();

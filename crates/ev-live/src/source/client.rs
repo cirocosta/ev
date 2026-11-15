@@ -28,8 +28,9 @@
 //! returns at the same endpoint moved nothing.
 //!
 //! Commands: a request is accepted when the server says so; whether it
-//! ran shows in the events of the follow. A refused control claim is
-//! taken and the command sent once more; see `requests`.
+//! ran shows in the events of the follow. A command that another
+//! client's control refuses fails as `NotController` and claims nothing;
+//! see `requests`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
