@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::path::PathBuf;
 
@@ -1295,4 +1296,125 @@ fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
     assert!(dir_async.git_deferred && dir_async.truncated);
     assert_eq!(dir_async.entries[0].git_status, "M");
     assert_eq!(git_async.entries["y"], "?");
+}
+
+/// A server that answers `replies` in turn and keeps what it received:
+/// the request line, the headers (lowercase names), and the raw body.
+#[allow(clippy::type_complexity)]
+fn raw_server(
+    replies: Vec<(u16, String)>,
+) -> (
+    Client,
+    std::thread::JoinHandle<Vec<(String, HashMap<String, String>, Vec<u8>)>>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let task = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for (status, reply) in replies {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut headers = HashMap::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+                }
+            }
+            let length = headers
+                .get("content-length")
+                .map_or(0, |n| n.parse::<usize>().unwrap());
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut reader, &mut body).unwrap();
+            seen.push((first.trim_end().to_owned(), headers, body));
+            write!(
+                conn,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+        seen
+    });
+    (client, task)
+}
+
+#[test]
+fn the_async_upload_posts_what_the_blocking_upload_posts() {
+    let reply =
+        r#"{"ref":"abc123","name":"","mime":"image/png","size":200000,"width":8,"height":6}"#;
+    let bytes: Vec<u8> = (0..200_000u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    let mut blocking_progress = 0;
+    let blocking_answer = client
+        .upload("s1", "image/png", &bytes, &mut |n| blocking_progress = n)
+        .unwrap();
+    let blocking = task.join().unwrap();
+
+    let (client, task) = raw_server(vec![(200, reply.into())]);
+    let transport = client.transport().unwrap();
+    let progress = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&progress);
+    let async_answer = block_on(transport.upload(
+        "s1",
+        "image/png",
+        std::sync::Arc::from(bytes.clone()),
+        move |n| seen.store(n, std::sync::atomic::Ordering::SeqCst),
+    ))
+    .unwrap();
+    let asynchronous = task.join().unwrap();
+
+    assert_eq!(asynchronous[0].0, blocking[0].0);
+    assert_eq!(asynchronous[0].0, "POST /v1/sessions/s1/blobs HTTP/1.1");
+    for header in ["content-type", "content-length", "x-ev-client"] {
+        assert_eq!(asynchronous[0].1[header], blocking[0].1[header], "{header}");
+    }
+    assert_eq!(asynchronous[0].1["content-type"], "image/png");
+    assert_eq!(asynchronous[0].1["content-length"], "200000");
+    assert!(!asynchronous[0].1.contains_key("transfer-encoding"));
+    assert_eq!(asynchronous[0].2, bytes, "the raw bytes");
+    assert_eq!(async_answer, blocking_answer);
+    assert_eq!(async_answer.reference, "abc123");
+    assert_eq!(blocking_progress, 200_000);
+    assert_eq!(progress.load(std::sync::atomic::Ordering::SeqCst), 200_000);
+}
+
+#[test]
+fn a_refused_upload_fails_with_the_blocking_calls_error() {
+    let body = r#"{"code":"too_large","error":"image exceeds 8 MiB"}"#;
+    let (client, task) = raw_server(vec![(413, body.into())]);
+    let blocking = client
+        .upload("s1", "image/png", b"x", &mut |_| {})
+        .unwrap_err();
+    task.join().unwrap();
+    let (client, task) = raw_server(vec![(413, body.into())]);
+    let transport = client.transport().unwrap();
+    let asynchronous =
+        block_on(transport.upload("s1", "image/png", std::sync::Arc::from(&b"x"[..]), |_| {}))
+            .unwrap_err();
+    task.join().unwrap();
+    assert_eq!(asynchronous.to_string(), blocking.to_string());
+    assert_eq!(asynchronous.code(), Some("too_large"));
+    // a server without the route.
+    let (client, task) = raw_server(vec![(404, "not found".into())]);
+    let transport = client.transport().unwrap();
+    let missing =
+        block_on(transport.upload("s1", "image/png", std::sync::Arc::from(&b""[..]), |_| {}))
+            .unwrap_err();
+    task.join().unwrap();
+    assert!(
+        matches!(missing, Error::Refused { status: 404, .. }),
+        "{missing}"
+    );
 }
