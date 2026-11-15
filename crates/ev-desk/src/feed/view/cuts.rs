@@ -19,6 +19,7 @@ use ev_live::row::model::Role;
 use ev_ui::surface::Change;
 
 use super::FeedTab;
+use crate::feed::FeedList;
 use crate::feed::clip::{Clip, Clips};
 use crate::feed::paint::message::{self, SCAN};
 
@@ -58,49 +59,82 @@ fn note(
     }
 }
 
+/// The cuts that follow from the text of the messages among the rows
+/// `touched` of `list`, as (index, id, clip) for each row whose clip
+/// differs from the one the list has: a prompt is cut by its lines, and
+/// an answer that changed starts uncut, each of its rows told to
+/// `changed_answer` so its judgment can be dropped. Reads only the list,
+/// so a worker can run it.
+pub(super) fn wanted_clips(
+    list: &FeedList,
+    touched: &[Range<usize>],
+    mut changed_answer: impl FnMut(u64),
+) -> Vec<(usize, u64, Option<Clip>)> {
+    let mut want: Vec<(usize, u64, Option<Clip>)> = Vec::new();
+    let rows = list.rows();
+    let clips = list.clips();
+    for range in touched {
+        let mut at = range.start;
+        while at < range.end.min(rows.len()) {
+            let Some((message, role)) = message::message_at(rows, at) else {
+                at += 1;
+                continue;
+            };
+            at = message.end;
+            if role == Role::User {
+                note(
+                    &mut want,
+                    clips,
+                    message.start,
+                    message::prompt_clips(rows, message.clone()).into_iter(),
+                );
+            } else {
+                // the cut of an answer comes from heights: start over
+                // when its rows changed
+                let ids = || rows.range(message.clone()).map(|r| r.id.0);
+                for id in ids() {
+                    changed_answer(id);
+                }
+                let head = ids().next().unwrap_or_default();
+                let entries = message::answer_clips(head, ids(), message.len(), None, false);
+                note(&mut want, clips, message.start, entries);
+            }
+        }
+    }
+    want
+}
+
+/// `list` with the clips of `want` (index, id, clip) set.
+pub(super) fn with_clips(list: &FeedList, want: &[(usize, u64, Option<Clip>)]) -> FeedList {
+    let mut clips: Clips = (**list.clips()).clone();
+    for &(_, id, clip) in want {
+        clips.set(id, clip);
+    }
+    list.with_clips(Arc::new(clips))
+}
+
 impl FeedTab {
     /// Makes the cuts that follow from the text of the messages among
     /// the rows `touched` (indices of the snapshot shown): a prompt is
     /// cut by its lines, and an answer that changed is no longer judged
     /// until it is laid out again.
     pub(super) fn recut(&mut self, touched: &[Range<usize>]) {
-        let mut want: Vec<(usize, u64, Option<Clip>)> = Vec::new();
-        for range in touched {
-            let mut at = range.start;
-            while at < range.end.min(self.list.rows().len()) {
-                let Some((message, role)) = message::message_at(self.list.rows(), at) else {
-                    at += 1;
-                    continue;
-                };
-                at = message.end;
-                let rows = self.list.rows();
-                let clips = self.list.clips();
-                if role == Role::User {
-                    note(
-                        &mut want,
-                        clips,
-                        message.start,
-                        message::prompt_clips(rows, message.clone()).into_iter(),
-                    );
-                } else {
-                    // the cut of an answer comes from heights: start over
-                    // when its rows changed
-                    let ids = || rows.range(message.clone()).map(|r| r.id.0);
-                    for id in ids() {
-                        self.judged.remove(&id);
-                    }
-                    let head = ids().next().unwrap_or_default();
-                    let entries = message::answer_clips(head, ids(), message.len(), None, false);
-                    note(&mut want, clips, message.start, entries);
-                }
-            }
-        }
+        let judged = &mut self.judged;
+        let want = wanted_clips(&self.list, touched, |id| {
+            judged.remove(&id);
+        });
         self.apply_clips(&want);
     }
 
     /// Cuts the answers that rows in view belong to, from the heights the
     /// surface has for them. Returns whether it changed anything.
     pub(super) fn judge_answers(&mut self, width: f32) -> bool {
+        // a cut made now would be lost with the rows a worker is building
+        // (and would make the build start over); the rows in view are
+        // judged once the new rows are in
+        if self.catching() {
+            return false;
+        }
         let Some(layout) = self.view.layout() else {
             return false;
         };
@@ -187,11 +221,7 @@ impl FeedTab {
         if want.is_empty() {
             return;
         }
-        let mut clips: Clips = (**self.list.clips()).clone();
-        for &(_, id, clip) in want {
-            clips.set(id, clip);
-        }
-        self.list = self.list.with_clips(Arc::new(clips));
+        self.list = with_clips(&self.list, want);
         let indices: Vec<usize> = want.iter().map(|w| w.0).collect();
         let changes = ranges(&indices);
         self.view

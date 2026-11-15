@@ -18,7 +18,9 @@
 //! against the snapshot it showed, and tells the surface what changed. A
 //! tab that is not active is not synced at all; when it comes back, one
 //! diff covers every snapshot published meanwhile (the tree walks only
-//! what differs, however many snapshots lie between).
+//! what differs, however many snapshots lie between). A diff of more
+//! than [`CATCH_UP_ROWS`] rows is not taken in a frame: a worker builds
+//! the rows and the frame after it swaps them in (`catch_up`).
 //!
 //! A background tab still shows a title and a status dot in the tab bar.
 //! [`FeedTab::glance`] takes just those two facts from the newest
@@ -40,9 +42,12 @@ use crate::chrome::snapshot_dot;
 use crate::pictures::Pictures;
 use crate::theme::Styles;
 
+mod catch_up;
 mod cuts;
 mod finding;
 mod pictures;
+
+pub use catch_up::CATCH_UP_ROWS;
 
 /// What the records say of the session when it opens.
 #[derive(Clone, Debug, Default)]
@@ -121,6 +126,14 @@ pub struct FeedTab {
     hovered: Option<Hovered>,
     /// The "Search this chat" field and what it found, while it shows.
     search: Option<super::search::Search>,
+    /// A worker that builds the rows of a snapshot that changed many.
+    catch: Option<catch_up::CatchUp>,
+    /// What the surface prepares with, for a worker's surface.
+    prepare: Arc<FeedPrepare>,
+    /// The prepare pool, for a worker's surface.
+    pool: Arc<ev_ui::surface::Pool>,
+    /// Wakes the window when a worker is done.
+    waker: ev_host::Waker,
 }
 
 /// A message the pointer is on.
@@ -137,6 +150,7 @@ pub struct Hovered {
 impl FeedTab {
     /// Opens the session's follow and builds its surface; `restore` says
     /// where to put the reader.
+    #[allow(clippy::too_many_lines)] // one literal of the tab's fields
     pub fn open(
         hub: &Hub,
         cx: &Context,
@@ -147,8 +161,15 @@ impl FeedTab {
         compact: bool,
     ) -> Self {
         let slot = hub.open(key.clone());
-        let generation = slot.generation();
-        let snap = slot.load();
+        let published = slot.load();
+        // a long session whose follow is already warm: its rows are taken
+        // as a catch-up is, off the frame (see `catch_up`), from an empty
+        // tab whose first sync starts the worker
+        let (snap, generation) = if published.rows.len() > CATCH_UP_ROWS {
+            (Arc::new(SessionSnap::connecting(Arc::clone(&key.id))), 0)
+        } else {
+            (Arc::clone(&published), slot.generation())
+        };
         let folds = Folds {
             expanded: restore.expanded.iter().copied().collect(),
             collapsed: restore.collapsed.iter().copied().collect(),
@@ -175,7 +196,7 @@ impl FeedTab {
             pictures: Arc::clone(pictures),
             session: key.clone(),
         });
-        let mut surface = Surface::new(prepare, &cx.pool);
+        let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
         surface.set_rows(
             list.clone(),
             &[Change {
@@ -187,11 +208,11 @@ impl FeedTab {
         view.set_describe(describe);
         let mut tab = Self {
             key: key.clone(),
+            glance_title: Arc::clone(&published.title),
+            glance_dot: snapshot_dot(&published),
+            glance_settled: settled(&published),
+            glance_seen: slot.generation(),
             slot,
-            glance_title: Arc::clone(&snap.title),
-            glance_dot: snapshot_dot(&snap),
-            glance_settled: settled(&snap),
-            glance_seen: generation,
             snap,
             seen: generation,
             list,
@@ -217,6 +238,10 @@ impl FeedTab {
             following: false,
             hovered: None,
             search: None,
+            catch: None,
+            prepare,
+            pool: Arc::clone(&cx.pool),
+            waker: cx.waker.clone(),
         };
         tab.view.set_line_height(40.0);
         tab.retitle();
@@ -232,6 +257,7 @@ impl FeedTab {
         // paint, and the tab's first frame is asked for by whoever opens it
         tab.settle_restore(&mut NoFrame);
         tab.place(&mut NoFrame);
+        hub.retire(published);
         tab
     }
 
@@ -286,6 +312,9 @@ impl FeedTab {
 
     /// Whether the slot holds something newer than what is shown.
     pub fn stale(&self) -> bool {
+        if self.catching() {
+            return self.catch_ready();
+        }
         self.slot.generation() != self.seen
     }
 
@@ -324,13 +353,18 @@ impl FeedTab {
     /// Shows the slot's newest snapshot if it moved on, and hands the one
     /// it replaces back to the hub. Returns whether anything changed.
     pub fn sync(&mut self, hub: &Hub, cx: &mut impl FrameRequest) -> bool {
+        // a worker builds the rows (see `catch_up`): its answer, if it is
+        // in, or nothing until it is
+        if let Some(changed) = self.take_catch_up(hub, cx) {
+            return changed;
+        }
         let generation = self.slot.generation();
         if generation == self.seen {
             return false;
         }
         let next = self.slot.load();
-        self.seen = generation;
         if Arc::ptr_eq(&next, &self.snap) {
+            self.seen = generation;
             return false;
         }
         next.changes_since(self.snap.generation, &self.snap.rows, &mut self.live);
@@ -353,6 +387,25 @@ impl FeedTab {
                 new: 0..list.rows().len(),
             });
         }
+        let size: usize = self
+            .changes
+            .iter()
+            .map(|c| c.new.len().max(c.old.len()))
+            .sum();
+        if size > catch_up::CATCH_UP_ROWS {
+            // a worker builds every row, not only the changed ones: while
+            // the history still arrives, it starts when the rows to take
+            // are as many as the rows shown, so the builds double in size
+            // and a replay of n rows costs it about 2n rows in all
+            let wait = !settled(&next) && size < self.list.rows().len();
+            if wait || self.start_catch_up(&next, generation, &list) {
+                // the rows shown stay those of the snapshot shown until
+                // the worker's are in
+                hub.retire(next);
+                return false;
+            }
+        }
+        self.seen = generation;
         list = drop_stale(
             &list,
             &mut self.stale,

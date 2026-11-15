@@ -36,6 +36,20 @@ use super::search::{Found, Look};
 /// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
 const FULL_PREVIEW: u32 = 15;
 
+#[cfg(feature = "probe")]
+thread_local! {
+    static READ_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many row reads of any list the calling thread has made since it
+/// started. A test reads it on the window's thread before and after
+/// frames to count the rows the UI thread fetched, whatever a worker
+/// fetched meanwhile.
+#[cfg(feature = "probe")]
+pub fn rows_read_here() -> u64 {
+    READ_HERE.with(std::cell::Cell::get)
+}
+
 /// What the reader chose differently from the defaults, by row id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Folds {
@@ -585,8 +599,38 @@ impl FeedList {
     /// The row at `index`, counted as one read.
     fn read(&self, index: usize) -> Option<&LiveRow> {
         #[cfg(feature = "probe")]
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.count_read();
         self.rows.get(index)
+    }
+
+    #[cfg(feature = "probe")]
+    fn count_read(&self) {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        READ_HERE.with(|count| count.set(count.get() + 1));
+    }
+
+    /// Whether `other` shows its rows as this list does: the same folds,
+    /// cuts, search, pictures, sources, sideways scrolls, note and
+    /// settings, by pointer. Lists over other rows can agree.
+    pub fn same_reader_state(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.folds, &other.folds)
+            && Arc::ptr_eq(&self.clips, &other.clips)
+            && Arc::ptr_eq(&self.bumps, &other.bumps)
+            && Arc::ptr_eq(&self.sources, &other.sources)
+            && Arc::ptr_eq(&self.inline, &other.inline)
+            && Arc::ptr_eq(&self.pans, &other.pans)
+            && self.compact == other.compact
+            && self.history_folded == other.history_folded
+            && match (&self.note, &other.note) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+            && match (&self.look, &other.look) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(&a.set, &b.set) && a.current == b.current,
+                _ => false,
+            }
     }
 
     /// The same rows with `note` under the buttons of the approval that
@@ -744,7 +788,7 @@ impl FeedList {
     /// [`with_above`](Self::with_above) says.
     fn feed_row(&self, index: usize) -> Option<FeedRow> {
         #[cfg(feature = "probe")]
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.count_read();
         let mut around = self
             .rows
             .range(index.saturating_sub(1)..index.saturating_add(2));
