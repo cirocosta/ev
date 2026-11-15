@@ -274,3 +274,49 @@ fn d9_the_keyboard_comes_back_to_the_editor_only_if_it_was_there() {
     rig.cmd(c1, k1);
     assert!(!rig.desk().keyboard_in_draft());
 }
+
+fn chip_names(rig: &mut Rig) -> Vec<(u64, String)> {
+    let feed = rig.desk().feed().expect("feed");
+    feed.composer
+        .attach
+        .chips()
+        .iter()
+        .map(|c| (c.id, c.name.clone()))
+        .collect()
+}
+
+#[test]
+fn saving_back_leaves_the_attachment_chips_alone_and_chips_do_not_conflict() {
+    let (mut rig, bus) = session();
+    rig.script.host_mut().clipboard_image = Some(common::png(64, 32));
+    rig.cmd('l', code::L);
+    rig.cmd('v', code::V);
+    rig.type_text("abc");
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    ready(&mut rig);
+    let chips = chip_names(&mut rig);
+    assert_eq!(chips.len(), 1);
+    // a second image arrives in the box while the editor is open: only the
+    // chips change, not the text draft the save compares
+    rig.script.host_mut().clipboard_image = Some(common::png(48, 48));
+    rig.cmd('l', code::L);
+    rig.cmd('v', code::V);
+    let with_two = chip_names(&mut rig);
+    assert_eq!(with_two.len(), 2);
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    assert!(rig.desk().keyboard_in_draft());
+    type_in(&mut rig, "X");
+    let before = rig.desk().documents_consumed();
+    command(&mut rig, "wq");
+    rig.settle("the save is consumed", |d| d.documents_consumed() > before);
+    rig.pump();
+    assert!(
+        draft_text(&mut rig).is_none(),
+        "saved and closed: no conflict"
+    );
+    assert_eq!(composer_text(&mut rig), "Xabc");
+    assert_eq!(chip_names(&mut rig), with_two, "the chips are untouched");
+    // the chips go with the reader's own send (the marker), and no message
+    // went out before it
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
