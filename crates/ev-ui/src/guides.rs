@@ -37,7 +37,7 @@ const BOX_MARK: Rgba = Rgba::new(150, 80, 230, 150);
 
 /// Ruler thickness: the strip along the top and the one along the left.
 const RULER_H: f32 = 12.0;
-const RULER_W: f32 = 22.0;
+const RULER_W: f32 = 7.0;
 /// Ticks every this many points, labels every `LABEL`.
 const TICK_EVERY: f32 = 4.0;
 const LABEL: f32 = 40.0;
@@ -329,18 +329,24 @@ const DIGITS: [[u8; 5]; 10] = [
     [0b111, 0b101, 0b111, 0b001, 0b111],
 ];
 
-/// Draws `n` in digits with its top-left corner at `at`.
-fn number(pen: &mut Pen, n: u32, at: Point) {
+/// Draws `n` in digits with its top-left corner at `at`: side by side, or
+/// one under the other (`stacked`) for the narrow row ruler, which then
+/// hides almost nothing of the window.
+fn number(pen: &mut Pen, n: u32, at: Point, stacked: bool) {
     let digits = n.to_string();
     for (k, d) in digits.bytes().enumerate() {
         let glyph = &DIGITS[usize::from(d - b'0')];
         #[allow(clippy::cast_precision_loss)] // a handful of digits
-        let x0 = at.x + k as f32 * 4.0 * CELL;
+        let (x0, y0) = if stacked {
+            (at.x, at.y + k as f32 * 6.0 * CELL)
+        } else {
+            (at.x + k as f32 * 4.0 * CELL, at.y)
+        };
         for (row, bits) in glyph.iter().enumerate() {
             for col in 0..3 {
                 if bits >> (2 - col) & 1 == 1 {
                     #[allow(clippy::cast_precision_loss)] // 0..5
-                    let r = Rect::new(x0 + col as f32 * CELL, at.y + row as f32 * CELL, CELL, CELL);
+                    let r = Rect::new(x0 + col as f32 * CELL, y0 + row as f32 * CELL, CELL, CELL);
                     pen.quad(r, None, TICK);
                 }
             }
@@ -369,7 +375,7 @@ fn rulers(pen: &mut Pen) {
         pen.quad(Rect::new(x, RULER_H - h, hair, h), None, TICK);
         if long && x > 0.0 {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0..few thousand
-            number(pen, x as u32, Point::new(x + 2.0, 1.0));
+            number(pen, x as u32, Point::new(x + 2.0, 1.0), false);
         }
     }
     for k in 0..=steps(size.h) {
@@ -379,14 +385,14 @@ fn rulers(pen: &mut Pen) {
         let w = if long {
             RULER_W
         } else if y % 20.0 == 0.0 {
-            9.0
-        } else {
             4.0
+        } else {
+            2.0
         };
         pen.quad(Rect::new(RULER_W - w, y, w, hair), None, TICK);
         if long && y > 0.0 {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // as above
-            number(pen, y as u32, Point::new(1.0, y + 1.5));
+            number(pen, y as u32, Point::new(1.5, y + 1.5), true);
         }
     }
 }
