@@ -329,6 +329,42 @@ fn files_folder_open() -> Rig {
     rig
 }
 
+/// A Rust file open in a file tab from the Files tree, NORMAL mode, its
+/// highlighting answered, nothing typed.
+fn file_tab_open() -> Rig {
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    rig.desk().show_files(&[]);
+    rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
+    bus.answer_dir(0, Ok(&["main.rs"]));
+    rig.settle("the listing shows", |desk| desk.listings_consumed() >= 1);
+    rig.pump();
+    rig.click_label("main.rs");
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    let text: String = (0..40)
+        .map(|n| format!("fn f{n}(a: u32) -> u32 {{ a + {n} }} // line {n}\n"))
+        .collect();
+    let before = rig.desk().documents_consumed();
+    bus.answer_read(0, Ok((&text, "v1")));
+    rig.settle("the file arrived", |desk| {
+        desk.documents_consumed() > before
+    });
+    // the highlighter answers on its own thread
+    let started = std::time::Instant::now();
+    while !rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .is_some_and(|tab| tab.host.editor().highlighted())
+    {
+        assert!(started.elapsed().as_secs() < 20, "never highlighted");
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    rig.pump();
+    rig
+}
+
 fn prompt_page() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     click_prompt(&mut rig);
@@ -380,6 +416,7 @@ states! {
     pending_inputs_listed_allocate_nothing => pending_inputs();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
+    an_open_idle_file_tab_allocates_nothing => file_tab_open();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     the_prompt_page_allocates_nothing => prompt_page();
