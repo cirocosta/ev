@@ -9,7 +9,8 @@ description = "ev-desk's data plane: follows, folds, rows, snapshots"
 doctest = false
 
 [features]
-perf = ["dep:ev-gauge"]
+# the perf cases read the probe counters (`Hub::chunk_yields`)
+perf = ["dep:ev-gauge", "probe"]
 # delay injection for the folder, for the tests of what a slow derivation
 # shows; the crate's own tests enable it through the dev-dependency below.
 probe = []

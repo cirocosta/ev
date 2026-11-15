@@ -320,6 +320,7 @@ struct Inner {
     next_request: AtomicU64,
     next_incarnation: AtomicU64,
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
+    #[cfg(feature = "probe")]
     yields: Arc<AtomicU64>,
     follows: Mutex<Follows>,
     /// Bounds the file requests that run, and counts those that run or
@@ -380,6 +381,7 @@ impl Hub {
             notes,
             next_request: AtomicU64::new(0),
             next_incarnation: AtomicU64::new(0),
+            #[cfg(feature = "probe")]
             yields: Arc::new(AtomicU64::new(0)),
             wakes,
             config,
@@ -490,7 +492,9 @@ impl Hub {
 
     /// How many times the folders of this hub gave up their worker
     /// between the chunks of a long batch. A long replay yields about
-    /// once per chunk; a test reads this to check it does.
+    /// once per chunk; a test reads this to check it does. Counted only
+    /// with the `probe` feature: a normal build does not pay for it.
+    #[cfg(feature = "probe")]
     pub fn chunk_yields(&self) -> u64 {
         self.inner.yields.load(Ordering::Relaxed)
     }
@@ -1572,6 +1576,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             cancel.clone(),
             session::FollowEnv {
                 interval: inner.config.publish_interval,
+                #[cfg(feature = "probe")]
                 yields: Arc::clone(&inner.yields),
                 children: ChildHandle {
                     inner: Arc::downgrade(inner),

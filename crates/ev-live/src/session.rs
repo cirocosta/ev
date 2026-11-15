@@ -41,7 +41,7 @@
 //! until the replay says it again.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
@@ -1260,12 +1260,12 @@ pub async fn follow(
     cancel: CancellationToken,
     interval: Duration,
 ) {
-    let yields = Arc::new(AtomicU64::new(0));
     let channel = tokio::sync::mpsc::unbounded_channel();
     let children = ChildHandle::none();
     let env = FollowEnv {
         interval,
-        yields,
+        #[cfg(feature = "probe")]
+        yields: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         children,
     };
     follow_counting(folder, batches, channel, slot, cancel, env).await;
@@ -1275,8 +1275,10 @@ pub async fn follow(
 pub(crate) struct FollowEnv {
     /// The least time between publishes.
     pub(crate) interval: Duration,
-    /// Where to count the yields of a long batch.
-    pub(crate) yields: Arc<AtomicU64>,
+    /// Where to count the yields of a long batch: diagnostic bookkeeping
+    /// that only a probe build pays for.
+    #[cfg(feature = "probe")]
+    pub(crate) yields: Arc<std::sync::atomic::AtomicU64>,
     /// What the follow takes from the hub for its children.
     pub(crate) children: ChildHandle,
 }
@@ -1294,6 +1296,7 @@ pub(crate) async fn follow_counting(
 ) {
     let FollowEnv {
         interval,
+        #[cfg(feature = "probe")]
         yields,
         children,
     } = env;
@@ -1364,6 +1367,7 @@ pub(crate) async fn follow_counting(
                         break;
                     }
                     // other follows run between chunks.
+                    #[cfg(feature = "probe")]
                     yields.fetch_add(1, Ordering::Relaxed);
                     tokio::task::yield_now().await;
                 }
