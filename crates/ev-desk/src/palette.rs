@@ -876,9 +876,10 @@ impl Palette {
             self.moved = false;
             self.selected = (!self.ranked.order.is_empty()).then_some(0);
             self.top = 0;
-        } else if !self.moved {
+        } else if !self.moved && found.is_some() {
             // a list that reordered under a reader who has not chosen
-            // anything: the first row is still the one selected
+            // anything, its selected row still there: the first row is
+            // the one selected (a removed row still disarms Enter)
             self.disarmed = false;
             self.selected = (!self.ranked.order.is_empty()).then_some(0);
             self.top = 0;
