@@ -101,12 +101,14 @@ fn ctrl_g_opens_the_composers_text_in_the_editor_and_takes_the_keyboard() {
 #[test]
 fn a_second_ctrl_g_does_not_open_another_editor() {
     let (mut rig, _bus) = opened("text");
-    let before = draft_text(&mut rig);
+    // unsaved edits: an editor opened afresh would hold the box's "text"
+    type_in(&mut rig, "X");
     rig.cmd('l', code::L);
     rig.key(Key::char('g'), Modifiers::CTRL, code::G);
     rig.pump();
-    assert_eq!(draft_text(&mut rig), before);
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("Xtext"));
     assert!(open(&mut rig));
+    assert!(rig.desk().keyboard_in_draft(), "the keyboard went to it");
 }
 
 #[test]
