@@ -68,10 +68,60 @@ impl Desk {
 
     /// Opens the session in a tab, or shows its tab.
     pub fn open_session(&mut self, key: &SessionKey) {
+        self.reveal(key);
         self.open_tab(key);
         self.settings_open = false;
         self.start = None;
         self.tabs_changed();
+    }
+
+    /// Makes the sidebar list the session being opened: it clears only the
+    /// filters that exclude it (the machine, the project, the search, each
+    /// judged alone, as the old viewer's `reveal` does) and opens the
+    /// branches that hide it. A closed session is archived, not listed,
+    /// whatever the filters say.
+    fn reveal(&mut self, key: &SessionKey) {
+        let snap = Arc::clone(self.sidebar.snapshot());
+        let Some(found) = snap.find(key).filter(|f| f.shown.is_none()) else {
+            return;
+        };
+        let why = &found.hiding;
+        if why.machine {
+            self.filters.machine = None;
+        }
+        if why.project {
+            self.filters.project = None;
+        }
+        if why.query {
+            self.filters.field.clear();
+        }
+        if !why.closed {
+            for parent in &why.ancestors {
+                self.wiring.hub().fold_children(parent, false);
+                self.wiring.hub().expand_children(parent, true);
+            }
+        }
+        self.filter_dirty = true;
+        self.again = true;
+    }
+
+    /// The projects the window knows, as `(id, name)`: the project menu
+    /// lists them after "Unassigned", and the search matches a session
+    /// by its project's name. The server's catalog is not read yet, so
+    /// nothing calls this outside tests.
+    pub fn set_projects(&mut self, projects: Vec<(String, String)>) {
+        let mut names: Vec<(Arc<str>, Arc<str>)> = projects
+            .iter()
+            .filter(|(id, _)| !id.is_empty())
+            .map(|(id, name)| (Arc::from(id.as_str()), Arc::from(name.as_str())))
+            .collect();
+        names.sort();
+        self.filters.names = names.into();
+        self.side_projects = std::iter::once((String::new(), crate::sidebar::PROJECT.to_owned()))
+            .chain(projects)
+            .collect();
+        self.filter_dirty = true;
+        self.again = true;
     }
 
     /// Shows the tab at `index`.

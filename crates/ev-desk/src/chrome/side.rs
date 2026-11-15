@@ -60,6 +60,9 @@ pub struct Filters {
     pub machine: Option<String>,
     /// The project chosen, by key (the empty key is "Unassigned").
     pub project: Option<String>,
+    /// The names of the projects the window knows, by id and sorted by it,
+    /// for the search to match a project's name (`Desk::set_projects`).
+    pub names: std::sync::Arc<[(std::sync::Arc<str>, std::sync::Arc<str>)]>,
     /// The menu open.
     pub menu: Option<Menu>,
     /// Focus the search field in the next frame.
@@ -82,7 +85,7 @@ impl Filters {
                 Some(id) => ev_live::ProjectFilter::Id(id.into()),
             },
             hide_closed: true,
-            ..ev_live::Filter::default()
+            project_names: std::sync::Arc::clone(&self.names),
         }
     }
 }
