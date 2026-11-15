@@ -11,6 +11,9 @@ doctest = false
 [features]
 # the other crates' cases join this list; `ev-desk perf` runs them all.
 perf = ["ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
+# counters that only tests read, on paths that run per frame or per
+# event; the crate's own tests enable it through the dev-dependency below.
+probe = []
 
 [dependencies]
 chrono.workspace = true
@@ -38,6 +41,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 
 [dev-dependencies]
+ev-desk = { path = ".", features = ["probe"] }
 # the real server, started in process on a socket of a temp directory, so
 # the follow path is run against its own router and not a fake one.
 ev-server = { path = "../ev-server" }

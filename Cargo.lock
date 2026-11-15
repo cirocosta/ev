@@ -1739,6 +1739,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "ev-client",
+ "ev-desk",
  "ev-draw",
  "ev-fonts",
  "ev-gauge",

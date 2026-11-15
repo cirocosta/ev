@@ -198,6 +198,9 @@ struct Shared {
     ready: AtomicBool,
     /// Items the worker built.
     built: AtomicU64,
+    /// Candidates the searches went over.
+    #[cfg(feature = "probe")]
+    visited: AtomicU64,
     waker: Waker,
     /// Called by a job after its last check and before it publishes: a
     /// test parks a job there.
@@ -220,6 +223,8 @@ impl Ranker {
                 idle: Condvar::new(),
                 ready: AtomicBool::new(false),
                 built: AtomicU64::new(0),
+                #[cfg(feature = "probe")]
+                visited: AtomicU64::new(0),
                 waker,
                 hook: Mutex::new(None),
             }),
@@ -237,6 +242,12 @@ impl Ranker {
     /// Items the worker built.
     pub fn built(&self) -> u64 {
         self.shared.built.load(Ordering::Relaxed)
+    }
+
+    /// Candidates the searches went over, wherever they ran.
+    #[cfg(feature = "probe")]
+    pub fn visited(&self) -> u64 {
+        self.shared.visited.load(Ordering::Relaxed)
     }
 
     /// A result waits to be taken.
@@ -467,6 +478,45 @@ enum Done {
     Files(u64, Arc<[Arc<Item>]>),
 }
 
+/// Which groups of the corpus a scope searches: sessions, others, files.
+/// A search goes over only those, so its cost is that of the scope.
+fn groups(scope: Scope) -> (bool, bool, bool) {
+    match scope {
+        Scope::All => (true, true, false),
+        Scope::Sessions => (true, false, false),
+        Scope::Files => (false, false, true),
+        _ => (false, true, false),
+    }
+}
+
+/// The items of the groups `scope` searches, with their indices in the
+/// corpus.
+fn walk(corpus: &Corpus, scope: Scope) -> impl Iterator<Item = (usize, &Arc<Item>)> {
+    let (in_sessions, in_others, in_files) = groups(scope);
+    let (sessions, others) = (corpus.sessions.len(), corpus.others.len());
+    corpus
+        .sessions
+        .iter()
+        .enumerate()
+        .take(if in_sessions { sessions } else { 0 })
+        .chain(
+            corpus
+                .others
+                .iter()
+                .enumerate()
+                .take(if in_others { others } else { 0 })
+                .map(move |(offset, item)| (sessions + offset, item)),
+        )
+        .chain(
+            corpus
+                .files
+                .iter()
+                .enumerate()
+                .take(if in_files { corpus.files.len() } else { 0 })
+                .map(move |(offset, item)| (sessions + others + offset, item)),
+        )
+}
+
 /// How often a search checks whether a newer one was asked for.
 const CHECK_EVERY: usize = 2048;
 
@@ -475,15 +525,15 @@ const CHECK_EVERY: usize = 2048;
 fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
     let corpus = &job.corpus;
     let sessions = corpus.sessions.len();
-    let others = corpus.others.len();
     let included = |item: &Item| match job.scope {
         Scope::All => item.scope() != Scope::Files,
         scope => item.scope() == scope,
     };
     let empty = job.query.text.is_empty();
     let mut order: Vec<u32> = Vec::new();
+    let mut seen = 0usize;
     if empty {
-        order = suggestions(job, &included);
+        order = suggestions(job, &included, &mut seen);
     } else {
         let stale = || shared.lock().rank.wanted != seq;
         let tie = |at: usize| -> (u8, usize, bool, u32) {
@@ -514,7 +564,6 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 scored.push((rank, tie(at)));
             }
         };
-        let mut seen = 0usize;
         if let Some(prev) = narrow {
             for &at in &prev.order {
                 seen += 1;
@@ -526,24 +575,7 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
                 }
             }
         } else {
-            let items = corpus
-                .sessions
-                .iter()
-                .enumerate()
-                .chain(
-                    corpus
-                        .others
-                        .iter()
-                        .enumerate()
-                        .map(|(offset, item)| (sessions + offset, item)),
-                )
-                .chain(
-                    corpus
-                        .files
-                        .iter()
-                        .enumerate()
-                        .map(|(offset, item)| (sessions + others + offset, item)),
-                );
+            let items = walk(corpus, job.scope);
             for (at, item) in items {
                 seen += 1;
                 if seen.is_multiple_of(CHECK_EVERY) && stale() {
@@ -557,6 +589,8 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
         scored.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         order.extend(scored.iter().map(|(_, (_, _, _, at))| *at));
     }
+    #[cfg(feature = "probe")]
+    shared.visited.fetch_add(seen as u64, Ordering::Relaxed);
     let kept_at = job.keep.as_ref().and_then(|target| {
         order
             .iter()
@@ -576,7 +610,7 @@ fn compute(shared: &Shared, seq: u64, job: &Job) -> Option<Ranked> {
 /// order of the corpus, sessions by how recently they were used; All
 /// takes one of each kind in turn, the common actions and commands
 /// first.
-fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool) -> Vec<u32> {
+fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool, seen: &mut usize) -> Vec<u32> {
     let corpus = &job.corpus;
     let sessions = corpus.sessions.len();
     let hidden = |item: &Item| {
@@ -587,7 +621,15 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool) -> Vec<u32> {
     // the workers, each in the directory's order
     let mut used: Vec<(usize, bool, u32)> = Vec::new();
     let (mut plain, mut workers) = (Vec::new(), Vec::new());
-    for (at, item) in corpus.sessions.iter().enumerate() {
+    let (in_sessions, in_others, in_files) = groups(job.scope);
+    for (at, item) in
+        corpus
+            .sessions
+            .iter()
+            .enumerate()
+            .take(if in_sessions { sessions } else { 0 })
+    {
+        *seen += 1;
         if !included(item) || hidden(item) {
             continue;
         }
@@ -606,11 +648,15 @@ fn suggestions(job: &Job, included: &dyn Fn(&Item) -> bool) -> Vec<u32> {
     let mut ordered: Vec<u32> = used.into_iter().map(|(_, _, at)| at).collect();
     ordered.extend(plain);
     ordered.extend(workers);
-    let rest = (sessions..sessions + corpus.others.len() + corpus.files.len()).filter_map(|at| {
-        let at = u32::try_from(at).unwrap_or(u32::MAX);
-        let item = corpus.item(at)?;
-        (included(item) && !hidden(item)).then_some(at)
-    });
+    let others = corpus.others.len();
+    let rest = (sessions..sessions + if in_others { others } else { 0 })
+        .chain(sessions + others..sessions + others + if in_files { corpus.files.len() } else { 0 })
+        .filter_map(|at| {
+            *seen += 1;
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            let item = corpus.item(at)?;
+            (included(item) && !hidden(item)).then_some(at)
+        });
     if job.scope != Scope::All {
         ordered.extend(rest);
         return ordered;
