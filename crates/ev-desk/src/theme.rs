@@ -880,6 +880,8 @@ mod tests {
     }
 
     /// `top` composited over the opaque `under`.
+    // the channels stay in 0..=255
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn over(top: Rgba, under: Rgba) -> Rgba {
         let a = f64::from(top.a) / 255.0;
         let mix = |t: u8, u: u8| (f64::from(t) * a + f64::from(u) * (1.0 - a)).round() as u8;

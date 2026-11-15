@@ -10,8 +10,8 @@ use ev_draw::geom::Rect;
 
 /// The paints of the glyphs drawn inside the node with this label.
 fn ink_in(rig: &Rig, label: &str) -> Vec<Paint> {
-    let (x, y, w, h) = rig.rect_of(label).unwrap_or_else(|| panic!("no {label}"));
-    let bounds = Rect::new(x, y, w, h);
+    let (left, top, width, height) = rig.rect_of(label).unwrap_or_else(|| panic!("no {label}"));
+    let bounds = Rect::new(left, top, width, height);
     rig.script
         .handler()
         .presenter()
@@ -20,12 +20,12 @@ fn ink_in(rig: &Rig, label: &str) -> Vec<Paint> {
         .filter(|(i, _)| i.glyph_slot().is_some())
         .filter(|(i, at)| {
             // a unit's own coordinates: add where it sits in the window
-            let r = i.rect();
-            let (x, y) = (r.x + at.offset[0], r.y + at.offset[1]);
-            x >= bounds.x - 1.0
-                && y >= bounds.y - 1.0
-                && x + r.w <= bounds.x + bounds.w + 1.0
-                && y + r.h <= bounds.y + bounds.h + 1.0
+            let rect = i.rect();
+            let (x0, y0) = (rect.x + at.offset[0], rect.y + at.offset[1]);
+            x0 >= bounds.x - 1.0
+                && y0 >= bounds.y - 1.0
+                && x0 + rect.w <= bounds.x + bounds.w + 1.0
+                && y0 + rect.h <= bounds.y + bounds.h + 1.0
         })
         .map(|(i, _)| i.fill_paint())
         .collect()

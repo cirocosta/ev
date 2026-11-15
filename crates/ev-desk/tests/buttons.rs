@@ -201,9 +201,9 @@ fn a_click_paints_no_ring_and_tab_paints_one_a_point_outside() {
     rig.send(Event::Key(KeyEvent::new(KeyState::Down, Key::Tab)));
     rig.pump();
     rig.pump();
-    let ring = rings(&rig);
-    assert_eq!(ring.len(), 1, "{ring:?}");
-    let (rect, width, radius) = ring[0];
+    let found = rings(&rig);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (rect, width, radius) = found[0];
     assert!(near(width, 2.0), "{width}");
     assert!(near(radius, 7.0) || near(radius, 1.0 + 6.0), "{radius}");
     assert!(rect.w > 2.0 && rect.h > 2.0);
