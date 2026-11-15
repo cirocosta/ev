@@ -22,6 +22,8 @@ impl Desk {
     /// Carries out a click on the active feed.
     pub fn feed_click(&mut self, click: &Click) {
         let Some(hit) = click.hit.hit.and_then(Hit::decode) else {
+            // a call that started a child session opens it in place
+            self.toggle_inline_child(click.hit.index, click.hit.id);
             return;
         };
         let (index, id) = (click.hit.index, click.hit.id);
@@ -277,6 +279,56 @@ impl Desk {
             self.notify("Drawing a canvas is not built yet".to_owned());
         }
         self.again = true;
+    }
+
+    /// Shows or hides the child session under the `Child` row at `index`
+    /// (whose id is `id`), inside the parent's own feed: the data plane
+    /// follows the child and splices its rows in below the row.
+    pub fn toggle_inline_child(&mut self, index: usize, id: u64) {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
+            return;
+        };
+        if !matches!(&*row.body, RowBody::Child(_)) {
+            return;
+        }
+        let open = !tab.data.inline_open.contains(&id);
+        if open {
+            tab.data.inline_open.insert(id);
+        } else {
+            tab.data.inline_open.remove(&id);
+        }
+        self.wiring
+            .hub()
+            .inline_child(&tab.key, ev_live::RowId(id), open);
+        self.again = true;
+    }
+
+    /// Copies the shell call at row `index` the way the product does:
+    /// `$ ` and the whole command, then the whole recorded output, which
+    /// the rows cut. The data plane builds it; it reaches the clipboard
+    /// when it arrives. Returns whether the row is a shell call.
+    pub fn copy_shell(&mut self, index: usize) -> bool {
+        use std::sync::Arc;
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return false;
+        };
+        let Some(row) = tab.data.row(index) else {
+            return false;
+        };
+        if !matches!(&*row.body, RowBody::Tool(line) if &*line.name == "shell") {
+            return false;
+        }
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring
+            .hub()
+            .shell_transcript(&tab.key, ev_live::RowId(row.id.0), move |answer| {
+                let answer = answer.map(|t| t.transcript).map_err(|e| e.to_string());
+                inbox.push(crate::wiring::Mail::Copy(answer), &waker);
+            });
+        true
     }
 
     /// Opens the right panel's Prompt tab on the turn whose head row is

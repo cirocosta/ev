@@ -100,6 +100,8 @@ pub struct FeedTab {
     draft: String,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
+    /// The `Child` rows whose sessions are shown inside this feed.
+    pub inline_open: std::collections::HashSet<u64>,
     /// The view still places the reader at their latest message when
     /// rows arrive: nothing saved a position and the reader has not
     /// scrolled.
@@ -207,6 +209,7 @@ impl FeedTab {
             label: String::new(),
             draft: restore.draft.clone(),
             composer: Composer::new(&restore.draft),
+            inline_open: std::collections::HashSet::new(),
             placing: restore.anchor.is_none(),
             placed: None,
             place_reads: 0,

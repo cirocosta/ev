@@ -337,6 +337,8 @@ impl Desk {
                     }
                     self.again = true;
                 }
+                Mail::Copy(Ok(text)) => ui.clipboard_set(&text),
+                Mail::Copy(Err(why)) => self.notify(format!("Could not copy: {why}")),
                 Mail::Prompt(key, turn, answer) => {
                     if let Some(page) = &mut self.prompt
                         && page.session == key
@@ -412,7 +414,7 @@ impl Desk {
     }
 
     /// Asks the active session's machine for the models and efforts its
-    /// pickers list, when the composer has none: the hub keeps an answer
+    /// pickers list, when a picker is open and the composer has none: the hub keeps an answer
     /// for a while, so this asks the server once for all tabs. A failed
     /// ask is tried again after a while.
     pub(crate) fn fetch_models(&mut self, ui: &Ui) {
@@ -423,7 +425,9 @@ impl Desk {
         };
         let composer = &mut tab.data.composer;
         let due = composer.models_asked.is_none_or(|at| now.since(at) > RETRY);
-        if composer.models.is_some() || !due {
+        // asked when the reader opens a picker, not for every composer
+        // that is shown: an idle window has no use for the lists
+        if composer.models.is_some() || composer.open.is_none() || !due {
             return;
         }
         composer.models_asked = Some(now);

@@ -884,11 +884,11 @@ fn staged(rig: &mut Rig) -> ev_desk::chrome::picker::Staged {
 }
 
 fn pick_effort(rig: &mut Rig, effort: &str) {
+    // opening the picker asks for the lists; the menu shows when they come
+    rig.click_label("Default effort");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
-    rig.pump();
-    rig.click_label("Default effort");
     rig.pump();
     rig.click_label(effort);
     rig.pump();
@@ -932,11 +932,10 @@ fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
 #[test]
 fn a_model_pick_names_its_provider_and_fixes_an_effort_it_lacks() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.click_label("m");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
     });
-    rig.pump();
-    rig.click_label("m");
     rig.pump();
     rig.click_label("opus");
     rig.pump();

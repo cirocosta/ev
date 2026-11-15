@@ -247,9 +247,8 @@ fn menu(
         return;
     }
     let Some(models) = facts.models else {
-        // no list (the server did not answer): the buttons show their
-        // labels and the menus do not open
-        *open = None;
+        // no list yet (it was just asked for, or the server did not
+        // answer): the menu opens when it arrives
         return;
     };
     let t = ui.theme();
