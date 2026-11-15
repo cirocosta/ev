@@ -413,3 +413,25 @@ fn finish_archive_cleanup_is_offered_to_a_closed_session_only() {
     rig.pump();
     assert!(rig.rect_of("Finish archive cleanup").is_some());
 }
+
+#[test]
+fn a_refresh_that_finds_a_new_subagent_sends_no_delete_and_says_so() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    click_box(&mut rig, 0);
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    // between the confirmation and the deletes a subagent appeared under
+    // the record: the machines say so when they are listed again
+    let mut child = closed("child", "child", 50);
+    child.parent = Some(ev_live::SessionKey::new("alpha", "a"));
+    let mut all = records(&[("a", 300), ("b", 200), ("c", 100)]);
+    all.push(child);
+    *world.fresh.lock().expect("fresh") = Ok(Some(vec![("alpha".into(), all)]));
+    rig.click_label("Delete permanently");
+    rig.settle("the report", |desk| desk.archive_banner().is_some());
+    let (_, detail) = rig.desk().archive_banner().expect("a banner");
+    assert!(detail.contains("new subagent"), "{detail}");
+    assert_eq!(world.calls(), Vec::<String>::new(), "zero DELETEs went out");
+}
