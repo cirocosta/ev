@@ -1436,7 +1436,9 @@ impl App for Desk {
                     composer: false,
                     terminal: self.terms.grid_focused(),
                 };
-                if let Some(action) = self.keys.action(key, focus) {
+                if self.settings_takes_key(key) {
+                    cx.request_frame();
+                } else if let Some(action) = self.keys.action(key, focus) {
                     self.run(action);
                     if self.quit_requested {
                         cx.host().quit();

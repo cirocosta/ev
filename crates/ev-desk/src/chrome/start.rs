@@ -178,7 +178,7 @@ fn page(ui: &mut Ui, title: &str, styles: &Styles, body: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn field_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
+pub fn field_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t).single_line();
     style.text = styles.body;

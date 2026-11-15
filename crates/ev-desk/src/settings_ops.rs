@@ -1,13 +1,18 @@
-//! The Settings page in the window: reads of the settings file off the UI
-//! thread and how their answers reach the page.
+//! The Settings page in the window: reads and writes of its files off the
+//! UI thread, how their answers reach the page, and what the reader's
+//! clicks and keys on the page do.
 
 use std::sync::Arc;
 
+use ev_host::KeyEvent;
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::settings;
+use crate::chrome::settings::{self, shortcuts as view};
+use crate::keys::Keys;
+use crate::settings::shortcuts::{self, Recording};
 use crate::settings::{Answer, Tab};
+use crate::shortcuts::{Chord, Keymap};
 use crate::wiring::Mail;
 
 impl Desk {
@@ -30,6 +35,19 @@ impl Desk {
         &self.settings.status
     }
 
+    /// What the Shortcuts tab says of its file or of the last change that
+    /// failed, in the old viewer's words.
+    pub fn shortcuts_status(&self) -> Option<&str> {
+        self.settings.shortcuts.error.as_deref()
+    }
+
+    /// The key being recorded, as shown, and why it cannot be saved.
+    pub fn shortcut_candidate(&self) -> Option<(&str, Option<&str>)> {
+        let rec = self.settings.shortcuts.recording.as_ref()?;
+        rec.candidate?;
+        Some((&rec.shown, rec.error.as_deref()))
+    }
+
     /// The answers of reads and writes the page has taken, applied or
     /// dropped as stale. A reader that waits for an answer it expects to
     /// change nothing waits for this to move.
@@ -37,23 +55,45 @@ impl Desk {
         self.settings.consumed
     }
 
-    /// Declares the page, and asks for the first read of the file when
+    /// Declares the page, and asks for the first read of the files when
     /// the page shows for the first time.
     pub(crate) fn declare_settings(&mut self, ui: &mut Ui) {
         if self.settings.needs_load() {
             self.load_settings();
+            self.load_shortcuts();
+        }
+        if self.settings.shortcuts.table.rows.is_empty() {
+            self.settings.shortcuts.show(self.keys.keymap());
         }
         let tab = self.settings.tab;
-        let state = &self.settings;
+        let state = &mut self.settings;
         let styles = &self.styles;
+        let mut keys_out = None;
         let out = settings::frame(ui, styles, tab, |ui| match tab {
             Tab::General => settings::note(ui, styles, "status", &state.status),
-            Tab::Providers | Tab::Defaults | Tab::Shortcuts => {
+            Tab::Shortcuts => {
+                let tab = &mut state.shortcuts;
+                tab.refresh();
+                let (editable, busy) = (tab.editable(), tab.busy);
+                let facts = view::Facts {
+                    table: &tab.table,
+                    visible: &tab.visible,
+                    recording: tab.recording.as_ref(),
+                    error: tab.error.as_deref(),
+                    busy,
+                    editable,
+                };
+                keys_out = Some(view::body(ui, styles, &facts, &mut tab.search));
+            }
+            Tab::Providers | Tab::Defaults => {
                 settings::note(ui, styles, "unbuilt", "This tab is not built yet.");
             }
         });
         if let Some(tab) = out.tab {
             self.set_settings_tab(tab);
+        }
+        if let Some(out) = keys_out {
+            self.shortcuts_out(&out);
         }
         if out.back {
             self.close_settings();
@@ -66,14 +106,11 @@ impl Desk {
             return;
         };
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let reply = (Arc::clone(&inbox), waker.clone());
         let spawned = std::thread::Builder::new()
             .name("settings-read".into())
             .spawn(move || {
                 let answer = crate::settings::store::load(path);
-                reply
-                    .0
-                    .push(Mail::Settings(Answer::Loaded(ticket, answer)), &reply.1);
+                inbox.push(Mail::Settings(Answer::Loaded(ticket, answer)), &waker);
             });
         if spawned.is_err() {
             self.settings
@@ -81,15 +118,170 @@ impl Desk {
         }
     }
 
+    /// Reads the shortcuts file again, off the UI thread.
+    pub(crate) fn load_shortcuts(&mut self) {
+        let Some((ticket, path)) = self.settings.begin_shortcuts_load() else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let spawned = std::thread::Builder::new()
+            .name("shortcuts-read".into())
+            .spawn(move || {
+                let answer = shortcuts::load(path);
+                inbox.push(
+                    Mail::Settings(Answer::Shortcuts(ticket, false, answer)),
+                    &waker,
+                );
+            });
+        if spawned.is_err() {
+            self.settings
+                .shortcuts_done(ticket, false, Err("Cannot start a read".into()));
+        }
+    }
+
+    /// Writes `keymap` to the shortcuts file, off the UI thread.
+    fn save_shortcuts(&mut self, keymap: Keymap) {
+        let Some((ticket, snap, keymap)) = self.settings.begin_shortcuts_save(keymap) else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let spawned = std::thread::Builder::new()
+            .name("shortcuts-write".into())
+            .spawn(move || {
+                let answer = shortcuts::save(&snap, &keymap);
+                inbox.push(
+                    Mail::Settings(Answer::Shortcuts(ticket, true, answer)),
+                    &waker,
+                );
+            });
+        if spawned.is_err() {
+            self.settings
+                .shortcuts_done(ticket, true, Err("Cannot start a write".into()));
+        }
+    }
+
     /// An answer of a read or a write came back.
-    pub(crate) fn settings_answer(&mut self, answer: Answer) {
+    pub(crate) fn settings_answer(&mut self, answer: Answer, ui: &mut Ui) {
         match answer {
             Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
+            Answer::Shortcuts(ticket, saved, result) => {
+                if let Some(keymap) = self.settings.shortcuts_done(ticket, saved, result) {
+                    self.use_keymap(keymap, ui);
+                }
+            }
         }
         self.again = true;
     }
 
-    /// Escape on the page.
+    /// Puts `keymap` in use at once: the keys of every command, the
+    /// message box's rules and the menus' key equivalents, which the menu
+    /// would otherwise keep running.
+    fn use_keymap(&mut self, keymap: Keymap, ui: &mut Ui) {
+        if keymap.encode() == self.keys.keymap().encode() {
+            return;
+        }
+        self.keys = Keys::new(keymap);
+        ui.set_menus(self.keys.menus());
+    }
+
+    /// What the reader did in the Shortcuts tab.
+    fn shortcuts_out(&mut self, out: &view::Out) {
+        if *out == view::Out::default() {
+            return;
+        }
+        // what the click changed shows in the next frame
+        self.again = true;
+        let rows = &self.settings.shortcuts.table.rows;
+        let id_of = |at: usize| rows.get(at).map(|row| row.id);
+        let (record, clear, reset) = (
+            out.record.and_then(id_of),
+            out.clear.and_then(id_of),
+            out.reset.and_then(id_of),
+        );
+        if let Some(id) = record {
+            self.settings.shortcuts.recording = Some(Recording {
+                id,
+                candidate: None,
+                shown: String::new(),
+                error: None,
+            });
+        }
+        if let Some(id) = clear {
+            self.change_shortcut(|map| map.with(id, None));
+        }
+        if let Some(id) = reset {
+            self.change_shortcut(|map| map.reset(id));
+        }
+        if out.reset_all {
+            self.change_shortcut(|_| Ok(Keymap::defaults()));
+        }
+        if out.save
+            && let Some(rec) = &self.settings.shortcuts.recording
+            && let (Some(chord), None) = (rec.candidate, &rec.error)
+        {
+            let id = rec.id;
+            self.change_shortcut(|map| map.with(id, Some(chord)));
+        }
+        if out.cancel {
+            self.settings.shortcuts.recording = None;
+        }
+        if out.reload {
+            self.load_shortcuts();
+        }
+        if out.escaped {
+            self.settings_escape();
+        }
+    }
+
+    /// Checks a change of the bindings as a whole and writes it.
+    fn change_shortcut(
+        &mut self,
+        make: impl FnOnce(&Keymap) -> Result<Keymap, crate::shortcuts::Error>,
+    ) {
+        let tab = &mut self.settings.shortcuts;
+        let Some(snap) = tab.snap.as_ref().filter(|_| !tab.busy) else {
+            tab.error
+                .get_or_insert_with(|| "Reload a valid shortcuts file before saving.".into());
+            return;
+        };
+        match make(&snap.keymap) {
+            Ok(keymap) => self.save_shortcuts(keymap),
+            Err(error) => tab.error = Some(error.to_string()),
+        }
+    }
+
+    /// Takes a key press for the recorder when one is recording and the
+    /// page shows: it is the key to bind, not a command to run. A hidden
+    /// page never takes keys.
+    pub(crate) fn settings_takes_key(&mut self, key: &KeyEvent) -> bool {
+        if !self.settings_open || self.settings.shortcuts.recording.is_none() {
+            return false;
+        }
+        let Some(chord) = Keys::chord_of(key) else {
+            return true;
+        };
+        self.record_chord(chord);
+        true
+    }
+
+    fn record_chord(&mut self, chord: Chord) {
+        let tab = &mut self.settings.shortcuts;
+        let base = tab.snap.as_ref().map(|s| &s.keymap);
+        let Some(rec) = &mut tab.recording else {
+            return;
+        };
+        // the first key stays until Save or Cancel
+        if rec.candidate.is_some() {
+            return;
+        }
+        rec.error = base
+            .and_then(|map| map.with(rec.id, Some(chord)).err())
+            .map(|e| e.to_string());
+        rec.shown = chord.to_string();
+        rec.candidate = Some(chord);
+    }
+
+    /// Escape on the page: it ends a recording, else closes the page.
     pub(crate) fn settings_escape(&mut self) {
         self.close_settings();
     }

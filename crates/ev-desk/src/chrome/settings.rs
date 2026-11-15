@@ -20,6 +20,8 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
+pub mod shortcuts;
+
 use crate::settings::Tab;
 use crate::theme::{Styles, scale, slots};
 
@@ -183,5 +185,16 @@ pub fn note(ui: &mut Ui, styles: &Styles, id: &'static str, text: &str) {
         text,
         &dim(sized(styles.body, 12.5, None)),
         true,
+    );
+}
+
+/// A section's title: 14 points, medium.
+pub fn section_title(ui: &mut Ui, styles: &Styles, id: &'static str, text: &str) {
+    let font = styles.crumb_title.font;
+    ui.label(
+        Id::new(id),
+        text,
+        &sized(styles.body, 14.0, Some(font)),
+        false,
     );
 }

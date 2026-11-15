@@ -13,6 +13,7 @@
 //! the defaults; a malformed one is an error on the page, and the page
 //! never writes the defaults over it.
 
+pub mod shortcuts;
 pub mod store;
 
 use std::path::PathBuf;
@@ -81,11 +82,12 @@ impl Tab {
 pub enum Answer {
     /// The settings file was read.
     Loaded(u64, Result<Snapshot, String>),
+    /// The shortcuts file was read (`false`) or written (`true`).
+    Shortcuts(u64, bool, Result<shortcuts::Snap, String>),
 }
 
 /// The page's state: kept while the page is closed, so that a reader who
 /// leaves for a session and comes back finds the tab as it was.
-#[derive(Debug)]
 pub struct State {
     /// The files this window reads and writes.
     pub files: Files,
@@ -95,6 +97,8 @@ pub struct State {
     pub snapshot: Option<Snapshot>,
     /// Why there is no snapshot, or what the last action said.
     pub status: String,
+    /// The Shortcuts tab.
+    pub shortcuts: shortcuts::Shortcuts,
     /// A read or write of the settings file is out.
     pub busy: bool,
     asked: bool,
@@ -112,6 +116,7 @@ impl State {
             tab: Tab::General,
             snapshot: None,
             status: String::new(),
+            shortcuts: shortcuts::Shortcuts::default(),
             busy: false,
             asked: false,
             ticket: 0,
@@ -155,6 +160,80 @@ impl State {
             }
             // what was on screen stays: a failed read changes nothing
             Err(error) => self.status = error,
+        }
+    }
+
+    /// Starts a read of the shortcuts file: the ticket the answer must
+    /// carry and the path. `None` when one is out or the window has no
+    /// such file.
+    pub fn begin_shortcuts_load(&mut self) -> Option<(u64, PathBuf)> {
+        let tab = &mut self.shortcuts;
+        tab.asked = true;
+        if tab.busy {
+            return None;
+        }
+        let Some(path) = self.files.shortcuts.clone() else {
+            tab.error = Some("This window keeps no shortcuts file.".into());
+            return None;
+        };
+        tab.busy = true;
+        tab.ticket += 1;
+        Some((tab.ticket, path))
+    }
+
+    /// Starts a write of `keymap` over the file as it was read.
+    pub fn begin_shortcuts_save(
+        &mut self,
+        keymap: crate::shortcuts::Keymap,
+    ) -> Option<(u64, shortcuts::Snap, crate::shortcuts::Keymap)> {
+        let tab = &mut self.shortcuts;
+        if tab.busy {
+            return None;
+        }
+        let Some(snap) = tab.snap.clone() else {
+            tab.error = Some("Reload a valid shortcuts file before saving.".into());
+            return None;
+        };
+        tab.busy = true;
+        tab.ticket += 1;
+        Some((tab.ticket, snap, keymap))
+    }
+
+    /// Applies the answer of a read or write of the shortcuts file; the
+    /// keymap the window must use from now on, when there is one. A stale
+    /// answer is dropped.
+    pub fn shortcuts_done(
+        &mut self,
+        ticket: u64,
+        saved: bool,
+        result: Result<shortcuts::Snap, String>,
+    ) -> Option<crate::shortcuts::Keymap> {
+        self.consumed += 1;
+        let tab = &mut self.shortcuts;
+        if ticket != tab.ticket {
+            return None;
+        }
+        tab.busy = false;
+        match result {
+            Ok(snap) => {
+                let keymap = snap.keymap.clone();
+                tab.show(&keymap);
+                tab.snap = Some(snap);
+                tab.error = None;
+                if saved {
+                    tab.recording = None;
+                }
+                Some(keymap)
+            }
+            Err(error) => {
+                // a failed read leaves nothing to edit; a failed write
+                // leaves the edit on screen with the reason
+                if !saved {
+                    tab.snap = None;
+                }
+                tab.error = Some(error);
+                None
+            }
         }
     }
 }
