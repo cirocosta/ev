@@ -49,10 +49,19 @@ impl Adapter for FileAdapter {
     }
 
     fn save(&mut self, port: Port, text: String, version: Option<String>) {
+        // the server refuses a save that names no version as a conflict, and
+        // a file always has one: without it the save has lost its base
+        let Some(version) = version else {
+            port.send(Answer::Saved(Err(SaveFailure::Refused {
+                code: Some("save failed".to_owned()),
+                message: "the file has no version to save against".to_owned(),
+            })));
+            return;
+        };
         let file = FileContent {
             path: self.path.clone(),
             content: text,
-            version: version.unwrap_or_default(),
+            version,
             git_head: None,
         };
         self.files.save_file(&self.session, file, move |answer| {

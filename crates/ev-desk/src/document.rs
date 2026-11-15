@@ -121,6 +121,15 @@ pub trait Adapter {
     /// returns; the answer is `port.send(Answer::Saved(..))`.
     fn save(&mut self, port: Port, text: String, version: Option<String>);
 
+    /// Whether the document has versions. A versioned document is saved
+    /// only against the version a read or a save last answered: the host
+    /// never sends a save without one, and a load or a save answer that
+    /// brings none is not taken. A source that has no versions at all
+    /// says so here.
+    fn versioned(&self) -> bool {
+        true
+    }
+
     /// Starts claiming control of what the document belongs to. A
     /// document that has no control keeps this default, which refuses.
     fn claim(&mut self, port: Port) {
@@ -292,6 +301,12 @@ impl<A: Adapter> Host<A> {
     }
 
     fn loaded(&mut self, result: Result<Loaded, LoadFailure>) {
+        let result = match result {
+            Ok(file) if self.adapter.versioned() && file.version.is_none() => Err(
+                LoadFailure::Failed("the server gave no version to save against".into()),
+            ),
+            other => other,
+        };
         match result {
             Ok(file) => {
                 self.apply(&file);
@@ -326,6 +341,14 @@ impl<A: Adapter> Host<A> {
         request: &SaveRequest,
         result: Result<Option<String>, SaveFailure>,
     ) -> Step {
+        let result = match result {
+            // taking it would let the next save name no version
+            Ok(None) if self.adapter.versioned() => Err(SaveFailure::Uncertain(
+                "the save was accepted but the server gave no new version; reload before saving again"
+                    .into(),
+            )),
+            other => other,
+        };
         match result {
             Ok(version) => {
                 if self.editor.save_succeeded(request, version) {
@@ -388,6 +411,16 @@ impl<A: Adapter> Host<A> {
         // the editor starts one save at a time; a second `:w` while one is
         // out never reaches here, and this keeps it so.
         if self.saving.is_some() {
+            return;
+        }
+        if request.version.is_none() && self.adapter.versioned() {
+            // never an overwrite: the document had a version when it was
+            // loaded, so a save without one has lost its base
+            self.editor.save_failed(
+                &request,
+                Some("save failed"),
+                "the document has no version to save against",
+            );
             return;
         }
         let port = self.port();
@@ -482,10 +515,14 @@ mod tests {
 
     /// Types `typed` at the start of the document, in insert mode.
     fn type_text(host: &mut Host<Test>, typed: &str) {
+        type_text_in(host.editor_mut(), typed);
+    }
+
+    fn type_text_in(editor: &mut Editor, typed: &str) {
         let cx = Cx::default();
         let key = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
-        host.editor_mut().document_mut().key(&key, &cx);
-        host.editor_mut()
+        editor.document_mut().key(&key, &cx);
+        editor
             .document_mut()
             .text_event(&TextEvent::Commit(typed.into()), &cx);
     }
@@ -582,6 +619,82 @@ mod tests {
         let (_, kept) = host.saving.as_ref().expect("a save is out");
         assert!(kept.text.is_empty(), "the text went to the adapter once");
         assert_eq!(log.lock().unwrap().saves[0].1, "Xabc\n");
+    }
+
+    #[test]
+    fn a_versioned_document_is_never_saved_without_its_version() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        // a save that answers no version is not taken as a base
+        port.send(Answer::Saved(Ok(None)));
+        deliver(&mut host, &posted);
+        assert!(host.dirty(), "the draft is kept");
+        assert_eq!(host.editor().files.version.as_deref(), Some("v1"));
+        assert!(host.editor().files.notice.contains("no new version"));
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let log = log.lock().unwrap();
+        assert_eq!(log.saves.len(), 1);
+        assert_eq!(log.saves[0].2.as_deref(), Some("v1"), "the old base still");
+    }
+
+    #[test]
+    fn a_load_without_a_version_is_refused_for_a_versioned_document() {
+        let (mut host, log, posted) = host();
+        let unversioned = Loaded {
+            version: None,
+            ..file("abc\n", "")
+        };
+        loaded(&log, Ok(unversioned));
+        deliver(&mut host, &posted);
+        assert!(matches!(host.phase(), Phase::Failed(why) if why.contains("no version")));
+    }
+
+    #[test]
+    fn a_document_without_versions_saves_without_one() {
+        struct Plain(Arc<Mutex<Log>>);
+        impl Adapter for Plain {
+            fn name(&self) -> &'static str {
+                "draft"
+            }
+            fn load(&mut self, port: Port) {
+                self.0.lock().unwrap().loads.push(port);
+            }
+            fn save(&mut self, port: Port, text: String, version: Option<String>) {
+                self.0.lock().unwrap().saves.push((port, text, version));
+            }
+            fn versioned(&self) -> bool {
+                false
+            }
+        }
+        let heap = Arc::new(HeapBlocks::new());
+        let env = EditEnv {
+            shaper: Arc::new(FixedShaper) as Arc<dyn Shaper>,
+            atlas: Atlas::default(),
+            arena: Arena::new(heap, 1 << 16),
+            waker: None,
+        };
+        let log = Arc::new(Mutex::new(Log::default()));
+        let sink: Poster = Arc::new(|_, _| {});
+        let mut host = Host::new(Plain(Arc::clone(&log)), Id::new("doc"), env, sink);
+        host.start();
+        let port = log.lock().unwrap().loads.pop().unwrap();
+        let ticket = port.ticket;
+        drop(port);
+        let none = Loaded {
+            text: "abc\n".into(),
+            version: None,
+            head: None,
+        };
+        host.answer(ticket, Answer::Loaded(Ok(none)));
+        assert_eq!(host.phase(), &Phase::Ready);
+        type_text_in(host.editor_mut(), "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        assert_eq!(log.lock().unwrap().saves[0].2, None);
     }
 
     #[test]
