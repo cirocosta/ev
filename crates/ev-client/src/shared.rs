@@ -452,6 +452,33 @@ impl Transport {
             .await
     }
 
+    /// Reads existing server-accessible text of the session's workspace,
+    /// as [`Client::file`] does: the same route, a relative path against
+    /// the session's directory, and the same refusals (a file that is
+    /// binary, not UTF-8 or over 1 MB is refused `invalid`).
+    pub async fn file(&self, session: &str, path: &str) -> Result<ev_protocol::FileContent, Error> {
+        self.get_json(&crate::file::file_path(session, path)).await
+    }
+
+    /// The versioned save of [`Client::save_file`], once: it is never
+    /// sent again, because a lost answer may hide a save that happened.
+    /// `file.version` is the token a read answered; a file that changed
+    /// since is refused `conflict`, and the answer is the saved
+    /// snapshot with its new version.
+    pub async fn save_file(
+        &self,
+        session: &str,
+        file: &ev_protocol::FileContent,
+    ) -> Result<ev_protocol::FileContent, Error> {
+        let route = format!("/v1/sessions/{}/file", crate::escape(session));
+        self.send_json(
+            reqwest::Method::PUT,
+            &route,
+            &crate::file::SaveFile::from(file),
+        )
+        .await
+    }
+
     /// `GET /v1/models`: the models and efforts a session may switch to.
     pub async fn models(&self) -> Result<crate::Models, Error> {
         self.get_json("/v1/models").await

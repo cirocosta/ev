@@ -16,7 +16,7 @@ pub struct WorkspaceFiles {
 
 // read-only response metadata must never reach older servers' strict save routes.
 #[derive(serde::Serialize)]
-struct SaveFile<'a> {
+pub(crate) struct SaveFile<'a> {
     path: &'a str,
     content: &'a str,
     version: &'a str,
@@ -175,7 +175,7 @@ pub(crate) fn files_path(session: &str, path: &str) -> String {
     )
 }
 
-fn file_path(session: &str, path: &str) -> String {
+pub(crate) fn file_path(session: &str, path: &str) -> String {
     format!(
         "/v1/sessions/{}/file?path={}",
         escape(session),
@@ -456,4 +456,141 @@ fn skill_route(session: &str, route: &str, skill: &str, path: &str) -> String {
         escape(skill),
         escape(path)
     )
+}
+
+#[cfg(test)]
+mod async_tests {
+    //! The async file calls against a scripted server: the same routes,
+    //! bodies and refusals as the blocking ones.
+    use crate::scripted::{ok, refused, serve};
+    use crate::{Client, Endpoint, Error};
+    use ev_protocol::FileContent;
+
+    fn file(version: &str, content: &str) -> FileContent {
+        FileContent {
+            path: "src/a b.rs".into(),
+            content: content.into(),
+            version: version.into(),
+            git_head: Some("HEAD text".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_asks_for_the_encoded_path_and_gives_the_version() {
+        let body =
+            r#"{"path":"src/a b.rs","content":"fn main() {}\n","version":"v1","git_head":"old"}"#;
+        let (transport, mut seen, task) = serve(vec![ok(body)]).await;
+        let read = transport.file("s/1", "src/a b.rs").await.unwrap();
+        let request = seen.recv().await.unwrap();
+        assert!(
+            request
+                .head
+                .starts_with("GET /v1/sessions/s%2F1/file?path=src%2Fa%20b.rs HTTP/1.1"),
+            "{}",
+            request.head
+        );
+        assert_eq!(
+            (read.version.as_str(), read.content.as_str()),
+            ("v1", "fn main() {}\n")
+        );
+        assert_eq!(read.git_head.as_deref(), Some("old"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_save_puts_path_content_and_version_only_and_answers_the_new_version() {
+        let reply = r#"{"path":"src/a b.rs","content":"new\n","version":"v2"}"#;
+        let (transport, mut seen, task) = serve(vec![ok(reply)]).await;
+        let saved = transport
+            .save_file("s", &file("v1", "new\n"))
+            .await
+            .unwrap();
+        let request = seen.recv().await.unwrap();
+        assert!(request.head.starts_with("PUT /v1/sessions/s/file HTTP/1.1"));
+        let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"path":"src/a b.rs","content":"new\n","version":"v1"}),
+            "read-only metadata never reaches the save route"
+        );
+        assert_eq!(saved.version, "v2");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_blocking_and_async_saves_put_the_same_bytes() {
+        let reply = r#"{"path":"p","content":"c","version":"v2"}"#;
+        let (client, blocking) = crate::tests::server(vec![reply.into()]);
+        client.save_file("s", &file("v1", "c")).unwrap();
+        let blocking = blocking.join().unwrap();
+        let (transport, mut seen, task) = serve(vec![ok(reply)]).await;
+        transport.save_file("s", &file("v1", "c")).await.unwrap();
+        let asynchronous = seen.recv().await.unwrap();
+        task.await.unwrap();
+        assert_eq!(blocking[0].1.to_string(), {
+            let value: serde_json::Value = serde_json::from_str(&asynchronous.body).unwrap();
+            value.to_string()
+        });
+    }
+
+    #[tokio::test]
+    async fn refusals_keep_their_status_code_and_words() {
+        let conflict = r#"{"error":"file changed; reload it before saving","code":"conflict"}"#;
+        let binary = r#"{"error":"file must be UTF-8 text of at most 1 MB","code":"invalid"}"#;
+        let (transport, _seen, task) = serve(vec![
+            refused("409 Conflict", conflict),
+            refused("400 Bad Request", binary),
+            refused(
+                "404 Not Found",
+                r#"{"error":"no such file or directory","code":"not_found"}"#,
+            ),
+        ])
+        .await;
+        let error = transport
+            .save_file("s", &file("v1", "x"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Refused { status: 409, .. }),
+            "{error}"
+        );
+        assert_eq!(error.code(), Some("conflict"));
+        let error = transport.file("s", "big.bin").await.unwrap_err();
+        assert_eq!(error.code(), Some("invalid"));
+        assert!(error.to_string().contains("at most 1 MB"), "{error}");
+        let error = transport.file("s", "gone").await.unwrap_err();
+        assert_eq!(error.code(), Some("not_found"));
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_is_an_io_error_and_a_save_is_not_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "test",
+        );
+        let transport = client.transport().unwrap();
+        let accepted = tokio::spawn(async move {
+            let mut count = 0;
+            // drop each connection after it is made, without an answer.
+            while let Ok(Ok((stream, _))) =
+                tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
+            {
+                count += 1;
+                drop(stream);
+            }
+            count
+        });
+        let error = transport
+            .save_file("s", &file("v1", "x"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Io(_)), "{error:?}");
+        assert_eq!(
+            accepted.await.unwrap(),
+            1,
+            "one attempt: saves are never retried"
+        );
+    }
 }
