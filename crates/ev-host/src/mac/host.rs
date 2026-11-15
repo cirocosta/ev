@@ -128,6 +128,10 @@ impl Host for MacHost {
         clipboard::set_text(text);
     }
 
+    fn clipboard_image(&mut self) -> Option<Vec<u8>> {
+        clipboard::image()
+    }
+
     fn set_menus(&mut self, menus: &[Menu]) {
         menu::install(self.mtm, &self.target, menus);
     }

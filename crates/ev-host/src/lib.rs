@@ -69,6 +69,11 @@ pub trait Host {
     fn clipboard_text(&mut self) -> Option<String>;
     /// Replaces the clipboard with plain text.
     fn set_clipboard_text(&mut self, text: &str);
+    /// The clipboard's image as encoded bytes (PNG, or TIFF when the
+    /// source offered no PNG), if it holds one. The bytes are copied out
+    /// of the pasteboard; decoding them is the caller's work, off the UI
+    /// thread.
+    fn clipboard_image(&mut self) -> Option<Vec<u8>>;
     /// Replaces the application menus that follow the host's own
     /// application menu.
     fn set_menus(&mut self, menus: &[Menu]);

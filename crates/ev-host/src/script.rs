@@ -264,6 +264,8 @@ pub struct ScriptHost {
     appearance: Appearance,
     /// The clipboard's text; tests may set it before the handler reads it.
     pub clipboard: Option<String>,
+    /// The clipboard's image, as encoded bytes; tests may set it.
+    pub clipboard_image: Option<Vec<u8>>,
     /// The last menus the handler set.
     pub menus: Vec<Menu>,
     /// URLs the handler asked to open, in order.
@@ -290,6 +292,7 @@ impl ScriptHost {
             queue: VecDeque::new(),
             appearance: Appearance::Light,
             clipboard: None,
+            clipboard_image: None,
             menus: Vec::new(),
             opened_urls: Vec::new(),
             quit_called: false,
@@ -408,6 +411,10 @@ impl Host for ScriptHost {
 
     fn set_clipboard_text(&mut self, text: &str) {
         self.clipboard = Some(text.to_owned());
+    }
+
+    fn clipboard_image(&mut self) -> Option<Vec<u8>> {
+        self.clipboard_image.clone()
     }
 
     fn set_menus(&mut self, menus: &[Menu]) {

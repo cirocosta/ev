@@ -392,6 +392,14 @@ fn clipboard_roundtrips() {
 }
 
 #[test]
+fn clipboard_image_is_what_the_test_set() {
+    let mut script = Script::new(Rec::default());
+    assert_eq!(script.host_mut().clipboard_image(), None);
+    script.host_mut().clipboard_image = Some(vec![1, 2, 3]);
+    assert_eq!(script.host_mut().clipboard_image(), Some(vec![1, 2, 3]));
+}
+
+#[test]
 fn window_state_is_observable() {
     let mut script = Script::new(Rec::default());
     let id = first(&script);
