@@ -77,6 +77,9 @@ pub enum Mail {
     /// A search of the directory (made off the UI thread) found these
     /// sessions for the ids a second launch named.
     Found(Vec<SessionKey>),
+    /// The models and efforts a machine's server offers, for the pickers
+    /// of the composers of its sessions.
+    Models(String, Arc<ev_live::Models>),
 }
 
 /// Mail for the UI thread, from any thread.

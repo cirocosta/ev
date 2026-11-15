@@ -223,6 +223,9 @@ impl Desk {
         if out.back {
             composer::back(composer);
         }
+        if out.pick != crate::chrome::picker::Out::default() {
+            composer.apply_pick(out.pick.clone());
+        }
         if let Some(input) = &out.discard {
             let recorded: Vec<&str> = snap
                 .pending

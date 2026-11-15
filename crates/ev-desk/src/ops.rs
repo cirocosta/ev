@@ -329,6 +329,14 @@ impl Desk {
                     self.want(&session, true);
                     self.bring_forward();
                 }
+                Mail::Models(machine, models) => {
+                    for tab in self.tabs.iter_mut() {
+                        if *tab.key.machine == *machine {
+                            tab.data.composer.models = Some(Arc::clone(&models));
+                        }
+                    }
+                    self.again = true;
+                }
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {
@@ -389,6 +397,32 @@ impl Desk {
         if spawned.is_err() {
             self.scanning = false;
         }
+    }
+
+    /// Asks the active session's machine for the models and efforts its
+    /// pickers list, when the composer has none: the hub keeps an answer
+    /// for a while, so this asks the server once for all tabs. A failed
+    /// ask is tried again after a while.
+    pub(crate) fn fetch_models(&mut self, ui: &Ui) {
+        const RETRY: Duration = Duration::from_secs(30);
+        let now = ui.frame_time().now;
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let composer = &mut tab.data.composer;
+        let due = composer.models_asked.is_none_or(|at| now.since(at) > RETRY);
+        if composer.models.is_some() || !due {
+            return;
+        }
+        composer.models_asked = Some(now);
+        let machine = tab.key.machine.to_string();
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let name = machine.clone();
+        self.wiring.hub().models(&machine, move |answer| {
+            if let Ok(models) = answer {
+                inbox.push(Mail::Models(name, models), &waker);
+            }
+        });
     }
 
     /// Asks to bring the window to the front. `Host::activate` needs a
