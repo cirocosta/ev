@@ -39,9 +39,8 @@ fn runtime_freed(hub: &Hub, count: u64) -> RetireStats {
 fn an_overload_is_queued_for_the_runtime_and_never_freed_by_the_caller() {
     let hub = hub();
     let snap = Arc::new(SessionSnap::connecting("s".into()));
-    // well past the 256 the first design queued, well within the bound.
-    let count = RETIRE_BACKLOG / 2;
-    assert!(count > 256);
+    // as many as the list holds: all of them wait for the runtime.
+    let count = RETIRE_BACKLOG;
     let stall = hub.stall_retirement();
     for _ in 0..count {
         hub.retire(Arc::clone(&snap));

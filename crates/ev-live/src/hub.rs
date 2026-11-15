@@ -54,14 +54,16 @@ use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, Version};
 /// snapshot once the slot moves on. Freeing one costs the thread that
 /// drops it, so the UI hands it back with [`Hub::retire`].
 ///
-/// The most snapshots that wait for the runtime to free them. A frame
-/// retires about one snapshot per slot it shows, so with 16 slots this
-/// holds 64 frames while the runtime frees nothing. The list is
-/// allocated once, at this size: `retire` never allocates, never waits
-/// and never frees while the list has room. Only when this many wait,
-/// which takes a runtime that freed nothing over all of them, is the
-/// next one freed by the caller, and the probe counts it.
-pub const RETIRE_BACKLOG: usize = 1024;
+/// The most snapshots that wait for the runtime to free them. The
+/// application's heaviest workloads (`desk.firehose`, `desk.open_300k`)
+/// peak at 5 waiting, so 256 is about 50 times the real peak. The list
+/// is allocated once, at this size: `retire` never allocates, never
+/// waits and never frees while the list has room. Only when 256 wait,
+/// which takes a runtime that freed nothing for dozens of frames, is the
+/// next one freed by the caller, and the probe counts it. The bound is a
+/// count: snapshots that share nothing with the live one hold about
+/// 0.5 MB each in the perf case, so the worst case is about 140 MB.
+pub const RETIRE_BACKLOG: usize = 256;
 
 /// What a machine's server answered, and when.
 type KeptModels = (Instant, Arc<Models>);
