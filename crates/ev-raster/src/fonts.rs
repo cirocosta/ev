@@ -2,7 +2,7 @@
 //! text of a diagram and for drawing it: the layout must fit the fonts the
 //! rasterizer draws with.
 //!
-//! The files are the viewer's own assets, shared with `ev-visuals`, which
+//! The files live in `ev-fonts`, shared with `ev-visuals`, which
 //! draws SVG text with them.
 
 use std::sync::{Arc, OnceLock};
@@ -12,12 +12,12 @@ use resvg::usvg::fontdb;
 
 /// Sans regular, medium, semibold, italic; mono regular, medium.
 const FILES: [&[u8]; 6] = [
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Medium.ttf"),
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexSans-Italic.ttf"),
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexMono-Regular.ttf"),
-    include_bytes!("../../ev-view-ui/assets/fonts/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexSans-Medium.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexSans-SemiBold.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexSans-Italic.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../../ev-fonts/fonts/IBMPlexMono-Medium.ttf"),
 ];
 
 pub(crate) const SANS: &str = "IBM Plex Sans";

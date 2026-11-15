@@ -23,6 +23,8 @@ check_crate ev-dictation dictation 'ev-dictation|ev-voice|ev-provider|ev-protoco
 check_crate ev-gui gui 'ev-gui.*'
 # ev-desk: the data plane never draws; drawing and the host do not know each other.
 check_crate ev-gauge gauge 'ev-gauge'
+# ev-fonts is the bundled typefaces as bytes: no dependencies at all.
+check_crate ev-fonts fonts 'ev-fonts'
 # ev-raster holds the image codecs, resvg and the diagram rasterizer, apart
 # from ev-draw, which draws only pixels it is given; ev-draw reaches it only
 # through dev-dependencies (its tests and the decode perf case).
@@ -33,6 +35,6 @@ check_crate ev-host host 'ev-host|ev-gauge'
 check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
 # ev-desk rasterizes its toolbar icons (SVG) through ev-raster.
-check_crate ev-desk desk 'ev-desk|ev-ui|ev-draw|ev-host|ev-live|ev-gauge|ev-client|ev-protocol|ev-raster|ev-mermaid|ev-visuals'
+check_crate ev-desk desk 'ev-desk|ev-ui|ev-draw|ev-host|ev-live|ev-gauge|ev-client|ev-protocol|ev-raster|ev-fonts|ev-mermaid|ev-visuals'
 # ev-edit: the buffer, highlighting, and the editor and preview widgets, built on the toolkit.
 check_crate ev-edit edit 'ev-edit|ev-ui|ev-draw|ev-host|ev-gauge'
