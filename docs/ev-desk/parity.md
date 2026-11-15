@@ -61,6 +61,11 @@ A row is done only when all three hold:
    Capture names a transcript comparison: the same input to both
    programs and a diff of the output.
 
+Evidence is by scenario, not by row. One end-to-end scenario with one
+paired capture can prove many rows: each of those rows names that
+scenario's test and capture. Do not write a test for a row that a
+scenario already drives.
+
 No row is done today. No visual comparison has been made, so Capture is
 `None` everywhere.
 
