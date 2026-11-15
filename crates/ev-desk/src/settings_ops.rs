@@ -100,6 +100,10 @@ impl Desk {
         use crate::auto::KeyShot;
         self.pose_settings(Tab::Providers, false);
         let state = &mut self.settings.providers;
+        // the pose before this one may have left a call out and a notice
+        state.busy = false;
+        state.status.clear();
+        state.dismiss_key();
         if shot != KeyShot::Saved {
             state.key.set_text(POSED_KEY);
         }
@@ -118,8 +122,7 @@ impl Desk {
             KeyShot::Pending => state.busy = true,
             KeyShot::Saved => crate::settings::providers::KEY_SAVED.clone_into(&mut state.status),
             KeyShot::Failed => {
-                "The server refused the key: it is not valid for this connection."
-                    .clone_into(&mut state.status);
+                "The server refused the key (invalid_key).".clone_into(&mut state.status);
             }
             _ => {}
         }
