@@ -15,9 +15,7 @@ use ev_live::{SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::FxHashSet;
 
-use super::details::{
-    Edit, Field, GoalAct, Look, Out, address, edit_box, glyph, ink, start_edit, tilde,
-};
+use super::details::{Editor, Field, GoalAct, Look, Out, address, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
 use crate::theme::slots;
 
@@ -343,7 +341,7 @@ pub(super) fn show(
     look: &Look,
     marks: &mut Vec<Mark>,
     state: &mut State,
-    edit: &mut Option<Edit>,
+    edit: &mut Editor,
     snap: &SessionSnap,
     cwd: (&str, usize),
     out: &mut Out,
@@ -622,7 +620,7 @@ fn refresh_button(ui: &mut Ui, marks: &mut Vec<Mark>, refresh: &mut Refresh) {
 /// What the session is for, when it has no goal: its description, or
 /// "Set a goal", which opens the description's editor.
 #[allow(clippy::single_match_else)] // two looks of one row
-fn purpose(ui: &mut Ui, look: &Look, edit: &mut Option<Edit>, snap: &SessionSnap, out: &mut Out) {
+fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out: &mut Out) {
     match snap.description() {
         Some(text) => {
             let style = Style::row()
@@ -640,7 +638,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Option<Edit>, snap: &SessionSnap
                         })
                         .clicked()
                     {
-                        start_edit(edit, Field::Description, text.text);
+                        edit.start(Field::Description, text.text);
                     }
                 },
             );
@@ -682,7 +680,7 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Option<Edit>, snap: &SessionSnap
                         )
                         .clicked()
                     {
-                        start_edit(edit, Field::Description, "");
+                        edit.start(Field::Description, "");
                     }
                 },
             );
@@ -696,21 +694,20 @@ fn goal(
     ui: &mut Ui,
     look: &Look,
     rows: &Rows,
-    edit: &mut Option<Edit>,
+    edit: &mut Editor,
     snap: &SessionSnap,
     explicit: Option<&Arc<ev_protocol::Goal>>,
     out: &mut Out,
 ) {
-    let editing = |edit: &Option<Edit>, field| edit.as_ref().is_some_and(|e| e.field == field);
     let Some(goal) = explicit else {
-        if editing(edit, Field::Description) {
+        if edit.is(Field::Description) {
             edit_box(ui, look, edit, "What is this session for?", out);
             return;
         }
         purpose(ui, look, edit, snap, out);
         return;
     };
-    if editing(edit, Field::Goal) {
+    if edit.is(Field::Goal) {
         edit_box(ui, look, edit, "What should the session reach?", out);
         return;
     }
@@ -738,7 +735,7 @@ fn goal(
                 out.goal = Some(act);
             }
             if action(ui, look, "edit", "Edit") {
-                start_edit(edit, Field::Goal, &goal.objective);
+                edit.start(Field::Goal, &goal.objective);
             }
         }
         if action(ui, look, "clear", "Clear") {
@@ -808,7 +805,7 @@ fn memory(
     marks: &mut Vec<Mark>,
     rows: &Rows,
     all: &mut bool,
-    edit: &mut Option<Edit>,
+    edit: &mut Editor,
     out: &mut Out,
 ) {
     if rows.memory.is_empty() {
@@ -845,7 +842,7 @@ fn memory(
             *all = true;
         }
     }
-    if edit.as_ref().is_some_and(|e| e.field == Field::Remember) {
+    if edit.is(Field::Remember) {
         edit_box(ui, look, edit, "What should be remembered?", out);
         return;
     }
@@ -862,7 +859,7 @@ fn memory(
         })
         .clicked()
     {
-        start_edit(edit, Field::Remember, "");
+        edit.start(Field::Remember, "");
     }
 }
 

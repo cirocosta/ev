@@ -69,6 +69,15 @@ impl Wiring {
     }
 }
 
+/// A fact the reader asked to remember, as its answer finds it again: the
+/// session, the generation of the editor that sent it and the text sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remember {
+    pub key: SessionKey,
+    pub generation: u64,
+    pub sent: String,
+}
+
 /// What waits for the UI thread besides slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
@@ -88,8 +97,9 @@ pub enum Mail {
     Copy(Result<String, String>),
     /// Where the session's journal file is, or why it cannot be said.
     Journal(Result<String, String>),
-    /// The memory store's answer to a fact added from the details panel.
-    Remembered(SessionKey, Result<(), String>),
+    /// The memory store's answer to a fact added from the details panel: the
+    /// session, the generation of the editor that sent it, the text sent.
+    Remembered(Remember, Result<(), String>),
     /// The server's answer to a refresh of the AI title and summary.
     Refreshed(SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there

@@ -462,6 +462,8 @@ pub struct Fixture {
     /// The journals of other sessions the source serves, by session id:
     /// the children a parent shows inline.
     pub children: std::collections::HashMap<String, Vec<ev_protocol::Event>>,
+    /// The text of every fact the memory store kept.
+    pub facts: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Fixture {
@@ -480,6 +482,7 @@ impl Fixture {
             later: Arc::default(),
             blobs: Arc::default(),
             children: std::collections::HashMap::new(),
+            facts: Arc::default(),
         }
     }
 }
@@ -553,6 +556,38 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    /// A fact added is kept as written; it waits while commands are held
+    /// and is refused with the next refusal, as a command is.
+    fn memory(
+        &self,
+        _machine: Arc<str>,
+        request: ev_live::MemoryRequest,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::MemoryAnswer, ev_live::RequestError>> {
+        let (hold, refusals) = (Arc::clone(&self.hold), Arc::clone(&self.refusals));
+        let facts = Arc::clone(&self.facts);
+        Box::pin(async move {
+            while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            if let Some(error) = refusals.lock().expect("refusals").pop_front() {
+                return Err(error);
+            }
+            match request {
+                ev_live::MemoryRequest::Add(draft) => {
+                    facts.lock().expect("facts").push(draft.text.clone());
+                    Ok(ev_live::MemoryAnswer::Fact(Arc::new(ev_protocol::Fact {
+                        id: "f1".into(),
+                        level: draft.level,
+                        scope: draft.scope,
+                        text: draft.text,
+                        ..ev_protocol::Fact::default()
+                    })))
+                }
+                _ => Err(ev_live::RequestError::new("this source keeps no memory")),
+            }
+        })
+    }
+
     fn blob(
         &self,
         _session: SessionKey,
@@ -617,9 +652,15 @@ pub struct Bus {
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
+    pub facts: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Bus {
+    /// The facts the memory store kept, in order.
+    pub fn facts(&self) -> Vec<String> {
+        self.facts.lock().expect("facts").clone()
+    }
+
     /// Makes the session keep `bytes` as blob `reference`.
     pub fn set_blob(&self, reference: &str, bytes: Vec<u8>) {
         self.blobs
@@ -716,6 +757,7 @@ impl Rig {
             refusals: Arc::clone(&fixture.refusals),
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
+            facts: Arc::clone(&fixture.facts),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.open = vec![SessionKey::new("alpha", "fixture")];
