@@ -47,6 +47,9 @@ pub struct Form {
     pub message_mode: bool,
     /// Give the first option the keyboard at the next frame.
     focus_options: bool,
+    /// The draft editor has the keyboard: the form shows, and takes it
+    /// when the editor lets go.
+    hold: bool,
     /// The header's words for the step and count they were made for.
     head: (usize, usize, String),
     /// The titles of the suggested options, with their suffix, by step
@@ -72,6 +75,12 @@ impl Form {
             None if !self.question.is_empty() && self.sent.is_none() => *self = Self::default(),
             _ => {}
         }
+    }
+
+    /// Says whether the draft editor has the keyboard, which a form that
+    /// shows up must not take.
+    pub fn hold(&mut self, held: bool) {
+        self.hold = held;
     }
 
     /// Gives the first option the keyboard at the next frame.
@@ -400,7 +409,7 @@ fn option_row(
     });
     let title: &str = suggested.as_deref().unwrap_or_else(|| option.title.trim());
     let id = Id::new("option").with(index as u64);
-    if form.focus_options && index == 0 {
+    if form.focus_options && !form.hold && index == 0 {
         form.focus_options = false;
         ui.focus(id);
     }

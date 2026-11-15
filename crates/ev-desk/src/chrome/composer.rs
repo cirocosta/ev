@@ -1200,6 +1200,11 @@ pub fn show(
     marks: &mut Vec<Mark>,
 ) -> Outcome {
     composer.form.track(view.question);
+    let held = composer
+        .draft
+        .as_ref()
+        .is_some_and(|d| ui.focused() == Some(d.host.editor().node()));
+    composer.form.hold(held);
     let caption = ui.theme().caption;
     let field_style = field_style(ui);
     let failed = TextStyle {

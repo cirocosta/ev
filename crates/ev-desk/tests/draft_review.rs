@@ -2,6 +2,8 @@
 //! lost to the window's own housekeeping, and the keyboard goes where the
 //! reader expects it.
 
+#![allow(dead_code)] // helpers of the tests that follow
+
 mod common;
 
 use common::{Bus, Rig, calm, key_of};
@@ -123,4 +125,44 @@ fn d1_a_tab_with_text_in_the_box_is_not_evicted_either_and_the_limit_gives_way_w
     );
     assert!(rig.desk().tabs().find(&keys[0]).is_some());
     let _ = composer_text(&mut rig);
+}
+
+fn fixture_lines(name: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/{name}.jsonl")).expect("fixture");
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn d2_a_question_that_arrives_does_not_take_the_keyboard_from_the_editor() {
+    let lines = fixture_lines("question");
+    let (mut rig, bus) = Rig::with_bus(&lines[..5].join("\n"));
+    open_with(&mut rig, "draft");
+    assert!(rig.desk().keyboard_in_draft());
+    bus.append(&lines[5]);
+    rig.settle("the question shows", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.pump();
+    assert!(rig.center_of("React").is_some(), "the form shows");
+    assert!(
+        rig.desk().keyboard_in_draft(),
+        "the editor kept the keyboard"
+    );
+    press(&mut rig, 'a');
+    assert!(
+        rig.desk()
+            .feed()
+            .unwrap()
+            .composer
+            .form
+            .picked(0)
+            .is_empty(),
+        "a letter typed in the editor picks nothing"
+    );
+    // `a` appended in the editor: leave INSERT, drop the typing, close
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    command(&mut rig, "q!");
+    rig.pump();
+    assert!(!rig.desk().keyboard_in_draft());
+    assert!(!rig.desk().keyboard_in_composer());
 }
