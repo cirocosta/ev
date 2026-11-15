@@ -140,3 +140,20 @@ fn a_binary_or_oversized_file_says_so_and_offers_no_retry() {
     assert!(says(&rig, "at most 1 MB"));
     assert!(node_from(&rig, "Retry", 0.0).is_none(), "nothing to retry");
 }
+
+#[test]
+fn an_absolute_path_stays_absolute_and_is_not_the_relative_one() {
+    let (mut rig, bus) = with_tree(&[]);
+    rig.desk().open_file("/tmp/x.txt", 0);
+    rig.settle("the first is asked for", |_| bus.file_calls().len() == 1);
+    rig.desk().open_file("tmp/x.txt", 0);
+    rig.settle("the second is asked for", |_| bus.file_calls().len() == 2);
+    let paths: Vec<_> = bus.file_calls().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, ["/tmp/x.txt", "tmp/x.txt"], "sent as spelled");
+    assert_eq!(rig.desk().file_tabs().len(), 2, "two files, two tabs");
+    // each spelling finds its own tab again
+    rig.desk().open_file("/tmp/x.txt", 0);
+    rig.desk().open_file("./tmp//x.txt", 0);
+    assert_eq!(rig.desk().file_tabs().len(), 2);
+    assert_eq!(bus.file_calls().len(), 2, "no read again");
+}

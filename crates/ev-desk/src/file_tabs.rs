@@ -10,8 +10,10 @@
 //!
 //! One tab per file: the identity is the machine, the workspace (the
 //! session's directory, so two sessions of one workspace share a tab) and
-//! the path with its `.` segments removed. The server does not report the
-//! path it resolves a link to, so two names of one file through a link are
+//! the path with its `.` segments removed (an absolute path stays
+//! absolute: it is another file than the same words under the workspace).
+//! The server does not report the path it resolves a link to, so two names
+//! of one file through a link are
 //! two tabs: the version check still refuses the second save over the
 //! first.
 //!
@@ -118,18 +120,30 @@ impl FileTabs {
         self.get_mut(serial)
     }
 
-    /// Whether any open file has unsaved edits.
-    pub fn any_dirty(&self) -> bool {
-        self.list.iter().any(FileTab::dirty)
+    /// The first file that quitting would lose: it has unsaved edits, or
+    /// a save is out whose outcome is not known.
+    pub fn first_blocking(&self) -> Option<u64> {
+        self.list
+            .iter()
+            .find(|tab| tab.dirty() || tab.host.saving())
+            .map(|tab| tab.serial)
     }
 }
 
-/// The path without the segments that name nothing.
+/// The path without the segments that name nothing. A path that starts
+/// at the root keeps its `/`: the server reads `/tmp/x` as that file, not
+/// as `tmp/x` of the workspace, so the two are two files and two tabs.
 pub fn normalized(path: &str) -> String {
-    path.split('/')
+    let rest = path
+        .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect::<Vec<_>>()
-        .join("/")
+        .join("/");
+    if path.starts_with('/') && !rest.is_empty() {
+        format!("/{rest}")
+    } else {
+        rest
+    }
 }
 
 impl Desk {
@@ -369,5 +383,20 @@ impl Desk {
             tab.host.editor_mut().paint(cx);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized;
+
+    #[test]
+    fn dots_and_doubled_slashes_go_and_a_root_stays() {
+        assert_eq!(normalized("./a//b/./c.txt"), "a/b/c.txt");
+        assert_eq!(normalized("/tmp/x.txt"), "/tmp/x.txt");
+        assert_eq!(normalized("//tmp/./x.txt"), "/tmp/x.txt");
+        assert_eq!(normalized("tmp/x.txt"), "tmp/x.txt");
+        assert_eq!(normalized("/"), "");
+        assert_eq!(normalized("./"), "");
     }
 }
