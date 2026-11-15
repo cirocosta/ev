@@ -139,22 +139,19 @@ pub(crate) fn save_error(error: &Error) -> SaveError {
         // everything that can fail after the request left may hide a save
         // that happened: the connection, a body that is no file (the
         // server answered 200 and the client could not read it), and the
-        // statuses a proxy answers with during a cut (no code of the
-        // server's).
+        // answers a proxy gives during a cut or a crash, which carry no
+        // code of the server's: a refusal without a code is never taken
+        // as proof that nothing was written.
         (Error::Io(_) | Error::Decode(_), _) => SaveError::Uncertain(
             format!("{message}; the save may have completed")
                 .as_str()
                 .into(),
         ),
-        (Error::Refused { status, code, .. }, _)
-            if code.is_empty() && matches!(status, 408 | 502 | 504) =>
-        {
-            SaveError::Uncertain(
-                format!("{message}; the save may have completed")
-                    .as_str()
-                    .into(),
-            )
-        }
+        (Error::Refused { code, .. }, _) if code.is_empty() => SaveError::Uncertain(
+            format!("{message}; the save may have completed")
+                .as_str()
+                .into(),
+        ),
         (Error::Refused { code, .. }, _) => SaveError::Refused {
             code: code.as_str().into(),
             message,
@@ -236,5 +233,21 @@ mod tests {
             save_error(&refused("not_controller", "x")),
             SaveError::NotController
         );
+    }
+
+    #[test]
+    fn a_refusal_without_the_servers_code_may_hide_a_save() {
+        // a proxy's 500 with a body that is not the server's JSON
+        for status in [400, 500, 502, 503] {
+            let proxy = Error::Refused {
+                status,
+                code: String::new(),
+                text: String::new(),
+            };
+            assert!(
+                matches!(save_error(&proxy), SaveError::Uncertain(_)),
+                "{status}"
+            );
+        }
     }
 }
