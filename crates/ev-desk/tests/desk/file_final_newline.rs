@@ -7,14 +7,6 @@ use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
 
-fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= from)
-        .map(|n| n.rect())
-}
-
 fn click_at(rig: &mut Rig, rect: Rect) {
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
