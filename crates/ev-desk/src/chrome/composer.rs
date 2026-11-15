@@ -155,8 +155,10 @@ pub fn classify(error: &RequestError) -> Failure {
 }
 
 /// What a send whose outcome the hub dropped unread says.
+/// Only an unchanged resend is safe: the retry keeps the input id while
+/// the text is the same, and the server records one id once.
 const UNKNOWN: &str = "The result of sending your message is unknown. Your message is back in \
-                       the box; sending it again is safe.";
+                       the box; sending it again unchanged is safe.";
 
 /// The sentence the product shows for a failed send.
 fn failure_text(error: &RequestError) -> String {
