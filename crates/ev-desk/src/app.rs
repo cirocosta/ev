@@ -342,6 +342,20 @@ fn same_status(a: &DirectorySnap, b: &DirectorySnap) -> bool {
                     .all(|(x, y)| x.name == y.name && x.status == y.status)))
 }
 
+/// The store the window draws images from.
+fn store_of(cx: &Context, images: Option<ImageStore>) -> ImageStore {
+    match images {
+        Some(store) => {
+            let waker = cx.waker.clone();
+            store.set_waker(Arc::new(move || waker.wake()));
+            store
+        }
+        // the process's store is the one the window's renderer takes, and
+        // `ev_ui::run` wakes the window through it
+        None => ImageStore::process(),
+    }
+}
+
 impl Desk {
     /// The window, with the data plane started, the records applied, and
     /// the command line handled.
@@ -365,17 +379,7 @@ impl Desk {
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
         let wiring = Wiring::new(source, cx.waker.clone(), config.clone());
-        let store = match images {
-            Some(store) => {
-                let waker = cx.waker.clone();
-                store.set_waker(Arc::new(move || waker.wake()));
-                store
-            }
-            // the process's store is the one the window's renderer takes,
-            // and `ev_ui::run` wakes the window through it
-            None => ImageStore::process(),
-        };
-        let pictures = Arc::new(Pictures::new(store, fetch_of(&wiring)));
+        let pictures = Arc::new(Pictures::new(store_of(cx, images), fetch_of(&wiring)));
         pictures.set_dark(dark);
         let inbox = Arc::new(Inbox::default());
         if let Some(owner) = owner.as_mut() {
