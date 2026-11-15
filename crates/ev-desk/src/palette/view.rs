@@ -116,25 +116,9 @@ fn marked(
             ui.label_truncated(Id::new("t"), text, base);
             return;
         }
-        let mut at = 0;
-        let mut n = 0u64;
-        for range in &ranges {
-            if range.start > at {
-                ui.label(Id::new("s").with(n), &text[at..range.start], base, false);
-                n += 1;
-            }
-            ui.label(
-                Id::new("s").with(n),
-                &text[range.start..range.end],
-                hit,
-                false,
-            );
-            n += 1;
-            at = range.end;
-        }
-        if at < text.len() {
-            ui.label(Id::new("s").with(n), &text[at..], base, false);
-        }
+        // one label for the whole text, so the cut and its ellipsis
+        // come where the text runs out of room, marked or not
+        ui.label_marked(Id::new("t"), text, base, &ranges, hit);
         SCRATCH.with(|s| *s.borrow_mut() = (ranges, scratch));
     });
 }

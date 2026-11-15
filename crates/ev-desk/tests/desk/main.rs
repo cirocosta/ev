@@ -75,6 +75,7 @@ mod mode_separators;
 mod paint;
 mod palette;
 mod palette_first_row;
+mod palette_marks_cut;
 mod per_second;
 mod placeholders;
 mod plan_attempt;
