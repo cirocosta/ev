@@ -9,8 +9,10 @@
 //! tree (`Hub::list_dir`, one ticketed request per folder), so a late
 //! answer for an older request of a folder is refused there.
 
-use ev_live::{SessionKey, SessionStatus};
+use std::sync::Arc;
+
 use ev_ui::{Id, Ui};
+use rustc_hash::FxHashMap;
 
 use crate::app::Desk;
 use crate::palette::{self, Files, Item, Palette, Return, Scope, Target};
@@ -39,20 +41,23 @@ impl Focused {
     }
 }
 
-/// How a session's status reads in its context line.
-fn status_word(status: SessionStatus) -> &'static str {
-    match status {
-        SessionStatus::Idle => "idle",
-        SessionStatus::Running => "running",
-        SessionStatus::Approval => "approval",
-        SessionStatus::Question => "question",
-        SessionStatus::Closed => "closed",
-    }
-}
-
-/// A session's id cut to the length the old viewer shows.
-fn short(id: &str) -> &str {
-    id.char_indices().nth(12).map_or(id, |(at, _)| &id[..at])
+/// The machines' items.
+fn machine_items(machines: &Arc<[ev_live::MachineSnap]>) -> Vec<Item> {
+    machines
+        .iter()
+        .map(|machine| {
+            let state = match machine.status {
+                ev_live::MachineStatus::Connected => "machine page",
+                ev_live::MachineStatus::Lost(_) => "unavailable",
+            };
+            Item::new(
+                "Machine",
+                machine.name.to_string(),
+                state.to_owned(),
+                Target::Machine(machine.name.to_string()),
+            )
+        })
+        .collect()
 }
 
 impl Desk {
@@ -87,11 +92,20 @@ impl Desk {
     }
 
     fn open_palette(&mut self, scope: Scope) {
-        let items = self.palette_items();
-        let mut palette = Palette::new(items, scope);
+        let snap = Arc::clone(self.sidebar.snapshot());
+        let others = self.palette_others();
+        let mut palette = Palette::with_waker(self.cx.waker.clone(), others, scope);
+        palette.set_machines(&snap.machines, machine_items(&snap.machines));
+        let mut recent = FxHashMap::default();
+        for (at, key) in self.used.iter().rev().enumerate() {
+            recent.entry(key.clone()).or_insert(at);
+        }
+        palette.set_recent(recent);
         palette.context = self.tabs.active_tab().map(|t| t.key.clone());
-        palette.directory = self.sidebar.snapshot().generation;
         palette.back = self.focused.kind();
+        // the sessions come from the directory: the palette builds
+        // their items for the scopes that search them
+        palette.sync_sessions(&snap);
         self.palette_folders = 0;
         self.palette = Some(palette);
         self.palette_files();
@@ -111,46 +125,11 @@ impl Desk {
         }
     }
 
-    /// The items of every scope but Files.
-    fn palette_items(&self) -> Vec<Item> {
-        let snap = self.sidebar.snapshot();
-        let active = self.tabs.active_tab().map(|t| t.key.clone());
-        let recent = |key: &SessionKey| {
-            self.used
-                .iter()
-                .rev()
-                .position(|used| used == key)
-                .unwrap_or(usize::MAX)
-        };
-        let mut sessions: Vec<((usize, bool, usize), Item)> = Vec::new();
-        for (position, summary) in snap.rows.iter().enumerate() {
-            let label = if summary.title.trim().is_empty() {
-                short(&summary.key.id).to_owned()
-            } else {
-                summary.title.to_string()
-            };
-            let project = summary
-                .project
-                .as_deref()
-                .unwrap_or(crate::sidebar::PROJECT);
-            let detail = format!("{project} \u{b7} {}", summary.key.machine);
-            let worker = summary.parent.is_some();
-            let mut context = format!("{detail} \u{b7} {}", status_word(summary.status));
-            if worker {
-                context.push_str(" \u{b7} worker");
-            }
-            for part in [&*summary.cwd, &*summary.key.id] {
-                context.push('\n');
-                context.push_str(part);
-            }
-            let mut item = Item::session(label, detail, context, summary.key.clone());
-            item.hide_default =
-                active.as_ref() == Some(&summary.key) || summary.status == SessionStatus::Closed;
-            sessions.push(((recent(&summary.key), worker, position), item));
-        }
-        sessions.sort_by_key(|(order, _)| *order);
-        let mut items: Vec<Item> = sessions.into_iter().map(|(_, item)| item).collect();
-        if active.is_some() {
+    /// The commands and the actions: they stay as they are while the
+    /// palette is open.
+    fn palette_others(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        if self.tabs.active_tab().is_some() {
             for (name, detail) in crate::slash::catalog() {
                 items.push(Item::new(
                     "Command",
@@ -166,18 +145,6 @@ impl Desk {
                 name.to_owned(),
                 key,
                 Target::Action(action),
-            ));
-        }
-        for machine in snap.machines.iter() {
-            let state = match machine.status {
-                ev_live::MachineStatus::Connected => "machine page",
-                ev_live::MachineStatus::Lost(_) => "unavailable",
-            };
-            items.push(Item::new(
-                "Machine",
-                machine.name.to_string(),
-                state.to_owned(),
-                Target::Machine(machine.name.to_string()),
             ));
         }
         items
@@ -217,10 +184,7 @@ impl Desk {
         let (root, files, more) = (tree.root(), tree.known_files(), tree.unasked_folders());
         if let Some(palette) = &mut self.palette {
             match root {
-                Some(Ok(())) => {
-                    let items: Vec<Item> = files.into_iter().map(Item::file).collect();
-                    palette.set_files(Ok(items));
-                }
+                Some(Ok(())) => palette.set_file_paths(Ok(files)),
                 Some(Err(why)) => palette.set_files(Err(why.to_owned())),
                 None => {}
             }
@@ -243,18 +207,18 @@ impl Desk {
                 self.again = true;
                 return;
             }
-            let generation = self.sidebar.snapshot().generation;
-            if palette.directory != generation {
-                let items = self.palette_items();
-                if let Some(palette) = &mut self.palette {
-                    palette.directory = generation;
-                    palette.replace_items(items, false);
-                }
-            }
         }
         let Some(palette) = &mut self.palette else {
             return;
         };
+        // a generation costs the sessions that changed in it, and the
+        // worker's answers are taken before the rows are declared
+        let snap = Arc::clone(self.sidebar.snapshot());
+        if palette.machines_differ(&snap.machines) {
+            palette.set_machines(&snap.machines, machine_items(&snap.machines));
+        }
+        palette.sync_sessions(&snap);
+        palette.poll();
         let out = palette::declare(ui, &self.styles, palette);
         if out.changed {
             self.palette_files();

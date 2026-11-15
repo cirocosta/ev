@@ -1226,6 +1226,10 @@ impl App for Desk {
         let mut frame = self.directory_wants_frame();
         frame |= self.requests_want_frame();
         frame |= self.pictures_changed();
+        frame |= self
+            .palette
+            .as_ref()
+            .is_some_and(crate::palette::Palette::ready);
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {

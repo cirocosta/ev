@@ -361,7 +361,7 @@ fn panel_body(
     if keys.wheel != 0 {
         palette.scroll_by(keys.wheel);
     }
-    if keys.enter {
+    if keys.enter || palette.take_queued_enter() {
         out.run = palette.enter();
     }
     if let Some(scope) = scope_bar(ui, styles, palette) {
