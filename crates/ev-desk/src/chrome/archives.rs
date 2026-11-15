@@ -605,47 +605,62 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                 );
                             }
                         });
+                        // the footer is a tray inset from the panel's edge, so
+                        // its radius follows the panel's: 12 minus the border
+                        // and the 8 point inset leaves 3, drawn as the 4 of
+                        // the scale
+                        let tray = Style::column()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .padding(Edges::all(8.0));
                         let foot = Style::row()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(24.0, 12.0))
+                            .padding(Edges::xy(16.0, 8.0))
                             .gap(8.0)
+                            .radius(4.0)
                             .fill(surface)
                             .align(Align::End, Align::Center);
-                        ui.container(Id::new("foot"), &foot, |ui| {
-                            if !running {
-                                out.cancel |=
-                                    button(ui, styles, "archive-delete-cancel", "Cancel", false);
-                            }
-                            let label = if running {
-                                "Deleting..."
-                            } else {
-                                "Delete permanently"
-                            };
-                            let danger = Style::row()
-                                .padding(Edges::xy(14.0, 7.0))
-                                .radius(7.0)
-                                .fill(Paint::indexed(slots::FAILED))
-                                .align(Align::Center, Align::Center);
-                            let ink = tinted(&styles.bold, slots::ON_ACCENT);
-                            if running {
-                                ui.group(
-                                    Id::new("archive-delete-confirm"),
-                                    Role::Button,
-                                    label,
-                                    &danger,
-                                    |ui| ui.label(Id::new("l"), label, &ink, false),
-                                );
-                            } else {
-                                out.confirm |= ui
-                                    .clickable(
+                        ui.container(Id::new("tray"), &tray, |ui| {
+                            ui.container(Id::new("foot"), &foot, |ui| {
+                                if !running {
+                                    out.cancel |= button(
+                                        ui,
+                                        styles,
+                                        "archive-delete-cancel",
+                                        "Cancel",
+                                        false,
+                                    );
+                                }
+                                let label = if running {
+                                    "Deleting..."
+                                } else {
+                                    "Delete permanently"
+                                };
+                                let danger = Style::row()
+                                    .padding(Edges::xy(14.0, 7.0))
+                                    .radius(7.0)
+                                    .fill(Paint::indexed(slots::FAILED))
+                                    .align(Align::Center, Align::Center);
+                                let ink = tinted(&styles.bold, slots::ON_ACCENT);
+                                if running {
+                                    ui.group(
                                         Id::new("archive-delete-confirm"),
                                         Role::Button,
                                         label,
                                         &danger,
-                                        |ui, _| ui.label(Id::new("l"), label, &ink, false),
-                                    )
-                                    .clicked();
-                            }
+                                        |ui| ui.label(Id::new("l"), label, &ink, false),
+                                    );
+                                } else {
+                                    out.confirm |= ui
+                                        .clickable(
+                                            Id::new("archive-delete-confirm"),
+                                            Role::Button,
+                                            label,
+                                            &danger,
+                                            |ui, _| ui.label(Id::new("l"), label, &ink, false),
+                                        )
+                                        .clicked();
+                                }
+                            });
                         });
                     });
                 },
