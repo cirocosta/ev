@@ -699,7 +699,6 @@ impl Auto {
                 .rows
                 .iter()
                 .any(|r| matches!(&*r.body, RowBody::Turn(_))),
-            Some(Pose::ModelMenu | Pose::EffortMenu) => feed.composer.models.is_some(),
             // the control frame reached the composer
             Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
             _ => true,
@@ -1374,8 +1373,12 @@ impl Script for Auto {
                 };
                 // the pose needs a few frames to be prepared and drawn
                 // pictures that load on workers get a few more frames
-                let settled =
-                    posed >= Some(12) && (desk.pictures_pending() == 0 || posed >= Some(240));
+                // a picker's menu draws once the server's lists came
+                let lists = !matches!(shot.pose, Pose::ModelMenu | Pose::EffortMenu)
+                    || desk.feed().is_some_and(|f| f.composer.models.is_some());
+                let settled = posed >= Some(12)
+                    && lists
+                    && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
                     ui.capture(n as u64);
                     self.stage = Stage::ShotWorld(n + 1);
