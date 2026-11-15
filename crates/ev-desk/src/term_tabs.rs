@@ -474,35 +474,35 @@ impl TermTab {
             };
             self.refused = sent.err().map(|why| why.to_string().into());
         }
-        let size = (response.cols, response.rows);
-        if size.0 > 0 {
+        if response.cols > 0 {
             let (cell_width, cell_height) = self.view.metrics().map_or((0, 0), |m| {
                 (device(m.cell_w, m.scale), device(m.line_h, m.scale))
             });
+            let size = Size {
+                cols: response.cols,
+                rows: response.rows,
+                cell_width,
+                cell_height,
+            };
             let handle = &self.handle;
-            self.told.offer(size, || {
-                handle.resize(Size {
-                    cols: size.0,
-                    rows: size.1,
-                    cell_width,
-                    cell_height,
-                })
-            });
+            self.told.offer(size, || handle.resize(size));
         }
     }
 }
 
-/// The grid size the data plane last took from a tab. A size counts as
-/// told only once it was taken: a refused one is offered again by the
-/// next frame, or the shell would keep its old size.
+/// The size the data plane last took from a tab, cell pixels included:
+/// the same grid on a display of another scale still changes what the
+/// shell reports to `CSI 16t`. A size counts as told only once it was
+/// taken: a refused one is offered again by the next frame, or the shell
+/// would keep its old size.
 #[derive(Default)]
-struct Told(Option<(u16, u16)>);
+struct Told(Option<Size>);
 
 impl Told {
     /// Offers `size` through `send` unless it was already taken.
     fn offer(
         &mut self,
-        size: (u16, u16),
+        size: Size,
         send: impl FnOnce() -> Result<(), ev_live::terminal::InputRefused>,
     ) {
         if self.0 != Some(size) && send().is_ok() {
@@ -569,12 +569,12 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ev_live::terminal::InputRefused;
+    use ev_live::terminal::{InputRefused, Size};
 
     use super::Told;
 
     /// Offers `size` and says how many times the data plane was asked.
-    fn offer(told: &mut Told, size: (u16, u16), answer: Result<(), InputRefused>) -> u32 {
+    fn offer(told: &mut Told, size: Size, answer: Result<(), InputRefused>) -> u32 {
         let mut asked = 0;
         told.offer(size, || {
             asked += 1;
@@ -586,13 +586,25 @@ mod tests {
     #[test]
     fn a_refused_size_is_offered_again_and_a_taken_one_is_not() {
         let mut told = Told::default();
+        let size = |cols, rows, cell_width, cell_height| Size {
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+        };
         // the first offer is refused (the queue is full)
-        assert_eq!(offer(&mut told, (90, 30), Err(InputRefused::Full)), 1);
+        assert_eq!(
+            offer(&mut told, size(90, 30, 8, 16), Err(InputRefused::Full)),
+            1
+        );
         // so the next frame offers the same size again; it is taken
-        assert_eq!(offer(&mut told, (90, 30), Ok(())), 1);
+        assert_eq!(offer(&mut told, size(90, 30, 8, 16), Ok(())), 1);
         // and a taken size is not offered a third time
-        assert_eq!(offer(&mut told, (90, 30), Ok(())), 0);
+        assert_eq!(offer(&mut told, size(90, 30, 8, 16), Ok(())), 0);
         // a new size is offered
-        assert_eq!(offer(&mut told, (91, 30), Ok(())), 1);
+        assert_eq!(offer(&mut told, size(91, 30, 8, 16), Ok(())), 1);
+        // the same grid with other cell pixels is offered too
+        assert_eq!(offer(&mut told, size(91, 30, 16, 32), Ok(())), 1);
+        assert_eq!(offer(&mut told, size(91, 30, 16, 32), Ok(())), 0);
     }
 }
