@@ -24,6 +24,8 @@
 //! - A connection change during an operation makes its outcome unknown: the
 //!   draft is kept and the user is told to verify the file.
 
+use crate::buffer::SaveToken;
+
 /// What is in flight.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Operation {
@@ -140,7 +142,7 @@ pub struct SaveRequest {
     /// is dropped.
     pub generation: u64,
     /// Names the saved text for the editor's dirty state.
-    pub(crate) token: u64,
+    pub(crate) token: SaveToken,
 }
 
 /// What a close or reload request comes to.

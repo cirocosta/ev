@@ -306,6 +306,21 @@ fn is_char_start(b: u8) -> bool {
     b & 0xC0 != 0x80
 }
 
+/// Names the text a save wrote, for [`Buffer::mark_saved_token`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SaveToken(Saved);
+
+/// What identifies the saved text.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Saved {
+    /// A text state: stable through undo and redo.
+    State(u64),
+    /// The text at one revision, taken while a step was open and the text
+    /// had no state yet. Only that exact revision matches it; closing the
+    /// step turns it into the step's state.
+    Revision(u64),
+}
+
 /// The editable text.
 pub struct Buffer {
     rope: Rope,
@@ -316,8 +331,8 @@ pub struct Buffer {
     redo: Vec<Step>,
     /// The step being built: INSERT mode, or a command with several edits.
     open: Option<Step>,
-    /// The state the text had when it was last saved; see `state`.
-    saved: u64,
+    /// The text that was last saved (or loaded).
+    saved: Saved,
     /// Identifies the text state through undo and redo.
     state: u64,
     next_state: u64,
@@ -350,7 +365,7 @@ impl Buffer {
             undo: VecDeque::new(),
             redo: Vec::new(),
             open: None,
-            saved: 0,
+            saved: Saved::State(0),
             state: 0,
             next_state: 1,
             states: Vec::new(),
@@ -692,6 +707,7 @@ impl Buffer {
             step.after = cursor;
             let from = self.open_from;
             self.commit(step, from);
+            self.settle_saved();
         }
     }
 
@@ -786,33 +802,49 @@ impl Buffer {
 
     /// Records that the text now is what the file holds.
     pub fn mark_saved(&mut self) {
-        // an open step's edits are not part of any state yet
-        self.saved = if self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) {
-            u64::MAX
-        } else {
-            self.state
-        };
+        self.saved = self.identity().0;
     }
 
     /// Identifies the text as it is now, to be given to
-    /// [`Buffer::mark_saved_token`] once a save of exactly this text is done;
-    /// text in an open step has no identity yet.
-    pub fn save_token(&self) -> u64 {
-        if self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) {
-            u64::MAX
+    /// [`Buffer::mark_saved_token`] once a save of exactly this text is done.
+    /// Text in an open step is named by its revision, so a save leaves the
+    /// step open and the undo history as it was.
+    pub fn save_token(&self) -> SaveToken {
+        self.identity()
+    }
+
+    fn identity(&self) -> SaveToken {
+        SaveToken(if self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) {
+            Saved::Revision(self.revision)
         } else {
-            self.state
-        }
+            Saved::State(self.state)
+        })
     }
 
     /// Records that the file holds the text `token` named.
-    pub fn mark_saved_token(&mut self, token: u64) {
-        self.saved = token;
+    pub fn mark_saved_token(&mut self, token: SaveToken) {
+        self.saved = token.0;
+        self.settle_saved();
+    }
+
+    /// Turns a saved revision into a state once no step is open on it.
+    fn settle_saved(&mut self) {
+        if let Saved::Revision(r) = self.saved
+            && r == self.revision
+            && self.open.as_ref().is_none_or(|s| s.edits.is_empty())
+        {
+            self.saved = Saved::State(self.state);
+        }
     }
 
     /// Whether the text differs from what was last saved (or loaded).
     pub fn dirty(&self) -> bool {
-        self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) || self.state != self.saved
+        match self.saved {
+            Saved::State(s) => {
+                self.open.as_ref().is_some_and(|o| !o.edits.is_empty()) || self.state != s
+            }
+            Saved::Revision(r) => r != self.revision,
+        }
     }
 }
 
