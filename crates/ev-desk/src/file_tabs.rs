@@ -511,9 +511,8 @@ impl Desk {
             editor.document_mut().text_event(&typed, &cx);
         }
         if staged == Staged::Conflict {
-            editor
-                .files
-                .save_failed(Some("conflict"), "the document changed since it was loaded");
+            editor.files.save_failed(Some("conflict"), "");
+            editor.files.notice = crate::document::CONFLICT_NOTICE.into();
         }
         self.again = true;
     }

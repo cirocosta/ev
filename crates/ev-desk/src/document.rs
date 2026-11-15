@@ -52,6 +52,11 @@ use ev_edit::editor::{EditEnv, Editor, EditorEvent};
 use ev_edit::session::{Operation, Recovery, SaveRequest};
 use ev_ui::{Id, Ui};
 
+/// What a refused save for a stale version tells the reader: the old
+/// viewer's advice alone, since the buttons are its two actions
+/// ("Reload from disk", "Copy draft").
+pub const CONFLICT_NOTICE: &str = "The save conflicted with another change or operation. Your draft is kept. Check the disk version; copy the draft before reloading and reconciling.";
+
 /// A document as the adapter read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Loaded {
@@ -479,6 +484,13 @@ impl<A: Adapter> Host<A> {
                 };
                 self.retry = (code.as_deref() == Some("not_controller")).then_some(request.close);
                 self.editor.save_failed(request, code.as_deref(), &message);
+                if code.as_deref() == Some("conflict")
+                    && request.generation == self.editor.files.generation
+                {
+                    // the editor's text would say it twice: what the
+                    // server found, then the same advice
+                    self.editor.files.notice = CONFLICT_NOTICE.into();
+                }
                 if !self.adapter.actions().claim && self.editor.files.recovery == Recovery::Control
                 {
                     self.editor.files.recovery = Recovery::Available;
