@@ -28,6 +28,7 @@ use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
 
 use super::clip::{Clip, ClipKind, Clips};
+use super::paint::call::Call;
 use super::search::{Found, Look};
 
 /// Lines of an output chunk that can be followed by another: the
@@ -121,6 +122,8 @@ pub struct FeedRow {
     next: Next,
     clip: Option<Clip>,
     found: Option<Found>,
+    /// What a pending approval asks to allow.
+    call: Option<Arc<Call>>,
 }
 
 impl FeedRow {
@@ -165,6 +168,11 @@ impl FeedRow {
         self.next
     }
 
+    /// What a pending approval asks to allow, when the rows name it.
+    pub fn call(&self) -> Option<&Arc<Call>> {
+        self.call.as_ref()
+    }
+
     /// The search matches in the row's text, if it has any.
     pub fn found(&self) -> Option<&Found> {
         self.found.as_ref()
@@ -196,7 +204,20 @@ impl FeedRow {
             next,
             clip: None,
             found: None,
+            call: None,
         }
+    }
+
+    /// A row with a call, for painters' tests.
+    #[must_use]
+    pub fn with_call(mut self, call: Arc<Call>) -> Self {
+        if let RowBody::Approval(a) = &*self.row.body
+            && super::paint::call::detail(&a.effect, Some(&call), false).2 > 0
+        {
+            self.default = Fold::Closed;
+        }
+        self.call = Some(call);
+        self
     }
 
     /// A row with search matches, for painters' tests.
@@ -274,6 +295,10 @@ impl Row for FeedRow {
             | u32::from(self.open)
             | (u32::from(self.prev_user) << 1)
             | ((self.next as u32) << 2);
+        let rev = match &self.call {
+            Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
+            None => rev,
+        };
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -420,7 +445,21 @@ impl FeedList {
         };
         let mut next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
         let clip = self.clips.get(row.id.0).copied();
-        let default = default_fold(row, next, self.compact, clip.as_ref());
+        let mut default = default_fold(row, next, self.compact, clip.as_ref());
+        // what a pending approval asks to allow: a long call folds to a
+        // few lines, and a click on the card shows all of it
+        let call = match &*row.body {
+            RowBody::Approval(a) if a.decision == ev_live::row::model::Decision::Pending => {
+                super::paint::call::of_approval(&self.rows, index)
+            }
+            _ => None,
+        };
+        if let RowBody::Approval(a) = &*row.body
+            && a.decision == ev_live::row::model::Decision::Pending
+            && super::paint::call::detail(&a.effect, call.as_deref(), false).2 > 0
+        {
+            default = Fold::Closed;
+        }
         // a row of a cut message is open when the message is
         let open = match &clip {
             Some(c) => self.folds.is_open(c.head, c.default()),
@@ -437,6 +476,7 @@ impl FeedList {
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
+            call,
             row: row.clone(),
         })
     }

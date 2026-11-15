@@ -29,6 +29,7 @@
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
 pub mod ask;
+pub mod call;
 pub mod detail;
 pub mod find;
 pub mod fmt;
@@ -385,7 +386,7 @@ impl Prepare for FeedPrepare {
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
             RowBody::TestCase(case) => detail::estimate_case(case, w),
             RowBody::Group(_) => LINE + 4.0,
-            RowBody::Approval(a) => ask::estimate_approval(a, w),
+            RowBody::Approval(a) => ask::estimate_approval(row, a, w),
             RowBody::Question(q) => ask::estimate_question(q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),
             RowBody::Memory(m) => note::estimate_memory(m, w, shown),

@@ -15,28 +15,30 @@ use ev_live::row::{
 };
 use ev_ui::slot;
 
+use super::call;
 use super::{Canvas, chevron, lines_guess, tint};
 use crate::feed::hit::Hit;
-use crate::theme::slots;
+use crate::feed::model::FeedRow;
+use crate::theme::{MONO_LINE, slots};
 
-/// The lines of an effect a card shows.
-const EFFECT_LINES: usize = 4;
 const PAD: f32 = 14.0;
 const SETTLED: f32 = 30.0;
 
-/// The effect cut to its first four lines, and how many were left.
-fn effect_lines(effect: &str) -> (String, usize) {
-    let total = effect.lines().count();
-    let shown: Vec<&str> = effect.lines().take(EFFECT_LINES).collect();
-    (shown.join("\n"), total.saturating_sub(EFFECT_LINES))
-}
-
-pub fn estimate_approval(a: &ApprovalRow, width: f32) -> f32 {
+pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     if a.decision != Decision::Pending {
         return SETTLED;
     }
-    let lines = lines_guess(&a.effect, width - 2.0 * PAD, 6.8).min(EFFECT_LINES as f32 + 1.0);
-    16.0 + 24.0 + lines * 20.0 + 28.0
+    let (effect, call, hidden) = call::detail(&a.effect, row.call().map(|c| &**c), row.open());
+    let room = width - 2.0 * PAD - 2.0 * CALL_PAD;
+    let mut lines = lines_guess(&effect, room, 7.2);
+    if let Some(call) = &call {
+        lines += lines_guess(call, room, 7.2);
+    }
+    16.0 + 24.0
+        + lines * MONO_LINE
+        + 2.0 * CALL_PAD
+        + 28.0
+        + if hidden > 0 || row.open() { 22.0 } else { 0.0 }
 }
 
 pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
@@ -78,6 +80,9 @@ pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool) -> f32 {
         + 8.0
 }
 
+/// Space inside the box a call is shown in.
+const CALL_PAD: f32 = 8.0;
+
 /// An approval.
 pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let st = c.st;
@@ -101,18 +106,48 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
         return SETTLED;
     }
     let top = 6.0;
-    let (effect, more) = effect_lines(&a.effect);
     let inner = w - 2.0 * PAD;
     let mut y = top + 12.0;
     let head = tint(st.title, slots::WAITING);
     let used = c.label("Requested approval", head, x + PAD, y);
     c.label(&a.tool, st.mono_dim, x + PAD + used + 10.0, y);
     y += 26.0;
-    let height = c.put(&effect, st.body, Point::new(x + PAD, y), Some(inner));
-    y += height;
-    if more > 0 {
-        let text = format!("\u{2026} {more} more lines");
-        c.label(&text, st.faint, x + PAD, y + 2.0);
+    // what the reader is asked to allow, in the monospace font and a box:
+    // the effect the server wrote, and the call's command or path when the
+    // effect does not say it; a few lines unless they ask for all
+    let open = c.row.open();
+    let (effect, call, hidden) = call::detail(&a.effect, c.row.call().map(|k| &**k), open);
+    let style = super::lined(st.mono, MONO_LINE);
+    let room = inner - 2.0 * CALL_PAD;
+    for text in std::iter::once(effect).chain(call) {
+        if text.is_empty() {
+            continue;
+        }
+        let used = c.put(
+            &text,
+            style,
+            Point::new(x + PAD + CALL_PAD, y + CALL_PAD),
+            Some(room),
+        );
+        c.framed(
+            Rect::new(x + PAD, y, inner, used + 2.0 * CALL_PAD),
+            slots::CODE_BG,
+            slot::BORDER,
+            6.0,
+        );
+        y += used + 2.0 * CALL_PAD + 6.0;
+    }
+    if hidden > 0 || open {
+        let words = if open {
+            "Show less".to_owned()
+        } else {
+            format!("Show all ({hidden} more lines)")
+        };
+        let width = c.label(&words, tint(st.small, slots::LINK), x + PAD, y + 2.0);
+        c.hit(
+            Rect::new(x + PAD - 4.0, y - 2.0, width + 8.0, 22.0),
+            Hit::Fold,
+        );
         y += 22.0;
     }
     y += 8.0;

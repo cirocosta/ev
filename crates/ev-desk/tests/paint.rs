@@ -922,3 +922,54 @@ fn a_search_match_gets_a_run_background_and_the_current_one_changes_the_revision
     assert_ne!(plain.rev(), on_first.rev());
     assert_ne!(on_first.rev(), on_second.rev());
 }
+
+#[test]
+fn a_pending_approval_card_shows_the_command_in_a_box_and_folds_a_long_one() {
+    use ev_desk::feed::paint::call::Call;
+    let bench = Bench::new();
+    let row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Approval(ev_live::row::model::ApprovalRow {
+                tool: "shell".into(),
+                effect: "runs a command in the workspace".into(),
+                required: false,
+                decision: ev_live::row::model::Decision::Pending,
+                reason: "".into(),
+            })),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let short = Arc::new(Call {
+        tool: "shell".into(),
+        text: "cargo test -p ev-desk --all-features".into(),
+        command: true,
+    });
+    let plain = bench.paint(&row, 780.0, 1.0);
+    let with = bench.paint(&row.clone().with_call(Arc::clone(&short)), 780.0, 1.0);
+    // the effect of the fixture does not say the command: it shows too
+    assert!(with.has_text("cargo test -p ev-desk"), "{:?}", with.texts());
+    assert!(with.height > plain.height, "the command takes room");
+    assert!(
+        !with.can_hit(Hit::Fold),
+        "a short command has nothing to show"
+    );
+    let long = Arc::new(Call {
+        tool: "shell".into(),
+        text: (1..=20)
+            .map(|n| format!("echo line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
+        command: true,
+    });
+    let folded = bench.paint(&row.clone().with_call(Arc::clone(&long)), 780.0, 1.0);
+    assert!(folded.has_text("more lines)"), "{:?}", folded.texts());
+    assert!(!folded.has_text("echo line 7") && folded.has_text("echo line 6"));
+    assert!(folded.can_hit(Hit::Fold));
+}
