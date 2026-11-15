@@ -223,6 +223,7 @@ impl Desk {
         if out.back {
             composer::back(composer);
         }
+
         if out.pick != crate::chrome::picker::Out::default() {
             composer.apply_pick(out.pick.clone());
         }
@@ -261,9 +262,12 @@ impl Desk {
                         turn: String::new(),
                     },
                 );
-                composer.loose(id);
+                composer.stop_sent(id);
             }
             None => {}
+        }
+        if out.canvas {
+            self.notify("Drawing a canvas is not built yet".to_owned());
         }
         self.again = true;
     }

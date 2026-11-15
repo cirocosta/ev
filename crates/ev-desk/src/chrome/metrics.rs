@@ -10,3 +10,13 @@ pub const MENU_MIN: f32 = 180.0;
 pub const MENU_MAX: f32 = 360.0;
 /// A row of a picker's menu.
 pub const MENU_ROW: f32 = 28.0;
+/// Above the box: the gap to the feed (`pt_3`).
+pub const TOP: f32 = 12.0;
+/// Below the controls (`pb_4`).
+pub const BOTTOM: f32 = 16.0;
+/// The control row's least height.
+pub const CONTROLS: f32 = 28.0;
+/// Between the box and the control row (`mt_2`).
+pub const CONTROLS_GAP: f32 = 8.0;
+/// Send's and Stop's height.
+pub const BUTTON: f32 = 30.0;
