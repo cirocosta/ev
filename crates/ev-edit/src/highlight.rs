@@ -1130,6 +1130,17 @@ impl Highlighter {
         self.told
     }
 
+    /// The lines the published spans cover, without taking them; `None`
+    /// when nothing new arrived.
+    pub fn pending_window(&self) -> Option<Range<usize>> {
+        self.shared
+            .out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|s| s.store.window())
+    }
+
     /// The newest published spans, once; `None` when nothing new arrived.
     pub fn take(&self) -> Option<Spans> {
         self.shared

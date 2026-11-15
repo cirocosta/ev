@@ -148,6 +148,14 @@ impl Worker {
             .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
+    fn has_answer(&self) -> bool {
+        self.shared
+            .out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     fn take(&self) -> Option<Results> {
         self.shared
             .out
@@ -384,6 +392,11 @@ impl Document {
             self.jump(reverse, false, cursor);
         }
         true
+    }
+
+    /// Whether the worker's answer waits to be taken.
+    pub fn find_has_answer(&self) -> bool {
+        self.find.worker.as_ref().is_some_and(Worker::has_answer)
     }
 
     /// Keeps the matches current while the text changes.

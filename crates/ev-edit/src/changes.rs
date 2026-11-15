@@ -176,6 +176,11 @@ impl Changes {
         Some(answer.revision)
     }
 
+    /// Whether the worker's answer waits to be taken.
+    pub fn has_answer(&self) -> bool {
+        self.worker.as_ref().is_some_and(Worker::has_answer)
+    }
+
     /// Whether the markers are for a revision at all.
     pub fn ready(&self) -> bool {
         self.revision.is_some()
