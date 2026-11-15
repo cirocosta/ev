@@ -622,6 +622,15 @@ struct Entry {
     spans: Option<Arc<[LineSpan]>>,
     /// The line changed since its spans were computed, or never had any.
     stale: bool,
+    /// Changes whenever the line's spans do: a view compares it to know
+    /// whether what it built for the line is current.
+    stamp: u64,
+}
+
+/// A stamp no other entry has.
+fn next_stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The spans of a window of lines, shifted through edits as they happen.
@@ -646,6 +655,15 @@ impl SpanStore {
             .and_then(|i| self.lines.get(i))
             .and_then(|e| e.spans.as_deref())
             .unwrap_or(NO_SPANS)
+    }
+
+    /// The stamp of `line`'s spans; 0 for a line without any. It changes
+    /// whenever the spans of the line do.
+    pub fn stamp(&self, line: usize) -> u64 {
+        line.checked_sub(self.first)
+            .and_then(|i| self.lines.get(i))
+            .filter(|e| e.spans.is_some())
+            .map_or(0, |e| e.stamp)
     }
 
     /// Whether the store holds spans for `line`.
@@ -693,7 +711,8 @@ impl SpanStore {
         let mut replacement = vec![
             Entry {
                 spans: None,
-                stale: true
+                stale: true,
+                stamp: 0
             };
             new_n
         ];
@@ -709,6 +728,9 @@ impl SpanStore {
             replacement[0].spans = head.map(Into::into);
             replacement[new_n - 1].spans = tail.map(Into::into);
         }
+        for e in &mut replacement {
+            e.stamp = next_stamp();
+        }
         self.lines.splice(i0..=i1, replacement);
     }
 
@@ -717,7 +739,8 @@ impl SpanStore {
         let mut lines = vec![
             Entry {
                 spans: None,
-                stale: true
+                stale: true,
+                stamp: 0
             };
             window.len()
         ];
@@ -939,7 +962,11 @@ impl Engine {
                     }
                     next += 1;
                 }
-                entry.spans = Some(out.into());
+                let new: Arc<[LineSpan]> = out.into();
+                if entry.spans.as_deref() != Some(&*new) {
+                    entry.stamp = next_stamp();
+                    entry.spans = Some(new);
+                }
                 done += 1;
             }
             row0 = row1;

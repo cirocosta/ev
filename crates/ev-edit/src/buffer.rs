@@ -794,6 +794,22 @@ impl Buffer {
         };
     }
 
+    /// Identifies the text as it is now, to be given to
+    /// [`Buffer::mark_saved_token`] once a save of exactly this text is done;
+    /// text in an open step has no identity yet.
+    pub fn save_token(&self) -> u64 {
+        if self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) {
+            u64::MAX
+        } else {
+            self.state
+        }
+    }
+
+    /// Records that the file holds the text `token` named.
+    pub fn mark_saved_token(&mut self, token: u64) {
+        self.saved = token;
+    }
+
     /// Whether the text differs from what was last saved (or loaded).
     pub fn dirty(&self) -> bool {
         self.open.as_ref().is_some_and(|s| !s.edits.is_empty()) || self.state != self.saved

@@ -231,6 +231,13 @@ impl Find {
         }
     }
 
+    /// Whether the matches are known for `revision`.
+    pub fn results_ready(&self, revision: u64) -> bool {
+        self.results
+            .as_ref()
+            .is_some_and(|r| r.query == self.query && r.revision == revision)
+    }
+
     /// The index of the active match.
     pub fn active(&self) -> Option<usize> {
         self.active
@@ -337,10 +344,15 @@ impl Document {
             self.find.asked = None;
             return;
         }
-        let want = (self.buf.revision(), self.find.query.clone());
-        if self.find.asked.as_ref() == Some(&want) {
+        if self
+            .find
+            .asked
+            .as_ref()
+            .is_some_and(|(rev, q)| *rev == self.buf.revision() && *q == self.find.query)
+        {
             return;
         }
+        let want = (self.buf.revision(), self.find.query.clone());
         if self.find.worker.is_none() {
             self.find.worker = Worker::start(self.find.waker.clone());
         }
@@ -528,7 +540,12 @@ impl Document {
     /// The footer's left status: a pending command, or the search.
     pub fn status(&self) -> String {
         if let Some(p) = &self.find.prompt {
-            return format!("/{}", p.text);
+            let count = self.find.count(self.buf.revision());
+            return if count.is_empty() {
+                format!("/{}", p.text)
+            } else {
+                format!("/{}  {count}", p.text)
+            };
         }
         if !self.pending.is_empty() {
             return self.pending.clone();

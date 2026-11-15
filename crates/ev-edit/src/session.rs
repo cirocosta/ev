@@ -139,6 +139,8 @@ pub struct SaveRequest {
     /// Pass it back with the outcome; an outcome of an older generation
     /// is dropped.
     pub generation: u64,
+    /// Names the saved text for the editor's dirty state.
+    pub(crate) token: u64,
 }
 
 /// What a close or reload request comes to.

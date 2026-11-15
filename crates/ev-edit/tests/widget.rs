@@ -1,0 +1,278 @@
+//! The editor widget through the real driver: frames, retained chunks,
+//! input, wrapping, selection geometry, the input method.
+
+use ev_edit::doc::Mode;
+use ev_edit::editor::EditorEvent;
+use ev_edit::testing::Rig;
+use ev_host::{Key, Modifiers};
+
+fn rust_file(lines: usize) -> String {
+    (0..lines)
+        .map(|i| format!("fn f{i}(a: u32) -> u32 {{ a + {i} }} // line {i}\n"))
+        .collect()
+}
+
+#[test]
+fn it_opens_draws_the_lines_in_view_and_a_steady_frame_builds_nothing() {
+    let mut rig = Rig::new("a.rs", &rust_file(500), 800.0, 400.0);
+    rig.settle();
+    let first = rig.editor().visible_lines();
+    assert_eq!(first.start, 0);
+    // 400 px of 20 px rows, less the footer
+    assert!(first.len() >= 15 && first.len() <= 22, "{first:?}");
+    assert_eq!(rig.editor().mode(), Mode::Normal);
+    // let the highlighter answer, then a frame with nothing new builds nothing
+    let t = std::time::Instant::now();
+    while !rig.editor().highlighted() && t.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.nudge();
+    }
+    assert!(rig.editor().highlighted());
+    rig.nudge();
+    rig.nudge();
+    assert_eq!(rig.editor().stats().cells_built, 0);
+    assert_eq!(rig.editor().stats().gutters_built, 0);
+    assert!(rig.stats().instances_emitted > 0);
+}
+
+#[test]
+fn typing_rebuilds_one_line() {
+    let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 400.0);
+    rig.press('i');
+    assert_eq!(rig.editor().mode(), Mode::Insert);
+    rig.nudge();
+    rig.commit("x");
+    rig.nudge();
+    let before = rig.editor().text();
+    assert!(before.starts_with("xfn f0"));
+    rig.commit("y");
+    // the frame that typed built the line's cell and nothing else
+    let s = rig.editor().stats();
+    assert_eq!(s.cells_built, 1, "{s:?}");
+    assert_eq!(s.gutters_built, 0);
+    assert!(rig.editor().dirty());
+    assert!(rig.editor().footer_text().1.starts_with("Modified"));
+}
+
+#[test]
+fn a_newline_renumbers_without_rebuilding_text() {
+    let mut rig = Rig::new("a.txt", &rust_file(100), 800.0, 400.0);
+    rig.press('o');
+    rig.nudge();
+    rig.key(Key::Enter, Modifiers::NONE);
+    let s = rig.editor().stats();
+    // the new lines and the renumbered gutters, not every line's text
+    assert!(s.cells_built <= 3, "{s:?}");
+    assert!(s.gutters_built >= 10, "{s:?}");
+}
+
+#[test]
+fn scrolling_builds_only_the_lines_that_come_into_view() {
+    let mut rig = Rig::new("a.txt", &rust_file(5000), 800.0, 400.0);
+    rig.nudge();
+    let before = rig.editor().visible_lines();
+    rig.editor_mut().scroll_by(100.0);
+    rig.nudge();
+    let after = rig.editor().visible_lines();
+    assert_eq!(after.start, before.start + 5);
+    let s = rig.editor().stats();
+    assert!(s.cells_built <= 6 && s.cells_built >= 5, "{s:?}");
+    // a long jump
+    rig.editor_mut().scroll_to_line(4000);
+    rig.nudge();
+    assert_eq!(rig.editor().visible_lines().start, 4000);
+}
+
+#[test]
+fn a_click_places_the_cursor_on_the_glyph() {
+    let mut rig = Rig::new("a.txt", "hello world\nsecond line\n", 800.0, 400.0);
+    rig.nudge();
+    // fixed metrics: 13 px text, a column is 7.8 px; text starts after the gutter
+    let cw = 7.8;
+    let gutter = 10.0 + 3.0 * cw + 12.0;
+    let x = gutter + 10.0 + 6.0 * cw + 1.0;
+    rig.click(x, 20.0 * 0.5);
+    assert_eq!(rig.editor().document().cursor(), 6);
+    rig.click(x, 20.0 * 1.5);
+    assert_eq!(rig.editor().document().cursor(), 12 + 6);
+    // a click left of the text is the line's start; below the text, the last line's end
+    rig.click(5.0, 10.0);
+    assert_eq!(rig.editor().document().cursor(), 0);
+    rig.click(x, 300.0);
+    assert_eq!(rig.editor().document().cursor(), 24);
+}
+
+#[test]
+fn a_drag_selects_and_double_click_selects_a_word() {
+    use ev_host::PointerKind;
+    let mut rig = Rig::new("a.txt", "hello world\n", 800.0, 400.0);
+    rig.nudge();
+    let cw = 7.8;
+    let x0 = 10.0 + 3.0 * cw + 12.0 + 10.0;
+    rig.pointer(PointerKind::Down, x0 + 1.0, 10.0, 1);
+    rig.pointer(PointerKind::Moved, x0 + 4.0 * cw + 1.0, 10.0, 1);
+    rig.pointer(PointerKind::Up, x0 + 4.0 * cw + 1.0, 10.0, 1);
+    assert_eq!(rig.editor().document().selection_ranges(), vec![0..4]);
+    rig.pointer(PointerKind::Down, x0 + 7.0 * cw, 10.0, 2);
+    rig.pointer(PointerKind::Up, x0 + 7.0 * cw, 10.0, 2);
+    assert_eq!(rig.editor().document().selection_ranges(), vec![6..11]);
+}
+
+#[test]
+fn long_lines_wrap_and_arrow_keys_walk_rows() {
+    let text = format!("{}\nshort\n", "abcdefghij".repeat(30));
+    let mut rig = Rig::new("a.txt", &text, 400.0, 300.0);
+    rig.nudge();
+    let rows = |rig: &Rig| rig.editor().visible_lines();
+    assert_eq!(rows(&rig).start, 0);
+    // 300 columns in about 44 columns a row: several rows, so the second line is lower
+    rig.key(Key::Down, Modifiers::NONE);
+    let c = rig.editor().document().cursor();
+    assert!(c > 10 && c < 100, "went down one row, not one line: {c}");
+    rig.key(Key::Up, Modifiers::NONE);
+    assert_eq!(rig.editor().document().cursor(), 0);
+}
+
+#[test]
+fn a_selection_covers_the_glyphs_it_names() {
+    let mut rig = Rig::new("a.txt", "hello world\n", 800.0, 400.0);
+    rig.nudge();
+    rig.editor_mut().document_mut().select(2, 7);
+    rig.nudge();
+    let rects = {
+        let e = rig.editor();
+        let mut out = Vec::new();
+        e.selection_rects(&mut |r| out.push(r));
+        out
+    };
+    assert_eq!(rects.len(), 1);
+    let cw = 7.8;
+    let x0 = 10.0 + 3.0 * cw + 12.0 + 10.0;
+    let r = rects[0];
+    assert!((r.x - (x0 + 2.0 * cw)).abs() < 0.01, "{r:?}");
+    assert!((r.w - 5.0 * cw).abs() < 0.01, "{r:?}");
+    assert!((r.h - 20.0).abs() < 0.01);
+}
+
+#[test]
+fn the_input_method_is_on_in_insert_mode_only() {
+    let mut rig = Rig::new("a.txt", "abc\n", 800.0, 400.0);
+    rig.nudge();
+    let on = |rig: &Rig| {
+        rig.script
+            .window(rig.window)
+            .and_then(|w| w.text_input())
+            .is_some()
+    };
+    assert!(!on(&rig));
+    rig.press('i');
+    rig.nudge();
+    assert!(on(&rig));
+    let input = rig
+        .script
+        .window(rig.window)
+        .unwrap()
+        .text_input()
+        .cloned()
+        .unwrap();
+    assert_eq!(input.text, "abc\n");
+    assert_eq!(input.selection, (0, 0));
+    rig.key(Key::Escape, Modifiers::NONE);
+    rig.nudge();
+    assert!(!on(&rig));
+}
+
+#[test]
+fn save_close_and_the_events_the_application_gets() {
+    let mut rig = Rig::new("a.txt", "abc\n", 800.0, 400.0);
+    rig.press('x');
+    rig.key(Key::char('s'), Modifiers::META);
+    let events = rig.editor_mut().take_events();
+    let save = events
+        .iter()
+        .find_map(|e| match e {
+            EditorEvent::Save(r) => Some(r.clone()),
+            _ => None,
+        })
+        .expect("a save request");
+    assert_eq!(save.text, "bc\n");
+    assert_eq!(save.version.as_deref(), Some("v1"));
+    assert!(!save.close);
+    // the application writes and answers
+    assert!(!rig.editor_mut().save_succeeded(&save, Some("v2".into())));
+    assert!(!rig.editor().dirty());
+    assert_eq!(rig.editor().files.version.as_deref(), Some("v2"));
+    // :q with edits refuses, :q! closes
+    rig.press('x');
+    for c in ":q".chars() {
+        rig.press(c);
+    }
+    rig.key(Key::Enter, Modifiers::NONE);
+    let events = rig.editor_mut().take_events();
+    assert!(!events.contains(&EditorEvent::Close));
+    assert_eq!(
+        rig.editor().files.notice,
+        "Unsaved changes. Use :w to save or :q! to discard."
+    );
+    for c in ":q!".chars() {
+        rig.press(c);
+    }
+    rig.key(Key::Enter, Modifiers::NONE);
+    assert!(rig.editor_mut().take_events().contains(&EditorEvent::Close));
+}
+
+#[test]
+fn closing_with_edits_asks_and_a_failed_save_keeps_the_draft() {
+    use ev_edit::session::{Control, Outcome};
+    let mut rig = Rig::new("a.txt", "abc\n", 800.0, 400.0);
+    rig.press('x');
+    assert_eq!(rig.editor_mut().request_close(), Outcome::Asked);
+    let d = rig.editor().dialog().unwrap();
+    assert_eq!(d.buttons.len(), 3);
+    rig.nudge();
+    rig.editor_mut().apply(Control::SaveAndClose);
+    let req = rig
+        .editor_mut()
+        .take_events()
+        .into_iter()
+        .find_map(|e| match e {
+            EditorEvent::Save(r) => Some(r),
+            _ => None,
+        })
+        .unwrap();
+    assert!(req.close);
+    rig.editor_mut()
+        .save_failed(&req, Some("conflict"), "the file changed");
+    assert!(rig.editor().dirty());
+    assert!(rig.editor().files.notice.contains("The save conflicted"));
+    rig.nudge();
+    rig.editor_mut().apply(Control::ReloadFromDisk);
+    assert_eq!(rig.editor().dialog().map(|d| d.buttons.len()), Some(2));
+}
+
+#[test]
+fn find_highlights_matches_and_the_footer_counts() {
+    let mut rig = Rig::new("a.txt", "one two\ntwo three\ntwo\n", 800.0, 400.0);
+    rig.press('/');
+    for c in "two".chars() {
+        rig.press(c);
+    }
+    let t = std::time::Instant::now();
+    while rig
+        .editor()
+        .document()
+        .find()
+        .count(rig.editor().document().buffer().revision())
+        == "searching"
+        && t.elapsed().as_secs() < 10
+    {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        rig.nudge();
+    }
+    rig.nudge();
+    assert!(
+        rig.editor().footer_text().0.contains("/two  1/3"),
+        "{:?}",
+        rig.editor().footer_text()
+    );
+}

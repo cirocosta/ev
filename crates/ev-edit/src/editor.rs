@@ -1,0 +1,1191 @@
+//! The file editor widget: [`Editor`] over a [`Document`], drawn in a
+//! reserved node and hosted by the application.
+//!
+//! # The frame
+//!
+//! The application calls [`Editor::show`] while it builds the window and
+//! [`Editor::paint`] when it paints (the toolkit's `reserve` plus `paint`
+//! pair). `show` handles the frame's input in order, declares the editor's
+//! chrome (the reserved text area, the find bar, the notice with its
+//! buttons, the footer), and tells the input method where the caret is.
+//! `paint` builds the chunks that are missing for the lines in view and
+//! appends everything to the frame. See `view.rs` for what is retained and
+//! `paint.rs` for how a line becomes a chunk.
+//!
+//! The editor and the terminal are not surfaces: this retained model is
+//! edited by the UI thread, and a frame costs the lines in view.
+//!
+//! # What the application does
+//!
+//! The editor never touches a file. It emits [`EditorEvent`]s (a save
+//! request with the whole text, a close) and the application carries them
+//! out and answers ([`Editor::save_succeeded`], [`Editor::save_failed`],
+//! ...). [`Editor::dialog`] describes the question the application can host
+//! for closing with unsaved changes; the editor also draws the same
+//! question as a notice with buttons, so an application that hosts nothing
+//! still has the product's behavior.
+//!
+//! # Limits
+//!
+//! Left-to-right text; columns are monospace cells, so a font that is not
+//! monospace misaligns the caret; `Tab` in INSERT mode reaches the editor
+//! only while it is the one focusable node of the window (the toolkit
+//! moves focus on `Tab` otherwise); `p` pastes the clipboard as of the last
+//! copy or paste shortcut the toolkit saw.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_draw::arena::Arena;
+use ev_draw::atlas::Atlas;
+use ev_draw::chunk::ChunkBuilder;
+use ev_draw::color::Paint;
+use ev_draw::geom::Rect;
+use ev_draw::text::{FontId, Shaper, StyleRun, TextStyle};
+use ev_host::{
+    Button, Cursor, Event, KeyEvent, KeyState, PointerKind, ScrollPhase, ScrollUnit, TextEvent,
+    TextInput, Time, Waker,
+};
+use ev_ui::{
+    Align, Context, Edges, Id, Input, Response, Role, Sizing, Style, TextFieldState,
+    TextFieldStyle, Ui, slot,
+};
+
+use crate::buffer::Change;
+use crate::changes::Changes;
+use crate::doc::{Cx, DocEvent, Document, Mode, byte_to_utf16, utf16_to_byte};
+use crate::highlight::{
+    Highlighter, Language, MARGIN_LINES, MAX_PARSE_BYTES, Role as SyntaxRole, SpanStore,
+};
+use crate::palette::{role_paint, slot as pslot};
+use crate::session::{Control, Dialog, FileState, Operation, Outcome, SaveRequest};
+use crate::view::{Metrics, View};
+
+/// How long a caret is on, and off.
+const BLINK: Duration = Duration::from_millis(500);
+/// Rows a notched wheel step scrolls.
+const WHEEL_ROWS: f32 = 3.0;
+/// Bytes of text on each side of the cursor told to the input method.
+const AROUND: usize = 512;
+
+const BAR: Id = Id::new("bar");
+const FIND: Id = Id::new("find");
+const NOTICE: Id = Id::new("notice");
+const FOOTER: Id = Id::new("footer");
+
+/// What the editor needs from the stack: the text backend, the glyph atlas
+/// and the instance arena that chunks are built into.
+#[derive(Clone)]
+pub struct EditEnv {
+    /// The text backend.
+    pub shaper: Arc<dyn Shaper>,
+    /// The glyph atlas.
+    pub atlas: Atlas,
+    /// The instance arena.
+    pub arena: Arena,
+    /// Wakes the UI thread: workers call it after an answer.
+    pub waker: Option<Waker>,
+}
+
+impl From<&Context> for EditEnv {
+    fn from(cx: &Context) -> Self {
+        Self {
+            shaper: Arc::clone(&cx.shaper),
+            atlas: cx.atlas.clone(),
+            arena: cx.arena.clone(),
+            waker: Some(cx.waker.clone()),
+        }
+    }
+}
+
+/// How the editor's text looks.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct EditorStyle {
+    /// A monospace font.
+    pub font: FontId,
+    /// Its size in logical pixels.
+    pub size: f32,
+    /// A row's height.
+    pub line_height: f32,
+    /// Whether long lines wrap at the view's width.
+    pub wrap: bool,
+}
+
+impl EditorStyle {
+    /// The default: the system monospace font at 13 points, 20 high, wrapping.
+    pub fn new(shaper: &dyn Shaper) -> Self {
+        Self {
+            font: shaper.font("ui-monospace", 400, false),
+            size: 13.0,
+            line_height: 20.0,
+            wrap: true,
+        }
+    }
+}
+
+/// What the editor asks of the application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// The text changed.
+    Changed,
+    /// Save this: write the text if the file still has the version.
+    Save(SaveRequest),
+    /// Close the editor; the user chose, or nothing is unsaved.
+    Close,
+    /// Read the file again and call [`Editor::open`].
+    Reload,
+    /// Claim control of the session, then save.
+    TakeControl,
+}
+
+/// What `show` tells the application.
+#[derive(Clone, Debug)]
+pub struct EditorResponse {
+    /// The text area's node.
+    pub response: Response,
+    /// The editor holds keyboard focus.
+    pub focused: bool,
+    /// The text changed during this frame's events.
+    pub changed: bool,
+}
+
+/// What one frame built, for the perf gate and the demo.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorStats {
+    /// Cell chunks built this frame.
+    pub cells_built: u32,
+    /// Line-number chunks built this frame.
+    pub gutters_built: u32,
+    /// Lines mapped (columns counted) this frame.
+    pub lines_mapped: u32,
+    /// Chunks drawn this frame.
+    pub chunks_drawn: u32,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Drag {
+    anchor: usize,
+    /// The unit a double or triple click selected, which the drag extends
+    /// by.
+    unit: Option<(usize, usize)>,
+}
+
+/// What the input method was told last, to map its offsets back.
+#[derive(Copy, Clone, Debug)]
+struct Published {
+    base: usize,
+    end: usize,
+}
+
+/// The editor of one open file.
+#[allow(clippy::struct_excessive_bools)] // independent facts
+pub struct Editor {
+    pub(crate) id: Id,
+    pub(crate) full: Id,
+    pub(crate) doc: Document,
+    pub(crate) view: View,
+    pub(crate) env: EditEnv,
+    pub(crate) style: EditorStyle,
+    pub(crate) metrics: Option<Metrics>,
+    hl: Option<Highlighter>,
+    hl_window: Range<usize>,
+    pub(crate) spans: SpanStore,
+    pub(crate) changes: Changes,
+    /// The state of the open file: notices, version, what is in flight.
+    pub files: FileState,
+    find_field: TextFieldState,
+    find_style: Option<TextFieldStyle>,
+    path: String,
+    /// The buffer revision the view, spans and markers are synced to.
+    seen: u64,
+    scratch: Vec<Change>,
+    events: Vec<EditorEvent>,
+    injected: VecDeque<Event>,
+    pub(crate) focused: bool,
+    drag: Option<Drag>,
+    pub(crate) epoch: Time,
+    clock: Time,
+    published: Option<Published>,
+    footer: Footer,
+    pub(crate) stats: EditorStats,
+    pub(crate) builder: ChunkBuilder,
+    pub(crate) display: String,
+    pub(crate) runs: Vec<StyleRun>,
+    pub(crate) styles: [TextStyle; 14],
+    pub(crate) gutter_style: [TextStyle; 2],
+    pub(crate) laid: Option<Rect>,
+    changed_now: bool,
+    edge_scroll: Option<f32>,
+    pub(crate) blink_on: bool,
+    want_find_focus: bool,
+    want_focus: bool,
+    node_rect: Option<Rect>,
+}
+
+#[derive(Default)]
+struct Footer {
+    left: String,
+    right: String,
+    key: Option<[usize; 9]>,
+}
+
+impl Editor {
+    /// An empty editor. `id` names its text area; give each editor of a
+    /// window its own scope.
+    pub fn new(id: Id, env: EditEnv) -> Self {
+        let style = EditorStyle::new(&*env.shaper);
+        let mut doc = Document::new("");
+        let mut changes = Changes::default();
+        if let Some(w) = &env.waker {
+            doc.set_waker(w.clone());
+            changes.set_waker(w.clone());
+        }
+        let mut e = Self {
+            id,
+            full: id,
+            doc,
+            view: View::default(),
+            env,
+            style,
+            metrics: None,
+            hl: None,
+            hl_window: 0..0,
+            spans: SpanStore::default(),
+            changes,
+            files: FileState::default(),
+            find_field: TextFieldState::new(),
+            find_style: None,
+            path: String::new(),
+            seen: 0,
+            scratch: Vec::new(),
+            events: Vec::new(),
+            injected: VecDeque::new(),
+            focused: false,
+            drag: None,
+            epoch: Time::default(),
+            clock: Time::default(),
+            published: None,
+            footer: Footer::default(),
+            stats: EditorStats::default(),
+            builder: ChunkBuilder::new(),
+            display: String::new(),
+            runs: Vec::new(),
+            styles: [TextStyle {
+                font: FontId(0),
+                size: 13.0,
+                line_height: 20.0,
+                paint: Paint::indexed(slot::TEXT),
+                underline: false,
+                strike: false,
+                background: None,
+            }; 14],
+            gutter_style: [TextStyle {
+                font: FontId(0),
+                size: 13.0,
+                line_height: 20.0,
+                paint: Paint::indexed(slot::TEXT),
+                underline: false,
+                strike: false,
+                background: None,
+            }; 2],
+            laid: None,
+            changed_now: false,
+            edge_scroll: None,
+            blink_on: true,
+            want_find_focus: false,
+            want_focus: false,
+            node_rect: None,
+        };
+        e.restyle();
+        e
+    }
+
+    /// Changes how the text looks; every built chunk is dropped.
+    pub fn set_style(&mut self, style: EditorStyle) {
+        self.style = style;
+        self.restyle();
+    }
+
+    fn restyle(&mut self) {
+        let s = self.style;
+        let base = TextStyle {
+            font: s.font,
+            size: s.size,
+            line_height: s.line_height,
+            paint: Paint::indexed(slot::TEXT),
+            underline: false,
+            strike: false,
+            background: None,
+        };
+        self.styles = [base; 14];
+        for role in SyntaxRole::ALL {
+            self.styles[1 + role as usize].paint = role_paint(role);
+        }
+        self.gutter_style = [base; 2];
+        self.gutter_style[0].paint = Paint::indexed(pslot::GUTTER_TEXT);
+        self.gutter_style[1].paint = Paint::indexed(pslot::GUTTER_ACTIVE);
+        // a column is the advance of a digit
+        let shaped = ev_draw::text::shape(
+            &*self.env.shaper,
+            "0",
+            &[StyleRun {
+                len: 1,
+                style: base,
+            }],
+        );
+        let cw = shaped.glyphs().first().map_or(s.size * 0.6, |g| g.advance);
+        self.metrics = Some(Metrics {
+            cw,
+            lh: s.line_height,
+        });
+        self.view.lines.clear();
+        self.laid = None;
+    }
+
+    // --- loading ---
+
+    /// Opens `text` as the file at `path`, with the cursor on line `line`
+    /// (from 1) and the version the server reported.
+    pub fn open(&mut self, path: &str, text: &str, version: Option<String>, line: usize) {
+        path.clone_into(&mut self.path);
+        self.doc.load(text, line);
+        self.view = View::default();
+        self.spans = SpanStore::default();
+        self.hl = None;
+        self.hl_window = 0..0;
+        self.laid = None;
+        let language = Language::detect(path, &text[..text.len().min(256)]);
+        if let Some(language) = language
+            && text.len() <= MAX_PARSE_BYTES
+        {
+            self.hl = Highlighter::new(language, self.env.waker.clone());
+        }
+        self.changes.set_head(None);
+        self.seen = self.doc.buf.revision();
+        self.files.loaded(version);
+        self.footer.key = None;
+        self.find_field.clear();
+        self.restyle();
+        self.view.scroll_to_line(0);
+        self.doc.reveal = true;
+    }
+
+    /// Sets the file's text at the Git `HEAD`, for the change markers.
+    pub fn set_git_head(&mut self, head: Option<&str>) {
+        self.changes.set_head(head);
+        self.footer.key = None;
+    }
+
+    /// The language the file is colored as.
+    pub fn language(&self) -> Option<Language> {
+        self.hl.as_ref().map(Highlighter::language)
+    }
+
+    /// The file's path, as given to [`Editor::open`].
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Makes the editor use the draft editor's words and rules.
+    pub fn use_draft_words(&mut self) {
+        self.files.draft_words = true;
+    }
+
+    // --- read ---
+
+    /// The document.
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    /// The document, mutably: scripts and tests type into it.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
+    /// The text, copied.
+    pub fn text(&self) -> String {
+        self.doc.text()
+    }
+
+    /// Whether the text differs from the saved file, or a composition is
+    /// open.
+    pub fn dirty(&self) -> bool {
+        self.doc.dirty() || self.doc.composing()
+    }
+
+    /// The mode.
+    pub fn mode(&self) -> Mode {
+        self.doc.mode()
+    }
+
+    /// What the last frame built.
+    pub fn stats(&self) -> EditorStats {
+        self.stats
+    }
+
+    /// The highlighter's counters, if the file is colored.
+    pub fn highlight_stats(&self) -> Option<crate::highlight::Stats> {
+        self.hl.as_ref().map(Highlighter::stats)
+    }
+
+    /// The footer's two lines.
+    pub fn footer_text(&self) -> (&str, &str) {
+        (&self.footer.left, &self.footer.right)
+    }
+
+    /// The rectangles of the native or VISUAL selection in window
+    /// coordinates, one per row, as they were last laid out.
+    pub fn selection_rects(&self, push: &mut dyn FnMut(Rect)) {
+        for range in self.doc.selection_ranges() {
+            self.view.range_rects(&self.doc.buf, &range, &mut *push);
+        }
+    }
+
+    /// The first line in view and the lines the view holds.
+    pub fn visible_lines(&self) -> Range<usize> {
+        let first = self.view.vis.first().map_or(0, |v| v.line);
+        let last = self.view.vis.last().map_or(0, |v| v.line + 1);
+        first..last
+    }
+
+    /// Scrolls so that line `line` (from 0) is the first in view.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        self.view
+            .scroll_to_line(line.min(self.doc.buf.line_count() - 1));
+    }
+
+    /// Scrolls by `dy` pixels.
+    pub fn scroll_by(&mut self, dy: f32) {
+        self.view.scroll_by(&self.doc.buf, dy);
+    }
+
+    /// Whether the highlighter has colored the lines in view.
+    pub fn highlighted(&self) -> bool {
+        let r = self.visible_lines();
+        r.clone().all(|l| self.spans.has(l)) && !r.is_empty()
+    }
+
+    /// Takes what the editor asks of the application.
+    pub fn take_events(&mut self) -> Vec<EditorEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Takes keyboard focus on the next frame.
+    pub fn request_focus(&mut self) {
+        self.want_focus = true;
+    }
+
+    /// Queues an input event for the next frame as if the host had sent it
+    /// to the focused editor: scripted demos and tests.
+    pub fn feed(&mut self, event: Event) {
+        self.injected.push_back(event);
+    }
+
+    // --- the application's answers ---
+
+    /// A save request was carried out. Returns whether the editor should be
+    /// closed now (a save-and-close with no newer edits).
+    pub fn save_succeeded(&mut self, request: &SaveRequest, version: Option<String>) -> bool {
+        if request.generation != self.files.generation {
+            return false;
+        }
+        // the saved text is what the file holds; edits since stay dirty
+        self.doc.mark_saved_token(request.token);
+        self.footer.key = None;
+        let close = self.files.saved(version, self.dirty(), request.close);
+        if close {
+            self.events.push(EditorEvent::Close);
+        }
+        close
+    }
+
+    /// A save request failed with the server's `code`, if it gave one.
+    pub fn save_failed(&mut self, request: &SaveRequest, code: Option<&str>, error: &str) {
+        if request.generation == self.files.generation {
+            self.files.save_failed(code, error);
+        }
+    }
+
+    /// Control of the session was claimed: save again.
+    pub fn claimed(&mut self) {
+        self.files.claimed();
+    }
+
+    /// The connection changed under an operation.
+    pub fn connection_changed(&mut self) {
+        self.files.connection_changed();
+    }
+
+    // --- close, dialog, controls ---
+
+    /// The user asked to close (Cmd-W, a button).
+    pub fn request_close(&mut self) -> Outcome {
+        let out = self.files.close(self.dirty());
+        if out == Outcome::Proceed {
+            self.events.push(EditorEvent::Close);
+        }
+        out
+    }
+
+    /// The question about unsaved changes, while one is up, for the
+    /// application to host.
+    pub fn dialog(&self) -> Option<Dialog> {
+        self.files.dialog()
+    }
+
+    /// Does what a button of the notice or the dialog says.
+    pub fn apply(&mut self, control: Control) {
+        match control {
+            Control::SaveAndClose => self.save(true),
+            Control::KeepEditing => {
+                self.files.keep_editing();
+                self.footer.key = None;
+            }
+            Control::Discard => {
+                let what = self.files.discard;
+                if self.files.force_close() == Outcome::Proceed {
+                    match what {
+                        Some(crate::session::Discard::Reload) => {
+                            self.events.push(EditorEvent::Reload);
+                        }
+                        _ => self.events.push(EditorEvent::Close),
+                    }
+                }
+            }
+            Control::ReloadFromDisk => {
+                if self.files.reload(self.dirty()) == Outcome::Proceed {
+                    self.events.push(EditorEvent::Reload);
+                }
+            }
+            Control::CopyDraft => {
+                self.doc.copy = Some(self.doc.text());
+            }
+            Control::TakeControl => self.events.push(EditorEvent::TakeControl),
+        }
+    }
+
+    fn save(&mut self, close: bool) {
+        if let Some((close, generation)) = self.files.begin_save(self.doc.composing(), close) {
+            self.events.push(EditorEvent::Save(SaveRequest {
+                text: self.doc.text(),
+                version: self.files.version.clone(),
+                close,
+                generation,
+                token: self.doc.save_token(),
+            }));
+        }
+    }
+
+    fn doc_event(&mut self, event: DocEvent) {
+        match event {
+            DocEvent::Save => self.save(false),
+            DocEvent::Quit => {
+                if self.files.quit_command(self.dirty()) == Outcome::Proceed {
+                    self.events.push(EditorEvent::Close);
+                }
+            }
+            DocEvent::SaveAndQuit => self.save(true),
+            DocEvent::ForceQuit => {
+                if self.files.force_close() == Outcome::Proceed {
+                    self.events.push(EditorEvent::Close);
+                }
+            }
+        }
+    }
+
+    // --- the frame: input ---
+
+    /// Handles the frame's input, declares the chrome, and informs the input
+    /// method. Call it while building; see the module documentation.
+    pub fn show(&mut self, ui: &mut Ui) -> EditorResponse {
+        self.clock = ui.now();
+        self.changed_now = false;
+        self.stats = EditorStats::default();
+        let focused = ui.focused() == Some(self.full);
+        if focused && !self.focused {
+            self.epoch = self.clock;
+        }
+        self.focused = focused;
+        let metrics = self.metrics.unwrap_or(Metrics { cw: 7.8, lh: 20.0 });
+        let rect = self.node_rect.or(self.laid);
+
+        self.sync();
+        self.input(ui, focused);
+        self.sync();
+        self.layout_and_reveal(rect, metrics);
+        self.workers();
+        self.footer_text_update();
+        let copy = self.doc.take_copy();
+        if let Some(text) = copy {
+            ui.clipboard_set(&text);
+        }
+        for e in self.doc.take_events() {
+            self.doc_event(e);
+        }
+        let response = self.declare(ui, focused, metrics);
+        EditorResponse {
+            response,
+            focused,
+            changed: self.changed_now,
+        }
+    }
+
+    /// Brings the view, spans and markers up to the buffer's revision.
+    fn sync(&mut self) {
+        let rev = self.doc.buf.revision();
+        if self.seen == rev {
+            return;
+        }
+        self.changed_now = true;
+        self.events.push(EditorEvent::Changed);
+        self.files.edited();
+        self.footer.key = None;
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.clear();
+        let known = self
+            .doc
+            .buf
+            .changes_since(self.seen)
+            .map(|it| scratch.extend(it.copied()))
+            .is_some();
+        if known {
+            for ch in &scratch {
+                self.view.apply(ch);
+                self.spans.apply(ch);
+                self.changes.apply(ch);
+            }
+        } else {
+            self.view.lines.clear();
+            self.spans = SpanStore::default();
+        }
+        self.scratch = scratch;
+        self.seen = rev;
+        self.epoch = self.clock;
+        self.published = None;
+        self.laid = None;
+    }
+
+    fn input(&mut self, ui: &Ui, focused: bool) {
+        let clip = ui.clipboard_get().map(str::to_owned);
+        let cx = Cx {
+            clipboard: clip.as_deref(),
+            now: self.clock,
+        };
+        for e in ui.events() {
+            if e.consumed() {
+                continue;
+            }
+            let mine = e.target == Some(self.full);
+            if self.handle(&e.event, mine, focused, &cx, ui.input()) {
+                e.consume();
+            }
+        }
+        while let Some(event) = self.injected.pop_front() {
+            self.handle(&event, true, true, &cx, ui.input());
+        }
+    }
+
+    /// One event. Returns whether the editor used it.
+    fn handle(&mut self, event: &Event, mine: bool, focused: bool, cx: &Cx, input: &Input) -> bool {
+        match event {
+            Event::Key(k) if k.state == KeyState::Down && focused && mine => self.key(k, cx),
+            Event::Text(t, time) if focused && mine => {
+                self.text_input(t, *time, cx);
+                true
+            }
+            Event::Pointer(p) => self.pointer(p, mine, input),
+            Event::Scroll(s) if mine => {
+                self.scroll(s);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn key(&mut self, k: &KeyEvent, cx: &Cx) -> bool {
+        let m = k.modifiers;
+        // Cmd-F opens the find bar
+        if m.meta()
+            && !m.alt()
+            && !m.ctrl()
+            && k.key
+                .base_char()
+                .is_some_and(|c| c.eq_ignore_ascii_case(&'f'))
+        {
+            self.open_find_bar();
+            return true;
+        }
+        self.epoch = self.clock;
+        self.doc.wrap = self.view.wrap;
+        self.doc.page_rows = self.page_rows();
+        self.doc.key(k, cx)
+    }
+
+    fn page_rows(&self) -> usize {
+        if self.view.lh > 0.0 {
+            // a view is a few hundred pixels tall
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rows = (self.view.rect.h / self.view.lh).floor().max(1.0) as usize;
+            rows.saturating_sub(1).max(1)
+        } else {
+            20
+        }
+    }
+
+    fn text_input(&mut self, t: &TextEvent, time: Time, cx: &Cx) {
+        self.epoch = self.clock;
+        let range = match (t, &self.published) {
+            (
+                TextEvent::CommitReplacing { range, .. }
+                | TextEvent::Compose {
+                    replacement: Some(range),
+                    ..
+                },
+                Some(p),
+            ) => Some(self.map_range(*range, p)),
+            _ => None,
+        };
+        let cx = Cx { now: time, ..*cx };
+        self.doc.text_event_in(t, range, &cx);
+    }
+
+    /// A range of the host's text as bytes of ours.
+    fn map_range(&self, (from, to): (usize, usize), p: &Published) -> Range<usize> {
+        let end = p.end.min(self.doc.buf.len());
+        let base = p.base.min(end);
+        let text = self.doc.buf.slice(base..end);
+        let (from, to) = (from.min(to), from.max(to));
+        let lo = self
+            .doc
+            .buf
+            .floor_boundary(base + utf16_to_byte(&text, from));
+        let hi = self.doc.buf.floor_boundary(base + utf16_to_byte(&text, to));
+        lo..hi.max(lo)
+    }
+
+    fn scroll(&mut self, s: &ev_host::Scroll) {
+        match s.phase {
+            ScrollPhase::MayBegin | ScrollPhase::Cancelled => return,
+            _ => {}
+        }
+        let unit = if s.unit == ScrollUnit::Lines {
+            self.view.lh * WHEEL_ROWS
+        } else {
+            1.0
+        };
+        let (dx, dy) = s.delta;
+        if dy != 0.0 {
+            self.view.scroll_by(&self.doc.buf, -dy * unit);
+        }
+        if dx != 0.0 {
+            self.view.scroll_x_by(-dx * unit);
+        }
+    }
+
+    fn pointer(&mut self, p: &ev_host::Pointer, mine: bool, input: &Input) -> bool {
+        let at = ev_draw::geom::Point::new(p.position.0, p.position.1);
+        let left = matches!(p.button, Some(Button::Left) | None);
+        match p.kind {
+            PointerKind::Down if mine && left => {
+                let Some(offset) = self.view.hit(&self.doc.buf, at) else {
+                    return false;
+                };
+                self.epoch = self.clock;
+                let clicks = (p.clicks.max(1) - 1) % 3 + 1;
+                let buf = &self.doc.buf;
+                match clicks {
+                    2 => {
+                        let w = self.doc.word_range(offset);
+                        self.doc.select(w.start, w.end);
+                        self.drag = Some(Drag {
+                            anchor: w.start,
+                            unit: Some((w.start, w.end)),
+                        });
+                    }
+                    3 => {
+                        let l = buf.line_of(offset);
+                        let (a, b) = (buf.line_start(l), buf.line_start(l + 1));
+                        self.doc.select(a, b);
+                        self.drag = Some(Drag {
+                            anchor: a,
+                            unit: Some((a, b)),
+                        });
+                    }
+                    _ if p.modifiers.shift() => {
+                        let anchor = self.doc.sel_anchor().unwrap_or(self.doc.cursor());
+                        self.doc.select(anchor, offset);
+                        self.drag = Some(Drag { anchor, unit: None });
+                    }
+                    _ => {
+                        self.doc.place_cursor(offset);
+                        self.drag = Some(Drag {
+                            anchor: self.doc.cursor(),
+                            unit: None,
+                        });
+                    }
+                }
+                self.doc.reveal = false;
+                self.edge_scroll = None;
+                true
+            }
+            PointerKind::Moved | PointerKind::Up if self.drag.is_some() => {
+                let drag = self.drag.unwrap_or(Drag {
+                    anchor: 0,
+                    unit: None,
+                });
+                // past the top or bottom edge the view scrolls toward the pointer
+                let r = self.view.rect;
+                self.edge_scroll = if at.y < r.y {
+                    Some(at.y - r.y)
+                } else if at.y > r.y + r.h {
+                    Some(at.y - (r.y + r.h))
+                } else {
+                    None
+                };
+                if let Some(offset) = self.view.hit(&self.doc.buf, at) {
+                    let (a, b) = match drag.unit {
+                        Some((us, ue)) if offset < us => (ue, offset),
+                        Some((us, ue)) => (us, offset.max(ue)),
+                        None => (drag.anchor, offset),
+                    };
+                    self.doc.select(a, b);
+                    self.doc.reveal = false;
+                }
+                if p.kind == PointerKind::Up {
+                    self.drag = None;
+                    self.edge_scroll = None;
+                }
+                let _ = input;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // --- the frame: layout, workers ---
+
+    fn layout_and_reveal(&mut self, rect: Option<Rect>, m: Metrics) {
+        let Some(rect) = rect else { return };
+        self.doc.wrap = self.view.wrap;
+        if let Some(speed) = self.edge_scroll {
+            // dragging a selection past an edge scrolls, a row-ish per frame
+            self.view.scroll_by(&self.doc.buf, speed.clamp(-60.0, 60.0));
+        }
+        self.view.layout(&self.doc.buf, rect, self.style.wrap, m);
+        self.laid = Some(rect);
+        self.doc.wrap = self.view.wrap;
+        if self.doc.reveal {
+            self.doc.reveal = false;
+            self.view.reveal(&self.doc.buf, self.doc.cursor());
+            self.view.layout(&self.doc.buf, rect, self.style.wrap, m);
+        }
+        self.stats.lines_mapped += std::mem::take(&mut self.view.lines.built);
+    }
+
+    /// Takes answers from the workers and sends them what they need.
+    fn workers(&mut self) {
+        // find
+        self.doc.find_maintain();
+        if self.doc.find_poll() {
+            self.footer.key = None;
+            self.view_cursor_follow();
+        }
+        // git markers
+        if self.changes.has_head() {
+            if let Some(rev) = self.changes.poll()
+                && let Some(it) = self.doc.buf.changes_since(rev)
+            {
+                let list: Vec<Change> = it.copied().collect();
+                for ch in &list {
+                    self.changes.apply(ch);
+                }
+            }
+            self.changes
+                .request(self.doc.buf.snapshot(), self.doc.buf.revision());
+        }
+        // highlighting
+        self.highlight();
+    }
+
+    fn view_cursor_follow(&mut self) {
+        self.doc.reveal = true;
+    }
+
+    fn highlight(&mut self) {
+        let Some(hl) = &mut self.hl else { return };
+        let rev = self.doc.buf.revision();
+        if let Some(sp) = hl.take()
+            && let Some(it) = self.doc.buf.changes_since(sp.revision)
+        {
+            {
+                let mut store = sp.store;
+                for ch in it {
+                    store.apply(ch);
+                }
+                self.spans = store;
+            }
+        }
+        let n = self.doc.buf.line_count();
+        let first = self.view.vis.first().map_or(0, |v| v.line);
+        let last = self.view.vis.last().map_or(0, |v| v.line + 1);
+        let want = first.saturating_sub(MARGIN_LINES)..(last + MARGIN_LINES).min(n);
+        let w = &self.hl_window;
+        let outside = self.view.vis.is_empty()
+            || w.is_empty()
+            || (first < w.start + 20 && w.start > 0)
+            || (last + 20 > w.end && w.end < n);
+        if hl.told() == Some(rev) && !outside {
+            return;
+        }
+        if self.view.vis.is_empty() && hl.told().is_some() {
+            return;
+        }
+        let changes = match hl.told() {
+            Some(told) => self
+                .doc
+                .buf
+                .changes_since(told)
+                .map(|it| it.copied().collect::<Vec<_>>()),
+            None => None,
+        };
+        let window = if self.view.vis.is_empty() {
+            0..MARGIN_LINES.min(n)
+        } else {
+            want
+        };
+        hl.update(self.doc.buf.snapshot(), rev, changes, window.clone());
+        self.hl_window = window;
+    }
+
+    /// Rebuilds the footer's two lines when something they show changed.
+    fn footer_text_update(&mut self) {
+        let key = self.doc.status_key();
+        if self.footer.key == Some(key) {
+            return;
+        }
+        self.footer.key = Some(key);
+        let status = self.doc.status();
+        self.footer.left = if status.is_empty() {
+            self.doc.mode().label().to_owned()
+        } else {
+            format!("{}  {status}", self.doc.mode().label())
+        };
+        self.footer.right = if self.dirty() {
+            format!("Modified  {}", self.doc.position_label())
+        } else {
+            self.doc.position_label()
+        };
+    }
+
+    fn inform_input_method(&mut self, ui: &mut Ui, m: Metrics) {
+        let blink_on = if self.doc.mode() == Mode::Insert || self.doc.wants_text() {
+            let n = self.clock.since(self.epoch).as_nanos() / BLINK.as_nanos();
+            let next = self.epoch + BLINK * u32::try_from(n + 1).unwrap_or(u32::MAX);
+            ui.request_frame_at(next);
+            n.is_multiple_of(2)
+        } else {
+            true
+        };
+        self.blink_on = blink_on;
+        if !self.doc.wants_text() {
+            self.published = None;
+            return;
+        }
+        let buf = &self.doc.buf;
+        let cursor = self.doc.cursor();
+        let base = buf.floor_boundary(cursor.saturating_sub(AROUND));
+        let end = buf.floor_boundary((cursor + AROUND).min(buf.len()));
+        let text = buf.slice(base..end).into_owned();
+        let anchor = self.doc.sel_anchor().unwrap_or(cursor).clamp(base, end);
+        let sel = (
+            byte_to_utf16(&text, anchor - base),
+            byte_to_utf16(&text, cursor.clamp(base, end) - base),
+        );
+        let at = self
+            .view
+            .pos_of(buf, cursor)
+            .unwrap_or(ev_draw::geom::Point::new(
+                self.view.text.x,
+                self.view.text.y,
+            ));
+        self.published = Some(Published { base, end });
+        ui.set_text_input(
+            self.id,
+            TextInput {
+                rect: ev_host::Rect {
+                    x: at.x,
+                    y: at.y,
+                    width: m.cw,
+                    height: m.lh,
+                },
+                text,
+                selection: sel,
+            },
+        );
+    }
+
+    // --- the frame: declaration ---
+
+    fn open_find_bar(&mut self) {
+        self.doc.open_find_bar();
+        let q = self.doc.find().query().to_owned();
+        self.find_field.set_text(&q);
+        self.want_find_focus = true;
+    }
+
+    #[allow(clippy::too_many_lines)] // one declaration, top to bottom
+    fn declare(&mut self, ui: &mut Ui, focused: bool, metrics: Metrics) -> Response {
+        let (surface, border, caption, body) = {
+            let t = ui.theme();
+            (t.surface, t.border, t.caption, t.body)
+        };
+        if self.find_style.is_none() {
+            let theme = ui.theme().clone();
+            let mut s = TextFieldStyle::from_theme(&theme).single_line();
+            s.text.font = self.style.font;
+            s.fill = None;
+            s.border = None;
+            s.padding = Edges::xy(4.0, 2.0);
+            self.find_style = Some(s);
+        }
+        let root = Style {
+            fill: Some(Paint::indexed(pslot::BODY)),
+            ..Style::column().grow()
+        };
+        let mut response = None;
+        ui.container(Id::new("edit"), &root, |ui| {
+            // the node's id depends on the containers above it
+            self.full = ui.scoped(self.id);
+            if self.want_focus {
+                self.want_focus = false;
+                ui.focus(self.id);
+            }
+            response = Some(ui.reserve(self.id, Role::TextField, Sizing::GROW, Sizing::GROW));
+            if focused {
+                self.inform_input_method(ui, metrics);
+            }
+            if self.doc.find().bar_open() {
+                self.declare_bar(ui, caption, body, border, surface);
+            }
+            self.declare_notice(ui, caption, border, surface);
+            let bar = Style {
+                padding: Edges::xy(12.0, 4.0),
+                height: Sizing::Fixed(28.0),
+                align_cross: Align::Center,
+                fill: Some(surface),
+                border: None,
+                ..Style::row().width(Sizing::GROW)
+            };
+            ui.container(FOOTER, &bar, |ui| {
+                ui.label(Id::new("l"), &self.footer.left, &caption, false);
+                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                ui.label(Id::new("r"), &self.footer.right, &caption, false);
+            });
+        });
+        let response = response
+            .unwrap_or_else(|| ui.reserve(self.id, Role::TextField, Sizing::GROW, Sizing::GROW));
+        self.node_rect = response.rect();
+        response
+    }
+
+    fn declare_bar(
+        &mut self,
+        ui: &mut Ui,
+        caption: TextStyle,
+        body: TextStyle,
+        border: Paint,
+        fill: Paint,
+    ) {
+        let style = Style {
+            padding: Edges::xy(12.0, 4.0),
+            gap: 8.0,
+            height: Sizing::Fixed(32.0),
+            align_cross: Align::Center,
+            fill: Some(fill),
+            border: Some((1.0, border)),
+            ..Style::row().width(Sizing::GROW)
+        };
+        let count = self.doc.find().count(self.doc.buf.revision());
+        ui.container(BAR, &style, |ui| {
+            ui.label(Id::new("scope"), "SOURCE", &caption, false);
+            if self.want_find_focus {
+                self.want_find_focus = false;
+                ui.focus(FIND);
+            }
+            let fs = self
+                .find_style
+                .unwrap_or_else(|| TextFieldStyle::from_theme(ui.theme()));
+            let r = ui.text_field(FIND, &mut self.find_field, "Find", &fs);
+            if r.changed {
+                let q = self.find_field.text().to_owned();
+                self.doc.set_find_query(&q);
+            }
+            if r.submitted {
+                let shift = ui.input().modifiers.shift();
+                self.doc.find_step(shift);
+            }
+            if r.escaped {
+                // Esc in the bar returns to the document, the bar stays
+                ui.focus(self.id);
+            }
+            ui.label(Id::new("count"), &count, &caption, false);
+            if ui.button(Id::new("prev"), "Prev").clicked() {
+                self.doc.find_step(true);
+            }
+            if ui.button(Id::new("next"), "Next").clicked() {
+                self.doc.find_step(false);
+            }
+            if ui.button(Id::new("close"), "Close").clicked() {
+                self.doc.close_find_bar();
+                ui.focus(self.id);
+            }
+            let _ = body;
+        });
+    }
+
+    fn declare_notice(&mut self, ui: &mut Ui, caption: TextStyle, border: Paint, fill: Paint) {
+        let buttons: Vec<(&'static str, Control)> = if let Some(d) = self.files.dialog() {
+            d.buttons.iter().map(|b| (b.label, b.control)).collect()
+        } else {
+            self.files.recovery_buttons()
+        };
+        if self.files.notice.is_empty() && buttons.is_empty() {
+            return;
+        }
+        let style = Style {
+            padding: Edges::xy(12.0, 6.0),
+            gap: 8.0,
+            align_cross: Align::Center,
+            fill: Some(fill),
+            border: Some((1.0, border)),
+            ..Style::row().width(Sizing::GROW)
+        };
+        let busy = self.files.operation != Operation::Idle;
+        let mut pressed = None;
+        ui.container(NOTICE, &style, |ui| {
+            ui.label(Id::new("text"), &self.files.notice, &caption, false);
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            if !busy {
+                for (i, (label, control)) in buttons.iter().enumerate() {
+                    if ui.button(Id::new("b").with(i as u64), label).clicked() {
+                        pressed = Some(*control);
+                    }
+                }
+            }
+        });
+        if let Some(c) = pressed {
+            self.apply(c);
+            if c == Control::KeepEditing {
+                ui.focus(self.id);
+            }
+        }
+    }
+}
+
+/// Whether `cursor` is the I-beam's to set: the editor's text area.
+pub fn text_cursor() -> Cursor {
+    Cursor::IBeam
+}
