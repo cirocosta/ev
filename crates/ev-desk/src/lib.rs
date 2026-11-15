@@ -58,6 +58,7 @@ pub mod start_words {
 }
 pub mod staged;
 pub mod tabs;
+pub mod term_lines;
 pub mod text;
 pub mod theme;
 #[cfg(target_os = "macos")]
