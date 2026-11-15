@@ -543,8 +543,6 @@ fn companion_lines(figure: &ev_protocol::CompanionUsage, out: &mut Vec<String>) 
 pub(super) struct Look {
     /// 13 points, the full ink.
     pub(super) text: TextStyle,
-    /// The session's title: the title role.
-    pub(super) title: TextStyle,
     /// 13 points, muted.
     pub(super) muted: TextStyle,
     /// 13 points, medium.
@@ -572,7 +570,6 @@ impl Look {
         };
         let text = line(styles.row_title, LINE_13);
         Self {
-            title: line(styles.title, 20.0),
             text,
             muted: ink(&text, slot::TEXT_DIM),
             medium: TextStyle {
@@ -736,7 +733,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         let title = snap.display_title();
         let clicked = ui
             .clickable(Id::new("title"), Role::Button, title, &style, |ui, _| {
-                ui.label_truncated(Id::new("t"), title, &look.title);
+                ui.label_truncated(Id::new("t"), title, &look.text);
             })
             .clicked();
         if clicked {
