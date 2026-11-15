@@ -45,3 +45,41 @@ fn an_open_request_is_looked_up_at_once_not_at_the_next_scan() {
         "the second request waited {waited:?} of the window's clock"
     );
 }
+
+#[test]
+fn a_session_found_for_a_request_is_not_opened_again_by_the_next() {
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let waker = rig.script.host().waker();
+    let inbox = rig.desk().inbox().clone();
+    let first = key_of(&rig, 3);
+    inbox.push(
+        Mail::Request(Request::Open {
+            session: first.id.to_string(),
+        }),
+        &waker,
+    );
+    rig.settle("the first session opened", |desk| {
+        desk.active_key() == Some(&first)
+    });
+    // the reader closes it; the next request looks the directory up at
+    // once, and must not find the first one still wanted
+    rig.desk().close_tab(0);
+    rig.pump();
+    let second = key_of(&rig, 7);
+    inbox.push(
+        Mail::Request(Request::Open {
+            session: second.id.to_string(),
+        }),
+        &waker,
+    );
+    rig.settle("the second session opened", |desk| {
+        desk.active_key() == Some(&second)
+    });
+    rig.pump();
+    assert_eq!(
+        rig.desk().tabs().len(),
+        1,
+        "only the second session is open"
+    );
+}
