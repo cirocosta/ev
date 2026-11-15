@@ -390,6 +390,17 @@ fn body(body: &RowBody, out: &mut String) {
             if !a.reason.is_empty() {
                 let _ = write!(out, "  \"{}\"", a.reason);
             }
+            // the call the approval names, the tool row that is its call
+            // (when there is one), and the whole of what it does.
+            let _ = write!(
+                out,
+                "  call {}{}",
+                a.call_id,
+                if a.call.is_some() { " (row)" } else { "" }
+            );
+            if !a.subject.is_empty() {
+                let _ = write!(out, "  subject {}", escape(&a.subject));
+            }
             if a.required {
                 out.push_str("  (required)");
             }
@@ -400,7 +411,7 @@ fn body(body: &RowBody, out: &mut String) {
                 QuestionState::Answered => "answered",
                 QuestionState::Withdrawn => "withdrawn",
             };
-            let _ = write!(out, "[question] {state}");
+            let _ = write!(out, "[question] {state}  call {}", q.call_id);
             for query in &q.queries {
                 let options: Vec<String> = query
                     .options

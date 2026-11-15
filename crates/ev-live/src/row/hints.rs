@@ -337,7 +337,9 @@ fn agent_hint(call: &ToolCall) -> String {
     }
 }
 
-fn full_hint(call: &ToolCall, cwd: &str) -> String {
+/// The whole of what a call does as its arguments give it: the full
+/// command, the path, the query; no hint is cut.
+pub fn full_hint(call: &ToolCall, cwd: &str) -> String {
     let path = || workspace_path(argument(call, "path"), cwd);
     match call.name.as_str() {
         name if name.starts_with("mcp__") || matches!(name, "mcp_search" | "mcp_select_tool") => {

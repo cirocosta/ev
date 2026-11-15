@@ -510,7 +510,18 @@ pub enum Decision {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApprovalRow {
     pub tool: Arc<str>,
+    /// What the server says the call does, whole.
     pub effect: Arc<str>,
+    /// The id the protocol gives the call being approved.
+    pub call_id: Arc<str>,
+    /// The `Tool` row of that call, when the feed has one. `None` for a
+    /// call of another session (a subagent's approval a parent relays),
+    /// and for one that shows no row of its own.
+    pub call: Option<RowId>,
+    /// The call's full command, path, query or arguments as its arguments
+    /// give them, not the line's cut hint: what the reader allows. Empty
+    /// when the call is not in this session's feed.
+    pub subject: Arc<str>,
     pub required: bool,
     pub decision: Decision,
     /// The recorded reason of a decision.
@@ -545,6 +556,13 @@ pub enum QuestionState {
 #[derive(Debug, PartialEq, Eq)]
 pub struct QuestionRow {
     pub state: QuestionState,
+    /// The id the protocol gives the `ask` call.
+    pub call_id: Arc<str>,
+    /// The id the `ask` call's row would have, when the call is in the
+    /// feed's turn. The call has no `Tool` row while this question
+    /// stands in for it, so no row carries this id: the application
+    /// finds the question by this row, and the call by `call_id`.
+    pub call: Option<RowId>,
     pub queries: Vec<QueryRow>,
     /// The reason a question was withdrawn.
     pub reason: Arc<str>,
