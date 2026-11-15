@@ -445,6 +445,8 @@ pub fn digit(n: u8) -> (char, u16) {
 pub struct Fixture {
     pub events: Vec<ev_protocol::Event>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
+    /// How many commands reached the source, held ones included.
+    pub entered: Arc<std::sync::atomic::AtomicUsize>,
     /// Errors for the next commands, front first; empty: accept.
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     /// The client that controls the session, as the live frame says.
@@ -483,6 +485,7 @@ impl Fixture {
                 .map(|line| serde_json::from_str(line).expect("an event"))
                 .collect(),
             commands: Arc::default(),
+            entered: Arc::default(),
             refusals: Arc::default(),
             controller: String::new(),
             hold: Arc::default(),
@@ -549,7 +552,9 @@ impl ev_live::Source for Fixture {
     ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
         let (commands, refusals) = (Arc::clone(&self.commands), Arc::clone(&self.refusals));
         let (hold, stall) = (Arc::clone(&self.hold), Arc::clone(&self.stall));
+        let entered = Arc::clone(&self.entered);
         Box::pin(async move {
+            entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let stalls = |command: &ev_live::Command| {
                 matches!(command, ev_live::Command::Interrupt { .. })
                     && stall.load(std::sync::atomic::Ordering::SeqCst)
@@ -672,6 +677,7 @@ pub struct Bus {
     pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub stall: Arc<std::sync::atomic::AtomicBool>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
+    pub entered: Arc<std::sync::atomic::AtomicUsize>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<ev_live::RequestError>>>,
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
@@ -744,6 +750,19 @@ impl Bus {
         self.commands.lock().expect("commands").clone()
     }
 
+    /// Waits until `n` commands have reached the source, held or not:
+    /// the per-session worker has taken them off its queue.
+    pub fn await_entered(&self, n: usize) {
+        let started = std::time::Instant::now();
+        while self.entered.load(std::sync::atomic::Ordering::SeqCst) < n {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(20),
+                "the source never received {n} commands"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Makes commands wait (`true`) or answer (`false`).
     pub fn hold(&self, on: bool) {
         self.hold.store(on, std::sync::atomic::Ordering::SeqCst);
@@ -808,6 +827,7 @@ impl Rig {
             hold: Arc::clone(&fixture.hold),
             stall: Arc::clone(&fixture.stall),
             commands: Arc::clone(&fixture.commands),
+            entered: Arc::clone(&fixture.entered),
             refusals: Arc::clone(&fixture.refusals),
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),

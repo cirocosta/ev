@@ -731,9 +731,18 @@ fn a_send_that_waits_in_the_source_survives_a_flood_of_later_commands() {
         }
         type_and_send(&mut rig, "first");
         await_sending_label(&mut rig);
-        // 64 more wait behind it and 6 are refused: past the hub's bound
+        // the source holds the send, so the queue behind it is empty:
+        // 64 more wait there and 6 are refused, past the hub's bound
+        bus.await_entered(1);
         flood(&mut rig, 70);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // the hub has said so: the send and the 64 that wait
+        let key = SessionKey::new("alpha", "fixture");
+        let requests = rig.desk().hub().requests();
+        let started = std::time::Instant::now();
+        while requests.load().pending(&key) != 65 {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         bus.hold(false);
         rig.settle("the send is decided", |desk| {
             desk.feed().is_some_and(|f| !f.composer.sending())
@@ -762,6 +771,9 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
     bus.refuse("the server is down");
     type_and_send(&mut rig, "important");
     await_sending_label(&mut rig);
+    // the source holds the send before the flood queues behind it: none
+    // of the flood is refused for a full queue, and the send is the oldest
+    bus.await_entered(1);
     flood(&mut rig, 64);
     bus.hold(false);
     // the send failed and 64 later commands finished before the window
@@ -1178,9 +1190,9 @@ fn a_stop_whose_outcome_the_hub_dropped_unread_says_the_result_is_unknown() {
     );
     let mut composer = Composer::new("");
     composer.stop_sent(id);
-    // the worker holds the stop before the flood queues behind it, so the
+    // the source holds the stop before the flood queues behind it, so the
     // flood is not refused for a full queue and the stop is the oldest
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    bus.await_entered(1);
     flood(&mut rig, 64);
     // everything waits in the source, and the hub has said so
     let requests = rig.desk().hub().requests();

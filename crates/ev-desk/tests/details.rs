@@ -307,8 +307,10 @@ fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() 
     retitle(&mut rig, "Draft");
     rig.enter(false);
     assert!(labelled(&rig, "Saving"));
-    // 64 later commands finish before the window looks: the hub drops
-    // the save's outcome unread
+    // the source holds the save, so the 64 queue behind it and none is
+    // refused. They finish before the window looks: the hub drops the
+    // save's outcome unread
+    bus.await_entered(1);
     for _ in 0..64 {
         rig.desk().hub().request(
             &session(),
@@ -324,10 +326,8 @@ fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() 
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    for _ in 0..4 {
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // the hub published its last word outside a frame: ask for one
+    rig.nudge();
     assert!(!labelled(&rig, "Saving"), "saving ended");
     assert!(labelled(&rig, HINT), "the editor is open");
     assert!(
@@ -357,10 +357,8 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     bus.answer_dir(1, Ok(&["new.txt"]));
     wait_for_text(&mut rig, "new.txt");
     bus.answer_dir(0, Err("timed out"));
-    for _ in 0..4 {
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // the hub published its last word outside a frame: ask for one
+    rig.nudge();
     assert!(
         !says(&rig, "timed out"),
         "the old failure replaced the list"
@@ -446,6 +444,8 @@ fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
     bus.hold(true);
     press(&mut rig, "Pause");
     rig.pump();
+    // the source holds the action, so the 64 queue behind it
+    bus.await_entered(1);
     for _ in 0..64 {
         rig.desk().hub().request(
             &session(),
@@ -461,10 +461,8 @@ fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    for _ in 0..4 {
-        rig.pump();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // the hub published its last word outside a frame: ask for one
+    rig.nudge();
     assert!(says(&rig, "result of changing the goal is unknown"));
     press(&mut rig, "Pause");
     rig.settle("it works again", |_| goal_commands(&bus) == 2);
