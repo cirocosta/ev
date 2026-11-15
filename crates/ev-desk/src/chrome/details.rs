@@ -543,6 +543,8 @@ fn companion_lines(figure: &ev_protocol::CompanionUsage, out: &mut Vec<String>) 
 pub(super) struct Look {
     /// 13 points, the full ink.
     pub(super) text: TextStyle,
+    /// The session's title: the title role.
+    pub(super) title: TextStyle,
     /// 13 points, muted.
     pub(super) muted: TextStyle,
     /// 13 points, medium.
@@ -570,6 +572,7 @@ impl Look {
         };
         let text = line(styles.row_title, LINE_13);
         Self {
+            title: line(styles.title, 20.0),
             text,
             muted: ink(&text, slot::TEXT_DIM),
             medium: TextStyle {
@@ -692,9 +695,14 @@ fn overview(
     cx: &Context,
     out: &mut Out,
 ) {
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+    // the title, 16 above the facts, which are one group on a 4 gap
+    // (the gap is 4 and the spacer adds the other 12)
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
     ui.container(Id::new("overview"), &column, |ui| {
         title(ui, look, details, snap, out);
+        ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(space::S12));
         state(ui, look, &details.texts);
         fact(
             ui,
@@ -728,7 +736,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         let title = snap.display_title();
         let clicked = ui
             .clickable(Id::new("title"), Role::Button, title, &style, |ui, _| {
-                ui.label(Id::new("t"), title, &look.text, true);
+                ui.label_truncated(Id::new("t"), title, &look.title);
             })
             .clicked();
         if clicked {
