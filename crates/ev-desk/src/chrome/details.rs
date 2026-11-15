@@ -29,8 +29,13 @@ use super::metrics::{LINE_12, LINE_13};
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, slots, space};
 
-/// The width of the Details view's column.
-const COLUMN: f32 = 640.0;
+/// The width of the reading column of the views: the feed's 720 points of
+/// text, and the 8 points of padding the sections' rows carry on each
+/// side, so that their text starts where the feed's does.
+pub(super) const COLUMN: f32 = 736.0;
+/// The room beside it in a narrow window: the feed's gutter of 48 less
+/// those 8 points.
+pub(super) const GUTTER: f32 = 40.0;
 
 /// What a person edits in place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -635,13 +640,13 @@ pub fn show(
     let before = details.shape();
     let mut out = Out::default();
     let viewport = ui.scoped(Id::new("details"));
-    // a column of 640 points in the middle of a scroll area that has the
-    // page's width, with 16 points at the sides of a narrow window
+    // the feed's column in the middle of a scroll area that has the
+    // page's width
     let scroll = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
         .padding(Edges {
-            left: space::S16,
-            right: space::S16,
+            left: GUTTER,
+            right: GUTTER,
             top: space::S24,
             bottom: 0.0,
         })

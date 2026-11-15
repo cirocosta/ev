@@ -22,9 +22,6 @@ use super::details::{Look, glyph, ink};
 use crate::icons::{Icon, Mark};
 use crate::theme::{height, icon, radius, slots, space};
 
-/// The tree's column in the Files view.
-const TREE: f32 = 320.0;
-
 /// The rows the tab declares before it says the list is cut.
 const ROW_LIMIT: usize = 2000;
 
@@ -77,6 +74,8 @@ pub struct Tree {
     asked: FxHashMap<String, u64>,
     /// The ticket of the listing each folder shows.
     listed_from: FxHashMap<String, u64>,
+    /// The row the keyboard is on.
+    cursor: usize,
 }
 
 /// What the reader did in the tab.
@@ -389,32 +388,154 @@ fn begin(tree: &mut Tree, out: &mut Out) {
     }
 }
 
-/// The rows, in a scroll area of their own; the first mark they declared
-/// and the node that clips the marks go to `out`.
-fn list(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, tree: &mut Tree, out: &mut Out) {
+/// What the keyboard did over the tree in a frame.
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // the keys of one frame
+struct Keys {
+    step: isize,
+    open: bool,
+    close: bool,
+    home: bool,
+    end: bool,
+}
+
+/// The keys of the tree: Up and Down move the cursor row, Right or Return
+/// opens it, Left closes it, Home and End go to the ends. They are marked
+/// used, so the area does not scroll by them.
+fn keys(ui: &Ui, list: Id) -> Keys {
+    use ev_host::{Event, Key, KeyState};
+    let mut keys = Keys::default();
+    for e in ui
+        .events()
+        .filter(|e| e.target == Some(list) && !e.consumed())
+    {
+        let Event::Key(k) = &e.event else {
+            continue;
+        };
+        if k.state != KeyState::Down {
+            continue;
+        }
+        match k.key {
+            Key::Up => keys.step -= 1,
+            Key::Down => keys.step += 1,
+            Key::Right | Key::Enter => keys.open = true,
+            Key::Left => keys.close = true,
+            Key::Home => keys.home = true,
+            Key::End => keys.end = true,
+            _ => continue,
+        }
+        e.consume();
+    }
+    keys
+}
+
+impl Tree {
+    /// Applies the keys: the cursor moves within the rows, and a row the
+    /// reader opened or closed is activated as a click would.
+    fn key(&mut self, keys: &Keys, out: &mut Out) -> bool {
+        let last = self.rows.len().saturating_sub(1);
+        let before = self.cursor;
+        if keys.home {
+            self.cursor = 0;
+        }
+        if keys.end {
+            self.cursor = last;
+        }
+        self.cursor = self.cursor.saturating_add_signed(keys.step).min(last);
+        let Some(row) = self.rows.get(self.cursor) else {
+            return false;
+        };
+        let wants = match row.kind {
+            Kind::Folder { open: true } => keys.close,
+            Kind::Folder { open: false } | Kind::File | Kind::Retry => keys.open,
+            Kind::Note => false,
+        };
+        if wants {
+            self.activate(self.cursor, out);
+        }
+        wants || self.cursor != before
+    }
+}
+
+/// The rows in a scroll area as wide as the page, under the location line,
+/// in the reading column. The first mark they declared and the node that
+/// clips the marks go to `out`.
+fn list(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    tree: &mut Tree,
+    out: &mut Out,
+    location: &str,
+    grab: bool,
+) {
     let first = marks.len();
     let viewport = ui.scoped(Id::new("files-list"));
-    let list = Style::column()
+    if grab {
+        ui.focus(Id::new("files-list"));
+    }
+    let focused = ui.focused() == Some(viewport);
+    let pressed = keys(ui, viewport);
+    if tree.key(&pressed, out) {
+        ui.request_frame();
+        // the cursor row stays in view
+        let top =
+            space::S24 + f32::from(u16::try_from(tree.cursor).unwrap_or(u16::MAX)) * height::SMALL;
+        let offset = ui.scroll_offset_of(Id::new("files-list"));
+        let room = ui.rect(Id::new("files-list")).map_or(0.0, |r| r.h);
+        if top < offset + height::SMALL {
+            ui.set_scroll_offset(Id::new("files-list"), (top - height::SMALL).max(0.0));
+        } else if top + height::SMALL > offset + room - space::S24 {
+            ui.set_scroll_offset(
+                Id::new("files-list"),
+                top + height::SMALL + space::S24 - room,
+            );
+        }
+    }
+    let scroll = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
-        .padding(Edges::xy(space::S8, space::S8));
-    ui.scroll(Id::new("files-list"), &list, |ui| {
-        let mut chosen = None;
-        for (at, row) in tree.rows.iter().enumerate() {
-            if line(ui, look, marks, row, at) {
-                chosen = Some(at);
+        .padding(Edges {
+            left: super::details::GUTTER,
+            right: super::details::GUTTER,
+            top: space::S24,
+            bottom: space::S24,
+        })
+        .align(Align::Start, Align::Center);
+    ui.scroll(Id::new("files-list"), &scroll, |ui| {
+        let column = Style::column()
+            .size(
+                Sizing::grow_between(0.0, super::details::COLUMN),
+                Sizing::FIT,
+            )
+            .gap(space::S4);
+        ui.container(Id::new("files-column"), &column, |ui| {
+            // the path is the column's first line
+            let bar = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S8, 0.0))
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("location"), &bar, |ui| {
+                ui.label_truncating(Id::new("where"), location, &look.small, Truncate::End);
+            });
+            let mut chosen = None;
+            for (at, row) in tree.rows.iter().enumerate() {
+                if line(ui, look, marks, row, at, focused && at == tree.cursor) {
+                    chosen = Some(at);
+                }
             }
-        }
-        if let Some(at) = chosen {
-            tree.activate(at, out);
-            ui.request_frame();
-        }
+            if let Some(at) = chosen {
+                tree.cursor = at;
+                tree.activate(at, out);
+                ui.request_frame();
+            }
+        });
     });
     out.marks = Some((first, viewport));
 }
 
-/// The Files view's page: a line with the machine and the root, the tree
-/// in a column of 320 points on the side tone, and an empty area beside
-/// it where a preview will be.
+/// The Files view's page: the tree in the reading column, under a line
+/// with the machine and the folder. A preview beside it is a later
+/// change.
 pub fn view(
     ui: &mut Ui,
     styles: &crate::theme::Styles,
@@ -422,40 +543,30 @@ pub fn view(
     tree: &mut Tree,
     location: &str,
     running: bool,
+    grab: bool,
 ) -> (Out, bool) {
     let look = Look::new(styles);
     let mut out = Out::default();
     begin(tree, &mut out);
-    let surface = ui.theme().surface;
     let page = Style::column().size(Sizing::GROW, Sizing::GROW);
     ui.container(Id::new("files-page"), &page, |ui| {
-        let bar = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-            .padding(Edges::xy(space::S16, 0.0))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("location"), &bar, |ui| {
-            ui.label_truncating(Id::new("where"), location, &look.small, Truncate::End);
-        });
-        let body = Style::row().size(Sizing::GROW, Sizing::GROW);
-        ui.container(Id::new("files-body"), &body, |ui| {
-            let side = Style::column()
-                .size(Sizing::Fixed(TREE), Sizing::GROW)
-                .fill(surface);
-            ui.container(Id::new("files"), &side, |ui| {
-                list(ui, &look, marks, tree, &mut out);
-            });
-            let preview = Style::column().size(Sizing::GROW, Sizing::GROW);
-            ui.container(Id::new("files-preview"), &preview, |_| {});
-        });
+        list(ui, &look, marks, tree, &mut out, location, grab);
     });
     let refresh = tree.turn_ended(running);
     (out, refresh)
 }
 
 /// One row of the list; whether it was clicked.
-fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -> bool {
+fn line(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    row: &Row,
+    at: usize,
+    cursor: bool,
+) -> bool {
     let left = space::S8 + f32::from(row.depth) * space::S16;
-    let style = Style::row()
+    let mut style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
         .padding(Edges {
             left,
@@ -465,6 +576,9 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -
         })
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
+    if cursor {
+        style = style.fill(ev_draw::color::Paint::indexed(slots::SELECTED));
+    }
     let id = Id::new("row").with(at as u64);
     let git = badge(row.git);
     // only the status letter is colored, never the name

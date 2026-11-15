@@ -55,3 +55,49 @@ fn escape_and_a_second_press_on_the_plus_close_it() {
     rig.pump();
     assert!(!shown(&rig, "Terminal"), "the plus again closes it");
 }
+
+fn press(rig: &mut Rig, key: ev_host::Key, hardware: u16) {
+    rig.key(key, ev_host::Modifiers::NONE, hardware);
+    rig.pump();
+}
+
+#[test]
+fn down_and_return_pick_a_row_of_the_menu() {
+    let mut rig = rig();
+    rig.click_label("Open view");
+    rig.pump();
+    press(&mut rig, ev_host::Key::Down, ev_host::code::ARROW_DOWN);
+    press(&mut rig, ev_host::Key::Enter, ev_host::code::RETURN);
+    let serial = rig.desk().views().shown.expect("a view is on screen");
+    assert!(
+        matches!(
+            rig.desk().views().get(serial).map(|v| &v.body),
+            Some(ev_desk::views::Body::Details)
+        ),
+        "the second row, Details"
+    );
+    // the keyboard is in the view: Return does not open the menu again
+    press(&mut rig, ev_host::Key::Enter, ev_host::code::RETURN);
+    assert!(!shown(&rig, "Terminal"), "the menu is not open");
+}
+
+#[test]
+fn escape_gives_the_keyboard_back_to_the_box() {
+    let mut rig = rig();
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("a");
+    rig.click_label("Open view");
+    rig.pump();
+    press(&mut rig, ev_host::Key::Escape, ev_host::code::ESCAPE);
+    assert!(!shown(&rig, "Terminal"));
+    rig.type_text("b");
+    let text = rig
+        .desk()
+        .feed()
+        .expect("a feed")
+        .composer
+        .field
+        .text()
+        .to_owned();
+    assert_eq!(text, "ab", "typing goes on where it was");
+}

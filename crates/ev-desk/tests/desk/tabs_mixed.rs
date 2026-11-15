@@ -223,6 +223,20 @@ fn closing_the_shown_terminal_shows_the_session_it_sat_under() {
 }
 
 #[test]
+fn cmd_w_closes_the_shown_terminal_and_not_the_conversation_under_it() {
+    let (mut rig, _source) = sessions_and_a_terminal();
+    let tabs = rig.desk().tabs().len();
+    let owner = rig.desk().active_key().cloned().expect("a session");
+    open_terminal(&mut rig);
+    assert_eq!(shown(&mut rig), "terminal");
+    rig.cmd('w', ev_host::code::W);
+    rig.pump();
+    assert_eq!(rig.desk().tabs().len(), tabs, "no conversation closed");
+    assert_eq!(rig.desk().active_key(), Some(&owner), "its owner shows");
+    assert_eq!(shown(&mut rig), "session");
+}
+
+#[test]
 fn the_strip_keeps_the_shown_tab_of_each_kind_inside_its_column() {
     let (mut rig, _source) = sessions_and_a_terminal();
     for n in 3..6 {

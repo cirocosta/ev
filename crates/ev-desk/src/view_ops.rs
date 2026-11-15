@@ -18,6 +18,14 @@ use crate::chrome::files;
 use crate::chrome::viewmenu::{self, Item};
 use crate::views::{Body, FilesView, View};
 
+/// Where the keyboard was before a menu took it, to give it back.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Was {
+    None,
+    Composer,
+    Feed,
+}
+
 impl Desk {
     /// The folder `session` works in, as the Files view and the file tabs
     /// name it: the session's own, or its id while the tab is not open to
@@ -125,6 +133,8 @@ impl Desk {
         }
         self.tabs_changed();
         self.views.shown = Some(serial);
+        // the view has the keyboard, not the button that opened it
+        self.focus_view = true;
         // a listing shown again is as old as the time it was hidden
         if let Some(session) = self.views.files_view(serial).map(|f| f.session.clone()) {
             self.refresh_files(&session);
@@ -252,8 +262,9 @@ impl Desk {
         let tree = self.files.entry(session.clone()).or_default();
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut shown = (files::Out::default(), false);
+        let grab = std::mem::take(&mut self.focus_view);
         ui.scope(Id::new("view").with(serial), |ui| {
-            shown = files::view(ui, styles, marks, tree, location, running);
+            shown = files::view(ui, styles, marks, tree, location, running, grab);
         });
         let (mut out, refresh) = shown;
         if let Some((from, area)) = out.marks {
@@ -281,7 +292,11 @@ impl Desk {
         let cx = Context { key: &key, now };
         let (styles, marks) = (&self.styles, &mut self.marks);
         let mut out = details::Out::default();
+        let grab = std::mem::take(&mut self.focus_view);
         ui.scope(Id::new("view").with(serial), |ui| {
+            if grab {
+                ui.focus(Id::new("details"));
+            }
             out = details::show(ui, styles, marks, details, &snap, &cx);
         });
         if let Some((from, area)) = out.marks {
@@ -323,6 +338,7 @@ impl Desk {
         }
         let key = |id: &str| self.keys.key_of(id).unwrap_or_default();
         let enabled = true;
+        self.view_menu_cursor.set(0);
         self.view_menu = Some(vec![
             Item {
                 label: "Files",
@@ -349,6 +365,7 @@ impl Desk {
         }
         if out.dismissed {
             self.view_menu = None;
+            self.give_back_the_keyboard();
             self.again = true;
             return;
         }
@@ -356,6 +373,8 @@ impl Desk {
             return;
         };
         self.view_menu = None;
+        // the view that opens takes the keyboard for itself
+        self.focus_was = Was::None;
         self.again = true;
         match pick {
             0 => self.open_files_view(),
@@ -429,5 +448,27 @@ impl Desk {
             })
             .chain(self.unknown_views.iter().cloned())
             .collect()
+    }
+
+    /// Notes where the keyboard is, when it is in the box or the feed: a
+    /// press on the strip's button moves it there, and the menu's close
+    /// puts it back.
+    pub(crate) fn note_focus(&mut self) {
+        let at = self.focused.at;
+        if at.is_some() && at == self.focused.composer {
+            self.focus_was = Was::Composer;
+        } else if at.is_some() && at == self.focused.feed {
+            self.focus_was = Was::Feed;
+        }
+    }
+
+    /// The menu closed: the keyboard goes where it was, and a view that
+    /// opens takes it for itself afterwards.
+    fn give_back_the_keyboard(&mut self) {
+        match std::mem::replace(&mut self.focus_was, Was::None) {
+            Was::Composer => self.focus_composer(),
+            Was::Feed => self.focus_feed = true,
+            Was::None => {}
+        }
     }
 }

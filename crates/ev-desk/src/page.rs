@@ -153,6 +153,7 @@ impl Desk {
                 .tabs
                 .active_tab()
                 .and_then(|t| t.data.composer.field_id);
+            self.note_focus();
         });
     }
 
@@ -310,6 +311,7 @@ impl Desk {
                 menu: MenuButton {
                     enabled,
                     items: self.view_menu.as_deref().filter(|_| enabled),
+                    cursor: &self.view_menu_cursor,
                 },
             };
             let shaper = std::sync::Arc::clone(&self.cx.shaper);

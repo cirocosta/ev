@@ -263,6 +263,12 @@ pub struct Desk {
     pub(crate) start: Option<crate::start::Start>,
     /// The context menu of a sidebar row, when one is open.
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
+    /// The view that was just shown takes the keyboard in its next frame.
+    pub(crate) focus_view: bool,
+    /// The row of the view menu the keyboard is on.
+    pub(crate) view_menu_cursor: std::cell::Cell<usize>,
+    /// Where the keyboard was before the view menu took it.
+    pub(crate) focus_was: crate::view_ops::Was,
     /// The view menu, while it is open: its rows.
     pub(crate) view_menu: Option<Vec<crate::chrome::viewmenu::Item>>,
 
@@ -516,6 +522,9 @@ impl Desk {
             start: None,
             row_menu: None,
             view_menu: None,
+            focus_view: false,
+            view_menu_cursor: std::cell::Cell::new(0),
+            focus_was: crate::view_ops::Was::None,
             styles,
             palettes: Palettes::default(),
             dark,

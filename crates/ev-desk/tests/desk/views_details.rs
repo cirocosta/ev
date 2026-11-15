@@ -19,16 +19,19 @@ fn rect_of(rig: &Rig, label: &str) -> ev_draw::geom::Rect {
 }
 
 #[test]
-fn the_sections_sit_in_a_column_of_640_points_in_the_middle_of_the_page() {
+fn the_sections_start_their_text_where_the_feeds_text_starts() {
     let mut rig = rig();
     rig.desk().show_details();
     rig.nudge();
-    // the window is 1200 wide with a sidebar of 272: the page is 928
+    // the window is 1200 wide with a sidebar of 272: the page is 928, and
+    // the feed's text starts where its column says; a section's row has
+    // 8 points of padding before its text
     let header = rect_of(&rig, "Memory");
-    assert!((header.w - 640.0).abs() < 1.0, "{header:?}");
+    let (left, _) = ev_desk::feed::paint::column(928.0);
     assert!(
-        (header.x - (272.0 + (928.0 - 640.0) / 2.0)).abs() < 1.0,
-        "{header:?}"
+        (header.x + 8.0 - (272.0 + left)).abs() < 1.0,
+        "{header:?} against the feed's edge {}",
+        272.0 + left
     );
 }
 

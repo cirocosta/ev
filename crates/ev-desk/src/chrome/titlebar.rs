@@ -65,6 +65,8 @@ pub enum TabAction {
 pub struct MenuButton<'a> {
     pub enabled: bool,
     pub items: Option<&'a [viewmenu::Item]>,
+    /// The row the keyboard is on.
+    pub cursor: &'a std::cell::Cell<usize>,
 }
 
 /// What the strip shows besides the tabs.
@@ -337,7 +339,7 @@ pub fn strip(
             out.push(TabAction::ViewMenu);
         }
         if let Some(items) = facts.menu.items {
-            chosen = viewmenu::menu(ui, styles, Id::new("view-menu"), items);
+            chosen = viewmenu::menu(ui, styles, Id::new("view-menu"), items, facts.menu.cursor);
         }
         if facts.edge {
             let width = ui.rect(Id::new("tabs-bar")).map_or(0.0, |r| r.w);
