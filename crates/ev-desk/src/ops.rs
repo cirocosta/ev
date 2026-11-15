@@ -265,6 +265,8 @@ impl Desk {
                     self.close_file(serial);
                 } else if let Some(serial) = self.terms.shown {
                     self.close_terminal(serial);
+                } else if !self.covered() && self.close_draft() {
+                    // Cmd-W closes the draft editor first, as the old viewer's did
                 } else if let Some(at) = self.tabs.active() {
                     self.close_tab(at);
                 }
@@ -306,6 +308,7 @@ impl Desk {
             Action::Search => self.start_search(),
             Action::OpenTerminal => self.open_terminal(),
             Action::NewTerminal => self.new_terminal(),
+            Action::EditDraft => self.open_draft(),
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Unbuilt(id) => {
@@ -622,6 +625,9 @@ impl Desk {
                     self.document_answer(serial, ticket, answer);
                 }
                 Mail::Attach(asked, step) => self.attached(&asked, step),
+                Mail::Draft(serial, ticket, answer) => {
+                    self.draft_answer(serial, ticket, answer);
+                }
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

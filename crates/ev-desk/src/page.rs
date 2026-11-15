@@ -573,6 +573,7 @@ impl Desk {
             self.feed_click(&click);
         }
         self.feed_keys(keys, ui);
+        self.draft_page(ui);
         self.composer_page(ui);
     }
 
@@ -668,6 +669,9 @@ impl Desk {
             && let Some(tab) = self.tabs.active_tab_mut()
         {
             tab.data.view().paint(cx);
+            if let Some(draft) = tab.data.composer.draft.as_mut() {
+                draft.paint(cx);
+            }
             if let Some(rect) = tab.data.view().rect(cx)
                 && tab.data.after_paint(rect)
             {

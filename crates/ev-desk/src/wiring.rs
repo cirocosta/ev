@@ -132,6 +132,9 @@ pub enum Mail {
     /// A step of an image above the composer's box ended: the session, the
     /// ticket of the step, and how it ended.
     Attach(Asked, crate::attach_ops::Step),
+    /// What a draft editor's adapter answered: the session tab's serial,
+    /// the request's ticket and the answer.
+    Draft(u64, u64, crate::document::Answer),
 }
 
 /// Mail for the UI thread, from any thread.

@@ -139,6 +139,16 @@ impl Desk {
                 ));
             }
         }
+        if self.tabs.active_tab().is_some() {
+            // the box's command is in the catalog but not in the table of
+            // the application's: the row runs the same opening as Ctrl-G
+            items.push(Item::new(
+                "Action",
+                "Edit Message in Editor".to_owned(),
+                self.keys.key_of("composer.edit").unwrap_or_default(),
+                Target::Action(crate::keys::Action::EditDraft),
+            ));
+        }
         for (name, key, action) in self.keys.actions() {
             items.push(Item::new(
                 "Action",
@@ -255,6 +265,8 @@ impl Desk {
                 self.focus_composer();
             }
             Target::File(path) => self.open_file(&path, 0),
+            // the editor takes the keyboard, not the box
+            Target::Action(crate::keys::Action::EditDraft) => self.open_draft(),
             Target::Action(action) => {
                 self.focus_composer();
                 self.run(action);

@@ -1374,6 +1374,7 @@ impl App for Desk {
             .any(crate::chrome::details::Details::answers_waiting);
         frame |= self.file_wants_frame();
         frame |= self.terms.wants_frame();
+        frame |= self.draft_wants_frame();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {

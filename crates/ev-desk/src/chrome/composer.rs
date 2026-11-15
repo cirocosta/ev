@@ -323,6 +323,8 @@ pub struct Composer {
     eaten: bool,
     /// The command whose first Enter asked to take control.
     armed: Option<(Slashed, Option<String>)>,
+    /// The draft editor, while it is open (Ctrl-G).
+    pub draft: Option<crate::draft_editor::Draft>,
 }
 
 /// What the reader chose, for the window to carry out.

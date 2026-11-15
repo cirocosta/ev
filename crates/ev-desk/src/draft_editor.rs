@@ -1,0 +1,317 @@
+//! The draft editor: the composer's draft in the same `ev-edit` editor as a
+//! file tab, in a resizable split under the feed (issue 855).
+//!
+//! The old viewer's workflow is the specification
+//! (`144c5067:crates/ev-view/src/draft_editor.rs`, `docs/ev-view/composer.md`
+//! "The draft editor"): Ctrl-G opens it, `:w` writes the text back to the
+//! composer, Cmd-Enter and `:wq` write it back and close, and nothing is
+//! ever sent. `:q` over unsaved edits is refused, `:q!` discards, and the
+//! close control asks (`Save changes before closing?`). Closing puts the
+//! keyboard back in the composer.
+//!
+//! One draft editor belongs to one composer ([`Draft`] in
+//! `Composer::draft`). It lives with the session's tab, so switching tabs
+//! keeps its buffer, cursor, mode and undo. It costs nothing while closed:
+//! no host exists. The host's adapter is the composer
+//! ([`DraftAdapter`](crate::draft_doc::DraftAdapter)); its requests are
+//! served in the frame that made them, and its answers come back as
+//! [`Mail::Draft`](crate::wiring::Mail) through the host's ticket path.
+//!
+//! The split's size is a fraction of the room the feed and the editor share
+//! (the old viewer's 0.5 to start, at least 0.2). The old viewer kept it
+//! only while the editor was open; so does this one, and nothing is
+//! written to the records.
+
+use std::sync::Arc;
+
+use ev_edit::editor::EditEnv;
+use ev_edit::session::Control;
+use ev_host::{Cursor, Event, Key, KeyState};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+
+use crate::app::Desk;
+use crate::document::{Answer, Answered, Host, Phase, Poster, Step};
+use crate::draft_doc::DraftAdapter;
+use crate::wiring::Mail;
+
+/// What the split starts at: half of the room (the old viewer's).
+pub const FRACTION: f32 = 0.5;
+/// The least the editor keeps, and the most (the feed keeps the rest).
+pub const FRACTION_RANGE: (f32, f32) = (0.2, 0.9);
+/// The height of the divider that resizes, in points (the old viewer's).
+const DIVIDER: f32 = 7.0;
+/// The words of the opening refused while the box has marked text
+/// (`144c5067:crates/ev-view-ui/src/editor.rs:280`).
+pub const COMPOSING: &str = "Finish text composition before opening the draft editor.";
+
+/// A composer's open draft editor.
+pub struct Draft {
+    /// The editor and its load and save state.
+    pub host: Host<DraftAdapter>,
+    /// The editor takes the keyboard when it is next declared.
+    focus: bool,
+    /// How much of the shared room the editor takes.
+    pub fraction: f32,
+}
+
+impl Draft {
+    /// Answers what the host asked of the composer, from its field.
+    fn serve(&mut self, field: &mut ev_ui::TextFieldState) {
+        self.host.adapter_mut().serve(field);
+    }
+
+    /// Draws the editor, once it holds the draft.
+    pub(crate) fn paint(&mut self, cx: &mut ev_ui::PaintCx) {
+        if *self.host.phase() == Phase::Ready {
+            self.host.editor_mut().paint(cx);
+        }
+    }
+
+    /// Whether closing now would lose the reader's edits: unsaved text, an
+    /// input method's marked text, or a save whose outcome is not known.
+    pub fn blocks(&self) -> bool {
+        self.host.dirty() || self.host.saving()
+    }
+}
+
+/// Whether the frame's key presses on the editor ask to save and close:
+/// Cmd-Enter, which the editor itself does not know. The press is used up.
+fn save_and_close_pressed(ui: &Ui, editor: Id) -> bool {
+    let mut pressed = false;
+    for e in ui.events() {
+        if e.target != Some(editor) || e.consumed() {
+            continue;
+        }
+        if let Event::Key(key) = &e.event
+            && key.state == KeyState::Down
+            && key.key == Key::Enter
+            && key.modifiers.meta()
+            && !key.modifiers.ctrl()
+            && !key.modifiers.alt()
+        {
+            e.consume();
+            pressed = true;
+        }
+    }
+    pressed
+}
+
+impl Desk {
+    /// Opens the active session's draft in the editor, or moves the
+    /// keyboard to it when it is open. Refused while the box has marked
+    /// text of an input method, which opening would cut.
+    pub(crate) fn open_draft(&mut self) {
+        if self.covered() {
+            return;
+        }
+        let env = EditEnv::from(&self.cx);
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let serial = tab.serial;
+        let composer = &mut tab.data.composer;
+        if let Some(draft) = composer.draft.as_mut() {
+            draft.focus = true;
+            self.again = true;
+            return;
+        }
+        if composer.field.composition().is_some() {
+            self.notify(COMPOSING.to_owned());
+            return;
+        }
+        let post: Poster = Arc::new(move |ticket, answer| {
+            inbox.push(Mail::Draft(serial, ticket, answer), &waker);
+        });
+        let mut host = Host::new(DraftAdapter::default(), Id::new("draft-editor"), env, post);
+        host.editor_mut().use_draft_words();
+        host.start();
+        let mut draft = Draft {
+            host,
+            focus: true,
+            fraction: FRACTION,
+        };
+        draft.serve(&mut composer.field);
+        composer.draft = Some(draft);
+        self.again = true;
+    }
+
+    /// Closes the active session's draft editor as the reader asked (Cmd-W
+    /// or Cancel): at once when nothing is unsaved, and with the question
+    /// `Save changes before closing?` otherwise. Whether there was one.
+    pub(crate) fn close_draft(&mut self) -> bool {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return false;
+        };
+        let composer = &mut tab.data.composer;
+        let Some(draft) = composer.draft.as_mut() else {
+            return false;
+        };
+        self.again = true;
+        if *draft.host.phase() != Phase::Ready {
+            composer.draft = None;
+            composer.focus();
+            return true;
+        }
+        draft.host.editor_mut().request_close();
+        draft.focus = true;
+        let step = draft.host.pump();
+        draft.serve(&mut composer.field);
+        if step == Step::Close {
+            composer.draft = None;
+            composer.focus();
+        }
+        true
+    }
+
+    /// An answer of a draft editor's adapter reached the UI thread.
+    pub(crate) fn draft_answer(&mut self, serial: u64, ticket: u64, answer: Answer) {
+        self.documents_consumed += 1;
+        self.again = true;
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.serial == serial) else {
+            return;
+        };
+        let composer = &mut tab.data.composer;
+        let Some(draft) = composer.draft.as_mut() else {
+            // the editor was closed: nobody asks for this any more
+            return;
+        };
+        let answered = draft.host.answer(ticket, answer);
+        // what the answer queued goes out now: a hidden editor is not
+        // declared, so nothing else would send it
+        let queued = draft.host.pump();
+        draft.serve(&mut composer.field);
+        if answered == Answered::Applied(Step::Close) || queued == Step::Close {
+            composer.draft = None;
+            composer.focus();
+        }
+    }
+
+    /// Declares the split of the active session: the divider, the header
+    /// and the editor, between the feed and the box.
+    pub(crate) fn draft_page(&mut self, ui: &mut Ui) {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let serial = tab.serial;
+        let composer = &mut tab.data.composer;
+        let Some(draft) = composer.draft.as_mut() else {
+            return;
+        };
+        let focus = draft.focus && *draft.host.phase() == Phase::Ready;
+        if focus {
+            draft.focus = false;
+            draft.host.editor_mut().request_focus();
+        }
+        let window = ui.input().size.h;
+        let mut cancel = false;
+        let mut save_close = false;
+        let mut ended = false;
+        ui.scope(Id::new("tab").with(serial), |ui| {
+            // the room the feed and the editor share: what they held in
+            // the last frame
+            let feed = ui.rect(Id::new("feed")).map_or(0.0, |r| r.h);
+            let mine = ui.rect(Id::new("draft")).map_or(0.0, |r| r.h);
+            let room = if feed > 0.0 {
+                feed + mine
+            } else {
+                window * 0.6
+            };
+            let t = ui.theme();
+            let (surface, background, border, caption) =
+                (t.surface, t.background, t.border, t.caption);
+            let height = (draft.fraction * room).max(0.0);
+            let style = Style::column()
+                .size(Sizing::GROW, Sizing::Fixed(height))
+                .fill(background);
+            ui.container(Id::new("draft"), &style, |ui| {
+                // the divider: drag up to grow, double click to reset
+                let grip = Style::row()
+                    .size(Sizing::GROW, Sizing::Fixed(DIVIDER))
+                    .align(Align::Center, Align::Center)
+                    .cursor(Cursor::ResizeVertical)
+                    .fill(surface);
+                let response = ui.clickable(
+                    Id::new("draft-divider"),
+                    Role::None,
+                    "Resize Draft Editor",
+                    &grip,
+                    |ui, _| {
+                        let bar = Style::row()
+                            .size(Sizing::Fixed(40.0), Sizing::Fixed(2.0))
+                            .fill(border);
+                        ui.container(Id::new("bar"), &bar, |_| {});
+                    },
+                );
+                if response.double_clicked() {
+                    draft.fraction = FRACTION;
+                } else if let Some(drag) = response.drag()
+                    && room > 0.0
+                {
+                    let wanted = (height - drag.delta.y) / room;
+                    draft.fraction = wanted.clamp(FRACTION_RANGE.0, FRACTION_RANGE.1);
+                }
+                let head = Style::row()
+                    .size(Sizing::GROW, Sizing::Fixed(32.0))
+                    .align(Align::Start, Align::Center)
+                    .gap(12.0)
+                    .padding(Edges::xy(16.0, 0.0));
+                ui.container(Id::new("draft-head"), &head, |ui| {
+                    ui.label(Id::new("title"), "Draft", &caption, false);
+                    ui.spacer(Sizing::GROW, Sizing::Fixed(0.0));
+                    cancel = ui.button(Id::new("cancel"), "Cancel").clicked();
+                    save_close = ui.button(Id::new("save-close"), "Save and Close").clicked();
+                });
+                let body = Style::column().grow();
+                ui.container(Id::new("draft-body"), &body, |ui| {
+                    if *draft.host.phase() != Phase::Ready {
+                        ui.label(Id::new("loading"), "Loading draft...", &caption, false);
+                        return;
+                    }
+                    save_close |= save_and_close_pressed(ui, draft.host.editor().node());
+                    if save_close {
+                        draft.host.editor_mut().apply(Control::SaveAndClose);
+                    }
+                    ended = draft.host.show(ui) == Step::Close;
+                });
+            });
+        });
+        // what the editor asked is carried out now, with the field in reach
+        draft.serve(&mut composer.field);
+        if ended {
+            composer.draft = None;
+            composer.focus();
+            self.again = true;
+        } else if cancel {
+            self.close_draft();
+        }
+    }
+
+    /// Whether the keyboard was in the draft editor at the end of the last
+    /// frame.
+    pub fn keyboard_in_draft(&self) -> bool {
+        let node = self
+            .tabs
+            .active_tab()
+            .and_then(|tab| tab.data.composer.draft.as_ref())
+            .map(|draft| draft.host.editor().node());
+        node.is_some() && node == self.focused.at
+    }
+
+    /// Whether the keyboard was in the composer's field at the end of the
+    /// last frame.
+    pub fn keyboard_in_composer(&self) -> bool {
+        self.focused.composer.is_some() && self.focused.composer == self.focused.at
+    }
+
+    /// Whether the editor on screen asks for a frame.
+    pub(crate) fn draft_wants_frame(&self) -> bool {
+        !self.covered()
+            && self.file_tabs.shown.is_none()
+            && self
+                .tabs
+                .active_tab()
+                .and_then(|tab| tab.data.composer.draft.as_ref())
+                .is_some_and(|draft| draft.host.editor().wants_frame())
+    }
+}

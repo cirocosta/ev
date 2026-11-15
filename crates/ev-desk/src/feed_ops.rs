@@ -287,7 +287,7 @@ impl Desk {
             self.focus_feed = true;
         }
         if out.edit {
-            self.notify("Edit Message in Editor is not built yet".to_owned());
+            self.open_draft();
         }
         if out.canvas {
             self.notify("Drawing a canvas is not built yet".to_owned());

@@ -63,6 +63,8 @@ pub enum Action {
     OpenTerminal,
     /// Start another terminal for the session.
     NewTerminal,
+    /// Edit the message in the draft editor (Ctrl-G in the box).
+    EditDraft,
     /// A catalog command whose feature the window does not have yet,
     /// by its ID: it says so in the status bar.
     Unbuilt(&'static str),
