@@ -423,6 +423,13 @@ impl Editor {
 
     // --- read ---
 
+    /// The node events for the editor target, as of the last frame: an
+    /// application that handles a key of its own (the draft editor's
+    /// Cmd-Enter) before the editor does matches the events' target.
+    pub fn node(&self) -> Id {
+        self.full
+    }
+
     /// The document.
     pub fn document(&self) -> &Document {
         &self.doc
