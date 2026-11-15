@@ -58,17 +58,32 @@ impl ImageSource for Data {
     }
 }
 
-/// A pasteboard's image: PNG, else TIFF (what a screenshot copied to the
-/// clipboard offers, and what most apps put there). Nothing is decoded
-/// or copied here. Takes the board so a test can read a private one and
+/// The image types the old viewer took off the pasteboard, in its order
+/// of preference after PNG (`144c5067:crates/ev-gui/src/platform/mac/
+/// platform.rs:631`): JPEG, GIF, WebP and BMP by their type names, then
+/// TIFF (what a screenshot copied to the clipboard offers).
+const OTHER_KINDS: [&str; 4] = [
+    "public.jpeg",
+    "com.compuserve.gif",
+    "org.webmproject.webp",
+    "com.microsoft.bmp",
+];
+
+/// A pasteboard's image: PNG, else one of [`OTHER_KINDS`], else TIFF.
+/// Nothing is decoded or copied here. Takes the board so a test can read a private one and
 /// never touch the user's clipboard.
 fn image_of(board: &NSPasteboard) -> Option<ClipboardImage> {
     // SAFETY: reads constants that AppKit defines and never changes.
-    let kinds = unsafe { [NSPasteboardTypePNG, NSPasteboardTypeTIFF] };
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
     try_appkit("pasteboard image read", || {
-        kinds
-            .iter()
-            .find_map(|kind| board.dataForType(kind))
+        let held = |kind: &objc2_app_kit::NSPasteboardType| board.dataForType(kind);
+        held(png)
+            .or_else(|| {
+                OTHER_KINDS
+                    .iter()
+                    .find_map(|name| held(&NSString::from_str(name)))
+            })
+            .or_else(|| held(tiff))
             .map(|data| ClipboardImage::new(Data(data)))
     })
     .flatten()
@@ -107,6 +122,35 @@ mod tests {
     #[test]
     fn a_png_on_a_private_pasteboard_reads_back_as_it_is() {
         let board = Private::new();
+        board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
+        assert_eq!(
+            image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+            Some(&b"png bytes"[..])
+        );
+    }
+
+    #[test]
+    fn the_other_image_types_of_the_old_viewer_read_back_too() {
+        for name in OTHER_KINDS {
+            let board = Private::new();
+            board.put(&NSString::from_str(name), name.as_bytes());
+            assert_eq!(
+                image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+                Some(name.as_bytes()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_png_wins_over_a_jpeg_and_a_jpeg_over_a_tiff() {
+        let board = Private::new();
+        board.put(unsafe { NSPasteboardTypeTIFF }, b"tiff bytes");
+        board.put(&NSString::from_str("public.jpeg"), b"jpeg bytes");
+        assert_eq!(
+            image_of(&board.0).map(|i| i.to_vec()).as_deref(),
+            Some(&b"jpeg bytes"[..])
+        );
         board.put(unsafe { NSPasteboardTypePNG }, b"png bytes");
         assert_eq!(
             image_of(&board.0).map(|i| i.to_vec()).as_deref(),
