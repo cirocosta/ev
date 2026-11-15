@@ -1,0 +1,42 @@
+[package]
+name = "ev-canvas"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Draws SVG trees into textures on the GPU: the vector content of diagrams and pictures"
+
+[lib]
+doctest = false
+
+[dependencies]
+# the SVG trees a scene draws
+usvg = { version = "0.45.1", default-features = false }
+
+# the Metal backend: only the objc2 types it names, defaults off
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "MTLBlitCommandEncoder",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLTexture",
+    "MTLTypes",
+] }
+
+[dev-dependencies]
+# the tests compare with resvg on ev-raster's diagrams
+ev-raster = { path = "../ev-raster" }
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+
+[lints]
+workspace = true

@@ -1167,6 +1167,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-canvas"
+version = "0.1.0"
+dependencies = [
+ "ev-raster",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "resvg",
+ "usvg",
+]
+
+[[package]]
 name = "ev-cli"
 version = "0.1.0"
 dependencies = [

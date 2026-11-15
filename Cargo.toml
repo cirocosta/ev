@@ -13,6 +13,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
+ev-canvas = { path = "crates/ev-canvas" }
 ev-client = { path = "crates/ev-client" }
 ev-draw = { path = "crates/ev-draw" }
 ev-gauge = { path = "crates/ev-gauge" }

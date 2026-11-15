@@ -27,6 +27,9 @@ check_crate ev-fonts fonts 'ev-fonts'
 check_crate ev-raster raster 'ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-draw draw 'ev-draw|ev-gauge|ev-raster|ev-fonts|ev-mermaid|ev-visuals'
 check_crate ev-host host 'ev-host|ev-gauge'
+# ev-canvas draws SVG trees on the GPU and owns neither windows nor text; its
+# tests draw ev-raster's diagrams to compare with resvg.
+check_crate ev-canvas canvas 'ev-canvas|ev-raster|ev-mermaid|ev-visuals'
 # ev-ui reaches ev-raster (and what it needs) only for its images demo.
 check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
