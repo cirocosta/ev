@@ -345,6 +345,10 @@ impl Desk {
                     self.close_file(serial);
                 } else if let Some(serial) = self.views.shown_term().map(|t| t.serial) {
                     self.close_terminal(serial);
+                } else if let Some(serial) = self.views.shown.filter(|_| !self.covered()) {
+                    // Files, Details, Prompt: what is on screen closes, and
+                    // its conversation, which is not Cmd-W's, stays
+                    self.close_view(serial);
                 } else if !self.covered() && self.close_draft() {
                     // Cmd-W closes the draft editor first, as the old viewer's did
                 } else if let Some(at) = self.tabs.active() {
