@@ -679,6 +679,42 @@ pub fn closed() -> (Staged, SessionKey) {
     )
 }
 
+/// A session that waits for the answers to two questions: options with
+/// descriptions, a recommended one, a hint, and a multiple choice.
+pub fn asking() -> (Staged, SessionKey) {
+    let queries = json!([
+        {"question": "Which framework should the settings page use?",
+         "hint": "The app has no front end yet.",
+         "options": [
+            {"title": "React", "description": "Hooks, a router, and the widest choice of libraries"},
+            {"title": "Vue", "description": "Single-file components and a smaller runtime"},
+            {"title": "Plain HTML", "description": "No build step; forms post to the server"}]},
+        {"question": "Which settings should it expose?", "multiple": true,
+         "options": [
+            {"title": "Theme", "description": "Light, dark, or follow the system", "recommended": true},
+            {"title": "Account", "description": "Name, email, and the sign-in methods"},
+            {"title": "Notifications", "description": "What interrupts you, and when"},
+            {"title": "Keyboard"}]}
+    ]);
+    let lines = vec![
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+            "id": RUNNING_ID, "cwd": "/work/app", "title": "Add a settings page",
+            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Add a settings page","mode":"queue"}}),
+        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Add a settings page","input":"i0"}}),
+        json!({"seq":5,"time":"2026-10-18T10:00:04Z","type":"message","message":{"role":"assistant","tool_calls":[
+            {"id":"c1","name":"ask","arguments":{"questions": queries.clone()}}]}}),
+        json!({"seq":6,"time":"2026-10-18T10:00:05Z","type":"question","question":{
+            "id":"q1","call_id":"c1","questions": queries}}),
+    ];
+    single(
+        (RUNNING_ID.to_owned(), lines_to_events(lines)),
+        "Add a settings page",
+        SessionStatus::Running,
+    )
+}
+
 /// An answer whose links the server marked: a shell run far above it, a
 /// file, a session, and a reference it could not resolve.
 pub fn refs() -> (Staged, SessionKey) {

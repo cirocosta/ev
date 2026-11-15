@@ -36,15 +36,12 @@
 //! closed session from any other failure. The footer and the takeover
 //! prompt name the controller in the product's words ([`who`]).
 //!
-//! **Questions.** A pending question's options show here as buttons
-//! (single choice: one click answers the query) or toggles with a Send
-//! button (multiple); typing words and pressing Enter answers a query in
-//! the reader's own words; Back returns to the query before. Each query is
-//! answered in turn, and the last answer sends `Command::Answer`.
+//! **Questions.** A pending question takes the box's place with the
+//! panel of [`answer`](crate::chrome::answer): its picks and words are
+//! kept until the answer is accepted. The message draft stays in the box.
 //!
 //! Later tasks, not built: slash commands and their chips, attachments and
-//! images, pending-input rows with "Remove pending input", model and
-//! effort pickers, the modes (search, comment, fork, plan, goal), mentions,
+//! images, the modes (search, comment, fork, plan, goal), mentions,
 //! review comments, the draft editor, and voice.
 
 use std::collections::HashSet;
@@ -60,6 +57,7 @@ use ev_live::{
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
+use crate::chrome::answer;
 use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
@@ -195,19 +193,6 @@ struct Sent {
     staged: Staged,
 }
 
-/// Where the reader is in answering a pending question.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Answering {
-    /// The question's id.
-    question: String,
-    /// The replies to the queries before the current one.
-    replies: Vec<Reply>,
-    /// The options toggled for the current query (multiple choice).
-    picked: Vec<usize>,
-    /// The answer is on its way.
-    sent: Option<RequestId>,
-}
-
 /// One session's composer.
 #[derive(Default)]
 pub struct Composer {
@@ -217,7 +202,8 @@ pub struct Composer {
     /// The input id of the last failed send, with the text it carried.
     retry: Option<(String, String)>,
     error: Option<String>,
-    answering: Answering,
+    /// What the reader chose for the question that waits.
+    pub form: answer::Form,
     /// The client that controls the session when it is not this one.
     other: Option<String>,
     /// The controller a refusal named, for when the snapshot has not.
@@ -304,7 +290,7 @@ impl Composer {
 
     /// A send waits for the hub's word.
     pub fn sending(&self) -> bool {
-        self.sent.is_some() || self.answering.sent.is_some()
+        self.sent.is_some() || self.form.sent.is_some()
     }
 
     /// The input id the next send of the same text will carry: the one of
@@ -649,24 +635,23 @@ impl Composer {
                 Some(Answer::Pending) | None => {}
             }
         }
-        if let Some(request) = self.answering.sent {
+        if let Some(request) = self.form.sent {
             match requests.outcome(session, request) {
+                // the picks and the words stay: the reader sends again
                 Some(Answer::Failed(error)) => {
                     self.error = Some(failure_text(error));
-                    self.answering.sent = None;
-                    self.answering.replies.clear();
+                    self.form.sent = None;
                     hub.acknowledge(session, request);
                 }
                 Some(Answer::Accepted) => {
-                    self.answering = Answering::default();
+                    self.form = answer::Form::default();
                     hub.acknowledge(session, request);
                 }
                 None if requests.evicted(session, request) => {
                     self.error = Some(
                         "The result of sending your answer is unknown. Answer again.".to_owned(),
                     );
-                    self.answering.sent = None;
-                    self.answering.replies.clear();
+                    self.form.sent = None;
                 }
                 Some(Answer::Pending) | None => {}
             }
@@ -700,60 +685,26 @@ impl Composer {
         self.sending() || self.deciding.is_some()
     }
 
-    /// Tracks which question is pending, so the answers of one do not
-    /// leak into the next.
-    fn track(&mut self, question: Option<&Question>) {
-        match question {
-            Some(q) if q.id != self.answering.question => {
-                self.answering = Answering {
-                    question: q.id.clone(),
-                    ..Answering::default()
-                };
-            }
-            None if !self.answering.question.is_empty() && self.answering.sent.is_none() => {
-                self.answering = Answering::default();
-            }
-            _ => {}
-        }
+    /// Sends the answer: one reply per query, the last step's. Takes
+    /// control first when another client has it.
+    pub fn send_answer(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        question: &Question,
+        answers: Vec<Reply>,
+    ) {
+        self.claim_if_needed(hub, session);
+        let id = hub.request(
+            session,
+            Command::Answer {
+                question: question.id.clone(),
+                answers,
+            },
+        );
+        self.form.sent = Some(id);
+        self.error = None;
     }
-
-    /// Sends the answer of the current query; the last one sends the
-    /// whole answer.
-    fn reply(&mut self, hub: &Hub, session: &SessionKey, question: &Question, reply: Reply) {
-        self.answering.replies.push(reply);
-        self.answering.picked.clear();
-        if self.answering.replies.len() >= question.questions.len() {
-            let answers = self.answering.replies.clone();
-            self.claim_if_needed(hub, session);
-            let id = hub.request(
-                session,
-                Command::Answer {
-                    question: question.id.clone(),
-                    answers,
-                },
-            );
-            self.answering.sent = Some(id);
-            self.error = None;
-        }
-    }
-}
-
-/// Where the reader's words go while a question waits: they answer the
-/// current query instead of being sent as a message.
-pub fn answer_in_words(
-    composer: &mut Composer,
-    hub: &Hub,
-    session: &SessionKey,
-    question: &Question,
-) -> bool {
-    let text = composer.field.text().trim().to_owned();
-    if text.is_empty() || composer.answering.sent.is_some() {
-        return false;
-    }
-    let options = std::mem::take(&mut composer.answering.picked);
-    composer.reply(hub, session, question, Reply { options, text });
-    composer.field.clear();
-    true
 }
 
 /// What happened in the composer during a frame.
@@ -767,12 +718,8 @@ pub struct Outcome {
     pub submitted: Option<bool>,
     /// "Take control and send" was clicked.
     pub take_control: bool,
-    /// An option of the current query was clicked.
-    pub option: Option<usize>,
-    /// The Send button of a multiple-choice query was clicked.
-    pub send_picked: bool,
-    /// Back, in a question, was clicked.
-    pub back: bool,
+    /// What the reader did in the question panel.
+    pub answer: answer::Out,
     /// The remove button of a pending input was clicked.
     pub discard: Option<String>,
     /// Escape was pressed in the field.
@@ -781,6 +728,8 @@ pub struct Outcome {
     pub pick: picker::Out,
     /// The pencil was clicked.
     pub canvas: bool,
+    /// "Resume answering" was clicked.
+    pub resume: bool,
 }
 
 /// What a closed session says where the composer was.
@@ -796,7 +745,7 @@ pub fn show(
     view: &View,
     marks: &mut Vec<Mark>,
 ) -> Outcome {
-    composer.track(view.question);
+    composer.form.track(view.question);
     let caption = ui.theme().caption;
     let field_style = field_style(ui);
     let failed = TextStyle {
@@ -837,9 +786,55 @@ pub fn show(
         });
         return out;
     }
+    // a question that waits takes the box's place, unless the reader asked
+    // for the message box
+    if let Some(question) = view.question.filter(|_| !composer.form.message_mode) {
+        ui.container(Id::new("composer"), &outer, |ui| {
+            // the keyboard goes to the panel's options, not the message box
+            composer.focus = false;
+            ui.container(Id::new("column"), &answer::column(), |ui| {
+                let panel = answer::View {
+                    question,
+                    message_saved: !composer.field.text().trim().is_empty(),
+                    error: composer.error.as_deref(),
+                    controller: composer.other.as_deref(),
+                    height: ui.input().size.h,
+                };
+                out.answer = answer::show(ui, styles, &mut composer.form, &panel);
+            });
+        });
+        return out;
+    }
     ui.container(Id::new("composer"), &outer, |ui| {
         let column = Style::column().size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT);
         ui.container(Id::new("column"), &column, |ui| {
+            if view.question.is_some() {
+                // the question still waits: a way back to it
+                let aside = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .padding(Edges::xy(8.0, 0.0));
+                ui.container(Id::new("aside"), &aside, |ui| {
+                    let link = TextStyle {
+                        paint: Paint::indexed(slots::LINK),
+                        ..styles.small
+                    };
+                    let r = ui.clickable(
+                        Id::new("resume"),
+                        Role::Button,
+                        "Question waiting \u{b7} Resume answering",
+                        &Style::row().padding(Edges::xy(0.0, 4.0)),
+                        |ui, _| {
+                            ui.label(
+                                Id::new("l"),
+                                "Question waiting \u{b7} Resume answering",
+                                &link,
+                                false,
+                            );
+                        },
+                    );
+                    out.resume = r.clicked();
+                });
+            }
             // notices: 8 in from the box, 4 above it
             let notice = Edges {
                 left: 8.0,
@@ -865,15 +860,10 @@ pub fn show(
                 });
             }
             out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
-            if let Some(question) = view.question {
-                question_panel(ui, composer, question, &mut out);
-            }
             if std::mem::take(&mut composer.focus) {
                 ui.focus(Id::new("field"));
             }
-            let placeholder = if view.question.is_some() {
-                "Answer in your own words"
-            } else if view.running {
+            let placeholder = if view.running {
                 "Steer the running turn"
             } else {
                 "Send a message"
@@ -964,13 +954,13 @@ fn controls(
         }
         let has_text = !composer.field.text().trim().is_empty();
         let enabled = has_text && !composer.sending();
-        let label = if other && view.question.is_none() {
+        let label = if other {
             "Take control and send"
         } else {
             "Send"
         };
         if send(ui, styles, label, enabled, marks) {
-            if other && view.question.is_none() {
+            if other {
                 out.take_control = true;
             } else {
                 out.submitted = Some(false);
@@ -1106,125 +1096,6 @@ fn field_style(ui: &Ui) -> TextFieldStyle {
         ..t.body
     };
     style
-}
-
-/// The current query of a pending question: its text and options.
-fn question_panel(ui: &mut Ui, composer: &Composer, question: &Question, out: &mut Outcome) {
-    let t = ui.theme();
-    let (caption, body, border, radius, accent) = (t.caption, t.body, t.border, t.radius, t.accent);
-    let step = composer
-        .answering
-        .replies
-        .len()
-        .min(question.questions.len().saturating_sub(1));
-    let Some(query) = question.questions.get(step) else {
-        return;
-    };
-    let panel = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(12.0, 10.0))
-        .gap(6.0)
-        .radius(radius)
-        .border(1.0, border);
-    ui.container(Id::new("question"), &panel, |ui| {
-        let head = format!(
-            "Answering question \u{b7} {} of {}",
-            step + 1,
-            question.questions.len()
-        );
-        ui.label(Id::new("head"), &head, &caption, false);
-        ui.label(Id::new("text"), &query.question, &body, true);
-        let options = Style::row().gap(8.0).align(Align::Start, Align::Center);
-        ui.container(Id::new("options"), &options, |ui| {
-            for (index, option) in query.options.iter().enumerate() {
-                let picked = query.multiple && composer.answering.picked.contains(&index);
-                let id = Id::new("option").with(index as u64);
-                let style = Style::row()
-                    .padding(Edges::xy(12.0, 6.0))
-                    .radius(radius)
-                    .border(1.0, if picked { accent } else { border })
-                    .align(Align::Center, Align::Center);
-                let r = ui.clickable(id, Role::Button, &option.title, &style, |ui, _| {
-                    ui.label(Id::new("l"), &option.title, &body, false);
-                });
-                if r.clicked() {
-                    out.option = Some(index);
-                }
-            }
-            if query.multiple {
-                let last = step + 1 >= question.questions.len();
-                let label = if last {
-                    "Send answers"
-                } else {
-                    "Next question"
-                };
-                let send = ui.button(Id::new("send"), label);
-                if send.clicked() {
-                    out.send_picked = true;
-                }
-            }
-            if step > 0 {
-                let back = ui.button(Id::new("back"), "Back");
-                if back.clicked() {
-                    out.back = true;
-                }
-            }
-        });
-    });
-}
-
-/// Applies a click on option `index` of the current query.
-pub fn pick(
-    composer: &mut Composer,
-    hub: &Hub,
-    session: &SessionKey,
-    question: &Question,
-    index: usize,
-) {
-    let step = composer.answering.replies.len();
-    let Some(query) = question.questions.get(step) else {
-        return;
-    };
-    if query.multiple {
-        if let Some(at) = composer.answering.picked.iter().position(|&i| i == index) {
-            composer.answering.picked.remove(at);
-        } else {
-            composer.answering.picked.push(index);
-        }
-    } else {
-        composer.reply(
-            hub,
-            session,
-            question,
-            Reply {
-                options: vec![index],
-                text: String::new(),
-            },
-        );
-    }
-}
-
-/// Sends the toggled options of a multiple-choice query.
-pub fn send_picked(composer: &mut Composer, hub: &Hub, session: &SessionKey, question: &Question) {
-    let mut options = std::mem::take(&mut composer.answering.picked);
-    options.sort_unstable();
-    composer.reply(
-        hub,
-        session,
-        question,
-        Reply {
-            options,
-            text: String::new(),
-        },
-    );
-}
-
-/// Returns to the query before the current one.
-pub fn back(composer: &mut Composer) {
-    if composer.answering.sent.is_none() {
-        composer.answering.replies.pop();
-        composer.answering.picked.clear();
-    }
 }
 
 #[cfg(test)]

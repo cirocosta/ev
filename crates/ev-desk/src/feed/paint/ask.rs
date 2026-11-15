@@ -62,18 +62,7 @@ pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
 pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
     let w = width - 2.0 * PAD;
     match q.state {
-        QuestionState::Pending => {
-            let queries: f32 = q
-                .queries
-                .iter()
-                .map(|query| {
-                    lines_guess(&query.question, w, 7.0) * 20.0
-                        + query.options.len() as f32 * 20.0
-                        + 8.0
-                })
-                .sum();
-            16.0 + 20.0 + queries + 34.0
-        }
+        QuestionState::Pending => LINE,
         QuestionState::Answered => {
             SETTLED
                 + q.queries
@@ -255,58 +244,27 @@ pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
             y
         }
         QuestionState::Pending => {
-            let top = 6.0;
-            let inner = w - 2.0 * PAD;
-            let mut y = top + 12.0;
-            c.label("Question", tint(st.title, slots::QUESTION), x + PAD, y);
-            y += 26.0;
-            for query in &q.queries {
-                y += c.put(
-                    &query.question,
-                    st.body,
-                    Point::new(x + PAD, y),
-                    Some(inner),
-                );
-                for option in &query.options {
-                    let mark = if option.recommended {
-                        "\u{2605}"
-                    } else {
-                        "\u{2022}"
-                    };
-                    let line = if option.description.is_empty() {
-                        format!("{mark} {}", option.title)
-                    } else {
-                        format!("{mark} {} \u{2013} {}", option.title, option.description)
-                    };
-                    let shown = c.fit(&line, st.muted, inner - 14.0);
-                    c.label(
-                        &shown,
-                        tint(st.muted, slot::TEXT_DIM),
-                        x + PAD + 14.0,
-                        y + 1.0,
-                    );
-                    y += 20.0;
-                }
-                y += 8.0;
-            }
-            let width = c.label(
+            // one clickable line, as in the old viewer: how many it
+            // asked, and that the answer is written in the composer
+            let top = (LINE - LABEL) / 2.0;
+            let first = x + INDENT;
+            c.label("?", tint(st.small, slots::FAINT), x + 6.0, top);
+            let asked = match q.queries.len() {
+                1 => "Asked 1 question".to_owned(),
+                n => format!("Asked {n} questions"),
+            };
+            let used = c.label(&asked, tint(st.small, slots::FAINT), first, top);
+            let state = c.label(
                 "Answer in composer",
                 tint(st.small, slots::LINK),
-                x + PAD,
-                y,
+                first + used + 8.0,
+                top,
             );
             c.hit(
-                Rect::new(x, y - 4.0, width + 2.0 * PAD, 26.0),
+                Rect::new(x, 0.0, used + state + INDENT + 16.0, LINE),
                 Hit::Composer,
             );
-            y += 30.0;
-            c.framed(
-                Rect::new(x, top, w, y - top),
-                slot::SURFACE,
-                slots::QUESTION,
-                8.0,
-            );
-            y + 8.0
+            LINE
         }
     }
 }

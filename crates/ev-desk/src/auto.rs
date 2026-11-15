@@ -81,6 +81,8 @@ enum Staging {
     Waiting,
     /// A session that was closed.
     Closed,
+    /// A session that waits for the answers to two questions.
+    Asking,
 }
 
 impl World {
@@ -124,6 +126,7 @@ impl World {
                 Staging::Refs => one(crate::staged::refs(), idle),
                 Staging::Waiting => one(crate::staged::waiting(), idle),
                 Staging::Closed => one(crate::staged::closed(), idle),
+                Staging::Asking => one(crate::staged::asking(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -230,6 +233,11 @@ const CONTROLLED: World = World {
 /// A turn that runs, with inputs that wait.
 const WAITING: World = World {
     staged: Staging::Waiting,
+    ..MESSAGES
+};
+/// A session that asks two questions.
+const ASKING: World = World {
+    staged: Staging::Asking,
     ..MESSAGES
 };
 /// A closed session.
@@ -422,6 +430,10 @@ enum Pose {
     Waiting,
     /// The model picker open, once the server's lists came.
     ModelMenu,
+    /// The question panel on its second query, a pick made on the first.
+    QuestionSecond,
+    /// The question panel on its first query, an option picked.
+    QuestionFirst,
     /// The effort picker open, with a model and an effort staged.
     EffortMenu,
 }
@@ -442,7 +454,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 57] = [
+const SHOTS: [Shot; 61] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -530,6 +542,25 @@ const SHOTS: [Shot; 57] = [
     shot("55-composer-typed-idle-dark", MESSAGES, true, Pose::Typed),
     shot("56-closed-session-light", CLOSED, false, Pose::Plain),
     shot("57-closed-session-dark", CLOSED, true, Pose::Plain),
+    shot(
+        "58-question-first-light",
+        ASKING,
+        false,
+        Pose::QuestionFirst,
+    ),
+    shot(
+        "59-question-second-light",
+        ASKING,
+        false,
+        Pose::QuestionSecond,
+    ),
+    shot(
+        "60-question-second-dark",
+        ASKING,
+        true,
+        Pose::QuestionSecond,
+    ),
+    shot("61-question-card-feed-dark", ASKING, true, Pose::Plain),
 ];
 
 #[derive(Default)]
@@ -648,7 +679,9 @@ impl Auto {
         let snap = feed.snapshot();
         let asked = match pose {
             Some(Pose::Approval) => snap.approval.is_some(),
-            Some(Pose::Question) => snap.question.is_some(),
+            Some(Pose::Question | Pose::QuestionFirst | Pose::QuestionSecond) => {
+                snap.question.is_some()
+            }
             Some(Pose::Waiting) => !snap.pending.is_empty(),
             Some(Pose::ModelMenu | Pose::EffortMenu) => feed.composer.models.is_some(),
             // the control frame reached the composer
@@ -842,6 +875,34 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting => {}
+            Pose::QuestionFirst | Pose::QuestionSecond => {
+                use crate::chrome::answer;
+                let first = Outcome {
+                    answer: answer::Out {
+                        option: Some(1),
+                        ..answer::Out::default()
+                    },
+                    ..Outcome::default()
+                };
+                desk.composer_outcome(&first);
+                if matches!(pose, Pose::QuestionSecond) {
+                    let next = Outcome {
+                        answer: answer::Out {
+                            step: Some(1),
+                            ..answer::Out::default()
+                        },
+                        ..Outcome::default()
+                    };
+                    desk.composer_outcome(&next);
+                    desk.composer_outcome(&Outcome {
+                        answer: answer::Out {
+                            option: Some(0),
+                            ..answer::Out::default()
+                        },
+                        ..Outcome::default()
+                    });
+                }
+            }
             Pose::ModelMenu | Pose::EffortMenu => {
                 if let Some(feed) = desk.feed() {
                     use crate::chrome::picker::Which;

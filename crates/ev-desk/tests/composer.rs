@@ -251,15 +251,39 @@ fn approve_and_deny_send_the_decision() {
     }
 }
 
+const ANSWER_FIELD: &str = "Write an answer or add detail to your choice";
+
+fn type_answer(rig: &mut Rig, words: &str) {
+    rig.click_label(ANSWER_FIELD);
+    rig.type_text(words);
+}
+
+fn form_of(rig: &mut Rig) -> (usize, Vec<usize>, Vec<usize>) {
+    let form = &rig.desk().feed().expect("feed").composer.form;
+    (
+        form.step(),
+        form.picked(0).to_vec(),
+        form.picked(1).to_vec(),
+    )
+}
+
 #[test]
-fn a_single_choice_question_answers_with_one_click_and_a_multiple_one_with_toggles_and_send() {
+fn a_question_is_answered_through_its_second_query_and_submitted_with_the_last_button() {
     let (mut rig, bus) = Rig::with_bus(&head("question", 6));
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    // the option shows its description, and a single-choice pick needs Next
+    assert!(rig.center_of("hooks and a router").is_some());
     rig.click_label("React");
-    // the second query is multiple choice: toggles, then the send button
+    assert_eq!(bus.sent(), [], "a pick answers nothing");
+    rig.click_label("Next question");
     assert!(rig.center_of("Answering question \u{b7} 2 of 2").is_some());
+    assert!(
+        rig.center_of("Send answers").is_some(),
+        "the last step sends"
+    );
     rig.click_label("Theme");
     rig.click_label("Notifications");
+    type_answer(&mut rig, "keep it small");
     assert_eq!(bus.sent(), [], "nothing goes before the last answer");
     rig.click_label("Send answers");
     settle_sent(&mut rig, &bus, 1);
@@ -276,29 +300,119 @@ fn a_single_choice_question_answers_with_one_click_and_a_multiple_one_with_toggl
             },
             Reply {
                 options: vec![0, 2],
-                text: String::new()
+                text: "keep it small".into()
             }
         ]
     );
 }
 
 #[test]
-fn a_question_goes_back_and_takes_words() {
-    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+fn a_multiple_query_toggles_and_a_single_one_keeps_the_last_pick() {
+    let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("React");
     rig.click_label("Vue");
+    assert_eq!(form_of(&mut rig).1, [1], "single choice: the last pick");
+    rig.click_label("Vue");
+    assert!(form_of(&mut rig).1.is_empty(), "a second click drops it");
+    rig.click_label("Vue");
+    rig.click_label("Next question");
+    rig.click_label("Notifications");
+    rig.click_label("Theme");
+    rig.click_label("Account");
+    rig.click_label("Theme");
+    assert_eq!(form_of(&mut rig).2, [1, 2], "multiple choice toggles");
+}
+
+#[test]
+fn letters_pick_options_and_left_goes_back() {
+    let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+    // the panel gives the options the keyboard
+    rig.key(Key::char('b'), Modifiers::NONE, 0);
+    assert_eq!(form_of(&mut rig).1, [1], "B picks the second option");
+    rig.key(Key::char('a'), Modifiers::NONE, 0);
+    assert_eq!(form_of(&mut rig).1, [0], "A replaces it");
+    rig.click_label("Next question");
+    assert_eq!(form_of(&mut rig).0, 1);
+    rig.click_label("Theme");
+    rig.key(Key::Left, Modifiers::NONE, 0);
+    assert_eq!(form_of(&mut rig).0, 0, "Left goes back");
+}
+
+#[test]
+fn back_returns_to_the_first_query_with_its_pick_and_words() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    assert!(rig.center_of("Back").is_none(), "nothing before the first");
+    rig.click_label("Vue");
+    type_answer(&mut rig, "mine");
+    rig.click_label("Next question");
     assert!(rig.center_of("Back").is_some());
     rig.click_label("Back");
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
-    rig.click_label("Vue");
-    rig.cmd('l', code::L);
-    rig.type_text("my own way");
-    rig.enter(false);
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(
+        feed.composer.form.field.text(),
+        "mine",
+        "the words come back"
+    );
+    assert_eq!(feed.composer.form.picked(0), [1], "and the pick");
+    assert_eq!(bus.sent(), []);
+}
+
+#[test]
+fn the_answers_stay_when_the_submission_fails_and_can_be_sent_again() {
+    let (mut rig, bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("React");
+    rig.click_label("Next question");
+    rig.click_label("Account");
+    type_answer(&mut rig, "words");
+    bus.refuse("the server is down");
+    rig.click_label("Send answers");
     settle_sent(&mut rig, &bus, 1);
-    let Command::Answer { answers, .. } = bus.sent().remove(0) else {
+    rig.settle("the failure shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    let (step, first, second) = form_of(&mut rig);
+    assert_eq!(
+        (step, first, second),
+        (1, vec![0], vec![1]),
+        "nothing is lost"
+    );
+    assert!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .composer
+            .error()
+            .is_some_and(|e| e.contains("the server is down"))
+    );
+    assert!(
+        rig.center_of("Send answers").is_some(),
+        "the button is back"
+    );
+    rig.click_label("Send answers");
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    assert_eq!(sent[0], sent[1], "the same answers go again");
+    let Command::Answer { answers, .. } = &sent[1] else {
         panic!("an answer");
     };
-    assert_eq!(answers[0].options, vec![1]);
-    assert_eq!(answers[1].text, "my own way");
+    assert_eq!(answers[1].text, "words");
+}
+
+#[test]
+fn the_message_draft_is_kept_while_a_question_is_answered() {
+    let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+    rig.click_label("Message mode");
+    rig.cmd('l', code::L);
+    rig.type_text("a half-written message");
+    assert!(
+        rig.center_of("Question waiting \u{b7} Resume answering")
+            .is_some()
+    );
+    rig.click_label("Question waiting \u{b7} Resume answering");
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    assert!(rig.center_of("Message draft preserved").is_some());
+    assert_eq!(composer_text(&mut rig), "a half-written message");
 }
 
 #[test]
