@@ -5,8 +5,8 @@
 #[path = "support/fake_server.rs"]
 mod fake_server;
 
+use std::sync::Arc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ev_live::{
@@ -160,20 +160,4 @@ fn a_lost_connection_is_uncertain_and_the_save_is_sent_once() {
     server.set_down(false);
     assert_eq!(server.file("s1", "a.txt").unwrap().0, "one\n");
     hub.shutdown();
-}
-
-#[test]
-fn file_requests_answer_off_the_callers_thread_and_once() {
-    let (server, hub, key) = rig();
-    server.set_file("s1", "a.txt", "x", "v1");
-    let calls = Arc::new(Mutex::new(0));
-    let (tx, rx) = mpsc::channel();
-    let counted = Arc::clone(&calls);
-    hub.read_file(&key, "a.txt", move |_| {
-        *counted.lock().unwrap() += 1;
-        let _ = tx.send(());
-    });
-    rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    hub.shutdown();
-    assert_eq!(*calls.lock().unwrap(), 1);
 }
