@@ -73,7 +73,7 @@ pub use latency::{Latency, SAMPLES as LATENCY_SAMPLES};
 pub use mac::{MetalPresenter, run};
 pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
-pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style};
+pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style, Truncate};
 pub use text_field::{Submit, TextFieldResponse, TextFieldState, TextFieldStyle};
 pub use theme::{Theme, slot};
 pub use ui::Ui;

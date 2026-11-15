@@ -390,6 +390,20 @@ impl Style {
     }
 }
 
+/// How a one-line label that has less room than its text ends: the whole
+/// text when it fits, else a cut ending with an ellipsis. The cut never
+/// falls inside a grapheme cluster.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Truncate {
+    /// No cut: the label keeps its size (and wraps if it asked to).
+    #[default]
+    None,
+    /// The start of the text, then an ellipsis.
+    End,
+    /// The start and the end of the text, with an ellipsis between.
+    Middle,
+}
+
 /// What a node is, for input and accessibility.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Role {
