@@ -271,6 +271,8 @@ pub struct OpenFile {
     pub extra: BTreeMap<String, Value>,
 }
 
+// serde's `skip_serializing_if` hands the field by reference
+#[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(n: &u32) -> bool {
     *n == 0
 }
