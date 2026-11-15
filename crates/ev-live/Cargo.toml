@@ -25,6 +25,8 @@ parking_lot = "0.12"
 pulldown-cmark.workspace = true
 rustc-hash = "2.1"
 # the product reads a shell script with a Bash grammar to preview it.
+# a table column is as wide as its widest cell in display columns.
+unicode-width = "0.2"
 tree-sitter = "0.26"
 tree-sitter-bash = "0.25"
 serde_json.workspace = true

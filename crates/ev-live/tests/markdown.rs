@@ -38,6 +38,7 @@ fn show(block: &TextBlock) -> String {
             header,
             cells,
             aligns,
+            ..
         } => {
             let aligns: String = aligns
                 .iter()

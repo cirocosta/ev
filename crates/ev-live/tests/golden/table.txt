@@ -1,0 +1,6 @@
+v [turn] Turn 1  done  12:00:00  "Compare the crates."
+    [user p] Compare the crates.
+    [ans th lrc 3 w11/11,5/5,4/2 x3] crate | tests | 名前
+    [ans tr lrc 3 w11/11,5/5,4/2 x3] ev-live | 1,204 | 你好
+    [ans tr lrc 3 w11/11,5/5,4/2 x3] ev-protocol | 87 | ok
+    [end] done  Worked for 2.0s  0 in / 0 out

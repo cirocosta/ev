@@ -22,7 +22,7 @@ use std::sync::Arc;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
-use super::model::{Align, BlockKind, Role, Span, SpanStyle};
+use super::model::{Align, BlockKind, Role, Span, SpanStyle, TableColumn, TableShape};
 
 /// Bytes that Markdown does not read in a line that starts with a letter:
 /// letters, digits, spaces, and a few marks of prose.
@@ -126,6 +126,8 @@ struct CodeState {
 struct TableState {
     aligns: Arc<[Align]>,
     header: bool,
+    /// Where the table's first row is in `done.blocks`.
+    first: usize,
 }
 
 struct Builder {
@@ -375,6 +377,7 @@ impl Builder {
                 self.table = Some(TableState {
                     aligns: aligns.into(),
                     header: false,
+                    first: self.done.blocks.len(),
                 });
             }
             Tag::TableHead => {
@@ -426,7 +429,11 @@ impl Builder {
                 self.flush();
                 self.emit_pending_item();
             }
-            TagEnd::Table => self.table = None,
+            TagEnd::Table => {
+                if let Some(table) = self.table.take() {
+                    self.measure(&table);
+                }
+            }
             TagEnd::TableHead => {
                 self.row_end();
                 if let Some(table) = &mut self.table {
@@ -476,6 +483,10 @@ impl Builder {
             header: table.header,
             cells: std::mem::take(&mut self.cells).into(),
             aligns: Arc::clone(&table.aligns),
+            shape: Arc::new(TableShape {
+                columns: Vec::new(),
+                rows: 0,
+            }),
         };
         self.cur = None;
         let text = std::mem::take(&mut self.text);
@@ -483,6 +494,51 @@ impl Builder {
         self.done
             .blocks
             .push(block(self.role, kind, 0, &text, list));
+    }
+
+    /// Measures the rows of the table that just ended and gives each the
+    /// one shape they share.
+    fn measure(&mut self, table: &TableState) {
+        let rows = &mut self.done.blocks[table.first..];
+        let mut columns: Vec<TableColumn> = table
+            .aligns
+            .iter()
+            .map(|&align| TableColumn {
+                align,
+                width: 0,
+                chars: 0,
+            })
+            .collect();
+        for row in rows.iter() {
+            let BlockKind::TableRow { cells, .. } = &row.kind else {
+                continue;
+            };
+            for (at, cell) in cells.iter().enumerate() {
+                if at == columns.len() {
+                    columns.push(TableColumn {
+                        align: Align::None,
+                        width: 0,
+                        chars: 0,
+                    });
+                }
+                let text = row
+                    .text
+                    .get(cell.start as usize..cell.end as usize)
+                    .unwrap_or_default();
+                let column = &mut columns[at];
+                column.width = column.width.max(display_width(text));
+                column.chars = column.chars.max(text.chars().count() as u32);
+            }
+        }
+        let shape = Arc::new(TableShape {
+            columns,
+            rows: rows.len() as u32,
+        });
+        for row in rows {
+            if let BlockKind::TableRow { shape: own, .. } = &mut row.kind {
+                *own = Arc::clone(&shape);
+            }
+        }
     }
 
     /// A code block as rows of at most 40 lines, or one diagram.
@@ -544,6 +600,12 @@ impl Builder {
             first_line += MAX_LINES as u32;
         }
     }
+}
+
+/// The display columns of `text`: a cell's lines do not exist, so a
+/// control character counts 0.
+fn display_width(text: &str) -> u32 {
+    unicode_width::UnicodeWidthStr::width(text) as u32
 }
 
 fn heading(level: HeadingLevel) -> u8 {
