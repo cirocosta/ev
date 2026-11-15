@@ -21,7 +21,7 @@ check_crate ev-view-terminal view-terminal 'ev-view-terminal|ev-view-ui|ev-merma
 check_crate ev-dictation dictation 'ev-dictation|ev-voice|ev-provider|ev-protocol'
 # the UI framework is a foundation: it depends on no other ev crate.
 check_crate ev-gui gui 'ev-gui.*'
-# ev-desk: the data plane never draws; drawing and the host do not know each other.
+# the data plane never draws; drawing and the host do not know each other.
 check_crate ev-gauge gauge 'ev-gauge'
 # ev-fonts is the bundled typefaces as bytes: no dependencies at all.
 check_crate ev-fonts fonts 'ev-fonts'
@@ -35,7 +35,7 @@ check_crate ev-host host 'ev-host|ev-gauge'
 # ev-ui reaches ev-raster (and what it needs) only for its images demo.
 check_crate ev-ui ui 'ev-ui|ev-draw|ev-host|ev-gauge|ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-live live 'ev-live|ev-client|ev-protocol|ev-gauge'
-# ev-desk rasterizes its toolbar icons (SVG) through ev-raster.
-check_crate ev-desk desk 'ev-desk|ev-ui|ev-draw|ev-host|ev-live|ev-gauge|ev-client|ev-protocol|ev-raster|ev-fonts|ev-mermaid|ev-visuals'
+# ev-desk is the application: it may depend on any crate (its tests start the
+# real ev-server), so it has no rule, as ev-view never had one.
 # ev-edit: the buffer, highlighting, and the editor and preview widgets, built on the toolkit.
 check_crate ev-edit edit 'ev-edit|ev-ui|ev-draw|ev-host|ev-gauge'
