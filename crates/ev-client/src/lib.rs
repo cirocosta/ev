@@ -337,23 +337,9 @@ impl Client {
 
     /// Starts a session, or answers the one with the same id.
     pub fn create(&self, request: &Create) -> Result<SessionInfo, Error> {
-        if request.general && !request.cwd.is_empty() {
-            return Err(Error::Invalid(
-                "a General session cannot specify a directory".into(),
-            ));
-        }
+        check_create(request)?;
         let info: SessionInfo = self.send(SESSIONS, request)?;
-        // the server validates immutable creation intent; the summary may report
-        // a later organizational move when retrying that exact creation request.
-        if request.general
-            && (!info.general
-                || info.id != request.id
-                || !std::path::Path::new(&info.cwd).is_absolute())
-        {
-            return Err(Error::Decode(
-                "General session result does not match the request; retry with the same ID".into(),
-            ));
-        }
+        check_created(request, &info)?;
         Ok(info)
     }
 
@@ -646,6 +632,32 @@ fn interrupt(turn: &str) -> Command {
 }
 
 /// The body of a response of status 200, else the refusal it carries.
+/// Refuses a creation request the server would refuse.
+fn check_create(request: &Create) -> Result<(), Error> {
+    if request.general && !request.cwd.is_empty() {
+        return Err(Error::Invalid(
+            "a General session cannot specify a directory".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a creation answer against its request.
+fn check_created(request: &Create, info: &SessionInfo) -> Result<(), Error> {
+    // the server validates immutable creation intent; the summary may report
+    // a later organizational move when retrying that exact creation request.
+    if request.general
+        && (!info.general
+            || info.id != request.id
+            || !std::path::Path::new(&info.cwd).is_absolute())
+    {
+        return Err(Error::Decode(
+            "General session result does not match the request; retry with the same ID".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn answer(response: http::Response, path: &str) -> Result<Vec<u8>, Error> {
     answer_status(response, path, 200)
 }
