@@ -438,12 +438,15 @@ impl<A: Adapter> Host<A> {
         // answer is dropped as stale instead of waiting for it
         self.saving = None;
         self.claiming = None;
-        self.editor.open(
-            self.adapter.name(),
-            &file.text,
-            file.version.clone(),
-            self.line,
-        );
+        // a reload keeps the line the cursor was on (the document clamps
+        // it to the new text); the first load goes to the line asked for
+        let line = if self.phase == Phase::Ready {
+            self.editor.document().line() + 1
+        } else {
+            self.line
+        };
+        self.editor
+            .open(self.adapter.name(), &file.text, file.version.clone(), line);
         self.editor.set_git_head(file.head.as_deref());
         self.line = 1;
     }
