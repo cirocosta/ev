@@ -173,16 +173,23 @@ impl FeedRow {
     }
 }
 
-/// The fold a row defaults to: the one function that decides it. The
-/// data plane's word (`Row::fold`) comes first; the first chunk of a
-/// result that goes on defaults to closed (closed hides the chunks after
-/// it); and with `compact` on (the product's viewer-wide setting, which
-/// collapses activity groups) a group defaults to closed. `compact` has
-/// no setting behind it yet, and the model is to carry both defaults of a
-/// group: this is where they switch.
+/// The fold a row defaults to: the one function that decides it. An
+/// activity group follows the product's viewer-wide Compact setting alone
+/// ("Groups start open", and with Compact on they start collapsed; the
+/// data plane's own default, which closes a finished group, is not the
+/// product's). Otherwise the data plane's word (`Row::fold`) comes first,
+/// and the first chunk of a result that goes on defaults to closed
+/// (closed hides the chunks after it). When the model carries both
+/// defaults of a group this is where to read them.
 pub fn default_fold(row: &LiveRow, next: Next, compact: bool) -> Fold {
     match &*row.body {
-        RowBody::Group(_) if compact && row.fold == Fold::Open => Fold::Closed,
+        RowBody::Group(_) if row.fold != Fold::None => {
+            if compact {
+                Fold::Closed
+            } else {
+                Fold::Open
+            }
+        }
         _ if row.fold != Fold::None => row.fold,
         RowBody::Output(o) if o.preview && o.lines >= FULL_PREVIEW => Fold::Closed,
         RowBody::Diff(d) if !d.more && next == Next::DiffMore => Fold::Closed,
@@ -226,7 +233,7 @@ impl Row for FeedRow {
 pub struct FeedList {
     rows: Tree<LiveRow>,
     folds: Arc<Folds>,
-    /// The viewer-wide Compact setting, which no control sets yet.
+    /// The viewer-wide Compact setting: groups default to closed.
     compact: bool,
 }
 
@@ -248,6 +255,21 @@ impl FeedList {
             folds: Arc::clone(&self.folds),
             compact: self.compact,
         }
+    }
+
+    /// The same rows and folds under another Compact setting.
+    #[must_use]
+    pub fn with_compact(&self, compact: bool) -> Self {
+        Self {
+            rows: self.rows.clone(),
+            folds: Arc::clone(&self.folds),
+            compact,
+        }
+    }
+
+    /// Whether groups default to closed.
+    pub fn compact(&self) -> bool {
+        self.compact
     }
 
     /// The rows.

@@ -27,6 +27,7 @@ use ev_live::SessionKey;
 use rustc_hash::FxHashMap;
 
 use crate::feed::{Folds, Restore};
+use crate::record::layout::Compact;
 use crate::record::workbench::{
     self, Anchor, Column, Draft, Loaded, SessionState, Tab, WorkbenchFile,
 };
@@ -57,6 +58,8 @@ pub struct Restored {
     pub tabs: Vec<SessionKey>,
     /// The index of the active tab.
     pub active: Option<usize>,
+    /// Whether activity groups start collapsed in every session.
+    pub compact: Compact,
     sessions: FxHashMap<SessionKey, Restore>,
 }
 
@@ -67,6 +70,7 @@ impl Restored {
         Self {
             sidebar_width: layout.sidebar,
             sidebar_open: layout.sidebar_open,
+            compact: layout.compact,
             ..Self::default()
         }
     }
@@ -82,6 +86,8 @@ struct PerSession {
     anchor: Option<(u64, f32)>,
     expanded: Vec<u64>,
     collapsed: Vec<u64>,
+    /// Compact was on when the folds were chosen.
+    compact: bool,
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
     draft: Option<String>,
@@ -152,6 +158,7 @@ impl Persist {
                             anchor: r.anchor,
                             expanded: r.expanded.clone(),
                             collapsed: r.collapsed.clone(),
+                            compact: r.compact,
                             draft: None,
                         },
                     )
@@ -229,17 +236,28 @@ impl Persist {
         true
     }
 
-    /// Remembers the folds the reader chose in `key`.
-    pub fn folds(&self, key: &SessionKey, folds: &Folds) {
+    /// Remembers whether Compact is on: one setting for the whole viewer.
+    pub fn compact(&self, compact: Compact) {
+        let mut model = lock(&self.shared.model);
+        if model.layout.compact != compact {
+            model.layout.compact = compact;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the folds the reader chose in `key`, under the Compact
+    /// setting `compact`.
+    pub fn folds(&self, key: &SessionKey, folds: &Folds, compact: bool) {
         let mut expanded: Vec<u64> = folds.expanded.iter().copied().collect();
         let mut collapsed: Vec<u64> = folds.collapsed.iter().copied().collect();
         expanded.sort_unstable();
         collapsed.sort_unstable();
         let mut model = lock(&self.shared.model);
         let entry = model.sessions.entry(key.clone()).or_default();
-        if entry.expanded != expanded || entry.collapsed != collapsed {
+        if entry.expanded != expanded || entry.collapsed != collapsed || entry.compact != compact {
             entry.expanded = expanded;
             entry.collapsed = collapsed;
+            entry.compact = compact;
             self.touch(model);
         }
     }
@@ -396,6 +414,7 @@ fn merged(model: &Model) -> WorkbenchFile {
         state.tail = entry.anchor.is_none();
         state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
         state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
+        state.compact = entry.compact;
         if let Some(text) = &entry.draft {
             let name = record_key(key).name();
             if text.is_empty() {
@@ -450,6 +469,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
                 collapsed: state
                     .map(|s| s.folds.collapsed.iter().copied().collect())
                     .unwrap_or_default(),
+                compact: state.is_some_and(|s| s.compact),
                 draft: match file.content.drafts.get(&record_key(key).name()) {
                     Some(Draft::Inline(text)) => text.clone(),
                     _ => String::new(),
@@ -463,6 +483,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         sidebar_open: layout.sidebar_open,
         tabs,
         active,
+        compact: layout.compact,
         sessions,
     }
 }
@@ -495,7 +516,7 @@ mod tests {
                 expanded: [9u64, 4].into_iter().collect(),
                 collapsed: [5u64].into_iter().collect(),
             };
-            persist.folds(&key(2), &folds);
+            persist.folds(&key(2), &folds, false);
             persist.draft(&key(2), "half a thought");
             persist.flush().expect("flush");
         }
