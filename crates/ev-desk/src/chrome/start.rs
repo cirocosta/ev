@@ -172,7 +172,7 @@ pub fn field_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
     style.fill = Some(t.background);
     style.border = Some((1.0, Paint::indexed(slots::FAINT)));
     style.placeholder = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
         ..styles.body
     };
     style

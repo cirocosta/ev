@@ -16,7 +16,7 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::search::{self, Query};
 use super::{Item, Palette, ROW_HEIGHT, SHOWN, Scope, Target};
-use crate::theme::{Styles, slots};
+use crate::theme::Styles;
 
 /// The panel's widest.
 const WIDTH: f32 = 700.0;
@@ -336,7 +336,7 @@ fn panel_body(
     field_style.focus_border = Some((1.0, muted));
     field_style.caret = t.accent;
     field_style.placeholder = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
         ..t.body
     };
     let mut keys = Keys::default();

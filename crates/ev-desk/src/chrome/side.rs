@@ -299,7 +299,7 @@ fn search(
         let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
         style.text = styles.control;
         style.placeholder = ev_draw::text::TextStyle {
-            paint: Paint::indexed(slots::FAINT),
+            paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
             ..styles.control
         };
         // the focus ring is drawn outside the field: the text keeps room

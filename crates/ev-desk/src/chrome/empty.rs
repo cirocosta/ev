@@ -157,7 +157,7 @@ pub fn home(
                     let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
                     field.text = styles.body;
                     field.placeholder = TextStyle {
-                        paint: Paint::indexed(slots::FAINT),
+                        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
                         ..styles.body
                     };
                     field.padding = Edges::xy(0.0, 0.0);

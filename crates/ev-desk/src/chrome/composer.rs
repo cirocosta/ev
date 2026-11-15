@@ -1940,7 +1940,7 @@ fn field_style(ui: &Ui) -> TextFieldStyle {
     style.focus_border = Some((1.0, muted(140)));
     style.caret = t.accent;
     style.placeholder = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
         ..t.body
     };
     style

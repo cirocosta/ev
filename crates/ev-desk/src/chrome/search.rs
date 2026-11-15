@@ -11,7 +11,7 @@ use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use crate::feed::search::Search;
-use crate::theme::{size, slots};
+use crate::theme::size;
 
 /// What the reader did in the bar during a frame.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -39,7 +39,7 @@ pub fn bar(ui: &mut Ui, search: &mut Search) -> Outcome {
     style.max_lines = 1;
     style.radius = radius + 4.0;
     style.placeholder = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
         ..body
     };
     let outer = Style::row()

@@ -270,7 +270,7 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
         style.focus_border = Some((0.0, Paint::indexed(slots::LINK)));
         style.caret = ui.theme().accent;
         style.placeholder = TextStyle {
-            paint: Paint::indexed(slots::FAINT),
+            paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
             ..ui.theme().body
         };
         let field = ui.text_field(

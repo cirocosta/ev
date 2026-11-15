@@ -795,7 +795,7 @@ pub(super) fn edit_box(
     let line = if edit.error.is_some() { danger } else { border };
     let mut field = TextFieldStyle::from_theme(theme);
     field.text = look.text;
-    field.placeholder = ink(&look.text, slots::FAINT);
+    field.placeholder = ink(&look.text, slot::TEXT_DIM);
     field.fill = Some(raised);
     field.border = Some((1.0, line));
     field.focus_border = Some((1.0, if edit.error.is_some() { danger } else { accent }));
