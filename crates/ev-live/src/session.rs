@@ -58,6 +58,7 @@ use crate::request::{RequestError, SubmitMode};
 use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
+use crate::summary::{SessionSummary, Summarizer};
 use crate::tree::{Change, Tree};
 
 mod inline;
@@ -200,6 +201,10 @@ pub struct SessionSnap {
     /// memory, skills, and the inputs of its state line. Shared while no
     /// persisted event arrived.
     pub facts: Arc<SessionFacts>,
+    /// Where the time went, the tools used, the files touched and the
+    /// children: see [`crate::summary`]. Shared until a new one is
+    /// computed, which a long open turn lags behind.
+    pub summary: Arc<SessionSummary>,
     pub controller: Controller,
     /// The inputs that have not run yet, the server's queue first (oldest
     /// first), then this client's inputs the server has not recorded.
@@ -274,6 +279,7 @@ impl SessionSnap {
             plan: None,
             totals: Totals::default(),
             facts: Arc::default(),
+            summary: Arc::default(),
             controller: Controller {
                 client: Arc::clone(&empty),
                 ours: false,
@@ -343,6 +349,13 @@ pub struct Folder {
     /// The persisted events and the reset epoch the shown facts were
     /// built at.
     facts_at: Option<(u64, u64)>,
+    /// The activity summary and its memo.
+    summarizer: Summarizer,
+    /// The lowest entry the fold changed since the summary was asked for.
+    summary_touch: Option<usize>,
+    /// When the newest persisted event happened: an open turn counts up
+    /// to it.
+    last_time: Option<ev_protocol::Time>,
     /// The children shown inside the rows; see `inline`.
     inlines: inline::Inlines,
     /// The inputs this client sent that are not known to have run.
@@ -400,6 +413,9 @@ impl Folder {
             activity: "".into(),
             reset_epoch: 0,
             facts_at: None,
+            summarizer: Summarizer::default(),
+            summary_touch: None,
+            last_time: None,
             inlines: inline::Inlines::default(),
             own: Vec::new(),
             removing: Vec::new(),
@@ -461,6 +477,9 @@ impl Folder {
         }
         // what the fold touched is derived at the next snapshot.
         self.transcript.take_touched(&mut self.touched);
+        if let Some(lowest) = self.touched.iter().map(|touched| touched.entry).min() {
+            self.summary_touch = Some(self.summary_touch.map_or(lowest, |old| old.min(lowest)));
+        }
         if self.stale {
             // the index describes the previous session: the replay's rows
             // are derived whole when it first shows.
@@ -482,6 +501,9 @@ impl Folder {
         self.seq = 0;
         self.events = 0;
         self.title = None;
+        self.summarizer.reset();
+        self.summary_touch = None;
+        self.last_time = None;
         self.reset_epoch += 1;
         self.controller = "".into();
         self.activity = "".into();
@@ -529,6 +551,7 @@ impl Folder {
         if event.persisted() {
             self.seq = self.seq.max(event.seq);
             self.events += 1;
+            self.last_time = Some(event.time);
             self.pending.news = true;
             self.pending.rows = true;
             drop(self.transcript.fold_owned(event));
@@ -702,6 +725,16 @@ impl Folder {
         }
     }
 
+    /// The summary: computed when it is due, else the last one.
+    fn summary(&mut self, running: bool) -> Arc<SessionSummary> {
+        let now = self
+            .last_time
+            .unwrap_or_else(|| chrono::DateTime::UNIX_EPOCH.fixed_offset());
+        let touched = self.summary_touch.take();
+        self.summarizer
+            .current(&self.transcript, self.events, running, now, touched)
+    }
+
     /// The session that started this one, shared with `prev` while equal.
     fn parent(&self, prev: Option<&Arc<SessionKey>>) -> Option<Arc<SessionKey>> {
         let parent = self.transcript.state.session.parent.as_ref()?;
@@ -814,6 +847,7 @@ impl Folder {
         let shown_pending = self.shown.as_ref().map(|p| Arc::clone(&p.pending));
         let pending = self.pending_inputs(shown_pending.as_ref());
         let facts = self.facts();
+        let summary = self.summary(running);
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -845,6 +879,7 @@ impl Folder {
                 cost_usd: (usage.cost_usd > 0.0).then_some(usage.cost_usd),
             },
             facts,
+            summary,
             controller: Controller {
                 client: Arc::clone(&self.controller),
                 ours: !self.client.is_empty() && *self.controller == *self.client,

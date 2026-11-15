@@ -23,6 +23,7 @@ mod client;
 mod derive;
 mod stream;
 mod streaming;
+mod summary;
 mod terminal;
 
 /// Every case, with its p95 budget in microseconds.
@@ -51,6 +52,8 @@ pub const CASES: &[Case] = &[
         5000,
         directory_close_reopen,
     ),
+    Case::new("live.summary.cold_100k", 3_000, summary::cold_100k),
+    Case::new("live.summary.publish_100k", 300, summary::publish_100k),
     Case::new("live.child.update", 60, child::child_update),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),

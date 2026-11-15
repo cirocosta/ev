@@ -1,0 +1,6 @@
+time: model 8000ms, tools 6000ms
+bar: Model 0.142 Tools 0.075 Model 0.067 Tools 0.075 Model 0.067 Tools 0.075 Model 0.075 Tools 0.142 Model 0.067 Tools 0.075 Model 0.142
+tool plan 4
+tool shell 1
+tool write_file 1
+file a.go written

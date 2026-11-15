@@ -1,0 +1,1177 @@
+//! The activity summary of a session: where its time went, which tools
+//! it used, which files it touched, its linked sessions and how often
+//! each file was read. Ported from the old viewer's `summary.rs`, with
+//! its tests.
+//!
+//! Contract: [`SessionSnap::summary`](crate::SessionSnap) is an
+//! `Arc<SessionSummary>` that consecutive snapshots share until the
+//! follow computed a new one. The follow computes it on its own task
+//! when persisted events were folded, never on the UI thread.
+//!
+//! How: the leading finished turns never change, so their share is kept
+//! (the memo) and only the turns after them are walked again, as the old
+//! viewer did. A change of a finished turn that holds a subagent call
+//! (a delegation event updates its result) returns the memo to before
+//! the first such turn. An open turn counts up to the newest event
+//! folded, not to the clock, so the summary is a function of the log.
+//!
+//! A long open turn would make every event walk the turn again, so the
+//! summary is computed again when the events since the last one reach a
+//! thirty-second of the work it costs (the open turn's items and the
+//! stretches of the bar), when a turn ended, or when the memo was
+//! returned. A turn of up to 32 items is summarized at every event; a
+//! turn of 20,000 items lags by up to 600 events, and the amortized
+//! cost of an event is the same few dozen items.
+
+use std::sync::Arc;
+
+use ev_protocol::{Entry, Item, Time, ToolCallItem, Transcript, Turn};
+use rustc_hash::FxHashMap;
+
+use crate::row::tools;
+
+/// A stretch of a turn spent waiting on the model or running tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Model,
+    Tools,
+}
+
+/// The strongest thing a session did to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Touch {
+    Read,
+    Edited,
+    Written,
+}
+
+impl Touch {
+    /// `read`, `edited` or `written`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Touch::Read => "read",
+            Touch::Edited => "edited",
+            Touch::Written => "written",
+        }
+    }
+}
+
+/// Successful reads of one workspace file, with the latest read's
+/// location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadActivity {
+    pub count: usize,
+    /// One-based displayed turn number.
+    pub turn: usize,
+    /// Inclusive lines reported by the latest read, not its requested
+    /// range.
+    pub lines: Option<(u64, u64)>,
+    /// Persisted completion event order, authoritative over wall-clock
+    /// time.
+    pub seq: u64,
+    /// Completion time for presentation and synthetic results.
+    pub completed: Time,
+}
+
+impl ReadActivity {
+    /// These reads, then `later`'s, as adding them one by one counts
+    /// them.
+    fn then(self, later: Self) -> Self {
+        let latest = if (later.seq, later.completed) >= (self.seq, self.completed) {
+            later
+        } else {
+            self
+        };
+        Self {
+            count: self.count + later.count,
+            ..latest
+        }
+    }
+}
+
+/// A subagent session the session started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildLink {
+    /// The machine, empty for the session's own.
+    pub machine: Arc<str>,
+    pub id: Arc<str>,
+    /// How the call stands: `running`, `done`, `still working`,
+    /// `skipped for new input`, `interrupted` or `failed`.
+    pub status: Arc<str>,
+}
+
+/// The activity bar: its segments, and the time spent on each kind.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Bar {
+    /// At most [`SEGMENTS`] segments: the kind and its share of the whole
+    /// (the shares add up to one). Empty when no time was spent.
+    pub segments: Vec<(Activity, f32)>,
+    pub model_ms: i64,
+    pub tools_ms: i64,
+}
+
+/// What the activity bar of a long session folds its stretches into.
+pub const SEGMENTS: usize = 120;
+
+/// The files a session touched, with the strongest thing done to each.
+pub type Files = Arc<[(Arc<str>, Touch)]>;
+
+/// The facts of a session the details panel shows from its turns.
+#[derive(Debug, Clone, Default)]
+pub struct SessionSummary {
+    pub bar: Bar,
+    /// Tool names with how often each ran, most used first, then by name.
+    pub tools: Arc<[(Arc<str>, u32)]>,
+    /// Files in the order first touched, with what happened to them.
+    pub files: Files,
+    /// Subagent sessions, in the order of their calls.
+    pub children: Arc<[ChildLink]>,
+    /// Successful reads of the finished turns, by path lexically relative
+    /// to the workspace, shared with the memo.
+    reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
+    /// Those of the turns still running.
+    running_reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
+}
+
+impl PartialEq for SessionSummary {
+    fn eq(&self, other: &Self) -> bool {
+        self.bar == other.bar
+            && self.tools == other.tools
+            && self.files == other.files
+            && self.children == other.children
+            && self.reads == other.reads
+            && self.running_reads == other.running_reads
+    }
+}
+
+impl SessionSummary {
+    /// The successful reads of the file at `path`, lexical and relative
+    /// to the workspace.
+    pub fn read(&self, path: &str) -> Option<ReadActivity> {
+        match (self.reads.get(path), self.running_reads.get(path)) {
+            (Some(finished), Some(running)) => Some(finished.then(*running)),
+            (finished, running) => finished.or(running).copied(),
+        }
+    }
+
+    /// Every file that was read, with its reads, by path.
+    pub fn reads(&self) -> Vec<(Arc<str>, ReadActivity)> {
+        let mut all: Vec<_> = self
+            .reads
+            .iter()
+            .map(|(path, read)| (Arc::clone(path), *read))
+            .collect();
+        for (path, running) in &*self.running_reads {
+            match all.iter_mut().find(|(known, _)| known == path) {
+                Some((_, read)) => *read = read.then(*running),
+                None => all.push((Arc::clone(path), *running)),
+            }
+        }
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+}
+
+/// What the turns added up to.
+#[derive(Clone, Default)]
+struct Acc {
+    /// Consecutive stretches of all turns; time between turns is left out.
+    line: Timeline,
+    /// Tool names in the order first used.
+    tools: Vec<(Arc<str>, u32)>,
+    files: Vec<(Arc<str>, Touch)>,
+    file_at: FxHashMap<Arc<str>, usize>,
+    children: Vec<ChildLink>,
+}
+
+/// What is kept of the leading finished turns, which never change.
+#[derive(Clone, Default)]
+struct Finished {
+    /// Finished turns summed.
+    turns: usize,
+    /// The entries they and the notes before them take.
+    cursor: usize,
+    acc: Acc,
+    reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
+    /// The published lists, kept while the turns added nothing to them.
+    files: Option<Files>,
+    children: Option<Arc<[ChildLink]>>,
+}
+
+/// The follow's keeper of the summary: the memo, and when the summary
+/// was last computed.
+#[derive(Default)]
+pub(crate) struct Summarizer {
+    memo: Finished,
+    /// The memo before the first finished turn with a subagent call,
+    /// whose turns a delegation may change.
+    before_subagents: Option<Box<Finished>>,
+    /// Persisted events folded when the summary was last computed, and
+    /// the work it cost.
+    computed_at: u64,
+    work: usize,
+    /// Turns started and whether one was open then.
+    computed_turns: usize,
+    computed_running: bool,
+    shown: Arc<SessionSummary>,
+}
+
+impl Summarizer {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The summary of `t`: the last one while it is not time for a new
+    /// one. `events` counts the persisted events folded; `touched` is
+    /// the lowest entry the fold changed since the last call.
+    pub(crate) fn current(
+        &mut self,
+        t: &Transcript,
+        events: u64,
+        running: bool,
+        now: Time,
+        touched: Option<usize>,
+    ) -> Arc<SessionSummary> {
+        let fresh = events != self.computed_at;
+        let mut due = fresh && (events - self.computed_at).saturating_mul(32) >= self.work as u64;
+        if touched == Some(usize::MAX) || t.turn_count() < self.memo.turns {
+            self.memo = Finished::default();
+            self.before_subagents = None;
+            due = true;
+        } else if let Some(at) = touched.filter(|at| *at < self.memo.cursor)
+            && matches!(t.entries.get(at), Some(Entry::Turn(turn)) if has_subagent(turn))
+            && let Some(before) = &self.before_subagents
+        {
+            self.memo = (**before).clone();
+            due = true;
+        }
+        // a turn that started or ended is worth a new summary at once.
+        due |= fresh && (t.turn_count(), running) != (self.computed_turns, self.computed_running);
+        if !due {
+            return Arc::clone(&self.shown);
+        }
+        let summary = self.summarize(t, now);
+        self.computed_at = events;
+        self.computed_turns = t.turn_count();
+        self.computed_running = running;
+        let summary = reuse(&self.shown, summary);
+        self.shown = Arc::clone(&summary);
+        summary
+    }
+
+    fn summarize(&mut self, t: &Transcript, now: Time) -> SessionSummary {
+        let cwd = &t.state.session.cwd;
+        let mut busy = Vec::new();
+        let mut open = Acc::default();
+        let mut running_reads = FxHashMap::default();
+        let mut items = 0;
+        let mut finishing = true;
+        let mut number = self.memo.turns;
+        for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
+            let Entry::Turn(turn) = entry else { continue };
+            number += 1;
+            if finishing && turn.end.is_some() {
+                if self.before_subagents.is_none() && has_subagent(turn) {
+                    self.before_subagents = Some(Box::new(self.memo.clone()));
+                }
+                let memo = &mut self.memo;
+                add(
+                    &mut memo.acc,
+                    Arc::make_mut(&mut memo.reads),
+                    turn,
+                    number,
+                    cwd,
+                    now,
+                    &mut busy,
+                );
+                memo.files = None;
+                memo.children = None;
+                memo.turns += 1;
+                memo.cursor = at + 1;
+                continue;
+            }
+            finishing = false;
+            items += turn.items.len();
+            add(
+                &mut open,
+                &mut running_reads,
+                turn,
+                number,
+                cwd,
+                now,
+                &mut busy,
+            );
+        }
+        self.work = items + self.memo.acc.line.len() + open.line.len();
+        let memo = &mut self.memo;
+        let files = if open.files.is_empty() {
+            Arc::clone(
+                memo.files
+                    .get_or_insert_with(|| memo.acc.files.as_slice().into()),
+            )
+        } else {
+            let mut files = memo.acc.files.clone();
+            let mut at = memo.acc.file_at.clone();
+            for (path, kind) in &open.files {
+                touch_file(&mut files, &mut at, path, *kind);
+            }
+            files.into()
+        };
+        let children = if open.children.is_empty() {
+            Arc::clone(
+                memo.children
+                    .get_or_insert_with(|| memo.acc.children.as_slice().into()),
+            )
+        } else {
+            memo.acc
+                .children
+                .iter()
+                .chain(&open.children)
+                .cloned()
+                .collect()
+        };
+        let mut tools = memo.acc.tools.clone();
+        for (name, n) in &open.tools {
+            count(&mut tools, name, *n);
+        }
+        tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let parts = [&memo.acc.line, &open.line];
+        let (model_ms, tools_ms) = (
+            parts[0].model_ms() + parts[1].model_ms(),
+            parts[0].tools_ms() + parts[1].tools_ms(),
+        );
+        SessionSummary {
+            bar: Bar {
+                segments: segments(parts, SEGMENTS),
+                model_ms,
+                tools_ms,
+            },
+            tools: tools.into(),
+            files,
+            children,
+            reads: Arc::clone(&memo.reads),
+            running_reads: Arc::new(running_reads),
+        }
+    }
+}
+
+fn share<T: PartialEq>(new: &mut Arc<[T]>, old: &Arc<[T]>) {
+    if **new == **old {
+        *new = Arc::clone(old);
+    }
+}
+
+/// `now` when nothing but its sharing changed.
+fn reuse(prev: &Arc<SessionSummary>, now: SessionSummary) -> Arc<SessionSummary> {
+    if **prev == now {
+        return Arc::clone(prev);
+    }
+    // the lists the memo did not change keep their storage.
+    let mut now = now;
+    share(&mut now.tools, &prev.tools);
+    share(&mut now.files, &prev.files);
+    share(&mut now.children, &prev.children);
+    if *now.running_reads == *prev.running_reads {
+        now.running_reads = Arc::clone(&prev.running_reads);
+    }
+    Arc::new(now)
+}
+
+/// The summary of `t` from scratch, counting an open turn up to `now`.
+/// A follow keeps a memo instead; this is what that must equal.
+pub fn summarize(t: &Transcript, now: Time) -> SessionSummary {
+    Summarizer::default().summarize(t, now)
+}
+
+/// The stretches of time, in order, with the totals up to the end of
+/// each, so that the time of either kind before any point is a search,
+/// not a walk.
+#[derive(Clone, Default)]
+struct Timeline {
+    stretches: Vec<(Activity, i64)>,
+    /// Per stretch: the milliseconds, and the tools' share of them, from
+    /// the start up to and including it.
+    up_to: Vec<(i64, i64)>,
+}
+
+impl Timeline {
+    fn len(&self) -> usize {
+        self.stretches.len()
+    }
+
+    fn total_ms(&self) -> i64 {
+        self.up_to.last().map_or(0, |(total, _)| *total)
+    }
+
+    fn tools_ms(&self) -> i64 {
+        self.up_to.last().map_or(0, |(_, tools)| *tools)
+    }
+
+    fn model_ms(&self) -> i64 {
+        self.total_ms() - self.tools_ms()
+    }
+
+    /// Adds a stretch, joined to the last when of its kind.
+    fn push(&mut self, kind: Activity, ms: i64) {
+        let tools = if kind == Activity::Tools { ms } else { 0 };
+        match self.stretches.last_mut().zip(self.up_to.last_mut()) {
+            Some(((last, length), (total, share))) if *last == kind => {
+                *length += ms;
+                *total += ms;
+                *share += tools;
+            }
+            _ => {
+                let (total, share) = self.up_to.last().copied().unwrap_or((0, 0));
+                self.stretches.push((kind, ms));
+                self.up_to.push((total + ms, share + tools));
+            }
+        }
+    }
+
+    /// The milliseconds of tools in the first `at` milliseconds.
+    #[allow(clippy::cast_precision_loss)] // times of a bar need no precision
+    fn tools_before(&self, at: f64) -> f64 {
+        let whole = self.up_to.partition_point(|(total, _)| *total as f64 <= at);
+        let (start, tools) = whole
+            .checked_sub(1)
+            .map_or((0, 0), |before| self.up_to[before]);
+        let partial = match self.stretches.get(whole) {
+            Some((Activity::Tools, _)) => at - start as f64,
+            _ => 0.0,
+        };
+        tools as f64 + partial
+    }
+}
+
+/// The time of tools in the first `at` milliseconds of two timelines
+/// that follow one another.
+#[allow(clippy::cast_precision_loss)] // times of a bar need no precision
+fn tools_before(parts: [&Timeline; 2], at: f64) -> f64 {
+    let first = parts[0].total_ms() as f64;
+    if at <= first {
+        parts[0].tools_before(at)
+    } else {
+        parts[0].tools_ms() as f64 + parts[1].tools_before(at - first)
+    }
+}
+
+/// The whole time folded into at most `n` equal slices, each the kind
+/// that took most of it, with neighbors of one kind joined: shares of
+/// the bar that add up to one. Each slice is read off the totals by
+/// search, so the cost is `n` searches, not the number of stretches.
+#[allow(clippy::cast_precision_loss)] // shares of a bar need no precision
+fn segments(parts: [&Timeline; 2], n: usize) -> Vec<(Activity, f32)> {
+    let total = parts[0].total_ms() + parts[1].total_ms();
+    if total <= 0 || n == 0 {
+        return Vec::new();
+    }
+    let slice = total as f64 / n as f64;
+    let share = 1.0 / n as f32;
+    let mut out: Vec<(Activity, f32)> = Vec::new();
+    let mut before = 0.0;
+    for k in 1..=n {
+        // the last slice ends at the total, whatever the rounding.
+        let edge = if k == n {
+            total as f64
+        } else {
+            slice * k as f64
+        };
+        let upto = tools_before(parts, edge);
+        let tools = upto - before;
+        before = upto;
+        let kind = if tools > slice - tools {
+            Activity::Tools
+        } else {
+            Activity::Model
+        };
+        match out.last_mut() {
+            Some((last, part)) if *last == kind => *part += share,
+            _ => out.push((kind, share)),
+        }
+    }
+    out
+}
+
+/// Adds one turn to `acc`.
+fn add(
+    acc: &mut Acc,
+    reads: &mut FxHashMap<Arc<str>, ReadActivity>,
+    turn: &Turn,
+    number: usize,
+    cwd: &str,
+    now: Time,
+    busy: &mut Vec<(Time, Time)>,
+) {
+    let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
+    busy.clear();
+    for item in &turn.items {
+        let Item::Tool(tool) = item else { continue };
+        let finished = tool.result.as_ref().map_or(end, |r| r.time);
+        busy.push((tool.time, finished.min(end)));
+        count(&mut acc.tools, &tool.call.name, 1);
+        touch(acc, &tool.call);
+        add_read(reads, tool, number, cwd);
+        if let Some(child) = &tool.child {
+            acc.children.push(ChildLink {
+                machine: child.machine.as_str().into(),
+                id: child.session.as_str().into(),
+                status: child_status(tool).into(),
+            });
+        }
+    }
+    stretches(&mut acc.line, turn.start, end, busy);
+}
+
+/// How a subagent call stands, as the old viewer's tool status says it.
+fn child_status(tool: &ToolCallItem) -> &'static str {
+    use crate::row::ToolState;
+    match tools::state(&tool.call, tool.result.as_ref()).0 {
+        ToolState::Running => "running",
+        ToolState::Done => "done",
+        ToolState::Background => "still working",
+        ToolState::Skipped => "skipped for new input",
+        ToolState::Interrupted => "interrupted",
+        ToolState::Failed => "failed",
+    }
+}
+
+/// Whether a child's change can alter `turn`: it holds a subagent call.
+fn has_subagent(turn: &Turn) -> bool {
+    turn.items.iter().any(|item| {
+        matches!(item, Item::Tool(tool) if tool.child.is_some() || tool.call.name == "subagent")
+    })
+}
+
+fn count(tools: &mut Vec<(Arc<str>, u32)>, name: &str, by: u32) {
+    match tools.iter_mut().find(|(n, _)| **n == *name) {
+        Some((_, n)) => *n += by,
+        None => tools.push((name.into(), by)),
+    }
+}
+
+fn touch(acc: &mut Acc, call: &ev_protocol::ToolCall) {
+    let kind = match call.name.as_str() {
+        "read_file" => Touch::Read,
+        "edit_file" => Touch::Edited,
+        "write_file" => Touch::Written,
+        _ => return,
+    };
+    let Some(path) = call
+        .arguments
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return;
+    };
+    touch_file(&mut acc.files, &mut acc.file_at, path, kind);
+}
+
+fn touch_file(
+    files: &mut Vec<(Arc<str>, Touch)>,
+    at: &mut FxHashMap<Arc<str>, usize>,
+    path: &str,
+    kind: Touch,
+) {
+    if let Some(&i) = at.get(path) {
+        files[i].1 = files[i].1.max(kind);
+    } else {
+        let path: Arc<str> = path.into();
+        at.insert(Arc::clone(&path), files.len());
+        files.push((path, kind));
+    }
+}
+
+/// Splits a turn into model and tool stretches, merging tool calls that
+/// overlap, such as parallel subagents.
+fn stretches(out: &mut Timeline, start: Time, end: Time, busy: &mut [(Time, Time)]) {
+    busy.sort_unstable();
+    let mut push = |activity: Activity, from: Time, to: Time| {
+        let ms = (to - from).num_milliseconds();
+        if ms > 0 {
+            out.push(activity, ms);
+        }
+    };
+    let mut cursor = start;
+    for &(from, to) in busy.iter() {
+        if to <= cursor {
+            continue;
+        }
+        let from = from.max(cursor);
+        push(Activity::Model, cursor, from);
+        push(Activity::Tools, from, to);
+        cursor = to;
+    }
+    push(Activity::Model, cursor, end);
+}
+
+fn add_read(
+    reads: &mut FxHashMap<Arc<str>, ReadActivity>,
+    tool: &ToolCallItem,
+    turn: usize,
+    cwd: &str,
+) {
+    if tool.call.name != "read_file" {
+        return;
+    }
+    let Some(result) = tool.result.as_ref() else {
+        return;
+    };
+    if result.failed || result.interrupted || result.skipped {
+        return;
+    }
+    let read = result.facts.as_ref().and_then(|facts| facts.read.as_ref());
+    let path = read
+        .map(|read| read.path.as_str())
+        .filter(|path| !path.is_empty())
+        .or_else(|| tool.call.arguments.get("path")?.as_str());
+    let Some(path) = path.and_then(|path| relative(path, cwd)) else {
+        return;
+    };
+    let lines = read
+        .filter(|read| read.start > 0 && read.end >= read.start)
+        .map(|read| (read.start, read.end));
+    let activity = reads.entry(path.into()).or_insert(ReadActivity {
+        count: 0,
+        turn,
+        lines,
+        seq: result.seq,
+        completed: result.time,
+    });
+    activity.count += 1;
+    if (result.seq, result.time) >= (activity.seq, activity.completed) {
+        activity.seq = result.seq;
+        activity.turn = turn;
+        activity.lines = lines;
+        activity.completed = result.time;
+    }
+}
+
+/// `path` lexically relative to the workspace `cwd`, with no `.` or `..`
+/// part, or `None` when it leaves the workspace. Sessions can run on
+/// another machine, so this never consults the filesystem.
+fn relative(path: &str, cwd: &str) -> Option<String> {
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|part| !matches!(*part, "" | "."))
+    }
+    // a symlink before `..` changes resolution; remote identity is unknown.
+    let parent = |path| parts(path).any(|part| part == "..");
+    if parent(path) {
+        return None;
+    }
+    let mut rest = parts(path);
+    if path.starts_with('/') {
+        if !cwd.starts_with('/') || parent(cwd) {
+            return None;
+        }
+        for part in parts(cwd) {
+            if rest.next() != Some(part) {
+                return None;
+            }
+        }
+    }
+    let mut out = String::with_capacity(path.len());
+    for part in rest {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_protocol::{Event, Facts, ToolCall, ToolResult};
+    use serde_json::json;
+
+    fn fixture(name: &str) -> Vec<Event> {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn transcript(name: &str) -> Transcript {
+        Transcript::from_events(&fixture(name))
+    }
+
+    fn now() -> Time {
+        chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z").unwrap()
+    }
+
+    /// A summarizer that is always due, with a transcript that tells it
+    /// what each event touched.
+    struct Follow {
+        t: Transcript,
+        z: Summarizer,
+        events: u64,
+    }
+
+    impl Follow {
+        fn new() -> Self {
+            let mut t = Transcript::default();
+            t.track_changes(true);
+            Self {
+                t,
+                z: Summarizer::default(),
+                events: 0,
+            }
+        }
+
+        fn push(&mut self, e: &Event) -> Arc<SessionSummary> {
+            self.t.push(e);
+            self.events += 1;
+            let mut touched = Vec::new();
+            self.t.take_touched(&mut touched);
+            let lowest = touched.iter().map(|t| t.entry).min();
+            let running = matches!(
+                self.t.entries.last(),
+                Some(Entry::Turn(turn)) if turn.end.is_none()
+            );
+            self.z.work = 0;
+            self.z.current(&self.t, self.events, running, now(), lowest)
+        }
+    }
+
+    #[test]
+    fn splits_time_between_model_and_tools() {
+        let t = transcript("subagent");
+        let mut z = Summarizer::default();
+        let s = z.summarize(&t, now());
+        let kinds: Vec<_> = z.memo.acc.line.stretches.iter().map(|(a, _)| *a).collect();
+        assert_eq!(
+            kinds,
+            [
+                Activity::Model,
+                Activity::Tools,
+                Activity::Model,
+                Activity::Tools,
+                Activity::Model
+            ]
+        );
+        let total = s.bar.model_ms + s.bar.tools_ms;
+        assert!((12_000..13_000).contains(&total), "total {total}");
+        let tools: Vec<_> = s.tools.iter().map(|(n, c)| (&**n, *c)).collect();
+        assert_eq!(tools, [("machines", 1), ("subagent", 1)]);
+        let children: Vec<_> = s
+            .children
+            .iter()
+            .map(|c| (&*c.machine, &*c.id, &*c.status))
+            .collect();
+        assert_eq!(
+            children,
+            [("xps", "5d78c9487205e9d3a984ef650fa028ed", "done")]
+        );
+    }
+
+    #[test]
+    fn a_memo_summarizes_what_a_fresh_summary_does() {
+        for name in ["multiturn", "subagent", "approval", "edge", "remember"] {
+            let mut follow = Follow::new();
+            for e in fixture(name) {
+                let got = follow.push(&e);
+                assert_eq!(
+                    *got,
+                    summarize(&follow.t, now()),
+                    "{name} after event {}",
+                    e.seq
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_summary_shares_the_memos_reads() {
+        let mut follow = Follow::new();
+        let (mut shared, mut running) = (false, false);
+        let mut last = Arc::new(SessionSummary::default());
+        for e in fixture("multiturn") {
+            let summary = follow.push(&e);
+            // an unchanged summary is the last one, which has its own maps.
+            let same = Arc::ptr_eq(&summary, &last) || *summary == SessionSummary::default();
+            last = Arc::clone(&summary);
+            assert!(
+                same || Arc::ptr_eq(&summary.reads, &follow.z.memo.reads),
+                "{}",
+                e.seq
+            );
+            shared |= !summary.reads.is_empty();
+            running |= !summary.running_reads.is_empty();
+        }
+        assert!(shared && running, "shared {shared}, running {running}");
+    }
+
+    #[test]
+    fn a_memo_takes_in_a_childs_change_to_a_finished_turn() {
+        let mut follow = Follow::new();
+        for e in fixture("subagent") {
+            follow.push(&e);
+        }
+        let parent = follow.t.state.session.id.clone();
+        let call = "call_f399e5bb35ec43649ca870dcad117475";
+        for (seq, action, status) in [
+            (11, "start", "starting"),
+            (12, "update", "running"),
+            (13, "update", "error"),
+        ] {
+            let e: Event = serde_json::from_value(json!({
+                "seq": seq, "time": "2026-10-18T18:20:00Z", "type": "delegation",
+                "delegation": {"action": action, "child": ev_protocol::child_id(&parent, call),
+                    "call": call, "task": "Look", "cwd": "/w",
+                    "permissions": "full-access", "status": status}
+            }))
+            .unwrap();
+            let got = follow.push(&e);
+            assert_eq!(*got, summarize(&follow.t, now()), "after {action} {status}");
+        }
+    }
+
+    #[test]
+    fn overlapping_calls_count_once() {
+        let mut out = Timeline::default();
+        let at = |s: i64| now() + chrono::Duration::seconds(s);
+        stretches(
+            &mut out,
+            at(0),
+            at(20),
+            &mut [(at(4), at(18)), (at(4), at(19))],
+        );
+        assert_eq!(
+            out.stretches,
+            [
+                (Activity::Model, 4000),
+                (Activity::Tools, 15000),
+                (Activity::Model, 1000)
+            ]
+        );
+    }
+
+    #[test]
+    fn files_keep_the_strongest_touch() {
+        let mut acc = Acc::default();
+        let call = |name: &str, path: &str| ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: json!({ "path": path }),
+        };
+        touch(&mut acc, &call("read_file", "a.go"));
+        touch(&mut acc, &call("edit_file", "a.go"));
+        touch(&mut acc, &call("read_file", "a.go"));
+        touch(&mut acc, &call("read_file", "b.go"));
+        let files: Vec<_> = acc.files.iter().map(|(p, t)| (&**p, *t)).collect();
+        assert_eq!(files, [("a.go", Touch::Edited), ("b.go", Touch::Read)]);
+    }
+
+    fn timeline(stretches: &[(Activity, i64)]) -> Timeline {
+        let mut line = Timeline::default();
+        for &(kind, ms) in stretches {
+            line.push(kind, ms);
+        }
+        line
+    }
+
+    /// The old viewer's walk over every stretch, which the search must
+    /// agree with.
+    #[allow(clippy::cast_precision_loss)]
+    fn walked(stretches: &[(Activity, i64)], n: usize) -> Vec<(Activity, f32)> {
+        let total: i64 = stretches.iter().map(|(_, ms)| *ms).sum();
+        if total <= 0 || n == 0 {
+            return Vec::new();
+        }
+        let slice = total as f64 / n as f64;
+        let mut out: Vec<(Activity, f32)> = Vec::new();
+        let (mut stretch, mut used) = (0, 0.0_f64);
+        for _ in 0..n {
+            let (mut model, mut tools, mut left) = (0.0_f64, 0.0_f64, slice);
+            while left > 1e-9 && stretch < stretches.len() {
+                let (kind, ms) = stretches[stretch];
+                let rest = ms as f64 - used;
+                let take = rest.min(left);
+                match kind {
+                    Activity::Model => model += take,
+                    Activity::Tools => tools += take,
+                }
+                left -= take;
+                used += take;
+                if used >= ms as f64 - 1e-9 {
+                    stretch += 1;
+                    used = 0.0;
+                }
+            }
+            let kind = if tools > model {
+                Activity::Tools
+            } else {
+                Activity::Model
+            };
+            let share = 1.0 / n as f32;
+            match out.last_mut() {
+                Some((last, part)) if *last == kind => *part += share,
+                _ => out.push((kind, share)),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn thousands_of_stretches_draw_as_a_few_segments() {
+        let stretches: Vec<_> = (0..8000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    (Activity::Model, 900)
+                } else {
+                    (Activity::Tools, 100)
+                }
+            })
+            .collect();
+        let (head, tail) = stretches.split_at(3001);
+        let bar = segments([&timeline(head), &timeline(tail)], 120);
+        assert!(bar.len() <= 120);
+        let sum: f32 = bar.iter().map(|(_, p)| p).sum();
+        assert!((sum - 1.0).abs() < 1e-3, "shares add up to {sum}");
+        // one long tool stretch in the middle keeps its place and size.
+        let mixed = [
+            (Activity::Model, 500),
+            (Activity::Tools, 1000),
+            (Activity::Model, 500),
+        ];
+        let bar = segments([&timeline(&mixed[..1]), &timeline(&mixed[1..])], 100);
+        assert_eq!(bar.len(), 3);
+        assert!((bar[1].1 - 0.5).abs() < 0.02);
+        let none = Timeline::default();
+        assert_eq!(segments([&none, &none], 10), []);
+    }
+
+    #[test]
+    fn the_search_draws_the_bar_as_the_walk_over_every_stretch_did() {
+        let mut seed = 0x5eed_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for case in 0..300 {
+            let count = 1 + usize::try_from(next(400)).unwrap();
+            let stretches: Vec<_> = (0..count)
+                .map(|_| {
+                    let kind = if next(3) == 0 {
+                        Activity::Tools
+                    } else {
+                        Activity::Model
+                    };
+                    (kind, 1 + i64::try_from(next(5000)).unwrap())
+                })
+                .collect();
+            // joined as a timeline joins them, and split in two parts.
+            let line = timeline(&stretches);
+            let joined = line.stretches.clone();
+            let cut = usize::try_from(next(joined.len() as u64 + 1)).unwrap();
+            let (head, tail) = joined.split_at(cut);
+            for n in [1, 7, 100, SEGMENTS] {
+                assert_eq!(
+                    segments([&timeline(head), &timeline(tail)], n),
+                    walked(&stretches, n),
+                    "case {case}, {n} slices"
+                );
+            }
+        }
+        for name in ["multiturn", "subagent", "timeline-study", "timed"] {
+            let t = transcript(name);
+            let mut z = Summarizer::default();
+            let summary = z.summarize(&t, now());
+            assert_eq!(
+                summary.bar.segments,
+                walked(&z.memo.acc.line.stretches, SEGMENTS),
+                "{name}"
+            );
+        }
+    }
+
+    fn read_tool(path: &str, facts: serde_json::Value) -> ToolCallItem {
+        let time = now();
+        ToolCallItem {
+            time,
+            call: ToolCall {
+                id: "read".into(),
+                name: "read_file".into(),
+                arguments: json!({"path":path,"start_line":100}),
+            },
+            child: None,
+            result: Some(ToolResult {
+                seq: 0,
+                attachments: None,
+                time,
+                text: String::new(),
+                failed: false,
+                interrupted: false,
+                skipped: false,
+                run: None,
+                facts: Some(Box::new(serde_json::from_value::<Facts>(facts).unwrap())),
+            }),
+        }
+    }
+
+    #[test]
+    fn only_successful_reads_count() {
+        for status in [
+            "pending",
+            "failed",
+            "interrupted",
+            "skipped",
+            "success",
+            "other",
+        ] {
+            let mut tool = read_tool("file", json!({}));
+            match status {
+                "pending" => tool.result = None,
+                "failed" => tool.result.as_mut().unwrap().failed = true,
+                "interrupted" => tool.result.as_mut().unwrap().interrupted = true,
+                "skipped" => tool.result.as_mut().unwrap().skipped = true,
+                "other" => tool.call.name = "write_file".into(),
+                _ => {}
+            }
+            let mut reads = FxHashMap::default();
+            add_read(&mut reads, &tool, 1, "/workspace");
+            assert_eq!(reads.len(), usize::from(status == "success"), "{status}");
+        }
+    }
+
+    #[test]
+    fn aliases_merge_and_latest_read_replaces_location() {
+        let mut reads = FxHashMap::default();
+        let done = read_tool("file", json!({})).result.unwrap().time;
+        let read = |at: &FxHashMap<Arc<str>, ReadActivity>| at["file"];
+        add_read(
+            &mut reads,
+            &read_tool(
+                "ignored",
+                json!({"read":{"path":"/workspace/./file","start":3,"end":8,"total":10}}),
+            ),
+            1,
+            "/workspace",
+        );
+        add_read(&mut reads, &read_tool("./file", json!({})), 2, "/workspace");
+        assert_eq!(
+            read(&reads),
+            ReadActivity {
+                count: 2,
+                turn: 2,
+                lines: None,
+                seq: 0,
+                completed: done,
+            }
+        );
+        add_read(
+            &mut reads,
+            &read_tool(
+                "file",
+                json!({"read":{"path":"","start":4,"end":7,"total":10}}),
+            ),
+            3,
+            "/workspace",
+        );
+        assert_eq!(
+            read(&reads),
+            ReadActivity {
+                count: 3,
+                turn: 3,
+                lines: Some((4, 7)),
+                seq: 0,
+                completed: done,
+            }
+        );
+        for (start, end) in [(0, 0), (8, 7)] {
+            add_read(
+                &mut reads,
+                &read_tool(
+                    "file",
+                    json!({"read":{"path":"file","start":start,"end":end,"total":10}}),
+                ),
+                4,
+                "/workspace",
+            );
+            assert_eq!(read(&reads).lines, None);
+        }
+        add_read(
+            &mut reads,
+            &read_tool(
+                "file",
+                json!({"read":{"path":"/outside/file","start":1,"end":2,"total":2}}),
+            ),
+            5,
+            "/workspace",
+        );
+        assert_eq!(read(&reads).count, 5);
+    }
+
+    #[test]
+    fn persisted_sequence_overrides_wall_clock_order() {
+        let mut a = read_tool("file", json!({"read":{"path":"file","start":8,"end":9}}));
+        let mut b = read_tool("file", json!({"read":{"path":"file","start":2,"end":3}}));
+        a.result.as_mut().unwrap().seq = 5;
+        b.result.as_mut().unwrap().seq = 4;
+        b.result.as_mut().unwrap().time += chrono::Duration::seconds(1);
+        let mut reads = FxHashMap::default();
+        add_read(&mut reads, &a, 1, "/workspace");
+        add_read(&mut reads, &b, 1, "/workspace");
+        assert_eq!(reads["file"].lines, Some((8, 9)));
+        assert_eq!(reads["file"].seq, 5);
+    }
+
+    #[test]
+    fn nested_live_reads_match_the_memo_and_a_fresh_summary() {
+        let messages = [
+            json!({"type":"session","session":{"id":"session","cwd":"/workspace"}}),
+            json!({"type":"turn.start","turn_start":{"id":"first"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{}}]}}),
+            json!({"type":"codemode.call","codemode_call":{"parent":"outer","call":{"id":"nested","name":"read_file","arguments":{"path":"./file"}}}}),
+            json!({"type":"codemode.result","codemode_result":{"parent":"outer","call":"nested","text":"read","facts":{"read":{"path":"/workspace/file","start":2,"end":3,"total":3}}}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"outer","text":"done"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"child","name":"subagent","arguments":{}}]}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"child","text":"done"}}),
+            json!({"type":"turn.end","turn_end":{"id":"first","status":"done"}}),
+            json!({"type":"turn.start","turn_start":{"id":"second"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"next","name":"read_file","arguments":{"path":"file"}}]}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"next","text":"read"}}),
+            json!({"type":"turn.end","turn_end":{"id":"second","status":"done"}}),
+        ];
+        let mut follow = Follow::new();
+        for (index, mut value) in messages.into_iter().enumerate() {
+            value["seq"] = json!(index + 1);
+            value["time"] = json!("2030-01-01T00:00:00Z");
+            let event: Event = serde_json::from_value(value).unwrap();
+            let summary = follow.push(&event);
+            assert_eq!(*summary, summarize(&follow.t, now()), "event {index}");
+            if index >= 4 {
+                let second = index >= 11;
+                assert_eq!(
+                    summary.read("file").unwrap(),
+                    ReadActivity {
+                        count: if second { 2 } else { 1 },
+                        turn: if second { 2 } else { 1 },
+                        lines: if second { None } else { Some((2, 3)) },
+                        seq: if second { 12 } else { 5 },
+                        completed: now(),
+                    }
+                );
+            } else {
+                assert_eq!(summary.read("file"), None);
+            }
+        }
+    }
+
+    #[test]
+    fn relative_paths_stay_inside_the_workspace() {
+        assert_eq!(relative("/w/a/./b", "/w").as_deref(), Some("a/b"));
+        assert_eq!(relative("a//b", "/w").as_deref(), Some("a/b"));
+        assert_eq!(relative("/x/a", "/w"), None);
+        assert_eq!(relative("a/../b", "/w"), None);
+        assert_eq!(relative("/w", "/w"), None);
+    }
+}

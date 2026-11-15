@@ -35,7 +35,7 @@ mod process;
 mod shell;
 mod stream;
 mod surface;
-mod tools;
+pub(crate) mod tools;
 mod turn;
 
 pub use derive::duplicate_id;

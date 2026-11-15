@@ -16,6 +16,7 @@ pub mod session;
 pub mod slot;
 pub mod source;
 pub mod status;
+pub mod summary;
 mod supervise;
 pub mod terminal;
 pub mod tree;

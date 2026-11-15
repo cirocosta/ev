@@ -1,0 +1,4 @@
+time: model 4162ms, tools 5699ms
+bar: Model 0.233 Tools 0.583 Model 0.183
+tool subagent 1
+child xps/c3a1ab727d7818f46ffd0f3433f2227b done
