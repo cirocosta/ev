@@ -82,7 +82,10 @@ pub fn show(
     ui.container(Id::new("chips"), &row, |ui| {
         for chip in chips.chips() {
             let bad = matches!(chip.state, State::Failed(_));
-            let dim = matches!(chip.state, State::Preparing | State::Uploading(_));
+            let dim = matches!(
+                chip.state,
+                State::Checking | State::Preparing | State::Uploading(_)
+            );
             let pill = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(HEIGHT))
                 .padding(Edges {

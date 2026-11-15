@@ -13,6 +13,8 @@
 pub mod app;
 mod attach_ops;
 pub use attach_ops::Step;
+#[cfg(feature = "probe")]
+pub use attach_ops::checked_on;
 #[cfg(target_os = "macos")]
 pub mod auto;
 pub mod chrome;

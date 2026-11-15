@@ -105,6 +105,9 @@ impl Desk {
             self.drop_chips(&mut evicted.data);
             evicted.data.release(self.wiring.hub());
         }
+        if !restore.attachments.is_empty() {
+            self.start_checks(key);
+        }
     }
 
     /// Opens the session in a tab, or shows its tab.

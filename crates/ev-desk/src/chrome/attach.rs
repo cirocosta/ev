@@ -22,7 +22,7 @@
 //! viewer's words.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -64,6 +64,9 @@ pub enum Source {
 pub enum State {
     /// Read, decoded and scaled on a worker.
     Preparing,
+    /// A chip of the record whose file the worker is looking for: it
+    /// settles to `Failed` with the answer.
+    Checking,
     /// The percent sent.
     Uploading(u8),
     /// The server holds it.
@@ -101,6 +104,13 @@ pub enum Work {
         source: Source,
         cancel: Arc<AtomicBool>,
     },
+    /// Look for the file of a restored chip, then answer with
+    /// [`Attachments::checked`].
+    Check {
+        ticket: u64,
+        path: PathBuf,
+        cancel: Arc<AtomicBool>,
+    },
     /// Upload `prepared`, then answer with [`Attachments::progress`] and
     /// [`Attachments::uploaded`].
     Upload {
@@ -129,6 +139,9 @@ pub struct Attachments {
     pasted: u32,
     /// Chips that went, whose thumbnails the window forgets.
     gone: Vec<u64>,
+    /// File checks of restored chips, not started yet: the window takes
+    /// them with [`Attachments::take_checks`].
+    checks: Vec<u64>,
     /// Rises when what the record keeps of the chips changes (a chip
     /// added, removed or ready): not with progress or a failure, which
     /// the record does not hold.
@@ -155,6 +168,7 @@ impl Attachments {
         let id = ticket();
         let detail = match &state {
             State::Preparing => "Preparing".to_owned(),
+            State::Checking => "Checking".to_owned(),
             State::Uploading(percent) => format!("{percent}%"),
             State::Ready(attachment) => fmt::bytes(attachment.size),
             State::Failed(_) => "Failed".to_owned(),
@@ -200,9 +214,12 @@ impl Attachments {
     /// Puts back the chips of the record, after the old viewer
     /// (`attaching.rs:163`, `restore_interrupted`): a ready image is ready
     /// again, as the server still holds it; one that did not finish is
-    /// failed. It can try again only when its file `readable`. Returns
-    /// the line for the box naming what did not come back whole.
-    pub fn restore(&mut self, saved: &[SavedChip], readable: impl Fn(&Path) -> bool) -> String {
+    /// failed. A chip with a file is `Checking` until the worker, which
+    /// the window starts from [`Attachments::take_checks`], says whether
+    /// the file is still there ([`Attachments::checked`]): the UI thread
+    /// never probes the path. Returns the line for the box naming what
+    /// did not come back whole.
+    pub fn restore(&mut self, saved: &[SavedChip]) -> String {
         let mut unfinished = Vec::new();
         let mut gone = false;
         for item in saved {
@@ -210,43 +227,80 @@ impl Attachments {
                 self.stage(&item.name, State::Ready(attachment.clone()), false);
                 continue;
             }
-            let path = item.path.as_deref().map(PathBuf::from);
-            let (source, why) = match path {
-                Some(path) if readable(&path) => (
-                    Source::Path(path),
-                    "Upload interrupted. Retry it or remove it.",
-                ),
-                Some(_) => {
-                    gone = true;
-                    (
-                        Source::Lost,
-                        "Upload interrupted and its file is gone. Remove this selection and select the file again.",
-                    )
-                }
-                None => {
-                    gone = true;
-                    (
-                        Source::Lost,
-                        "Upload interrupted. Remove this selection and select the file again.",
-                    )
-                }
-            };
-            let id = self.stage(&item.name, State::Failed(why.to_owned()), false);
-            if let Some(chip) = self.chips.iter_mut().find(|c| c.id == id) {
-                chip.source = source;
-            }
             unfinished.push(item.name.as_str());
+            let Some(path) = item.path.as_deref().map(PathBuf::from) else {
+                gone = true;
+                let why = "Upload interrupted. Remove this selection and select the file again.";
+                let id = self.stage(&item.name, State::Failed(why.to_owned()), false);
+                self.chip_mut(id).source = Source::Lost;
+                continue;
+            };
+            let id = self.stage(&item.name, State::Checking, false);
+            self.chip_mut(id).source = Source::Path(path);
+            self.checks.push(id);
         }
         if unfinished.is_empty() {
             return String::new();
         }
-        // the old viewer's words when nothing can be tried again
+        // the old viewer's words when nothing can be tried again; a file
+        // found missing later replaces this line
         let tail = if gone {
             "Select these files again to attach them."
         } else {
             "Retry them or remove them."
         };
         format!("Uploads interrupted: {}. {tail}", unfinished.join(", "))
+    }
+
+    fn chip_mut(&mut self, id: u64) -> &mut Chip {
+        self.chips
+            .iter_mut()
+            .find(|c| c.id == id)
+            .expect("a chip just staged")
+    }
+
+    /// The file checks restore asked for, to start off the UI thread.
+    pub fn take_checks(&mut self) -> Vec<Work> {
+        std::mem::take(&mut self.checks)
+            .into_iter()
+            .filter_map(|id| {
+                let chip = self.chips.iter().find(|c| c.id == id)?;
+                let Source::Path(path) = &chip.source else {
+                    return None;
+                };
+                Some(Work::Check {
+                    ticket: chip.ticket,
+                    path: path.clone(),
+                    cancel: Arc::clone(&chip.cancel),
+                })
+            })
+            .collect()
+    }
+
+    /// The worker looked for the file of the step `ticket`. A chip that
+    /// was removed no longer has the ticket: the answer is dropped.
+    pub fn checked(&mut self, ticket: u64, readable: bool) -> Reply {
+        let mut reply = Reply::default();
+        let Some(chip) = self.by_ticket(ticket) else {
+            return reply;
+        };
+        if chip.state != State::Checking {
+            return reply;
+        }
+        if readable {
+            chip.fail("Upload interrupted. Retry it or remove it.".to_owned());
+        } else {
+            chip.source = Source::Lost;
+            chip.fail(
+                "Upload interrupted and its file is gone. Remove this selection and select the file again."
+                    .to_owned(),
+            );
+            reply.say = Some(format!(
+                "Uploads interrupted: {}. Select these files again to attach them.",
+                chip.name
+            ));
+        }
+        reply
     }
 
     /// The ids of chips removed since the last call: their thumbnails
@@ -448,6 +502,9 @@ impl Attachments {
                 State::Preparing | State::Uploading(_) => {
                     return Err(format!("{} is still uploading", chip.name));
                 }
+                State::Checking => {
+                    return Err(format!("{} is still being checked", chip.name));
+                }
             }
         }
         Ok(ready)
@@ -519,8 +576,70 @@ mod tests {
 
     fn ticket_of(work: &Work) -> u64 {
         match work {
-            Work::Prepare { ticket, .. } | Work::Upload { ticket, .. } => *ticket,
+            Work::Prepare { ticket, .. }
+            | Work::Check { ticket, .. }
+            | Work::Upload { ticket, .. } => *ticket,
         }
+    }
+
+    fn interrupted(name: &str, path: &str) -> SavedChip {
+        SavedChip {
+            name: name.to_owned(),
+            attachment: None,
+            path: Some(path.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_restored_file_chip_waits_for_the_worker_instead_of_probing() {
+        // the manifest exists, the other path does not: both wait alike,
+        // so nothing was read to tell them apart
+        let here = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let mut chips = Attachments::default();
+        chips.restore(&[
+            interrupted("here", here),
+            interrupted("gone", "/no/such/file"),
+        ]);
+        assert!(chips.chips().iter().all(|c| c.state == State::Checking));
+        let checks = chips.take_checks();
+        assert_eq!(checks.len(), 2);
+        assert!(chips.take_checks().is_empty());
+        // the worker's answers settle them
+        let (here_ticket, gone_ticket) = (ticket_of(&checks[0]), ticket_of(&checks[1]));
+        assert!(chips.checked(here_ticket, true).say.is_none());
+        let reply = chips.checked(gone_ticket, false);
+        assert!(
+            reply
+                .say
+                .is_some_and(|s| s.contains("Select these files again"))
+        );
+        let states: Vec<_> = chips
+            .chips()
+            .iter()
+            .map(|c| (c.can_retry(), &c.state))
+            .collect();
+        assert!(matches!(states[0], (true, State::Failed(w)) if w.contains("Retry it")));
+        assert!(matches!(states[1], (false, State::Failed(w)) if w.contains("is gone")));
+    }
+
+    #[test]
+    fn the_answer_of_a_chip_that_was_removed_is_dropped() {
+        let mut chips = Attachments::default();
+        chips.restore(&[interrupted("a", "/x/a.png"), interrupted("b", "/x/b.png")]);
+        let checks = chips.take_checks();
+        let (a, b) = (ticket_of(&checks[0]), ticket_of(&checks[1]));
+        let id = chips.chips()[0].id;
+        chips.remove(id);
+        let reply = chips.checked(a, false);
+        assert!(reply.say.is_none(), "no line for a chip that is gone");
+        // the chip that stayed is untouched by it, and has its own answer
+        assert_eq!(chips.chips().len(), 1);
+        assert_eq!(chips.chips()[0].state, State::Checking);
+        // an answer that comes twice changes nothing the second time
+        assert!(chips.checked(b, true).say.is_none());
+        let after = chips.chips()[0].state.clone();
+        assert!(chips.checked(b, false).say.is_none());
+        assert_eq!(chips.chips()[0].state, after);
     }
 
     #[test]

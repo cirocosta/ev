@@ -29,6 +29,8 @@ use crate::wiring::{Asked, Inbox, Mail};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Prepared(Result<Arc<Prepared>, String>),
+    /// Whether the file of a restored chip is still there.
+    Checked(bool),
     /// The percent of the image sent.
     Progress(u8),
     Uploaded(Result<ev_protocol::Attachment, ev_live::UploadError>),
@@ -37,10 +39,45 @@ pub enum Step {
 /// An image waiting for the worker.
 pub(crate) struct Job {
     asked: Asked,
-    source: Source,
+    task: Task,
     cancel: Arc<AtomicBool>,
     inbox: Arc<Inbox>,
     waker: Waker,
+}
+
+/// What the worker does for a job.
+enum Task {
+    Prepare(Source),
+    /// Look for the file of a restored chip.
+    Check(PathBuf),
+}
+
+/// The threads that looked for a restored chip's file, by path: a test
+/// reads them to prove no frame did.
+#[cfg(feature = "probe")]
+static CHECKED_ON: std::sync::Mutex<Vec<(PathBuf, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The threads that looked for `path`, as restored chips ask.
+#[cfg(feature = "probe")]
+pub fn checked_on(path: &std::path::Path) -> Vec<std::thread::ThreadId> {
+    let log = CHECKED_ON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    log.iter()
+        .filter(|(p, _)| p == path)
+        .map(|(_, id)| *id)
+        .collect()
+}
+
+/// Looks for a file: what the worker does for a check.
+fn check(path: &std::path::Path) -> bool {
+    #[cfg(feature = "probe")]
+    CHECKED_ON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((path.to_owned(), std::thread::current().id()));
+    path.is_file()
 }
 
 /// The key of a chip's thumbnail in the image store.
@@ -88,9 +125,11 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
                 if job.cancel.load(Ordering::Relaxed) {
                     continue;
                 }
-                let answer = make(&job.source);
-                job.inbox
-                    .push(Mail::Attach(job.asked, Step::Prepared(answer)), &job.waker);
+                let step = match &job.task {
+                    Task::Prepare(source) => Step::Prepared(make(source)),
+                    Task::Check(path) => Step::Checked(check(path)),
+                };
+                job.inbox.push(Mail::Attach(job.asked, step), &job.waker);
             }
         })
         .ok()?;
@@ -247,25 +286,45 @@ impl Desk {
                         key: key.clone(),
                         ticket,
                     },
-                    source,
+                    task: Task::Prepare(source),
                     cancel,
                     inbox: Arc::clone(&inbox),
                     waker: waker.clone(),
                 };
-                if self.attach_worker.is_none() {
-                    self.attach_worker = spawn_worker();
-                }
-                let sent = self.attach_worker.as_ref().map(|tx| tx.send(job));
-                if !matches!(sent, Some(Ok(()))) {
+                if !self.attach_send(job) {
                     // no worker (a thread could not start): the chip fails
                     // and says so, and a retry tries again
-                    self.attach_worker = None;
                     let asked = Asked {
                         key: key.clone(),
                         ticket,
                     };
                     let why = "Could not start the image worker".to_owned();
                     inbox.push(Mail::Attach(asked, Step::Prepared(Err(why))), &waker);
+                }
+            }
+            Work::Check {
+                ticket,
+                path,
+                cancel,
+            } => {
+                let job = Job {
+                    asked: Asked {
+                        key: key.clone(),
+                        ticket,
+                    },
+                    task: Task::Check(path),
+                    cancel,
+                    inbox: Arc::clone(&inbox),
+                    waker: waker.clone(),
+                };
+                if !self.attach_send(job) {
+                    // no worker: the file is unknown, so the chip keeps
+                    // what it can be tried with, and a retry reads it
+                    let asked = Asked {
+                        key: key.clone(),
+                        ticket,
+                    };
+                    inbox.push(Mail::Attach(asked, Step::Checked(true)), &waker);
                 }
             }
             Work::Upload {
@@ -309,6 +368,31 @@ impl Desk {
         }
     }
 
+    /// Hands a job to the worker, starting it when needed. Whether it
+    /// took the job.
+    fn attach_send(&mut self, job: Job) -> bool {
+        if self.attach_worker.is_none() {
+            self.attach_worker = spawn_worker();
+        }
+        let sent = self.attach_worker.as_ref().map(|tx| tx.send(job));
+        if !matches!(sent, Some(Ok(()))) {
+            self.attach_worker = None;
+            return false;
+        }
+        true
+    }
+
+    /// Starts the file checks of the chips a tab was opened with.
+    pub(crate) fn start_checks(&mut self, key: &SessionKey) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) else {
+            return;
+        };
+        let checks = tab.data.composer.attach.take_checks();
+        for work in checks {
+            self.attach_start(key, work);
+        }
+    }
+
     /// An answer came back for a chip of `asked.key`'s composer.
     pub(crate) fn attached(&mut self, asked: &Asked, step: Step) {
         self.attach_consumed += 1;
@@ -319,6 +403,7 @@ impl Desk {
         let chips = &mut tab.data.composer.attach;
         let reply = match step {
             Step::Prepared(answer) => chips.prepared(asked.ticket, answer),
+            Step::Checked(readable) => chips.checked(asked.ticket, readable),
             Step::Progress(percent) => {
                 chips.progress(asked.ticket, percent);
                 self.again = true;

@@ -72,6 +72,16 @@ fn chips_come_back_after_a_relaunch_and_only_a_readable_file_can_retry() {
     // the file of one drop is gone when the viewer comes back
     std::fs::remove_file(&lost).expect("remove");
     let mut rig = open(&records, 0);
+    // a file chip is Checking until the worker looks for its file
+    rig.settle("the files were looked for", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.composer
+                .attach
+                .chips()
+                .iter()
+                .all(|c| !matches!(c.state, State::Checking))
+        })
+    });
     let now = chips(&mut rig);
     let names: Vec<_> = now.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(names, ["done.png", "Screenshot 1", "kept.png", "lost.png"]);
@@ -91,11 +101,8 @@ fn chips_come_back_after_a_relaunch_and_only_a_readable_file_can_retry() {
         .composer
         .notice()
         .map(str::to_owned);
-    assert!(
-        notice.is_some_and(
-            |n| n.starts_with("Uploads interrupted: Screenshot 1, kept.png, lost.png.")
-        )
-    );
+    // the answer for the lost file replaced the line made at restore
+    assert!(notice.is_some_and(|n| n.starts_with("Uploads interrupted: lost.png.")));
     // the retry reads the file again: it prepares and uploads, and this
     // world's source refuses it, which changes the reason
     let id = rig.desk().feed().expect("feed").composer.attach.chips()[2].id;

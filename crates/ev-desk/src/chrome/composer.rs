@@ -435,13 +435,13 @@ impl Composer {
 
     /// Puts back the images of the record: a ready one as it was, one that
     /// did not finish as failed, with Retry when its file can still be
-    /// read. `is_file` reads the disk, so this runs when a session opens
-    /// from the records, never in a frame.
+    /// read. The check of a file runs on the worker (`Attachments::restore`):
+    /// nothing here touches the disk.
     pub fn restore_chips(&mut self, chips: &[SavedChip]) {
         if chips.is_empty() {
             return;
         }
-        let lost = self.attach.restore(chips, std::path::Path::is_file);
+        let lost = self.attach.restore(chips);
         self.saved_chips = self.attach.saved_revision();
         if !lost.is_empty() {
             self.notice = Some(lost);

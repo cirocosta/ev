@@ -30,6 +30,7 @@ mod commands;
 mod compact;
 mod composer;
 mod composer_attach;
+mod composer_attach_check;
 mod composer_attach_restore;
 mod composer_focus;
 mod composer_mode_footer;
