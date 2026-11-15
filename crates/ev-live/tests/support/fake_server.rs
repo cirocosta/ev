@@ -648,7 +648,12 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
         let _ = if status == 200 {
             respond(&mut stream, 200, &json_type, body.to_string().as_bytes()).await
         } else {
-            refuse(&mut stream, status, "refused", &body.to_string()).await
+            // a body with its own `error` and `code` is the real error's shape
+            let (code, text) = match (body["code"].as_str(), body["error"].as_str()) {
+                (Some(code), Some(text)) => (code.to_owned(), text.to_owned()),
+                _ => ("refused".to_owned(), body.to_string()),
+            };
+            refuse(&mut stream, status, &code, &text).await
         };
         return;
     }

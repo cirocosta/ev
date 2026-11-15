@@ -21,6 +21,7 @@ use crate::tree::Tree;
 mod child;
 mod client;
 mod derive;
+mod notifications;
 mod stream;
 mod streaming;
 mod summary;
@@ -103,6 +104,11 @@ pub const CASES: &[Case] = &[
     Case::new("live.derive.tool_result", 60, derive::derive_tool_result),
     Case::new("live.derive.group_append", 20, derive::derive_group_append),
     Case::new("live.derive.diff_2000", 1000, derive::derive_diff),
+    Case::new(
+        "live.notifications.upsert_remove_100k",
+        200,
+        notifications::upsert_remove_100k,
+    ),
     Case::new("live.term.burst", 400, terminal::burst),
     Case::new("live.term.redraw", 100, terminal::redraw),
 ];

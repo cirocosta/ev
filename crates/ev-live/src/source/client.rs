@@ -50,6 +50,7 @@ use crate::request::{
 
 mod directory;
 mod follow;
+mod notify;
 mod registry;
 mod requests;
 
@@ -257,6 +258,30 @@ impl Source for ClientSource {
             after,
             out,
         ))
+    }
+
+    fn watch_notifications(
+        &self,
+        machine: Arc<str>,
+        out: tokio::sync::mpsc::UnboundedSender<ev_client::NotifySignal>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(notify::watch(Arc::clone(&self.inner), machine, out))
+    }
+
+    fn read_notifications(
+        &self,
+        machine: Arc<str>,
+        ids: Vec<String>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(notify::read(Arc::clone(&self.inner), machine, ids))
+    }
+
+    fn act_notification(
+        &self,
+        machine: Arc<str>,
+        act: ev_client::Act,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(notify::act(Arc::clone(&self.inner), machine, act))
     }
 
     fn list_dir(
