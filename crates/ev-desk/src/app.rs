@@ -209,6 +209,8 @@ pub struct Desk {
     /// dropped as stale: a reader that waits for an answer expected to
     /// change nothing waits on this.
     pub(crate) documents_consumed: u64,
+    /// Frames declared, for the draft editor to tell that it was away.
+    pub(crate) draft_frames: u64,
     /// The thread that prepares the composer's images; started with the
     /// first one.
     pub(crate) attach_worker: Option<std::sync::mpsc::Sender<crate::attach_ops::Job>>,
@@ -482,6 +484,7 @@ impl Desk {
             files_consumed: (0, 0),
             file_tabs: crate::file_tabs::FileTabs::default(),
             documents_consumed: 0,
+            draft_frames: 0,
             attach_worker: None,
             attach_consumed: 0,
             prompt: None,

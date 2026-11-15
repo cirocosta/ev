@@ -255,3 +255,22 @@ fn d3_text_and_cmd_enter_in_one_frame_save_the_text_just_typed() {
         drop(bus);
     }
 }
+
+#[test]
+fn d9_the_keyboard_comes_back_to_the_editor_only_if_it_was_there() {
+    let mut rig = Rig::new(calm(), 2);
+    rig.ready();
+    let (c1, k1) = common::digit(1);
+    let (c2, k2) = common::digit(2);
+    rig.cmd(c1, k1);
+    open_with(&mut rig, "abc");
+    rig.cmd(c2, k2);
+    rig.cmd(c1, k1);
+    assert!(rig.desk().keyboard_in_draft(), "it was in the editor");
+    // moved to the box on purpose: it stays there
+    rig.cmd('l', code::L);
+    assert!(rig.desk().keyboard_in_composer());
+    rig.cmd(c2, k2);
+    rig.cmd(c1, k1);
+    assert!(!rig.desk().keyboard_in_draft());
+}

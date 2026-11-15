@@ -60,6 +60,11 @@ pub struct Draft {
     focus: bool,
     /// How much of the shared room the editor takes.
     pub fraction: f32,
+    /// The editor had the keyboard when it was last declared: it gets it
+    /// back when its tab comes back to the screen.
+    keyboard: bool,
+    /// The count of the frame that declared it last.
+    seen: u64,
 }
 
 impl Draft {
@@ -157,6 +162,8 @@ impl Desk {
             host,
             focus: true,
             fraction: FRACTION,
+            keyboard: false,
+            seen: 0,
         });
         self.again = true;
     }
@@ -262,6 +269,14 @@ impl Desk {
         let Some(draft) = composer.draft.as_mut() else {
             return;
         };
+        // away since the last frame (another tab, a page over it) with the
+        // keyboard in the editor: it goes back there
+        let frame = self.draft_frames;
+        if draft.seen + 1 != frame && draft.keyboard {
+            draft.focus = true;
+        }
+        draft.seen = frame;
+        draft.keyboard = draft.focus || ui.focused() == Some(draft.host.editor().node());
         let focus = draft.focus && *draft.host.phase() == Phase::Ready;
         if focus {
             draft.focus = false;

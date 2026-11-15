@@ -127,6 +127,7 @@ impl Desk {
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
         self.marks.clear();
         self.jump_mark = None;
+        self.draft_frames += 1;
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();

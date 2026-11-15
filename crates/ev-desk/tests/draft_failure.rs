@@ -191,10 +191,8 @@ fn another_tab_and_back_keeps_the_buffer_the_cursor_the_mode_and_the_undo() {
         (editor.text(), editor.document().line(), editor.mode())
     });
     assert_eq!(after, before, "the buffer, the line and the mode are kept");
-    // the undo history is kept: one `u` takes the typing back (the
-    // keyboard goes to the editor again through Ctrl-G in the box)
-    rig.cmd('l', code::L);
-    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    // the keyboard came back to the editor with the tab, and the undo
+    // history is kept: one `u` takes the typing back
     assert!(rig.desk().keyboard_in_draft());
     rig.send(Event::Key(
         KeyEvent::new(KeyState::Down, Key::char('u')).with_text("u"),
