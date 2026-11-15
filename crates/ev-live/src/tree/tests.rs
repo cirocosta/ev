@@ -518,3 +518,118 @@ fn a_repack_keeps_the_epoch_and_shares_its_leaves() {
     );
     assert!(repacked_at.is_some());
 }
+
+/// One random edit of `tree`, in a few regions near the ends and the
+/// middle so that edits touch, merge, and miss each other.
+fn random_edit(tree: &mut Tree<u64>, rng: &mut Rng, fresh: &mut u64) {
+    let len = tree.len();
+    let mut next = |n: usize| -> Vec<u64> {
+        (0..n)
+            .map(|_| {
+                *fresh += 1;
+                *fresh
+            })
+            .collect()
+    };
+    match rng.below(5) {
+        0 if len > 0 => {
+            let at = rng.below(len);
+            tree.set(at, next(1)[0]);
+        }
+        1 => tree.push(next(1)[0]),
+        2 => {
+            let start = rng.below(len + 1);
+            let end = (start + rng.below(6)).min(len);
+            tree.splice(start..end, next(rng.below(6)));
+        }
+        3 => tree.truncate(len - rng.below(len.min(4) + 1)),
+        _ => {
+            let start = rng.below(len + 1);
+            tree.splice(start..start, next(rng.below(4)));
+        }
+    }
+}
+
+#[test]
+fn recorded_changes_reproduce_the_tree() {
+    let mut rng = Rng(0x00c0_ffee);
+    let mut fresh = 1_000_000;
+    for round in 0..400 {
+        let mut tree: Tree<u64> = (0..rng.below(300) as u64).collect();
+        let mut out = Vec::new();
+        assert!(
+            !tree.take_changes(&mut out),
+            "the first take starts a record"
+        );
+        for _ in 0..8 {
+            let model: Vec<u64> = tree.iter().copied().collect();
+            let edits = 1 + rng.below(12);
+            for _ in 0..edits {
+                random_edit(&mut tree, &mut rng, &mut fresh);
+            }
+            let good = tree.take_changes(&mut out);
+            assert!(good, "round {round}: few edits fit the record");
+            assert_eq!(
+                apply(&model, &tree, &out),
+                tree.iter().copied().collect::<Vec<_>>(),
+                "round {round}: {out:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_record_of_many_regions_is_dropped_and_a_scratch_tree_has_none() {
+    let mut tree: Tree<u64> = (0..2000).collect();
+    let mut out = Vec::new();
+    assert!(!tree.take_changes(&mut out));
+    // every tenth item: more regions than the record keeps.
+    for at in (0..2000).step_by(7) {
+        tree.set(at, 9_000_000 + at as u64);
+    }
+    assert!(!tree.take_changes(&mut out), "overflowed");
+    assert_eq!(out.len(), 0);
+    // recording went on and is good again.
+    tree.set(5, 1);
+    assert!(tree.take_changes(&mut out));
+    assert_eq!(
+        out,
+        [Change {
+            old: 5..6,
+            new: 5..6
+        }]
+    );
+    // clones and rebuilt trees carry no record.
+    let mut clone = tree.clone();
+    assert!(!clone.take_changes(&mut out));
+    let mut rebuilt: Tree<u64> = tree.iter().copied().collect();
+    assert!(!rebuilt.take_changes(&mut out));
+}
+
+#[test]
+fn edits_that_cancel_leave_no_region_and_touching_regions_merge() {
+    let mut tree: Tree<u64> = (0..100).collect();
+    let mut out = Vec::new();
+    tree.take_changes(&mut out);
+    tree.splice(10..10, [1, 2, 3]);
+    tree.splice(10..13, std::iter::empty());
+    assert!(tree.take_changes(&mut out));
+    assert!(out.is_empty(), "{out:?}");
+    tree.set(20, 0);
+    tree.set(21, 0);
+    tree.set(23, 0);
+    assert!(tree.take_changes(&mut out));
+    assert_eq!(
+        out,
+        [
+            Change {
+                old: 20..22,
+                new: 20..22
+            },
+            Change {
+                old: 23..24,
+                new: 23..24
+            }
+        ]
+    );
+}

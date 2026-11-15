@@ -37,7 +37,7 @@ use std::sync::Arc;
 use ev_client::{SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
-use crate::tree::Tree;
+use crate::tree::{Change, Tree};
 
 mod order;
 #[cfg(test)]
@@ -310,6 +310,16 @@ pub struct DirectorySnap {
     pub machines: Arc<[MachineSnap]>,
     /// Counts the snapshots built, so a reader can tell two apart.
     pub generation: u64,
+    /// The row regions that turn the rows of snapshot `prev_generation`
+    /// into these: ascending, coalesced, found by the publisher as it
+    /// edited. Empty when `full`. Read it through
+    /// [`DirectorySnap::changes_since`].
+    pub changes: Arc<[Change]>,
+    /// The snapshot `changes` are relative to.
+    pub prev_generation: u64,
+    /// The publisher has no list: the edit was a rebuild or touched more
+    /// than [`crate::MAX_REGIONS`] regions. A reader diffs.
+    pub full: bool,
 }
 
 impl DirectorySnap {
@@ -322,7 +332,32 @@ impl DirectorySnap {
             total: 0,
             machines: Arc::from([]),
             generation: 0,
+            changes: Arc::from([]),
+            prev_generation: 0,
+            full: false,
         }
+    }
+
+    /// Puts into `out` the regions that turn `old_rows`, the rows of the
+    /// snapshot the reader last applied (generation `seen_generation`),
+    /// into these rows. A reader that last applied `prev_generation` gets
+    /// the publisher's list, copied without allocating while `out` has
+    /// room; any other reader, and a `full` snapshot, gets a diff, which is
+    /// right after skipped generations. `old_rows` must be the rows of
+    /// the snapshot `seen_generation` names.
+    pub fn changes_since(
+        &self,
+        seen_generation: u64,
+        old_rows: &Tree<Arc<Summary>>,
+        out: &mut Vec<Change>,
+    ) {
+        if seen_generation == self.generation {
+            out.clear();
+            return;
+        }
+        let recorded =
+            (!self.full && seen_generation == self.prev_generation).then_some(&*self.changes);
+        self.rows.changes_from(old_rows, recorded, Arc::ptr_eq, out);
     }
 }
 
@@ -355,6 +390,10 @@ pub struct Directory {
     running: u32,
     waiting: u32,
     generation: u64,
+    /// Scratch for the regions `rows` recorded, and the empty list that
+    /// snapshots without any share.
+    changed: Vec<Change>,
+    no_changes: Arc<[Change]>,
     mark: u32,
     reorders: u32,
     /// A change left the rows out of step with the map; the batch ends
@@ -391,7 +430,14 @@ impl Directory {
 
     /// A snapshot of the current state.
     pub fn snapshot(&mut self) -> Arc<DirectorySnap> {
+        let prev_generation = self.generation;
         self.generation += 1;
+        let full = !self.rows.take_changes(&mut self.changed);
+        let changes = if self.changed.is_empty() {
+            Arc::clone(&self.no_changes)
+        } else {
+            Arc::from(&self.changed[..])
+        };
         let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
             self.machines
                 .iter()
@@ -409,6 +455,9 @@ impl Directory {
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),
             machines,
             generation: self.generation,
+            changes,
+            prev_generation,
+            full,
         })
     }
 

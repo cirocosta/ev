@@ -24,6 +24,12 @@
 //! `diff` between them reports one change covering everything in O(1) and
 //! the consumer rebuilds instead of walking both.
 //!
+//! A tree can record the regions its edits changed ([`Tree::take_changes`]):
+//! the same regions `diff` would find against the snapshot taken at the
+//! last take, found by the editor that knows them instead of by a walk of
+//! two trees. The record is bounded; past [`MAX_REGIONS`] it is dropped.
+//! A tree built from scratch has no record, and clones carry none.
+//!
 //! Limits: `splice` collects its items first. Iterators allocate nothing.
 //! `diff` allocates nothing either. A run of changed nodes with different
 //! counts on its two sides that is longer than its stack buffers (more
@@ -44,6 +50,63 @@ pub use iter::Iter;
 
 /// The most children a node holds.
 const MAX: usize = 32;
+
+/// The most regions a tree's record of edits keeps before it is dropped
+/// and a reader diffs instead.
+pub const MAX_REGIONS: usize = 256;
+
+/// The regions edited since the last take, relative to the tree as it was
+/// then: ascending, disjoint and not touching.
+#[derive(Default)]
+struct Log {
+    regions: Vec<Change>,
+    /// More than [`MAX_REGIONS`] regions: the record is not worth keeping.
+    overflow: bool,
+}
+
+impl Log {
+    /// Notes that the items `a..b` of the tree as it is now are replaced
+    /// by `k` items. Regions the edit touches merge into one: the edit's
+    /// span, widened to take in whole regions, holds in `new` what the
+    /// tree has now and in `old` what the base had there.
+    fn edit(&mut self, a: usize, b: usize, k: usize) {
+        if self.overflow || (a == b && k == 0) {
+            return;
+        }
+        let regions = &mut self.regions;
+        // a region's `new.end - old.end` is the shift of everything after it.
+        let shift = |c: &Change| c.new.end.cast_signed() - c.old.end.cast_signed();
+        let lo = regions.partition_point(|c| c.new.end < a);
+        let hi = regions.partition_point(|c| c.new.start <= b);
+        let before = lo.checked_sub(1).map_or(0, |at| shift(&regions[at]));
+        let (start, end, after) = if lo < hi {
+            (
+                a.min(regions[lo].new.start),
+                b.max(regions[hi - 1].new.end),
+                shift(&regions[hi - 1]),
+            )
+        } else {
+            (a, b, before)
+        };
+        let delta = k.cast_signed() - (b - a).cast_signed();
+        let merged = Change {
+            old: (start.cast_signed() - before).cast_unsigned()
+                ..(end.cast_signed() - after).cast_unsigned(),
+            new: start..(end.cast_signed() + delta).cast_unsigned(),
+        };
+        let keep = !(merged.old.is_empty() && merged.new.is_empty());
+        regions.splice(lo..hi.max(lo), keep.then_some(merged));
+        let from = lo + usize::from(keep);
+        for later in &mut regions[from..] {
+            later.new.start = (later.new.start.cast_signed() + delta).cast_unsigned();
+            later.new.end = (later.new.end.cast_signed() + delta).cast_unsigned();
+        }
+        if regions.len() > MAX_REGIONS {
+            regions.clear();
+            self.overflow = true;
+        }
+    }
+}
 
 enum Node<T> {
     Leaf(Vec<T>),
@@ -127,6 +190,8 @@ pub struct Tree<T> {
     root: Option<Arc<Node<T>>>,
     len: usize,
     epoch: u64,
+    /// What edits changed since the last take; `None` when not recording.
+    log: Option<Log>,
 }
 
 /// Hands out identities to trees built from scratch.
@@ -141,6 +206,7 @@ impl<T> Clone for Tree<T> {
             root: self.root.clone(),
             len: self.len,
             epoch: self.epoch,
+            log: None,
         }
     }
 }
@@ -151,6 +217,7 @@ impl<T> Default for Tree<T> {
             root: None,
             len: 0,
             epoch: next_epoch(),
+            log: None,
         }
     }
 }
@@ -183,6 +250,30 @@ impl<T> Tree<T> {
     /// everything changed.
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Moves into `out` (replacing what it held) the regions edits changed
+    /// since the last call, in the terms of [`Tree::diff`] against the tree
+    /// as it was then: apply each region's `new` range, in order, over the
+    /// older tree's `old` range to get this tree. It returns whether that
+    /// record is good. It is not for the first call, which starts the
+    /// record, nor when this tree was built from scratch (a record lives
+    /// and dies with its tree; clones have none) or edited in more than
+    /// [`MAX_REGIONS`] regions: `out` is then empty and a diff is needed.
+    /// Recording goes on after the call. It allocates only to grow `out`
+    /// and the record.
+    pub fn take_changes(&mut self, out: &mut Vec<Change>) -> bool {
+        out.clear();
+        if let Some(log) = &mut self.log {
+            let good = !log.overflow;
+            out.extend_from_slice(&log.regions);
+            log.regions.clear();
+            log.overflow = false;
+            good
+        } else {
+            self.log = Some(Log::default());
+            false
+        }
     }
 
     /// The number of items.
@@ -231,6 +322,25 @@ impl<T> Tree<T> {
 }
 
 impl<T: Clone> Tree<T> {
+    /// Puts into `out` (replacing what it held) the regions that turn
+    /// `old` into `self`: `recorded` when the caller has them from
+    /// [`Tree::take_changes`] and trusts them to be relative to `old`,
+    /// otherwise a [`Tree::diff`]. Recorded regions are copied, so `out`
+    /// with room allocates nothing.
+    pub(crate) fn changes_from(
+        &self,
+        old: &Tree<T>,
+        recorded: Option<&[Change]>,
+        same: impl Fn(&T, &T) -> bool,
+        out: &mut Vec<Change>,
+    ) {
+        out.clear();
+        match recorded {
+            Some(regions) => out.extend_from_slice(regions),
+            None => self.diff(old, same, |change| out.push(change)),
+        }
+    }
+
     /// An empty tree.
     pub fn new() -> Self {
         Self::default()
@@ -247,12 +357,24 @@ impl<T: Clone> Tree<T> {
             root: build_root(leaves),
             len,
             epoch: next_epoch(),
+            log: None,
         }
     }
 
     /// Appends `item`, in amortized O(log n). A uniquely owned path is
     /// mutated in place; a shared one is copied.
     pub fn push(&mut self, item: T) {
+        self.note(self.len, self.len, 1);
+        self.push_unrecorded(item);
+    }
+
+    fn note(&mut self, a: usize, b: usize, k: usize) {
+        if let Some(log) = &mut self.log {
+            log.edit(a, b, k);
+        }
+    }
+
+    fn push_unrecorded(&mut self, item: T) {
         match &mut self.root {
             None => self.root = Some(Arc::new(Node::Leaf(vec![item]))),
             Some(root) => {
@@ -280,6 +402,7 @@ impl<T: Clone> Tree<T> {
             "set index {index} out of range {}",
             self.len
         );
+        self.note(index, index + 1, 1);
         if let Some(root) = &mut self.root {
             set_node(root, index, item);
         }
@@ -299,9 +422,10 @@ impl<T: Clone> Tree<T> {
         if range.is_empty() && items.is_empty() {
             return;
         }
+        self.note(range.start, range.end, items.len());
         if range.start == self.len {
             for item in items {
-                self.push(item);
+                self.push_unrecorded(item);
             }
             return;
         }

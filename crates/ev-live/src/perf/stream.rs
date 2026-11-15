@@ -10,10 +10,10 @@ use crate::directory::{DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::firehose::journal::Journal;
 use crate::firehose::{Firehose, Params};
 use crate::hub::{Config, Hub};
-use crate::row::Row;
 use crate::session::{Folder, SessionSnap, Status};
 use crate::slot::{Slot, Wakes};
 use crate::source::{Batch, BoxFuture, Signal, Source};
+use crate::tree::Change;
 
 /// Events a second, from a count and the nanoseconds it took.
 #[allow(clippy::cast_precision_loss)] // counts here stay far below 2^52.
@@ -152,8 +152,13 @@ struct Reader {
     directory: Slot<DirectorySnap>,
     directory_seen: u64,
     directory_prev: Arc<DirectorySnap>,
+    /// The regions of the change being applied; kept with room, so a
+    /// frame allocates nothing.
+    changes: Vec<Change>,
     slots: Vec<Slot<SessionSnap>>,
     seen: Vec<u64>,
+    /// The generation of the snapshot in `prev`, per slot.
+    seen_snap: Vec<u64>,
     prev: Vec<Arc<SessionSnap>>,
     lag_sum: Duration,
     lag_max: Duration,
@@ -167,8 +172,10 @@ impl Reader {
             directory_seen: directory.generation(),
             directory_prev: directory.load(),
             directory,
+            changes: Vec::with_capacity(1024),
             seen: slots.iter().map(Slot::generation).collect(),
             prev: slots.iter().map(Slot::load).collect(),
+            seen_snap: slots.iter().map(|s| s.load().generation).collect(),
             slots,
             lag_sum: Duration::ZERO,
             lag_max: Duration::ZERO,
@@ -185,10 +192,14 @@ impl Reader {
         if generation != self.directory_seen {
             self.directory_seen = generation;
             let next = self.directory.load();
-            next.rows
-                .diff(&self.directory_prev.rows, Arc::ptr_eq, |change| {
-                    work += change.new.len() + change.old.len();
-                });
+            next.changes_since(
+                self.directory_prev.generation,
+                &self.directory_prev.rows,
+                &mut self.changes,
+            );
+            for change in &self.changes {
+                work += change.new.len() + change.old.len();
+            }
             hub.retire(std::mem::replace(&mut self.directory_prev, next));
         }
         for at in 0..self.slots.len() {
@@ -198,9 +209,11 @@ impl Reader {
             }
             self.seen[at] = generation;
             let next = self.slots[at].load();
-            next.rows.diff(&self.prev[at].rows, Row::same, |change| {
+            next.changes_since(self.seen_snap[at], &self.prev[at].rows, &mut self.changes);
+            for change in &self.changes {
                 work += change.new.len() + change.old.len();
-            });
+            }
+            self.seen_snap[at] = next.generation;
             self.lag_sum += next.lag;
             self.lag_max = self.lag_max.max(next.lag);
             self.lag_count += 1;
