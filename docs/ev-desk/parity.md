@@ -108,16 +108,16 @@ capture and rows that meet the rule above.
 | [Workspace](parity-workspace.md) | 87 | 37 | 7 | 23 | 20 | 57 | 15 | 10 | 0 |
 | [Commands](parity-commands.md) | 79 | 52 | 1 | 4 | 22 | 57 | 37 | 20 | 0 |
 | [Documents](parity-documents.md) | 70 | 34 | 6 | 1 | 29 | 41 | 10 | 0 | 0 |
-| Panels (four pages, below) | 250 | 3 | 11 | 0 | 236 | 8 | 0 | 0 | 0 |
+| Panels (four pages, below) | 258 | 12 | 11 | 0 | 235 | 17 | 9 | 0 | 0 |
 | [Launch](parity-launch.md) | 63 | 32 | 3 | 1 | 27 | 34 | 1 | 0 | 0 |
-| Total | 738 | 227 | 81 | 37 | 393 | 312 | 95 | 47 | 1 |
+| Total | 746 | 236 | 81 | 37 | 392 | 321 | 104 | 47 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
 
 | Page | Rows | Implemented | Model only | In progress | Missing | Tested |
 | --- | --- | --- | --- | --- | --- | --- |
-| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 92 | 0 | 0 | 0 | 92 | 0 |
+| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 9 | 0 | 0 | 91 | 9 |
 | [Terminal](parity-terminal.md) | 42 | 1 | 1 | 0 | 40 | 2 |
 | [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 63 | 2 | 9 | 0 | 52 | 5 |
 | [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |

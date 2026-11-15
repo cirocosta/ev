@@ -115,6 +115,8 @@ macro_rules! facts {
                 .active_tab()
                 .filter(|_| !($s.settings_open || $s.start.is_some()))
                 .map(|tab| tab.data.snapshot().summary.edits),
+            badge: crate::inbox::badge($s.notices.unread()),
+            inbox: $s.notices.open.then_some(&$s.notices.view),
         }
     };
 }
@@ -168,6 +170,8 @@ impl Desk {
         });
     }
 
+    // one declaration of the sidebar's bar, header, list and footer
+    #[allow(clippy::too_many_lines)]
     fn sidebar_column(&mut self, ui: &mut Ui) {
         let t = ui.theme();
         let (surface, border) = (t.surface, t.border);
@@ -183,10 +187,18 @@ impl Desk {
         let mut acts = std::mem::take(&mut self.toolbar_acts);
         let mut marks = std::mem::take(&mut self.marks);
         let mut side_out = side::Out::default();
+        let mut panel_out = crate::inbox::Out::default();
         ui.container(Id::new("side"), &outer, |ui| {
             let inner = Style::column().size(Sizing::GROW, Sizing::GROW);
             ui.container(Id::new("side-inner"), &inner, |ui| {
-                toolbar::sidebar_bar(ui, &self.styles, &facts, &mut marks, &mut acts);
+                toolbar::sidebar_bar(
+                    ui,
+                    &self.styles,
+                    &facts,
+                    &mut marks,
+                    &mut acts,
+                    &mut panel_out,
+                );
                 let choices = side::Choices {
                     machines: &self.side_machines,
                     projects: &self.side_projects,
@@ -230,6 +242,7 @@ impl Desk {
         });
         self.marks = marks;
         self.toolbar_acts = acts;
+        self.notices.out = panel_out;
         self.side_outcome(side_out);
         // the order of the rows holds still while the pointer is on the
         // sidebar or it has the keyboard

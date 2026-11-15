@@ -61,6 +61,10 @@ enum Staging {
     Messages,
     /// The sidebar's marks.
     Roster,
+    /// The sidebar's marks, and notifications in the inbox.
+    Inbox,
+    /// The sidebar's marks, and an inbox with nothing in it.
+    InboxEmpty,
     /// An approval for a long shell command.
     AskCommand,
     /// An approval for an edit of a file with a long path.
@@ -139,6 +143,15 @@ impl World {
                 Staging::Detailed => one(crate::staged::detailed(false), idle),
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
+                Staging::Inbox => {
+                    let staged =
+                        crate::staged::roster().with_notifications(crate::staged::notifications());
+                    (Arc::new(staged), idle, Vec::new())
+                }
+                Staging::InboxEmpty => {
+                    let staged = crate::staged::roster().with_notifications(Vec::new());
+                    (Arc::new(staged), idle, Vec::new())
+                }
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -170,6 +183,16 @@ const STILL: World = World {
     approval_every: 0,
     question_every: 0,
     staged: Staging::No,
+};
+/// The roster, with notifications in the inbox.
+const INBOX: World = World {
+    staged: Staging::Inbox,
+    ..ROSTER
+};
+/// The roster, with an empty inbox.
+const INBOX_EMPTY: World = World {
+    staged: Staging::InboxEmpty,
+    ..ROSTER
 };
 /// Traffic everywhere: the directory churns and four follows stream.
 const BUSY: World = World {
@@ -426,6 +449,10 @@ enum Pose {
     Question,
     /// The sidebar hidden.
     NoSidebar,
+    /// The notification panel open.
+    InboxOpen,
+    /// The bell with its count, the panel shut.
+    InboxBell,
     /// The Settings page.
     Settings,
     /// The long last prompt opened.
@@ -505,7 +532,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 81] = [
+const SHOTS: [Shot; 85] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -647,6 +674,10 @@ const SHOTS: [Shot; 81] = [
     shot("78-palette-typed-dark", CALM, true, Pose::PaletteTyped),
     shot("79-slash-light", CALM, false, Pose::Slash),
     shot("80-slash-typed-dark", CALM, true, Pose::SlashTyped),
+    shot("81-inbox-bell-light", INBOX, false, Pose::InboxBell),
+    shot("82-inbox-open-light", INBOX, false, Pose::InboxOpen),
+    shot("83-inbox-open-dark", INBOX, true, Pose::InboxOpen),
+    shot("84-inbox-empty-light", INBOX_EMPTY, false, Pose::InboxOpen),
 ];
 
 #[derive(Default)]
@@ -751,6 +782,10 @@ impl Auto {
     /// The feed and the sidebar have their rows prepared, and the active
     /// session is caught up with its source.
     fn ready(desk: &mut Desk, pose: Option<Pose>) -> bool {
+        // the notification stream has delivered its first snapshot
+        if matches!(pose, Some(Pose::InboxOpen | Pose::InboxBell)) && !desk.inbox_ready() {
+            return false;
+        }
         let sidebar_ok = !desk.sidebar_open()
             || desk.sidebar().view().layout().is_some_and(|l| {
                 !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty()
@@ -963,10 +998,11 @@ impl Auto {
     /// Poses the window for a screenshot.
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
-            Pose::Plain | Pose::Waiting => {}
+            Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::Palette => desk.toggle_palette(crate::palette::Scope::All),
+            Pose::InboxOpen => desk.open_inbox(),
             Pose::PaletteTyped => {
                 desk.toggle_palette(crate::palette::Scope::All);
                 if let Some(palette) = desk.palette_mut() {
