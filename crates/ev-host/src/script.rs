@@ -266,6 +266,8 @@ pub struct ScriptHost {
     pub clipboard: Option<String>,
     /// The clipboard's image, as encoded bytes; tests may set it.
     pub clipboard_image: Option<Vec<u8>>,
+    /// How many times the handler asked for the clipboard's image.
+    pub clipboard_image_reads: u32,
     /// The last menus the handler set.
     pub menus: Vec<Menu>,
     /// URLs the handler asked to open, in order.
@@ -293,6 +295,7 @@ impl ScriptHost {
             appearance: Appearance::Light,
             clipboard: None,
             clipboard_image: None,
+            clipboard_image_reads: 0,
             menus: Vec::new(),
             opened_urls: Vec::new(),
             quit_called: false,
@@ -414,6 +417,7 @@ impl Host for ScriptHost {
     }
 
     fn clipboard_image(&mut self) -> Option<crate::ClipboardImage> {
+        self.clipboard_image_reads += 1;
         self.clipboard_image
             .clone()
             .map(crate::ClipboardImage::from_bytes)

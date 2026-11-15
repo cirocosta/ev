@@ -391,6 +391,13 @@ impl Ui<'_> {
         self.core.clipboard.text.as_deref()
     }
 
+    /// Says that the widget `id` takes a pasted image: the driver reads the
+    /// clipboard's image at a paste shortcut only while this widget holds
+    /// the keyboard. Declare it every frame the widget is on screen.
+    pub fn accept_pasted_image(&mut self, id: Id) {
+        self.core.clipboard.accepts = Some(id);
+    }
+
     /// The clipboard's image, encoded, when the newest paste
     /// shortcut found an image and no text. It is taken once and is gone
     /// after the frame that saw the shortcut: a widget that wants it

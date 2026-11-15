@@ -58,6 +58,10 @@ pub(crate) struct Clipboard {
     /// The clipboard's image, read for a paste shortcut that found no text:
     /// kept for the frame that handles that shortcut and no longer.
     pub image: Option<ev_host::ClipboardImage>,
+    /// The widget that takes a pasted image, as the last frame declared:
+    /// the driver reads the clipboard's image only while that widget has
+    /// the keyboard.
+    pub accepts: Option<crate::Id>,
 }
 
 pub(crate) struct Core {

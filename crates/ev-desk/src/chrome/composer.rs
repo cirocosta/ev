@@ -1325,6 +1325,9 @@ pub fn show(
             };
             let field_id = ui.scoped(Id::new("field"));
             composer.field_id = Some(field_id);
+            // the clipboard's image is read at a paste only while this
+            // field has the keyboard
+            ui.accept_pasted_image(field_id);
             // the chips follow the text; their keys come before the
             // field's, which would take Enter for a send and Tab for focus
             composer.refresh_slash(view.stand);

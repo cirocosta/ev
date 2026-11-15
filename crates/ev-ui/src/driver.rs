@@ -644,9 +644,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     core.clipboard.text = host.clipboard_text();
                     // a copied image has no text: it goes to whoever asks
                     // for it in the frame (`Ui::take_pasted_image`)
+                    // and only while the widget that takes it has the keyboard:
+                    // reading costs the UI thread, and nobody else wants it
+                    let wanted =
+                        core.inter.focus.is_some() && core.inter.focus == core.clipboard.accepts;
                     core.clipboard.image = match core.clipboard.text {
-                        Some(_) => None,
-                        None => host.clipboard_image(),
+                        None if wanted => host.clipboard_image(),
+                        _ => None,
                     };
                 }
                 let routed = core.inter.key(&core.prev, &mut core.input, k);
