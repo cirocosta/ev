@@ -78,6 +78,9 @@ pub enum RowBody {
     /// The child session of a `subagent` call; the application shows the
     /// child's own feed under it.
     Child(ChildRef),
+    /// The images a user message or a tool result carries, up to 40 to a
+    /// row; the bytes are not here.
+    Attachments(AttachmentsRow),
     /// What ev showed the model of its memory.
     Memory(MemoryRow),
     /// Errors, compaction, mail, discards, interruptions.
@@ -499,6 +502,26 @@ pub struct TestCaseRow {
     pub duration_ms: Option<u64>,
     pub message: Arc<str>,
     pub location: Arc<str>,
+}
+
+/// One attachment of a message or a tool result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentRef {
+    pub name: Arc<str>,
+    /// The media type, such as `image/png`.
+    pub mime: Arc<str>,
+    pub size: u64,
+    /// Pixels, 0 when unknown.
+    pub width: u32,
+    pub height: u32,
+    /// The blob reference (the hex SHA-256 of the bytes) that the session
+    /// client's `blob(session, reference)` loads.
+    pub blob: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AttachmentsRow {
+    pub items: Arc<[AttachmentRef]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

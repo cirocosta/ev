@@ -83,6 +83,7 @@ fn shape(rows: &Tree<Row>) -> String {
             RowBody::TestFile(_) => 'f',
             RowBody::TestCase(_) => 'c',
             RowBody::Child(_) => 'C',
+            RowBody::Attachments(_) => 'F',
             RowBody::Memory(_) => 'M',
             RowBody::Note(_) => 'N',
             RowBody::TurnEnd(_) => 'E',
@@ -465,6 +466,45 @@ fn a_reset_starts_the_rows_over_once_the_replay_shows() {
     let replayed = folder.snapshot(Duration::ZERO);
     assert_eq!(shape(&replayed.rows), "TUXooAXooAAE");
     assert_eq!((replayed.seq, replayed.events), (10, 10));
+}
+
+fn local(name: &str) -> Vec<Event> {
+    let path = format!("{}/tests/fixtures/{name}.jsonl", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}"))
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a fixture line is an event"))
+        .collect()
+}
+
+/// A user message's images follow its text, and a tool result's images
+/// sit open under the call; neither loads bytes.
+#[test]
+fn attachments_follow_the_text_and_open_under_a_result() {
+    let snap = fold_at_once(&local("attachments"));
+    assert_eq!(shape(&snap.rows), "TUFXoFFAE");
+    let rows: Vec<&Row> = snap.rows.iter().collect();
+    let RowBody::Attachments(user) = &*rows[2].body else {
+        panic!("attachments")
+    };
+    assert_eq!(rows[2].depth, 1, "beside the message's text");
+    assert_eq!(user.items.len(), 2);
+    let first = &user.items[0];
+    assert_eq!(
+        (
+            &*first.name,
+            &*first.mime,
+            first.size,
+            first.width,
+            first.height
+        ),
+        ("Screenshot 1", "image/png", 20480, 640, 480)
+    );
+    assert_eq!(first.blob.len(), 64, "the blob reference to load");
+    assert_eq!(rows[3].fold, ev_live::Fold::Open, "a screenshot shows");
+    assert_eq!(rows[5].depth, 2, "under the tool's details");
+    // a message with images and no text is only its images.
+    assert!(matches!(&*rows[6].body, RowBody::Attachments(a) if a.items.len() == 1));
 }
 
 /// "When you open a session, the viewer opens every turn once. Later it

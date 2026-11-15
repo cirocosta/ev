@@ -432,6 +432,16 @@ fn body(body: &RowBody, out: &mut String) {
             }
             let _ = write!(out, "  {}  {}", c.status, c.task);
         }
+        RowBody::Attachments(a) => {
+            out.push_str("[attachments]");
+            for item in a.items.iter() {
+                let _ = write!(out, "  {} {} {}B", item.name, item.mime, item.size);
+                if item.width > 0 || item.height > 0 {
+                    let _ = write!(out, " {}x{}", item.width, item.height);
+                }
+                let _ = write!(out, " blob:{}", item.blob.get(..12).unwrap_or(&item.blob));
+            }
+        }
         RowBody::Memory(m) => memory(m, out),
         RowBody::Note(n) => {
             let _ = write!(out, "[note {:?}] {}", n.kind, escape(&n.text));

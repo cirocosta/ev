@@ -111,6 +111,7 @@ fn shape(snap: &SessionSnap) -> String {
                 RowBody::TestFile(_) => 'f',
                 RowBody::TestCase(_) => 'c',
                 RowBody::Child(_) => 'C',
+                RowBody::Attachments(_) => 'F',
                 RowBody::Memory(_) => 'M',
                 RowBody::Note(_) => 'N',
                 RowBody::TurnEnd(_) => 'E',

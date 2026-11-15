@@ -167,13 +167,20 @@ pub fn build(
     let turn = cx.turn;
     let start = out.len();
     match &turn.items[at] {
-        Item::User { seq, text, .. } => {
+        Item::User {
+            seq,
+            text,
+            attachments,
+            ..
+        } => {
             let id = RowId::of(Kind::User, *seq);
             if text.contains('\n') {
                 text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, out);
             } else if let Some(block) = blocks::plain_line(text, Role::User) {
                 out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
             }
+            // the images follow the message's text.
+            detail::attachments(attachments, 0, out);
             Built::new(id, Class::Barrier, out, start)
         }
         Item::Assistant {
@@ -526,6 +533,13 @@ fn build_tool(
                 }
             }
         }
+    }
+    // a result's images show: a screenshot is what the call is for.
+    if let Some(list) = result.and_then(|r| r.attachments.as_deref()) {
+        if !list.is_empty() {
+            open = Fold::Open;
+        }
+        detail::attachments(list, 1, out);
     }
     let fold = if out.len() == start { Fold::None } else { open };
     let duration_ms = result.map(|r| {
