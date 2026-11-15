@@ -47,6 +47,7 @@
 
 use std::sync::Arc;
 
+use ev_edit::buffer::SaveToken;
 use ev_edit::editor::{EditEnv, Editor, EditorEvent};
 use ev_edit::session::{Operation, Recovery, SaveRequest};
 use ev_ui::{Id, Ui};
@@ -228,6 +229,10 @@ pub struct Host<A: Adapter> {
     /// A save's answer closed the document and the editor queued the same
     /// close: the answer reported it, so the next `pump` skips that one.
     save_closed: bool,
+    /// What the buffer held when the reload in flight started. The editor
+    /// stays editable while it is out: an answer that finds the buffer
+    /// changed is offered, never applied over what was typed.
+    reload_from: Option<SaveToken>,
     /// The server's file after a conflict, for "Reload from disk".
     conflict: Option<Loaded>,
     line: usize,
@@ -247,6 +252,7 @@ impl<A: Adapter> Host<A> {
             claiming: None,
             retry: None,
             save_closed: false,
+            reload_from: None,
             conflict: None,
             line: 1,
         }
@@ -311,8 +317,10 @@ impl<A: Adapter> Host<A> {
         let port = self.port();
         self.load = port.ticket;
         self.conflict = None;
+        self.reload_from = None;
         if self.phase == Phase::Ready {
             self.editor.files.begin_load();
+            self.reload_from = Some(self.editor.document().save_token());
         } else {
             self.phase = Phase::Loading;
         }
@@ -369,7 +377,20 @@ impl<A: Adapter> Host<A> {
             ),
             other => other,
         };
+        let typed = self
+            .reload_from
+            .take()
+            .is_some_and(|base| base != self.editor.document().save_token());
         match result {
+            Ok(file) if typed && self.phase == Phase::Ready => {
+                // typed while it was out: the draft stays, the file read
+                // is what "Reload from disk" shows after asking
+                self.conflict = Some(file);
+                let files = &mut self.editor.files;
+                files.operation = Operation::Idle;
+                files.recovery = Recovery::Available;
+                files.notice = "The file was read again while you were typing. Your draft is kept; Reload from disk replaces it with the file.".into();
+            }
             Ok(file) => {
                 self.apply(&file);
                 self.phase = Phase::Ready;
