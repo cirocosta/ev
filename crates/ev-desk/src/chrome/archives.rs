@@ -15,7 +15,7 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::controls::text_button;
 use crate::archives::{Library, Stage, describe};
-use crate::theme::{Styles, size, slots};
+use crate::theme::{Styles, height, radius, role, size, space};
 
 /// What the reader did in the page in one frame.
 #[derive(Debug, Default)]
@@ -62,8 +62,9 @@ fn button(ui: &mut Ui, styles: &Styles, id: &str, label: &str, primary: bool) ->
     let t = ui.theme();
     let (border, raised) = (t.border, t.raised);
     let mut style = Style::row()
-        .padding(Edges::xy(12.0, 7.0))
-        .radius(7.0)
+        .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+        .padding(Edges::xy(space::S12, 0.0))
+        .radius(radius::CONTROL)
         .border(1.0, border)
         .align(Align::Center, Align::Center);
     if primary {
@@ -117,8 +118,8 @@ fn bar(ui: &mut Ui, styles: &Styles, out: &mut Out) {
     let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
     ui.container(Id::new("archives-bar"), &outer, |ui| {
         let line = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(40.0))
-            .padding(Edges::xy(24.0, 0.0))
+            .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+            .padding(Edges::xy(space::S24, 0.0))
             .align(Align::Start, Align::Center);
         ui.container(Id::new("line"), &line, |ui| {
             ui.label(Id::new("title"), "Archives", &styles.control_muted, false);
@@ -137,19 +138,18 @@ fn bar(ui: &mut Ui, styles: &Styles, out: &mut Out) {
 fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     let head = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 12.0))
-        .gap(10.0);
+        .padding(Edges::xy(space::S16, space::S12))
+        .gap(space::S8);
     let t = ui.theme();
-    let (caption, body, radius) = (t.caption, t.body, t.radius);
+    let body = t.body;
     let mut field_style = TextFieldStyle::from_theme(t);
     field_style.single_line = true;
     field_style.max_lines = 1;
-    field_style.radius = radius + 4.0;
+    field_style.radius = radius::CONTROL;
     field_style.placeholder = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+        paint: Paint::indexed(role::TEXT_3),
         ..body
     };
-    let _ = caption;
     ui.container(Id::new("archives-head"), &head, |ui| {
         ui.label(Id::new("t"), "Archived sessions", &styles.bold, false);
         if std::mem::take(&mut lib.focus) {
@@ -217,7 +217,7 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     if lib.snap.rows.is_empty() {
         let none = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(16.0, 12.0));
+            .padding(Edges::xy(space::S16, space::S12));
         ui.container(Id::new("archives-none"), &none, |ui| {
             let words = if lib.snap.total == 0 {
                 "No archived sessions yet"
@@ -229,7 +229,7 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     }
     let foot = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 12.0));
+        .padding(Edges::xy(space::S16, space::S12));
     ui.container(Id::new("archives-hint"), &foot, |ui| {
         ui.label(
             Id::new("l"),
@@ -243,8 +243,8 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
 /// The record count, or the bulk actions once any record is checked.
 fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(24.0))
-        .gap(10.0)
+        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+        .gap(space::S8)
         .align(Align::Start, Align::Center);
     let checked = lib.checked.count(lib.snap.rows.len());
     ui.container(Id::new("archives-selection"), &row, |ui| {
@@ -257,7 +257,7 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         if lib.snap.rows.is_empty() {
             return;
         }
-        let pad = Edges::xy(4.0, 2.0);
+        let pad = Edges::xy(space::S4, space::S2);
         out.select_all |= text_button(
             ui,
             Id::new("archive-select-all"),
@@ -275,7 +275,7 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                 pad,
                 true,
             );
-            let danger = tinted(&styles.control, slots::FAILED);
+            let danger = tinted(&styles.control, role::DANGER);
             out.delete |= text_button(
                 ui,
                 Id::new("archive-delete"),
@@ -297,8 +297,8 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
         if let Some(banner) = &lib.banner {
             let style = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
-                .padding(Edges::xy(24.0, 10.0))
-                .gap(4.0)
+                .padding(Edges::xy(space::S24, space::S8))
+                .gap(space::S4)
                 .fill(raised);
             ui.container(Id::new("archives-banner"), &style, |ui| {
                 let ink = if banner.failed {
@@ -315,7 +315,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     Id::new("archive-dismiss"),
                     "Dismiss",
                     &styles.control_muted,
-                    Edges::xy(0.0, 2.0),
+                    Edges::xy(0.0, space::S2),
                     true,
                 );
             });
@@ -326,16 +326,18 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
         };
         let body = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(32.0, 28.0))
-            .gap(20.0)
+            .padding(Edges::xy(space::S32, space::S24))
+            .gap(space::S24)
             .align(Align::Start, Align::Start);
         ui.scroll(Id::new("archive-detail"), &body, |ui| {
             let column = Style::column()
                 .size(Sizing::grow_between(0.0, size::MEASURE + 64.0), Sizing::FIT)
-                .gap(20.0);
+                .gap(space::S24);
             ui.container(Id::new("archive-column"), &column, |ui| {
                 let detail = &lib.texts.detail;
-                let head = Style::column().size(Sizing::GROW, Sizing::FIT).gap(10.0);
+                let head = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .gap(space::S8);
                 ui.container(Id::new("head"), &head, |ui| {
                     ui.label(Id::new("state"), &detail.state, &styles.small, false);
                     ui.label(Id::new("title"), &detail.title, &styles.bold, true);
@@ -343,13 +345,13 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     if !detail.labels.is_empty() {
                         let chips = Style::row()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .gap(6.0)
+                            .gap(space::S8)
                             .align(Align::Start, Align::Center);
                         ui.container(Id::new("labels"), &chips, |ui| {
                             for (at, label) in detail.labels.iter().enumerate() {
                                 let chip = Style::row()
-                                    .padding(Edges::xy(8.0, 3.0))
-                                    .radius(6.0)
+                                    .padding(Edges::xy(space::S8, space::S4))
+                                    .radius(radius::CONTROL)
                                     .fill(raised);
                                 ui.container(Id::new("label").with(at as u64), &chip, |ui| {
                                     ui.label(Id::new("l"), label, &styles.small, false);
@@ -360,7 +362,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                 });
                 let actions = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
-                    .gap(8.0)
+                    .gap(space::S8)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("record-actions"), &actions, |ui| {
                     out.full_record |= button(ui, styles, "archive-full-record", "Full record", false);
@@ -375,7 +377,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                 notices(ui, styles, &record);
                 summary_card(ui, styles, &record, out);
                 let toggle = Style::row()
-                    .padding(Edges::xy(0.0, 4.0))
+                    .padding(Edges::xy(0.0, space::S4))
                     .align(Align::Start, Align::Center);
                 let marker = if lib.details_open { "\u{25be}" } else { "\u{25b8}" };
                 let toggled = ui
@@ -394,10 +396,10 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                 if lib.details_open {
                     let card = Style::column()
                         .size(Sizing::GROW, Sizing::FIT)
-                        .padding(Edges::xy(16.0, 14.0))
-                        .gap(10.0)
+                        .padding(Edges::xy(space::S16, space::S12))
+                        .gap(space::S12)
                         .border(1.0, border)
-                        .radius(8.0);
+                        .radius(radius::BLOCK);
                     ui.container(Id::new("archive-details-body"), &card, |ui| {
                         if let Some(line) = record.line()
                             && !line.repo.is_empty()
@@ -430,7 +432,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
 fn nothing(ui: &mut Ui, styles: &Styles, empty: bool) {
     let column = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
-        .gap(8.0)
+        .gap(space::S8)
         .align(Align::Center, Align::Center);
     ui.container(Id::new("archives-nothing"), &column, |ui| {
         let (head, hint) = if empty {
@@ -460,9 +462,9 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
         at += 1;
         let style = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(12.0, 10.0))
+            .padding(Edges::xy(space::S12, space::S8))
             .border(1.0, border)
-            .radius(7.0);
+            .radius(radius::BLOCK);
         ui.container(Id::new("notice").with(at), &style, |ui| {
             ui.label(Id::new("l"), text, &styles.small, true);
         });
@@ -493,11 +495,11 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
     let approved = record.reviewed();
     let card = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(24.0, 22.0))
-        .gap(14.0)
+        .padding(Edges::xy(space::S24, space::S24))
+        .gap(space::S12)
         .fill(raised)
         .border(1.0, border)
-        .radius(10.0);
+        .radius(radius::BLOCK);
     ui.container(Id::new("archive-summary-card"), &card, |ui| {
         ui.label(
             Id::new("head"),
@@ -521,7 +523,7 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
         );
         let actions = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .gap(8.0)
+            .gap(space::S8)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("summary-actions"), &actions, |ui| {
             if approved {
@@ -587,12 +589,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                         .size(Sizing::Fixed(440.0), Sizing::FIT)
                         .fill(raised)
                         .border(1.0, border)
-                        .radius(12.0);
+                        .radius(radius::FLOAT);
                     ui.clickable(Id::new("panel"), Role::Group, "Delete", &panel, |ui, _| {
                         let body = Style::column()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(24.0, 20.0))
-                            .gap(10.0);
+                            .padding(Edges::xy(space::S24, space::S24))
+                            .gap(space::S8);
                         ui.container(Id::new("body"), &body, |ui| {
                             ui.label(Id::new("title"), &title, &styles.bold, true);
                             ui.label(Id::new("what"), &describe(plan), &styles.small, true);
@@ -611,12 +613,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                         // the scale
                         let tray = Style::column()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::all(8.0));
+                            .padding(Edges::all(space::S8));
                         let foot = Style::row()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(16.0, 8.0))
-                            .gap(8.0)
-                            .radius(4.0)
+                            .padding(Edges::xy(space::S16, space::S8))
+                            .gap(space::S8)
+                            .radius(radius::SMALL)
                             .fill(surface)
                             .align(Align::End, Align::Center);
                         ui.container(Id::new("tray"), &tray, |ui| {
@@ -636,11 +638,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                     "Delete permanently"
                                 };
                                 let danger = Style::row()
-                                    .padding(Edges::xy(14.0, 7.0))
-                                    .radius(7.0)
-                                    .fill(Paint::indexed(slots::FAILED))
+                                    .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+                                    .padding(Edges::xy(space::S12, 0.0))
+                                    .radius(radius::CONTROL)
+                                    .fill(Paint::indexed(role::DANGER))
                                     .align(Align::Center, Align::Center);
-                                let ink = tinted(&styles.bold, slots::ON_ACCENT);
+                                let ink = tinted(&styles.bold, role::ON_ACCENT);
                                 if running {
                                     ui.group(
                                         Id::new("archive-delete-confirm"),
