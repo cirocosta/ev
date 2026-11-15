@@ -29,7 +29,7 @@ use crate::feed::{Folds, Restore};
 use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::workbench::{
-    self, Anchor, Column, Draft, Loaded, SessionState, Tab, WorkbenchFile,
+    self, Anchor, Column, Draft, Loaded, OpenFile, SessionState, Tab, WorkbenchFile,
 };
 use crate::record::{Layout, Recorder, Records};
 
@@ -62,6 +62,8 @@ pub struct Restored {
     pub tabs: Vec<SessionKey>,
     /// The index of the active tab.
     pub active: Option<usize>,
+    /// The file tabs that were open, left to right.
+    pub files: Vec<OpenFile>,
     /// Whether activity groups start collapsed in every session.
     pub compact: Compact,
     /// When the reader last saw each session.
@@ -80,6 +82,7 @@ impl Restored {
             inspector_open: layout.inspector_open,
             tabs: Vec::new(),
             active: None,
+            files: Vec::new(),
             compact: layout.compact,
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             sessions: FxHashMap::default(),
@@ -116,6 +119,7 @@ struct Model {
     set_aside: bool,
     tabs: Vec<SessionKey>,
     active: Option<usize>,
+    files: Vec<OpenFile>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
     stop: bool,
@@ -168,6 +172,7 @@ impl Persist {
             set_aside,
             tabs: restored.tabs.clone(),
             active: restored.active,
+            files: restored.files.clone(),
             sessions: restored
                 .sessions
                 .iter()
@@ -253,6 +258,15 @@ impl Persist {
         if model.tabs != keys || model.active != active {
             model.tabs = keys;
             model.active = active;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the open file tabs. Only what changed is written.
+    pub fn files(&self, files: &[OpenFile]) {
+        let mut model = lock(&self.shared.model);
+        if model.files != files {
+            model.files = files.to_vec();
             self.touch(model);
         }
     }
@@ -425,6 +439,7 @@ fn merged(model: &Model) -> WorkbenchFile {
         .active
         .and_then(|at| model.tabs.get(at))
         .map(|key| Tab::Session(record_key(key)));
+    state.files.clone_from(&model.files);
     let bench = &mut state.workbench;
     if let Some(column) = bench.columns.first_mut() {
         {
@@ -538,6 +553,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         inspector_open: layout.inspector_open,
         tabs,
         active,
+        files: state.files.clone(),
         compact: layout.compact,
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
@@ -602,6 +618,33 @@ mod tests {
         assert_eq!(one.anchor, None);
         assert_eq!(one.expanded, Vec::<u64>::new());
         assert_eq!(one.draft, "");
+    }
+
+    #[test]
+    fn open_file_tabs_are_restored_and_keep_no_text() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let open = OpenFile {
+            session: workbench::SessionKey("alpha".into(), "s1".into()),
+            root: "/work".into(),
+            path: "src/a.rs".into(),
+            line: 12,
+            shown: true,
+            extra: std::collections::BTreeMap::new(),
+        };
+        {
+            let (persist, restored) = Persist::open(records.clone()).expect("open");
+            assert_eq!(restored.files, []);
+            persist.files(std::slice::from_ref(&open));
+            persist.flush().expect("flush");
+        }
+        let (persist, restored) = Persist::open(records.clone()).expect("reopen");
+        assert_eq!(restored.files, [open]);
+        // closing the last file tab writes none
+        persist.files(&[]);
+        persist.flush().expect("flush");
+        let (_persist, restored) = Persist::open(records).expect("again");
+        assert_eq!(restored.files, []);
     }
 
     #[test]
