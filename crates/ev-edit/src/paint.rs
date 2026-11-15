@@ -77,7 +77,7 @@ impl Editor {
         let n = self.view.vis.len();
         for i in 0..n {
             let v = self.view.vis[i];
-            let cells = self.view.cell_range(v.rows);
+            let cells = self.view.cell_range(&v);
             let stamp = self.spans.stamp(v.line);
             for idx in cells {
                 let current = self.view.lines.get(v.line).is_some_and(|e| {
@@ -98,7 +98,7 @@ impl Editor {
                 }
             }
             // only the cells near the view stay
-            let keep = self.view.cell_range(v.rows);
+            let keep = self.view.cell_range(&v);
             let e = self.view.lines.entry(&self.doc.buf, v.line);
             if e.cells.len() > 4 {
                 e.cells

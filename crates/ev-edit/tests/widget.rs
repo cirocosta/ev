@@ -1,6 +1,8 @@
 //! The editor widget through the real driver: frames, retained chunks,
 //! input, wrapping, selection geometry, the input method.
 
+#![allow(clippy::format_collect, clippy::assert_is_empty)]
+
 use ev_edit::doc::Mode;
 use ev_edit::editor::EditorEvent;
 use ev_edit::testing::Rig;
@@ -275,4 +277,33 @@ fn find_highlights_matches_and_the_footer_counts() {
         "{:?}",
         rig.editor().footer_text()
     );
+}
+
+#[test]
+fn a_preview_shows_source_and_changes_nothing() {
+    let mut rig = Rig::new("a.rs", "fn main() {}\nlet x = 1;\n", 800.0, 400.0);
+    rig.editor_mut().set_read_only(true);
+    rig.nudge();
+    let before = rig.editor().text();
+    for c in "ixdd".chars() {
+        rig.press(c);
+    }
+    rig.commit("hello");
+    rig.key(Key::char('s'), Modifiers::META);
+    rig.key(Key::char('x'), Modifiers::META);
+    assert_eq!(rig.editor().text(), before);
+    assert_eq!(rig.editor().mode(), Mode::Normal);
+    assert_eq!(rig.editor().footer_text().0, "PREVIEW");
+    assert!(!rig.editor().dirty());
+    assert!(
+        !rig.editor_mut()
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, EditorEvent::Save(_)))
+    );
+    // motions and selection work
+    rig.press('j');
+    assert_eq!(rig.editor().document().line(), 1);
+    rig.key(Key::char('a'), Modifiers::META);
+    assert_eq!(rig.editor().document().selection_ranges().len(), 1);
 }

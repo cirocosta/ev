@@ -9,6 +9,9 @@ pub mod grid;
 pub mod highlight;
 mod paint;
 pub mod palette;
+#[cfg(feature = "perf")]
+pub mod perf;
+pub mod preview;
 pub mod session;
 pub mod testing;
 mod view;
