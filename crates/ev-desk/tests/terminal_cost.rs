@@ -99,3 +99,40 @@ fn an_idle_shown_terminal_wakes_nobody() {
         );
     }
 }
+
+#[test]
+fn a_hidden_terminal_that_prints_does_not_call_the_waker() {
+    let (mut rig, source) = covered(true);
+    let first = rig.desk().terms().shown.expect("shown");
+    rig.key(Key::char('t'), Modifiers::META, code::T);
+    rig.settle("the second shell is live", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|t| t.snapshot().status.is_live() && t.focused())
+    });
+    // the shown shell has the grid's size: nothing of its own is left to
+    // arrive and wake the window
+    rig.settle("the second shell has the grid's size", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            let (cols, rows) = t.view().size_cells();
+            let size = t.snapshot().size;
+            (size.cols, size.rows) == (cols, rows)
+        })
+    });
+    // the first is hidden now
+    let hidden = rig.desk().terms().get(first).expect("tab").id().clone();
+    rig.pump();
+    let published = |rig: &mut Rig| {
+        rig.desk()
+            .terms()
+            .get(first)
+            .map(ev_desk::term_tabs::TermTab::published)
+    };
+    let before = published(&mut rig);
+    source.type_text(&hidden, "echo quiet\n");
+    wait("the hidden shell printed", || published(&mut rig) != before);
+    assert!(
+        !rig.script.wake_pending(),
+        "a publish of an unwatched slot called the waker"
+    );
+}

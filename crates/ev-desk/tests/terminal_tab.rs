@@ -92,28 +92,44 @@ fn new_terminal_starts_another_shell_and_each_keeps_its_own_screen() {
     let (mut rig, source) = rig();
     open_terminal(&mut rig);
     live(&mut rig);
-    rig.type_text("echo first");
-    rig.enter(false);
+    let first = rig.desk().terms().shown.expect("shown");
     new_terminal(&mut rig);
     live(&mut rig);
+    let second = rig.desk().terms().shown.expect("shown");
     assert_eq!((rig.desk().terms().len(), source.stats().starts), (2, 2));
-    rig.type_text("echo second");
+    // both exist: what is typed goes to the one on screen only
+    rig.type_text("echo from-second");
     rig.enter(false);
-    rig.settle("the second echo", |desk| {
+    rig.settle("the second's echo", |desk| {
         desk.terms()
-            .shown_tab()
-            .is_some_and(|t| t.snapshot().lines().any(|l| l.text.starts_with("second")))
+            .get(second)
+            .is_some_and(|t| t.snapshot().lines().any(|l| l.text == "from-second"))
     });
-    assert!(
-        !screen(&mut rig).contains("first\n"),
-        "{}",
-        screen(&mut rig)
-    );
-    // the strip lists both after the session
-    let serials: Vec<u64> = rig.desk().terms().iter().map(|t| t.serial).collect();
-    rig.desk().show_terminal(serials[0]);
-    rig.pump();
-    assert!(screen(&mut rig).lines().any(|l| l == "first"));
+    rig.desk().show_terminal(first);
+    rig.nudge();
+    live(&mut rig);
+    rig.type_text("echo from-first");
+    rig.enter(false);
+    rig.settle("the first's echo", |desk| {
+        desk.terms()
+            .get(first)
+            .is_some_and(|t| t.snapshot().lines().any(|l| l.text == "from-first"))
+    });
+    // each screen has its own text and not the other's
+    let text = |rig: &mut Rig, serial: u64| -> String {
+        rig.desk()
+            .terms()
+            .get(serial)
+            .expect("tab")
+            .snapshot()
+            .lines()
+            .map(|l| l.text.trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(!text(&mut rig, first).contains("from-second"));
+    assert!(!text(&mut rig, second).contains("from-first"));
+    assert!(text(&mut rig, second).contains("from-second"));
 }
 
 #[test]
@@ -160,7 +176,19 @@ fn a_shell_that_exits_with_a_status_closes_the_tab_and_a_signal_keeps_it() {
     assert_eq!(rig.desk().terms().len(), 1);
     assert!(screen(&mut rig).contains("kill"));
     assert!(rig.center_of("exited on a signal").is_some());
-    assert_eq!(source.stats().closes, 1, "nothing was released");
+    // nothing was released for it: a close of another terminal, answered
+    // after the signal, is the barrier behind which a release would show
+    new_terminal(&mut rig);
+    live(&mut rig);
+    rig.cmd('w', code::W);
+    rig.settle("the other close is answered", |desk| {
+        desk.terms().closing() == 0
+    });
+    assert_eq!(
+        source.stats().closes,
+        2,
+        "the exit with a status and the other terminal; none for the signal"
+    );
 }
 
 #[test]
@@ -283,8 +311,8 @@ fn only_the_terminal_on_screen_is_watched() {
             .collect()
     };
     assert_eq!(watched(&mut rig), [false, true]);
-    // a hidden shell that prints is published and wakes nobody; the
-    // window takes its snapshot when it is shown
+    // a hidden shell that prints is published without a wake (counted in
+    // terminal_cost.rs); the window takes its snapshot when it is shown
     let hidden = rig.desk().terms().get(first).expect("tab").id().clone();
     source.type_text(&hidden, "echo quiet\n");
     rig.desk().show_terminal(first);

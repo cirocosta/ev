@@ -122,6 +122,11 @@ impl SyntheticTerminals {
         self.world.lock().attach_failures.extend(failures);
     }
 
+    /// Whether the server still has terminal `id`.
+    pub fn has(&self, id: &str) -> bool {
+        self.world.lock().shells.contains_key(id)
+    }
+
     /// How many states terminal `id`'s shell has sent to its viewers: a
     /// barrier for tests of what the viewer does not publish.
     pub fn states_sent(&self, id: &str) -> usize {

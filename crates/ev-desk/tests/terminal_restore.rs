@@ -91,7 +91,15 @@ fn a_restart_attaches_the_same_shell_and_shows_what_it_retained_and_quitting_end
         // Cmd-Q
         rig.desk().shutdown();
     }
-    // the shell outlived the window
+    // the shell outlived the window. Barrier: the window's attachment is
+    // gone (its task ended); a close sent on the way out would have run
+    // by then, and would have removed the shell from the server
+    let started = std::time::Instant::now();
+    while source.stats().attached > 0 {
+        assert!(started.elapsed().as_secs() < 20, "the attachment ended");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(source.has(&id), "the server still has the shell");
     assert_eq!(source.stats().closes, 0, "quitting closes nothing");
     assert_eq!(source.stats().starts, 1);
 
