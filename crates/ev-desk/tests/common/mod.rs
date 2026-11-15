@@ -967,12 +967,36 @@ impl Rig {
         )
     }
 
+    /// Like `with_bus`, over the records kept in `dir`: what the window
+    /// remembers comes back from there, and what it remembers goes there.
+    pub fn with_records(journal: &str, dir: &std::path::Path) -> (Rig, Bus) {
+        Self::build_in(
+            journal,
+            "",
+            &[],
+            ev_desk::keys::Keys::defaults(),
+            None,
+            Some(dir),
+        )
+    }
+
     fn build(
         journal: &str,
         controller: &str,
         children: &[(&str, &str)],
         keys: ev_desk::keys::Keys,
         clock: Option<ev_desk::app::Clock>,
+    ) -> (Rig, Bus) {
+        Self::build_in(journal, controller, children, keys, clock, None)
+    }
+
+    fn build_in(
+        journal: &str,
+        controller: &str,
+        children: &[(&str, &str)],
+        keys: ev_desk::keys::Keys,
+        clock: Option<ev_desk::app::Clock>,
+        records: Option<&std::path::Path>,
     ) -> (Rig, Bus) {
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 1,
@@ -998,12 +1022,22 @@ impl Rig {
             files: Arc::clone(&fixture.files),
         };
         let mut setup = Setup::new(Arc::new(fixture));
+        if let Some(dir) = records {
+            let (persist, restored) =
+                ev_desk::persist::Persist::open(ev_desk::record::Records::new(dir)).expect("open");
+            setup.persist = Some(persist);
+            setup.restored = restored;
+        }
         setup.keys = keys;
         if let Some(clock) = clock {
             setup.clock = clock;
         }
         setup.open = vec![SessionKey::new("alpha", "fixture")];
         let mut rig = Rig::with_setup(setup, firehose);
+        if records.is_some() {
+            // what is on screen is what the records say: maybe a file
+            return (rig, bus);
+        }
         rig.settle("the journal is in view", |desk| {
             desk.feed().is_some_and(|f| {
                 matches!(f.snapshot().status, Status::Live)

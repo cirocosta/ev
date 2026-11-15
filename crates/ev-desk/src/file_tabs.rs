@@ -32,6 +32,7 @@ use ev_ui::{Align, Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answered, Host, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
+use crate::record::workbench::OpenFile;
 use crate::wiring::Mail;
 
 /// What a claim says when the hub dropped its outcome unread.
@@ -59,6 +60,11 @@ pub struct FileTab {
     page: String,
     /// The editor takes the keyboard when the tab is next declared.
     focus: bool,
+    /// The line the file opens on or was last seen on, from 1 (0: none).
+    line: u32,
+    /// Restored from the records and not shown since: nothing was asked of
+    /// the server yet. The first time it is shown it reads the file.
+    unstarted: bool,
 }
 
 impl FileTab {
@@ -200,11 +206,12 @@ impl Desk {
             .map(|tab| tab.serial);
         let serial = match found {
             Some(serial) => serial,
-            None => self.make_file_tab(session, identity, line),
+            None => self.make_file_tab(session, identity, line, true),
         };
         if line > 0
             && let Some(tab) = self.file_tabs.get_mut(serial)
         {
+            tab.line = line;
             if *tab.host.phase() == Phase::Ready {
                 tab.host
                     .editor_mut()
@@ -218,7 +225,16 @@ impl Desk {
         self.show_file(serial);
     }
 
-    fn make_file_tab(&mut self, session: &SessionKey, identity: Identity, line: u32) -> u64 {
+    /// A tab for `identity`. With `start` it reads the file now; without
+    /// (a tab restored from the records) it waits until it is shown, so a
+    /// window that opens with many remembered files asks for none.
+    fn make_file_tab(
+        &mut self,
+        session: &SessionKey,
+        identity: Identity,
+        line: u32,
+        start: bool,
+    ) -> u64 {
         self.file_tabs.serial += 1;
         let serial = self.file_tabs.serial;
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -232,7 +248,9 @@ impl Desk {
         );
         let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
         host.set_line((line as usize).max(1));
-        host.start();
+        if start {
+            host.start();
+        }
         let label = identity
             .path
             .rsplit('/')
@@ -247,10 +265,58 @@ impl Desk {
             label,
             page: String::new(),
             focus: true,
+            line,
+            unstarted: !start,
         };
         tab.describe();
         self.file_tabs.list.push(tab);
         serial
+    }
+
+    /// Opens the file tabs the records remember, in order, without asking
+    /// the server for any: a tab reads its file when it is first shown.
+    /// The one that was on screen is shown again.
+    pub(crate) fn restore_file_tabs(&mut self, files: &[OpenFile]) {
+        let mut shown = None;
+        for record in files {
+            let identity = Identity {
+                machine: Arc::from(record.session.0.as_str()),
+                root: Arc::from(record.root.as_str()),
+                path: normalized(&record.path),
+            };
+            if identity.path.is_empty() || self.file_tabs.iter().any(|t| t.identity == identity) {
+                continue;
+            }
+            let session = SessionKey::new(&record.session.0, &record.session.1);
+            let serial = self.make_file_tab(&session, identity, record.line, false);
+            if record.shown {
+                shown = Some(serial);
+            }
+        }
+        if let Some(serial) = shown {
+            self.show_file(serial);
+        }
+    }
+
+    /// The file tabs as the records keep them: no text, only which file,
+    /// from which session, where the cursor is and whether it is shown.
+    pub(crate) fn open_files(&self) -> Vec<OpenFile> {
+        self.file_tabs
+            .iter()
+            .map(|tab| OpenFile {
+                session: crate::persist::record_key(&tab.session),
+                root: tab.identity.root.to_string(),
+                path: tab.identity.path.clone(),
+                line: match tab.host.phase() {
+                    Phase::Ready => {
+                        u32::try_from(tab.host.editor().document().line() + 1).unwrap_or(0)
+                    }
+                    _ => tab.line,
+                },
+                shown: self.file_tabs.shown == Some(tab.serial),
+                extra: std::collections::BTreeMap::new(),
+            })
+            .collect()
     }
 
     /// Puts the file's tab on screen.
@@ -268,6 +334,10 @@ impl Desk {
         self.file_tabs.shown = Some(serial);
         if let Some(tab) = self.file_tabs.get_mut(serial) {
             tab.focus = true;
+            if std::mem::take(&mut tab.unstarted) {
+                tab.host.start();
+                tab.describe();
+            }
         }
         self.again = true;
     }
@@ -355,10 +425,11 @@ impl Desk {
                 continue;
             }
             self.file_tabs.list.retain(|tab| tab.serial != serial);
-            if self.file_tabs.shown == Some(serial) {
-                self.file_tabs.shown = None;
-                self.tabs_changed();
-            }
+            // the strip and the records lose the tab; what else was on
+            // screen stays there
+            let shown = self.file_tabs.shown.filter(|on| *on != serial);
+            self.tabs_changed();
+            self.file_tabs.shown = shown;
             self.again = true;
         }
     }

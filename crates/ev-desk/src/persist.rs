@@ -39,7 +39,7 @@ use crate::record::{Layout, Recorder, Records};
 /// made, as the product's does.
 const COALESCE: Duration = Duration::from_millis(10);
 
-fn record_key(key: &SessionKey) -> workbench::SessionKey {
+pub(crate) fn record_key(key: &SessionKey) -> workbench::SessionKey {
     workbench::SessionKey(key.machine.to_string(), key.id.to_string())
 }
 

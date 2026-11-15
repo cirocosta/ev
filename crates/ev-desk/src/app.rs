@@ -568,6 +568,10 @@ impl Desk {
             Launch::Local(id) => self.want(&id, true),
         }
         self.tabs_changed();
+        // after the session tabs settled: showing a file leaves them as
+        // they are
+        let files = std::mem::take(&mut self.restored.files);
+        self.restore_file_tabs(&files);
     }
 
     /// The theme for the first frame.
@@ -925,6 +929,7 @@ impl Desk {
         };
         if self.tabs_dirty {
             persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
+            persist.files(&self.open_files());
             self.tabs_dirty = false;
         }
         if let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) {
