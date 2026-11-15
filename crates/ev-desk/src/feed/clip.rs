@@ -11,8 +11,6 @@
 //! is decided in [`paint::message`](super::paint::message), the one
 //! module that knows what a row holds.
 
-use std::sync::Arc;
-
 use rustc_hash::FxHashMap;
 
 /// What a row is in a cut message.
@@ -80,6 +78,3 @@ impl Clips {
         }
     }
 }
-
-/// The shared handle a list keeps.
-pub type SharedClips = Arc<Clips>;

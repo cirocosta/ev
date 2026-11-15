@@ -514,11 +514,6 @@ impl Search {
         self.editing = false;
     }
 
-    /// Whether a query was kept (Enter) and is not being edited.
-    pub fn is_kept(&self) -> bool {
-        self.kept.is_some() && !self.editing
-    }
-
     /// `/` in the feed: edit the kept query again.
     pub fn edit(&mut self) {
         self.editing = true;
