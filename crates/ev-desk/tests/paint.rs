@@ -592,9 +592,35 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     // and a single-block message is one rounded bubble with margins
     let one = markdown("just one", Role::User);
     let single = painted_rows(&one, &bench, 780.0);
-    let q = bubble(&single[0].1);
-    assert_eq!(q.len(), 1);
-    assert!(q[0].0 > 1.0 && q[0].2 > 0.0);
+    // which hugs its one line instead of taking 0.9 of the column, with
+    // the old viewer's 8 point corners
+    let hugging: Vec<_> = single[0]
+        .1
+        .back
+        .iter()
+        .filter(|q| q.rect().h > 30.0 && q.corner_radius() > 0.0)
+        .map(|q| (q.rect().y, q.rect().w, q.corner_radius()))
+        .collect();
+    assert_eq!(hugging.len(), 1, "{hugging:?}");
+    assert!(hugging[0].0 > 1.0 && hugging[0].1 < 200.0 && (hugging[0].2 - 8.0).abs() < 0.01);
+    // and a wrapped one takes the whole reach
+    let long = markdown(&"word ".repeat(80), Role::User);
+    let wide = painted_rows(&long, &bench, 780.0);
+    let reach = 0.9 * (780.0 - 96.0);
+    assert!(
+        wide[0]
+            .1
+            .back
+            .iter()
+            .any(|q| (q.rect().w - reach).abs() < 0.5),
+        "{:?}",
+        wide[0]
+            .1
+            .back
+            .iter()
+            .map(Instance::rect)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
