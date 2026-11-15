@@ -153,16 +153,16 @@ fn row(
     inner: f32,
 ) -> bool {
     let selected = palette.selected() == Some(at);
-    let t = ui.theme();
-    let hover = t.hover;
     let mut style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(ROW_HEIGHT))
         .padding(Edges::xy(12.0, 0.0))
         .gap(12.0)
         .radius(6.0)
         .align(Align::Start, Align::Center);
+    // the row the keyboard is on: fill_2; a pointer over a row is the
+    // toolkit's fill_1
     if selected {
-        style = style.fill(hover);
+        style = style.fill(Paint::indexed(crate::theme::role::FILL_2));
     }
     let hit = TextStyle {
         paint: Paint::indexed(ev_ui::slot::ACCENT),

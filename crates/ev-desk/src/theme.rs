@@ -350,6 +350,8 @@ pub fn make_theme(shaper: &dyn Shaper, dark: bool) -> Theme {
     theme.palette = palette(dark);
     // a ring only for keyboard focus, around buttons and tabs
     theme.focus_ring = ev_ui::FocusRing::Keyboard;
+    // a list item with the keyboard is the fill_2 row
+    theme.row_focus = Paint::indexed(role::FILL_2);
     let regular = shaper.font(SANS, 400, false);
     let semibold = shaper.font(SANS, 600, false);
     theme.body = TextStyle {

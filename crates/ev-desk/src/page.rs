@@ -585,7 +585,13 @@ impl Desk {
     /// one.
     fn paint_selection(&mut self, cx: &mut PaintCx) {
         let selected = self.active_row_id();
-        if let Some(id) = selected {
+        let cursor = self.cursor_row_id();
+        // the row the keyboard is on and the one on screen are one row:
+        // it takes the stronger fill alone (fills stacked would be darker
+        // than any role), and so differs from a selected row
+        if let Some(id) = selected
+            && Some(id) != cursor
+        {
             self.paint_card(cx, id, Paint::indexed(slots::SELECTED));
         }
         let hovered = self
@@ -594,21 +600,30 @@ impl Desk {
             .hover()
             .filter(|h| h.present)
             .map(|h| h.id)
-            .filter(|id| Some(*id) != selected);
+            .filter(|id| Some(*id) != selected && Some(*id) != cursor);
         if let Some(id) = hovered {
             self.paint_card(cx, id, Paint::indexed(ev_ui::slot::HOVER));
         }
     }
 
-    /// The card of the row the keyboard is on.
+    /// The id of the row the keyboard is on.
+    fn cursor_row_id(&mut self) -> Option<u64> {
+        let at = self.sidebar.cursor()?;
+        self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r))
+    }
+
+    /// The card of the row the keyboard is on: `fill_2`, and `fill_3` when
+    /// it is also the row on screen. No ring.
     fn paint_cursor(&mut self, cx: &mut PaintCx) {
-        let Some(at) = self.sidebar.cursor() else {
+        let Some(id) = self.cursor_row_id() else {
             return;
         };
-        let Some(id) = self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r)) else {
-            return;
+        let slot = if self.active_row_id() == Some(id) {
+            crate::theme::role::FILL_3
+        } else {
+            slots::SELECTED
         };
-        self.paint_card(cx, id, Paint::indexed(slots::SELECTED));
+        self.paint_card(cx, id, Paint::indexed(slot));
     }
 
     /// A card of `paint` behind the row `id`, when it is in view: 12 points
