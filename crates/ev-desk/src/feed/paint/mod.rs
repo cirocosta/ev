@@ -374,18 +374,56 @@ impl<'a, 'b> Canvas<'a, 'b> {
     /// the bottom only where the block starts or ends: where it
     /// continues into the next row the edge is square.
     pub fn block_bg(&mut self, rect: Rect, slot: u8, radius: f32, top: bool, bottom: bool) {
+        for instance in Self::block_quads(rect, slot, radius, (top, bottom)) {
+            self.cx.builder.back(instance);
+        }
+    }
+
+    /// Where the background of a block that is placed later goes: under
+    /// everything added from now on, the text's match backgrounds too.
+    pub fn mark(&self) -> usize {
+        self.cx.builder.back_len()
+    }
+
+    /// [`Canvas::block_bg`] under what was added since `mark`.
+    pub fn block_bg_under(
+        &mut self,
+        mark: usize,
+        rect: Rect,
+        slot: u8,
+        radius: f32,
+        edges: (bool, bool),
+    ) {
+        let quads = Self::block_quads(rect, slot, radius, edges);
+        self.cx.builder.back_at(mark, quads);
+    }
+
+    fn block_quads(
+        rect: Rect,
+        slot: u8,
+        radius: f32,
+        (top, bottom): (bool, bool),
+    ) -> Vec<Instance> {
+        let quad = |rect: Rect, radius: f32| {
+            let instance = Instance::quad(rect, Paint::indexed(slot));
+            if radius > 0.0 {
+                instance.radius(radius)
+            } else {
+                instance
+            }
+        };
         let r = radius.min(rect.h / 2.0);
         match (top, bottom) {
-            (true, true) => self.quad(rect, slot, radius),
-            (false, false) => self.quad(rect, slot, 0.0),
-            (true, false) => {
-                self.quad(rect, slot, radius);
-                self.quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), slot, 0.0);
-            }
-            (false, true) => {
-                self.quad(rect, slot, radius);
-                self.quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), slot, 0.0);
-            }
+            (true, true) => vec![quad(rect, radius)],
+            (false, false) => vec![quad(rect, 0.0)],
+            (true, false) => vec![
+                quad(rect, radius),
+                quad(Rect::new(rect.x, rect.y + r, rect.w, rect.h - r), 0.0),
+            ],
+            (false, true) => vec![
+                quad(rect, radius),
+                quad(Rect::new(rect.x, rect.y, rect.w, rect.h - r), 0.0),
+            ],
         }
     }
 

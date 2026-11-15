@@ -500,6 +500,7 @@ pub fn control(row: &FeedRow) -> Option<String> {
 /// Paints one block; returns the row's height.
 pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let st = c.st;
+    let mark = c.mark();
     let bubble = b.role == Role::User;
     let (first, last) = (!c.row.prev_user(), c.row.next() != Next::User);
     let (margin_top, margin_bottom) = if bubble {
@@ -597,7 +598,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             _ => reach,
         };
         let rect = Rect::new(c.left, top_edge, width, bottom - top_edge);
-        c.block_bg(rect, slots::BUBBLE, BUBBLE_RADIUS, first, last);
+        c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
     }
     c.flush();
     bottom + margin_bottom
@@ -668,6 +669,7 @@ fn heading(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut
 
 fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut Body) -> f32 {
     let st = c.st;
+    let mark = c.mark();
     let first = first_line <= 1;
     let last = c.row.next() != Next::CodeMore;
     let tinted = !body.bubble;
@@ -690,7 +692,7 @@ fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut 
         // the box fits its longest line, up to the column
         let w = (placed.lines.size.w + 2.0 * CODE_PAD_X).min(body.w);
         let rect = Rect::new(body.x, body.y + top_margin, w, box_h);
-        c.block_bg(rect, slots::CODE_BG, 8.0, first, last);
+        c.block_bg_under(mark, rect, slots::CODE_BG, 8.0, (first, last));
     }
     top_margin + box_h + if last && tinted { GAP } else { 0.0 }
 }
