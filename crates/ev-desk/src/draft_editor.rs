@@ -44,6 +44,10 @@ const DIVIDER: f32 = 7.0;
 /// (`144c5067:crates/ev-view-ui/src/editor.rs:280`).
 pub const COMPOSING: &str = "Finish text composition before opening the draft editor.";
 
+/// What the window says when a tab with unsaved draft text is closed.
+pub const CLOSE_BLOCKED: &str =
+    "Save or explicitly discard the draft editor's text before closing this tab";
+
 /// A composer's open draft editor.
 pub struct Draft {
     /// The editor and its load and save state.
@@ -162,6 +166,28 @@ impl Desk {
             composer.focus();
         }
         true
+    }
+
+    /// The first session tab whose draft editor holds what a quit would
+    /// lose.
+    pub(crate) fn first_blocking_draft(&self) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.data.composer.draft.as_ref().is_some_and(Draft::blocks))
+    }
+
+    /// Brings the tab at `at` forward with its draft editor and the
+    /// keyboard in it.
+    pub(crate) fn show_blocking_draft(&mut self, at: usize) {
+        self.activate_tab(at);
+        if let Some(draft) = self
+            .tabs
+            .get_mut(at)
+            .and_then(|tab| tab.data.composer.draft.as_mut())
+        {
+            draft.focus = true;
+        }
+        self.again = true;
     }
 
     /// An answer of a draft editor's adapter reached the UI thread.

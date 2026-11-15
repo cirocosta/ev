@@ -208,6 +208,19 @@ impl Desk {
     /// Closes the tab at `index`; the follow stays warm in the hub for a
     /// reopen.
     pub fn close_tab(&mut self, index: usize) {
+        // a draft editor with unsaved text goes with its tab: refuse, and
+        // show it, as a quit does
+        if self.tabs.get(index).is_some_and(|tab| {
+            tab.data
+                .composer
+                .draft
+                .as_ref()
+                .is_some_and(crate::draft_editor::Draft::blocks)
+        }) {
+            self.show_blocking_draft(index);
+            self.notify(crate::draft_editor::CLOSE_BLOCKED.to_owned());
+            return;
+        }
         if let Some(mut tab) = self.tabs.close(index) {
             self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
@@ -521,12 +534,19 @@ impl Desk {
     /// the first such file and says why. A quit and the window's close
     /// button ask the same question.
     pub(crate) fn quit_blocked(&mut self) -> bool {
-        let Some(serial) = self.file_tabs.first_blocking() else {
-            return false;
-        };
-        self.show_file(serial);
-        self.notify(QUIT_BLOCKED.to_owned());
-        true
+        if let Some(serial) = self.file_tabs.first_blocking() {
+            self.show_file(serial);
+            self.notify(QUIT_BLOCKED.to_owned());
+            return true;
+        }
+        // the same rule for a draft editor: it holds the reader's text
+        // until it is saved back to the box or discarded
+        if let Some(at) = self.first_blocking_draft() {
+            self.show_blocking_draft(at);
+            self.notify(QUIT_BLOCKED.to_owned());
+            return true;
+        }
+        false
     }
 
     /// Writes the records and releases the instance: before the process
