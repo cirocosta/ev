@@ -41,7 +41,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         slots::FAINT,
     );
     let ink = if head.running {
-        slot::ACCENT
+        slot::TEXT_DIM
     } else if head.failed > 0 {
         slots::FAILED
     } else {

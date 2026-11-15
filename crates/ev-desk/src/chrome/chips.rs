@@ -66,7 +66,7 @@ pub fn show(
         tint(ev_ui::slot::TEXT),
         tint(slots::FAINT),
         tint(slots::FAILED),
-        tint(ev_ui::slot::ACCENT),
+        tint(ev_ui::slot::TEXT_DIM),
     );
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)

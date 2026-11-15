@@ -63,11 +63,11 @@ fn icon_of(name: &str) -> Icon {
     }
 }
 
-/// A call's icon and its ink: faint once it ran, the accent while it runs
-/// (the old viewer's spinner), the failure color when it failed.
+/// A call's icon and its ink: faint once it ran, the second ink while it runs
+/// (the old viewer's spinner; running has no hue), the failure color when it failed.
 pub fn mark(name: &str, state: ToolState) -> (Icon, u8) {
     match state {
-        ToolState::Running => (Icon::Loader, slot::ACCENT),
+        ToolState::Running => (Icon::Loader, slot::TEXT_DIM),
         ToolState::Failed | ToolState::Interrupted => (icon_of(name), slots::FAILED),
         ToolState::Background | ToolState::Done | ToolState::Skipped => {
             (icon_of(name), slots::FAINT)
@@ -222,7 +222,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     c.rule_bottom = bottom;
     let y = top + (LINE - LABEL) / 2.0;
     let (glyph, color) = match &*child.status {
-        "running" => ("\u{25CF}", slots::RUNNING),
+        "running" => ("\u{25CF}", slot::TEXT_DIM),
         "done" | "completed" => ("\u{2713}", slots::FAINT),
         "failed" | "error" => ("\u{2715}", slots::FAILED),
         "interrupted" | "cancelled" => ("\u{25A0}", slots::WAITING),
@@ -258,4 +258,19 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     at += c.label(&task, tint(st.muted, slot::TEXT_DIM), at, y) + 12.0;
     c.label(&status, st.faint, at, y);
     top + LINE + bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_running_call_has_no_hue_and_a_finished_one_keeps_its_own() {
+        assert_eq!(
+            mark("bash", ToolState::Running),
+            (Icon::Loader, slot::TEXT_DIM)
+        );
+        assert_eq!(mark("bash", ToolState::Failed).1, slots::FAILED);
+        assert_eq!(mark("bash", ToolState::Done).1, slots::FAINT);
+    }
 }

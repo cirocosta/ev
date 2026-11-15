@@ -44,7 +44,7 @@ pub fn snapshot_dot(snap: &SessionSnap) -> u8 {
     } else if matches!(snap.status, Status::Lost(_) | Status::Missing) {
         slots::FAILED
     } else if snap.running {
-        slots::RUNNING
+        ev_ui::slot::TEXT_DIM
     } else {
         slots::IDLE
     }

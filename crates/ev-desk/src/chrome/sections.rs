@@ -439,7 +439,7 @@ pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
             ("Jev is checking", slots::FAINT, true, false)
         }
         ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING => {
-            ("Working", slot::ACCENT, true, false)
+            ("Working", slot::TEXT_DIM, true, false)
         }
         ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
         ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
@@ -1210,7 +1210,7 @@ fn plan_body(
     for (at, step) in plan.steps.iter().enumerate() {
         let (icon, mark, text) = match step.status.as_str() {
             ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.faint13),
-            ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::ACCENT, look.text),
+            ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::TEXT_DIM, look.text),
             _ => (Icon::Circle, slots::FAINT, look.muted),
         };
         let row = Style::row()
@@ -1561,6 +1561,13 @@ mod tests {
     use super::*;
 
     use ev_live::summary::CallAt;
+
+    #[test]
+    fn a_goal_that_is_working_is_not_colored_and_a_verified_one_is_green() {
+        let working = stand(ev_protocol::GOAL_WORKING, true);
+        assert_eq!(working.1, slot::TEXT_DIM);
+        assert_eq!(stand(ev_protocol::GOAL_VERIFIED, false).1, slots::RUNNING);
+    }
 
     fn wanted(row: u64) -> Wanted {
         Wanted {

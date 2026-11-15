@@ -312,7 +312,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     for step in &plan.steps {
         let (glyph, color) = match step.status {
             StepStatus::Done => ("\u{2713}", slots::RUNNING),
-            StepStatus::InProgress => ("\u{25D0}", slots::WAITING),
+            StepStatus::InProgress => ("\u{25D0}", slot::TEXT_DIM),
             StepStatus::Pending => ("\u{25CB}", slots::FAINT),
         };
         let line = crate::feed::paint::lined(tint(st.body, color), st.body.line_height);

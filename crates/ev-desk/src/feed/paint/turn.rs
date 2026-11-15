@@ -72,7 +72,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     right -= c.label_right("Prompt", st.faint, right, text) + GAP;
     let prompt_edge = right;
     let state = match head.state {
-        TurnState::Running => Some(("running", slot::ACCENT)),
+        TurnState::Running => Some(("running", slot::TEXT_DIM)),
         TurnState::Failed => Some(("failed", slots::FAILED)),
         TurnState::Interrupted => Some(("interrupted", slot::TEXT_DIM)),
         TurnState::Done => None,

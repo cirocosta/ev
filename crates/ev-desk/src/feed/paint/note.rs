@@ -182,7 +182,7 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     }
     let mut at = x + 16.0;
     if t.state == ThinkingState::Live {
-        c.label("\u{25CF}", tint(st.small, slots::RUNNING), at, 5.0);
+        c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 5.0);
         at += 15.0;
     }
     at += c.label(&t.label, tint(st.muted, slot::TEXT_DIM), at, 5.0) + 8.0;
