@@ -20,6 +20,7 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
+pub mod general;
 pub mod shortcuts;
 
 use crate::settings::Tab;
@@ -137,12 +138,31 @@ pub fn column(ui: &mut Ui, id: &'static str, gap: f32, body: impl FnOnce(&mut Ui
     });
 }
 
+/// The parts of a tab besides its title: a banner under it, the content
+/// that scrolls, and a footer that stays.
+pub struct Parts<T, B, F> {
+    /// Under the description, outside the scroll.
+    pub top: T,
+    /// The content.
+    pub body: B,
+    /// The footer, above the window's bottom edge.
+    pub footer: F,
+}
+
+/// Nothing: a tab with no banner or no footer.
+pub fn nothing(_: &mut Ui) {}
+
 /// The page: the navigation and, beside it, the title of `tab`, its
-/// description and `body`, which scrolls. Reports what the reader did in
-/// the navigation.
-pub fn frame(ui: &mut Ui, styles: &Styles, tab: Tab, body: impl FnOnce(&mut Ui)) -> Out {
+/// description and the tab's parts. Reports what the reader did in the
+/// navigation.
+pub fn frame<T, B, F>(ui: &mut Ui, styles: &Styles, tab: Tab, parts: Parts<T, B, F>) -> Out
+where
+    T: FnOnce(&mut Ui),
+    B: FnOnce(&mut Ui),
+    F: FnOnce(&mut Ui),
+{
     let mut out = Out::default();
-    let background = ui.theme().background;
+    let (background, border) = (ui.theme().background, ui.theme().border);
     let page = Style::row().grow().fill(background);
     ui.container(Id::new("settings-page"), &page, |ui| {
         navigation(ui, styles, tab, &mut out);
@@ -168,14 +188,58 @@ pub fn frame(ui: &mut Ui, styles: &Styles, tab: Tab, body: impl FnOnce(&mut Ui))
                     true,
                 );
             });
-            ui.spacer(Sizing::GROW, Sizing::Fixed(32.0));
+            ui.spacer(Sizing::GROW, Sizing::Fixed(24.0));
+            column(ui, "settings-top", 0.0, parts.top);
             let scroll = Style::column().size(Sizing::GROW, Sizing::GROW);
             ui.scroll(Id::new("settings-scroll").with(tab as u64), &scroll, |ui| {
-                column(ui, "settings-body", 16.0, body);
+                column(ui, "settings-body", 16.0, parts.body);
+                ui.spacer(Sizing::GROW, Sizing::Fixed(32.0));
             });
+            let hairline = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(1.0))
+                .fill(border);
+            ui.container(Id::new("footer-line"), &hairline, |_| {});
+            column(ui, "settings-foot", 0.0, parts.footer);
         });
     });
     out
+}
+
+/// A button of the page's footer and its forms: 30 points tall; one that
+/// cannot be used is only text.
+pub fn action(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: Id,
+    label: &str,
+    enabled: bool,
+    filled: bool,
+) -> bool {
+    let border = ui.theme().border;
+    let mut style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(30.0))
+        .padding(Edges::xy(14.0, 0.0))
+        .radius(8.0)
+        .border(1.0, border)
+        .align(Align::Center, Align::Center);
+    if filled {
+        style = style.fill(Paint::indexed(slots::SELECTED));
+    }
+    let text = sized(styles.body, 13.0, None);
+    if !enabled {
+        let faint = TextStyle {
+            paint: Paint::indexed(slots::FAINT),
+            ..text
+        };
+        ui.container(id, &style, |ui| {
+            ui.label(Id::new("l"), label, &faint, false);
+        });
+        return false;
+    }
+    ui.clickable(id, Role::Button, label, &style, |ui, _| {
+        ui.label(Id::new("l"), label, &text, false);
+    })
+    .clicked()
 }
 
 /// A line of muted words.

@@ -8,7 +8,7 @@ use ev_host::KeyEvent;
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::settings::{self, shortcuts as view};
+use crate::chrome::settings::{self, general, shortcuts as view};
 use crate::keys::Keys;
 use crate::settings::shortcuts::{self, Recording};
 use crate::settings::{Answer, Tab};
@@ -48,6 +48,11 @@ impl Desk {
         Some((&rec.shown, rec.error.as_deref()))
     }
 
+    /// Whether the General tab holds edits the file does not.
+    pub fn settings_dirty(&self) -> bool {
+        self.settings.general.dirty
+    }
+
     /// The answers of reads and writes the page has taken, applied or
     /// dropped as stale. A reader that waits for an answer it expects to
     /// change nothing waits for this to move.
@@ -68,43 +73,150 @@ impl Desk {
         let tab = self.settings.tab;
         let state = &mut self.settings;
         let styles = &self.styles;
-        let mut keys_out = None;
-        let out = settings::frame(ui, styles, tab, |ui| match tab {
-            Tab::General => settings::note(ui, styles, "status", &state.status),
-            Tab::Shortcuts => {
-                let tab = &mut state.shortcuts;
-                tab.refresh();
-                let (editable, busy) = (tab.editable(), tab.busy);
-                let facts = view::Facts {
-                    table: &tab.table,
-                    visible: &tab.visible,
-                    recording: tab.recording.as_ref(),
-                    error: tab.error.as_deref(),
-                    busy,
-                    editable,
-                };
-                keys_out = Some(view::body(ui, styles, &facts, &mut tab.search));
-            }
-            Tab::Providers | Tab::Defaults => {
-                settings::note(ui, styles, "unbuilt", "This tab is not built yet.");
-            }
-        });
+        let facts = general::Facts {
+            editable: state.editable(),
+            busy: state.busy,
+            status: if !state.status.is_empty() {
+                &state.status
+            } else if state.general.dirty {
+                "Unsaved changes"
+            } else {
+                "Preferences for this viewer"
+            },
+            confirming: state.general.confirming,
+            dirty: state.general.dirty,
+            conflict: state.general.conflict,
+        };
+        let (mut general_out, mut footer_out, mut keys_out) =
+            (general::Out::default(), general::Out::default(), None);
+        let mut banner = (false, false);
+        let shows_general = tab == Tab::General;
+        let out = settings::frame(
+            ui,
+            styles,
+            tab,
+            settings::Parts {
+                top: |ui: &mut Ui| {
+                    if shows_general && facts.confirming {
+                        banner = general::banner(ui, styles, facts.busy);
+                    }
+                },
+                body: |ui: &mut Ui| match tab {
+                    Tab::General => {
+                        if state.snapshot.is_none() {
+                            settings::note(ui, styles, "status", facts.status);
+                        }
+                        general_out = general::body(ui, styles, &facts, &mut state.general);
+                    }
+                    Tab::Shortcuts => {
+                        let tab = &mut state.shortcuts;
+                        tab.refresh();
+                        let (editable, busy) = (tab.editable(), tab.busy);
+                        let facts = view::Facts {
+                            table: &tab.table,
+                            visible: &tab.visible,
+                            recording: tab.recording.as_ref(),
+                            error: tab.error.as_deref(),
+                            busy,
+                            editable,
+                        };
+                        keys_out = Some(view::body(ui, styles, &facts, &mut tab.search));
+                    }
+                    Tab::Providers | Tab::Defaults => {
+                        settings::note(ui, styles, "unbuilt", "This tab is not built yet.");
+                    }
+                },
+                footer: |ui: &mut Ui| {
+                    if shows_general {
+                        general::footer(ui, styles, &facts, &mut footer_out);
+                    }
+                },
+            },
+        );
         if let Some(tab) = out.tab {
             self.set_settings_tab(tab);
         }
         if let Some(out) = keys_out {
             self.shortcuts_out(&out);
         }
+        general_out.reload = footer_out.reload;
+        general_out.save = footer_out.save;
+        general_out.keep = banner.0;
+        general_out.discard = banner.1;
+        self.general_out(&general_out);
         if out.back {
-            self.close_settings();
+            self.request_close_settings();
         }
     }
 
-    /// Reads the settings file again, off the UI thread.
-    pub(crate) fn load_settings(&mut self) {
-        let Some((ticket, path)) = self.settings.begin_load() else {
+    /// What the reader did in the General tab.
+    fn general_out(&mut self, out: &general::Out) {
+        if *out == general::Out::default() {
             return;
-        };
+        }
+        // what the click changed shows in the next frame
+        self.again = true;
+        let state = &mut self.settings;
+        if out.sounds && state.editable() {
+            state.general.sounds_off = !state.general.sounds_off;
+        }
+        if out.dictation && state.editable() {
+            state.general.dictation_on = !state.general.dictation_on;
+        }
+        if out.toggle_workers {
+            state.general.workers_open = !state.general.workers_open;
+        }
+        if out.add && state.editable() {
+            state.general.add_worker();
+        }
+        if let Some(at) = out.remove.filter(|_| state.editable()) {
+            state.general.remove_worker(at);
+        }
+        let saved = state.snapshot.as_ref().map(|s| &s.form);
+        state.general.recompute(saved);
+        if out.reload {
+            self.reload_settings();
+        }
+        if out.save {
+            self.save_settings();
+        }
+        if out.keep {
+            self.settings.general.confirming = false;
+        }
+        if out.discard && !self.settings.busy {
+            self.discard_settings();
+            self.close_settings();
+        }
+        if out.escaped {
+            self.settings_escape();
+        }
+    }
+
+    /// Puts every edit of the page back as the files say.
+    fn discard_settings(&mut self) {
+        let state = &mut self.settings;
+        if let Some(snapshot) = &state.snapshot {
+            state.general.reset(&snapshot.form);
+        }
+        state.general.confirming = false;
+    }
+
+    /// Reload: reads the settings file again once the reader confirmed
+    /// that their edits go.
+    fn reload_settings(&mut self) {
+        if let Some((ticket, path)) = self.settings.begin_reload() {
+            self.read_settings(ticket, path);
+        }
+    }
+
+    /// Reads the settings file, off the UI thread.
+    pub(crate) fn load_settings(&mut self) {
+        if let Some((ticket, path)) = self.settings.begin_load() {
+            self.read_settings(ticket, path);
+        }
+    }
+
+    fn read_settings(&mut self, ticket: u64, path: std::path::PathBuf) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let spawned = std::thread::Builder::new()
             .name("settings-read".into())
@@ -115,6 +227,24 @@ impl Desk {
         if spawned.is_err() {
             self.settings
                 .loaded(ticket, Err("Cannot start a read".into()));
+        }
+    }
+
+    /// Writes the edits of the General tab, off the UI thread.
+    fn save_settings(&mut self) {
+        let Some((ticket, snapshot, form)) = self.settings.begin_save() else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let spawned = std::thread::Builder::new()
+            .name("settings-write".into())
+            .spawn(move || {
+                let answer = crate::settings::store::save(&snapshot, &form);
+                inbox.push(Mail::Settings(Answer::Saved(ticket, answer)), &waker);
+            });
+        if spawned.is_err() {
+            self.settings
+                .saved(ticket, Err("Cannot start a write".into()));
         }
     }
 
@@ -164,6 +294,7 @@ impl Desk {
     pub(crate) fn settings_answer(&mut self, answer: Answer, ui: &mut Ui) {
         match answer {
             Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
+            Answer::Saved(ticket, result) => self.settings.saved(ticket, result),
             Answer::Shortcuts(ticket, saved, result) => {
                 if let Some(keymap) = self.settings.shortcuts_done(ticket, saved, result) {
                     self.use_keymap(keymap, ui);
@@ -254,7 +385,19 @@ impl Desk {
     /// page shows: it is the key to bind, not a command to run. A hidden
     /// page never takes keys.
     pub(crate) fn settings_takes_key(&mut self, key: &KeyEvent) -> bool {
-        if !self.settings_open || self.settings.shortcuts.recording.is_none() {
+        if !self.settings_open {
+            return false;
+        }
+        // Cmd-S saves the General tab, as it did
+        if self.settings.tab == Tab::General
+            && key.state == ev_host::KeyState::Down
+            && key.modifiers.meta()
+            && matches!(key.key, ev_host::Key::Char { base: 's', .. })
+        {
+            self.save_settings();
+            return true;
+        }
+        if self.settings.shortcuts.recording.is_none() {
             return false;
         }
         let Some(chord) = Keys::chord_of(key) else {
@@ -281,9 +424,26 @@ impl Desk {
         rec.candidate = Some(chord);
     }
 
-    /// Escape on the page: it ends a recording, else closes the page.
+    /// Escape on the page: it answers the question about unsaved edits
+    /// with "Keep editing", else asks to close.
     pub(crate) fn settings_escape(&mut self) {
-        self.close_settings();
+        if self.settings.general.confirming {
+            self.settings.general.confirming = false;
+            self.again = true;
+        } else {
+            self.request_close_settings();
+        }
+    }
+
+    /// Closes the page, or asks what to do with the edits that would be
+    /// lost: "Keep editing" or "Discard and close".
+    pub(crate) fn request_close_settings(&mut self) {
+        if self.settings.blocks_close() {
+            self.settings.general.confirming = true;
+            self.again = true;
+        } else {
+            self.close_settings();
+        }
     }
 
     /// Puts the page away: what showed under it shows again.

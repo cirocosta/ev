@@ -13,6 +13,7 @@
 //! the defaults; a malformed one is an error on the page, and the page
 //! never writes the defaults over it.
 
+pub mod general;
 pub mod shortcuts;
 pub mod store;
 
@@ -82,6 +83,9 @@ impl Tab {
 pub enum Answer {
     /// The settings file was read.
     Loaded(u64, Result<Snapshot, String>),
+    /// The settings file was written: the snapshot of what was written, or
+    /// why it was not.
+    Saved(u64, Result<Snapshot, String>),
     /// The shortcuts file was read (`false`) or written (`true`).
     Shortcuts(u64, bool, Result<shortcuts::Snap, String>),
 }
@@ -97,6 +101,8 @@ pub struct State {
     pub snapshot: Option<Snapshot>,
     /// Why there is no snapshot, or what the last action said.
     pub status: String,
+    /// The General tab's edits.
+    pub general: general::General,
     /// The Shortcuts tab.
     pub shortcuts: shortcuts::Shortcuts,
     /// A read or write of the settings file is out.
@@ -116,6 +122,7 @@ impl State {
             tab: Tab::General,
             snapshot: None,
             status: String::new(),
+            general: general::General::default(),
             shortcuts: shortcuts::Shortcuts::default(),
             busy: false,
             asked: false,
@@ -153,14 +160,77 @@ impl State {
             return;
         }
         self.busy = false;
+        self.finish(result, false);
+    }
+
+    /// Applies the answer of a write. A stale one is dropped. A write
+    /// that failed keeps the edit on screen and says why.
+    pub fn saved(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+        self.consumed += 1;
+        if ticket != self.ticket {
+            return;
+        }
+        self.busy = false;
+        self.finish(result, true);
+    }
+
+    fn finish(&mut self, result: Result<Snapshot, String>, saving: bool) {
         match result {
             Ok(snapshot) => {
+                self.general.reset(&snapshot.form);
                 self.snapshot = Some(snapshot);
                 self.status.clear();
+                self.general.conflict = false;
+                self.general.reload_confirm = false;
             }
-            // what was on screen stays: a failed read changes nothing
-            Err(error) => self.status = error,
+            Err(error) => {
+                // what was on screen stays: a failed read changes nothing,
+                // and a failed write leaves the edit to try again
+                self.general.conflict = saving && error.contains("changed on disk");
+                self.status = error;
+            }
         }
+    }
+
+    /// Whether the General tab can be edited: nothing is out, the page is
+    /// not asking about closing, and the file was read well.
+    pub fn editable(&self) -> bool {
+        !self.busy && !self.general.confirming && self.snapshot.is_some()
+    }
+
+    /// Whether closing would lose something: a write is out or an edit
+    /// was not saved.
+    pub fn blocks_close(&self) -> bool {
+        self.busy || self.general.dirty
+    }
+
+    /// Starts a write of the edits: the ticket the answer must carry, the
+    /// file as it was read and the form to write. `None` when nothing
+    /// changed, a read or write is out, or there is no file to write over.
+    pub fn begin_save(&mut self) -> Option<(u64, Snapshot, store::Form)> {
+        if self.busy || !self.general.dirty {
+            return None;
+        }
+        let snapshot = self.snapshot.clone()?;
+        let form = self.general.form(&snapshot.form);
+        self.busy = true;
+        self.ticket += 1;
+        Some((self.ticket, snapshot, form))
+    }
+
+    /// Reload: a read, once the reader confirmed discarding their edits.
+    /// Says so when it waits for the second click.
+    pub fn begin_reload(&mut self) -> Option<(u64, PathBuf)> {
+        if self.busy {
+            return None;
+        }
+        if self.general.dirty && !self.general.reload_confirm {
+            self.general.reload_confirm = true;
+            self.status =
+                "Reload discards local settings edits. Click Reload again to confirm.".into();
+            return None;
+        }
+        self.begin_load()
     }
 
     /// Starts a read of the shortcuts file: the ticket the answer must
