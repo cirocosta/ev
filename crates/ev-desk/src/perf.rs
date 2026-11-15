@@ -1070,6 +1070,14 @@ fn draft_editor(bench: &mut dyn Bench) -> &mut ev_edit::editor::Editor {
         .editor_mut()
 }
 
+/// One wheel step over the editor, through the window's event path (the
+/// draft takes the lower half of the window, above the box).
+fn wheel(bench: &mut dyn Bench, dy: f32) {
+    let scroll =
+        ev_host::Scroll::new((0.0, dy), ev_host::ScrollUnit::Pixels).with_position((700.0, 450.0));
+    bench.send(Event::Scroll(scroll));
+}
+
 fn key_event(key: ev_host::Key) -> Event {
     Event::Key(ev_host::KeyEvent::new(ev_host::KeyState::Down, key))
 }
@@ -1121,17 +1129,19 @@ fn draft_scroll_10k(run: &mut Run) {
         draft_world(bench);
         // build the region the samples cross, then come back
         for _ in 0..SAMPLES + 20 {
-            draft_editor(bench).scroll_by(3.0);
-            bench.nudge();
+            wheel(bench, -3.0);
             bench.frame();
         }
-        draft_editor(bench).scroll_by(-3.0 * (SAMPLES + 20) as f32);
-        bench.nudge();
+        let walked = draft_editor(bench).visible_lines().start;
+        assert!(walked > 0, "the wheel events reached the editor");
+        for _ in 0..SAMPLES + 20 {
+            wheel(bench, 3.0);
+            bench.frame();
+        }
         bench.settle(&mut |_| true);
         let mut sums = Sums::default();
         for _ in 0..SAMPLES {
-            draft_editor(bench).scroll_by(3.0);
-            bench.nudge();
+            wheel(bench, -3.0);
             bench.sample(run, &mut sums);
         }
         finish(bench, run, &sums);
