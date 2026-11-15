@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use common::{Rig, calm};
+use common::{Rig, calm, journal, more_turns};
 use ev_desk::feed::model::rows_read_here;
 use ev_live::Status;
 use ev_ui::surface::Anchor;
@@ -79,19 +79,36 @@ fn catching_up_costs_the_ui_thread_the_same_for_ten_times_the_rows() {
     );
 }
 
-/// A world with one tab shown, scrolled into its history, a second tab
-/// shown meanwhile, and the first session's live stream run until it
-/// added more rows than the UI thread takes in one frame.
-fn moved_on_while_hidden() -> (Rig, u64, f32) {
-    let params = ev_live::Params {
-        replay_events: 2_000,
-        events_per_sec: 20_000.0,
-        ..calm()
-    };
-    let mut rig = Rig::new_paused(params, 2);
-    rig.ready();
+/// Turns `range` of a session whose answers have 30 paragraphs each:
+/// about 30 rows a turn.
+fn turns(range: std::ops::Range<usize>) -> Vec<(String, String)> {
+    range
+        .map(|n| {
+            let answer: Vec<String> = (0..30)
+                .map(|p| format!("Answer {n}, paragraph {p}."))
+                .collect();
+            (format!("Question {n}"), answer.join("\n\n"))
+        })
+        .collect()
+}
+
+fn refs(turns: &[(String, String)]) -> Vec<(&str, &str)> {
+    turns
+        .iter()
+        .map(|(q, a)| (q.as_str(), a.as_str()))
+        .collect()
+}
+
+/// A session's tab, scrolled into its history and then covered (the
+/// settings page), while the session gains more rows than the UI thread
+/// takes in one frame: the turns are appended to the journal, so nothing
+/// runs on a clock. Returns the rig, the bus, the reader's row and its
+/// top before the tab was covered.
+fn moved_on_while_hidden() -> (Rig, common::Bus, u64, f32) {
+    let first = turns(0..40);
+    let (mut rig, bus) = Rig::with_bus(&journal(&refs(&first)));
     let shown = rig.desk().feed().map_or(0, |f| f.snapshot().rows.len());
-    assert!(shown > 200, "{shown} rows");
+    assert!(shown > 600, "{shown} rows");
     // the reader scrolls to a row in the middle of the history
     let id = rig
         .desk()
@@ -112,42 +129,28 @@ fn moved_on_while_hidden() -> (Rig, u64, f32) {
         .feed()
         .and_then(|f| f.view().surface().row_top(id))
         .expect("the row is laid out");
-    rig.desk().activate_tab(1);
+    // covered: the tab only glances at its snapshot
+    rig.desk().set_settings_open(true);
     rig.nudge();
-    rig.firehose.resume_live();
-    let first = rig
-        .desk()
-        .tabs()
-        .iter()
-        .next()
-        .expect("a tab")
-        .data
-        .slot()
-        .load()
-        .rows
-        .len();
-    rig.settle("the hidden session moved on", |desk| {
-        desk.tabs()
+    let more = turns(40..120);
+    bus.append(&more_turns(40, &refs(&more)));
+    rig.settle("the covered session moved on", |desk| {
+        let rows = desk
+            .tabs()
             .iter()
             .next()
-            .expect("a tab")
-            .data
-            .slot()
-            .load()
-            .rows
-            .len()
-            > first + 2 * ev_desk::feed::view::CATCH_UP_ROWS
+            .map_or(0, |t| t.data.slot().load().rows.len());
+        rows > shown + 2 * ev_desk::feed::view::CATCH_UP_ROWS
     });
-    rig.firehose.pause_live();
-    (rig, id, top)
+    (rig, bus, id, top)
 }
 
 #[test]
 fn the_reading_position_holds_when_a_tab_catches_up() {
-    let (mut rig, id, top) = moved_on_while_hidden();
-    rig.desk().activate_tab(0);
+    let (mut rig, _bus, id, top) = moved_on_while_hidden();
+    rig.desk().set_settings_open(false);
     rig.nudge();
-    rig.settle("the first tab caught up", caught_up);
+    rig.settle("the tab caught up", caught_up);
     let feed = rig.desk().feed().expect("a tab");
     assert_eq!(
         feed.view().surface().anchor(),
@@ -159,14 +162,15 @@ fn the_reading_position_holds_when_a_tab_catches_up() {
 
 #[test]
 fn a_fold_made_while_the_worker_builds_is_kept() {
-    let (mut rig, id, _) = moved_on_while_hidden();
-    rig.desk().activate_tab(0);
-    // one frame: it hands the missed rows to a worker and shows the rows
-    // it has, whatever the worker does meanwhile
+    let (mut rig, _bus, id, _) = moved_on_while_hidden();
+    // the build waits at the gate until the reader has folded
+    let gate = rig.desk().feed().expect("a tab").catch_gate();
+    gate.hold();
+    rig.desk().set_settings_open(false);
     rig.nudge();
     assert!(
-        rig.desk().feed().is_some_and(|f| f.catching() || f.stale()),
-        "the rows are not taken in the frame of the switch"
+        rig.desk().feed().is_some_and(|f| f.catching()),
+        "the missed rows went to a worker"
     );
     // the reader opens or closes the first row near theirs that folds
     let feed = rig.desk().feed().expect("a tab");
@@ -180,8 +184,11 @@ fn a_fold_made_while_the_worker_builds_is_kept() {
         .expect("a row that folds");
     let key = feed.row(index).expect("the row").id.0;
     feed.toggle(index);
+    gate.release();
     rig.nudge();
-    rig.settle("the first tab caught up", caught_up);
+    rig.settle("the tab caught up", caught_up);
+    // the first build was dropped and another started from the new folds
+    assert_eq!(gate.started(), 2, "the outdated build was built again");
     let feed = rig.desk().feed().expect("a tab");
     let now = feed
         .view()
