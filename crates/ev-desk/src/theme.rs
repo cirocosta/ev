@@ -860,4 +860,20 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_editor_sits_on_the_window_tone_with_an_unfilled_gutter() {
+        use ev_edit::palette::slot as edit;
+        for dark in [false, true] {
+            let p = palette(dark);
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            assert_eq!(at(edit::BODY), at(role::BG), "body dark={dark}");
+            assert_eq!(at(edit::GUTTER_BG), at(role::BG), "gutter dark={dark}");
+            assert_eq!(at(edit::GUTTER_TEXT), at(role::TEXT_3), "line numbers");
+            assert_eq!(at(edit::GIT_MODIFIED), at(role::BLUE), "modified");
+            // a warm selection: the accent at a low alpha, not the cool blue
+            let (sel, accent) = (at(edit::SELECTION), at(role::ACCENT));
+            assert_eq!((sel.r, sel.g, sel.b), (accent.r, accent.g, accent.b));
+        }
+    }
 }

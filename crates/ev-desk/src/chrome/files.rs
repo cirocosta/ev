@@ -93,7 +93,7 @@ pub struct Out {
 /// The badge of a git status and its palette slot.
 fn badge(status: &str) -> Option<(&'static str, u8)> {
     match status {
-        "M" => Some(("M", slot::ACCENT)),
+        "M" => Some(("M", slots::LINK)),
         "A" => Some(("A", slots::RUNNING)),
         "?" => Some(("?", slots::RUNNING)),
         "D" => Some(("D", slots::FAILED)),
@@ -467,11 +467,8 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -
         .align(Align::Start, Align::Center);
     let id = Id::new("row").with(at as u64);
     let git = badge(row.git);
-    let name_ink = match git {
-        Some((_, paint)) => paint,
-        None => slot::TEXT_DIM,
-    };
-    let text = ink(&look.small, name_ink);
+    // only the status letter is colored, never the name
+    let text = ink(&look.small, slot::TEXT_DIM);
     let draw = |ui: &mut Ui, marks: &mut Vec<Mark>| {
         match &row.kind {
             Kind::Folder { open } => {
