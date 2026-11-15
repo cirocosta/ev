@@ -117,3 +117,21 @@ impl fmt::Display for ProviderError {
 }
 
 impl std::error::Error for ProviderError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_never_reaches_a_debug_line() {
+        let request = ProviderRequest::Auth {
+            revision: "r1".into(),
+            id: "router".into(),
+            source: AuthSource::Key,
+            key: "fake-secret-value".into(),
+        };
+        let line = format!("{request:?} {:?}", request.clone());
+        assert!(!line.contains("fake-secret"), "{line}");
+        assert!(line.contains("<key>"));
+    }
+}

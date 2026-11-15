@@ -126,6 +126,9 @@ pub(super) struct Store {
     /// A key write is refused with this message; `{key}` in it stands for
     /// the key, as a server that echoes what it was given would say it.
     pub(super) refuse_keys: Option<String>,
+    /// Answers wait while this is set: the server has acted, and the
+    /// caller has not heard yet.
+    pub(super) hold: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn conflict() -> ProviderError {

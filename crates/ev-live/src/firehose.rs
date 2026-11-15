@@ -226,6 +226,16 @@ impl Firehose {
         self.shared.providers.lock().refuse_keys = message.map(str::to_owned);
     }
 
+    /// Holds the answers of provider calls while `on`: the server acts at
+    /// once, and the caller hears when this is turned off.
+    pub fn hold_provider_answers(&self, on: bool) {
+        self.shared
+            .providers
+            .lock()
+            .hold
+            .store(on, Ordering::Release);
+    }
+
     /// Resumes live events.
     pub fn resume_live(&self) {
         self.shared.paused.store(false, Ordering::Release);
@@ -307,8 +317,16 @@ impl Source for Firehose {
         request: crate::providers::ProviderRequest,
     ) -> BoxFuture<'static, Result<crate::providers::Providers, crate::providers::ProviderError>>
     {
-        let answer = self.shared.providers.lock().ask(&machine, request);
-        Box::pin(async move { answer })
+        let (answer, hold) = {
+            let mut store = self.shared.providers.lock();
+            (store.ask(&machine, request), store.hold.clone())
+        };
+        Box::pin(async move {
+            while hold.load(Ordering::Acquire) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            answer
+        })
     }
 
     fn watch(
