@@ -149,7 +149,7 @@ fn a_file_the_server_does_not_serve_as_text_is_typed() {
 }
 
 #[test]
-fn a_lost_connection_is_uncertain_and_the_save_is_sent_once() {
+fn a_lost_connection_is_uncertain() {
     let (server, hub, key) = rig();
     server.set_file("s1", "a.txt", "one\n", "v1");
     read(&hub, &key, "a.txt").expect("known machine");
@@ -159,6 +159,24 @@ fn a_lost_connection_is_uncertain_and_the_save_is_sent_once() {
     assert!(server.seen_where("PUT", "/v1/sessions/s1/file").is_empty());
     server.set_down(false);
     assert_eq!(server.file("s1", "a.txt").unwrap().0, "one\n");
+    hub.shutdown();
+}
+
+#[test]
+fn a_put_that_is_read_and_then_cut_is_uncertain_and_never_sent_again() {
+    let (server, hub, key) = rig();
+    server.set_file("s1", "a.txt", "one\n", "v1");
+    read(&hub, &key, "a.txt").expect("known machine");
+    // the server reads the PUT and closes the connection: unlike a server
+    // that is down, a retry would be seen
+    server.set_drop_puts(true);
+    let error = save(&hub, &key, "a.txt", "two\n", "v1").unwrap_err();
+    assert!(matches!(error, SaveError::Uncertain(_)), "{error:?}");
+    assert_eq!(
+        server.seen_where("PUT", "/v1/sessions/s1/file").len(),
+        1,
+        "the client sent the save once"
+    );
     hub.shutdown();
 }
 

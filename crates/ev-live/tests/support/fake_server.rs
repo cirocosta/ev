@@ -112,6 +112,7 @@ struct State {
     etag: u64,
     down: bool,
     hang: bool,
+    drop_puts: bool,
     delay: Duration,
     ping_every: Option<Duration>,
     sessions: HashMap<String, Journal>,
@@ -178,6 +179,7 @@ impl FakeServer {
                 etag: 1,
                 down: false,
                 hang: false,
+                drop_puts: false,
                 delay: Duration::ZERO,
                 ping_every: None,
                 sessions: HashMap::new(),
@@ -332,6 +334,12 @@ impl FakeServer {
     /// not answer.
     pub fn set_down(&self, down: bool) {
         self.with(|s| s.down = down);
+    }
+
+    /// Reads every PUT and closes the connection without answering it: a
+    /// write that may have happened, as a cut connection leaves it.
+    pub fn set_drop_puts(&self, drop: bool) {
+        self.with(|s| s.drop_puts = drop);
     }
 
     /// Accepts connections and never answers.
@@ -614,7 +622,7 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
     let Ok(request) = read_request(&mut stream).await else {
         return;
     };
-    let (delay, hang) = {
+    let (delay, hang, drop_put) = {
         let mut state = shared.state.lock();
         let seen = Seen {
             method: request.method.clone(),
@@ -635,8 +643,15 @@ async fn connection(shared: Arc<Shared>, mut stream: UnixStream) {
             chunked: request.headers.contains_key("transfer-encoding"),
         };
         state.seen.push(seen);
-        (state.delay, state.hang)
+        (
+            state.delay,
+            state.hang,
+            state.drop_puts && request.method == "PUT",
+        )
     };
+    if drop_put {
+        return;
+    }
     if hang {
         // never answers; the client's close ends it.
         shared.hung.fetch_add(1, Ordering::SeqCst);
