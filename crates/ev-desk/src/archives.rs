@@ -9,9 +9,10 @@
 //! ten thousand, prepares nothing again. While the page is closed there
 //! is no `Library`, and the hub's task for it waits and holds nothing.
 //!
-//! Checked records are a set of keys, or every shown record but a set of
-//! keys (Select all), so Select all costs the same for any list. A
-//! search clears the checks: only what is shown may be deleted in bulk.
+//! Checked records are a set of keys: Select all takes the keys of the
+//! snapshot it was pressed on, so a record that arrives later is never
+//! checked by it, and a snapshot that drops a record drops its check.
+//! A search clears the checks: only what is shown may be deleted in bulk.
 
 use std::sync::Arc;
 
@@ -40,26 +41,23 @@ const TOP: f32 = space::S8;
 const TITLE_LINE: f32 = 20.0;
 const LINES: f32 = space::S2;
 
-/// Which records are checked for a bulk action.
+/// Which records are checked for a bulk action: the keys the reader
+/// checked, and for Select all the keys of the snapshot it was pressed
+/// on. Records that arrive later are not in it, and a record that
+/// leaves the listing is dropped (`Library::apply`).
 #[derive(Clone, Debug, Default)]
 pub struct Checked {
-    /// `set` holds the unchecked records: Select all was pressed.
-    inverted: bool,
     set: FxHashSet<SessionKey>,
 }
 
 impl Checked {
     pub fn contains(&self, key: &SessionKey) -> bool {
-        self.inverted != self.set.contains(key)
+        self.set.contains(key)
     }
 
-    /// How many of `shown` records are checked.
-    pub fn count(&self, shown: usize) -> usize {
-        if self.inverted {
-            shown.saturating_sub(self.set.len())
-        } else {
-            self.set.len()
-        }
+    /// How many records are checked.
+    pub fn count(&self) -> usize {
+        self.set.len()
     }
 
     pub fn toggle(&mut self, key: &SessionKey) {
@@ -70,31 +68,28 @@ impl Checked {
 
     /// Checks `key` whatever it was.
     pub fn check(&mut self, key: &SessionKey) {
-        if self.inverted {
-            self.set.remove(key);
-        } else {
-            self.set.insert(key.clone());
-        }
+        self.set.insert(key.clone());
     }
 
-    pub fn all(&mut self) {
-        self.inverted = true;
-        self.set.clear();
+    /// Checks every record of `rows`.
+    pub fn all(&mut self, rows: &[ArchiveRecord]) {
+        self.set.extend(rows.iter().map(|r| r.summary.key.clone()));
     }
 
     pub fn clear(&mut self) {
-        self.inverted = false;
         self.set.clear();
+    }
+
+    /// Keeps the records `snap` lists.
+    pub fn retain(&mut self, snap: &ArchiveSnap) {
+        if !self.set.is_empty() {
+            self.set.retain(|key| snap.position(key).is_some());
+        }
     }
 
     /// What a deletion of the checked records is asked as.
     pub fn selection(&self) -> ev_live::Selection {
-        let keys: Vec<SessionKey> = self.set.iter().cloned().collect();
-        if self.inverted {
-            ev_live::Selection::Shown { except: keys }
-        } else {
-            ev_live::Selection::Keys(keys)
-        }
+        ev_live::Selection::Keys(self.set.iter().cloned().collect())
     }
 }
 
@@ -463,6 +458,7 @@ impl Library {
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
         // a record that left the list is not selected or checked any more
+        self.checked.retain(&self.snap);
         if self.selected_record().is_none() {
             self.selected = self.snap.rows.first().map(|r| r.summary.key.clone());
         }
@@ -511,7 +507,7 @@ impl Library {
     pub fn texts(&mut self) {
         use std::fmt::Write as _;
         let shown = self.snap.rows.len();
-        let checked = self.checked.count(shown);
+        let checked = self.checked.count();
         let print = (shown, checked, self.snap.total);
         if self.texts.counted != Some(print) {
             self.texts.counted = Some(print);

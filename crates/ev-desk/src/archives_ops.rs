@@ -149,9 +149,7 @@ impl Desk {
 
     /// How many records are checked.
     pub fn archive_checked(&self) -> usize {
-        self.archives
-            .as_ref()
-            .map_or(0, |a| a.checked.count(a.snap.rows.len()))
+        self.archives.as_ref().map_or(0, |a| a.checked.count())
     }
 
     /// The snapshot generations the page has taken, to wait on.
@@ -345,7 +343,8 @@ impl Desk {
             self.again = true;
         }
         if out.select_all || out.select_all_key {
-            page.checked.all();
+            let rows = std::sync::Arc::clone(&page.snap.rows);
+            page.checked.all(&rows);
             self.again = true;
         }
         if out.clear {
@@ -416,7 +415,7 @@ impl Desk {
             if !matches!(deletion.stage, Stage::Running(_)) {
                 page.deletion = None;
             }
-        } else if page.checked.count(page.snap.rows.len()) > 0 {
+        } else if page.checked.count() > 0 {
             page.checked.clear();
         } else {
             self.close_archives();

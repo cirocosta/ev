@@ -246,7 +246,7 @@ fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
         .gap(space::S8)
         .align(Align::Start, Align::Center);
-    let checked = lib.checked.count(lib.snap.rows.len());
+    let checked = lib.checked.count();
     ui.container(Id::new("archives-selection"), &row, |ui| {
         let ink = if checked > 0 {
             &styles.control
