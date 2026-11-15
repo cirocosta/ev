@@ -224,10 +224,12 @@ fn cmd_p_lists_the_workspace_files_asked_for_folder_by_folder_and_opens_one() {
     rig.type_text("main");
     assert_eq!(labels(&mut rig), ["main.rs"]);
     press(&mut rig, Key::Enter);
-    assert_eq!(
-        rig.desk().notice(),
-        Some("Cannot open src/main.rs: file tabs are not built yet")
-    );
+    // the palette's file row opens the file in a tab, as the tree does
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "src/main.rs");
+    assert_eq!(rig.desk().file_tabs().len(), 1);
+    assert!(rig.desk().file_tabs().shown.is_some());
+    assert_eq!(rig.desk().notice(), None);
 }
 
 #[test]

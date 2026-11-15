@@ -98,15 +98,15 @@ fn span_of(spans: &[(usize, Option<LinkTarget>)], pick: impl Fn(&LinkTarget) -> 
 }
 
 #[test]
-fn a_file_link_opens_the_file_action_which_says_file_tabs_are_not_built() {
-    let mut rig = Rig::with_journal(&journal(0));
+fn a_file_link_opens_the_file_in_a_tab() {
+    let (mut rig, bus) = Rig::with_bus(&journal(0));
     let (index, spans) = linked(&mut rig);
     let span = span_of(&spans, |t| matches!(t, LinkTarget::File { .. }));
     click_span(&mut rig, index, span);
-    assert_eq!(
-        rig.desk().notice(),
-        Some("Cannot open x.go:2: file tabs are not built yet")
-    );
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    assert_eq!(bus.file_calls()[0].0, "x.go");
+    assert_eq!(rig.desk().file_tabs().len(), 1);
+    assert_eq!(rig.desk().notice(), None);
     assert_eq!(rig.opened(), Vec::<String>::new(), "no URL opened");
 }
 
@@ -211,8 +211,7 @@ fn only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file() {
         "javascript:, file: and ev: are never handed to the system"
     );
     // the bare path is the file action, with its line
-    assert_eq!(
-        notices.last().cloned().flatten().as_deref(),
-        Some("Cannot open docs/guide.md:3: file tabs are not built yet")
-    );
+    assert_eq!(notices.last().cloned().flatten(), None);
+    let tab = rig.desk().file_tabs().shown_tab().expect("a file tab");
+    assert_eq!(tab.identity.path, "docs/guide.md");
 }

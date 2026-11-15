@@ -214,6 +214,8 @@ impl Desk {
     /// remember the tabs, show the new header.
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
+        // a session tab is on screen from here on, unless the caller shows a file
+        self.file_tabs.shown = None;
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
@@ -247,7 +249,9 @@ impl Desk {
             Action::Quit => self.quit(),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => {
-                if let Some(at) = self.tabs.active() {
+                if let Some(serial) = self.file_tabs.shown {
+                    self.close_file(serial);
+                } else if let Some(at) = self.tabs.active() {
                     self.close_tab(at);
                 }
             }
@@ -577,6 +581,9 @@ impl Desk {
                     self.again = true;
                 }
                 Mail::Noticed(ask, answer) => self.noticed(&ask, &answer),
+                Mail::Document(serial, ticket, answer) => {
+                    self.document_answer(serial, ticket, answer);
+                }
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

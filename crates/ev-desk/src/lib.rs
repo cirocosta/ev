@@ -22,6 +22,7 @@ pub mod entry;
 pub mod feed;
 mod feed_ops;
 pub mod file_doc;
+pub mod file_tabs;
 mod files_ops;
 mod history;
 pub mod icons;

@@ -6,6 +6,8 @@
 //! (see `feed::hit`); the row is looked up in the snapshot the view shows,
 //! so a region's id holds no strings.
 
+use std::sync::Arc;
+
 use ev_live::row::model::LinkTarget;
 use ev_live::{Command as Cmd, RowBody, SessionKey};
 use ev_ui::{Click, Ui};
@@ -148,16 +150,22 @@ impl Desk {
         }
     }
 
-    /// Opens a file of the session's workspace at `line` (0: no line).
-    /// File tabs do not exist yet, so this is the one place that will:
-    /// for now it says so in the status bar.
+    /// Opens a file of the active session's workspace at `line` (0: no
+    /// line) in a file tab, or shows the tab it is in.
     pub fn open_file(&mut self, path: &str, line: u32) {
-        let at = if line > 0 {
-            format!("{path}:{line}")
-        } else {
-            path.to_owned()
+        let Some(tab) = self.tabs.active_tab() else {
+            self.notify(format!("Cannot open {path}: no session is open"));
+            return;
         };
-        self.notify(format!("Cannot open {at}: file tabs are not built yet"));
+        let session = tab.key.clone();
+        let cwd = Arc::clone(&tab.data.snapshot().facts.cwd);
+        // a path inside the workspace is named by its place in it
+        let relative = path
+            .strip_prefix(&*cwd)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|_| !cwd.is_empty())
+            .unwrap_or(path);
+        self.open_workspace_file(&session, relative, line);
     }
 
     /// Shows `text` in the status bar for a few seconds.

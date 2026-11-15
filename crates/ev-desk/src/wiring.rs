@@ -126,6 +126,9 @@ pub enum Mail {
     Status(Asked, String, Result<Arc<ev_live::DirectoryStatus>, String>),
     /// A server's answer to a request of the notification inbox.
     Noticed(crate::inbox::Ask, crate::inbox::Answer),
+    /// What a file tab's adapter answered: the tab's serial, the
+    /// request's ticket and the answer.
+    Document(u64, u64, crate::document::Answer),
 }
 
 /// Mail for the UI thread, from any thread.

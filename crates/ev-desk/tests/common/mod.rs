@@ -486,7 +486,24 @@ pub struct Fixture {
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     /// The folder listings asked for, each waiting for `Bus::answer_dir`.
     pub dirs: Dirs,
+    /// The file reads and saves asked for, each waiting for
+    /// `Bus::answer_read` or `Bus::answer_save`.
+    pub files: Files,
 }
+
+/// One file request the source received.
+pub struct FileAsk {
+    /// The path of the file in the workspace.
+    pub path: String,
+    /// For a save: the text and the version it named.
+    pub save: Option<(String, String)>,
+    read:
+        Option<tokio::sync::oneshot::Sender<Result<ev_live::FileContent, ev_live::FileReadError>>>,
+    saved: Option<tokio::sync::oneshot::Sender<Result<ev_live::FileContent, ev_live::SaveError>>>,
+}
+
+/// File requests asked for and not answered, in the order they arrived.
+pub type Files = Arc<std::sync::Mutex<Vec<FileAsk>>>;
 
 /// Folder listings asked for and not answered: the path, and where to
 /// answer.
@@ -513,6 +530,7 @@ impl Fixture {
             children: std::collections::HashMap::new(),
             facts: Arc::default(),
             dirs: Arc::default(),
+            files: Arc::default(),
         }
     }
 }
@@ -634,6 +652,44 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    /// A read waits until the test answers it.
+    fn read_file(
+        &self,
+        _session: SessionKey,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::FileReadError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.files.lock().expect("files").push(FileAsk {
+            path,
+            save: None,
+            read: Some(tx),
+            saved: None,
+        });
+        Box::pin(async move {
+            rx.await
+                .unwrap_or_else(|_| Err(ev_live::RequestError::new("nobody answered").into()))
+        })
+    }
+
+    /// A save waits until the test answers it.
+    fn save_file(
+        &self,
+        _session: SessionKey,
+        file: ev_live::FileContent,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::FileContent, ev_live::SaveError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.files.lock().expect("files").push(FileAsk {
+            path: file.path.clone(),
+            save: Some((file.content, file.version)),
+            read: None,
+            saved: Some(tx),
+        });
+        Box::pin(async move {
+            rx.await
+                .unwrap_or_else(|_| Err(ev_live::RequestError::new("nobody answered").into()))
+        })
+    }
+
     fn blob(
         &self,
         _session: SessionKey,
@@ -701,9 +757,49 @@ pub struct Bus {
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
+    pub files: Files,
 }
 
 impl Bus {
+    /// The file requests received so far, in order: `(path, save)`.
+    pub fn file_calls(&self) -> Vec<(String, Option<(String, String)>)> {
+        let files = self.files.lock().expect("files");
+        files
+            .iter()
+            .map(|ask| (ask.path.clone(), ask.save.clone()))
+            .collect()
+    }
+
+    /// Answers the `n`th file request, a read, with the text and version
+    /// of the file, or why there is none.
+    pub fn answer_read(&self, n: usize, answer: Result<(&str, &str), ev_live::FileReadError>) {
+        let mut files = self.files.lock().expect("files");
+        let ask = &mut files[n];
+        let tx = ask.read.take().expect("a read, answered once");
+        let path = ask.path.clone();
+        let _ = tx.send(answer.map(|(text, version)| ev_live::FileContent {
+            path,
+            content: text.to_owned(),
+            version: version.to_owned(),
+            git_head: None,
+        }));
+    }
+
+    /// Answers the `n`th file request, a save: the new version, or why not.
+    pub fn answer_save(&self, n: usize, answer: Result<&str, ev_live::SaveError>) {
+        let mut files = self.files.lock().expect("files");
+        let ask = &mut files[n];
+        let tx = ask.saved.take().expect("a save, answered once");
+        let text = ask.save.clone().map(|(text, _)| text).unwrap_or_default();
+        let path = ask.path.clone();
+        let _ = tx.send(answer.map(|version| ev_live::FileContent {
+            path,
+            content: text,
+            version: version.to_owned(),
+            git_head: None,
+        }));
+    }
+
     /// The folders asked for so far, in order.
     pub fn dir_calls(&self) -> Vec<String> {
         let dirs = self.dirs.lock().expect("dirs");
@@ -899,6 +995,7 @@ impl Rig {
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),
             dirs: Arc::clone(&fixture.dirs),
+            files: Arc::clone(&fixture.files),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.keys = keys;

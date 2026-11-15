@@ -19,6 +19,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::controls::{IconButton, icon_button};
 use crate::feed::FeedTab;
+use crate::file_tabs::FileTabs;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
 use crate::theme::{Styles, size, slots};
@@ -30,6 +31,10 @@ pub enum TabAction {
     Activate(usize),
     /// Close the tab at this index.
     Close(usize),
+    /// Show the file tab with this serial.
+    ActivateFile(u64),
+    /// Close the file tab with this serial.
+    CloseFile(u64),
     /// Show or hide the sidebar.
     ToggleSidebar,
 }
@@ -40,11 +45,12 @@ pub fn shows_strip(tabs: usize) -> bool {
     tabs > 1
 }
 
-/// Declares the strip.
+/// Declares the strip: the session tabs, then the file tabs.
 pub fn tab_bar(
     ui: &mut Ui,
     styles: &Styles,
     tabs: &Tabs<FeedTab>,
+    files: &FileTabs,
     marks: &mut Vec<Mark>,
     out: &mut Vec<TabAction>,
 ) {
@@ -55,72 +61,114 @@ pub fn tab_bar(
         .padding(Edges::xy(8.0, 0.0))
         .gap(4.0)
         .align(Align::Start, Align::Center);
-    let active = tabs.active();
+    // a file on screen is the selected tab, not the session under it
+    let active = tabs.active().filter(|_| files.shown.is_none());
     ui.container(Id::new("tabs"), &bar, |ui| {
         for (index, tab) in tabs.iter().enumerate() {
-            let selected = active == Some(index);
-            let style = Style::column()
-                .size(Sizing::Fixed(size::TAB), Sizing::Fixed(size::TABS))
-                .radius(0.0);
-            let id = Id::new("tab").with(tab.serial);
-            let dot = tab.data.dot();
-            let r = ui.clickable(id, Role::Tab, tab.data.label(), &style, |ui, response| {
-                let row = Style::row()
-                    .size(Sizing::GROW, Sizing::GROW)
-                    .padding(Edges::xy(8.0, 0.0))
-                    .gap(4.0)
-                    .align(Align::Start, Align::Center);
-                ui.container(Id::new("row"), &row, |ui| {
-                    if dot != slots::IDLE {
-                        let mark = Style::row()
-                            .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
-                            .fill(Paint::indexed(dot))
-                            .radius(3.5);
-                        ui.container(Id::new("dot"), &mark, |_| {});
-                    }
-                    let text = if selected {
-                        styles.control
-                    } else {
-                        styles.control_muted
-                    };
-                    let title = Style::row()
-                        .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("title-box"), &title, |ui| {
-                        ui.label_truncated(Id::new("title"), tab.data.label(), &text);
-                    });
-                    let close = IconButton {
-                        size: (20.0, 20.0),
-                        icon: 12.0,
-                        radius: 4.0,
-                        on: false,
-                        enabled: true,
-                    };
-                    if response.hovered() {
-                        if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
-                            out.push(TabAction::Close(index));
-                        }
-                    } else {
-                        ui.spacer(Sizing::Fixed(20.0), Sizing::Fixed(20.0));
-                    }
-                });
-                // the line under the selected tab
-                let line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
-                let line = if selected {
-                    line.fill(Paint::indexed(ev_ui::slot::TEXT_DIM))
+            let one = One {
+                id: Id::new("tab").with(tab.serial),
+                label: tab.data.label(),
+                dot: tab.data.dot(),
+                selected: active == Some(index),
+                activate: TabAction::Activate(index),
+                close: TabAction::Close(index),
+            };
+            one_tab(ui, styles, marks, out, &one);
+        }
+        for tab in files.iter() {
+            let one = One {
+                id: Id::new("file-tab").with(tab.serial),
+                label: &tab.label,
+                dot: if tab.dirty() {
+                    slots::WAITING
                 } else {
-                    line
-                };
-                ui.container(Id::new("line"), &line, |_| {});
-            });
-            if r.clicked() && !out.contains(&TabAction::Close(index)) {
-                out.push(TabAction::Activate(index));
-            }
-            if r.middle_clicked() {
-                out.push(TabAction::Close(index));
-            }
+                    slots::IDLE
+                },
+                selected: files.shown == Some(tab.serial),
+                activate: TabAction::ActivateFile(tab.serial),
+                close: TabAction::CloseFile(tab.serial),
+            };
+            one_tab(ui, styles, marks, out, &one);
         }
     });
+}
+
+/// What one tab of the strip shows and reports.
+struct One<'a> {
+    id: Id,
+    label: &'a str,
+    dot: u8,
+    selected: bool,
+    activate: TabAction,
+    close: TabAction,
+}
+
+fn one_tab(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    out: &mut Vec<TabAction>,
+    tab: &One,
+) {
+    let style = Style::column()
+        .size(Sizing::Fixed(size::TAB), Sizing::Fixed(size::TABS))
+        .radius(0.0);
+    let (selected, dot) = (tab.selected, tab.dot);
+    let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::GROW)
+            .padding(Edges::xy(8.0, 0.0))
+            .gap(4.0)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("row"), &row, |ui| {
+            if dot != slots::IDLE {
+                let mark = Style::row()
+                    .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
+                    .fill(Paint::indexed(dot))
+                    .radius(3.5);
+                ui.container(Id::new("dot"), &mark, |_| {});
+            }
+            let text = if selected {
+                styles.control
+            } else {
+                styles.control_muted
+            };
+            let title = Style::row()
+                .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("title-box"), &title, |ui| {
+                ui.label_truncated(Id::new("title"), tab.label, &text);
+            });
+            let close = IconButton {
+                size: (20.0, 20.0),
+                icon: 12.0,
+                radius: 4.0,
+                on: false,
+                enabled: true,
+            };
+            if response.hovered() {
+                if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
+                    out.push(tab.close);
+                }
+            } else {
+                ui.spacer(Sizing::Fixed(20.0), Sizing::Fixed(20.0));
+            }
+        });
+        // the line under the selected tab
+        let line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
+        let line = if selected {
+            line.fill(Paint::indexed(ev_ui::slot::TEXT_DIM))
+        } else {
+            line
+        };
+        ui.container(Id::new("line"), &line, |_| {});
+    });
+    if r.clicked() && !out.contains(&tab.close) {
+        out.push(tab.activate);
+    }
+    if r.middle_clicked() {
+        out.push(tab.close);
+    }
 }
 
 #[cfg(test)]

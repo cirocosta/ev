@@ -26,8 +26,7 @@ impl Desk {
             self.list_folder(key, &path);
         }
         if let Some(path) = out.files.file.take() {
-            // the file editor is not built yet: nothing opens
-            self.notify(format!("Cannot open {path}: file tabs are not built yet"));
+            self.open_workspace_file(key, &path, 0);
         }
     }
 

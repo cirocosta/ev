@@ -1,0 +1,373 @@
+//! File tabs: a workspace file open in an `ev-edit` editor, beside the
+//! session tabs.
+//!
+//! A file tab is not a session tab: it has no follow, no feed and no
+//! composer, so a frame that shows a session pays nothing for it. The
+//! session tabs stay in [`Tabs`](crate::tabs::Tabs); the file tabs are
+//! listed after them in the strip, and at most one of all of them is on
+//! screen. Which one is [`FileTabs::shown`]: a file's serial, or none when
+//! a session tab is.
+//!
+//! One tab per file: the identity is the machine, the workspace (the
+//! session's directory, so two sessions of one workspace share a tab) and
+//! the path with its `.` segments removed. The server does not report the
+//! path it resolves a link to, so two names of one file through a link are
+//! two tabs: the version check still refuses the second save over the
+//! first.
+//!
+//! The data flows as the rules say: the host's adapter asks the hub, the
+//! answer comes back as [`Mail::Document`] with the tab's serial and the
+//! request's ticket, and [`Host::answer`] drops what is out of date.
+
+use std::sync::Arc;
+
+use ev_edit::editor::EditEnv;
+use ev_live::SessionKey;
+use ev_ui::{Align, Id, Sizing, Style, Ui};
+
+use crate::app::Desk;
+use crate::document::{Answered, Host, Phase, Poster, Step};
+use crate::file_doc::FileAdapter;
+use crate::wiring::Mail;
+
+/// Which file a tab shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub machine: Arc<str>,
+    pub root: Arc<str>,
+    pub path: String,
+}
+
+/// One open file.
+pub struct FileTab {
+    /// Names the tab for good, as a session tab's serial does.
+    pub serial: u64,
+    pub identity: Identity,
+    /// The session the file was opened from: its server answers.
+    pub session: SessionKey,
+    pub host: Host<FileAdapter>,
+    /// The file's name, for the strip.
+    pub label: String,
+    /// What the page says while the editor is not on screen.
+    page: String,
+    /// The editor takes the keyboard when the tab is next declared.
+    focus: bool,
+}
+
+impl FileTab {
+    /// Whether unsaved edits are in the editor.
+    pub fn dirty(&self) -> bool {
+        self.host.dirty()
+    }
+
+    fn describe(&mut self) {
+        let path = &self.identity.path;
+        self.page = match self.host.phase() {
+            Phase::Loading => format!("Loading {path}..."),
+            Phase::Unsupported(why) => format!("Could not open {path}: {why}"),
+            Phase::Failed(why) => format!("Could not open {path}: {why}."),
+            Phase::Ready => String::new(),
+        };
+    }
+}
+
+/// The open file tabs and which one shows.
+#[derive(Default)]
+pub struct FileTabs {
+    list: Vec<FileTab>,
+    serial: u64,
+    /// The serial of the tab on screen, if a file is.
+    pub shown: Option<u64>,
+    /// Tabs whose editors asked to close, applied after the frame.
+    closing: Vec<u64>,
+}
+
+impl FileTabs {
+    /// How many file tabs are open.
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Whether none is open.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The tabs, left to right.
+    pub fn iter(&self) -> impl Iterator<Item = &FileTab> {
+        self.list.iter()
+    }
+
+    /// The tab with `serial`.
+    pub fn get(&self, serial: u64) -> Option<&FileTab> {
+        self.list.iter().find(|tab| tab.serial == serial)
+    }
+
+    fn get_mut(&mut self, serial: u64) -> Option<&mut FileTab> {
+        self.list.iter_mut().find(|tab| tab.serial == serial)
+    }
+
+    /// The tab on screen.
+    pub fn shown_tab(&self) -> Option<&FileTab> {
+        self.get(self.shown?)
+    }
+
+    /// The tab on screen, to change.
+    pub fn shown_tab_mut(&mut self) -> Option<&mut FileTab> {
+        let serial = self.shown?;
+        self.get_mut(serial)
+    }
+
+    /// Whether any open file has unsaved edits.
+    pub fn any_dirty(&self) -> bool {
+        self.list.iter().any(FileTab::dirty)
+    }
+}
+
+/// The path without the segments that name nothing.
+pub fn normalized(path: &str) -> String {
+    path.split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl Desk {
+    /// Opens `path` of the workspace of `session` in a file tab, or shows
+    /// the tab it is already in.
+    pub(crate) fn open_workspace_file(&mut self, session: &SessionKey, path: &str, line: u32) {
+        let path = normalized(path);
+        if path.is_empty() {
+            return;
+        }
+        let root: Arc<str> = self
+            .tabs
+            .find(session)
+            .and_then(|at| self.tabs.get(at))
+            .map(|tab| Arc::clone(&tab.data.snapshot().facts.cwd))
+            .filter(|cwd| !cwd.is_empty())
+            .unwrap_or_else(|| Arc::clone(&session.id));
+        let identity = Identity {
+            machine: Arc::clone(&session.machine),
+            root,
+            path,
+        };
+        let found = self
+            .file_tabs
+            .iter()
+            .find(|t| t.identity == identity)
+            .map(|tab| tab.serial);
+        let serial = match found {
+            Some(serial) => serial,
+            None => self.make_file_tab(session, identity, line),
+        };
+        if line > 0
+            && let Some(tab) = self.file_tabs.get_mut(serial)
+            && *tab.host.phase() == Phase::Ready
+        {
+            tab.host
+                .editor_mut()
+                .document_mut()
+                .goto_line(line as usize);
+        }
+        self.show_file(serial);
+    }
+
+    fn make_file_tab(&mut self, session: &SessionKey, identity: Identity, line: u32) -> u64 {
+        self.file_tabs.serial += 1;
+        let serial = self.file_tabs.serial;
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let post: Poster = Arc::new(move |ticket, answer| {
+            inbox.push(Mail::Document(serial, ticket, answer), &waker);
+        });
+        let adapter = FileAdapter::new(
+            self.wiring.hub().file_requests(),
+            session.clone(),
+            &identity.path,
+        );
+        let mut host = Host::new(adapter, Id::new("editor"), EditEnv::from(&self.cx), post);
+        host.set_line((line as usize).max(1));
+        host.start();
+        let label = identity
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&identity.path)
+            .to_owned();
+        let mut tab = FileTab {
+            serial,
+            identity,
+            session: session.clone(),
+            host,
+            label,
+            page: String::new(),
+            focus: true,
+        };
+        tab.describe();
+        self.file_tabs.list.push(tab);
+        serial
+    }
+
+    /// Puts the file's tab on screen.
+    pub(crate) fn show_file(&mut self, serial: u64) {
+        let Some(session) = self.file_tabs.get(serial).map(|t| t.session.clone()) else {
+            return;
+        };
+        self.settings_open = false;
+        self.start = None;
+        // the panel and the header follow the session the file belongs to
+        if let Some(at) = self.tabs.find(&session) {
+            self.tabs.activate(at);
+        }
+        self.tabs_changed();
+        self.file_tabs.shown = Some(serial);
+        if let Some(tab) = self.file_tabs.get_mut(serial) {
+            tab.focus = true;
+        }
+        self.again = true;
+    }
+
+    /// An adapter's answer reached the UI thread.
+    pub(crate) fn document_answer(
+        &mut self,
+        serial: u64,
+        ticket: u64,
+        answer: crate::document::Answer,
+    ) {
+        let Some(tab) = self.file_tabs.get_mut(serial) else {
+            // the tab was closed: nobody asks for this any more
+            self.documents_consumed += 1;
+            return;
+        };
+        let answered = tab.host.answer(ticket, answer);
+        tab.describe();
+        if answered == Answered::Applied(Step::Close) {
+            self.file_tabs.closing.push(serial);
+        }
+        self.documents_consumed += 1;
+        self.again = true;
+    }
+
+    /// Asks the file's editor to close its tab: it closes at once when
+    /// nothing is unsaved and asks otherwise, on the tab itself.
+    pub(crate) fn close_file(&mut self, serial: u64) {
+        let Some(tab) = self.file_tabs.get_mut(serial) else {
+            return;
+        };
+        if *tab.host.phase() != Phase::Ready {
+            // nothing of the reader's is in it
+            self.file_tabs.closing.push(serial);
+            self.again = true;
+            return;
+        }
+        tab.host.editor_mut().request_close();
+        if tab.host.pump() == Step::Close {
+            self.file_tabs.closing.push(serial);
+        } else {
+            // the question is on the tab: show it
+            self.file_tabs.shown = Some(serial);
+        }
+        self.again = true;
+    }
+
+    /// Removes the tabs that closed this frame.
+    pub(crate) fn apply_file_closes(&mut self) {
+        for serial in std::mem::take(&mut self.file_tabs.closing) {
+            self.file_tabs.list.retain(|tab| tab.serial != serial);
+            if self.file_tabs.shown == Some(serial) {
+                self.file_tabs.shown = None;
+                self.tabs_changed();
+            }
+            self.again = true;
+        }
+    }
+
+    /// Declares the file on screen: its editor, or what stands in place
+    /// of it.
+    pub(crate) fn file_page(&mut self, ui: &mut Ui) {
+        let Some(serial) = self.file_tabs.shown else {
+            return;
+        };
+        let Some(tab) = self.file_tabs.get_mut(serial) else {
+            return;
+        };
+        let focus = std::mem::take(&mut tab.focus);
+        let mut closed = false;
+        let mut retry = false;
+        let styles = self.styles;
+        ui.scope(Id::new("file").with(serial), |ui| {
+            let t = ui.theme();
+            let (heading, caption) = (t.heading, t.caption);
+            let column = Style::column().grow();
+            ui.container(Id::new("file-page"), &column, |ui| {
+                if *tab.host.phase() == Phase::Ready {
+                    if focus {
+                        tab.host.editor_mut().request_focus();
+                    }
+                    closed = tab.host.show(ui) == Step::Close;
+                    return;
+                }
+                let style = Style::column()
+                    .grow()
+                    .gap(10.0)
+                    .align(Align::Center, Align::Center);
+                ui.container(Id::new("notice"), &style, |ui| {
+                    ui.label(Id::new("what"), &tab.page, &heading, false);
+                    if matches!(tab.host.phase(), Phase::Failed(_)) {
+                        retry = crate::chrome::start::button(
+                            ui,
+                            &styles,
+                            Id::new("retry"),
+                            "Retry",
+                            true,
+                        );
+                    } else if matches!(tab.host.phase(), Phase::Unsupported(_)) {
+                        ui.label(
+                            Id::new("hint"),
+                            "The viewer opens UTF-8 text of at most 1 MB.",
+                            &caption,
+                            false,
+                        );
+                    }
+                });
+                ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(0.0));
+            });
+        });
+        if retry {
+            tab.host.start();
+            tab.describe();
+            self.again = true;
+        }
+        if closed {
+            self.file_tabs.closing.push(serial);
+            self.again = true;
+        }
+    }
+
+    /// Keeps the state of the file tabs that are not on screen.
+    pub(crate) fn retain_file_tabs(&self, ui: &mut Ui) {
+        for tab in self.file_tabs.iter() {
+            if self.file_tabs.shown != Some(tab.serial) {
+                ui.retain_scope(Id::new("file").with(tab.serial));
+            }
+        }
+    }
+
+    /// Whether the editor on screen asks for a frame.
+    pub(crate) fn file_wants_frame(&self) -> bool {
+        self.file_tabs
+            .shown_tab()
+            .is_some_and(|tab| tab.host.editor().wants_frame())
+    }
+
+    /// Draws the editor on screen.
+    pub(crate) fn paint_file(&mut self, cx: &mut ev_ui::PaintCx) -> bool {
+        let Some(tab) = self.file_tabs.shown_tab_mut() else {
+            return false;
+        };
+        if *tab.host.phase() == Phase::Ready {
+            tab.host.editor_mut().paint(cx);
+        }
+        true
+    }
+}

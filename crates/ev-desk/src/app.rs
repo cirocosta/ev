@@ -195,6 +195,12 @@ pub struct Desk {
     /// applied or refused as stale: a reader of the window that waits for
     /// an answer it expects to change nothing waits on these.
     pub(crate) files_consumed: (u64, u64),
+    /// The file tabs, listed after the session tabs.
+    pub(crate) file_tabs: crate::file_tabs::FileTabs,
+    /// The answers of file adapters the window has consumed, applied or
+    /// dropped as stale: a reader that waits for an answer expected to
+    /// change nothing waits on this.
+    pub(crate) documents_consumed: u64,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
@@ -455,6 +461,8 @@ impl Desk {
             goal_sent: Vec::new(),
             files: rustc_hash::FxHashMap::default(),
             files_consumed: (0, 0),
+            file_tabs: crate::file_tabs::FileTabs::default(),
+            documents_consumed: 0,
             prompt: None,
             inspector_drag: None,
             sidebar_drag: None,
@@ -664,6 +672,17 @@ impl Desk {
     /// refused.
     pub fn statuses_consumed(&self) -> u64 {
         self.files_consumed.1
+    }
+
+    /// How many answers of file adapters the window has consumed,
+    /// applied or dropped as out of date.
+    pub fn documents_consumed(&self) -> u64 {
+        self.documents_consumed
+    }
+
+    /// The file tabs.
+    pub fn file_tabs(&self) -> &crate::file_tabs::FileTabs {
+        &self.file_tabs
     }
 
     /// The right panel's width.
@@ -1025,11 +1044,14 @@ impl Desk {
             match *action {
                 TabAction::Activate(at) => self.activate_tab(at),
                 TabAction::Close(at) => self.close_tab(at),
+                TabAction::ActivateFile(serial) => self.show_file(serial),
+                TabAction::CloseFile(serial) => self.close_file(serial),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
             }
         }
         self.actions = actions;
         self.actions.clear();
+        self.apply_file_closes();
     }
 
     /// Does what needs the host and could not be done where it was
@@ -1286,6 +1308,7 @@ impl App for Desk {
             .details
             .values()
             .any(crate::chrome::details::Details::answers_waiting);
+        frame |= self.file_wants_frame();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {

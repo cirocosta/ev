@@ -166,6 +166,8 @@ pub fn palette(dark: bool) -> Palette {
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
     palette.set(PaletteIndex(slots::PLACEHOLDER), Rgba::hex(0x8088_8f40));
+    // the file editor's slots, clear of the window's
+    ev_edit::palette::set_palette(&mut palette, dark);
     palette
 }
 
