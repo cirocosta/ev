@@ -312,6 +312,12 @@ impl Desk {
         // a session tab is on screen from here on, unless the caller shows a file
         // or a terminal
         self.views.shown = None;
+        // a conversation that becomes the shown page has the keyboard: the
+        // box takes it in the first frame that shows it, and a file tab
+        // shown right after leaves the request waiting for the way back
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.composer.focus();
+        }
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
