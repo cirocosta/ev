@@ -68,6 +68,10 @@ pub struct FeedTab {
     snap: Arc<SessionSnap>,
     seen: u64,
     list: FeedList,
+    /// The session was seen live and open: its history was opened, as
+    /// the old viewer opens it at the live frame, which a session that
+    /// is closed already never gets.
+    live_seen: bool,
     view: SurfaceView<FeedList, FeedPrepare>,
     changes: Vec<Change>,
     live: Vec<ev_live::Change>,
@@ -158,7 +162,10 @@ impl FeedTab {
                 .collect()
         };
         let mut stale = stale;
-        let mut list = FeedList::new(snap.rows.clone(), Arc::new(folds)).with_compact(compact);
+        let live_seen = opened_live(&snap);
+        let mut list = FeedList::new(snap.rows.clone(), Arc::new(folds))
+            .with_compact(compact)
+            .with_history_folded(!live_seen && snap.closed);
         list = drop_stale(&list, &mut stale, std::iter::once(0..list.rows().len())).unwrap_or(list);
         let prepare = Arc::new(FeedPrepare {
             styles,
@@ -185,6 +192,7 @@ impl FeedTab {
             snap,
             seen: generation,
             list,
+            live_seen,
             view,
             changes: Vec::with_capacity(16),
             live: Vec::with_capacity(16),
@@ -330,6 +338,19 @@ impl FeedTab {
             &mut self.changes,
         );
         let mut list = self.list.with_rows(next.rows.clone());
+        self.live_seen |= opened_live(&next);
+        if !self.live_seen && next.closed && !list.history_folded() {
+            // the session closed before it was ever live: every turn
+            // folds to its line
+            list = list.with_history_folded(true);
+            // rare, and every turn head changes: the whole list is the
+            // change
+            self.changes.clear();
+            self.changes.push(Change {
+                old: 0..self.snap.rows.len(),
+                new: 0..list.rows().len(),
+            });
+        }
         list = drop_stale(
             &list,
             &mut self.stale,
@@ -758,6 +779,12 @@ impl FrameRequest for NoFrame {
 
 /// The follow has said all it will about the session's title: it is
 /// live, or it will not come.
+/// Whether the snapshot is of a session that is live and open: the
+/// moment the old viewer opens the history of the turns.
+fn opened_live(snap: &SessionSnap) -> bool {
+    snap.status == Status::Live && !snap.closed
+}
+
 fn settled(snap: &SessionSnap) -> bool {
     !matches!(snap.status, Status::Connecting | Status::Replaying)
 }

@@ -102,3 +102,34 @@ fn a_new_turn_opens_and_the_folds_the_reader_chose_stay() {
     assert!(!folded(&mut rig, all[0].1));
     assert!(!folded(&mut rig, all[2].1), "a new turn opens as it starts");
 }
+
+/// A close event after the two turns of [`journal`] (ten events).
+const CLOSE: &str = r#"{"seq":12,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
+
+#[test]
+fn every_turn_of_a_session_that_is_closed_when_opened_is_one_line() {
+    let text = format!("{}\n{CLOSE}", journal(&[("one", "a"), ("two", "b")]));
+    let mut rig = Rig::with_journal(&text);
+    assert!(rig.desk().feed().expect("feed").snapshot().closed);
+    let all = turns(&mut rig);
+    assert_eq!(all.len(), 2);
+    for &(_, id) in &all {
+        assert!(folded(&mut rig, id), "the old viewer never opens history");
+    }
+    // the reader can still open one
+    click_header(&mut rig, all[0].0);
+    assert!(!folded(&mut rig, all[0].1));
+    assert!(folded(&mut rig, all[1].1));
+}
+
+#[test]
+fn a_session_that_closes_while_the_reader_has_it_open_keeps_its_turns_open() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("one", "a"), ("two", "b")]));
+    bus.append(CLOSE);
+    rig.settle("the close is in", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().closed)
+    });
+    for (_, id) in turns(&mut rig) {
+        assert!(!folded(&mut rig, id), "only opening a closed one folds");
+    }
+}

@@ -391,6 +391,9 @@ pub struct FeedList {
     folds: Arc<Folds>,
     /// The viewer-wide Compact setting: groups default to closed.
     compact: bool,
+    /// The session was closed when the reader opened it, so its history
+    /// was never opened: every turn defaults to one line.
+    history_folded: bool,
     /// The messages that are cut.
     clips: Arc<Clips>,
     /// What a search found.
@@ -410,6 +413,7 @@ impl FeedList {
             rows,
             folds,
             compact: false,
+            history_folded: false,
             clips: Arc::default(),
             look: None,
             bumps: Arc::default(),
@@ -501,6 +505,20 @@ impl FeedList {
         }
     }
 
+    /// The same rows with every turn defaulting to one line (or not).
+    #[must_use]
+    pub fn with_history_folded(&self, folded: bool) -> Self {
+        Self {
+            history_folded: folded,
+            ..self.clone()
+        }
+    }
+
+    /// Whether every turn defaults to one line.
+    pub fn history_folded(&self) -> bool {
+        self.history_folded
+    }
+
     /// Whether groups default to closed.
     pub fn compact(&self) -> bool {
         self.compact
@@ -540,6 +558,9 @@ impl FeedList {
         let mut next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
         let clip = self.clips.get(row.id.0).copied();
         let mut default = default_fold(row, next, self.compact, clip.as_ref());
+        if self.history_folded && matches!(&*row.body, RowBody::Turn(_)) {
+            default = Fold::Closed;
+        }
         // what a pending approval asks to allow: a long call folds to a
         // few lines, and a click on the card shows all of it
         let call = match &*row.body {
