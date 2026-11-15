@@ -1,28 +1,28 @@
 //! The hand-off of replaced snapshots: what the UI thread pays when it
-//! retires large snapshots faster than the runtime frees them.
+//! retires large snapshots, in a burst and at the pace of frames.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ev_gauge::Run;
 
 use crate::firehose::{Firehose, Params};
-use crate::hub::{Config, Hub};
+use crate::hub::{Config, Hub, RETIRE_BACKLOG};
 use crate::row::Row;
 use crate::session::SessionSnap;
 use crate::slot::Wakes;
 use crate::tree::Tree;
 
-/// A burst of 1,024 snapshots of 2,000 rows each (about 0.4 MB apiece),
-/// every one the last reference to its rows, retired back to back. A
-/// sample is one `Hub::retire` call on this thread. The case reports
-/// where the destructors ran, the most snapshots that waited at once, and
-/// the bytes those held; a destructor on this thread shows as a sample
-/// of hundreds of microseconds.
-pub(super) fn retire_burst(run: &mut Run) {
-    const SNAPS: u64 = 1024;
+/// Four times what the list holds, so a case cannot pass by matching the
+/// bound: what the caller frees past it is reported.
+const SNAPS: u64 = 4 * RETIRE_BACKLOG as u64;
+
+/// `SNAPS` snapshots of 2,000 rows each (about 0.55 MB apiece), each the
+/// last reference to its rows, and the bytes one of them holds.
+fn snapshots() -> (Vec<Arc<SessionSnap>>, u64) {
     const ROWS: u64 = 2000;
     let (_, before) = ev_gauge::alloc::thread_counts();
-    let mut snaps: Vec<Arc<SessionSnap>> = (0..SNAPS)
+    let snaps: Vec<Arc<SessionSnap>> = (0..SNAPS)
         .map(|n| {
             let rows: Tree<Row> = (0..ROWS).map(|r| super::row(n * ROWS + r)).collect();
             Arc::new(SessionSnap {
@@ -32,16 +32,21 @@ pub(super) fn retire_burst(run: &mut Run) {
         })
         .collect();
     let (_, after) = ev_gauge::alloc::thread_counts();
-    let per_snapshot = (after - before) / SNAPS;
+    (snaps, (after - before) / SNAPS)
+}
+
+fn hub() -> Hub {
     let source = Arc::new(Firehose::new(Params {
         sessions: 1,
         summary_changes_per_sec: 0.0,
         ..Params::default()
     }));
-    let hub = Hub::new(source, Wakes::new(|| {}), Config::default());
-    while let Some(snap) = snaps.pop() {
-        run.sample(|| hub.retire(snap));
-    }
+    Hub::new(source, Wakes::new(|| {}), Config::default())
+}
+
+/// Where the destructors ran and how deep the backlog got.
+#[cfg_attr(not(feature = "probe"), allow(unused_variables))]
+fn report(run: &mut Run, hub: &Hub, per_snapshot: u64) {
     #[cfg(feature = "probe")]
     {
         let stats = hub.retire_stats();
@@ -55,7 +60,43 @@ pub(super) fn retire_burst(run: &mut Run) {
             );
         }
     }
-    #[cfg(not(feature = "probe"))]
-    let _ = per_snapshot;
+}
+
+/// Four times the bound in snapshots, retired back to back with the
+/// runtime freeing as fast as it can. A sample is one `Hub::retire` call
+/// on this thread. A loop that outruns the runtime for more than the
+/// bound is not a frame of the application (see `retire_frames`): the
+/// case reports what then happens, so the notes are the result. Past the
+/// bound the caller frees, which shows as samples of hundreds of
+/// microseconds.
+pub(super) fn retire_burst(run: &mut Run) {
+    let (mut snaps, per_snapshot) = snapshots();
+    let hub = hub();
+    while let Some(snap) = snaps.pop() {
+        run.sample(|| hub.retire(snap));
+    }
+    report(run, &hub, per_snapshot);
+    hub.shutdown();
+}
+
+/// The same snapshots retired at the pace of frames: 16 every 8.3 ms,
+/// as a window showing 16 changing slots would. The runtime frees them
+/// between frames, so nothing may be freed on this thread.
+pub(super) fn retire_frames(run: &mut Run) {
+    const PER_FRAME: usize = 16;
+    const FRAME: Duration = Duration::from_micros(8333);
+    let (mut snaps, per_snapshot) = snapshots();
+    let hub = hub();
+    let mut next = Instant::now();
+    while !snaps.is_empty() {
+        next += FRAME;
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        for _ in 0..PER_FRAME {
+            if let Some(snap) = snaps.pop() {
+                run.sample(|| hub.retire(snap));
+            }
+        }
+    }
+    report(run, &hub, per_snapshot);
     hub.shutdown();
 }
