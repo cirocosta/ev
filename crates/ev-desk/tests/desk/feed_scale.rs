@@ -118,3 +118,50 @@ fn every_row_starts_at_zero_24_or_48_from_the_columns_edge() {
     assert!(checked > 100, "{checked} rows");
     assert_eq!(off, Vec::<String>::new());
 }
+
+/// The rows that are a fixed number of lines high are estimated exactly,
+/// gap above included: a feed that was built on a worker from estimates
+/// does not jump when such a row is first drawn.
+#[test]
+fn the_one_line_rows_are_estimated_to_the_point() {
+    use ev_live::RowBody;
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap, 1 << 16);
+    let atlas = Atlas::default();
+    let prepare = FeedPrepare::new(
+        ev_desk::theme::Styles::new(&FixedShaper),
+        Arc::new(ShapeCache::new(1 << 24)),
+    );
+    let mut checked = 0;
+    let mut off = Vec::new();
+    for (name, list) in lists() {
+        for at in 0..list.len() {
+            let Some(row) = list.get(at) else { continue };
+            if !matches!(
+                row.body(),
+                RowBody::Tool(_) | RowBody::Group(_) | RowBody::Turn(_) | RowBody::Thinking(_)
+            ) {
+                continue;
+            }
+            let mut builder = ChunkBuilder::new();
+            let mut cx = PrepareCx {
+                builder: &mut builder,
+                shaper: &FixedShaper,
+                atlas: &atlas,
+                arena: &arena,
+                scale: Scale(2.0),
+                width: WIDTH,
+            };
+            let painted = prepare.prepare(&row, &mut cx).height;
+            let estimate = prepare.estimate(&row, WIDTH);
+            checked += 1;
+            if (painted - estimate).abs() > 0.01 {
+                off.push(format!(
+                    "{name} row {at}: painted {painted}, estimated {estimate}"
+                ));
+            }
+        }
+    }
+    assert!(checked > 20, "{checked} rows");
+    assert_eq!(off, Vec::<String>::new());
+}
