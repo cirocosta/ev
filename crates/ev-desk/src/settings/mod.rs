@@ -1,0 +1,160 @@
+//! The Settings page's state: which tab shows and what the viewer's
+//! settings file said.
+//!
+//! The page has four tabs, as the old viewer's had
+//! (`144c5067:crates/ev-view/src/settings.rs:67`). General is the
+//! viewer's own file (`store`); Providers and Defaults belong to a
+//! machine; Shortcuts is `view-shortcuts.json`.
+//!
+//! Nothing here touches the disk on the UI thread. The page asks for a
+//! read when it first shows ([`State::begin_load`]), a thread reads the
+//! file and the answer comes back as mail ([`Answer`]) tied to the ticket
+//! of the ask, so an answer of an older ask is dropped. A missing file is
+//! the defaults; a malformed one is an error on the page, and the page
+//! never writes the defaults over it.
+
+pub mod store;
+
+use std::path::PathBuf;
+
+pub use store::Snapshot;
+
+/// Where the files are. `None` is a window that keeps no such file (a
+/// test, the showcase): the page says so and writes nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// `$EV_HOME/settings.json`.
+    pub settings: Option<PathBuf>,
+    /// `$EV_STATE/view-shortcuts.json`.
+    pub shortcuts: Option<PathBuf>,
+}
+
+/// The tabs of the page, in the order of the navigation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Tab {
+    /// Notification sounds, dictation, SSH workers.
+    General,
+    /// Model provider connections.
+    Providers,
+    /// Which connection, model and effort each role uses.
+    Defaults,
+    /// Key bindings.
+    Shortcuts,
+}
+
+impl Tab {
+    /// The tabs in navigation order.
+    pub const ALL: [Tab; 4] = [Tab::General, Tab::Providers, Tab::Defaults, Tab::Shortcuts];
+
+    /// The name in the navigation.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Providers => "Providers",
+            Tab::Defaults => "Defaults",
+            Tab::Shortcuts => "Shortcuts",
+        }
+    }
+
+    /// The page's title (`settings.rs:759`): Shortcuts says more.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Tab::Shortcuts => "Keyboard shortcuts",
+            other => other.label(),
+        }
+    }
+
+    /// The line under the title.
+    pub const fn description(self) -> &'static str {
+        match self {
+            Tab::General => "Notifications, dictation, and remote workers for this viewer.",
+            Tab::Providers => "Manage model connections and authentication on each machine.",
+            Tab::Defaults => "Choose the models and behavior used for new work.",
+            Tab::Shortcuts => "Customize the keys for common actions in this viewer.",
+        }
+    }
+}
+
+/// What a thread that read or wrote a file says, with the ticket of the
+/// ask it answers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// The settings file was read.
+    Loaded(u64, Result<Snapshot, String>),
+}
+
+/// The page's state: kept while the page is closed, so that a reader who
+/// leaves for a session and comes back finds the tab as it was.
+#[derive(Debug)]
+pub struct State {
+    /// The files this window reads and writes.
+    pub files: Files,
+    /// The tab showing.
+    pub tab: Tab,
+    /// The settings file, as last read or written.
+    pub snapshot: Option<Snapshot>,
+    /// Why there is no snapshot, or what the last action said.
+    pub status: String,
+    /// A read or write of the settings file is out.
+    pub busy: bool,
+    asked: bool,
+    ticket: u64,
+    /// Answers taken from the mail, applied or dropped as stale: a reader
+    /// that waits for an answer it expects to change nothing waits on it.
+    pub consumed: u64,
+}
+
+impl State {
+    /// A page that has read nothing.
+    pub fn new(files: Files) -> Self {
+        Self {
+            files,
+            tab: Tab::General,
+            snapshot: None,
+            status: String::new(),
+            busy: false,
+            asked: false,
+            ticket: 0,
+            consumed: 0,
+        }
+    }
+
+    /// Whether the first read has not been asked for yet.
+    pub fn needs_load(&self) -> bool {
+        !self.asked
+    }
+
+    /// Starts a read: the ticket the answer must carry and the path to
+    /// read. `None` when a read or write is out, or the window has no
+    /// settings file (the status says so).
+    pub fn begin_load(&mut self) -> Option<(u64, PathBuf)> {
+        self.asked = true;
+        if self.busy {
+            return None;
+        }
+        let Some(path) = self.files.settings.clone() else {
+            self.status = "This window keeps no settings file.".into();
+            return None;
+        };
+        self.busy = true;
+        self.ticket += 1;
+        Some((self.ticket, path))
+    }
+
+    /// Applies the answer of a read. A stale one is dropped.
+    pub fn loaded(&mut self, ticket: u64, result: Result<Snapshot, String>) {
+        self.consumed += 1;
+        if ticket != self.ticket {
+            return;
+        }
+        self.busy = false;
+        match result {
+            Ok(snapshot) => {
+                self.snapshot = Some(snapshot);
+                self.status.clear();
+            }
+            // what was on screen stays: a failed read changes nothing
+            Err(error) => self.status = error,
+        }
+    }
+}

@@ -44,7 +44,7 @@ parking_lot = "0.12"
 png = "0.18"
 rustc-hash = "2.1"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 # the staged worlds of the screenshots implement `ev_live::Source`.
 tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
