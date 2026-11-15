@@ -54,6 +54,8 @@ pub(crate) struct PlanCheck {
     /// A read was asked for while one ran.
     wanted: bool,
     attempt: Option<Attempt>,
+    /// A screenshot's pose holds the draft: no read replaces it.
+    staged: bool,
 }
 
 impl PlanCheck {
@@ -65,6 +67,7 @@ impl PlanCheck {
             reading: false,
             wanted: false,
             attempt: None,
+            staged: false,
         }
     }
 }
@@ -149,6 +152,9 @@ impl Desk {
         let Some(path) = check.seen.as_ref().map(|plan| plan.path.clone()) else {
             return;
         };
+        if check.staged {
+            return;
+        }
         if check.reading {
             check.wanted = true;
             return;
@@ -172,6 +178,9 @@ impl Desk {
             return;
         };
         check.reading = false;
+        if check.staged {
+            return;
+        }
         if check.generation == generation {
             check.draft = draft;
         }
@@ -271,6 +280,33 @@ impl Desk {
             request: Some(request),
             ..attempt
         });
+        self.again = true;
+    }
+
+    /// Has the active session's draft read as the data plane would,
+    /// holding `version` of a short plan, without waiting for it: a
+    /// screenshot's pose.
+    pub fn stage_plan(&mut self, version: &str) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let Some(plan) = tab.data.snapshot().facts.planning.clone() else {
+            return;
+        };
+        let file = ev_live::FileContent {
+            path: plan.path.clone(),
+            content: "# Rename hello.txt\n\nMove it to greeting.txt and update the readers.".into(),
+            version: version.into(),
+            git_head: None,
+        };
+        let check = self
+            .plans
+            .entry(tab.key.clone())
+            .or_insert_with(PlanCheck::new);
+        check.seen = Some(plan);
+        check.generation += 1;
+        check.staged = true;
+        check.draft = PlanDraft::Available(Arc::new(file));
         self.again = true;
     }
 

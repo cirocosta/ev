@@ -51,7 +51,7 @@ the old viewer). These workflows are missing as a whole:
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
 | Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting), typing an API key (no masked field) |
 | Columns and panes | Not built: one column with a tab strip |
-| Plan mode, goals in the feed, forks | Not built, except goal controls in Details |
+| Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Canvas, dictation, voice | Not built |
 | Machine page, archives, memory page, timeline | Not built |
 | Sound and system notifications | Not built. The bell and its panel work |

@@ -853,6 +853,38 @@ pub fn detailed(goal: bool) -> (Staged, SessionKey) {
     single((id, events), "Create hello.txt", SessionStatus::Idle)
 }
 
+/// The detailed session after it went into Plan mode, and the model
+/// presented a plan (version `v1` of the draft): the Plan line, the
+/// box's tint and the separator of the mode change.
+pub fn planning() -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/facts.jsonl"
+    ));
+    let (id, mut events) = read(text);
+    events.extend(lines_to_events(vec![
+        json!({"seq":17,"time":"2026-10-18T21:43:00+02:00","type":"planning",
+            "planning":{"enabled":true}}),
+        json!({"seq":18,"time":"2026-10-18T21:43:10+02:00","type":"input",
+            "input":{"id":"plan-in","text":"Plan how to rename hello.txt","mode":"queue"}}),
+        json!({"seq":19,"time":"2026-10-18T21:43:11+02:00","type":"turn.start",
+            "turn_start":{"id":"turn-plan"}}),
+        json!({"seq":20,"time":"2026-10-18T21:43:12+02:00","type":"message",
+            "message":{"role":"user","text":"Plan how to rename hello.txt","input":"plan-in"}}),
+        json!({"seq":21,"time":"2026-10-18T21:43:20+02:00","type":"message",
+            "message":{"role":"assistant","tool_calls":[
+                {"id":"present","name":"present_plan","arguments":{}}]}}),
+        json!({"seq":22,"time":"2026-10-18T21:43:21+02:00","type":"message",
+            "message":{"role":"tool","tool_call_id":"present","text":"presented",
+                "facts":{"proposal":{"version":"v1"}}}}),
+        json!({"seq":23,"time":"2026-10-18T21:43:22+02:00","type":"message",
+            "message":{"role":"assistant","text":"The plan is saved and ready for your review."}}),
+        json!({"seq":24,"time":"2026-10-18T21:43:23+02:00","type":"turn.end",
+            "turn_end":{"id":"turn-plan","status":"done"}}),
+    ]));
+    single((id, events), "Create hello.txt", SessionStatus::Idle)
+}
+
 /// An answer with two tables: one whose columns hold numbers, and one
 /// whose header is wider than its cells.
 pub fn tabled() -> (Staged, SessionKey) {

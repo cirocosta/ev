@@ -100,6 +100,8 @@ enum Staging {
     DetailedGoal,
     /// An answer with tables.
     Tabled,
+    /// Plan mode with a presented plan.
+    Planning,
 }
 
 impl World {
@@ -148,6 +150,7 @@ impl World {
                 Staging::Detailed => one(crate::staged::detailed(false), idle),
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
+                Staging::Planning => one(crate::staged::planning(), idle),
                 Staging::Inbox => {
                     let staged =
                         crate::staged::roster().with_notifications(crate::staged::notifications());
@@ -288,6 +291,11 @@ const DETAILED: World = World {
 /// The same with a goal.
 const DETAILED_GOAL: World = World {
     staged: Staging::DetailedGoal,
+    ..MESSAGES
+};
+/// Plan mode with a presented plan.
+const PLANNING: World = World {
+    staged: Staging::Planning,
     ..MESSAGES
 };
 /// An answer with tables.
@@ -543,6 +551,10 @@ enum Pose {
     SlashTyped,
     /// A terminal tab on the synthetic shell, in a state of its own.
     Terminal(Scene),
+    /// The Plan line of a plan that is ready.
+    PlanReady,
+    /// The Plan line of a plan whose file changed after it was presented.
+    PlanChanged,
 }
 
 /// What a terminal pose shows.
@@ -606,7 +618,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 109] = [
+const SHOTS: [Shot; 113] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -846,6 +858,10 @@ const SHOTS: [Shot; 109] = [
         false,
         Pose::SettingsTab(Tab::Shortcuts, true),
     ),
+    shot("120-plan-ready-light", PLANNING, false, Pose::PlanReady),
+    shot("121-plan-ready-dark", PLANNING, true, Pose::PlanReady),
+    shot("122-plan-changed-light", PLANNING, false, Pose::PlanChanged),
+    shot("123-plan-changed-dark", PLANNING, true, Pose::PlanChanged),
 ];
 
 /// The message the draft poses edit.
@@ -1192,6 +1208,8 @@ impl Auto {
                 }
                 _ => desk.open_terminal(),
             },
+            Pose::PlanReady => desk.stage_plan("v1"),
+            Pose::PlanChanged => desk.stage_plan("v2"),
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
