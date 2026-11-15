@@ -11,7 +11,9 @@ script with `python3 -I scripts/desk-layout.py <command>`:
                          every spacing value that is not on the scale
   diff <a> <b>           nodes that moved or resized between two dumps
   all <dir> [--scale ...]  the audit: scale and edges over every dump
-  gaps, edges, scale and all take --within X,Y,W,H: only the nodes whose
+  rhythm <dump>          vertical distances between the blocks of virtual lists
+  lefts <dump> [--origin X]  the distinct x where text or icons start
+  gaps, edges, scale, rhythm, lefts and all take --within X,Y,W,H: only the nodes whose
                          center lies in that window rectangle (a screen's region)
   selftest               checks on the dumps in scripts/fixtures
 
@@ -81,10 +83,20 @@ class Dump:
         return self.nodes[i]["rect"]
 
     def first_text(self, i):
-        for j in range(i, self.end[i]):
-            if self.is_text(j):
-                return self.nodes[j].get("text", "")
+        """The first text inside node `i`, found through the children: the
+        rows of a virtual list are appended after the table's nodes, so a
+        subtree is not always a range of indices."""
+        stack = [i]
+        while stack:
+            j = stack.pop()
+            if self.is_text(j) and self.nodes[j].get("text"):
+                return self.nodes[j]["text"]
+            stack.extend(reversed(self.children[j]))
         return ""
+
+    def surface_of(self, i):
+        """The index of the surface node a traced node belongs to, or -1."""
+        return self.nodes[i].get("surface", -1)
 
     def name(self, i):
         """What to call a node: its text or name, else its kind, index and
@@ -92,7 +104,10 @@ class Dump:
         if i in self._names:
             return self._names[i]
         node = self.nodes[i]
-        if self.is_text(i):
+        if self.is_text(i) and "surface" in node and not node.get("text"):
+            row = self.nodes[node["parent"]]
+            label = '%s @y%s' % (row.get("name", "row")[:28], num(node["rect"][1]))
+        elif self.is_text(i):
             text = node.get("text", "")
             label = '"%s"' % (text if len(text) <= 24 else text[:23] + "…")
         else:
@@ -134,6 +149,9 @@ def spacings(d):
             if v > EPS:
                 out.append((num(v), "padding", i, side))
         kids = d.flow_children(i)
+        if node["kind"] == "row":
+            # a row's boxes are backgrounds under its other children
+            kids = [c for c in kids if d.nodes[c]["kind"] != "box"]
         if node["gap"] > EPS and len(kids) >= 2:
             out.append((num(node["gap"]), "gap", i, node["dir"]))
         row = node["dir"] == "row"
@@ -239,6 +257,71 @@ def cmd_edges(d, args):
     for a, b, diff in rows:
         print("  %s vs %s: %s" % (d.name(a), d.name(b), diff))
     print("near-miss edges: %d" % total)
+    return 0
+
+
+def bands(d, row):
+    """The blocks of a row as vertical bands [top, bottom]: its text,
+    icons and pictures, merged where they share a line."""
+    items = sorted(
+        (d.rect(c)[1], d.rect(c)[1] + d.rect(c)[3])
+        for c in d.children[row]
+        if d.nodes[c]["kind"] in ("text", "icon", "image") and d.keep(c)
+    )
+    merged = []
+    for top, bottom in items:
+        if merged and top < merged[-1][1] - 0.5:
+            merged[-1][1] = max(merged[-1][1], bottom)
+        else:
+            merged.append([top, bottom])
+    return merged
+
+
+def cmd_rhythm(d, args):
+    """Distances between consecutive blocks of each virtual list."""
+    surfaces = defaultdict(list)
+    for n in d.nodes:
+        if n["kind"] == "row":
+            surfaces[n["surface"]].append(n["i"])
+    if not surfaces:
+        print("no virtual lists in this dump (was tracing on?)")
+        return 1
+    for s_index in sorted(surfaces):
+        rows = surfaces[s_index]
+        within, between = defaultdict(list), defaultdict(list)
+        prev = None
+        for r in rows:
+            bs = bands(d, r)
+            for a, b in zip(bs, bs[1:]):
+                within[num(b[0] - a[1])].append((r, "after @y%s" % num(a[1])))
+            if bs and prev is not None:
+                between[num(bs[0][0] - prev[1][1])].append((r, "after " + d.name(prev[0])))
+            if bs:
+                prev = (r, bs[-1])
+        print("list %s: %d rows" % (d.name(s_index), len(rows)))
+        for title, table in (("between rows", between), ("between blocks of a row", within)):
+            print("  %s: %d distinct" % (title, len(table)))
+            for v in sorted(table, key=lambda v: float(v)):
+                items = table[v]
+                print("    %8s x%-4d %s (%s)" % (v, len(items), d.name(items[0][0]), items[0][1]))
+    return 0
+
+
+def cmd_lefts(d, args):
+    """The x at which text or icons start in a region."""
+    table = defaultdict(list)
+    for n in d.nodes:
+        i = n["i"]
+        if n["kind"] in ("text", "icon", "image") and d.keep(i) and n["rect"][2] > 0:
+            table[num(n["rect"][0])].append(i)
+    if not table:
+        print("nothing starts in this region")
+        return 1
+    origin = float(args.origin) if args.origin is not None else min(table)
+    print("origin %s; %d distinct lefts" % (num(origin), len(table)))
+    print("%8s %8s %6s  %s" % ("x", "from", "count", "example"))
+    for x in sorted(table):
+        print("%8s %8s %6d  %s" % (x, num(x - origin), len(table[x]), d.name(table[x][0])))
     return 0
 
 
@@ -383,6 +466,18 @@ def selftest():
     assert {v for v, k, i, _ in spacings(a) if k == "gap"} == {5}, spacings(a)
     a.within = [150.0, 50.0, 50.0, 50.0]
     assert spacings(a) == [], spacings(a)
+    # a virtual list: rows hold their text lines as children
+    rows = tiny("layout-rows.json")
+    assert rows.name(4) == 'Text first @y6', rows.name(4)
+    assert rows.first_text(2) == "", "surface text has no content of its own"
+    assert [bands(rows, r) for r in (2, 6)] == [[[6, 18], [22, 34]], [[46, 58], [62, 74]]]
+    lefts = defaultdict(int)
+    for n in rows.nodes:
+        if n["kind"] == "text":
+            lefts[num(n["rect"][0])] += 1
+    assert dict(lefts) == {8: 3, 32: 1}, lefts
+    # boxes are the rows' backgrounds, not blocks: no spacing between them
+    assert not [s for s in spacings(rows) if s[1] == "dist" and s[2] in (3, 7)], spacings(rows)
     print("selftest ok")
     return 0
 
@@ -390,10 +485,11 @@ def selftest():
 def main(argv):
     p = argparse.ArgumentParser(prog="desk-layout.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("gaps", "edges", "scale", "all"):
+    for name in ("gaps", "edges", "scale", "all", "rhythm", "lefts"):
         s = sub.add_parser(name)
         s.add_argument("dir" if name == "all" else "dump")
         s.add_argument("--within", help="X,Y,W,H: only nodes centered in this window rectangle")
+    sub.choices["lefts"].add_argument("--origin", help="x of the column's text edge; default: the leftmost")
     for s in (sub.choices["scale"], sub.choices["all"]):
         s.add_argument("--scale", default=",".join(str(v) for v in DEFAULT_SCALE if v))
     s = sub.add_parser("diff")
@@ -408,7 +504,8 @@ def main(argv):
     if args.cmd == "diff":
         return cmd_diff(load(args.a), load(args.b), args)
     d = load(args.dump, args.within)
-    return {"gaps": cmd_gaps, "edges": cmd_edges, "scale": cmd_scale}[args.cmd](d, args)
+    run = {"gaps": cmd_gaps, "edges": cmd_edges, "scale": cmd_scale, "rhythm": cmd_rhythm, "lefts": cmd_lefts}
+    return run[args.cmd](d, args)
 
 
 if __name__ == "__main__":
