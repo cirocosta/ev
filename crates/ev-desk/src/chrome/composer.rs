@@ -511,6 +511,9 @@ impl Composer {
     /// (Stop, a decision, an answer), when another client has it.
     pub fn claim_if_needed(&mut self, hub: &Hub, session: &SessionKey) {
         if self.other.is_some() {
+            // its outcome is not shown: every caller sends the action it
+            // claims for right after, on the same ordered queue, and that
+            // action fails as `NotController` when the claim did not hold
             let id = hub.request(session, Command::Claim);
             self.loose.push(id);
         }
@@ -533,10 +536,10 @@ impl Composer {
     }
 
     /// Records the stop that was sent: the button reads "Stopping" until
-    /// it finishes.
+    /// it finishes. Only `stopping` follows it, so one branch owns its
+    /// outcome: a refusal is told, and the id is acknowledged once.
     pub fn stop_sent(&mut self, id: RequestId) {
         self.stopping = Some(id);
-        self.loose.push(id);
     }
 
     /// Records a command the composer does not wait for (a stop, a
@@ -561,17 +564,7 @@ impl Composer {
             Fate::Unknown => false,
         });
         self.observe_discards(hub, requests, session);
-        if let Some(id) = self.stopping {
-            // an id the hub has not published yet is still on its way:
-            // "stopping" holds until the outcome is read or was dropped
-            let waits = match requests.fate(session, id) {
-                Fate::Waiting => true,
-                Fate::Accepted | Fate::Failed(_) | Fate::Unknown => false,
-            };
-            if !waits {
-                self.stopping = None;
-            }
-        }
+        self.observe_stop(hub, requests, session);
         if let Some(id) = self.deciding {
             match requests.fate(session, id) {
                 Fate::Failed(error) => {
@@ -665,6 +658,43 @@ impl Composer {
                     self.form.sent = None;
                 }
                 Fate::Waiting => {}
+            }
+        }
+    }
+
+    /// Follows the stop that was sent: the button reads "Stopping" until
+    /// its outcome is read or was dropped.
+    fn observe_stop(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        let Some(id) = self.stopping else {
+            return;
+        };
+        // an id the hub has not published yet is still on its way:
+        // "stopping" holds until the outcome is read or was dropped
+        match requests.fate(session, id) {
+            Fate::Waiting => {}
+            Fate::Accepted => {
+                self.stopping = None;
+                hub.acknowledge(session, id);
+            }
+            Fate::Failed(error) => {
+                // the old viewer's words: "Could not stop the turn"
+                self.error = Some(match classify(error) {
+                    Failure::Control => "Could not stop the turn: another client took \
+                                         control first"
+                        .to_owned(),
+                    Failure::Closed => CLOSED.to_owned(),
+                    Failure::Other => format!("Could not stop the turn: {error}"),
+                });
+                self.stopping = None;
+                hub.acknowledge(session, id);
+            }
+            // dropped unread: the turn may or may not be stopping
+            Fate::Unknown => {
+                self.error = Some(
+                    "The result of stopping the turn is unknown. Stop again if it still runs."
+                        .to_owned(),
+                );
+                self.stopping = None;
             }
         }
     }
