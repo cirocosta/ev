@@ -468,3 +468,102 @@ fn a_row_id_keeps_rising_across_a_reset() {
     }
     assert_eq!(returned, after.rows.len(), "the same journal, the same ids");
 }
+
+#[test]
+fn an_approval_names_its_call_and_what_it_allows_whole() {
+    let command = format!("cargo test -p ev-live -- {}", "--exact name ".repeat(40));
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"c0","name":"shell","arguments":{"action":"run","command":"true"}},
+                {"id":"c1","name":"shell","arguments":{"action":"run","command":command}}]}),
+        ),
+        (
+            "approval",
+            json!({"id":"a1","call_id":"c1","tool":"shell","effect":"runs a long command"}),
+        ),
+    ]);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events));
+    let shown = snap(&mut folder);
+    let tool_rows: Vec<RowId> = shown
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(tool_rows.len(), 2);
+    let approval = shown
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Approval(a) => Some(a),
+            _ => None,
+        })
+        .expect("approval row");
+    // the second call, not "the nearest unfinished one of the same tool".
+    assert_eq!(approval.call, Some(tool_rows[1]));
+    assert_eq!(&*approval.call_id, "c1");
+    assert_eq!(&*approval.subject, command, "the command is not cut");
+    assert_eq!(&*approval.effect, "runs a long command");
+}
+
+#[test]
+fn an_approval_of_a_call_with_no_row_names_none() {
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        (
+            "approval",
+            json!({"id":"a1","call_id":"elsewhere","tool":"shell","effect":"runs ls"}),
+        ),
+    ]);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events));
+    let shown = snap(&mut folder);
+    let Some(RowBody::Approval(approval)) = shown
+        .rows
+        .iter()
+        .map(|r| &*r.body)
+        .find(|b| matches!(b, RowBody::Approval(_)))
+    else {
+        panic!("approval row");
+    };
+    assert_eq!(approval.call, None);
+    assert_eq!(&*approval.call_id, "elsewhere");
+    assert!(approval.subject.is_empty());
+}
+
+#[test]
+fn a_question_names_its_ask_call() {
+    let events = number(vec![
+        ("session", json!({"id":"s","cwd":"/tmp"})),
+        ("turn.start", json!({"id":"t1"})),
+        (
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"c1","name":"ask","arguments":{"questions":[{"question":"Which?","options":[{"title":"A"}]}]}}]}),
+        ),
+        (
+            "question",
+            json!({"id":"q1","call_id":"c1","questions":[{"question":"Which?","options":[{"title":"A"}]}]}),
+        ),
+    ]);
+    let mut folder = Folder::new(Arc::from("s"));
+    folder.apply(signals(&events));
+    let shown = snap(&mut folder);
+    let question = shown
+        .rows
+        .iter()
+        .find_map(|r| match &*r.body {
+            RowBody::Question(q) => Some(q),
+            _ => None,
+        })
+        .expect("question row");
+    assert_eq!(&*question.call_id, "c1");
+    // the question stands in for the call: no Tool row carries its id.
+    let call = question.call.expect("the call is in the turn");
+    assert!(shown.rows.iter().all(|r| r.id != call));
+}

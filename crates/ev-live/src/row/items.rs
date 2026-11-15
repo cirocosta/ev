@@ -81,13 +81,13 @@ impl Built {
     }
 }
 
-/// The id of the assistant message that is the `call`th of its turn, and
-/// of the stream text before it.
 /// The id of the row of the call `call_id` of the turn keyed `turn_key`.
 pub fn tool_id(turn_key: u64, call_id: &str) -> RowId {
     RowId::of(Kind::Tool, mix(turn_key, text_key(call_id)))
 }
 
+/// The id of the assistant message that is the `call`th of its turn, and
+/// of the stream text before it.
 pub fn model_id(turn_key: u64, call: usize) -> RowId {
     RowId::of(
         Kind::Model,
@@ -132,6 +132,35 @@ fn shown_as_question(turn: &Turn, item: &Item) -> bool {
         && turn.items.iter().any(
             |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
         )
+}
+
+/// The call an approval or a question at item `at` names.
+struct CallOf<'a> {
+    item: &'a ToolCallItem,
+    /// Its `Tool` row, when the feed shows one: a later `plan` call, a
+    /// report a process surface shows and an `ask` call that a question
+    /// stands in for have none.
+    row: Option<RowId>,
+}
+
+/// The call `call_id`, found before item `at`: the call is recorded
+/// before the approval or question that names it, and usually just
+/// before.
+fn call_of<'a>(cx: &Cx<'a>, at: usize, call_id: &str) -> Option<CallOf<'a>> {
+    let calls = cx.turn.items.get(..at)?;
+    let found = calls
+        .iter()
+        .rposition(|i| matches!(i, Item::Tool(t) if t.call.id == call_id))?;
+    let Item::Tool(item) = &cx.turn.items[found] else {
+        return None;
+    };
+    let shown = classify(cx, found) != Class::Hidden
+        && !item.is_plan()
+        && !shown_as_question(cx.turn, &cx.turn.items[found]);
+    Some(CallOf {
+        item,
+        row: shown.then(|| tool_id(cx.key, call_id)),
+    })
 }
 
 /// How item `at` takes part in a run.
@@ -286,6 +315,7 @@ pub fn build(
         Item::Approval {
             approval, decision, ..
         } => {
+            let call = call_of(cx, at, &approval.call_id);
             let (decision, reason) = match decision {
                 None => (Decision::Pending, ""),
                 Some(d) if d.approved => (Decision::Approved, d.reason.as_str()),
@@ -298,6 +328,12 @@ pub fn build(
                 RowBody::Approval(ApprovalRow {
                     tool: approval.tool.as_str().into(),
                     effect: approval.effect.as_str().into(),
+                    call_id: approval.call_id.as_str().into(),
+                    call: call.as_ref().and_then(|c| c.row),
+                    subject: call.map_or_else(
+                        || "".into(),
+                        |c| hints::full_hint(&c.item.call, cx.cwd).into(),
+                    ),
                     required: approval.required,
                     decision,
                     reason: reason.into(),
@@ -330,6 +366,9 @@ pub fn build(
                 Fold::None,
                 RowBody::Question(QuestionRow {
                     state,
+                    call_id: question.call_id.as_str().into(),
+                    call: call_of(cx, at, &question.call_id)
+                        .map(|c| tool_id(cx.key, &c.item.call.id)),
                     queries,
                     reason: reason.into(),
                 }),
