@@ -115,6 +115,27 @@ impl FeedTab {
             .set_rows(self.list.clone(), &[one(index)]);
     }
 
+    /// Notes that the child session under the `Child` row `id` at `index`
+    /// is open in place (or not), so the row draws its mark.
+    pub fn set_inline(&mut self, index: usize, id: u64, open: bool) {
+        let mut inline: FxHashSet<u64> = (**self.list.inline()).clone();
+        if open {
+            inline.insert(id);
+        } else {
+            inline.remove(&id);
+        }
+        self.list = self.list.with_inline(std::sync::Arc::new(inline));
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &[one(index)]);
+    }
+
+    /// Whether the child under the `Child` row `id` is open in place, as
+    /// the rows know it.
+    pub fn inline_shown(&self, id: u64) -> bool {
+        self.list.inline().contains(&id)
+    }
+
     /// Switches the diagram at `index` between its drawing and its source.
     pub fn toggle_source(&mut self, index: usize) {
         let Some(row) = self.list.rows().get(index) else {

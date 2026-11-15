@@ -191,6 +191,9 @@ fn a_click_on_the_row_outside_its_regions_toggles_the_child() {
     };
     rig.desk().feed_click(&click);
     assert!(rig.desk().feed().expect("feed").inline_open.contains(&id));
+    // the row knows, so it draws its chevron open
+    assert!(rig.desk().feed().expect("feed").inline_shown(id));
     rig.desk().feed_click(&click);
     assert!(!rig.desk().feed().expect("feed").inline_open.contains(&id));
+    assert!(!rig.desk().feed().expect("feed").inline_shown(id));
 }

@@ -228,13 +228,25 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
         "interrupted" | "cancelled" => ("\u{25A0}", slots::WAITING),
         _ => ("\u{25CB}", slots::FAINT),
     };
-    c.label(glyph, tint(st.small, color), x, y);
+    // the chevron says whether the child's rows are open below the row
+    let chevron = if c.row.inline() {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    c.icon(
+        chevron,
+        Point::new(x, top + (LINE - CHEVRON_ICON) / 2.0),
+        CHEVRON_ICON,
+        slots::FAINT,
+    );
+    c.label(glyph, tint(st.small, color), x + CHEVRON, y);
     let pill_w = c.width("Open", st.small) + 20.0;
     let pill = Rect::new(right - pill_w, top, pill_w, LINE);
     c.framed(pill, slot::SURFACE, slot::BORDER, 6.0);
     c.label("Open", tint(st.small, slots::LINK), pill.x + 10.0, y);
     c.hit(pill, Hit::OpenChild);
-    let mut at = x + CHEVRON + 2.0;
+    let mut at = x + 2.0 * CHEVRON + 2.0;
     let status = if child.machine.is_empty() {
         child.status.to_string()
     } else {

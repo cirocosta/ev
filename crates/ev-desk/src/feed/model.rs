@@ -185,6 +185,8 @@ pub struct FeedRow {
     bump: u32,
     /// The row shows its source instead of its drawing (a diagram).
     source: bool,
+    /// The child session of a `Child` row is open in place.
+    inline: bool,
     /// How far a diagram wider than its column is scrolled sideways, in
     /// points.
     pan: f32,
@@ -318,6 +320,7 @@ impl FeedRow {
             note: None,
             bump: 0,
             source: false,
+            inline: false,
             pan: 0.0,
             edit_line: None,
         }
@@ -341,6 +344,11 @@ impl FeedRow {
     pub fn panned(mut self, pan: f32) -> Self {
         self.pan = pan;
         self
+    }
+
+    /// Whether the child session of a `Child` row is open in place.
+    pub fn inline(&self) -> bool {
+        self.inline
     }
 
     /// Whether the row shows its source instead of its drawing.
@@ -504,6 +512,7 @@ impl Row for FeedRow {
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
             ^ (u32::from(self.source) << 7)
+            ^ (u32::from(self.inline) << 8)
             ^ self.pan.to_bits().rotate_left(11);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
@@ -565,6 +574,8 @@ pub struct FeedList {
     bumps: Arc<FxHashMap<u64, u32>>,
     /// The rows that show their source instead of their drawing.
     sources: Arc<FxHashSet<u64>>,
+    /// The `Child` rows whose child session is open in place.
+    inline: Arc<FxHashSet<u64>>,
     /// How far each wide diagram is scrolled sideways, by row id.
     pans: Arc<FxHashMap<u64, f32>>,
     /// What answering the approval that waits asks of the reader.
@@ -587,6 +598,7 @@ impl FeedList {
             look: None,
             bumps: Arc::default(),
             sources: Arc::default(),
+            inline: Arc::default(),
             pans: Arc::default(),
             note: None,
             reads: Arc::default(),
@@ -641,6 +653,20 @@ impl FeedList {
             sources,
             ..self.clone()
         }
+    }
+
+    /// The same rows with the child sessions of `inline` open in place.
+    #[must_use]
+    pub fn with_inline(&self, inline: Arc<FxHashSet<u64>>) -> Self {
+        Self {
+            inline,
+            ..self.clone()
+        }
+    }
+
+    /// The `Child` rows whose child is open in place.
+    pub fn inline(&self) -> &Arc<FxHashSet<u64>> {
+        &self.inline
     }
 
     /// The same rows with the sideways scrolls of `pans`.
@@ -789,6 +815,7 @@ impl FeedList {
             note,
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
+            inline: self.inline.contains(&row.id.0),
             pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),
             edit_line: edit_line(row, after),
             row: row.clone(),

@@ -300,6 +300,7 @@ impl Desk {
         } else {
             tab.data.inline_open.remove(&id);
         }
+        tab.data.set_inline(index, id, open);
         self.wiring
             .hub()
             .inline_child(&tab.key, ev_live::RowId(id), open);
