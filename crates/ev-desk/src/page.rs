@@ -194,6 +194,7 @@ impl Desk {
                     ui.focus(Id::new("sidebar-list"));
                 }
                 keys = sidebar_keys(ui, list);
+                side_notices(ui, &self.styles, &self.sidebar);
                 let response = self.sidebar.view().declare(ui);
                 // Enter on the focused list is a click the toolkit made, with no
                 // pointer: it opens the row the cursor is on
@@ -704,6 +705,29 @@ impl Desk {
                 .active_tab_mut()
                 .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
         side || feed
+    }
+}
+
+/// What the list says besides its rows: a row for each machine that
+/// cannot be listed, with its name and the error, and why no row shows.
+fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sidebar::Sidebar) {
+    for (at, (name, why)) in sidebar.lost().iter().enumerate() {
+        let row = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(16.0, 8.0))
+            .gap(2.0);
+        ui.container(Id::new("lost").with(at as u64), &row, |ui| {
+            ui.label_truncated(Id::new("name"), name, &styles.row_title);
+            ui.label_truncated(Id::new("why"), why, &styles.row_meta);
+        });
+    }
+    if let Some(words) = sidebar.empty_words() {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(16.0, 12.0));
+        ui.container(Id::new("empty-words"), &row, |ui| {
+            ui.label(Id::new("words"), words, &styles.control_muted, false);
+        });
     }
 }
 

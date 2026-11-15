@@ -42,6 +42,8 @@ pub enum Mark {
     Offline,
     /// A turn finished since the reader looked.
     NewResult,
+    /// The last turn failed.
+    Failed,
     /// Nothing to say: idle and seen, or closed.
     Quiet,
 }
@@ -101,6 +103,15 @@ impl SidebarRow {
             SessionStatus::Question => Mark::Question,
             _ if self.offline => Mark::Offline,
             SessionStatus::Running => Mark::Working,
+            SessionStatus::Idle
+                if self
+                    .summary
+                    .last_turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.end == ev_live::TurnEnd::Failed) =>
+            {
+                Mark::Failed
+            }
             _ if self.unread => Mark::NewResult,
             _ => Mark::Quiet,
         }
