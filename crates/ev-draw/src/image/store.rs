@@ -172,9 +172,20 @@ struct Table {
     texture_bytes: usize,
     decoded_bytes: usize,
     changed: Vec<ImageKey>,
+    /// Set by a sweep that left a budget exceeded: what held the bytes it
+    /// could not take (protected, not pinned). Until one of them is no
+    /// longer protected, or something that holds bytes changes, a sweep
+    /// would reclaim nothing, so none runs. Every change that could make
+    /// bytes reclaimable calls `rearm`.
+    stalled: Option<Vec<ImageKey>>,
 }
 
 impl Table {
+    /// Allows the next `advance_frame` to sweep again.
+    fn rearm(&mut self) {
+        self.stalled = None;
+    }
+
     /// Records `key` for the application when a row asked to be told.
     fn changed_watched(&mut self, key: ImageKey) {
         if let Some(entry) = self.map.get_mut(&key)
@@ -228,6 +239,9 @@ struct Shared {
     load_nanos: AtomicU64,
     uploads: AtomicU64,
     evictions: AtomicU64,
+    /// Sweeps that walked the table, for tests.
+    #[cfg(test)]
+    sweeps: AtomicU64,
 }
 
 impl Shared {
@@ -273,10 +287,17 @@ impl Shared {
 
     /// Drops what the budgets do not allow, the least recently drawn
     /// first, never what a recent frame drew. Returns whether it did.
+    /// Leaves `table.stalled` set when a budget is still exceeded, which
+    /// can only be because of what a frame drew or what is pinned.
     fn evict(&self, table: &mut Table) -> bool {
         let textures = self.texture_budget.load(Ordering::Relaxed);
         let decoded = self.decoded_budget.load(Ordering::Relaxed);
         let mut any = false;
+        table.rearm();
+        #[cfg(test)]
+        if table.texture_bytes > textures || table.decoded_bytes > decoded {
+            self.sweeps.fetch_add(1, Ordering::Relaxed);
+        }
         if table.texture_bytes > textures {
             let mut order: Vec<(u64, ImageKey)> = table
                 .map
@@ -311,7 +332,41 @@ impl Shared {
                 any = true;
             }
         }
+        let (over_textures, over_decoded) = (
+            table.texture_bytes > textures,
+            table.decoded_bytes > decoded,
+        );
+        if over_textures || over_decoded {
+            // every unprotected entry is gone: only a protected one still
+            // holding bytes can make the next sweep useful, once it lapses
+            table.stalled = Some(
+                table
+                    .map
+                    .iter()
+                    .filter(|(_, e)| {
+                        !e.pinned
+                            && self.protected(e)
+                            && ((over_textures && e.image.is_some())
+                                || (over_decoded && e.decoded.is_some()))
+                    })
+                    .map(|(k, _)| *k)
+                    .collect(),
+            );
+        }
         any
+    }
+
+    /// Whether a sweep could reclaim something now: a budget is exceeded
+    /// and either no sweep has found it stuck, or an entry that held it
+    /// stuck has since left the protected window or been removed.
+    fn worth_sweeping(&self, table: &Table) -> bool {
+        let over = table.texture_bytes > self.texture_budget.load(Ordering::Relaxed)
+            || table.decoded_bytes > self.decoded_budget.load(Ordering::Relaxed);
+        over && table.stalled.as_ref().is_none_or(|blockers| {
+            blockers
+                .iter()
+                .any(|key| table.map.get(key).is_none_or(|e| !self.protected(e)))
+        })
     }
 
     fn after_eviction(&self, table: &mut Table, key: ImageKey) {
@@ -444,6 +499,7 @@ impl Shared {
         }
         let image = self.make_image(key, pixels, gpu);
         let now = self.now();
+        table.rearm();
         table.texture_bytes += image.bytes();
         let keep = !again;
         if keep {
@@ -529,6 +585,8 @@ impl ImageStore {
             load_nanos: AtomicU64::new(0),
             uploads: AtomicU64::new(0),
             evictions: AtomicU64::new(0),
+            #[cfg(test)]
+            sweeps: AtomicU64::new(0),
         });
         Self {
             handle: Arc::new(Handle { shared }),
@@ -575,6 +633,7 @@ impl ImageStore {
         let s = self.shared();
         s.decoded_budget.store(budgets.decoded, Ordering::Relaxed);
         s.texture_budget.store(budgets.textures, Ordering::Relaxed);
+        // evict rearms: a changed budget can make held bytes reclaimable
         s.evict(&mut s.table.write());
     }
 
@@ -596,6 +655,7 @@ impl ImageStore {
             let mut table = s.table.write();
             table.drop_image(key);
             table.drop_decoded(key);
+            table.rearm();
             table.texture_bytes += image.bytes();
             let mut entry = Entry::new(Kind::Ready, None, s.now());
             entry.size = Some(image.size());
@@ -759,6 +819,7 @@ impl ImageStore {
         table.drop_image(key);
         table.drop_decoded(key);
         table.map.remove(&key);
+        table.rearm();
     }
 
     /// Rises each time any image becomes ready, fails, or learns its
@@ -806,15 +867,9 @@ impl ImageStore {
     pub fn advance_frame(&self) -> u64 {
         let s = self.shared();
         let now = s.clock.fetch_add(1, Ordering::AcqRel) + 1;
-        let (textures, decoded) = (
-            s.texture_budget.load(Ordering::Relaxed),
-            s.decoded_budget.load(Ordering::Relaxed),
-        );
-        // a steady frame only reads: it is under budget
-        let over = {
-            let table = s.table.read();
-            table.texture_bytes > textures || table.decoded_bytes > decoded
-        };
+        // a steady frame only reads: it is under budget, or the last sweep
+        // found the budget held by what frames drew and none has lapsed
+        let over = s.worth_sweeping(&s.table.read());
         if over {
             s.evict(&mut s.table.write());
         }
@@ -867,5 +922,184 @@ impl ImageStore {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bytes of one 16x16 image, in both budgets.
+    const IMG: usize = 16 * 16 * 4;
+
+    fn loader(_: &LoadCtx<'_>) -> Result<Pixels, String> {
+        Pixels::from_straight(16, 16, vec![7; IMG])
+    }
+
+    fn key(n: u8) -> ImageKey {
+        ImageKey::of(&[n])
+    }
+
+    fn sweeps(store: &ImageStore) -> u64 {
+        store.shared().sweeps.load(Ordering::Relaxed)
+    }
+
+    fn budgets(bytes: usize) -> Budgets {
+        Budgets {
+            decoded: bytes,
+            textures: bytes,
+        }
+    }
+
+    /// A frame that draws `drawn`: starts it, then marks them drawn.
+    fn frame(store: &ImageStore, drawn: &[ImageKey]) {
+        store.advance_frame();
+        for key in drawn {
+            assert!(store.resolve(*key).is_some());
+        }
+    }
+
+    /// Three loaded images, all drawn by the current frame, over budgets
+    /// of two: the sweep after the loads found nothing it could take.
+    fn stalled() -> (ImageStore, [ImageKey; 3]) {
+        let store = ImageStore::with_threads(budgets(2 * IMG), 1);
+        // the clock must run first, or nothing counts as drawn
+        store.advance_frame();
+        let keys = [key(1), key(2), key(3)];
+        for k in keys {
+            store.request(k, loader);
+        }
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        let stats = store.stats();
+        assert_eq!((stats.ready, stats.evictions), (3, 0));
+        assert!(stats.texture_bytes > 2 * IMG && stats.decoded_bytes > 2 * IMG);
+        (store, keys)
+    }
+
+    #[test]
+    fn a_fruitless_sweep_is_not_repeated() {
+        let (store, keys) = stalled();
+        let before = sweeps(&store);
+        for _ in 0..5 {
+            frame(&store, &keys);
+        }
+        assert_eq!(sweeps(&store), before, "the table was walked again");
+        assert_eq!(store.stats().ready, 3, "what a frame draws stays");
+    }
+
+    #[test]
+    fn a_lapsed_protection_arms_one_sweep_that_reclaims() {
+        let (store, keys) = stalled();
+        frame(&store, &keys);
+        let before = sweeps(&store);
+        // keys[2] was drawn in the frame before: still protected
+        frame(&store, &keys[..2]);
+        assert_eq!(sweeps(&store), before);
+        // now it is not
+        frame(&store, &keys[..2]);
+        assert_eq!(sweeps(&store), before + 1);
+        let stats = store.stats();
+        assert_eq!(stats.texture_bytes, 2 * IMG);
+        assert_eq!(stats.decoded_bytes, 2 * IMG);
+        assert!(store.resolve(keys[0]).is_some());
+        assert!(store.resolve(keys[2]).is_none());
+        // under budget now: no more sweeps
+        frame(&store, &keys[..2]);
+        assert_eq!(sweeps(&store), before + 1);
+    }
+
+    #[test]
+    fn a_budget_change_arms_one_sweep() {
+        let (store, keys) = stalled();
+        let before = sweeps(&store);
+        // lowered: swept, nothing reclaimable, all drawn
+        store.set_budgets(budgets(IMG));
+        assert_eq!(sweeps(&store), before + 1);
+        assert_eq!(store.stats().ready, 3);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before + 1);
+        // raised but still over: swept once again, then quiet
+        store.set_budgets(budgets(5 * IMG / 2));
+        assert_eq!(sweeps(&store), before + 2);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before + 2);
+        // raised above the bytes held: nothing to walk
+        store.set_budgets(budgets(8 * IMG));
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before + 2);
+        // lowered again, with one image no longer drawn: it goes
+        frame(&store, &keys[..2]);
+        frame(&store, &keys[..2]);
+        store.set_budgets(budgets(2 * IMG));
+        assert_eq!(sweeps(&store), before + 3);
+        assert_eq!(store.stats().texture_bytes, 2 * IMG);
+        assert!(store.resolve(keys[2]).is_none());
+    }
+
+    #[test]
+    fn an_image_gaining_bytes_arms_one_sweep() {
+        let (store, keys) = stalled();
+        // known but without bytes: the sweep walks it and takes nothing
+        let late = key(9);
+        store.register(late, None, loader);
+        frame(&store, &keys);
+        let before = sweeps(&store);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before);
+        store.demand(late);
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        assert_eq!(sweeps(&store), before + 1, "the install swept once");
+        assert_eq!(store.stats().ready, 4);
+        let after = sweeps(&store);
+        frame(&store, &keys);
+        assert!(store.resolve(late).is_some());
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), after);
+        // the newcomer is not drawn from here on: it is what goes
+        frame(&store, &keys);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), after + 1);
+        assert!(store.resolve(late).is_none());
+        assert_eq!(store.stats().ready, 3);
+    }
+
+    #[test]
+    fn a_removal_arms_one_sweep() {
+        let (store, keys) = stalled();
+        let idle = key(8);
+        store.register(idle, None, loader);
+        frame(&store, &keys);
+        let before = sweeps(&store);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before);
+        store.remove(idle);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before + 1);
+        frame(&store, &keys);
+        assert_eq!(sweeps(&store), before + 1);
+        // removing one that holds bytes brings the rest under budget
+        store.remove(keys[2]);
+        frame(&store, &keys[..2]);
+        assert_eq!(sweeps(&store), before + 1);
+        assert_eq!(store.stats().ready, 2);
+    }
+
+    #[test]
+    fn a_pinned_image_is_never_evicted() {
+        let (store, keys) = stalled();
+        store.insert_rgba(key(5), 16, 16, vec![1; IMG]).unwrap();
+        let before = sweeps(&store);
+        for _ in 0..4 {
+            frame(&store, &keys);
+        }
+        assert_eq!(sweeps(&store), before);
+        // nothing is drawn: loaded images go until the budget holds, the
+        // pinned one stays
+        frame(&store, &[]);
+        frame(&store, &[]);
+        assert_eq!(sweeps(&store), before + 1);
+        let stats = store.stats();
+        assert_eq!((stats.ready, stats.texture_bytes), (2, 2 * IMG));
+        assert!(store.resolve(key(5)).is_some());
     }
 }
