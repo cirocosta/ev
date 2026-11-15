@@ -835,12 +835,40 @@ impl Rig {
             controller,
             children,
             ev_desk::keys::Keys::defaults(),
+            None,
         )
     }
 
     /// Like `with_bus`, with the reader's key bindings.
     pub fn with_keys(journal: &str, keys: ev_desk::keys::Keys) -> (Rig, Bus) {
-        Self::build(journal, "", &[], keys)
+        Self::build(journal, "", &[], keys, None)
+    }
+
+    /// Like `with_journal`, over a clock that stands at `now_ms`: what
+    /// the window does as time passes (the state line's seconds, the
+    /// mark of the session on screen as seen) does not happen.
+    pub fn with_journal_at(journal: &str, now_ms: i64) -> Rig {
+        let clock: ev_desk::app::Clock = Arc::new(move || now_ms);
+        Self::build(
+            journal,
+            "",
+            &[],
+            ev_desk::keys::Keys::defaults(),
+            Some(clock),
+        )
+        .0
+    }
+
+    /// Like `with_bus`, over a clock that stands at `now_ms`.
+    pub fn with_bus_at(journal: &str, now_ms: i64) -> (Rig, Bus) {
+        let clock: ev_desk::app::Clock = Arc::new(move || now_ms);
+        Self::build(
+            journal,
+            "",
+            &[],
+            ev_desk::keys::Keys::defaults(),
+            Some(clock),
+        )
     }
 
     fn build(
@@ -848,6 +876,7 @@ impl Rig {
         controller: &str,
         children: &[(&str, &str)],
         keys: ev_desk::keys::Keys,
+        clock: Option<ev_desk::app::Clock>,
     ) -> (Rig, Bus) {
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 1,
@@ -873,6 +902,9 @@ impl Rig {
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.keys = keys;
+        if let Some(clock) = clock {
+            setup.clock = clock;
+        }
         setup.open = vec![SessionKey::new("alpha", "fixture")];
         let mut rig = Rig::with_setup(setup, firehose);
         rig.settle("the journal is in view", |desk| {
