@@ -216,6 +216,15 @@ pub const SMALL_LINE: f32 = 16.0;
 pub const MONO: f32 = 12.0;
 /// Monospace line height.
 pub const MONO_LINE: f32 = 17.0;
+/// An answer's line: the old viewer sets Markdown at 1.5 of its size,
+/// unrounded (13.5 x 1.5).
+pub const PROSE_LINE: f32 = 20.25;
+/// The size of a prompt and of thinking: the old `SMALL`.
+pub const BUBBLE: f32 = 13.0;
+/// Their line: the old viewer's default, 1.618 of the size, unrounded.
+pub const BUBBLE_LINE: f32 = 21.034_44;
+/// A code block's and a tool output's line: 1.5 x 12.
+pub const CODE_LINE: f32 = 18.0;
 
 /// The type scale of `ev-view-ui`'s `theme.rs`, which the old viewer
 /// draws with: [`TEXT`] and [`MONO`] above are its body and code sizes.
@@ -332,6 +341,12 @@ pub struct Styles {
     pub mono_small: TextStyle,
     /// The notification count: 9.5 points, semibold.
     pub badge: TextStyle,
+    /// An answer's text: 13.5 on the old Markdown line.
+    pub prose: TextStyle,
+    /// A prompt's text: 13 on the old default line.
+    pub bubble: TextStyle,
+    /// Thinking's text: muted, as a prompt's.
+    pub thought: TextStyle,
     /// Muted secondary text.
     pub small: TextStyle,
     /// Faint secondary text.
@@ -387,6 +402,9 @@ impl Styles {
             nav: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
             mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
             badge: style(semibold, 9.5, scale::line(9.5), slots::ON_ATTENTION),
+            prose: style(regular, TEXT, PROSE_LINE, slot::TEXT),
+            bubble: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT),
+            thought: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT_DIM),
             small: style(regular, SMALL, SMALL_LINE, slot::TEXT_DIM),
             faint: style(regular, SMALL, SMALL_LINE, slots::FAINT),
             mono: style(mono, MONO, MONO_LINE, slot::TEXT),

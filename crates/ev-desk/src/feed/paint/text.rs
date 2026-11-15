@@ -33,7 +33,7 @@ use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::text::run;
-use crate::theme::{MONO_LINE, Styles, slots};
+use crate::theme::{CODE_LINE, Styles, slots};
 
 /// Space inside a user's bubble, left and right.
 const BUBBLE_PAD: f32 = 14.0;
@@ -163,8 +163,9 @@ pub(super) fn inline(
 /// The text style a role reads in.
 fn base_style(st: &Styles, role: Role) -> TextStyle {
     match role {
-        Role::User | Role::Answer => st.body,
-        Role::Thinking => st.muted,
+        Role::User => st.bubble,
+        Role::Answer => st.prose,
+        Role::Thinking => st.thought,
         Role::Note => st.small,
     }
 }
@@ -197,14 +198,14 @@ pub fn estimate(
             if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
         {
             if row.source() {
-                36.0 + lines_guess(&b.text, w - 24.0, 7.2) * MONO_LINE
+                36.0 + lines_guess(&b.text, w - 24.0, 7.2) * CODE_LINE
             } else {
                 visual::estimate_svg(b, w)
             }
         }
         BlockKind::Code { first_line, .. } => {
             let lines = lines_guess(&b.text, w - 24.0, 7.2);
-            lines * MONO_LINE + if *first_line == 1 { 44.0 } else { 6.0 }
+            lines * CODE_LINE + if *first_line == 1 { 44.0 } else { 6.0 }
         }
         BlockKind::ListItem { level, .. } => {
             let room = w - f32::from(*level) * LIST_INDENT - MARKER;
@@ -218,7 +219,7 @@ pub fn estimate(
         BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line + 8.0,
         BlockKind::Diagram { .. } if row.source() => {
             let lines = b.text.lines().count().min(visual::SOURCE_LINES) as f32;
-            36.0 + lines * MONO_LINE
+            36.0 + lines * CODE_LINE
         }
         BlockKind::Diagram { .. } => visual::estimate_mermaid(pictures, b, w),
     };
@@ -338,6 +339,10 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         used += CONTROL;
     }
     let mut bottom = y + used + bottom_pad;
+    if bubble {
+        // the bubble ends where the row does, on a device pixel
+        bottom = c.snap(bottom + margin_bottom) - margin_bottom;
+    }
     if b.interrupted {
         c.label(
             "\u{25A0} Interrupted",
@@ -416,7 +421,7 @@ fn code(c: &mut Canvas, b: &TextBlock, lang: &str, first_line: u32, body: &mut B
     };
     let text = b.text.trim_end_matches('\n');
     let origin = Point::new(body.x + 12.0, body.y + top_margin + header);
-    let style = lined(st.mono, MONO_LINE);
+    let style = lined(st.mono, CODE_LINE);
     let h = match c.row.found() {
         Some(found) => {
             let runs = super::mark(vec![run(text, style)], 0, found);

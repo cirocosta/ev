@@ -351,10 +351,18 @@ impl<'a, 'b> Canvas<'a, 'b> {
         self.cx.builder.hit(rect, hit.id());
     }
 
+    /// `height` rounded up to whole device pixels.
+    pub fn snap(&self, height: f32) -> f32 {
+        let scale = self.cx.scale.0.max(1.0);
+        (height * scale - 0.01).ceil() / scale
+    }
+
     /// The chunk: draws the indent guides and ends the row at `height`
-    /// (rounded up to whole pixels).
+    /// (rounded up to whole device pixels: the old viewer's lines are
+    /// fractional, 20.25 points, and a row that rounded to whole points
+    /// would drift from it).
     pub fn finish(self, height: f32) -> Prepared {
-        let height = height.ceil().max(1.0);
+        let height = self.snap(height).max(1.0);
         let n = self.row.nesting();
         // a guide for each level the row sits inside, from the group or
         // call that opened it down the whole row
