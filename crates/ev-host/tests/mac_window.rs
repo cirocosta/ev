@@ -445,7 +445,11 @@ mod window_test {
                     Self::probe(host, probes::pointer_time);
                 }
                 // keys with the input method off.
-                10 => Self::probe(host, probes::plain_keys),
+                10 => Self::probe(host, |env| {
+                    probes::plain_keys(env);
+                    probes::flags_changed_unnamed_key(env);
+                    probes::accessibility_group(env);
+                }),
                 11 => Self::probe(host, probes::command_key_up),
                 // the input method on.
                 12 => {

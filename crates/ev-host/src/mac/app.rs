@@ -26,7 +26,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSURL};
 
-use super::guard::{die, guard};
+use super::guard::{die, guard, guard_or, try_appkit};
 use super::host::MacHost;
 use super::inbox::Inbox;
 use super::input;
@@ -107,40 +107,45 @@ impl Core {
     }
 
     fn run(&self, item: Queued) {
+        // the handler calls AppKit through `Host`; an exception that gets
+        // out of one of those calls ends this item, is logged, and the
+        // loop goes on with the next.
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let mut handler = self.handler.borrow_mut();
-            let mut host = self.host.borrow_mut();
-            let host: &mut MacHost = &mut host;
-            match item {
-                Queued::Start => handler.start(host),
-                Queued::Event(window, Event::Frame(frame)) => {
-                    Self::run_frame(&mut **handler, host, window, frame);
-                }
-                Queued::Event(window, event) => {
-                    // a frame or resize can arrive after the window closed.
-                    if host.windows.contains_key(&window) {
-                        handler.event(host, window, event);
+            try_appkit("handler", || {
+                let mut handler = self.handler.borrow_mut();
+                let mut host = self.host.borrow_mut();
+                let host: &mut MacHost = &mut host;
+                match item {
+                    Queued::Start => handler.start(host),
+                    Queued::Event(window, Event::Frame(frame)) => {
+                        Self::run_frame(&mut **handler, host, window, frame);
+                    }
+                    Queued::Event(window, event) => {
+                        // a frame or resize can arrive after the window closed.
+                        if host.windows.contains_key(&window) {
+                            handler.event(host, window, event);
+                        }
+                    }
+                    Queued::Command(command) => {
+                        if command == Command::QuitRequested {
+                            self.terminate.set(Terminate::Delivered);
+                        }
+                        handler.command(host, command);
+                    }
+                    Queued::Timer { token, generation } => {
+                        if host.timers.fire(token, generation) {
+                            handler.command(host, Command::Timer(token));
+                        }
+                    }
+                    Queued::Wake => {
+                        // swap, not store: the acquire half makes what the
+                        // waking thread wrote before its wake visible to the
+                        // handler, and a wake during the callback runs again.
+                        self.wake_pending.swap(false, Ordering::AcqRel);
+                        handler.wake(host);
                     }
                 }
-                Queued::Command(command) => {
-                    if command == Command::QuitRequested {
-                        self.terminate.set(Terminate::Delivered);
-                    }
-                    handler.command(host, command);
-                }
-                Queued::Timer { token, generation } => {
-                    if host.timers.fire(token, generation) {
-                        handler.command(host, Command::Timer(token));
-                    }
-                }
-                Queued::Wake => {
-                    // swap, not store: the acquire half makes what the
-                    // waking thread wrote before its wake visible to the
-                    // handler, and a wake during the callback runs again.
-                    self.wake_pending.swap(false, Ordering::AcqRel);
-                    handler.wake(host);
-                }
-            }
+            })
         }));
         if let Err(payload) = outcome {
             die(payload.as_ref());
@@ -287,7 +292,7 @@ define_class!(
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             // "later": cancelling would also cancel a logout when the
             // handler then quits. The host replies when the handler decided.
-            guard(request_terminate)
+            guard_or(|| NSApplicationTerminateReply::TerminateNow, request_terminate)
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]

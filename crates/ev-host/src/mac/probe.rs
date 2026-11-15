@@ -2,6 +2,7 @@
 //! input method calls to a real window. They are not part of the API a
 //! toolkit should use.
 
+use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSTextInputClient, NSWindow};
@@ -45,5 +46,24 @@ pub fn set_marked_text(
             NSRange::new(selected.0, selected.1 - selected.0),
             replacement,
         );
+    }
+}
+
+/// The window's content view as Accessibility sees it: `(role, label,
+/// is an element)`.
+#[doc(hidden)]
+pub fn accessibility(window: &NSWindow) -> Option<(Option<String>, Option<String>, bool)> {
+    let view = view_of(window)?;
+    // SAFETY: these are NSAccessibility methods of NSView, which take no
+    // arguments and return an optional NSString or a BOOL.
+    unsafe {
+        let role: Option<Retained<NSString>> = msg_send![&*view, accessibilityRole];
+        let label: Option<Retained<NSString>> = msg_send![&*view, accessibilityLabel];
+        let element: bool = msg_send![&*view, isAccessibilityElement];
+        Some((
+            role.map(|s| s.to_string()),
+            label.map(|s| s.to_string()),
+            element,
+        ))
     }
 }

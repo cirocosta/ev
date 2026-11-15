@@ -21,11 +21,11 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSObjectProtocol, NSPoint, NSRange,
-    NSRangePointer, NSRect, NSSize, NSUInteger,
+    NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
 use objc2_quartz_core::CATransaction;
 
-use super::guard::guard;
+use super::guard::{guard, guard_or};
 use super::host::appearance_of;
 use super::pointer::{dropped_paths, other_button, scroll_phase, to_f32};
 use super::window::WindowShared;
@@ -50,6 +50,28 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             guard(|| true)
+        }
+
+        // the minimum Accessibility surface: the view is one group named
+        // for the window. AppKit supplies its frame (so a scripted click
+        // can find the content rectangle) and no children; a screen reader
+        // or System Events then gets a stable answer to the standard
+        // queries instead of a bare view. Per-node elements need the
+        // toolkit's geometry table (see the module docs of `mac`).
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            guard(|| true)
+        }
+
+        #[unsafe(method_id(accessibilityRole))]
+        fn accessibility_role(&self) -> Option<Retained<NSString>> {
+            // the value of NSAccessibilityGroupRole.
+            guard(|| Some(NSString::from_str("AXGroup")))
+        }
+
+        #[unsafe(method_id(accessibilityLabel))]
+        fn accessibility_label(&self) -> Option<Retained<NSString>> {
+            guard(|| self.window().map(|window| window.title()))
         }
 
         // top-left origin, so view coordinates are the handler's.
@@ -303,7 +325,7 @@ define_class!(
     unsafe impl NSDraggingDestination for EvView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            guard(|| {
+            guard_or(|| NSDragOperation::None, || {
                 let has_files = !dropped_paths(&sender.draggingPasteboard()).is_empty();
                 self.ivars().drag_has_files.set(has_files);
                 self.hover(sender, has_files)
@@ -312,7 +334,10 @@ define_class!(
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            guard(|| self.hover(sender, self.ivars().drag_has_files.get()))
+            guard_or(
+                || NSDragOperation::None,
+                || self.hover(sender, self.ivars().drag_has_files.get()),
+            )
         }
 
         #[unsafe(method(draggingExited:))]

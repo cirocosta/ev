@@ -29,13 +29,13 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
 use objc2_foundation::{
     NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize,
     NSString,
 };
 
-use super::guard::guard;
+use super::guard::{guard, try_appkit};
 use super::host::{media_time, now};
 use super::view::EvView;
 use super::window::WindowShared;
@@ -59,9 +59,11 @@ pub(super) fn update(view: &EvView, shared: &WindowShared, input: Option<TextInp
     };
     if on {
         // the candidate window follows the caret: tell AppKit it moved.
-        context.invalidateCharacterCoordinates();
+        try_appkit("invalidateCharacterCoordinates", || {
+            context.invalidateCharacterCoordinates();
+        });
     } else if shared.marked.borrow_mut().take().is_some() {
-        context.discardMarkedText();
+        try_appkit("discardMarkedText", || context.discardMarkedText());
     }
 }
 
@@ -71,7 +73,7 @@ pub(super) fn end_composition(view: &EvView, shared: &WindowShared) {
     if shared.marked.borrow_mut().take().is_some()
         && let Some(context) = view.inputContext()
     {
-        context.discardMarkedText();
+        try_appkit("discardMarkedText", || context.discardMarkedText());
     }
 }
 
@@ -151,6 +153,14 @@ fn key_of(event: &NSEvent) -> Key {
     if let Some(key) = key_from_code(code) {
         return key;
     }
+    // `characters` and `charactersByApplyingModifiers` raise
+    // NSInternalInconsistencyException on any event that is not a key
+    // down or up: a flags-changed event for a key with no fixed name
+    // (fn, a vendor key, a scripted modifier) reached them and ended the
+    // process.
+    if !matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp) {
+        return Key::Other(code);
+    }
     let base = event
         .charactersByApplyingModifiers(NSEventModifierFlags::empty())
         .and_then(|s| first_char(&s));
@@ -214,7 +224,10 @@ pub(super) fn key_down(view: &EvView, event: &NSEvent) {
     shared.touched.set(false);
     shared.commanded.set(false);
     shared.event_time.set(Some(stamp(event)));
-    view.interpretKeyEvents(&NSArray::from_slice(&[event]));
+    // an exception in the input method leaves the key unhandled by it:
+    // the handler then sees the key as a `Key` event, not nothing.
+    let events = NSArray::from_slice(&[event]);
+    try_appkit("interpretKeyEvents", || view.interpretKeyEvents(&events));
     shared.event_time.set(None);
     let touched = shared.touched.replace(false);
     let commanded = shared.commanded.replace(false);
@@ -283,10 +296,31 @@ pub(super) fn install_key_up_monitor() -> Option<Retained<AnyObject>> {
 pub(super) fn flags_changed(shared: &WindowShared, event: &NSEvent) {
     let now = modifiers(event.modifierFlags());
     let before = shared.modifiers.replace(now);
-    let key = key_of(event);
+    let mut key = key_of(event);
+    if matches!(key, Key::Other(_)) {
+        // a key code that names no modifier: scripted input (System Events
+        // sends 0 for every modifier) or a key with no fixed name (fn).
+        // The flags that changed say which modifier it was.
+        let changed = [Key::Shift, Key::Control, Key::Alt, Key::Meta]
+            .into_iter()
+            .find(|&k| now.contains(modifier_of(k)) != before.contains(modifier_of(k)));
+        if let Some(changed) = changed {
+            key = changed;
+        }
+    }
     let flag = modifier_of(key);
+    let function = event
+        .modifierFlags()
+        .contains(NSEventModifierFlags::Function);
     // caps lock has no flag of ours: it reports each press as a down.
-    let state = if flag.is_empty() || (now.contains(flag) && !before.contains(flag)) {
+    let state = if matches!(key, Key::Other(_)) {
+        // fn and vendor keys: only the function flag tells down from up.
+        if function {
+            KeyState::Down
+        } else {
+            KeyState::Up
+        }
+    } else if flag.is_empty() || (now.contains(flag) && !before.contains(flag)) {
         KeyState::Down
     } else {
         KeyState::Up
