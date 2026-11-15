@@ -1095,8 +1095,9 @@ impl Composer {
             // the request left and the server may have acted: not a refusal
             Fate::Failed(error) if error.is_uncertain() => {
                 self.error = Some(format!(
-                    "Could not confirm the request to {}: {error}. Your text is still in \
-                     the box; check the session before sending it again.",
+                    "Could not confirm the request to {}: {error}. It may have been \
+                     applied; your text is still in the box. Check the session before \
+                     sending it again.",
                     sent.what
                 ));
                 self.slash_sent = None;
@@ -1135,6 +1136,15 @@ impl Composer {
         match requests.fate(session, id) {
             Fate::Waiting => {}
             Fate::Accepted => {
+                self.stopping = None;
+                hub.acknowledge(session, id);
+            }
+            // the request left and the server may have acted
+            Fate::Failed(error) if error.is_uncertain() => {
+                self.error = Some(format!(
+                    "The request to stop the turn may have been applied: {error}. \
+                     Stop again if it still runs."
+                ));
                 self.stopping = None;
                 hub.acknowledge(session, id);
             }

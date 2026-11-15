@@ -136,6 +136,33 @@ fn the_servers_unresolved_outcome_is_uncertain_not_a_refusal() {
 }
 
 #[test]
+fn a_cut_handoff_keeps_its_pending_row_and_a_refused_one_loses_it() {
+    let (server, hub, key) = rig();
+    let slot = hub.open(key.clone());
+    // sent three times through a cut, then uncertain: the row stays
+    server.fault((0..3).map(|_| Fault::Drop));
+    let id = hub.request(&key, implement("in-5"));
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(error.is_uncertain(), "{error}");
+    wait_for("the row", || !slot.load().pending.is_empty());
+    let rows = slot.load().pending.clone();
+    assert_eq!(rows.len(), 1, "the server may hold it: {rows:?}");
+    assert_eq!(&*rows[0].id, "in-5");
+    assert!(rows[0].uncertain && !rows[0].recorded, "{rows:?}");
+    // a refusal means the server holds nothing: the row goes
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let id = hub.request(&key, implement("in-6"));
+    assert!(matches!(outcome(&hub, &key, id), Outcome::Failed(_)));
+    wait_for("the refused row to go", || {
+        slot.load().pending.iter().all(|row| &*row.id != "in-6")
+    });
+    assert_eq!(slot.load().pending.len(), 1);
+    hub.shutdown();
+}
+
+#[test]
 fn a_cut_connection_after_a_mode_switch_is_uncertain() {
     let (server, hub, key) = rig();
     server.fault([Fault::Drop]);
@@ -146,6 +173,34 @@ fn a_cut_connection_after_a_mode_switch_is_uncertain() {
     assert!(error.is_uncertain(), "{error}");
     // the switch is sent once: no second planning.set went out
     assert_eq!(server.commands("s1").len(), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
+    // they are sent once and never repeated: a cut says nothing of whether
+    // the server acted
+    let (server, hub, key) = rig();
+    for command in [
+        Command::Goal(ev_live::GoalCommand::Pause),
+        Command::Interrupt {
+            turn: String::new(),
+        },
+    ] {
+        server.fault([Fault::Drop]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("failed");
+        };
+        assert!(error.is_uncertain(), "{error}");
+    }
+    // a refusal with the server's code stays a refusal
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let id = hub.request(&key, Command::Goal(ev_live::GoalCommand::Resume));
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(!error.is_uncertain(), "{error}");
     hub.shutdown();
 }
 

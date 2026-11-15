@@ -138,7 +138,13 @@ impl Command {
     /// (a cut connection, a body that could not be read, a proxy's
     /// answer) leaves the outcome open: the server may have acted.
     pub(crate) fn may_act_unseen(&self) -> bool {
-        matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+        matches!(
+            self,
+            Self::Planning { .. }
+                | Self::ImplementPlan { .. }
+                | Self::Goal(_)
+                | Self::Interrupt { .. }
+        )
     }
 
     /// Whether the server's own `unavailable` also leaves it open. The
@@ -736,9 +742,14 @@ pub(crate) async fn worker(
             () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = source.request(session.clone(), command) => outcome,
         };
-        if outcome.is_err() {
-            // the follow shows no input that the server does not hold.
-            if let Some(local) = undo {
+        if let Err(error) = &outcome {
+            // the follow shows no input that the server does not hold; an
+            // input it may hold stays, marked, until the events say
+            let local = match undo {
+                Some(Local::Unsent(id)) if error.is_uncertain() => Some(Local::Unconfirmed(id)),
+                other => other,
+            };
+            if let Some(local) = local {
                 let _ = locals.send(local);
             }
         }

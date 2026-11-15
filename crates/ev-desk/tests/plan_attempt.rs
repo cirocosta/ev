@@ -75,3 +75,15 @@ fn an_accepted_handoff_keeps_saying_implementing_until_the_plan_moves_on() {
     rig.until_gone("Implementing\u{2026}");
     assert_eq!(bus.sent().len(), 1);
 }
+
+#[test]
+fn a_cut_handoff_leaves_its_pending_row_marked_and_a_retry_clears_the_mark() {
+    let (mut rig, bus) = retry_offered();
+    // the server may hold the input: the row stays, and says it is not
+    // confirmed rather than sending
+    rig.until_shown("Unconfirmed");
+    assert!(rig.rect_of("Sending").is_none());
+    rig.click_label("Retry implementation");
+    rig.until_gone("Unconfirmed");
+    rig.settle("sent twice", |_| bus.sent().len() >= 2);
+}

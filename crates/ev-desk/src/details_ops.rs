@@ -107,6 +107,16 @@ impl Desk {
             let (busy, error, acknowledge) = match requests.fate(&sent.key, sent.request) {
                 Fate::Waiting => return true,
                 Fate::Accepted => (false, None, true),
+                // the request left and the server may have acted: not a
+                // refusal, and the goal above shows what became of it
+                Fate::Failed(error) if error.is_uncertain() => (
+                    false,
+                    Some(format!(
+                        "The goal change may have been applied: {error}. Check the \
+                         goal above; the buttons work again."
+                    )),
+                    true,
+                ),
                 Fate::Failed(error) => (
                     false,
                     Some(format!("Could not change the goal: {error}")),
