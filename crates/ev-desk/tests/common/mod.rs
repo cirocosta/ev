@@ -246,6 +246,24 @@ impl Rig {
         self.pump();
     }
 
+    /// The rectangle of the node with this label, from the frame on
+    /// screen, and the window's size.
+    pub fn rect_of(&self, label: &str) -> Option<(f32, f32, f32, f32)> {
+        let geometry = self.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|n| n.label() == label)
+            .map(|n| {
+                let r = n.rect();
+                (r.x, r.y, r.w, r.h)
+            })
+    }
+
+    /// The window's size in points.
+    pub fn window_size() -> (f32, f32) {
+        (WIDTH, HEIGHT)
+    }
+
     /// The centre of the node with this label, from the frame on screen.
     pub fn center_of(&self, label: &str) -> Option<Point> {
         let geometry = self.script.handler().geometry();
