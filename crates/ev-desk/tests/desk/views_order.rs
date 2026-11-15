@@ -119,13 +119,14 @@ fn a_view_tab_carries_the_icon_of_its_kind() {
     let (mut rig, _source) = rig();
     let one = key_of(&rig, 0);
     rig.desk().open_session(&one);
-    rig.pump();
+    // opened outside a frame: ask for one, as the host's events would
+    rig.nudge();
     let count =
         |rig: &mut Rig, icon: Icon| rig.desk().icons_declared().filter(|i| *i == icon).count();
     let terminals = count(&mut rig, Icon::Terminal);
     rig.desk().new_terminal();
     live(&mut rig);
-    rig.pump();
+    rig.nudge();
     assert_eq!(
         count(&mut rig, Icon::Terminal),
         terminals + 1,
@@ -133,6 +134,9 @@ fn a_view_tab_carries_the_icon_of_its_kind() {
     );
     let files = count(&mut rig, Icon::FileText);
     rig.desk().open_file("notes.txt", 0);
-    rig.pump();
+    // the tab is in the strip at once, and nothing asks for the frame that
+    // draws its icon: without a nudge the pump drew none when no answer
+    // happened to be on its way
+    rig.nudge();
     assert_eq!(count(&mut rig, Icon::FileText), files + 1, "a file's icon");
 }
