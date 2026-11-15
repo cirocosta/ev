@@ -99,9 +99,20 @@ impl Desk {
     pub fn close_terminal(&mut self, serial: u64) {
         // a refused close leaves the tab, with the reason on its line
         let _ = self.terms.close(serial);
+        self.leave_closed_terminal();
         self.terminals_changed();
         self.sync_watches();
         self.again = true;
+    }
+
+    /// When the terminal on screen went, shows what the old viewer did:
+    /// the first tab of the column (its workbench removed the terminal
+    /// and took the column's first tab) with the keyboard in its box.
+    fn leave_closed_terminal(&mut self) {
+        if self.terms.take_left_shown() && !self.tabs.is_empty() {
+            self.activate_tab(0);
+            self.focus_composer();
+        }
     }
 
     /// Attaches the terminal `id` of the session on screen and shows it:
@@ -177,6 +188,7 @@ impl Desk {
                 "Terminal close uncertain: {id}: {why}; the tab was restored in the background. Close it again to retry."
             ));
         }
+        self.leave_closed_terminal();
         if changed.ids {
             self.terminals_changed();
         }

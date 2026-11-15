@@ -179,6 +179,9 @@ pub struct TermTabs {
     pub shown: Option<u64>,
     /// Tabs gone from the strip whose close the server has not answered.
     closing: Vec<TermTab>,
+    /// The tab on screen went (closed, or its shell ended) since the
+    /// window last asked: [`TermTabs::take_left_shown`].
+    left_shown: bool,
 }
 
 impl TermTabs {
@@ -297,6 +300,11 @@ impl TermTabs {
         self.serial
     }
 
+    /// Whether the tab that was on screen went since the last call.
+    pub fn take_left_shown(&mut self) -> bool {
+        std::mem::take(&mut self.left_shown)
+    }
+
     /// Shows the tab `serial` and gives its grid the keyboard.
     pub fn show(&mut self, serial: u64) {
         if let Some(tab) = self.get_mut(serial) {
@@ -333,6 +341,7 @@ impl TermTabs {
         let serial = tab.serial;
         if self.shown == Some(serial) {
             self.shown = None;
+            self.left_shown = true;
         }
         // the answer of the close wakes the window; the data plane stops
         // publishing the output of a terminal while its close is in flight

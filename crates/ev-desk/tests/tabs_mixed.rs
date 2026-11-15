@@ -194,6 +194,34 @@ fn sessions_and_a_terminal() -> (Rig, Arc<SyntheticTerminals>) {
 }
 
 #[test]
+fn closing_the_shown_terminal_returns_to_the_first_tab_as_the_old_viewer_did() {
+    // the old viewer removed the terminal from its column and showed the
+    // column's first tab (`workbench.rs` `remove`/`detach`): not the
+    // session the terminal belonged to
+    let (mut rig, _source) = sessions_and_a_terminal();
+    let owner = rig.desk().active_key().cloned().expect("a session");
+    assert_ne!(Some(&owner), rig.desk().tabs().get(0).map(|t| &t.key));
+    open_terminal(&mut rig);
+    assert_eq!(shown(&mut rig), "terminal");
+    let serial = rig.desk().terms().shown.expect("shown");
+    rig.desk().close_terminal(serial);
+    rig.pump();
+    assert_eq!(shown(&mut rig), "session");
+    assert_eq!(rig.desk().tabs().active(), Some(0), "the first tab");
+    assert!(rig.desk().terms().is_empty());
+
+    // a terminal that was not on screen leaves the page alone
+    rig.desk().activate_tab(2);
+    open_terminal(&mut rig);
+    let hidden = rig.desk().terms().shown.expect("shown");
+    rig.desk().activate_tab(1);
+    rig.pump();
+    rig.desk().close_terminal(hidden);
+    rig.pump();
+    assert_eq!(rig.desk().tabs().active(), Some(1));
+}
+
+#[test]
 fn the_strip_keeps_the_shown_tab_of_each_kind_inside_its_column() {
     let (mut rig, _source) = sessions_and_a_terminal();
     for n in 3..6 {
