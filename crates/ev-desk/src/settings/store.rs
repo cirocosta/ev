@@ -340,7 +340,37 @@ fn save_with(
     decode(snapshot.path.clone(), Some(bytes))
 }
 
-/// A private temporary file next to the settings, renamed over them.
+/// The permission bits of the file at `path`, when there is one: a
+/// replacement keeps what the reader gave the file.
+#[cfg(unix)]
+pub(crate) fn mode_of(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o7777)
+}
+
+/// Puts the permission bits `mode` on `file`.
+#[cfg(unix)]
+pub(crate) fn set_mode(file: &fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+/// Makes a rename in `dir` durable. A file system that refuses to sync
+/// a directory leaves the rename as it is: the write itself has
+/// happened, so the refusal is not a failed save.
+pub(crate) fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// A private temporary file next to the settings, renamed over them. The
+/// file keeps the mode it had; a new one is private.
 fn atomic(snapshot: &Snapshot, bytes: &[u8]) -> Result<()> {
     let parent = snapshot
         .path
@@ -361,6 +391,10 @@ fn atomic(snapshot: &Snapshot, bytes: &[u8]) -> Result<()> {
     }
     let mut file = options.open(&temp).map_err(|e| e.to_string())?;
     let result = (|| {
+        #[cfg(unix)]
+        if let Some(mode) = mode_of(&snapshot.path) {
+            set_mode(&file, mode).map_err(|e| e.to_string())?;
+        }
         file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| e.to_string())?;
@@ -372,6 +406,8 @@ fn atomic(snapshot: &Snapshot, bytes: &[u8]) -> Result<()> {
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
+    } else {
+        sync_dir(parent);
     }
     result
 }

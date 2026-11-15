@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_ui::TextFieldState;
 
+use crate::settings::store;
 use crate::shortcuts::catalog::Scope;
 use crate::shortcuts::{Chord, Keymap};
 
@@ -65,6 +66,11 @@ pub fn load(path: PathBuf) -> Result<Snap, String> {
 /// Writes `keymap` over the file `from` was read from, if the file is
 /// still those bytes. Blocks on the disk.
 pub fn save(from: &Snap, keymap: &Keymap) -> Result<Snap, String> {
+    // reading through a link is fine, but a rename would replace the link
+    // with a file: the reader's dotfiles setup stays as it is
+    if fs::symlink_metadata(&from.path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("Shortcuts must be a regular file, not a symlink".into());
+    }
     if read(&from.path)? != from.bytes {
         return Err(CHANGED.into());
     }
@@ -78,6 +84,11 @@ pub fn save(from: &Snap, keymap: &Keymap) -> Result<Snap, String> {
     ));
     let written = (|| {
         let mut file = fs::File::create(&temp)?;
+        // the replacement keeps the mode the file had
+        #[cfg(unix)]
+        if let Some(mode) = store::mode_of(&from.path) {
+            store::set_mode(&file, mode)?;
+        }
         file.write_all(&bytes)?;
         file.sync_all()
     })();
@@ -95,6 +106,7 @@ pub fn save(from: &Snap, keymap: &Keymap) -> Result<Snap, String> {
         let _ = fs::remove_file(&temp);
         return Err(error.to_string());
     }
+    store::sync_dir(parent);
     Ok(Snap {
         path: from.path.clone(),
         bytes: Some(bytes),
