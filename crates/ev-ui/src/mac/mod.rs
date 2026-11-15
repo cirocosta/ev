@@ -15,6 +15,7 @@ use ev_draw::arena::Arena;
 use ev_draw::atlas::Atlas;
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
+use ev_draw::image::ImageStore;
 use ev_draw::metal::{
     Device, MetalBlocks, MetalError, MetalRenderer, OffscreenTarget, Present, Target,
 };
@@ -216,8 +217,14 @@ where
             arena.clone(),
             Arc::new(move || wake.wake()),
         ));
-        let renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
+        let mut renderer = MetalRenderer::new(device.clone(), arena.clone(), blocks, atlas.clone())
             .map_err(|e| e.to_string())?;
+        // images: the renderer draws and makes textures for the process's
+        // store, which wakes the UI thread when an image is ready
+        let images = ImageStore::process();
+        let image_wake = waker.clone();
+        images.set_waker(Arc::new(move || image_wake.wake()));
+        renderer.set_images(&images);
         // the window opens first: the application wants its scale
         let window = host.open_window(setup.options.clone());
         let scale = host.window(window).map_or(2.0, |w| w.scale());

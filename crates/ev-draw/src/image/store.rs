@@ -453,6 +453,9 @@ impl Shared {
             return;
         };
         entry.kind = Kind::Ready;
+        // a row that placed the image with another size (or none) must be
+        // prepared again; one that placed the size it got needs nothing
+        let moved = entry.size != Some(image.size());
         entry.size = Some(image.size());
         entry.image = Some(image);
         if keep {
@@ -460,7 +463,9 @@ impl Shared {
         }
         entry.used.store(now, Ordering::Relaxed);
         entry.generation += 1;
-        table.changed_watched(key);
+        if moved {
+            table.changed_watched(key);
+        }
         if again {
             self.uploads.fetch_add(1, Ordering::Relaxed);
         } else {
@@ -532,6 +537,16 @@ impl ImageStore {
 
     fn shared(&self) -> &Arc<Shared> {
         &self.handle.shared
+    }
+
+    /// The process's store: the one `ev_ui::run` attaches to its renderer
+    /// and wakes the UI thread through, and the one an application
+    /// places images from. (The toolkit's `Context` does not carry a
+    /// store; until it does, this is how the application and the window
+    /// stack find the same one.)
+    pub fn process() -> Self {
+        static PROCESS: std::sync::OnceLock<ImageStore> = std::sync::OnceLock::new();
+        PROCESS.get_or_init(Self::new).clone()
     }
 
     /// Sets what the store calls, from a worker thread, when an image
@@ -763,9 +778,12 @@ impl ImageStore {
             .map_or(0, |e| e.generation)
     }
 
-    /// Asks to be told when `key` next changes state: it will appear once
-    /// in [`ImageStore::drain_changed`]. [`place_image`](super::place_image)
-    /// does it for a row that must be prepared again.
+    /// Asks to be told when a row that placed `key` must be prepared
+    /// again: `key` then appears once in [`ImageStore::drain_changed`]. That
+    /// is when the load fails, when the size becomes known or turns out
+    /// different from the one the row placed, and not when the image
+    /// arrives at the size the row already holds.
+    /// [`place_image`](super::place_image) asks for every pending image.
     pub fn watch(&self, key: ImageKey) {
         if let Some(entry) = self.shared().table.write().map.get_mut(&key) {
             entry.watched = true;

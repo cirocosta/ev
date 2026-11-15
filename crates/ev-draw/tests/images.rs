@@ -445,6 +445,6 @@ fn place_image_tells_the_row_when_to_prepare_again() {
     let placed = place_image(&mut builder, rect, bad, &store);
     assert!(matches!(placed, Placed::Failed(r) if &*r == "Image exceeds 8 MiB"));
     let failed = builder.finish(Size::new(100.0, 50.0), &arena);
-    assert_eq!((failed.images().len(), failed.back().len), (0, 1));
+    assert_eq!((failed.images().len(), failed.back().len), (0, 0));
     let _: SlotId = SlotId(0);
 }
