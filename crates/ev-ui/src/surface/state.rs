@@ -299,11 +299,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     /// Height index nodes visited by queries since the last reset.
+    #[cfg(feature = "probe")]
     pub fn index_steps(&self) -> u64 {
         self.index.steps()
     }
 
     /// Zeroes the count of `index_steps`.
+    #[cfg(feature = "probe")]
     pub fn reset_index_steps(&self) {
         self.index.reset_steps();
     }
