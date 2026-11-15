@@ -1931,6 +1931,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "tree-sitter",
+ "tree-sitter-bash",
 ]
 
 [[package]]

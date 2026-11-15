@@ -53,6 +53,19 @@ pub fn tool_label(name: &str) -> String {
     }
 }
 
+/// The title of the surface of a process that `item` started: the
+/// structural preview of its command, else its first line and how many
+/// follow.
+pub fn surface_title(item: &ToolCallItem) -> std::sync::Arc<str> {
+    let command = argument(&item.call, "command");
+    if let Some(text) = shell::single_command(command)
+        && text.len() <= WIDTH
+    {
+        return text.into();
+    }
+    shell::title(command).into()
+}
+
 /// The hint of a call's line as a shared string.
 pub fn shared_hint(item: &ToolCallItem, cwd: &str) -> std::sync::Arc<str> {
     let call = &item.call;
