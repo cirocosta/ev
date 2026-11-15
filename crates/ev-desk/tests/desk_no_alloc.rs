@@ -55,6 +55,15 @@ fn allocations(work: impl FnOnce()) -> u64 {
     made
 }
 
+/// Allocations the closure made on this thread, and the backtrace of each.
+fn allocations_all(work: impl FnOnce()) -> (u64, Vec<String>) {
+    ev_gauge::alloc::arm_trace();
+    let before = thread_counts().0;
+    work();
+    let traces = ev_gauge::alloc::take_trace();
+    (thread_counts().0 - before, traces)
+}
+
 /// The backtrace of the first allocation of the last frame that
 /// allocated, cut to the frames of the window's own code.
 fn where_it_was() -> String {
@@ -692,7 +701,7 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     let waker = ev_host::Waker::new(std::sync::Arc::default(), std::sync::Arc::new(|| {}));
     let inbox = std::sync::Arc::clone(rig.desk().inbox());
     let window = rig.window;
-    let take = |rig: &mut Rig, ticket: u64, percent: u8| -> (u64, String) {
+    let take = |rig: &mut Rig, ticket: u64, percent: u8| -> (u64, Vec<String>) {
         let asked = Asked {
             key: key.clone(),
             ticket,
@@ -701,12 +710,12 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
         rig.script.send(window, Event::Visibility(true));
         let taken = rig.desk().attachments_consumed();
         let mut drew = false;
-        let allocs = allocations(|| {
+        let (allocs, traces) = allocations_all(|| {
             drew = rig.script.frame(window);
         });
         assert!(drew, "progress {percent}: nothing was drawn");
         assert_eq!(rig.desk().attachments_consumed(), taken + 1, "taken in");
-        (allocs, where_it_was())
+        (allocs, traces)
     };
     // settle the frames after the chips appeared
     for _ in 0..30 {
@@ -725,9 +734,20 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
         assert_eq!(take(&mut rig, ticket + 1_000_000, 80).0, 0, "a late answer");
     }
     assert_eq!(shows(&mut rig), "70%");
-    // a new percent changes the label: the toolkit shapes it, and that is
-    // the only allocation
-    let (allocs, at) = take(&mut rig, ticket, 75);
+    // a new percent changes the label: the toolkit shapes it (one shape
+    // makes several allocations), the atlas enters the glyph that is new
+    // to it (and uploads it), and the paint unit of the changed chip is
+    // built again; every allocation of the frame is one of these, none is
+    // the window's
+    let (allocs, traces) = take(&mut rig, ticket, 75);
     assert_eq!(shows(&mut rig), "75%");
-    assert!(allocs == 0 || at.contains("reshape"), "allocated at:\n{at}");
+    assert_eq!(allocs, traces.len() as u64, "every allocation was traced");
+    for trace in &traces {
+        assert!(
+            ["reshape", "glyph_entry", "paint_unit", "take_batches"]
+                .iter()
+                .any(|site| trace.contains(site)),
+            "allocated outside the toolkit's reshape, glyph, upload or paint:\n{trace}"
+        );
+    }
 }
