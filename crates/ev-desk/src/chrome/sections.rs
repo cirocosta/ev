@@ -17,7 +17,7 @@ use ev_live::{Hub, SessionKey, SessionSnap};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::details::{Editor, Field, GoalAct, Look, Out, address, edit_box, glyph, ink, tilde};
+use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
 use crate::theme::slots;
 
@@ -343,21 +343,29 @@ struct MemoryRow {
     action: &'static str,
 }
 
-/// What the sections' text was built from.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-struct Key {
-    facts: usize,
-    summary: usize,
-    plan: usize,
-    cwd: usize,
-    /// What the calls list shows.
-    calls: u64,
+/// Whether two optional shared values are the same allocation.
+fn same<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The formatted text of the sections.
 #[derive(Default)]
 struct Rows {
-    key: Option<Key>,
+    /// What the parts below were built from. They are kept so that an
+    /// address names one allocation and each part can ask whether its own
+    /// source changed: a streaming session replaces its facts and its
+    /// summary every turn, and most of what they hold does not change.
+    facts: Option<Arc<ev_live::SessionFacts>>,
+    summary: Option<Arc<ev_live::summary::SessionSummary>>,
+    plan: Option<Arc<ev_protocol::Plan>>,
+    /// The directory the files were written relative to, and what the
+    /// calls list showed, when the rows were built.
+    cwd: usize,
+    calls: u64,
     goal_turn: String,
     next: String,
     plan_progress: String,
@@ -440,99 +448,143 @@ pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
 }
 
 impl Rows {
+    #[allow(clippy::too_many_lines)] // one part after another
+    /// Builds the rows again for the parts whose source changed. Returns
+    /// whether any did.
     fn update(
         &mut self,
         snap: &SessionSnap,
         (cwd, cwd_key, machine): (&str, usize, &Arc<str>),
         calls: (&FxHashMap<Arc<str>, usize>, u64, &FxHashMap<u64, Hint>),
     ) -> bool {
-        let key = Key {
-            facts: address(&snap.facts),
-            summary: address(&snap.summary),
-            plan: snap.plan.as_ref().map_or(0, address),
-            cwd: cwd_key,
-            calls: calls.1,
+        let old_facts = self.facts.replace(Arc::clone(&snap.facts));
+        let old_summary = self.summary.replace(Arc::clone(&snap.summary));
+        let old_plan = std::mem::replace(&mut self.plan, snap.plan.clone());
+        let first = old_facts.is_none();
+        let (facts, summary) = (&*snap.facts, &*snap.summary);
+        let facts_part = |part: fn(&ev_live::SessionFacts, &ev_live::SessionFacts) -> bool| {
+            old_facts.as_deref().is_none_or(|old| part(old, facts))
         };
-        if self.key == Some(key) {
-            return false;
+        let summary_part =
+            |part: fn(
+                &ev_live::summary::SessionSummary,
+                &ev_live::summary::SessionSummary,
+            ) -> bool| { old_summary.as_deref().is_none_or(|old| part(old, summary)) };
+        let mut any = false;
+
+        if facts_part(|o, n| !same(o.goal.as_ref(), n.goal.as_ref())) {
+            any = true;
+            self.goal_turn.clear();
+            if let Some(goal) = &facts.goal {
+                self.goal_turn = format!("Turn {} of {}", goal.used, goal.budget);
+            }
         }
-        self.key = Some(key);
-        let facts = &*snap.facts;
-        let summary = &*snap.summary;
-        self.goal_turn.clear();
-        if let Some(goal) = &facts.goal {
-            self.goal_turn = format!("Turn {} of {}", goal.used, goal.budget);
+        if facts_part(|o, n| !same(o.label.as_ref(), n.label.as_ref())) {
+            any = true;
+            self.next = facts
+                .label
+                .as_ref()
+                .filter(|l| !l.next.is_empty())
+                .map(|l| format!("Next: {}", l.next))
+                .unwrap_or_default();
         }
-        self.next = facts
-            .label
-            .as_ref()
-            .filter(|l| !l.next.is_empty())
-            .map(|l| format!("Next: {}", l.next))
-            .unwrap_or_default();
-        self.plan_progress = snap
-            .plan
-            .as_ref()
-            .map(|p| format!("{}/{}", p.done(), p.steps.len()))
-            .unwrap_or_default();
-        self.instructions = count(facts.instruction_sources as usize);
-        self.memory_count = count(facts.memory.len());
-        self.memory = facts
-            .memory
-            .iter()
-            .map(|m| MemoryRow {
-                text: m.fact.text.clone(),
-                action: match m.action.as_str() {
-                    "add" => "added",
-                    "update" => "updated",
-                    "forget" => "forgot",
-                    _ if m.recalled.is_some() => "recalled",
-                    _ => "",
-                },
+        if first || !same(old_plan.as_ref(), self.plan.as_ref()) {
+            any = true;
+            self.plan_progress = snap
+                .plan
+                .as_ref()
+                .map(|p| format!("{}/{}", p.done(), p.steps.len()))
+                .unwrap_or_default();
+        }
+        if facts_part(|o, n| o.instruction_sources != n.instruction_sources) {
+            any = true;
+            self.instructions = count(facts.instruction_sources as usize);
+        }
+        if facts_part(|o, n| !Arc::ptr_eq(&o.memory, &n.memory)) {
+            any = true;
+            self.memory_count = count(facts.memory.len());
+            self.memory = facts
+                .memory
+                .iter()
+                .map(|m| MemoryRow {
+                    text: m.fact.text.clone(),
+                    action: match m.action.as_str() {
+                        "add" => "added",
+                        "update" => "updated",
+                        "forget" => "forgot",
+                        _ if m.recalled.is_some() => "recalled",
+                        _ => "",
+                    },
+                })
+                .collect();
+        }
+        if summary_part(|o, n| o.bar.model_ms != n.bar.model_ms || o.bar.tools_ms != n.bar.tools_ms)
+        {
+            any = true;
+            let bar = &summary.bar;
+            let total = bar.model_ms + bar.tools_ms;
+            self.percent = format!(
+                "Model {}% \u{b7} tools {}% \u{b7} {}",
+                percent(bar.model_ms, total),
+                percent(bar.tools_ms, total),
+                duration(total)
+            );
+        }
+        if self.calls != calls.1
+            || summary_part(|o, n| {
+                !Arc::ptr_eq(&o.tools, &n.tools)
+                    || !Arc::ptr_eq(&o.calls, &n.calls)
+                    || o.calls_watched != n.calls_watched
             })
-            .collect();
-        let bar = &summary.bar;
-        let total = bar.model_ms + bar.tools_ms;
-        self.percent = format!(
-            "Model {}% \u{b7} tools {}% \u{b7} {}",
-            percent(bar.model_ms, total),
-            percent(bar.tools_ms, total),
-            duration(total)
-        );
-        self.tools_count = count(summary.tools.len());
-        self.wanted.clear();
-        let wanted = &mut self.wanted;
-        self.tools = summary
-            .tools
-            .iter()
-            .map(|(name, n)| {
-                let shown = calls.0.get(name).copied();
-                tool_row(summary, (name, *n), shown, (calls.2, &mut *wanted))
-            })
-            .collect();
-        self.files_count = count(summary.files.len());
-        self.files = summary
-            .files
-            .iter()
-            .map(|(path, touch)| {
-                let path = workspace_path(path, cwd);
-                let (dir, name) = match path.rsplit_once('/') {
-                    Some((dir, name)) => (format!("{dir}/"), name.to_string()),
-                    None => (String::new(), path.clone()),
-                };
-                FileRow {
-                    dir,
-                    name,
-                    touch: *touch,
-                }
-            })
-            .collect();
-        self.children_count = count(summary.children.len());
-        self.children = link_rows(summary, machine, std::mem::take(&mut self.children));
-        self.titles_stale = !self.children.is_empty();
-        let catalog = &facts.skills;
-        self.skills_count = count(catalog.skills.len());
-        self.skills = skill_groups(&catalog.root, &catalog.skills);
-        true
+        {
+            any = true;
+            self.tools_count = count(summary.tools.len());
+            self.wanted.clear();
+            let wanted = &mut self.wanted;
+            self.tools = summary
+                .tools
+                .iter()
+                .map(|(name, n)| {
+                    let shown = calls.0.get(name).copied();
+                    tool_row(summary, (name, *n), shown, (calls.2, &mut *wanted))
+                })
+                .collect();
+        }
+        if self.cwd != cwd_key || summary_part(|o, n| !Arc::ptr_eq(&o.files, &n.files)) {
+            any = true;
+            self.files_count = count(summary.files.len());
+            self.files = summary
+                .files
+                .iter()
+                .map(|(path, touch)| {
+                    let path = workspace_path(path, cwd);
+                    let (dir, name) = match path.rsplit_once('/') {
+                        Some((dir, name)) => (format!("{dir}/"), name.to_string()),
+                        None => (String::new(), path.clone()),
+                    };
+                    FileRow {
+                        dir,
+                        name,
+                        touch: *touch,
+                    }
+                })
+                .collect();
+        }
+        if summary_part(|o, n| !Arc::ptr_eq(&o.children, &n.children)) {
+            any = true;
+            self.children_count = count(summary.children.len());
+            self.children = link_rows(summary, machine, std::mem::take(&mut self.children));
+            self.titles_stale = !self.children.is_empty();
+        }
+        if facts_part(|o, n| !Arc::ptr_eq(&o.skills, &n.skills)) {
+            any = true;
+            let catalog = &facts.skills;
+            self.skills_count = count(catalog.skills.len());
+            self.skills = skill_groups(&catalog.root, &catalog.skills);
+        }
+        self.cwd = cwd_key;
+        self.calls = calls.1;
+        any
     }
 }
 
@@ -1538,6 +1590,51 @@ mod tests {
             }),
         );
         (waker, signals)
+    }
+
+    /// A snapshot whose summary lists `files`.
+    fn snap_with(files: &[(&str, ev_live::summary::Touch)]) -> SessionSnap {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        let mut summary = ev_live::summary::SessionSummary::default();
+        summary.files = files.iter().map(|(p, t)| ((*p).into(), *t)).collect();
+        snap.summary = Arc::new(summary);
+        snap
+    }
+
+    #[test]
+    fn a_part_is_built_again_only_when_its_own_source_changed() {
+        use ev_live::summary::Touch;
+        let machine: Arc<str> = "m".into();
+        let place = ("/w", 1, &machine);
+        let (no_calls, no_hints) = (FxHashMap::default(), FxHashMap::default());
+        let calls = (&no_calls, 0, &no_hints);
+        let mut rows = Rows::default();
+        let mut snap = snap_with(&[("/w/a.rs", Touch::Read)]);
+        assert!(rows.update(&snap, place, calls));
+        assert_eq!(rows.files.len(), 1);
+        let built = rows.files.as_ptr();
+
+        // new facts and a new summary that hold the same lists change
+        // nothing: no part is built again
+        snap.facts = Arc::new((*snap.facts).clone());
+        snap.summary = Arc::new((*snap.summary).clone());
+        assert!(!rows.update(&snap, place, calls));
+        assert_eq!(rows.files.as_ptr(), built);
+
+        // a file that was touched is a change of the files and of nothing
+        // else
+        let tools = rows.tools.as_ptr();
+        snap = snap_with(&[("/w/a.rs", Touch::Read), ("/w/b.rs", Touch::Edited)]);
+        assert!(rows.update(&snap, place, calls));
+        assert_eq!(rows.files.len(), 2);
+        assert_eq!(rows.files[1].name, "b.rs");
+        assert_eq!(rows.files[1].dir, "./");
+        assert_eq!(rows.tools.as_ptr(), tools);
+
+        // the directory the files are written from changed too
+        let moved = ("/other", 2, &machine);
+        assert!(rows.update(&snap, moved, calls));
+        assert_eq!(rows.files[1].dir, "/w/");
     }
 
     #[test]
