@@ -164,6 +164,9 @@ pub struct Document {
     pub(crate) find: Find,
     /// The text cannot change: a preview.
     pub(crate) read_only: bool,
+    /// The newline that ended the file as read, kept out of the buffer so
+    /// it is not shown as a last empty line, and written back by `text`.
+    final_eol: &'static str,
 }
 
 impl Default for Document {
@@ -175,8 +178,14 @@ impl Default for Document {
 impl Document {
     /// A document holding `text`, in NORMAL mode, cursor at the start.
     pub fn new(text: &str) -> Self {
+        let (body, final_eol) = match text {
+            t if t.ends_with("\r\n") => (&t[..t.len() - 2], "\r\n"),
+            t if t.ends_with('\n') => (&t[..t.len() - 1], "\n"),
+            t => (t, ""),
+        };
         Self {
-            buf: Buffer::new(text),
+            buf: Buffer::new(body),
+            final_eol,
             cursor: 0,
             mode: Mode::Normal,
             visual: None,
@@ -206,9 +215,11 @@ impl Document {
         &self.buf
     }
 
-    /// The text, copied.
+    /// The text, copied, with the final newline the file had.
     pub fn text(&self) -> String {
-        self.buf.contents()
+        let mut text = self.buf.contents();
+        text.push_str(self.final_eol);
+        text
     }
 
     /// The cursor, as a byte offset.
@@ -915,6 +926,8 @@ impl Document {
         let anchor = self.buf.floor_boundary(anchor);
         self.sel = (anchor != self.cursor).then_some(anchor);
         self.goal = None;
+        // no selection is a click: NORMAL mode keeps the cursor on a character
+        self.clamp_normal();
     }
 
     /// Puts the cursor at `at`, as a click does.

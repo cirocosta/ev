@@ -879,8 +879,11 @@ impl Editor {
                     }
                     _ => {
                         self.doc.place_cursor(offset);
+                        // the click's own place, not the cursor's: NORMAL mode
+                        // moves the cursor off a line's end, and a release
+                        // there would select the last character
                         self.drag = Some(Drag {
-                            anchor: self.doc.cursor(),
+                            anchor: offset,
                             unit: None,
                         });
                     }

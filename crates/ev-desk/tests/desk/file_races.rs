@@ -133,13 +133,13 @@ fn text_typed_while_a_reload_is_out_is_kept_and_the_files_text_is_offered() {
     rig.pump();
     assert_eq!(
         text(&mut rig).as_deref(),
-        Some("abc\nY"),
+        Some("abYc\n"),
         "nothing was lost"
     );
     assert!(rig.desk().file_tabs().shown_tab().unwrap().dirty());
     // "Reload from disk" now offers the file that was read, after asking
     click_label(&mut rig, "Reload from disk");
-    assert_eq!(text(&mut rig).as_deref(), Some("abc\nY"), "it asks first");
+    assert_eq!(text(&mut rig).as_deref(), Some("abYc\n"), "it asks first");
     click_label(&mut rig, "Discard draft");
     assert_eq!(text(&mut rig).as_deref(), Some("agent\n"));
     assert_eq!(bus.file_calls().len(), 3, "the file read was in hand");

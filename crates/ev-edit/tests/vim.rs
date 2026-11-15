@@ -424,8 +424,9 @@ fn crlf_lines_keep_their_return_and_new_lines_use_it() {
     assert_eq!(d.text(), "ab\r\ncd\r\nef\r\n");
     d.vim_keys("dd");
     assert_eq!(d.text(), "ab\r\ncd\r\n");
+    // G is the last line, `cd`, not a phantom line after the final newline
     d.vim_keys("Gdd");
-    assert_eq!(d.text(), "ab\r\ncd");
+    assert_eq!(d.text(), "ab\r\n");
     // Enter in INSERT mode inserts the file's ending
     let mut d = doc("a\r\nb");
     d.vim_keys("Ax");
