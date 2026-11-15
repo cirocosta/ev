@@ -123,6 +123,14 @@ pub struct ArchiveSnap {
     index: Arc<[(SessionKey, u32)]>,
     /// Counts the snapshots built.
     pub built: u64,
+    /// The snapshot `changed` is relative to.
+    pub prev: u64,
+    /// The one region of `rows` that differs from the rows of snapshot
+    /// `prev`: the old rows `.0` became the new rows `.1`. `None` when
+    /// the rows are the same. A reader that last applied another
+    /// snapshot replaces its rows whole. It is found on the runtime, so
+    /// a list of thousands of records costs the UI only the region.
+    pub changed: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
 }
 
 impl ArchiveSnap {
@@ -181,7 +189,33 @@ fn collect(dir: &DirectorySnap) -> Vec<ArchiveRecord> {
     records
 }
 
-fn snapshot(all: &[ArchiveRecord], query: &Arc<str>, built: u64) -> ArchiveSnap {
+/// The region between the rows that two lists share at their ends.
+fn region(
+    old: &[ArchiveRecord],
+    new: &[ArchiveRecord],
+) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let same = |a: &ArchiveRecord, b: &ArchiveRecord| {
+        Arc::ptr_eq(&a.summary, &b.summary) && a.offline == b.offline
+    };
+    let head = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    if head == old.len() && head == new.len() {
+        return None;
+    }
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| same(a, b))
+        .count();
+    Some((head..old.len() - tail, head..new.len() - tail))
+}
+
+fn snapshot(
+    all: &[ArchiveRecord],
+    query: &Arc<str>,
+    built: u64,
+    before: &ArchiveSnap,
+) -> ArchiveSnap {
     let lower = query.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
     let rows: Vec<ArchiveRecord> = all.iter().filter(|r| r.matches(&words)).cloned().collect();
@@ -195,6 +229,7 @@ fn snapshot(all: &[ArchiveRecord], query: &Arc<str>, built: u64) -> ArchiveSnap 
         rest.iter()
             .any(|r| r.summary.key.machine != first.summary.key.machine)
     });
+    let changed = region(&before.rows, &rows);
     ArchiveSnap {
         total: u32::try_from(all.len()).unwrap_or(u32::MAX),
         query: Arc::clone(query),
@@ -202,6 +237,8 @@ fn snapshot(all: &[ArchiveRecord], query: &Arc<str>, built: u64) -> ArchiveSnap 
         rows: rows.into(),
         index: index.into(),
         built,
+        prev: before.built,
+        changed,
     }
 }
 
@@ -230,7 +267,8 @@ pub(crate) async fn run(
             }
             if dirty || shown.as_ref() != Some(&wanted.query) {
                 built += 1;
-                out.publish(Arc::new(snapshot(&all, &wanted.query, built)));
+                let next = Arc::new(snapshot(&all, &wanted.query, built, &out.load()));
+                out.publish(next);
                 shown = Some(Arc::clone(&wanted.query));
             }
             tokio::select! {

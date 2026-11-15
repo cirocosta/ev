@@ -281,3 +281,24 @@ fn the_listing_says_how_far_an_archive_got() {
         "an older archive that kept its workspace"
     );
 }
+
+#[test]
+fn a_new_snapshot_names_the_one_region_that_changed() {
+    let (hub, woken, later) = rig_with_later(vec![
+        session("a", "first", SessionStatus::Closed, 5),
+        session("b", "second", SessionStatus::Closed, 4),
+    ]);
+    hub.set_archives(true, "");
+    let before = until(&hub, &woken, "two records", |s| s.rows.len() == 2);
+    // a record that closes later and is newer sorts first: nothing else moves
+    later.notify_one();
+    let after = until(&hub, &woken, "three records", |s| s.rows.len() == 3);
+    assert_eq!(after.prev, before.built, "relative to the snapshot before");
+    assert_eq!(after.changed, Some((0..0, 0..1)));
+    // the same rows, another search: the region is the rows that left
+    hub.set_archives(true, "first");
+    let narrowed = until(&hub, &woken, "one record", |s| s.rows.len() == 1);
+    assert_eq!(narrowed.prev, after.built);
+    assert_eq!(narrowed.changed, Some((0..3, 0..1)));
+    assert_eq!(ids(&narrowed), ["a"]);
+}
