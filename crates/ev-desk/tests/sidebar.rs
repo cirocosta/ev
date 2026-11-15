@@ -1,0 +1,290 @@
+//! The sidebar's marks, order and keyboard (`docs/ev-view/workspace.md`,
+//! "Sidebar"), over a source that lists a few sessions by hand.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::{Rig, calm};
+use ev_desk::app::Setup;
+use ev_desk::record::Seen;
+use ev_desk::sidebar::Mark;
+use ev_host::{Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_live::{
+    DirectoryUpdate, Firehose, MachineStatus, Params, SessionKey, SessionStatus, Source, Summary,
+};
+
+/// 2026-06-01 and 2026-09-01, in milliseconds.
+const JUNE: i64 = 1_780_272_000_000;
+const SEPTEMBER: i64 = 1_788_220_800_000;
+/// The clock of the window: after both.
+const NOW: i64 = 1_800_000_000_000;
+
+fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> Summary {
+    Summary {
+        key: SessionKey::new(machine, id),
+        title: format!("title of {id}").into(),
+        status,
+        updated_ms,
+        parent: None,
+        depth: 0,
+        cwd: "".into(),
+        activity: "".into(),
+    }
+}
+
+/// A source whose directory is what the test says, and can change.
+struct Roster {
+    first: Vec<DirectoryUpdate>,
+    later: Arc<Mutex<Vec<DirectoryUpdate>>>,
+}
+
+impl Source for Roster {
+    fn follow(
+        &self,
+        _session: SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let first = self.first.clone();
+        let later = Arc::clone(&self.later);
+        Box::pin(async move {
+            for update in first {
+                let _ = out.send(update).await;
+            }
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
+                for update in more {
+                    let _ = out.send(update).await;
+                }
+            }
+        })
+    }
+}
+
+fn listing(machine: &str, sessions: Vec<Summary>) -> DirectoryUpdate {
+    DirectoryUpdate::Listing {
+        machine: machine.into(),
+        sessions,
+    }
+}
+
+/// A window over `first`, the reader having seen nothing since the start
+/// of 2026.
+fn rig(first: Vec<DirectoryUpdate>) -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
+    let later = Arc::new(Mutex::new(Vec::new()));
+    let source = Roster {
+        first,
+        later: Arc::clone(&later),
+    };
+    let mut setup = Setup::new(Arc::new(source));
+    setup.clock = Arc::new(|| NOW);
+    setup.restored.seen =
+        Seen::new(chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a date"));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the listing", |desk| !desk.sidebar().is_empty());
+    (rig, later)
+}
+
+fn marks(rig: &mut Rig) -> Vec<(String, Mark)> {
+    let side = rig.desk().sidebar();
+    (0..side.len())
+        .filter_map(|at| side.row(at))
+        .map(|row| (row.summary.key.id.to_string(), row.mark()))
+        .collect()
+}
+
+fn mark_of(rig: &mut Rig, id: &str) -> Mark {
+    marks(rig)
+        .into_iter()
+        .find(|(name, _)| name == id)
+        .unwrap_or_else(|| panic!("a row for {id}"))
+        .1
+}
+
+#[test]
+fn a_machine_that_cannot_be_listed_marks_its_rows_offline() {
+    let (mut rig, later) = rig(vec![
+        listing(
+            "alpha",
+            vec![summary("alpha", "a1", SessionStatus::Idle, JUNE)],
+        ),
+        listing(
+            "beta",
+            vec![summary("beta", "b1", SessionStatus::Idle, JUNE)],
+        ),
+    ]);
+    assert_eq!(mark_of(&mut rig, "b1"), Mark::NewResult);
+    later.lock().expect("later").push(DirectoryUpdate::Machine {
+        machine: "beta".into(),
+        status: MachineStatus::Lost("unreachable".into()),
+    });
+    rig.settle("beta is offline", |desk| {
+        desk.sidebar()
+            .row(0)
+            .into_iter()
+            .chain(desk.sidebar().row(1))
+            .any(|r| r.mark() == Mark::Offline)
+    });
+    assert_eq!(mark_of(&mut rig, "b1"), Mark::Offline);
+    assert_eq!(
+        mark_of(&mut rig, "a1"),
+        Mark::NewResult,
+        "alpha is reachable"
+    );
+}
+
+#[test]
+fn a_finished_turn_is_a_new_result_until_the_reader_opens_the_session() {
+    let (mut rig, _later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "idle", SessionStatus::Idle, JUNE),
+            summary("alpha", "old", SessionStatus::Idle, 1_700_000_000_000),
+            summary("alpha", "run", SessionStatus::Running, SEPTEMBER),
+            summary("alpha", "ask", SessionStatus::Approval, SEPTEMBER),
+        ],
+    )]);
+    assert_eq!(mark_of(&mut rig, "idle"), Mark::NewResult);
+    assert_eq!(
+        mark_of(&mut rig, "old"),
+        Mark::Quiet,
+        "before the record began"
+    );
+    assert_eq!(mark_of(&mut rig, "run"), Mark::Working);
+    assert_eq!(mark_of(&mut rig, "ask"), Mark::Approval);
+    // opening the session is looking at it
+    let key = SessionKey::new("alpha", "idle");
+    rig.desk().open_session(&key);
+    rig.nudge();
+    assert_eq!(mark_of(&mut rig, "idle"), Mark::Quiet);
+}
+
+#[test]
+fn a_subagents_result_is_never_new() {
+    let mut child = summary("alpha", "child", SessionStatus::Idle, JUNE);
+    child.parent = Some(SessionKey::new("alpha", "parent"));
+    let (mut rig, _later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "parent", SessionStatus::Running, SEPTEMBER),
+            child,
+        ],
+    )]);
+    assert_eq!(mark_of(&mut rig, "child"), Mark::Quiet);
+}
+
+fn pointer(rig: &mut Rig, x: f32, y: f32) {
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+    rig.pump();
+}
+
+#[test]
+fn the_order_holds_still_while_the_pointer_is_over_the_sidebar() {
+    let (mut rig, later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "b", SessionStatus::Idle, JUNE),
+            summary("alpha", "c", SessionStatus::Idle, JUNE - 1000),
+        ],
+    )]);
+    let first = |rig: &mut Rig| {
+        rig.desk()
+            .sidebar()
+            .row(0)
+            .expect("a row")
+            .summary
+            .key
+            .id
+            .to_string()
+    };
+    assert_eq!(first(&mut rig), "a");
+    // the pointer is on the sidebar when "c" starts running, which sorts it first
+    pointer(&mut rig, 120.0, 300.0);
+    later
+        .lock()
+        .expect("later")
+        .push(DirectoryUpdate::Changes(vec![
+            ev_live::SummaryChange::Upsert(summary(
+                "alpha",
+                "c",
+                SessionStatus::Running,
+                SEPTEMBER + 1,
+            )),
+        ]));
+    let moved = rig.desk().sidebar().snapshot().generation;
+    rig.settle("the directory moved on", |desk| {
+        desk.hub().directory().generation() > moved
+    });
+    pointer(&mut rig, 130.0, 310.0);
+    assert_eq!(
+        first(&mut rig),
+        "a",
+        "the rows did not move under the pointer"
+    );
+    // the pointer leaves: the order is the directory's
+    pointer(&mut rig, 900.0, 300.0);
+    rig.settle("the order follows", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| &*r.summary.key.id == "c")
+    });
+}
+
+#[test]
+fn up_and_down_move_enter_opens_and_escape_returns_the_keyboard() {
+    let (mut rig, _later) = rig(vec![listing(
+        "alpha",
+        vec![
+            summary("alpha", "a", SessionStatus::Idle, SEPTEMBER),
+            summary("alpha", "b", SessionStatus::Idle, JUNE),
+            summary("alpha", "c", SessionStatus::Idle, JUNE - 1000),
+        ],
+    )]);
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    assert_eq!(
+        rig.desk().sidebar().cursor(),
+        Some(0),
+        "the cursor starts at the top"
+    );
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    assert_eq!(rig.desk().sidebar().cursor(), Some(2));
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    assert_eq!(
+        rig.desk().sidebar().cursor(),
+        Some(2),
+        "it stops at the last row"
+    );
+    rig.key(Key::Up, Modifiers::NONE, code::ARROW_UP);
+    assert_eq!(rig.desk().sidebar().cursor(), Some(1));
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(
+        rig.desk().active_key(),
+        Some(&SessionKey::new("alpha", "b"))
+    );
+    // Esc gives the keyboard back to the window
+    rig.desk().sidebar().focus();
+    rig.nudge();
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().sidebar().cursor(), None);
+}

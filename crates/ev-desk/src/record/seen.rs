@@ -118,6 +118,14 @@ impl Seen {
         self.sessions.len()
     }
 
+    /// Each session of the record, by `machine/session`, with when the
+    /// reader last saw it.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, Time)> {
+        self.sessions
+            .iter()
+            .map(|(name, time)| (name.as_str(), *time))
+    }
+
     /// Whether the record holds no session.
     pub fn is_empty(&self) -> bool {
         self.sessions.is_empty()

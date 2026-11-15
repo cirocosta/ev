@@ -239,6 +239,9 @@ pub struct Styles {
     pub bold: TextStyle,
     /// Row and header titles.
     pub title: TextStyle,
+    /// A sidebar row's title: lighter than [`Styles::title`], which a
+    /// session with a new result takes.
+    pub row_title: TextStyle,
     /// Muted secondary text.
     pub small: TextStyle,
     /// Faint secondary text.
@@ -282,6 +285,7 @@ impl Styles {
             body: style(regular, TEXT, TEXT_LINE, slot::TEXT),
             bold: style(semibold, TEXT, TEXT_LINE, slot::TEXT),
             title: style(semibold, 13.0, 18.0, slot::TEXT),
+            row_title: style(regular, 13.0, 18.0, slot::TEXT),
             small: style(regular, SMALL, SMALL_LINE, slot::TEXT_DIM),
             faint: style(regular, SMALL, SMALL_LINE, slots::FAINT),
             mono: style(mono, MONO, MONO_LINE, slot::TEXT),

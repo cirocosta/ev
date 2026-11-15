@@ -10,15 +10,17 @@
 
 mod model;
 mod paint;
+pub mod seen;
 
 use std::sync::Arc;
 
-use ev_live::{DirectorySnap, Hub, SessionKey};
+use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey};
 use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
-pub use model::{SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{SidebarPrepare, dot_slot, status_word};
+pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
+pub use paint::{SidebarPrepare, dot_slot, mark_word, status_word};
+pub use seen::SeenIndex;
 
 use crate::theme::{Styles, size};
 
@@ -32,6 +34,11 @@ pub struct Sidebar {
     snap: Arc<DirectorySnap>,
     seen: u64,
     changes: Vec<Change>,
+    /// The row the keyboard is on, by index, while the list has the
+    /// keyboard.
+    cursor: Option<usize>,
+    /// Focus the list in the next frame.
+    focus: bool,
 }
 
 impl Sidebar {
@@ -59,6 +66,8 @@ impl Sidebar {
             snap,
             seen: 0,
             changes: Vec::with_capacity(16),
+            cursor: None,
+            focus: false,
         }
     }
 
@@ -90,8 +99,21 @@ impl Sidebar {
             return;
         }
         let multi = next.machines.len() > 1;
+        // the machines out of reach: the same list while they are the same
+        let unreachable: Vec<Arc<str>> = next
+            .machines
+            .iter()
+            .filter(|m| matches!(m.status, MachineStatus::Lost(_)))
+            .map(|m| Arc::clone(&m.name))
+            .collect();
+        let offline = if unreachable[..] == self.list.offline()[..] {
+            Arc::clone(self.list.offline())
+        } else {
+            Arc::from(unreachable)
+        };
         // ages move on their own clock (`retime`), not with snapshots
-        let list = SidebarList::new(next.rows.clone(), self.list.now_ms(), multi);
+        let list = SidebarList::new(next.rows.clone(), self.list.now_ms(), multi)
+            .with_marks(offline, Arc::clone(self.list.seen()));
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
         if !self.changes.is_empty() {
@@ -107,6 +129,74 @@ impl Sidebar {
         hub.retire(old);
     }
 
+    /// The reader has seen more: the rows near the view paint again with
+    /// the new marks.
+    pub fn set_seen(&mut self, seen: Arc<SeenIndex>) {
+        let len = self.list.len();
+        let view = self
+            .view
+            .layout()
+            .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
+        let range = view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len);
+        let list = self.list.with_marks(Arc::clone(self.list.offline()), seen);
+        self.changes.clear();
+        self.changes.push(Change {
+            old: range.clone(),
+            new: range,
+        });
+        self.view
+            .surface_mut()
+            .set_rows(list.clone(), &self.changes);
+        self.list = list;
+    }
+
+    /// What the reader has seen, as the rows read it.
+    pub fn seen_index(&self) -> &Arc<SeenIndex> {
+        self.list.seen()
+    }
+
+    /// The row at `index`, as the painter sees it.
+    pub fn row(&self, index: usize) -> Option<SidebarRow> {
+        self.list.get(index)
+    }
+
+    /// Asks for keyboard focus in the next frame.
+    pub fn focus(&mut self) {
+        self.focus = true;
+    }
+
+    /// Takes the request for focus.
+    pub fn take_focus(&mut self) -> bool {
+        std::mem::take(&mut self.focus)
+    }
+
+    /// The row the keyboard is on.
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor.filter(|&at| at < self.list.len())
+    }
+
+    /// Puts the keyboard on the row at `index`, or on none.
+    pub fn set_cursor(&mut self, index: Option<usize>) {
+        self.cursor = index.filter(|&at| at < self.list.len());
+    }
+
+    /// Moves the keyboard up (`-1`) or down (`1`) by one row, starting at
+    /// `from` when it is on none. Returns the row it is on.
+    pub fn move_cursor(&mut self, by: isize, from: usize) -> Option<usize> {
+        let len = self.list.len();
+        if len == 0 {
+            return None;
+        }
+        let at = self.cursor().unwrap_or(from.min(len - 1));
+        let next = if self.cursor().is_none() {
+            at
+        } else {
+            at.saturating_add_signed(by).min(len - 1)
+        };
+        self.cursor = Some(next);
+        Some(next)
+    }
+
     /// Moves the clock the ages are measured to. Only the rows near the
     /// view are painted again; the others keep the label they were
     /// painted with until they change or come back into reach.
@@ -120,7 +210,11 @@ impl Sidebar {
             .layout()
             .map_or(0..len.min(2 * RETIME_MARGIN), |l| l.rows_in_view.clone());
         let range = view.start.saturating_sub(RETIME_MARGIN)..(view.end + RETIME_MARGIN).min(len);
-        let list = SidebarList::new(self.list.rows().clone(), now_ms, self.list.multi());
+        let list = SidebarList::new(self.list.rows().clone(), now_ms, self.list.multi())
+            .with_marks(
+                Arc::clone(self.list.offline()),
+                Arc::clone(self.list.seen()),
+            );
         self.changes.clear();
         self.changes.push(Change {
             old: range.clone(),

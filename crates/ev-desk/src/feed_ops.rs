@@ -248,6 +248,59 @@ impl Desk {
         }
     }
 
+    /// What the reader pressed while the sidebar's list had the keyboard:
+    /// Up and Down move the cursor, Enter opens the row it is on, Esc
+    /// returns the keyboard to the window.
+    pub(crate) fn sidebar_keys(&mut self, keys: crate::page::SideKeys, focused: bool, ui: &mut Ui) {
+        if !focused {
+            // the cursor shows only while the list has the keyboard
+            self.sidebar.set_cursor(None);
+            return;
+        }
+        if keys.step != 0 || self.sidebar.cursor().is_none() {
+            // the first press starts at the row of the session on screen,
+            // else at the top
+            let from = self.active_index().unwrap_or(0);
+            let step = keys.step;
+            let started = self.sidebar.cursor().is_some();
+            let at = if started || step == 0 {
+                self.sidebar.move_cursor(step, from)
+            } else {
+                self.sidebar.set_cursor(Some(from));
+                self.sidebar.cursor()
+            };
+            if let Some(id) = at
+                .and_then(|at| self.sidebar.row(at))
+                .map(|r| ev_ui::surface::Row::id(&r))
+            {
+                self.sidebar.view().reveal(ui, id);
+            }
+            self.again = true;
+        }
+        if keys.open
+            && let Some(at) = self.sidebar.cursor()
+        {
+            self.click_row(at);
+        }
+        if keys.leave {
+            self.sidebar.set_cursor(None);
+            self.focus_feed = true;
+            self.again = true;
+        }
+    }
+
+    /// The index in the sidebar of the session on screen, when it is
+    /// among the rows near the view.
+    fn active_index(&mut self) -> Option<usize> {
+        let id = self.active_row_id()?;
+        let layout = self.sidebar.view().layout()?.rows_in_view.clone();
+        layout.into_iter().find(|&at| {
+            self.sidebar
+                .row(at)
+                .is_some_and(|row| ev_ui::surface::Row::id(&row) == id)
+        })
+    }
+
     /// Hands the records the folds of the active session.
     pub(crate) fn remember_folds(&mut self) {
         let compact = self.compact.on();
