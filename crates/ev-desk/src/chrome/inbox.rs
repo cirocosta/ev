@@ -228,12 +228,11 @@ fn buttons(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) 
         } else {
             &action.label
         };
-        // approving answers what waits (amber); another primary action is
-        // the ink one; the rest are secondary: the feed's component
+        // approving answers what waits (amber); every other action is
+        // secondary, even one the server marks primary: the panel shows
+        // one filled kind
         let kind = if action.effect == "approve" {
             Kind::Attention
-        } else if action.primary {
-            Kind::Primary
         } else {
             Kind::Secondary
         };

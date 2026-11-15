@@ -64,6 +64,7 @@ mod goal_buttons;
 mod golden;
 mod header;
 mod inbox;
+mod inbox_buttons;
 mod inline;
 mod links;
 mod list_focus;
