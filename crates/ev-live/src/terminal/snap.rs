@@ -257,6 +257,10 @@ pub struct TerminalSnap {
     pub input_error: Option<Arc<str>>,
     /// An error of an automatic resize or color update.
     pub internal_error: Option<Arc<str>>,
+    /// A close is in flight: the server has not answered yet. The
+    /// handle must live until this is false, or the close is cancelled
+    /// with it, and the id stays in the saved workbench meanwhile.
+    pub closing: bool,
     pub size: Size,
     /// Rises when the server restarts the line identities (a resize that
     /// reflows, a switch of screens): a selection by line id is void.
@@ -284,6 +288,7 @@ impl TerminalSnap {
             detail,
             input_error: None,
             internal_error: None,
+            closing: false,
             size,
             epoch: 0,
             cursor: None,

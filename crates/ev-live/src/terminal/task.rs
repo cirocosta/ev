@@ -201,6 +201,7 @@ impl Task {
         snap.status = self.status.clone();
         snap.input_error.clone_from(&self.input_error);
         snap.internal_error.clone_from(&self.internal_error);
+        snap.closing = self.close.is_some();
         self.replica.fill(&mut snap);
         snap.published = std::time::Instant::now();
         snap
@@ -350,13 +351,14 @@ impl Task {
         }
         self.quiet = quiet;
         self.input_error = None;
+        // the close is in flight before the status is published, so the
+        // snapshot that says `Closed` also says `closing`
         let Some(source) = self.source.clone() else {
-            self.set_status(Status::Closed);
             self.close = Some(Box::pin(async { Ok(()) }));
+            self.set_status(Status::Closed);
             return;
         };
         let (session, id) = (self.session.clone(), Arc::clone(&self.id));
-        self.set_status(Status::Closed);
         self.close = Some(Box::pin(async move {
             // deleting is idempotent: one transient failure is sent again
             match source.close(&session, &id).await {
@@ -364,6 +366,7 @@ impl Task {
                 other => other,
             }
         }));
+        self.set_status(Status::Closed);
     }
 
     /// Takes the answer of the close; true when the task is over.
@@ -375,7 +378,10 @@ impl Task {
                 self.flush();
                 true
             }
-            Err(_) if self.quiet => true,
+            Err(_) if self.quiet => {
+                self.flush();
+                true
+            }
             Err(error) => {
                 self.set_status(Status::CloseUncertain(Arc::clone(error.message())));
                 false

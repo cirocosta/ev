@@ -77,14 +77,30 @@ struct World {
 }
 
 /// The synthetic source. Clone the `Arc` to keep a handle for the test.
-#[derive(Default)]
 pub struct SyntheticTerminals {
     world: Arc<Mutex<World>>,
+    /// Closes wait while this is false.
+    close_gate: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for SyntheticTerminals {
+    fn default() -> Self {
+        Self {
+            world: Arc::default(),
+            close_gate: tokio::sync::watch::Sender::new(true),
+        }
+    }
 }
 
 impl SyntheticTerminals {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Holds the answers of `close` while `hold` is true, as a server that
+    /// is slow to answer does; the call is not counted until it answers.
+    pub fn hold_closes(&self, hold: bool) {
+        self.close_gate.send_replace(!hold);
     }
 
     pub fn stats(&self) -> Stats {
@@ -271,7 +287,9 @@ impl TerminalSource for SyntheticTerminals {
     ) -> BoxFuture<'static, Result<(), TerminalError>> {
         let world = Arc::clone(&self.world);
         let id = id.to_owned();
+        let mut gate = self.close_gate.subscribe();
         Box::pin(async move {
+            let _ = gate.wait_for(|open| *open).await;
             let mut w = world.lock();
             w.stats.closes += 1;
             if let Some(error) = w.close_failures.pop_front() {

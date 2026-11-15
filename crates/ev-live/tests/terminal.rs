@@ -250,6 +250,23 @@ fn closing_removes_the_tab_at_once_and_ends_the_shell_in_the_background() {
 }
 
 #[test]
+fn a_close_is_in_flight_until_the_server_answers() {
+    let rig = rig();
+    let handle = rig.live();
+    rig.source.hold_closes(true);
+    handle.close().unwrap();
+    wait_for("closed", || handle.slot().load().status == Status::Closed);
+    let held = handle.slot().load();
+    assert!(held.closing, "the answer has not come");
+    assert_eq!(rig.source.stats().closes, 0);
+    rig.source.hold_closes(false);
+    wait_for("the answer", || !handle.slot().load().closing);
+    assert_eq!(handle.slot().load().status, Status::Closed);
+    assert_eq!(rig.source.stats().closes, 1);
+    rig.settled();
+}
+
+#[test]
 fn one_transient_close_failure_is_retried() {
     let rig = rig();
     let handle = rig.live();
