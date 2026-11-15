@@ -21,6 +21,7 @@
 //! [`FeedTab`]: super::view::FeedTab
 
 use std::sync::Arc;
+#[cfg(feature = "probe")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_live::row::model::{BlockKind, DiffChunk, DiffKind, OutputKind, Role, ToolState};
@@ -583,6 +584,7 @@ pub struct FeedList {
     /// How many times a row fetch read the rows' storage, shared by the
     /// clones of a list: what a test asserts to show that fetching a row
     /// costs no more in a long transcript than in a short one.
+    #[cfg(feature = "probe")]
     reads: Arc<AtomicU64>,
 }
 
@@ -601,18 +603,21 @@ impl FeedList {
             inline: Arc::default(),
             pans: Arc::default(),
             note: None,
+            #[cfg(feature = "probe")]
             reads: Arc::default(),
         }
     }
 
     /// How many reads of the rows' storage fetching rows has made, over
     /// every clone of this list.
+    #[cfg(feature = "probe")]
     pub fn reads(&self) -> u64 {
         self.reads.load(Ordering::Relaxed)
     }
 
     /// The row at `index`, counted as one read.
     fn read(&self, index: usize) -> Option<&LiveRow> {
+        #[cfg(feature = "probe")]
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.rows.get(index)
     }
@@ -771,6 +776,7 @@ impl FeedList {
     /// it, except the row above: that is `Before::Other` until
     /// [`with_above`](Self::with_above) says.
     fn feed_row(&self, index: usize) -> Option<FeedRow> {
+        #[cfg(feature = "probe")]
         self.reads.fetch_add(1, Ordering::Relaxed);
         let mut around = self
             .rows
