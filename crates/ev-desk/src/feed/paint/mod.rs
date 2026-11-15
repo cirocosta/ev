@@ -200,6 +200,9 @@ pub struct Canvas<'a, 'b> {
     pub col_left: f32,
     /// The width of the column.
     pub col_w: f32,
+    /// Quads that go over the block's own background, which a painter
+    /// puts down last (see [`Canvas::quad_over`]).
+    over: Vec<(Rect, u8, f32)>,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -217,6 +220,21 @@ impl<'a, 'b> Canvas<'a, 'b> {
             w: (col_w - indent).max(80.0),
             col_left,
             col_w,
+            over: Vec::new(),
+        }
+    }
+
+    /// Like [`Canvas::quad`], but over the quads that [`Canvas::flush`]
+    /// puts down after the painter's backgrounds.
+    pub fn quad_over(&mut self, rect: Rect, slot: u8, radius: f32) {
+        self.over.push((rect, slot, radius));
+    }
+
+    /// Puts down the quads of [`Canvas::quad_over`], above what was put
+    /// down before.
+    pub fn flush(&mut self) {
+        for (rect, slot, radius) in std::mem::take(&mut self.over) {
+            self.quad(rect, slot, radius);
         }
     }
 
@@ -318,6 +336,18 @@ impl<'a, 'b> Canvas<'a, 'b> {
         } else {
             instance
         });
+    }
+
+    /// An icon `size` points square, its corner at `at`, in the palette
+    /// color `ink`.
+    pub fn icon(&mut self, icon: crate::icons::Icon, at: Point, size: f32, ink: u8) {
+        crate::icons::put(
+            (&mut *self.cx.builder, self.cx.atlas, self.cx.scale),
+            icon,
+            at,
+            size,
+            ink,
+        );
     }
 
     /// A rectangle filled with palette color `fill` and bordered with

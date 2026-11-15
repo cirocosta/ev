@@ -345,6 +345,8 @@ pub struct Styles {
     pub control_muted: TextStyle,
     /// The "Home" button: 14 points, muted.
     pub nav: TextStyle,
+    /// A turn header's title: 12 points, medium, muted.
+    pub turn_title: TextStyle,
     /// The change totals: 12 points, monospace.
     pub mono_small: TextStyle,
     /// The notification count: 9.5 points, semibold.
@@ -408,6 +410,7 @@ impl Styles {
             control: style(regular, 12.0, scale::line(12.0), slot::TEXT),
             control_muted: style(regular, 12.0, scale::line(12.0), slot::TEXT_DIM),
             nav: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
+            turn_title: style(medium, 12.0, scale::line(12.0), slot::TEXT_DIM),
             mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
             badge: style(semibold, 9.5, scale::line(9.5), slots::ON_ATTENTION),
             prose: style(regular, TEXT, PROSE_LINE, slot::TEXT),

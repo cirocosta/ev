@@ -225,7 +225,7 @@ fn code_fill(
     for rect in &rects {
         let middle = at.y + rect.y + rect.h / 2.0;
         let fill = Rect::new(at.x + rect.x - 2.0, middle - tall / 2.0, rect.w + 4.0, tall);
-        c.quad(fill, slots::CODE_TINT, 3.0);
+        c.quad_over(fill, slots::CODE_TINT, 3.0);
     }
 }
 
@@ -485,7 +485,14 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     } else {
         (0.0, 0.0)
     };
-    let y = top_edge + top_pad;
+    // the old viewer's gap after a prompt is 16; a bubble keeps 5 of it
+    // for the tool call that usually follows, so the rest is added here
+    let lead = if !bubble && c.row.prev_user() {
+        6.0
+    } else {
+        0.0
+    };
+    let y = top_edge + top_pad + lead;
     let mut body = Body {
         x,
         w,
@@ -561,6 +568,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         let rect = Rect::new(c.left, top_edge, width, bottom - top_edge);
         c.block_bg(rect, slots::BUBBLE, BUBBLE_RADIUS, first, last);
     }
+    c.flush();
     bottom + margin_bottom
 }
 
