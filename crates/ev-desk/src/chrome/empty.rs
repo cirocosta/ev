@@ -162,6 +162,9 @@ pub fn home(
                     field.padding = Edges::xy(0.0, 0.0);
                     field.fill = None;
                     field.border = None;
+                    // the box around it draws the ring
+                    // a ring of no ink: `None` would give the toolkit's own
+                    field.focus_border = Some((0.0, Paint::indexed(slots::FAINT)));
                     field.radius = 0.0;
                     let response = ui.text_field(
                         Id::new("message-field"),
