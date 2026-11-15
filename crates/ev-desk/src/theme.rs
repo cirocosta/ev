@@ -192,15 +192,15 @@ fn colors(dark: bool) -> [(u8, u32); 15] {
             (RAISED, 0xffff_ffff),
             (TEXT, 0x2a29_26ff),
             (TEXT_DIM, 0x605d_56ff),
-            (ACCENT, 0x9a62_18ff),
+            (ACCENT, 0x975f_17ff),
             (BORDER, 0xe2df_d8ff),
             (HOVER, 0x2a29_260f),
             (PRESS, 0x2a29_2626),
             (FOCUS, 0x3567_adff),
-            (slots::FAINT, 0x8784_7cff),
+            (slots::FAINT, 0x837f_78ff),
             (slots::FILL_1, 0x2a29_260f),
             (slots::RUNNING, 0x287a_45ff),
-            (slots::WAITING, 0x9a62_18ff),
+            (slots::WAITING, 0x975f_17ff),
             (slots::FAILED, 0xb843_3aff),
         ]
     }
@@ -226,7 +226,7 @@ fn more(dark: bool) -> [(u8, u32); 13] {
         ]
     } else {
         [
-            (slots::IDLE, 0x8784_7cff),
+            (slots::IDLE, 0x837f_78ff),
             (slots::FILL_2, 0x2a29_261a),
             (slots::LINK, 0x3567_adff),
             (slots::ON_ACCENT, 0xffff_ffff),
@@ -860,6 +860,27 @@ mod tests {
                 }
             }
         }
+        // the sidebar's state words and a failure read as text on the
+        // sidebar, the window and a floating surface
+        for (ink, name) in [(role::ACCENT, "accent"), (role::DANGER, "danger")] {
+            for (surface, on) in [
+                (role::BG_SIDE, "bg_side"),
+                (role::BG, "bg"),
+                (role::BG_RAISED, "bg_raised"),
+            ] {
+                out.push((
+                    format!("{name} as text on {on}"),
+                    contrast(at(ink), at(surface)),
+                    4.5,
+                ));
+            }
+        }
+        // a hovered sidebar row keeps its faint second line readable
+        out.push((
+            "text_3 on a hovered row over bg_side".into(),
+            contrast(at(role::TEXT_3), over(at(role::FILL_1), at(role::BG_SIDE))),
+            3.0,
+        ));
         // a primary button is an ink fill with the background as its label
         out.push((
             "bg on the ink button".into(),
