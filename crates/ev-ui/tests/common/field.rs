@@ -59,6 +59,7 @@ pub fn style() -> TextFieldStyle {
         fill: Some(Paint::indexed(1)),
         border: None,
         radius: 0.0,
+        focus_border: None,
         selection: Paint::Indexed {
             index: ev_draw::color::PaletteIndex(5),
             alpha: 90,
@@ -95,6 +96,8 @@ pub struct Seen {
 pub struct Drawn {
     pub selection: Vec<[f32; 4]>,
     pub caret: Vec<[f32; 4]>,
+    /// The bordered instances above the tree: focus rings.
+    pub rings: usize,
 }
 
 pub struct Field {
@@ -147,6 +150,11 @@ impl Field {
                     .filter(|(i, _)| i.fill_paint() == selection)
                     .map(|(i, s)| place(i, *s)),
             );
+            d.rings = frame
+                .over_instances()
+                .iter()
+                .filter(|(i, _)| i.border_width() > 0.0)
+                .count();
             d.caret.clear();
             d.caret.extend(
                 frame
