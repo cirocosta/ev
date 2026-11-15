@@ -50,9 +50,9 @@ use std::sync::Arc;
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers, Time};
-use ev_live::Outcome as Answer;
 use ev_live::{
-    Command, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey, SubmitMode,
+    Command, Fate, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey,
+    SubmitMode,
 };
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
@@ -434,8 +434,8 @@ impl Composer {
         session: &SessionKey,
         sent: Sent,
     ) {
-        match requests.outcome(session, sent.request) {
-            Some(Answer::Accepted) => {
+        match requests.fate(session, sent.request) {
+            Fate::Accepted => {
                 hub.acknowledge(session, sent.request);
                 let request = hub.request(
                     session,
@@ -447,7 +447,7 @@ impl Composer {
                     ..sent
                 });
             }
-            Some(Answer::Failed(error)) => {
+            Fate::Failed(error) => {
                 if let RequestError::NotController { controller } = error {
                     self.confirm = Some(sent.mode);
                     if !controller.is_empty() {
@@ -467,11 +467,11 @@ impl Composer {
                 self.sent = None;
                 hub.acknowledge(session, sent.request);
             }
-            None if requests.evicted(session, sent.request) => {
+            Fate::Unknown => {
                 self.error = Some(UNKNOWN.to_owned());
                 self.sent = None;
             }
-            Some(Answer::Pending) | None => {}
+            Fate::Waiting => {}
         }
     }
 
@@ -550,52 +550,50 @@ impl Composer {
     /// the outcome of the composer's own request counts, and it is
     /// acknowledged once acted on.
     pub fn observe(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
-        self.loose
-            .retain(|id| match requests.outcome(session, *id) {
-                Some(Answer::Pending) => true,
-                Some(_) => {
-                    hub.acknowledge(session, *id);
-                    false
-                }
-                // not published yet, or dropped for the bound: only a
-                // dropped outcome is gone, an unpublished one will come
-                None => !requests.evicted(session, *id),
-            });
+        self.loose.retain(|id| match requests.fate(session, *id) {
+            Fate::Accepted | Fate::Failed(_) => {
+                hub.acknowledge(session, *id);
+                false
+            }
+            // not published yet or pending: it will come. Dropped
+            // for the bound: it is gone, nothing to acknowledge
+            Fate::Waiting => true,
+            Fate::Unknown => false,
+        });
         self.observe_discards(hub, requests, session);
         if let Some(id) = self.stopping {
             // an id the hub has not published yet is still on its way:
             // "stopping" holds until the outcome is read or was dropped
-            let waits = match requests.outcome(session, id) {
-                Some(Answer::Pending) => true,
-                Some(_) => false,
-                None => !requests.evicted(session, id),
+            let waits = match requests.fate(session, id) {
+                Fate::Waiting => true,
+                Fate::Accepted | Fate::Failed(_) | Fate::Unknown => false,
             };
             if !waits {
                 self.stopping = None;
             }
         }
         if let Some(id) = self.deciding {
-            match requests.outcome(session, id) {
-                Some(Answer::Failed(error)) => {
+            match requests.fate(session, id) {
+                Fate::Failed(error) => {
                     self.error = Some(format!("Could not send the decision: {error}"));
                     self.deciding = None;
                     hub.acknowledge(session, id);
                 }
-                Some(Answer::Accepted) => {
+                Fate::Accepted => {
                     self.deciding = None;
                     hub.acknowledge(session, id);
                 }
                 // dropped for the bound before it was read: whether it
                 // was accepted shows in the journal, not here
-                None if requests.evicted(session, id) => self.deciding = None,
-                Some(Answer::Pending) | None => {}
+                Fate::Unknown => self.deciding = None,
+                Fate::Waiting => {}
             }
         }
         if let Some(sent) = self.sent.clone().filter(|s| s.configuring) {
             self.observe_configure(hub, requests, session, sent);
         } else if let Some(sent) = self.sent.clone() {
-            match requests.outcome(session, sent.request) {
-                Some(Answer::Failed(error)) => {
+            match requests.fate(session, sent.request) {
+                Fate::Failed(error) => {
                     if let RequestError::NotController { controller } = error {
                         // the server says another client has it: ask to
                         // take it
@@ -616,7 +614,7 @@ impl Composer {
                     self.sent = None;
                     hub.acknowledge(session, sent.request);
                 }
-                Some(Answer::Accepted) => {
+                Fate::Accepted => {
                     // only the accepted text leaves the box: what was
                     // typed while the request was outstanding stays
                     let left = remainder(self.field.text(), &sent.text);
@@ -631,7 +629,7 @@ impl Composer {
                     }
                     hub.acknowledge(session, sent.request);
                 }
-                None if requests.evicted(session, sent.request) => {
+                Fate::Unknown => {
                     // the hub dropped the outcome before this read it:
                     // it may have been accepted or have failed. Nothing
                     // is assumed: the text goes back in the box and the
@@ -645,28 +643,28 @@ impl Composer {
                     self.retry = Some((sent.input, sent.text));
                     self.sent = None;
                 }
-                Some(Answer::Pending) | None => {}
+                Fate::Waiting => {}
             }
         }
         if let Some(request) = self.form.sent {
-            match requests.outcome(session, request) {
+            match requests.fate(session, request) {
                 // the picks and the words stay: the reader sends again
-                Some(Answer::Failed(error)) => {
+                Fate::Failed(error) => {
                     self.error = Some(failure_text(error));
                     self.form.sent = None;
                     hub.acknowledge(session, request);
                 }
-                Some(Answer::Accepted) => {
+                Fate::Accepted => {
                     self.form = answer::Form::default();
                     hub.acknowledge(session, request);
                 }
-                None if requests.evicted(session, request) => {
+                Fate::Unknown => {
                     self.error = Some(
                         "The result of sending your answer is unknown. Answer again.".to_owned(),
                     );
                     self.form.sent = None;
                 }
-                Some(Answer::Pending) | None => {}
+                Fate::Waiting => {}
             }
         }
     }
@@ -675,12 +673,15 @@ impl Composer {
     /// that finished is no longer being removed.
     fn observe_discards(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
         let mut waiting = std::mem::take(&mut self.discards);
-        waiting.retain(|(id, input)| match requests.outcome(session, *id) {
-            Some(Answer::Pending) => true,
-            Some(outcome) => {
-                if let Answer::Failed(error) = outcome {
-                    self.error = Some(format!("Could not remove pending input: {error}"));
-                }
+        waiting.retain(|(id, input)| match requests.fate(session, *id) {
+            Fate::Waiting => true,
+            Fate::Accepted => {
+                self.discarding.remove(input);
+                hub.acknowledge(session, *id);
+                false
+            }
+            Fate::Failed(error) => {
+                self.error = Some(format!("Could not remove pending input: {error}"));
                 self.discarding.remove(input);
                 hub.acknowledge(session, *id);
                 false
@@ -688,11 +689,10 @@ impl Composer {
             // not published yet: it will be. Dropped for the bound: the
             // result is unknown, so nothing is claimed, but the guard
             // goes and the control works again
-            None if requests.evicted(session, *id) => {
+            Fate::Unknown => {
                 self.discarding.remove(input);
                 false
             }
-            None => true,
         });
         self.discards = waiting;
     }

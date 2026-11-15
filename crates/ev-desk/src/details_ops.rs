@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use ev_live::{Command, GoalCommand, Outcome, RequestId, SessionKey};
+use ev_live::{Command, Fate, GoalCommand, RequestId, SessionKey};
 use ev_ui::Ui;
 
 use crate::app::Desk;
@@ -176,29 +176,27 @@ impl Desk {
         let requests = Arc::clone(&self.requests);
         let details = &mut self.details;
         self.details_saves.retain(|save| {
-            let outcome = requests.outcome(&save.key, save.request);
-            let Some(outcome) = outcome else {
-                return !requests.evicted(&save.key, save.request);
-            };
+            let fate = requests.fate(&save.key, save.request);
             let edit = details
                 .get_mut(&save.key)
                 .and_then(|d| d.edit.as_mut())
                 .filter(|e| e.field == save.field);
-            match outcome {
-                Outcome::Pending => return true,
-                Outcome::Accepted => {
+            match fate {
+                Fate::Waiting => return true,
+                Fate::Accepted => {
                     if edit.is_some()
                         && let Some(d) = details.get_mut(&save.key)
                     {
                         d.edit = None;
                     }
                 }
-                Outcome::Failed(error) => {
+                Fate::Failed(error) => {
                     if let Some(edit) = edit {
                         edit.saving = false;
                         edit.error = Some(format!("Could not save: {error}"));
                     }
                 }
+                Fate::Unknown => return false,
             }
             hub.acknowledge(&save.key, save.request);
             false
