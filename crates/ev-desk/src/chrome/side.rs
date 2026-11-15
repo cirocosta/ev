@@ -495,7 +495,7 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> boo
         clicked = ui
             .clickable(
                 Id::new("item").with(at),
-                Role::Button,
+                Role::MenuItem,
                 label,
                 &style,
                 |ui, _| {

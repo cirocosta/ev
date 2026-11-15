@@ -107,7 +107,7 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, enabled: bool) -> bo
             clicked = ui
                 .clickable(
                     Id::new("item").with(at),
-                    Role::Button,
+                    Role::MenuItem,
                     label,
                     &style,
                     |ui, _| ui.label_truncated(Id::new("l"), label, &text),
@@ -117,7 +117,7 @@ fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, enabled: bool) -> bo
             style = style.size(Sizing::GROW, Sizing::Fixed(27.0));
             ui.group(
                 Id::new("item").with(at),
-                Role::Button,
+                Role::MenuItem,
                 label,
                 &style,
                 |ui| {

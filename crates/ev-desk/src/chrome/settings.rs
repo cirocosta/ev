@@ -73,7 +73,7 @@ fn nav_item(ui: &mut Ui, styles: &Styles, tab: Tab, on: bool) -> bool {
     }
     ui.clickable(
         Id::new("nav").with(tab as u64),
-        Role::Tab,
+        Role::ListItem,
         tab.label(),
         &style,
         |ui, _| ui.label(Id::new("l"), tab.label(), &text, false),
