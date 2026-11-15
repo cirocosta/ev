@@ -155,6 +155,18 @@ struct Completion {
     ring: Presented,
 }
 
+/// What the atlas cost the last frame on the render thread, see
+/// [`MetalRenderer::last_atlas_cost`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AtlasCost {
+    /// Time spent waiting for the atlas lock.
+    pub lock_wait: Duration,
+    /// Bytes the render thread copied out of the atlas.
+    pub copied_bytes: usize,
+    /// Bytes of page pixels it uploaded to the GPU textures.
+    pub uploaded_bytes: usize,
+}
+
 /// Buffers a [`MetalRenderer`] holds, see [`MetalRenderer::pool_stats`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolStats {
@@ -178,6 +190,7 @@ pub struct MetalRenderer {
     block_instances: Vec<u32>,
     atlas: Atlas,
     updates: AtlasUpdates,
+    atlas_cost: AtlasCost,
     pages: AtlasPages,
     ring: Ring,
     lists: IndexLists,
@@ -300,6 +313,7 @@ impl MetalRenderer {
             block_instances: Vec::new(),
             atlas,
             updates: AtlasUpdates::default(),
+            atlas_cost: AtlasCost::default(),
             pages: AtlasPages::new(&device)?,
             ring: Ring::default(),
             lists: IndexLists::default(),
@@ -401,6 +415,11 @@ impl MetalRenderer {
         self.error.take()
     }
 
+    /// What the atlas cost the render thread in the last frame.
+    pub fn last_atlas_cost(&self) -> AtlasCost {
+        self.atlas_cost
+    }
+
     /// How many buffers the renderer holds: a steady renderer stops
     /// growing them (and skipped frames never do).
     pub fn pool_stats(&self) -> PoolStats {
@@ -477,7 +496,12 @@ impl MetalRenderer {
         self.sync_blocks();
 
         self.atlas.take_updates(&mut self.updates);
-        self.pages.apply(&self.updates)?;
+        let uploaded_bytes = self.pages.apply(&self.updates)?;
+        self.atlas_cost = AtlasCost {
+            lock_wait: self.updates.lock_wait,
+            copied_bytes: self.updates.bytes.len(),
+            uploaded_bytes,
+        };
         let (reused, index_written) = self.update_lists(frame, completed)?;
 
         // the per-frame buffer: palette, uniforms, slots, transient entries
@@ -512,17 +536,8 @@ impl MetalRenderer {
             (None, Target::Offscreen(offscreen)) => offscreen.texture.clone(),
             (None, _) => return Err(MetalError::new("a target without a texture")),
         };
-        let scale = frame.scale().0;
-        #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
-        let uniforms = [
-            (texture.width() as f32).to_bits(),
-            (texture.height() as f32).to_bits(),
-            scale.to_bits(),
-            self.text_contrast.to_bits(),
-            self.pages.slot_base(),
-            self.pages.slot_count(),
-        ];
-        buffer.write(UNIFORMS_OFFSET, &uniforms);
+        let slots = (self.pages.slot_base(), self.pages.slot_count());
+        write_uniforms(buffer, &texture, frame, (self.text_contrast, slots));
         let frame_buffer = buffer.buffer.clone();
 
         self.attachment.setTexture(Some(&texture));
@@ -687,6 +702,26 @@ impl MetalRenderer {
             (None, _) => command_buffer.commit(),
         }
     }
+}
+
+/// Writes the uniforms the shaders read: target size, scale, text contrast
+/// and the slot table's range.
+fn write_uniforms(
+    buffer: &Mapped,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    frame: &Frame,
+    (contrast, (slot_base, slot_count)): (f32, (u32, u32)),
+) {
+    #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
+    let uniforms = [
+        (texture.width() as f32).to_bits(),
+        (texture.height() as f32).to_bits(),
+        frame.scale().0.to_bits(),
+        contrast.to_bits(),
+        slot_base,
+        slot_count,
+    ];
+    buffer.write(UNIFORMS_OFFSET, &uniforms);
 }
 
 /// Writes the transient entries and instances after the slot table.

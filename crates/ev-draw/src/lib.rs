@@ -31,5 +31,7 @@ pub mod metal;
 pub mod perf;
 #[cfg(all(feature = "perf", target_os = "macos"))]
 mod perf_metal;
+#[cfg(all(feature = "perf", target_os = "macos"))]
+mod perf_workers;
 pub mod render;
 pub mod text;
