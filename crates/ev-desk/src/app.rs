@@ -264,9 +264,8 @@ pub struct Desk {
     pub(crate) notice: Option<Notice>,
     /// The image the preview over the window shows.
     pub(crate) preview: Option<crate::preview::Preview>,
-    /// The nodes of the preview's panel and picture, and the window's
-    /// size, as the last frame declared them.
-    pub(crate) preview_nodes: Option<(Id, Id, (f32, f32))>,
+    /// Where the last frame declared the preview and where it drew it.
+    pub(crate) preview_frame: crate::preview::Placed,
 }
 
 impl Desk {
@@ -457,7 +456,7 @@ impl Desk {
             focus_feed: false,
             notice: None,
             preview: None,
-            preview_nodes: None,
+            preview_frame: crate::preview::Placed::default(),
         };
         desk.apply_seen();
         desk.restore(launch, &open);
