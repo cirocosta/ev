@@ -25,7 +25,7 @@ use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Stage};
 use crate::chrome::archives::{self, Out};
 use crate::icons::Icon;
 use crate::sidebar::row_id;
-use crate::theme::{icon, slots};
+use crate::theme::{icon, radius, role, space};
 use crate::wiring::Mail;
 
 /// What the data plane answered a request of the page.
@@ -204,8 +204,8 @@ impl Desk {
             cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0))
         };
         for (id, paint) in [
-            (selected, Paint::indexed(slots::SELECTED)),
-            (hovered, Paint::indexed(ev_ui::slot::HOVER)),
+            (selected, Paint::indexed(role::FILL_2)),
+            (hovered, Paint::indexed(role::FILL_1)),
         ] {
             let Some(row) = id.and_then(|id| page.view.surface().row_rect(id)) else {
                 continue;
@@ -215,8 +215,14 @@ impl Desk {
                 continue;
             }
             let at = slot(cx, clip);
-            let card = Rect::new(row.x + 6.0, row.y + 2.0, row.w - 12.0, row.h - 4.0);
-            cx.frame().mid(Instance::quad(card, paint).radius(6.0), at);
+            let card = Rect::new(
+                row.x + space::S8,
+                row.y + space::S2,
+                row.w - 2.0 * space::S8,
+                row.h - 2.0 * space::S2,
+            );
+            cx.frame()
+                .mid(Instance::quad(card, paint).radius(radius::CONTROL), at);
             // the card lies over the row's own outline of the box: draw
             // it again over the card
             let outer = Rect::new(row.x + BOX_LEFT, row.y + (row.h - BOX) / 2.0, BOX, BOX);
@@ -224,12 +230,12 @@ impl Desk {
                 Instance::quad(
                     outer,
                     Paint::Indexed {
-                        index: ev_draw::color::PaletteIndex(ev_ui::slot::BACKGROUND),
+                        index: ev_draw::color::PaletteIndex(role::BG),
                         alpha: 0,
                     },
                 )
-                .radius(3.0)
-                .border(1.0, Paint::indexed(ev_ui::slot::BORDER)),
+                .radius(radius::SMALL)
+                .border(1.0, Paint::indexed(role::LINE_STRONG)),
                 at,
             );
         }
@@ -251,17 +257,11 @@ impl Desk {
             let top = row.y + (row.h - BOX) / 2.0;
             let outer = Rect::new(row.x + BOX_LEFT, top, BOX, BOX);
             cx.frame().mid(
-                Instance::quad(outer, Paint::indexed(ev_ui::slot::TEXT)).radius(3.0),
+                Instance::quad(outer, Paint::indexed(role::TEXT)).radius(radius::SMALL),
                 at,
             );
-            self.icons.paint_in(
-                cx,
-                Icon::Check,
-                icon::SMALL,
-                outer,
-                ev_ui::slot::BACKGROUND,
-                at,
-            );
+            self.icons
+                .paint_in(cx, Icon::Check, icon::SMALL, outer, role::BG, at);
         }
     }
 

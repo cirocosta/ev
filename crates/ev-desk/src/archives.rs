@@ -26,19 +26,19 @@ use rustc_hash::FxHashSet;
 
 use crate::sidebar::row_id;
 use crate::text::{clip, put, run};
-use crate::theme::{Styles, scale};
+use crate::theme::{Styles, height, icon, radius, role, scale, space};
 
 /// The hit id of a row's checkbox, apart from the row's own.
 pub const CHECK: u64 = LINK | 1;
 /// The checkbox's side and how far in from the row's left edge it sits.
-pub const BOX: f32 = 14.0;
-pub const BOX_LEFT: f32 = 16.0;
+pub const BOX: f32 = icon::ROW;
+pub const BOX_LEFT: f32 = space::S16;
 /// How far in from the row's edge the text starts and ends.
-const TEXT_LEFT: f32 = BOX_LEFT + BOX + 12.0;
-const TEXT_RIGHT: f32 = 16.0;
-const TOP: f32 = 8.0;
+const TEXT_LEFT: f32 = BOX_LEFT + BOX + space::S12;
+const TEXT_RIGHT: f32 = space::S16;
+const TOP: f32 = space::S8;
 const TITLE_LINE: f32 = 20.0;
-const LINES: f32 = 3.0;
+const LINES: f32 = space::S2;
 
 /// Which records are checked for a bulk action.
 #[derive(Clone, Debug, Default)]
@@ -203,29 +203,35 @@ impl Prepare for ArchivePrepare {
     type Row = ArchiveRow;
 
     fn estimate(&self, _: &ArchiveRow, _: f32) -> f32 {
-        crate::theme::height::SESSION_ROW
+        height::SESSION_ROW
     }
 
     fn prepare(&self, row: &ArchiveRow, cx: &mut PrepareCx<'_>) -> Prepared {
         let styles = &self.styles;
         let width = cx.width;
-        cx.builder.hit(Rect::new(0.0, 0.0, width, crate::theme::height::SESSION_ROW), LINK);
+        cx.builder
+            .hit(Rect::new(0.0, 0.0, width, height::SESSION_ROW), LINK);
         // the checkbox's own hit, over the row's
-        let top = (crate::theme::height::SESSION_ROW - BOX) / 2.0;
+        let top = (height::SESSION_ROW - BOX) / 2.0;
         cx.builder.hit(
-            Rect::new(BOX_LEFT - 4.0, top - 4.0, BOX + 8.0, BOX + 8.0),
+            Rect::new(
+                BOX_LEFT - space::S4,
+                top - space::S4,
+                BOX + space::S8,
+                BOX + space::S8,
+            ),
             CHECK,
         );
         cx.builder.back(
             Instance::quad(
                 Rect::new(BOX_LEFT, top, BOX, BOX),
                 Paint::Indexed {
-                    index: ev_draw::color::PaletteIndex(ev_ui::slot::BACKGROUND),
+                    index: ev_draw::color::PaletteIndex(role::BG),
                     alpha: 0,
                 },
             )
-            .radius(3.0)
-            .border(1.0, Paint::indexed(ev_ui::slot::BORDER)),
+            .radius(radius::SMALL)
+            .border(1.0, Paint::indexed(role::LINE_STRONG)),
         );
         let room = (width - TEXT_LEFT - TEXT_RIGHT).max(20.0);
         let offline = row.record.offline;
@@ -251,7 +257,7 @@ impl Prepare for ArchivePrepare {
         let pending = row.record.state() == ArchiveState::CleanupPending;
         let meta_style = dim(if pending {
             TextStyle {
-                paint: Paint::indexed(ev_ui::slot::ACCENT),
+                paint: Paint::indexed(role::ACCENT),
                 ..styles.row_meta
             }
         } else {
@@ -268,9 +274,11 @@ impl Prepare for ArchivePrepare {
             ),
             None,
         );
-        let chunk = cx.builder.finish(Size::new(width, crate::theme::height::SESSION_ROW), cx.arena);
+        let chunk = cx
+            .builder
+            .finish(Size::new(width, height::SESSION_ROW), cx.arena);
         Prepared {
-            height: crate::theme::height::SESSION_ROW,
+            height: height::SESSION_ROW,
             chunk,
         }
     }
@@ -374,7 +382,7 @@ impl Library {
             }],
         );
         let mut view = SurfaceView::new(Id::new("archive-list"), surface);
-        view.set_line_height(crate::theme::height::SESSION_ROW);
+        view.set_line_height(height::SESSION_ROW);
         Self {
             search: TextFieldState::new(),
             focus: true,
