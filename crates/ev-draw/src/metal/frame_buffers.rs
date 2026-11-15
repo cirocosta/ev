@@ -59,23 +59,27 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Ring {
     entries: Vec<Entry>,
+    /// The entry `take` returned last, for `mark_taken`.
+    taken: Option<usize>,
 }
 
 impl Ring {
-    /// A buffer of at least `bytes` that no unfinished frame uses, marked
-    /// as used by frame `serial`.
+    /// A buffer of at least `bytes` that no unfinished frame uses. It
+    /// keeps its old serial until [`Ring::mark_taken`]: a frame that is
+    /// skipped submits nothing, so nothing would ever complete a serial
+    /// it was tagged with, and the buffer would stay "in flight" for good.
     pub(super) fn take(
         &mut self,
         device: &Device,
         bytes: usize,
         completed: u64,
-        serial: u64,
     ) -> Result<&mut Mapped, MetalError> {
         let at = if let Some(at) = self.entries.iter().position(|e| e.serial <= completed) {
             at
         } else {
             let mapped = Mapped::new(device, bytes.max(FIRST_FRAME_BYTES), "a frame buffer")?;
-            self.entries.push(Entry { mapped, serial });
+            // free (serial 0) until the frame that uses it is submitted
+            self.entries.push(Entry { mapped, serial: 0 });
             self.entries.len() - 1
         };
         let entry = &mut self.entries[at];
@@ -84,8 +88,21 @@ impl Ring {
             let grown = (entry.mapped.len() * 2).max(bytes);
             entry.mapped = Mapped::new(device, grown, "a frame buffer")?;
         }
-        entry.serial = serial;
+        self.taken = Some(at);
         Ok(&mut entry.mapped)
+    }
+
+    /// Marks the buffer `take` returned as used by submitted frame
+    /// `serial`.
+    pub(super) fn mark_taken(&mut self, serial: u64) {
+        if let Some(entry) = self.taken.take().and_then(|at| self.entries.get_mut(at)) {
+            entry.serial = serial;
+        }
+    }
+
+    /// Buffers allocated so far.
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -195,14 +212,15 @@ fn push_runs(runs: &mut Vec<Run>, spans: &[Span], first: &mut u32, bounds: Bound
 }
 
 impl IndexLists {
-    /// Brings the list up to date for `frame` and marks it as used by
-    /// frame `serial`. Returns the bytes written (zero when reused).
+    /// Brings the list up to date for `frame`. Returns whether it was
+    /// reused and the bytes written. The list is not tagged: the caller
+    /// calls [`IndexLists::mark_current`] once the frame is submitted (a
+    /// skipped frame completes no serial, so a tag would pin the list).
     pub(super) fn update(
         &mut self,
         device: &Device,
         frame: &Frame,
         completed: u64,
-        serial: u64,
         bounds: Bounds<'_>,
     ) -> Result<(bool, usize), MetalError> {
         let signature = frame.spans_signature();
@@ -217,9 +235,6 @@ impl IndexLists {
                 .copied()
                 .eq(frame.layers().map(layer_counts))
         {
-            if let Some(current) = self.current {
-                self.pool[current].serial = serial;
-            }
             return Ok((true, 0));
         }
         let mut first = 0;
@@ -257,14 +272,13 @@ impl IndexLists {
             at
         } else {
             let mapped = Mapped::new(device, bytes * 2, "the index list")?;
-            self.pool.push(List { mapped, serial });
+            self.pool.push(List { mapped, serial: 0 });
             self.pool.len() - 1
         };
         let list = &mut self.pool[at];
         if list.mapped.len() < bytes {
             list.mapped = Mapped::new(device, bytes * 2, "the index list")?;
         }
-        list.serial = serial;
         let mut pairs = list.mapped.pairs_mut(0, entries).iter_mut();
         for span in frame.layers().flat_map(|l| l.back.iter().chain(l.fore)) {
             let slot = span.slot.0;
@@ -277,6 +291,18 @@ impl IndexLists {
         }
         self.current = Some(at);
         Ok((false, bytes))
+    }
+
+    /// Marks the current list as used by submitted frame `serial`.
+    pub(super) fn mark_current(&mut self, serial: u64) {
+        if let Some(current) = self.current {
+            self.pool[current].serial = serial;
+        }
+    }
+
+    /// Lists allocated so far.
+    pub(super) fn len(&self) -> usize {
+        self.pool.len()
     }
 
     /// The buffer holding the current list.
