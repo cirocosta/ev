@@ -10,7 +10,9 @@
 //! end), so [`FeedTab::after_paint`] turns a `Tail` that a scroll to the
 //! end made into the row at the bottom of the view. "Jump to latest"
 //! scrolls to the end once and, through the same conversion, leaves a
-//! row anchor there.
+//! row anchor there. The one exception is a reader's send:
+//! [`FeedTab::follow_latest`] keeps the `Tail` until the reader scrolls
+//! up.
 //!
 //! The tab never reads a transcript: it loads the newest snapshot from
 //! the session's slot when the slot's generation moved, diffs its rows
@@ -113,6 +115,9 @@ pub struct FeedTab {
     reveal: Option<u64>,
     /// The end of the feed is below the view.
     end_below: bool,
+    /// The reader sent a message and has not scrolled away since: the
+    /// surface stays on its `Tail` anchor.
+    following: bool,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
     /// The "Search this chat" field and what it found, while it shows.
@@ -210,6 +215,7 @@ impl FeedTab {
             place_reads: 0,
             reveal: None,
             end_below: false,
+            following: false,
             hovered: None,
             search: None,
         };
@@ -466,7 +472,9 @@ impl FeedTab {
         let changed = below != self.end_below;
         self.end_below = below;
         let surface = self.view.surface_mut();
-        if surface.anchor() == Anchor::Tail {
+        // a reader who scrolled up left the tail: the follow ends there
+        self.following &= surface.anchor() == Anchor::Tail;
+        if !self.following && surface.anchor() == Anchor::Tail {
             let bottom = ev_draw::geom::Point::new(view.x + 2.0, view.y + view.h - 2.0);
             let anchor = surface
                 .hit(bottom)
@@ -510,6 +518,23 @@ impl FeedTab {
         self.restore = None;
         self.placing = false;
         self.view.jump_to_latest(cx);
+    }
+
+    /// The reader sent a message: shows the end of the feed, where the
+    /// message and its answer arrive, wherever the reader was reading,
+    /// and follows it from there until the reader scrolls away. Following
+    /// is the reader's intent, never granted by merely reaching the end.
+    pub fn follow_latest(&mut self) {
+        self.restore = None;
+        self.placing = false;
+        self.following = true;
+        self.view.surface_mut().scroll_to(Anchor::Tail);
+    }
+
+    /// The view keeps the end of the feed on screen as rows come, shrink
+    /// and grow.
+    pub fn following(&self) -> bool {
+        self.following
     }
 
     /// Shows the row `id` (a call a list of the details panel names):

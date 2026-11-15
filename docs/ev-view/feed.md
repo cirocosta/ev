@@ -265,6 +265,10 @@ When the end of the feed is out of view, a down-arrow button appears at
 the bottom right (tooltip **Jump to latest**). It scrolls to the end
 once. It does not start following.
 
+Sending a message is different: it scrolls to the end and the feed then
+stays at the end while rows arrive, grow or shrink (an approval card
+that collapses, a streaming answer), until you scroll up.
+
 ## Search
 
 Press Cmd-F, or `/` while the feed has focus, or run `/search`. The

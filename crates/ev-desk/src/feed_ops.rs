@@ -209,11 +209,11 @@ impl Desk {
                 Send::Queue
             }
         };
-        if let Some(queue) = out.submitted {
-            composer.submit(hub, &key, (mode(queue), snap.closed));
-        }
+        let mut sent = out
+            .submitted
+            .is_some_and(|queue| composer.submit(hub, &key, (mode(queue), snap.closed)));
         if out.take_control {
-            composer.take_control_and_send(hub, &key, mode(false));
+            sent |= composer.take_control_and_send(hub, &key, mode(false));
         }
         if let Some(question) = question {
             let at = composer.form.step();
@@ -274,6 +274,9 @@ impl Desk {
                 composer.stop_sent(id);
             }
             None => {}
+        }
+        if sent {
+            tab.data.follow_latest();
         }
         if out.leave {
             self.focus_feed = true;
