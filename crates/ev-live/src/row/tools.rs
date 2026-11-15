@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use ev_protocol::{Facts, ToolCall, ToolResult};
+use ev_protocol::{Facts, ToolCall, ToolCallItem, ToolResult};
 
 use super::hints::atom;
 use super::model::ToolState;
@@ -383,6 +383,20 @@ fn first_line(text: &str, fallback: &str) -> String {
         .find(|l| !l.is_empty())
         .unwrap_or(fallback);
     line.chars().take(200).collect()
+}
+
+/// How long a finished call ran: the server's measure, else the time
+/// between the call and its result.
+pub fn duration_ms(tool: &ToolCallItem) -> Option<u64> {
+    tool.result.as_ref().map(|r| {
+        r.run
+            .map_or_else(
+                || (r.time - tool.time).num_milliseconds(),
+                |run| run.duration_ms,
+            )
+            .max(0)
+            .cast_unsigned()
+    })
 }
 
 /// Whether a call failed, for a group's count: a nonzero exit counts.

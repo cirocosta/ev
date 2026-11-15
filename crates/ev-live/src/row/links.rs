@@ -19,6 +19,7 @@ use super::RowId;
 use super::derive::turn_key;
 use super::items::{Cx, tool_id};
 use super::model::{LinkTarget, Span, TextBlock};
+use super::process;
 
 /// The mark kind of a link to another session.
 const SESSION: &str = "session";
@@ -97,18 +98,36 @@ fn call_row(cx: &Cx<'_>, id: &str) -> Option<RowId> {
         let Some(Entry::Turn(turn)) = cx.transcript.entries.get(entry) else {
             continue;
         };
-        if turn
+        let Some(at) = turn
             .items
             .iter()
-            .any(|item| matches!(item, Item::Tool(tool) if tool.call.id == id))
-        {
-            let key = if entry == cx.entry {
-                cx.key
-            } else {
-                turn_key(&turn.id, entry)
-            };
-            return Some(tool_id(key, id));
-        }
+            .rposition(|item| matches!(item, Item::Tool(tool) if tool.call.id == id))
+        else {
+            continue;
+        };
+        // a report the process's surface shows has no row: the surface
+        // on the call that started the process is where the run is.
+        let (entry, id) = match &turn.items[at] {
+            Item::Tool(tool) if process::consumed(cx.transcript, entry, at, tool) => cx
+                .transcript
+                .shells
+                .process((entry, at))
+                .and_then(|p| match cx.transcript.entries.get(p.origin.0) {
+                    Some(Entry::Turn(t)) => match t.items.get(p.origin.1) {
+                        Some(Item::Tool(origin)) => Some((p.origin.0, origin.call.id.as_str())),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .unwrap_or((entry, id)),
+            _ => (entry, id),
+        };
+        let key = match cx.transcript.entries.get(entry) {
+            Some(Entry::Turn(_)) if entry == cx.entry => cx.key,
+            Some(Entry::Turn(turn)) => turn_key(&turn.id, entry),
+            _ => continue,
+        };
+        return Some(tool_id(key, id));
     }
     None
 }

@@ -4,7 +4,8 @@ v [turn] Turn 1  done  22:00:02  "make a module"
   v [group] 2 tool calls  1 edit · 1 command  +1 -0  6.0s
     > [tool] Created ./a.go  1.0s  +1 -0  1 lines
         [out 1+1 preview] wrote 10 bytes
-    > [tool] Ran go test ./...  2.0s  1 lines
-        [out 1+1 preview] ok
+    > [tool] Ran go test ./...  2.0s  1 lines  [Completed]
+        [cmd 1+1 preview] go test ./...
+        [term 1+1 preview] ok
     [ans p] Done.
     [end] done  Worked for 14s  10 in / 5 out

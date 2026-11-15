@@ -78,6 +78,10 @@ pub enum RowBody {
     /// The child session of a `subagent` call; the application shows the
     /// child's own feed under it.
     Child(ChildRef),
+    /// The folded "Original observations" of a process surface: each call
+    /// that reported on the process, as a `Tool` row with its output
+    /// under it, one level deeper.
+    Originals(OriginalsHead),
     /// The images a user message or a tool result carries, up to 40 to a
     /// row; the bytes are not here.
     Attachments(AttachmentsRow),
@@ -296,6 +300,39 @@ pub struct ToolLine {
     pub removed: u64,
     /// Tests a shell run reported: total and failed.
     pub tests: Option<(u64, u64)>,
+    /// For a call that started a process: where the process stands, from
+    /// every report the session holds of it. The call's detail rows are
+    /// then the process's one surface (see [`OutputKind::Terminal`]).
+    pub process: Option<ProcessStatus>,
+}
+
+/// Where a shell process stands, in the product's words (`label`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ProcessStatus {
+    /// It ended with exit code 0, or without a code.
+    Completed,
+    /// It ended with this nonzero exit code.
+    Failed(i64),
+    /// The last report said that it still ran.
+    Running,
+    /// A report arrived without a running state.
+    NotReported,
+    /// No report has arrived yet.
+    Awaiting,
+}
+
+impl ProcessStatus {
+    /// "Completed", "Failed · exit 101", "Running when last observed",
+    /// "Status not reported", "Awaiting observation".
+    pub fn label(self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Completed => "Completed".into(),
+            Self::Failed(code) => format!("Failed \u{b7} exit {code}").into(),
+            Self::Running => "Running when last observed".into(),
+            Self::NotReported => "Status not reported".into(),
+            Self::Awaiting => "Awaiting observation".into(),
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -306,6 +343,15 @@ pub enum OutputKind {
     /// The end of a long result: the text is empty and `remaining` says
     /// how many characters are left out.
     Truncated,
+    /// A process surface's kept output (the last 16 KiB of its reports,
+    /// joined): the first chunk is the preview of 12 lines or 1,600 bytes,
+    /// whichever is less, and its `remaining` is the bytes the preview
+    /// leaves out, for "Show more \u{b7} N bytes hidden"; the later chunks
+    /// (`more`) are the rest of the kept output.
+    Terminal,
+    /// A process surface whose kept output starts after earlier output:
+    /// "Earlier output omitted". No text.
+    Omitted,
 }
 
 /// Up to 40 lines of a result (the first chunk at most 15).
@@ -526,6 +572,15 @@ pub struct TestCaseRow {
     pub duration_ms: Option<u64>,
     pub message: Arc<str>,
     pub location: Arc<str>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct OriginalsHead {
+    /// The calls that reported on the process, the one that started it
+    /// first.
+    pub count: u32,
+    /// The oldest of them that have no row here: the newest 32 show.
+    pub hidden: u32,
 }
 
 /// One attachment of a message or a tool result.

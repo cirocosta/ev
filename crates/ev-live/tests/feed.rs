@@ -112,6 +112,7 @@ fn shape(snap: &SessionSnap) -> String {
                 RowBody::TestCase(_) => 'c',
                 RowBody::Child(_) => 'C',
                 RowBody::Attachments(_) => 'F',
+                RowBody::Originals(_) => 'g',
                 RowBody::Memory(_) => 'M',
                 RowBody::Note(_) => 'N',
                 RowBody::TurnEnd(_) => 'E',
@@ -592,7 +593,9 @@ fn groups_form_grow_and_end() {
 
     feed.call("c2", "shell", json!({"command": "cargo test"}));
     let two = feed.snap();
-    assert_eq!(shape(&two), "T0 U1 R1 X2 o3 X2");
+    // a running command is a process that has not reported: its surface
+    // already shows the command.
+    assert_eq!(shape(&two), "T0 U1 R1 X2 o3 X2 o3");
     let head = group(&two, 2);
     assert_eq!(
         (&*head.label, head.calls, head.running),

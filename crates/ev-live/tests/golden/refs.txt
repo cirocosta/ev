@@ -1,5 +1,7 @@
 v [turn] Turn 1  done  12:00:00  "Run the tests and tell me what failed."
     [user p] Run the tests and tell me what failed.
-    [tool] Ran go test ./...  1.0s  1 lines  (failed: exit 1)
+  > [tool] Ran go test ./...  1.0s  1 lines  [Failed · exit 1]  (failed: exit 1)
+      [cmd 1+1 preview] go test ./...
+      [term 1+1 preview] FAIL x
     [ans p] It [failed](ev:ref/sh1){shell sh1 row} in [x.go](x.go#L2){file x.go:2-0} and [that](ev:ref/sh9), see [kid](ev:session/abc123){session abc123}.
     [end] done  Worked for 4.0s  0 in / 0 out

@@ -84,6 +84,7 @@ fn shape(rows: &Tree<Row>) -> String {
             RowBody::TestCase(_) => 'c',
             RowBody::Child(_) => 'C',
             RowBody::Attachments(_) => 'F',
+            RowBody::Originals(_) => 'g',
             RowBody::Memory(_) => 'M',
             RowBody::Note(_) => 'N',
             RowBody::TurnEnd(_) => 'E',
@@ -173,7 +174,9 @@ fn a_tool_call_carries_its_result() {
     assert_eq!(tool.state, ToolState::Done);
     assert_eq!(tool.verb, "Ran");
     assert!(output_of(&snap, at).contains(".golangci.yml"));
-    // the first 15 lines are the preview, the rest follow as `more`.
+    // the process's surface: the exact command, then the kept output,
+    // whose first 12 lines are the preview and the rest follow as `more`.
+    assert_eq!(tool.process, Some(ev_live::row::ProcessStatus::Completed));
     let chunks: Vec<_> = snap
         .rows
         .range(at + 1..snap.rows.len())
@@ -181,13 +184,17 @@ fn a_tool_call_carries_its_result() {
             RowBody::Output(chunk) => Some(chunk.clone()),
             _ => None,
         })
-        .take(2)
         .collect();
+    assert_eq!(chunks[0].kind, ev_live::row::OutputKind::Command);
+    assert_eq!(chunks[0].text(), "pwd; command -v luna || true; ls -a");
+    let (preview, more) = (&chunks[1], &chunks[2]);
+    assert_eq!(preview.kind, ev_live::row::OutputKind::Terminal);
     assert_eq!(
-        (chunks[0].first_line, chunks[0].lines, chunks[0].preview),
-        (1, 15, true)
+        (preview.first_line, preview.lines, preview.preview),
+        (1, 12, true)
     );
-    assert_eq!((chunks[1].first_line, chunks[1].more), (16, true));
+    assert!(preview.remaining > 0, "bytes the preview leaves out");
+    assert_eq!((more.first_line, more.more), (13, true));
 }
 
 #[test]
@@ -284,9 +291,14 @@ fn one_batch_and_event_by_event_give_equal_rows() {
     }
 }
 
+/// Fixtures whose later reports update the surface of a process an earlier
+/// turn started, so that rows before the open turn change by design.
+const MERGING: &[&str] = &["continuous-shell", "timeline-study"];
+
 #[test]
 fn consecutive_snapshots_differ_only_in_the_open_turn() {
     for name in fixture_names() {
+        let merging = MERGING.contains(&name.as_str());
         let mut folder = Folder::new(Arc::from("s"));
         let mut previous = folder.snapshot(Duration::ZERO);
         for e in load(&name) {
@@ -302,16 +314,40 @@ fn consecutive_snapshots_differ_only_in_the_open_turn() {
             next.rows
                 .diff(&previous.rows, Row::same, |c| regions.push(c));
             for region in &regions {
+                if merging {
+                    // only the surface of a process may change before the
+                    // open turn: its line, its output, and the head of its
+                    // group; rows after it move.
+                    let end = region.old.end.min(open_from);
+                    for at in region.old.start..end {
+                        assert!(
+                            matches!(
+                                &*row(&previous, at).body,
+                                RowBody::Tool(_)
+                                    | RowBody::Output(_)
+                                    | RowBody::Group(_)
+                                    | RowBody::Originals(_)
+                                    | RowBody::Tests(_)
+                                    | RowBody::TestFile(_)
+                                    | RowBody::TestCase(_)
+                            ),
+                            "{name}: row {at} before the open turn is not a process surface"
+                        );
+                    }
+                    continue;
+                }
                 assert!(
                     region.old.start >= open_from,
                     "{name}: change {region:?} reaches before the open turn at {open_from}"
                 );
             }
-            for at in 0..open_from {
-                assert!(
-                    row(&previous, at).same(row(&next, at)),
-                    "{name}: row {at} was rebuilt"
-                );
+            if !merging {
+                for at in 0..open_from {
+                    assert!(
+                        row(&previous, at).same(row(&next, at)),
+                        "{name}: row {at} was rebuilt"
+                    );
+                }
             }
             previous = next;
         }
@@ -404,13 +440,16 @@ fn a_tool_result_raises_only_its_own_rows() {
             {"id": "c1", "name": "shell", "arguments": {"command": "ls"}}]}}),
     )]);
     let running = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&running.rows), "TUX");
+    // a command that runs is a process with no report yet: its surface
+    // shows the command.
+    assert_eq!(shape(&running.rows), "TUXo");
     let RowBody::Tool(tool) = &*row(&running, 2).body else {
         panic!("tool");
     };
     assert_eq!(tool.state, ToolState::Running);
     assert_eq!(tool.verb, "Starting");
-    assert_eq!(row(&running, 2).fold, ev_live::Fold::None);
+    assert_eq!(tool.process, Some(ev_live::row::ProcessStatus::Awaiting));
+    assert_eq!(row(&running, 2).fold, ev_live::Fold::Closed);
 
     folder.apply(vec![event(
         json!({"seq": 6, "time": "2026-10-18T22:21:58.000000+02:00",
@@ -420,7 +459,7 @@ fn a_tool_result_raises_only_its_own_rows() {
     assert_eq!(shape(&done.rows), "TUXo");
     let (before, after) = (row(&running, 2), row(&done, 2));
     assert_eq!(before.id, after.id, "a result does not change the id");
-    assert_eq!(after.rev, before.rev + 1);
+    assert!(after.rev > before.rev);
     assert_eq!(after.fold, ev_live::Fold::Closed, "it has a result to show");
     let RowBody::Tool(now) = &*after.body else {
         panic!("tool");
@@ -464,7 +503,7 @@ fn a_reset_starts_the_rows_over_once_the_replay_shows() {
     assert_eq!(held.status, ev_live::Status::Replaying);
     folder.apply(signals(&load("shell")));
     let replayed = folder.snapshot(Duration::ZERO);
-    assert_eq!(shape(&replayed.rows), "TUXooAXooAAE");
+    assert_eq!(shape(&replayed.rows), "TUXoooAXooAAE");
     assert_eq!((replayed.seq, replayed.events), (10, 10));
 }
 

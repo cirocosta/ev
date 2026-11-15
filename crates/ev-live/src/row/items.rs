@@ -16,10 +16,12 @@ use super::hints;
 use super::links;
 use super::markdown;
 use super::model::{
-    ApprovalRow, ChildRef, Decision, Fold, OutputKind, PlanRow, PlanStep, QueryRow, QuestionRow,
-    QuestionState, Role, RowBody, StepStatus, TextBlock, ThinkingHead, ThinkingState, ToolLine,
-    ToolState,
+    ApprovalRow, ChildRef, Decision, Fold, OutputKind, PlanRow, PlanStep, ProcessStatus, QueryRow,
+    QuestionRow, QuestionState, Role, RowBody, StepStatus, TextBlock, ThinkingHead, ThinkingState,
+    ToolLine, ToolState,
 };
+use super::process;
+use super::surface;
 use super::tools;
 use super::{Kind, Piece, RowId, mix, text_key};
 
@@ -130,7 +132,8 @@ fn shown_as_question(turn: &Turn, item: &Item) -> bool {
 }
 
 /// How item `at` takes part in a run.
-pub fn classify(turn: &Turn, at: usize) -> Class {
+pub fn classify(cx: &Cx<'_>, at: usize) -> Class {
+    let turn = cx.turn;
     match &turn.items[at] {
         Item::Thinking { text, .. } => {
             if text.trim().is_empty() {
@@ -140,7 +143,11 @@ pub fn classify(turn: &Turn, at: usize) -> Class {
             }
         }
         item @ Item::Tool(tool) => {
-            if tool.is_plan() {
+            // a report that the process's surface shows has no row and
+            // is no part of a run.
+            if process::consumed(cx.transcript, cx.entry, at, tool) {
+                Class::Hidden
+            } else if tool.is_plan() {
                 // the plan's row stands in for the first call and ends a
                 // run; later calls update it and show nothing. With no
                 // recorded plan a call is no row and does not end a run.
@@ -263,7 +270,7 @@ pub fn build(
                 out[start].fold = Fold::None;
             }
             text_pieces(blocks, 1, 1, out);
-            let class = classify(turn, at);
+            let class = classify(cx, at);
             let mut built = Built::new(id, class, out, start);
             if class == Class::Run {
                 built.contrib = Contrib::thought(!*ended);
@@ -369,7 +376,7 @@ fn next_call(turn: &Turn, at: usize, cursor: &mut usize) -> usize {
 /// and over, so the strings are kept and shared instead of made for each
 /// call; a table that would pass [`NAMES`] entries lets new names be made
 /// each time.
-fn tool_name(name: &str) -> Arc<str> {
+pub(super) fn tool_name(name: &str) -> Arc<str> {
     use std::sync::{Mutex, OnceLock};
     const NAMES: usize = 256;
     static TABLE: OnceLock<Mutex<rustc_hash::FxHashMap<Box<str>, Arc<str>>>> = OnceLock::new();
@@ -401,9 +408,19 @@ fn build_tool(
     let call = &tool.call;
     let result = tool.result.as_ref();
     let id = tool_id(cx.key, &call.id);
-    let class = classify(cx.turn, at);
+    let class = classify(cx, at);
     let facts = result.and_then(tools::facts);
-    let (state, reason) = tools::state(call, result);
+    // a call that started a process is the process's one surface.
+    let process = cx
+        .transcript
+        .shells
+        .process((cx.entry, at))
+        .filter(|p| p.origin == (cx.entry, at));
+    let surface = process.map(process::surface);
+    let (state, reason) = match (&surface, result) {
+        (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => surface.state(),
+        _ => tools::state(call, result),
+    };
     let ok = tools::succeeded(result);
 
     // the plan's row stands in for the first plan call.
@@ -513,7 +530,8 @@ fn build_tool(
                 open = Fold::Open;
             }
         }
-        if matches!(call.name.as_str(), "shell" | "experiment")
+        if surface.is_none()
+            && matches!(call.name.as_str(), "shell" | "experiment")
             && tools::argument(call, "command").contains('\n')
             && matches!(tools::argument(call, "action"), "" | "run")
         {
@@ -524,7 +542,7 @@ fn build_tool(
                 out,
             );
         }
-        if shown_output {
+        if shown_output && surface.is_none() {
             let observed;
             let text = if matches!(call.name.as_str(), "shell" | "experiment") {
                 observed = tools::shell_output(result);
@@ -547,6 +565,11 @@ fn build_tool(
             }
         }
     }
+    if let (Some(process), Some(surface)) = (process, &surface) {
+        let command = tools::argument(call, "command");
+        let lines = surface::rows(cx, command, process, surface, out);
+        output_lines = Some(lines).filter(|n| *n > 0);
+    }
     // a result's images show: a screenshot is what the call is for.
     if let Some(list) = result.and_then(|r| r.attachments.as_deref()) {
         if !list.is_empty() {
@@ -555,18 +578,19 @@ fn build_tool(
         detail::attachments(list, 1, out);
     }
     let fold = if out.len() == start { Fold::None } else { open };
-    let duration_ms = result.map(|r| {
-        r.run
-            .map_or_else(
-                || (r.time - tool.time).num_milliseconds(),
-                |run| run.duration_ms,
-            )
-            .max(0)
-            .cast_unsigned()
-    });
+    // a process that still runs has no duration yet.
+    let running = surface
+        .as_ref()
+        .is_some_and(|s| s.status == ProcessStatus::Running);
+    let duration_ms = tools::duration_ms(tool).filter(|_| !running);
     let line = ToolLine {
         name,
-        verb: tools::verb(call, result),
+        verb: match (&surface, result) {
+            (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => {
+                surface.verb(call.name == "experiment")
+            }
+            _ => tools::verb(call, result),
+        },
         hint: Arc::clone(&hint),
         state,
         reason: reason.as_deref().map(Into::into),
@@ -575,6 +599,7 @@ fn build_tool(
         added,
         removed,
         tests,
+        process: surface.as_ref().map(|s| s.status),
     };
     out.insert(start, piece(0, 0, fold, RowBody::Tool(line)));
     let mut built = Built::new(id, class, out, start);
