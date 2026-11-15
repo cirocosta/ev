@@ -18,8 +18,8 @@ use tokio::sync::Semaphore;
 
 use crate::raw_follow::{network_error, timeout_error};
 use crate::{
-    Client, Endpoint, Error, HEAD_TIMEOUT, Info, Listed, Machine, SESSIONS, Server, SessionInfo,
-    commands, decide, discovery, encode, interrupt, refusal,
+    Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
+    Server, SessionInfo, commands, decide, discovery, encode, escape, interrupt, refusal,
 };
 
 /// The most a listing may hold; the blocking client's 16 MiB would refuse
@@ -117,6 +117,16 @@ impl Transport {
         request: reqwest::RequestBuilder,
         limit: usize,
     ) -> Result<Reply, Error> {
+        self.exchange_within(request, limit, HEAD_TIMEOUT).await
+    }
+
+    /// [`Transport::exchange`] with its own deadline.
+    async fn exchange_within(
+        &self,
+        request: reqwest::RequestBuilder,
+        limit: usize,
+        deadline: Duration,
+    ) -> Result<Reply, Error> {
         let work = async {
             let mut response = request.send().await.map_err(network_error)?;
             let status = response.status().as_u16();
@@ -138,7 +148,7 @@ impl Transport {
                 body: body.into(),
             })
         };
-        tokio::time::timeout(HEAD_TIMEOUT, work)
+        tokio::time::timeout(deadline, work)
             .await
             .map_err(|_| timeout_error())?
     }
@@ -206,6 +216,11 @@ impl Transport {
 
     /// Posts a command body once.
     async fn post(&self, session: &str, body: &[u8]) -> Result<(), Error> {
+        self.post_answer(session, body).await.map(drop)
+    }
+
+    /// Posts a command body once and returns the server's answer.
+    async fn post_answer(&self, session: &str, body: &[u8]) -> Result<Bytes, Error> {
         let path = commands(session);
         let request = self
             .request(reqwest::Method::POST, &path)
@@ -213,10 +228,45 @@ impl Transport {
             .body(body.to_vec());
         let reply = self.exchange(request, 16 << 20).await?;
         if reply.status == 200 {
-            Ok(())
+            Ok(reply.body)
         } else {
             Err(refusal(reply.status, &reply.body))
         }
+    }
+
+    /// Sends `command` to `session` once and answers its acceptance, as
+    /// [`Client::command`] does: for a command the methods here do not
+    /// wrap, such as a `goal.*` one.
+    pub async fn command(
+        &self,
+        session: &str,
+        command: &Command,
+    ) -> Result<command::Accepted, Error> {
+        let answer = self.post_answer(session, &encode(command)?).await?;
+        crate::decode(&commands(session), &answer)
+    }
+
+    /// Sets a session's title or description, once, as
+    /// [`Client::set_meta`] does: `None` keeps a field and an empty one
+    /// clears it, unless a newer title than `expect` replaced it.
+    pub async fn set_meta(&self, session: &str, meta: &command::Meta) -> Result<(), Error> {
+        self.post(session, &encode(&Command::Meta(meta.clone()))?)
+            .await
+    }
+
+    /// Regenerates the AI title and summary without changing personal
+    /// metadata, once, as [`Client::refresh_label`] does: the same route,
+    /// no body, and the long deadline the model's call needs.
+    pub async fn refresh_label(&self, session: &str) -> Result<Label, Error> {
+        let path = format!("/v1/sessions/{}/label", escape(session));
+        let request = self.request(reqwest::Method::POST, &path);
+        let reply = self
+            .exchange_within(request, 16 << 20, LABEL_TIMEOUT)
+            .await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        crate::decode(&path, &reply.body)
     }
 
     /// Sends input. The server accepts an input id once, so a request that
