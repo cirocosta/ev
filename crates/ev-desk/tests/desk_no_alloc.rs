@@ -29,11 +29,46 @@ fn rig() -> Rig {
     rig
 }
 
-/// Allocations the closure made on this thread.
+thread_local! {
+    /// Where the first allocation of the last frame that allocated came
+    /// from.
+    static WHERE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Allocations the closure made on this thread. The trap of the counting
+/// allocator is armed meanwhile: the first allocation of a closure that
+/// allocates leaves its backtrace in `where_it_was()`.
 fn allocations(work: impl FnOnce()) -> u64 {
     let before = thread_counts().0;
+    ev_gauge::alloc::arm_trap();
     work();
-    thread_counts().0 - before
+    let trace = ev_gauge::alloc::take_trap();
+    let made = thread_counts().0 - before;
+    if let Some(trace) = trace {
+        WHERE.with(|w| *w.borrow_mut() = trace);
+    }
+    made
+}
+
+/// The backtrace of the first allocation of the last frame that
+/// allocated, cut to the frames of the window's own code.
+fn where_it_was() -> String {
+    WHERE.with(|w| {
+        let trace = w.borrow();
+        let lines: Vec<&str> = trace.lines().map(str::trim).collect();
+        let mut out = Vec::new();
+        for pair in lines.windows(2) {
+            if pair[1].starts_with("at ")
+                && !pair[1].contains("/rustc/")
+                && !pair[0].contains("ev_gauge")
+                && !pair[0].starts_with("note")
+            {
+                out.push(format!("{} {}", pair[0], pair[1]));
+            }
+        }
+        out.truncate(12);
+        out.join("\n")
+    })
 }
 
 #[test]
@@ -52,9 +87,23 @@ fn a_steady_frame_allocates_nothing() {
             worst = worst.max(allocs);
         }
     }
-    assert_eq!(worst, 0, "a steady frame allocated");
+    assert_eq!(
+        worst,
+        0,
+        "a steady frame allocated, first at:\n{}",
+        where_it_was()
+    );
 }
 
+// Known to fail about once in a few hundred runs, more under load, and
+// it is not the window's own code: the first allocation of the failing
+// frame is the arena's free list growing its `nodes` vector
+// (`FreeList::insert`, from `collect` in `render`, ev-draw/src/arena.rs)
+// when the chunks that the frame released fragment it past the largest
+// count it has had. Which chunks are released in which frame follows
+// how many rows the surface prepared before its time budget ended,
+// which load moves. The fix is to reserve the list's nodes when a block
+// opens, in ev-draw; the test is left as it is until that lands.
 #[test]
 fn a_scroll_frame_allocates_nothing() {
     let mut rig = rig();
@@ -113,12 +162,20 @@ fn a_scroll_frame_allocates_nothing() {
         worst = worst.max(allocs);
         total += allocs;
     }
-    assert_eq!(worst, 0, "a scroll frame allocated ({total} in all)");
+    assert_eq!(
+        worst,
+        0,
+        "a scroll frame allocated ({total} in all), first at:\n{}",
+        where_it_was()
+    );
 }
 
 // ---- the states of the window, one frame each, unchanged ----
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+/// The instant the journal rigs stand at: after the fixtures' events.
+const NOW_MS: i64 = 1_792_324_800_000;
 
 /// The first `n` lines of a fixture journal.
 fn head(name: &str, n: usize) -> String {
@@ -140,25 +197,38 @@ fn warmed(mut rig: Rig) -> Rig {
 
 /// The most allocations one frame of the state made, over frames that
 /// changed nothing: the state is warmed by frames of its own kind first,
-/// which may build what a state builds once.
+/// which may build what a state builds once. A frame in which the
+/// directory moved (the data plane's listing arrives on its own
+/// threads, late under load) is the world changing and is not counted.
 fn steady(rig: &mut Rig, name: &str) -> u64 {
     let window = rig.window;
     let mut worst = 0;
-    for n in 0..160 {
+    let mut counted = 0;
+    for n in 0..4000 {
         rig.script.send(window, Event::Visibility(true));
+        let before = rig.desk().sidebar().snapshot().generation;
         let mut drew = false;
         let allocs = allocations(|| {
             drew = rig.script.frame(window);
         });
-        if n >= 60 {
-            assert!(
-                drew,
-                "{name}: frame {n} was not drawn: nothing was measured"
-            );
-            worst = worst.max(allocs);
+        if n < 60 || rig.desk().sidebar().snapshot().generation != before {
+            continue;
+        }
+        assert!(
+            drew,
+            "{name}: frame {n} was not drawn: nothing was measured"
+        );
+        worst = worst.max(allocs);
+        counted += 1;
+        if counted == 100 {
+            break;
         }
     }
+    assert_eq!(counted, 100, "{name}: the directory never held still");
     eprintln!("steady-frame allocations: {name}: {worst}");
+    if worst > 0 {
+        eprintln!("first at:\n{}", where_it_was());
+    }
     worst
 }
 
@@ -192,14 +262,14 @@ fn click_prompt(rig: &mut Rig) {
 }
 
 fn slash(text: &str) -> Rig {
-    let mut rig = warmed(Rig::with_journal(&calm_session()));
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.cmd('l', ev_host::code::L);
     rig.type_text(text);
     rig
 }
 
 fn palette(text: &str) -> Rig {
-    let mut rig = warmed(Rig::with_journal(&calm_session()));
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.cmd('k', ev_host::code::K);
     if !text.is_empty() {
         rig.type_text(text);
@@ -208,7 +278,7 @@ fn palette(text: &str) -> Rig {
 }
 
 fn model_picker() -> Rig {
-    let mut rig = warmed(Rig::with_journal(&calm_session()));
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.click_label("Default effort");
     rig.settle("the lists arrived", |desk| {
         desk.feed().is_some_and(|f| f.composer.models.is_some())
@@ -218,7 +288,7 @@ fn model_picker() -> Rig {
 }
 
 fn second_question() -> Rig {
-    let mut rig = warmed(Rig::with_journal(&head("question", 6)));
+    let mut rig = warmed(Rig::with_journal_at(&head("question", 6), NOW_MS));
     rig.click_label("React");
     rig.click_label("Next question");
     assert!(rig.center_of("Answering question \u{b7} 2 of 2").is_some());
@@ -226,7 +296,7 @@ fn second_question() -> Rig {
 }
 
 fn pending_inputs() -> Rig {
-    let (rig, bus) = Rig::with_bus(&calm_session());
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
     bus.append(
         r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"input","input":{"id":"q1","text":"write the docs","mode":"queue"}}"#,
@@ -240,7 +310,7 @@ fn pending_inputs() -> Rig {
 }
 
 fn details_open() -> Rig {
-    let mut rig = warmed(Rig::with_journal(&calm_session()));
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.desk().show_details();
     rig.desk()
         .unfold_details(&["Files", "Linked sessions", "Skills"]);
@@ -249,7 +319,7 @@ fn details_open() -> Rig {
 }
 
 fn files_folder_open() -> Rig {
-    let (rig, bus) = Rig::with_bus(&calm_session());
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
     rig.desk().show_files(&["src"]);
     rig.settle("the root and src are asked for", |_| {
@@ -263,21 +333,21 @@ fn files_folder_open() -> Rig {
 }
 
 fn prompt_page() -> Rig {
-    let mut rig = warmed(Rig::with_journal(&calm_session()));
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     click_prompt(&mut rig);
-    // the page's blocks come from the data plane: Rig::settle waits
-    for _ in 0..4000 {
-        if rig.center_of("System instructions").is_some() {
-            return rig;
-        }
-        rig.settle("a frame", |_| true);
-    }
-    panic!("the Prompt page never showed")
+    // the page's blocks come from the data plane
+    rig.settle("the page has its blocks", |desk| desk.prompt_loaded());
+    rig.pump();
+    assert!(rig.center_of("System instructions").is_some());
+    rig
 }
 
 fn closed_session() -> Rig {
     let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
-    let rig = warmed(Rig::with_journal(&format!("{}\n{closed}", calm_session())));
+    let rig = warmed(Rig::with_journal_at(
+        &format!("{}\n{closed}", calm_session()),
+        NOW_MS,
+    ));
     assert!(rig.center_of("This session is closed").is_some());
     rig
 }

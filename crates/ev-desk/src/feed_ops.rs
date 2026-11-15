@@ -341,6 +341,13 @@ impl Desk {
         true
     }
 
+    /// Whether the Prompt page has its blocks.
+    pub fn prompt_loaded(&self) -> bool {
+        self.prompt
+            .as_ref()
+            .is_some_and(|page| matches!(page.load, crate::chrome::prompt::Load::Ready { .. }))
+    }
+
     /// Opens the right panel's Prompt tab on the turn whose head row is
     /// `turn`, and asks the data plane for its whole prompt.
     pub fn open_prompt(&mut self, key: &SessionKey, turn: u64) {
