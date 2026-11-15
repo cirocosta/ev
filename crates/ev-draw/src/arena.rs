@@ -333,6 +333,18 @@ struct State {
     blocks: u32,
 }
 
+impl State {
+    /// Room in the release queue for every range that is out: a release
+    /// (a chunk dropped, often on the frame path) then never grows it.
+    fn room_for_releases(&mut self) {
+        let need = self.free.out;
+        if self.pending.capacity() < need {
+            let room = need.next_power_of_two();
+            self.pending.reserve(room - self.pending.len());
+        }
+    }
+}
+
 /// Blocks by id, readable without a lock. Two levels keep an arena that
 /// never grows cheap: a table for 65536 ids is 256 lazily made segments.
 struct Table {
@@ -537,6 +549,7 @@ impl Inner {
         let mut st = self.state.lock();
         let range = st.free.take(len)?;
         st.live += u64::from(len);
+        st.room_for_releases();
         Some(range)
     }
 
@@ -569,6 +582,7 @@ impl Inner {
         // the fresh block is one run that holds any upload
         let range = st.free.take(len)?;
         st.live += u64::from(len);
+        st.room_for_releases();
         Some(range)
     }
 }
@@ -618,6 +632,11 @@ struct FreeList {
     /// Bit `s` of `subs[r]` is set when class `(r, s)` is nonempty.
     subs: [u16; ROWS],
     ranges: u64,
+    /// Ranges taken and not yet freed. Free runs are merged, so two of
+    /// them in one block have a taken range between them: there are never
+    /// more runs than `out` plus one per block. `take` keeps room for that
+    /// many nodes, so a free never grows the list.
+    out: usize,
 }
 
 impl Default for FreeList {
@@ -630,6 +649,7 @@ impl Default for FreeList {
             rows: 0,
             subs: [0; ROWS],
             ranges: 0,
+            out: 0,
         }
     }
 }
@@ -649,7 +669,24 @@ impl FreeList {
     fn open_block(&mut self, id: u16, tags: Box<[u32]>, capacity: u32) {
         assert_eq!(self.tags.len(), usize::from(id), "blocks open in order");
         self.tags.push(tags);
+        self.reserve();
         self.insert(id, 0, capacity);
+    }
+
+    /// Room for every run that the ranges now out can leave behind, and
+    /// for as many spare nodes. Called where memory is asked for anyway (a
+    /// take, a new block), never on a free: frees run in `collect`, on
+    /// the frame path, where an allocation would be a late frame's cause.
+    fn reserve(&mut self) {
+        let need = self.out + self.tags.len() + 1;
+        if self.nodes.capacity() < need {
+            let room = need.next_power_of_two();
+            self.nodes.reserve(room - self.nodes.len());
+        }
+        if self.spare.capacity() < need {
+            let room = need.next_power_of_two();
+            self.spare.reserve(room - self.spare.len());
+        }
     }
 
     fn insert(&mut self, block: u16, start: u32, len: u32) {
@@ -732,6 +769,9 @@ impl FreeList {
 
     /// Adds a freed run, merged with free neighbors in its block.
     fn insert_merged(&mut self, range: Range, capacity: u32) {
+        // a range comes back whole, as `take` gave it: the bound on the
+        // runs counts on it
+        self.out -= 1;
         let (mut start, mut len) = (range.start, range.len);
         let tags = &self.tags[usize::from(range.block)];
         let before = start.checked_sub(1).map(|p| tags[p as usize]);
@@ -777,6 +817,8 @@ impl FreeList {
             self.tag(at);
             self.link(at);
         }
+        self.out += 1;
+        self.reserve();
         Some(Range {
             block: node.block,
             start: node.start,
@@ -884,6 +926,60 @@ mod tests {
         free
     }
 
+    /// The capacities a free may not grow: the nodes and their spares.
+    fn room(free: &FreeList) -> (usize, usize) {
+        (free.nodes.capacity(), free.spare.capacity())
+    }
+
+    #[test]
+    fn freeing_never_grows_the_free_list_however_it_fragments() {
+        // the worst order for the list: every other run first, so each
+        // freed run stands alone between two that are still out
+        let mut free = free_with_block(4096);
+        let taken: Vec<Range> = (0..1024).map(|_| free.take(4).unwrap()).collect();
+        let before = room(&free);
+        for range in taken.iter().step_by(2) {
+            free.insert_merged(*range, 4096);
+            assert_eq!(room(&free), before, "a free grew the list");
+        }
+        assert_eq!(free.ranges, 512);
+        for range in taken.iter().skip(1).step_by(2) {
+            free.insert_merged(*range, 4096);
+            assert_eq!(room(&free), before, "a merge grew the list");
+        }
+        assert_eq!(runs(&free), vec![(0, 0, 4096)]);
+    }
+
+    #[test]
+    fn random_takes_and_frees_grow_the_free_list_only_on_a_take() {
+        let mut free = free_with_block(1 << 14);
+        let mut out: Vec<Range> = Vec::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20_000 {
+            let roll = next();
+            if roll % 3 != 0 || out.is_empty() {
+                let len = 1 + u32::try_from(next() % 12).unwrap();
+                if let Some(range) = free.take(len) {
+                    out.push(range);
+                }
+            } else {
+                let at = usize::try_from(next()).unwrap_or(0) % out.len();
+                let range = out.swap_remove(at);
+                let before = room(&free);
+                free.insert_merged(range, 1 << 14);
+                assert_eq!(room(&free), before, "a free grew the list");
+            }
+            // no more runs than what is out can separate, and one per block
+            assert!(free.ranges <= out.len() as u64 + 1);
+        }
+    }
+
     #[test]
     fn insert_merged_joins_both_sides() {
         let r = |start, len| Range {
@@ -892,8 +988,10 @@ mod tests {
             len,
         };
         let mut free = free_with_block(40);
-        let whole = free.take(40).unwrap();
-        assert_eq!(whole, r(0, 40));
+        // four takes: a range is freed whole, as it was taken
+        for at in 0..4 {
+            assert_eq!(free.take(10).unwrap(), r(at * 10, 10));
+        }
         assert_eq!(runs(&free), Vec::<(u16, u32, u32)>::new());
         free.insert_merged(r(0, 10), 40);
         free.insert_merged(r(20, 10), 40);
@@ -913,7 +1011,10 @@ mod tests {
             len,
         };
         let mut free = free_with_block(8);
-        free.take(8).unwrap();
+        for at in 0..4 {
+            assert_eq!(free.take(1).unwrap(), r(at, 1));
+        }
+        assert_eq!(free.take(4).unwrap(), r(4, 4));
         free.insert_merged(r(1, 1), 8);
         free.insert_merged(r(3, 1), 8);
         free.insert_merged(r(2, 1), 8);
