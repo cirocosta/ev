@@ -308,6 +308,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.index.reset_steps();
     }
 
+    /// The index of the row with `id` in the current snapshot, or `None`
+    /// when it has none. Ids need not be ordered: the height index keeps
+    /// them in a map and finds the row in O(1) plus a scan of one chunk
+    /// (at most `MAX` rows), whatever the length of the list.
+    pub fn row_index(&self, id: u64) -> Option<usize> {
+        self.index.find(id)
+    }
+
     pub(super) fn estimate_width(&self) -> f32 {
         if self.viewport.w > 0.0 {
             self.viewport.w
@@ -525,5 +533,84 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Drop for Surface<L, P> {
             .extend(self.outstanding.values().map(|out| out.handle));
         self.batch.jobs.clear();
         self.pool.apply(&mut self.batch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::atlas::Atlas;
+    use ev_draw::text::FixedShaper;
+
+    use super::*;
+    use crate::surface::{PrepareCx, Prepared};
+
+    #[derive(Clone)]
+    struct R(u64);
+
+    impl Row for R {
+        fn id(&self) -> u64 {
+            self.0
+        }
+        fn rev(&self) -> u32 {
+            0
+        }
+        fn depth(&self) -> u8 {
+            0
+        }
+    }
+
+    #[derive(Clone)]
+    struct List(Arc<Vec<R>>);
+
+    impl RowList for List {
+        type Row = R;
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn get(&self, index: usize) -> Option<R> {
+            self.0.get(index).cloned()
+        }
+    }
+
+    /// Never asked to prepare: the test does not lay out.
+    struct Never;
+
+    impl Prepare for Never {
+        type Row = R;
+        fn estimate(&self, _: &R, _: f32) -> f32 {
+            10.0
+        }
+        fn prepare(&self, _: &R, _: &mut PrepareCx<'_>) -> Prepared {
+            unreachable!("no layout runs")
+        }
+    }
+
+    #[test]
+    fn a_row_is_found_by_its_id_not_its_position() {
+        let pool = Pool::inline(
+            Arc::new(FixedShaper),
+            Atlas::default(),
+            Arena::new(Arc::new(HeapBlocks::new()), 64),
+        );
+        let mut surface = Surface::new(Arc::new(Never), &pool);
+        // ids are scattered hashes, not 0..n
+        let ids: Vec<u64> = (0..500u64)
+            .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .collect();
+        let list = List(Arc::new(ids.iter().map(|&i| R(i)).collect()));
+        surface.set_rows(
+            list,
+            &[Change {
+                old: 0..0,
+                new: 0..500,
+            }],
+        );
+        for (at, id) in ids.iter().enumerate() {
+            assert_eq!(surface.row_index(*id), Some(at));
+        }
+        assert_eq!(surface.row_index(7), None);
     }
 }
