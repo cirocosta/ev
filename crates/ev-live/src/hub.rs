@@ -36,8 +36,8 @@ use crate::directory::{
 use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
-    self, Command, Image, Note, Queued, Refreshed, RequestError, RequestId, Requests, Submission,
-    UploadError,
+    self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
+    RequestError, RequestId, Requests, Submission, UploadError,
 };
 use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
@@ -46,7 +46,8 @@ use crate::source::{BoxFuture, Source};
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
 use ev_client::Models;
-use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus};
+use ev_client::{FactChange, FactDraft, MemoryList, Proposal};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, Version};
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -66,6 +67,31 @@ pub const FILE_REQUESTS: usize = 8;
 /// How many file requests wait for one of those to end before the next
 /// is refused.
 pub const FILE_WAITING: usize = 256;
+
+/// A watch of a memory store: dropping it, or [`MemoryWatch::stop`], ends
+/// the watch.
+#[must_use = "dropping a watch ends it"]
+pub struct MemoryWatch {
+    cancel: CancellationToken,
+}
+
+impl MemoryWatch {
+    /// Ends the watch: no event is sent after this returns, except one
+    /// already being sent.
+    pub fn stop(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for MemoryWatch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// How long a memory watch waits before it connects again, at first and
+/// at most.
+const WATCH_BACKOFF: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(30));
 
 /// How many images upload at once ([`Hub::upload`]).
 pub const UPLOADS: usize = 4;
@@ -461,6 +487,158 @@ impl Hub {
             .source
             .refresh_label(session.clone(), replace_title);
         self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// Asks the memory store of `machine` and calls `done` with its
+    /// answer, from a runtime thread. It returns at once. These are not
+    /// commands: no control, no request id.
+    fn ask_memory(
+        &self,
+        machine: &str,
+        request: MemoryRequest,
+        done: impl FnOnce(Result<MemoryAnswer, RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.memory(machine.into(), request);
+        self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// The facts `session` sees: its own, its project's and the
+    /// machine's, forgotten ones too, with the store's sequence number
+    /// to watch from. A server with memory off refuses. The panel also
+    /// reads [`SessionFacts::memory`](crate::SessionFacts), which is what
+    /// the session met; this is the store as it is now.
+    pub fn session_memory(
+        &self,
+        session: &SessionKey,
+        done: impl FnOnce(Result<Arc<MemoryList>, RequestError>) + Send + 'static,
+    ) {
+        let request = MemoryRequest::Session(session.id.to_string());
+        self.ask_memory(&session.machine, request, move |answer| {
+            done(answer.and_then(list));
+        });
+    }
+
+    /// The facts of the machine (`level` `machine`) or of a project
+    /// (`level` `project`, `scope` its key).
+    pub fn scope_memory(
+        &self,
+        machine: &str,
+        level: &str,
+        scope: &str,
+        done: impl FnOnce(Result<Arc<MemoryList>, RequestError>) + Send + 'static,
+    ) {
+        let request = MemoryRequest::Scope {
+            level: level.into(),
+            scope: scope.into(),
+        };
+        self.ask_memory(machine, request, move |answer| done(answer.and_then(list)));
+    }
+
+    /// Adds a fact as a person and answers it as the store recorded it.
+    pub fn add_fact(
+        &self,
+        machine: &str,
+        draft: FactDraft,
+        done: impl FnOnce(Result<Arc<Fact>, RequestError>) + Send + 'static,
+    ) {
+        self.ask_memory(machine, MemoryRequest::Add(draft), move |answer| {
+            done(answer.and_then(fact));
+        });
+    }
+
+    /// Changes a fact as a person (edit, pin, forget, move to a level or
+    /// scope, or `revert` to a version) and answers it as it is now.
+    pub fn change_fact(
+        &self,
+        machine: &str,
+        id: &str,
+        change: FactChange,
+        done: impl FnOnce(Result<Arc<Fact>, RequestError>) + Send + 'static,
+    ) {
+        let request = MemoryRequest::Change {
+            id: id.into(),
+            change,
+        };
+        self.ask_memory(machine, request, move |answer| done(answer.and_then(fact)));
+    }
+
+    /// Every version of a fact, oldest first; `session` adds those in
+    /// that session's log.
+    pub fn fact_history(
+        &self,
+        machine: &str,
+        id: &str,
+        session: &str,
+        done: impl FnOnce(Result<Arc<[Version]>, RequestError>) + Send + 'static,
+    ) {
+        let request = MemoryRequest::History {
+            id: id.into(),
+            session: session.into(),
+        };
+        self.ask_memory(machine, request, move |answer| {
+            done(answer.and_then(|answer| match answer {
+                MemoryAnswer::Versions(versions) => Ok(versions),
+                _ => Err(RequestError::new("the store answered something else")),
+            }));
+        });
+    }
+
+    /// The open proposals of the machine's consolidation.
+    pub fn proposals(
+        &self,
+        machine: &str,
+        done: impl FnOnce(Result<Arc<[Proposal]>, RequestError>) + Send + 'static,
+    ) {
+        self.ask_memory(machine, MemoryRequest::Proposals, move |answer| {
+            done(answer.and_then(|answer| match answer {
+                MemoryAnswer::Proposals(list) => Ok(list),
+                _ => Err(RequestError::new("the store answered something else")),
+            }));
+        });
+    }
+
+    /// Accepts or rejects a proposal.
+    pub fn decide_proposal(
+        &self,
+        machine: &str,
+        id: &str,
+        accept: bool,
+        done: impl FnOnce(Result<(), RequestError>) + Send + 'static,
+    ) {
+        let request = MemoryRequest::Decide {
+            id: id.into(),
+            accept,
+        };
+        self.ask_memory(machine, request, move |answer| done(answer.map(drop)));
+    }
+
+    /// Follows the versions the memory store of `machine` writes after
+    /// `after` (the `seq` of [`MemoryList`], from
+    /// [`Hub::session_memory`]), calling `on_event` from a runtime thread
+    /// for each, in order: [`MemoryEvent::Version`] for a fact that
+    /// changed, [`MemoryEvent::Ready`] when the replay of what was
+    /// missed ends, [`MemoryEvent::Lost`] when the connection ends. It
+    /// connects again by itself, after a delay that doubles from half a
+    /// second to half a minute and starts over once a version arrives,
+    /// from the last sequence it delivered, so no version is missed or
+    /// repeated. It returns at once. The watch ends when the returned
+    /// [`MemoryWatch`] is stopped or dropped, or the hub shuts down.
+    pub fn watch_memory(
+        &self,
+        machine: &str,
+        after: u64,
+        on_event: impl FnMut(MemoryEvent) + Send + 'static,
+    ) -> MemoryWatch {
+        let cancel = self.inner.cancel.child_token();
+        let task = memory_watch(
+            Arc::clone(&self.inner),
+            machine.into(),
+            after,
+            Box::new(on_event),
+            cancel.clone(),
+        );
+        self.inner.tasks.spawn_on(task, &self.inner.handle);
+        MemoryWatch { cancel }
     }
 
     /// Uploads `image` to `session` and calls `done` with the attachment
@@ -1124,6 +1302,20 @@ fn shown_text(text: &str, images: usize) -> String {
     }
 }
 
+fn list(answer: MemoryAnswer) -> Result<Arc<MemoryList>, RequestError> {
+    match answer {
+        MemoryAnswer::List(list) => Ok(list),
+        _ => Err(RequestError::new("the store answered something else")),
+    }
+}
+
+fn fact(answer: MemoryAnswer) -> Result<Arc<Fact>, RequestError> {
+    match answer {
+        MemoryAnswer::Fact(fact) => Ok(fact),
+        _ => Err(RequestError::new("the store answered something else")),
+    }
+}
+
 /// One upload, under the bound on how many run.
 async fn upload_in(
     inner: &Arc<Inner>,
@@ -1139,4 +1331,61 @@ async fn upload_in(
         });
     };
     inner.source.upload(session, image, progress).await
+}
+
+/// The task of a memory watch: connect, deliver, connect again.
+async fn memory_watch(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    mut after: u64,
+    mut on_event: Box<dyn FnMut(MemoryEvent) + Send>,
+    cancel: CancellationToken,
+) {
+    let mut delay = WATCH_BACKOFF.0;
+    loop {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let stream = inner.source.watch_memory(Arc::clone(&machine), after, tx);
+        tokio::pin!(stream);
+        let (mut ready, mut delivered) = (false, false);
+        let mut deliver = |version: Version, after: &mut u64| {
+            if version.seq == 0 {
+                // the replay's end, or a keep-alive on a quiet stream.
+                if !std::mem::replace(&mut ready, true) {
+                    on_event(MemoryEvent::Ready);
+                }
+                return;
+            }
+            *after = (*after).max(version.seq);
+            delivered = true;
+            on_event(MemoryEvent::Version(Box::new(version)));
+        };
+        let ended = loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                version = rx.recv() => match version {
+                    Some(version) => deliver(version, &mut after),
+                    None => break stream.await,
+                },
+                ended = &mut stream => break ended,
+            }
+        };
+        // what the stream sent before it ended is still in the channel.
+        while let Ok(version) = rx.try_recv() {
+            deliver(version, &mut after);
+        }
+        if delivered {
+            delay = WATCH_BACKOFF.0;
+        }
+        let why: Arc<str> = match ended {
+            Ok(()) => "the memory watch ended".into(),
+            Err(error) => error.to_string().into(),
+        };
+        on_event(MemoryEvent::Lost(why));
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+        delay = (delay * 2).min(WATCH_BACKOFF.1);
+    }
 }

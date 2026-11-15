@@ -44,7 +44,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Batch, BoxFuture, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, Image, Refreshed, RequestError, UploadError};
+use crate::request::{
+    Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
+};
 
 mod directory;
 mod follow;
@@ -220,6 +222,28 @@ impl Source for ClientSource {
             session,
             image,
             progress,
+        ))
+    }
+
+    fn memory(
+        &self,
+        machine: Arc<str>,
+        request: MemoryRequest,
+    ) -> BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
+        Box::pin(requests::memory(Arc::clone(&self.inner), machine, request))
+    }
+
+    fn watch_memory(
+        &self,
+        machine: Arc<str>,
+        after: u64,
+        out: tokio::sync::mpsc::UnboundedSender<ev_protocol::Version>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        Box::pin(requests::watch_memory(
+            Arc::clone(&self.inner),
+            machine,
+            after,
+            out,
         ))
     }
 
