@@ -1901,3 +1901,27 @@ fn the_row_above_is_the_call_when_its_result_is_folded_away() {
     }
     assert!(checked > 0, "a fixture with an answer after a closed call");
 }
+
+#[test]
+fn the_closing_note_is_text_set_into_a_rule() {
+    let bench = Bench::new();
+    let note = find(|r| matches!(r.body(), RowBody::Note(n) if n.kind == NoteKind::Close));
+    let painted = bench.paint(&note, 780.0, 1.0);
+    assert!(painted.has_text("Session closed"));
+    assert!(!painted.has_text("\u{25A0}"), "no square before the words");
+    // two hairlines in the column: a 24 point stub, then the rest
+    let mut lines: Vec<_> = painted
+        .back
+        .iter()
+        .chain(&painted.fore)
+        .map(|i| i.rect())
+        .filter(|r| (r.h - 1.0).abs() < 0.01)
+        .collect();
+    lines.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!((lines[0].w - 24.0).abs() < 0.01, "{lines:?}");
+    // the words sit 8 points in from the stub, the rest of the rule
+    // after them fills the column
+    assert!(lines[1].x > lines[0].x + lines[0].w + 8.0, "{lines:?}");
+    assert!(lines[1].w > 100.0, "{lines:?}");
+}
