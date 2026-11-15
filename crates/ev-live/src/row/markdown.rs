@@ -22,6 +22,7 @@ use std::sync::Arc;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
+use super::candidates::{Offer, Picker};
 use super::model::{
     Align, BlockKind, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell, numeric_cell,
 };
@@ -489,7 +490,9 @@ impl Builder {
                 columns: Vec::new(),
                 widest: Vec::new(),
                 heads: Vec::new(),
+                candidates: Vec::new(),
                 rows: 0,
+                last: false,
             }),
         };
         self.cur = None;
@@ -516,6 +519,7 @@ impl Builder {
             .collect();
         let mut widest: Vec<(u32, &str)> = vec![(0, ""); columns.len()];
         let mut heads: Vec<&str> = vec![""; columns.len()];
+        let mut pickers: Vec<Picker> = columns.iter().map(|_| Picker::default()).collect();
         // per column: every body cell so far is blank or numeric, and
         // one was numeric.
         let mut all_numeric: Vec<(bool, bool)> = vec![(true, false); columns.len()];
@@ -532,6 +536,7 @@ impl Builder {
                         chars: 0,
                     });
                     widest.push((0, ""));
+                    pickers.push(Picker::default());
                     heads.push("");
                     all_numeric.push((true, false));
                 }
@@ -550,6 +555,12 @@ impl Builder {
                 if width > widest[at].0 {
                     widest[at] = (width, text);
                 }
+                pickers[at].offer(Offer {
+                    text,
+                    spans: &row.spans,
+                    cell: (cell.start, cell.end),
+                    width,
+                });
                 let (ok, any) = &mut all_numeric[at];
                 let trimmed = text.trim();
                 if *ok && !blank_cell(trimmed) {
@@ -568,11 +579,25 @@ impl Builder {
             columns,
             widest: widest.into_iter().map(|(_, text)| text.into()).collect(),
             heads: heads.into_iter().map(Into::into).collect(),
+            candidates: pickers.into_iter().map(Picker::finish).collect(),
             rows: rows.len() as u32,
+            last: false,
         });
-        for row in rows {
+        // the last row's shape is a copy that says so; the rows above
+        // keep sharing one
+        let end = TableShape {
+            columns: shape.columns.clone(),
+            widest: shape.widest.clone(),
+            heads: shape.heads.clone(),
+            candidates: shape.candidates.clone(),
+            rows: shape.rows,
+            last: true,
+        };
+        let end = Arc::new(end);
+        let count = rows.len();
+        for (at, row) in rows.iter_mut().enumerate() {
             if let BlockKind::TableRow { shape: own, .. } = &mut row.kind {
-                *own = Arc::clone(&shape);
+                *own = Arc::clone(if at + 1 == count { &end } else { &shape });
             }
         }
     }
@@ -640,7 +665,7 @@ impl Builder {
 
 /// The display columns of `text`: a cell's lines do not exist, so a
 /// control character counts 0.
-fn display_width(text: &str) -> u32 {
+pub(super) fn display_width(text: &str) -> u32 {
     unicode_width::UnicodeWidthStr::width(text) as u32
 }
 

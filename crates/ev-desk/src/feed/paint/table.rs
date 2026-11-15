@@ -241,7 +241,9 @@ mod tests {
                 .collect(),
             widest: widest.iter().map(|t| Arc::from(*t)).collect(),
             heads: heads.iter().map(|t| Arc::from(*t)).collect(),
+            candidates: Vec::new(),
             rows: 3,
+            last: false,
         }
     }
 
