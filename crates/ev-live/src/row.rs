@@ -40,15 +40,17 @@ pub(crate) mod tools;
 mod turn;
 
 pub use derive::duplicate_id;
-pub(crate) use derive::{EntryIndex, derive};
+pub(crate) use derive::{EntryIndex, derive, turn_key};
 pub use dump::dump;
-pub use hints::tool_label;
+pub use hints::{scoped_hint, tool_label};
+pub(crate) use items::tool_id;
 pub use model::*;
 
 #[doc(hidden)]
 pub mod internals {
     //! Pieces the crate's own tests and perf cases reach.
     pub use super::blocks::{MAX_LINES, Parsed, plain};
+    pub use super::hints::shared_hint;
     pub use super::markdown::{parse, parse_with_parser};
     pub use super::shell::{preview as shell_preview, title as shell_title};
     pub use super::tools::verb;

@@ -39,10 +39,11 @@ use crate::request::{
     self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
     RequestError, RequestId, Requests, Submission, UploadError,
 };
-use crate::row::RowId;
+use crate::row::{Row, RowId};
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::{BoxFuture, Source};
+use crate::summary::CallAt;
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
 use ev_client::Models;
@@ -830,6 +831,21 @@ impl Hub {
         done: impl FnOnce(Result<TurnPrompt, RequestError>) + Send + 'static,
     ) {
         self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
+    }
+
+    /// The rows of the calls `calls` of `session`'s summary name (see
+    /// [`Call::at`](crate::summary::Call::at)): the details panel reads a
+    /// call's hint from its row only when it shows the call, so the
+    /// summary makes no text. Each is found in O(1); `None` marks a call
+    /// the feed shows by another row. It follows [`Hub::turn_prompt`]:
+    /// it returns at once and `done` runs on the runtime.
+    pub fn call_rows(
+        &self,
+        session: &SessionKey,
+        calls: Vec<CallAt>,
+        done: impl FnOnce(Result<Vec<Option<Row>>, RequestError>) + Send + 'static,
+    ) {
+        self.ask(session, move |folder| folder.call_rows(&calls), done);
     }
 
     /// The command of a shell call and its recorded output as the product

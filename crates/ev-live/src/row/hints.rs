@@ -278,6 +278,39 @@ pub fn workspace_path(path: &str, cwd: &str) -> String {
     }
 }
 
+/// The line the old details panel showed for a call of the tool `tool`
+/// whose row's hint is `hint` (relative to the session's directory):
+/// a path outside the session's directory is made relative to the first
+/// of `own`, the directory the call named, and `scope`, the one a shell
+/// call before it named, that holds it. Nothing else changes: the panel
+/// is the row's line with one directory taken off the front of a path.
+pub fn scoped_hint<'a>(
+    tool: &str,
+    hint: &'a str,
+    own: Option<&str>,
+    scope: Option<&str>,
+) -> std::borrow::Cow<'a, str> {
+    let (head, path) = match tool {
+        "read_file" | "edit_file" | "write_file" => ("", hint),
+        "grep_files" | "glob_files" => match hint.rfind(" in /") {
+            Some(at) => hint.split_at(at + 4),
+            None => return hint.into(),
+        },
+        _ => return hint.into(),
+    };
+    if !path.starts_with('/') {
+        return hint.into();
+    }
+    [own, scope]
+        .into_iter()
+        .flatten()
+        .find(|root| root.starts_with('/') && std::path::Path::new(path).starts_with(root))
+        .map_or_else(
+            || hint.into(),
+            |root| format!("{head}{}", workspace_path(path, root)).into(),
+        )
+}
+
 fn one_line(hint: &str) -> String {
     match hint.trim().split_once('\n') {
         Some((first, _)) => format!("{} ...", first.trim_end()),
