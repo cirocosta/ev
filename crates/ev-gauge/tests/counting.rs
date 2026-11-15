@@ -95,6 +95,23 @@ fn a_trace_keeps_every_allocation_and_groups_them_by_site() {
 }
 
 #[test]
+fn a_long_trace_counts_only_the_measured_allocations() {
+    // more than 256, so the vector of traces grows while tracing
+    const MADE: usize = 600;
+    alloc::arm_trace();
+    let before = alloc::thread_counts().0;
+    let kept: Vec<Vec<u8>> = (0..MADE)
+        .map(|_| std::hint::black_box(Vec::with_capacity(8)))
+        .collect();
+    // the one allocation of `collect`'s own buffer is among the counted
+    let counted = alloc::thread_counts().0 - before;
+    let traces = alloc::take_trace();
+    assert_eq!(counted, traces.len() as u64, "a trace for each count");
+    assert!(traces.len() > MADE, "{} traces", traces.len());
+    drop(kept);
+}
+
+#[test]
 fn an_unarmed_thread_traps_nothing() {
     drop(std::hint::black_box(Vec::<u8>::with_capacity(16)));
     assert!(alloc::take_trap().is_none());
