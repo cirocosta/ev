@@ -328,7 +328,7 @@ impl FeedTab {
         let mut caught = caught?;
         if !self.list.same_reader_state(&catch.base) {
             // built for folds, cuts or a search that changed meanwhile
-            let _ = catch.garbage.send(Box::new(caught));
+            let _ = catch.garbage.send(Box::new((caught, catch.base)));
             return None;
         }
         self.view
@@ -352,7 +352,9 @@ impl FeedTab {
         let shown = std::mem::replace(&mut self.snap, next);
         // the old rows and list are dropped on the worker; the snapshot
         // they were of goes back to the hub as every replaced one does
-        let _ = catch.garbage.send(Box::new((caught.surface, old)));
+        let _ = catch
+            .garbage
+            .send(Box::new((caught.surface, old, catch.base)));
         hub.retire(shown);
         #[cfg(feature = "probe")]
         self.trace_taken();
