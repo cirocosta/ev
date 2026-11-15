@@ -8,6 +8,7 @@
 //! a connection the server closed while it sat idle would otherwise fail
 //! the next request, and a command is not always safe to send again.
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +17,7 @@ use ev_protocol::command::{self, Command};
 use ev_protocol::{Answer, Decision, Input};
 use tokio::sync::Semaphore;
 
-use crate::raw_follow::{network_error, timeout_error};
+use crate::raw_follow::network_error;
 use crate::{
     Client, Endpoint, Error, HEAD_TIMEOUT, Info, LABEL_TIMEOUT, Label, Listed, Machine, SESSIONS,
     Server, SessionInfo, commands, decide, discovery, encode, escape, interrupt, refusal,
@@ -57,6 +58,15 @@ impl std::fmt::Debug for Transport {
 }
 
 /// What a request got back.
+/// What a request that got no answer in time says. Not the follow's
+/// words: a reader of a save's failure must not be told about a stream.
+fn request_timeout() -> Error {
+    Error::Io(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the request timed out",
+    ))
+}
+
 struct Reply {
     status: u16,
     etag: Option<String>,
@@ -150,7 +160,7 @@ impl Transport {
         };
         tokio::time::timeout(deadline, work)
             .await
-            .map_err(|_| timeout_error())?
+            .map_err(|_| request_timeout())?
     }
 
     pub(crate) async fn get_json<T: serde::de::DeserializeOwned + Send + 'static>(
@@ -548,4 +558,36 @@ async fn decode_off_worker<T: serde::de::DeserializeOwned + Send + 'static>(
     tokio::task::spawn_blocking(move || crate::decode(&owned, &body))
         .await
         .map_err(|error| Error::Decode(format!("{path}: decoding failed: {error}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request that gets no answer says the request timed out, not
+    /// that an event stream did: a save's reader sees these words.
+    #[tokio::test]
+    async fn a_request_that_is_not_answered_names_the_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        // accepts and never answers
+        let _silent = tokio::spawn(async move {
+            let held = listener.accept().await;
+            std::future::pending::<()>().await;
+            drop(held);
+        });
+        let client = Client::new(Endpoint::Tcp(address.to_string()), "test");
+        let transport = client.transport().expect("transport");
+        let request = transport.request(reqwest::Method::GET, "/v1/info");
+        let error = transport
+            .exchange_within(request, 1024, Duration::from_millis(50))
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        let words = error.to_string();
+        assert!(words.contains("the request timed out"), "{words}");
+        assert!(!words.contains("event stream"), "{words}");
+    }
 }
