@@ -98,6 +98,9 @@ pub(crate) struct Core {
     /// A node says its published input method description is the same as
     /// the one before.
     pub text_input_keep: Option<Id>,
+    /// A secret field has the keyboard in this frame: the host is asked
+    /// for secure event input while this holds.
+    pub secret_focus: bool,
     /// The clipboard, as far as `Ui` can reach it (see `text_field`).
     pub clipboard: Clipboard,
     pub window: WindowId,
@@ -147,6 +150,7 @@ impl Core {
             cursor: None,
             text_input: None,
             text_input_keep: None,
+            secret_focus: false,
             clipboard: Clipboard::default(),
             window: WindowId(0),
             stats: FrameStats::default(),
@@ -182,6 +186,7 @@ impl Core {
         self.cursor = None;
         self.text_input = None;
         self.text_input_keep = None;
+        self.secret_focus = false;
         self.inter.overlays.clear();
         self.inter.overlay_rects.clear();
         self.inter.tabs_in = None;

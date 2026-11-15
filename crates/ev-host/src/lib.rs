@@ -25,7 +25,7 @@ pub use event::{
     ScrollPhase, ScrollUnit, TextEvent,
 };
 pub use keys::{Key, Modifiers};
-pub use script::{Script, ScriptHost, ScriptWindow};
+pub use script::{Script, ScriptHost, ScriptWindow, SecureCount};
 pub use types::{
     Appearance, ClipboardImage, Command, Cursor, ImageSource, Menu, MenuItem, Rect, Shortcut,
     TextInput, Time, WindowId, WindowOptions,
@@ -143,6 +143,14 @@ pub trait Window {
     /// the old owner's composition does not carry into the new one; the
     /// host only drops it by itself when the input method goes off.
     fn end_composition(&mut self);
+    /// Asks for the system's secure event input while `on`: no other
+    /// process can read the keys typed into the application (a secret is
+    /// being typed). It is process-global and counted by the system, so
+    /// the host keeps it balanced by itself: it is on only while the
+    /// window is on and is the key window, and goes off when the window
+    /// stops being key, closes, or the host goes away. Asking twice for
+    /// the same state does nothing.
+    fn set_secure_input(&mut self, on: bool);
     /// Whether the window is the key window.
     fn is_focused(&self) -> bool;
     /// False when the window is fully occluded or minimized.

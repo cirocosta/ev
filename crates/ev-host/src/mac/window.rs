@@ -71,6 +71,8 @@ pub(super) struct WindowShared {
     /// Where the close button sits, when the program placed the traffic
     /// lights: `AppKit` lays them out again on every resize.
     pub(super) traffic_lights: Cell<Option<(f32, f32)>>,
+    /// This window's share of secure event input.
+    pub(super) secure: super::secure::Secure,
 }
 
 impl WindowShared {
@@ -93,6 +95,7 @@ impl WindowShared {
             programmatic: Cell::new(false),
             drag_has_files: Cell::new(false),
             traffic_lights: Cell::new(None),
+            secure: super::secure::Secure::default(),
         })
     }
 
@@ -111,6 +114,7 @@ impl WindowShared {
     fn teardown(&self) {
         self.clock.teardown();
         cursor::release(&self.cursor_hidden);
+        self.secure.release();
     }
 }
 
@@ -138,7 +142,12 @@ define_class!(
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _n: &NSNotification) {
-            guard(|| self.with(|shared| shared.post(Event::Focus(true))));
+            guard(|| {
+                self.with(|shared| {
+                    shared.secure.key_changed(true);
+                    shared.post(Event::Focus(true));
+                });
+            });
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -148,6 +157,8 @@ define_class!(
                     cursor::release(&shared.cursor_hidden);
                     // key ups now go to another window.
                     input::release_all(shared);
+                    // the switch is for the key window only
+                    shared.secure.key_changed(false);
                     shared.post(Event::Focus(false));
                 });
             });
@@ -428,6 +439,10 @@ impl Window for MacWindow {
 
     fn end_composition(&mut self) {
         super::input::end_composition(&self.view, &self.shared);
+    }
+
+    fn set_secure_input(&mut self, on: bool) {
+        self.shared.secure.want(on, self.window.isKeyWindow());
     }
 
     fn is_focused(&self) -> bool {

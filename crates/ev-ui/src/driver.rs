@@ -313,6 +313,8 @@ pub struct Driver<A: App, P: Presenter> {
     stats: FrameStats,
     cursor: Option<Cursor>,
     text_input: Option<ev_host::TextInput>,
+    /// What the host was last asked of secure event input.
+    secure: bool,
     /// The node that owns the host's text input: the one whose
     /// description the host holds.
     text_owner: Option<Id>,
@@ -360,6 +362,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             stats: FrameStats::default(),
             cursor: None,
             text_input: None,
+            secure: false,
             text_owner: None,
             timer: None,
             cause: None,
@@ -973,6 +976,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let published = core.text_input.take();
         let kept = core.text_input_keep.take();
         let focus = core.inter.focus;
+        let secret_focus = core.secret_focus;
         if let Some(text) = core.clipboard.pending.take() {
             host.set_clipboard_text(&text);
         }
@@ -1016,6 +1020,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.text_input = wanted;
         }
         self.text_owner = owner;
+        // secure event input follows the keyboard: on while a secret field
+        // has it, off the frame after it left (or the field was removed)
+        let secure = secret_focus;
+        if secure != self.secure
+            && let Some(w) = self.window.and_then(|id| host.window(id))
+        {
+            w.set_secure_input(secure);
+            self.secure = secure;
+        }
         if let Some(cause) = again {
             self.want(host, cause);
         }

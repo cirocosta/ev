@@ -22,7 +22,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use crate::event::{Event, FrameKind, FrameTime};
@@ -68,9 +68,53 @@ pub struct ScriptWindow {
     /// access to the host's queue; the script collects them after each
     /// callback.
     outbox: Vec<Event>,
+    /// What the handler asked of secure event input, and whether it is
+    /// on now: the system's switch is process-global, so it is counted.
+    secure_wanted: bool,
+    secure_on: bool,
+    secure: Arc<SecureCount>,
+}
+
+/// How often the scripted host switched secure event input on and off.
+#[derive(Debug, Default)]
+pub struct SecureCount {
+    enables: AtomicU32,
+    disables: AtomicU32,
+}
+
+impl SecureCount {
+    /// Switches to on.
+    pub fn enables(&self) -> u32 {
+        self.enables.load(Ordering::Relaxed)
+    }
+
+    /// Switches to off.
+    pub fn disables(&self) -> u32 {
+        self.disables.load(Ordering::Relaxed)
+    }
+
+    /// Whether it is on now: more switches on than off.
+    pub fn active(&self) -> bool {
+        self.enables() > self.disables()
+    }
 }
 
 impl ScriptWindow {
+    /// Brings the system's switch in line with the window: on while the
+    /// handler wants it and the window is key.
+    fn sync_secure(&mut self) {
+        let want = self.secure_wanted && self.focused;
+        if want != self.secure_on {
+            self.secure_on = want;
+            let count = if want {
+                &self.secure.enables
+            } else {
+                &self.secure.disables
+            };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// The title the handler set.
     pub fn title(&self) -> &str {
         &self.title
@@ -183,6 +227,11 @@ impl Window for ScriptWindow {
         self.composition_ends += 1;
     }
 
+    fn set_secure_input(&mut self, on: bool) {
+        self.secure_wanted = on;
+        self.sync_secure();
+    }
+
     fn is_focused(&self) -> bool {
         self.focused
     }
@@ -275,9 +324,15 @@ pub struct ScriptHost {
     /// Whether the handler called `quit`.
     pub quit_called: bool,
     activations: u32,
+    secure: Arc<SecureCount>,
 }
 
 impl ScriptHost {
+    /// The counts of switches of secure event input, across windows.
+    pub fn secure_input(&self) -> &SecureCount {
+        &self.secure
+    }
+
     /// The command of the menu item whose key equivalent `event` is: a
     /// press with the Command key down that matches an item's key and
     /// modifiers exactly. The bar's own application menu is not modeled.
@@ -328,6 +383,7 @@ impl ScriptHost {
             opened_urls: Vec::new(),
             quit_called: false,
             activations: 0,
+            secure: Arc::default(),
         }
     }
 
@@ -366,6 +422,7 @@ impl Host for ScriptHost {
         for (other, w) in &mut self.windows {
             if w.focused {
                 w.focused = false;
+                w.sync_secure();
                 self.queue.push_back((*other, Event::Focus(false)));
             }
         }
@@ -378,6 +435,9 @@ impl Host for ScriptHost {
             text_input_sets: 0,
             composition_ends: 0,
             focused: true,
+            secure_wanted: false,
+            secure_on: false,
+            secure: Arc::clone(&self.secure),
             visible: true,
             // the first `Resized` asks for a frame, as on the real host.
             frame_requested: true,
@@ -400,7 +460,12 @@ impl Host for ScriptHost {
     }
 
     fn close_window(&mut self, window: WindowId) {
-        let was_key = self.windows.remove(&window).is_some_and(|w| w.focused);
+        let was_key = self.windows.remove(&window).is_some_and(|mut w| {
+            // a closed window gives its switch back
+            w.secure_wanted = false;
+            w.sync_secure();
+            w.focused
+        });
         self.queue.retain(|(id, _)| *id != window);
         // the next window in line becomes key.
         let next = self.windows.iter_mut().next_back();
@@ -578,7 +643,10 @@ impl<H: Handler> Script<H> {
                 w.scale = *scale;
                 w.frame_requested = true;
             }
-            Event::Focus(focused) => w.focused = *focused,
+            Event::Focus(focused) => {
+                w.focused = *focused;
+                w.sync_secure();
+            }
             Event::Visibility(visible) => w.visible = *visible,
             Event::Appearance(appearance) => self.host.appearance = *appearance,
             _ => {}

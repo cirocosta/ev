@@ -240,6 +240,8 @@ struct Published {
 /// The retained state of one field: text, selection, composition, undo
 /// history, scroll offset and layout. The application owns it and passes
 /// it to [`Ui::text_field`] every frame.
+// independent facts of one field, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub struct TextFieldState {
     buf: Buffer,
@@ -660,6 +662,7 @@ impl Ui<'_> {
         let changed = state.revision != revision;
         self.overlay(state, style, viewport, wrap_to, focused, height);
         if focused {
+            self.core.secret_focus |= state.secret;
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);
             }

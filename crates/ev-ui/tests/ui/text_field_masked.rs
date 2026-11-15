@@ -313,3 +313,89 @@ fn a_pasted_secret_is_not_kept_by_the_toolkit() {
     f.key(Key::Left);
     assert_eq!(f.seen.borrow().clipboard.as_deref(), Some("plain"));
 }
+
+/// A window with a secret field above a plain one; the secret one can
+/// be taken away.
+struct Pair {
+    rig: crate::common::Rig,
+    shown: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+fn pair() -> Pair {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let shown = Rc::new(Cell::new(true));
+    let (secret, plain) = (
+        Rc::new(RefCell::new(ev_ui::TextFieldState::new())),
+        Rc::new(RefCell::new(ev_ui::TextFieldState::new())),
+    );
+    secret.borrow_mut().set_secret(true);
+    let flag = shown.clone();
+    let rig = crate::common::Rig::new(300.0, 400.0, 1.0, move |ui| {
+        let style = single_style();
+        if flag.get() {
+            ui.text_field(
+                ev_ui::Id::new("secret"),
+                &mut secret.borrow_mut(),
+                "",
+                &style,
+            );
+        }
+        ui.text_field(ev_ui::Id::new("plain"), &mut plain.borrow_mut(), "", &style);
+    });
+    Pair { rig, shown }
+}
+
+impl Pair {
+    fn click(&mut self, y: f32) {
+        use crate::common::events::{pointer_down_n, pointer_move, pointer_up_n};
+        self.rig.send(pointer_move(20.0, y));
+        self.rig.send(pointer_down_n(20.0, y, 1));
+        self.rig.send(pointer_up_n(20.0, y, 1));
+        self.rig.settle();
+    }
+
+    fn counts(&self) -> (u32, u32, bool) {
+        let c = self.rig.script.host().secure_input();
+        (c.enables(), c.disables(), c.active())
+    }
+}
+
+#[test]
+fn secure_event_input_follows_the_keyboard_and_stays_balanced() {
+    let mut p = pair();
+    assert_eq!(p.counts(), (0, 0, false), "nothing typed yet");
+    p.click(10.0);
+    assert_eq!(p.counts(), (1, 0, true), "a secret field has the keyboard");
+    // the keyboard goes to the plain field
+    p.click(36.0);
+    assert_eq!(p.counts(), (1, 1, false));
+    // back, and the window stops being key
+    p.click(10.0);
+    assert_eq!(p.counts(), (2, 1, true));
+    p.rig.send(ev_host::Event::Focus(false));
+    p.rig.settle();
+    assert_eq!(
+        p.counts(),
+        (2, 2, false),
+        "a window that is not key holds none"
+    );
+    p.rig.send(ev_host::Event::Focus(true));
+    p.rig.settle();
+    assert_eq!(p.counts(), (3, 2, true), "and takes it back when it is");
+    // the field goes away while it has the keyboard
+    p.shown.set(false);
+    p.rig.send(ev_host::Event::Visibility(true));
+    p.rig.settle();
+    assert_eq!(p.counts(), (3, 3, false));
+}
+
+#[test]
+fn a_closed_window_gives_the_switch_back() {
+    let mut p = pair();
+    p.click(10.0);
+    assert!(p.counts().2);
+    let window = p.rig.window;
+    ev_host::Host::close_window(p.rig.script.host_mut(), window);
+    assert_eq!(p.counts(), (1, 1, false));
+}

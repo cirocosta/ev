@@ -72,6 +72,7 @@ mod menu;
 mod pointer;
 mod present;
 mod probe;
+mod secure;
 mod synth;
 mod timers;
 mod usage;
