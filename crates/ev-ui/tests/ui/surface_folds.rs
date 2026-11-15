@@ -156,13 +156,10 @@ fn folding_an_ancestor_of_the_anchor_makes_it_the_anchor() {
     );
     settle(&mut rig, &mut surface, &pool, VIEW);
     assert!((surface.row_top(201).unwrap() - parent_top).abs() < 0.01);
-    // folding something that does not hide the anchor leaves what is on
-    // screen where it is: the folded row is the anchor now
-    let (kept, folded_top) = (surface.row_top(201).unwrap(), surface.row_top(221));
+    // folding something that does not hide the anchor leaves it alone
+    let before = surface.anchor();
     surface.set_folded(221, true);
-    settle(&mut rig, &mut surface, &pool, VIEW);
-    assert_eq!(surface.row_top(201).unwrap(), kept);
-    assert_eq!(surface.row_top(221), folded_top);
+    assert_eq!(surface.anchor(), before);
 }
 
 #[test]

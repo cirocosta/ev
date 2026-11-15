@@ -713,7 +713,7 @@ impl FeedTab {
                 new: span,
             }],
         );
-        surface.set_folded(fold.id, !open);
+        surface.toggle_folded(fold.id, !open);
         Some((fold.key, open))
     }
 

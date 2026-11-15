@@ -32,8 +32,8 @@ fn unfolding_at_the_end_keeps_the_row_under_the_pointer() {
     settle(&mut rig, &mut surface, &pool, VIEW);
     assert_eq!(surface.anchor(), Anchor::Tail);
     let before = top(&surface, 391);
-    assert!(before >= 0.0 && before < VIEW.h, "the header is in view");
-    surface.set_folded(391, false);
+    assert!((0.0..VIEW.h).contains(&before), "the header is in view");
+    surface.toggle_folded(391, false);
     settle(&mut rig, &mut surface, &pool, VIEW);
     assert!(
         (top(&surface, 391) - before).abs() < 0.01,
@@ -57,7 +57,7 @@ fn folding_and_unfolding_in_the_middle_keep_the_row_in_place() {
     // a parent below the top of the view: its own rows come and go under it
     let before = top(&surface, 211);
     for folded in [true, false, true, false] {
-        surface.set_folded(211, folded);
+        surface.toggle_folded(211, folded);
         settle(&mut rig, &mut surface, &pool, VIEW);
         assert!(
             (top(&surface, 211) - before).abs() < 0.01,
