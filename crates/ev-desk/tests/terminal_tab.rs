@@ -603,3 +603,52 @@ fn archiving_the_session_removes_its_terminals_and_closes_nothing_itself() {
     assert!(rig.desk().terms().shown.is_none());
     assert_eq!(source.stats().closes, 0, "the server already closed them");
 }
+
+#[test]
+fn a_hidden_shell_that_exits_is_dealt_with_on_the_first_frame_after_any_wake() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    let a = rig.desk().terms().shown.expect("shown");
+    new_terminal(&mut rig);
+    live(&mut rig);
+    let b = rig.desk().terms().shown.expect("shown");
+    new_terminal(&mut rig);
+    live(&mut rig);
+    // a and b are hidden now; the third is on screen
+    let id = |rig: &mut Rig, serial: u64| rig.desk().terms().get(serial).expect("tab").id().clone();
+    let (a_id, b_id) = (id(&mut rig, a), id(&mut rig, b));
+    let published = |rig: &mut Rig, serial: u64| {
+        rig.desk()
+            .terms()
+            .get(serial)
+            .map(ev_desk::term_tabs::TermTab::published)
+    };
+    let (before_a, before_b) = (published(&mut rig, a), published(&mut rig, b));
+    source.exit(&a_id, Some(0));
+    source.exit(&b_id, None);
+    // the data plane publishes both ends with no wake for the window
+    let started = std::time::Instant::now();
+    while published(&mut rig, a) == before_a || published(&mut rig, b) == before_b {
+        assert!(started.elapsed().as_secs() < 20, "the ends were published");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // one frame for any other reason: the strip is right at once
+    rig.nudge();
+    assert!(
+        rig.desk().terms().get(a).is_none(),
+        "the shell that returned a status left the strip"
+    );
+    let signalled = rig.desk().terms().get(b).expect("the killed shell stays");
+    assert_eq!(
+        signalled.snapshot().status,
+        ev_live::terminal::Status::Exited,
+        "its status was not lost"
+    );
+    // and showing it says so
+    rig.desk().show_terminal(b);
+    rig.nudge();
+    assert!(rig.center_of("exited on a signal").is_some());
+    rig.settle("the release", |desk| desk.terms().closing() == 0);
+    assert_eq!(source.stats().closes, 1);
+}
