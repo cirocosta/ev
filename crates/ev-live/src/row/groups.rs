@@ -74,6 +74,9 @@ pub struct Contrib {
     pub failed: bool,
     pub live: bool,
     skipped: bool,
+    /// When the call ran by the server's measure; none for a call that
+    /// has not finished or has no measure.
+    pub run: Option<(Time, Time)>,
     /// 1 to 4 for a memory action that succeeded, as in `ACTIONS`.
     mem_action: u8,
     pub added: u64,
@@ -134,6 +137,12 @@ pub struct Agg {
     actions: [u32; 4],
     other: u32,
     other_skipped: u32,
+    /// Calls with no measured run, which leave the group untimed.
+    untimed: u32,
+    /// The earliest start and the latest end of the measured runs. A
+    /// result only ever turns an untimed call into a timed one, so the
+    /// span grows and never has to shrink.
+    span: Option<(Time, Time)>,
 }
 
 impl Agg {
@@ -144,6 +153,12 @@ impl Agg {
                 self.non_shell += u32::from(!c.shell);
                 self.non_memory += u32::from(!c.memory);
                 self.skipped += u32::from(c.skipped);
+                match c.run {
+                    Some((a, b)) => {
+                        self.span = Some(self.span.map_or((a, b), |(s, e)| (s.min(a), e.max(b))));
+                    }
+                    None => self.untimed += 1,
+                }
                 if c.skipped {
                     // a skipped call is counted apart from the nouns.
                 } else {
@@ -187,6 +202,7 @@ impl Agg {
                 self.non_shell -= u32::from(!c.shell);
                 self.non_memory -= u32::from(!c.memory);
                 self.skipped -= u32::from(c.skipped);
+                self.untimed -= u32::from(c.run.is_none());
                 if !c.skipped {
                     let n = c.noun as usize;
                     // the noun stays in `order` until `replace` has
@@ -209,6 +225,14 @@ impl Agg {
         self.removed -= c.removed;
         self.tests.0 -= c.tests.0;
         self.tests.1 -= c.tests.1;
+    }
+
+    /// How long the group's calls took, from the first start to the last
+    /// end, when the server measured every one of them (the old viewer
+    /// shows no total otherwise).
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        let (start, end) = self.span.filter(|_| self.untimed == 0)?;
+        Some((end - start).num_milliseconds().max(0).cast_unsigned())
     }
 
     /// How many items the group holds.

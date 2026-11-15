@@ -182,15 +182,7 @@ pub(super) fn head_body(turn: &Turn, st: &mut TurnRows, g: usize) -> (RowBody, F
             .and_then(|r| r.run)
             .map_or(t.time, |run| run.start)
     });
-    let ended = last.and_then(|t| {
-        t.result
-            .as_ref()
-            .map(|r| r.run.map_or(r.time, |run| run.end()))
-    });
-    let elapsed = match (started, ended) {
-        (Some(a), Some(b)) => Some((b - a).num_milliseconds().max(0).cast_unsigned()),
-        _ => None,
-    };
+    let elapsed = group.agg.elapsed_ms();
     let body = RowBody::Group(group.agg.head(preview, started, elapsed));
     // the row's own default is the one for Compact off; see `GroupHead`.
     (body, Fold::Open)

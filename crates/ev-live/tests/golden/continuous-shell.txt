@@ -1,36 +1,36 @@
 v [turn] Turn 1  done  12:00:00  "Synthetic terminal study — replay recorded shell observations. Nothing here is executed."
     [user p] Synthetic terminal study — replay recorded shell observations. Nothing here is executed.
     [ans p] One process, one terminal. New output will append here without exposing the polling calls.
-  > [tool] Ran cargo test -p terminal-study -- --nocapture  0.0s  32 lines  [Failed · exit 101]  (failed: exit 101)
+  > [tool] Ran cargo test -p terminal-study -- --nocapture  32 lines  [Failed · exit 101]  (failed: exit 101)
       [cmd 1+1 preview] cargo test -p terminal-study -- --nocapture
       [term 1+12 preview 608 bytes hidden]    Compiling terminal-study v0.1.0 ...
       [term 13+20 more] test synthetic::case_08 ... ok ...
     > [originals] 6 observations
-      > [tool] Started cargo test -p terminal-study -- --nocapture  0.0s  1 lines  (background)
+      > [tool] Started cargo test -p terminal-study -- --nocapture  1 lines  (background)
           [out 1+1 preview]    Compiling terminal-study v0.1.0
-        [tool] Checked command poll sh-demo  0.0s  (background)
-      > [tool] Checked command poll sh-demo  0.0s  3 lines  (background)
+        [tool] Checked command poll sh-demo  (background)
+      > [tool] Checked command poll sh-demo  3 lines  (background)
           [out 1+3 preview]     Finished test profile ...
-      > [tool] Checked command poll sh-demo  0.0s  1 lines  (background)
+      > [tool] Checked command poll sh-demo  1 lines  (background)
           [out 1+1 preview] ok
-      > [tool] Checked command poll sh-demo  0.0s  25 lines  (background)
+      > [tool] Checked command poll sh-demo  25 lines  (background)
           [out 1+15 preview] test synthetic::case_00 ... ok ...
           [out 16+10 more] test synthetic::case_15 ... ok ...
-      > [tool] Checked command poll sh-demo  0.0s  3 lines  (failed: exit 101)
+      > [tool] Checked command poll sh-demo  3 lines  (failed: exit 101)
           [out 1+3 preview] test synthetic::scroll_anchor ... FAILED ...
     [ans p] The command is still running. This explanation stays in the feed while its output updates above.
     [end] done  Worked for 0.0s  0 in / 0 out
 v [turn] Turn 2  done  12:00:00  "Continue following that same process. This is a second synthetic turn."
     [user p] Continue following that same process. This is a second synthetic turn.
-  v [group] 3 commands  27 tests, 1 failed  2 calls failed  0.0s
-    > [tool] Ran printf "Independent synthetic process\n"  0.0s  1 lines  [Completed]
+  v [group] 3 commands  27 tests, 1 failed  2 calls failed
+    > [tool] Ran printf "Independent synthetic process\n"  1 lines  [Completed]
         [cmd 1+1 preview] printf "Independent synthetic process\\n"
         [term 1+1 preview] Independent synthetic process
-    v [tool] Checked command poll sh-demo  0.0s  3 lines  27 tests, 1 failed  (failed: exit 101)
+    v [tool] Checked command poll sh-demo  3 lines  27 tests, 1 failed  (failed: exit 101)
       v [tests] Ran 27 tests, 1 failed  (cargo)
         v [test-file] terminal-study  27 tests, 1 failed
             [test] fail scroll_anchor  Synthetic failure detail
         [out 1+3 preview] test synthetic::scroll_anchor ... FAILED ...
-      [tool] Attempted to check command poll not-recorded  0.0s  (failed: Synthetic unknown process: not-recorded)
+      [tool] Attempted to check command poll not-recorded  (failed: Synthetic unknown process: not-recorded)
     [ans p] Synthetic replay complete. The original terminal contains the joined output from both turns; the independent command and structured failure remain separately inspectable.
     [end] done  Worked for 0.0s  0 in / 0 out

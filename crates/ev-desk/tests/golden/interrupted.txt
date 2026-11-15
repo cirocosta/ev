@@ -3,5 +3,5 @@
 
 v [turn] Turn 1  interrupted  17:54:23  "Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output."
     [user p] Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output.
-  > [tool] Attempted to schedule agent xps · Run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output. Poll  8.2s  (failed: subagent 52949aae5428 on xps: interrupted (ev resume 52949aae5428))
+  > [tool] Attempted to schedule agent xps · Run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output. Poll  (failed: subagent 52949aae5428 on xps: interrupted (ev resume 52949aae5428))
     [end] interrupted  Worked for 10s  1.0k in / 54 out
