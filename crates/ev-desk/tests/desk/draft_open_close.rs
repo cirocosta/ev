@@ -1,7 +1,7 @@
 //! The composer's draft editor (Ctrl-G): opening it, the keyboard moving
 //! in and back, and how it closes. Nothing it does ever sends the message.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig};
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};

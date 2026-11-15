@@ -1,6 +1,6 @@
 //! Menus an application replaces while it runs.
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use ev_host::{Menu, MenuItem, Shortcut};

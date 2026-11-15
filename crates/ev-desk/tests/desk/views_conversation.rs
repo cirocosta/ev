@@ -1,6 +1,6 @@
 //! What the conversation keeps while a view lies over it.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 use ev_host::code;

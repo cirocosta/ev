@@ -1,7 +1,7 @@
 //! Layout guides: off, the frame draws what it always drew; on, the same
 //! frame has the guides' instances on top, each level its own.
 
-mod common;
+use crate::common;
 
 use std::cell::Cell;
 use std::rc::Rc;

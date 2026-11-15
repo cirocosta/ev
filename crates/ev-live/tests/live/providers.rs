@@ -3,8 +3,7 @@
 //! login. Against the synthetic source (the rules of a server, in memory)
 //! and against the production source on the wire.
 
-#[path = "support/fake_server.rs"]
-mod fake_server;
+use crate::fake_server;
 
 use std::sync::Arc;
 use std::sync::mpsc;

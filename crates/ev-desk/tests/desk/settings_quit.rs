@@ -2,7 +2,7 @@
 //! both are refused, the page shows with its question, and a shortcuts
 //! write that is out counts as something to lose.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::{Files, State, shortcuts};

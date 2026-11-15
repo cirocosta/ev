@@ -4,7 +4,7 @@
 
 #![allow(dead_code)] // helpers of the tests that follow
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig, calm, key_of};
 use ev_desk::document::Phase;

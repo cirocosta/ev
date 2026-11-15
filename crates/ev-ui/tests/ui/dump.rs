@@ -1,7 +1,7 @@
 //! `Driver::layout_json`: rectangles, padding, gap and baseline of a
 //! small tree, with the fixed shaper (size 10: 6 wide, 12 high).
 
-mod common;
+use crate::common;
 
 use common::Rig;
 use ev_draw::color::Paint;

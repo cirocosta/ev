@@ -1,7 +1,7 @@
 //! The Providers tab never reads over a draft the reader has not saved,
 //! whichever chip asked.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::Files;

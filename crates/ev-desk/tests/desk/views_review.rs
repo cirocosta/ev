@@ -3,7 +3,7 @@
 //! its save, and a file opened from two conversations outlives the
 //! first.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig, journal_titled};
 use ev_desk::views::{Entry, strip};

@@ -2,7 +2,7 @@
 //! them covers the page, the keys reach only it, the strip keeps it in
 //! view, a restart brings all three back, and a dirty file stops a quit.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

@@ -4,7 +4,7 @@
 //! does), the grid, input and size, and what the tab says when the shell
 //! or the connection ends.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

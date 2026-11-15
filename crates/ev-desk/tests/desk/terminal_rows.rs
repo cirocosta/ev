@@ -3,7 +3,7 @@
 //! the status line (`docs/ev-view/terminal.md`, "Open and close" and
 //! "Where the shell runs").
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

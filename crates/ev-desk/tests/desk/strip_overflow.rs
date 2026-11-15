@@ -2,7 +2,7 @@
 //! their least width, then the strip scrolls, and the end of the strip
 //! stays free of tabs.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, key_of};
 use ev_host::{Event, Scroll, ScrollUnit};

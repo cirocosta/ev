@@ -3,7 +3,7 @@
 //! the scripted host holds, ended with `:wq`. The composer must hold
 //! exactly the text the editing came to, and nothing was sent.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig};
 use ev_desk::document::Phase;

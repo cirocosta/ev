@@ -6,8 +6,9 @@
 //! order. Run one module with `cargo test -p ev-desk --all-features --test
 //! desk module::`.
 //!
-//! Stays apart: `desk_no_alloc.rs`, which installs a global allocator and
-//! arms a process-wide allocation trap.
+//! Stay apart: `desk_no_alloc.rs` and `data_frame_allocs.rs` (global
+//! allocators with a process-wide allocation trap or trace) and
+//! `terminal_real_server.rs` (it re-runs the test binary by test name).
 
 // support modules
 mod common;
@@ -29,6 +30,11 @@ mod composer_attach;
 mod composer_attach_restore;
 mod desk;
 mod details;
+mod draft_edit_flow;
+mod draft_failure;
+mod draft_open_close;
+mod draft_resize;
+mod draft_review;
 mod feed;
 mod feed_above;
 mod file_close_button;
@@ -57,11 +63,31 @@ mod real_server;
 mod reveal;
 mod row_lookup;
 mod search;
+mod settings_files;
+mod settings_general;
+mod settings_menus;
+mod settings_page;
+mod settings_providers;
+mod settings_providers_guard;
+mod settings_quit;
+mod settings_recording;
+mod settings_shortcuts;
 mod sidebar;
 mod slash;
 mod start;
+mod strip_overflow;
+mod strip_resize;
 mod tabs;
+mod tabs_mixed;
+mod terminal_cost;
 mod terminal_grid;
+mod terminal_queue;
+mod terminal_restore;
+mod terminal_rows;
+mod terminal_tab;
 mod turns;
+mod views_conversation;
+mod views_order;
+mod views_review;
 mod visuals;
 mod wire;

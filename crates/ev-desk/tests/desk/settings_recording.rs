@@ -2,7 +2,7 @@
 //! it ends on a tab switch, on leaving the page and on losing focus, and
 //! until then it takes keys only as the old viewer's did.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::{Files, Tab};

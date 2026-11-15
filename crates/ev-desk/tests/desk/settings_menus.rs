@@ -3,7 +3,7 @@
 //! built from the live keymap (Quit included), and they carry no keys
 //! while a key is being recorded.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::{Files, Tab};

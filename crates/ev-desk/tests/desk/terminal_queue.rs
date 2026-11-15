@@ -1,7 +1,7 @@
 //! What the tab does when the data plane refuses or loses a command: a
 //! full command queue, a close that must settle, a size that must arrive.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

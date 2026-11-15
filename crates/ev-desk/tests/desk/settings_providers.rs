@@ -7,7 +7,7 @@
 //!
 //! Every test names its own scratch files.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_desk::settings::Files;

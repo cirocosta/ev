@@ -48,6 +48,7 @@ mod notifications;
 mod pending;
 mod pickers;
 mod process;
+mod providers;
 mod queries;
 mod requests;
 mod retire;

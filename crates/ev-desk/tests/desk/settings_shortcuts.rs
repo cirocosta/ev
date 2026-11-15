@@ -5,7 +5,7 @@
 //!
 //! Every test names its own scratch files.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 

@@ -2,7 +2,7 @@
 //! composer that changed under a save, another tab, and the quit and the
 //! close button over unsaved text. The draft is never lost.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig, calm, digit};
 use ev_desk::document::Phase;

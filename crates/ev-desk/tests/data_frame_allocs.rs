@@ -3,7 +3,12 @@
 //! must allocate for the new text and its layout, and for nothing that
 //! was already there. The bound is what those frames cost today, so an
 //! allocation added to per-frame bookkeeping fails here.
+//!
+//! This is its own test target, not a module of `desk`: it installs a
+//! global allocator and arms an allocation trace, which no other test
+//! may share.
 
+#[path = "desk/common/mod.rs"]
 mod common;
 
 use std::time::{Duration, Instant};

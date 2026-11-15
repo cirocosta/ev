@@ -4,7 +4,7 @@
 //! shows what it retained, quitting never ends a shell and closing the
 //! tab does, and the file stays readable by the old viewer.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

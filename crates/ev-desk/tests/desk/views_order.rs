@@ -1,7 +1,7 @@
 //! Where the views sit in the strip, and what closing their conversation
 //! does to them.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

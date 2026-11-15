@@ -1,6 +1,6 @@
 //! A resize keeps the shown tab inside the strip.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, key_of};
 use ev_host::Event;

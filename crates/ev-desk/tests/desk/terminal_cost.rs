@@ -2,7 +2,7 @@
 //! session under a shown terminal and the terminals that are not on
 //! screen wake nobody and are not synced.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

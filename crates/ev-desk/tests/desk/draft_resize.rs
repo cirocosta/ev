@@ -2,7 +2,7 @@
 //! resets it, and the size lasts as long as the editor is open (the old
 //! viewer's rule: it was never written to the records).
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig, calm, digit};
 use ev_desk::document::Phase;
