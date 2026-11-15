@@ -9,7 +9,7 @@ use ev_live::row::{
 };
 use ev_ui::slot;
 
-use super::{Canvas, chevron, lines_guess, tint};
+use super::{Canvas, LABEL, chevron, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::theme::slots;
 
@@ -43,6 +43,9 @@ pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
 pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
+    if n.kind == NoteKind::Close {
+        return rule_note(c, &n.text);
+    }
     let (glyph, text_style) = match n.kind {
         NoteKind::Error => ("\u{26A0}", st.error),
         NoteKind::Mail => ("\u{2709}", st.small),
@@ -72,6 +75,24 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         y += c.put(&n.detail, st.faint, Point::new(x + 18.0, y), Some(w - 18.0));
     }
     y + 6.0
+}
+
+/// The old viewer's `rule_note`: quiet text set into a hairline across
+/// the column, a 24 point stub of the rule before it and the rest after,
+/// 8 points of air around the words.
+fn rule_note(c: &mut Canvas, text: &str) -> f32 {
+    const STUB: f32 = 24.0;
+    const AIR: f32 = 8.0;
+    let st = c.st;
+    let (x, right) = (c.left, c.right());
+    // the old gap above the row is 16, which the row before does not keep
+    let top = 17.0;
+    let middle = (top + LABEL / 2.0 - 0.5).floor();
+    c.rule(x, middle, STUB);
+    let words = c.label(text, st.faint, x + STUB + AIR, top);
+    let after = x + STUB + AIR + words + AIR;
+    c.rule(after, middle, right - after);
+    top + LABEL + 6.0
 }
 
 /// A recall of memories: the label, and the facts when open.
