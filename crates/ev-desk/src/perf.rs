@@ -44,6 +44,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.tab_switch", 400, tab_switch),
     Case::new("desk.resize", 500, resize),
     Case::new("desk.idle", 30, idle).zero_alloc(),
+    Case::new("desk.fetch_after_fold", 400, fetch_after_fold),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -650,4 +651,117 @@ fn idle(run: &mut Run) {
         assert_eq!(drawn, 0, "an idle window drew frames");
         sums.note(run, &bench.stats());
     });
+}
+
+/// `desk.fetch_after_fold`: the rows in view, which follow a closed call
+/// with 100,000 result rows under it, are fetched and prepared again at a
+/// new width every frame. Fetching a row finds the row shown above it,
+/// which for the first of them is the call: the frame must not depend on
+/// how many rows the call hides. The painter is a stub, so a sample is the
+/// feed's own fetch and the surface's.
+fn fetch_after_fold(run: &mut Run) {
+    use ev_draw::geom::{Rect, Scale, Size};
+    use ev_live::row::model::{OutputChunk, OutputKind, Role, ToolLine, ToolState};
+    use ev_live::{Fold, Row, RowBody, RowId, Tree};
+    use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, RowList, Surface};
+
+    use crate::feed::{FeedList, FeedRow, Folds};
+
+    struct Stub;
+
+    impl Prepare for Stub {
+        type Row = FeedRow;
+
+        fn estimate(&self, _: &FeedRow, _: f32) -> f32 {
+            100.0
+        }
+
+        fn prepare(&self, _: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
+            Prepared {
+                height: 100.0,
+                chunk: cx.builder.finish(Size::new(cx.width, 100.0), cx.arena),
+            }
+        }
+    }
+
+    const NESTED: u64 = 100_000;
+    let answer = |id: u64| {
+        let parsed = ev_live::row::internals::parse("An answer.", Role::Answer);
+        Row {
+            id: RowId(id),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Text(
+                parsed.blocks.into_iter().next().expect("a block"),
+            )),
+        }
+    };
+    let call = Row {
+        id: RowId(2),
+        rev: 1,
+        depth: 1,
+        fold: Fold::Closed,
+        body: Arc::new(RowBody::Tool(ToolLine {
+            name: "shell".into(),
+            verb: "Ran".into(),
+            hint: "ls".into(),
+            state: ToolState::Done,
+            reason: None,
+            duration_ms: None,
+            output_lines: None,
+            added: 0,
+            removed: 0,
+            tests: None,
+            process: None,
+        })),
+    };
+    let result = |id: u64| Row {
+        id: RowId(id),
+        rev: 1,
+        depth: 2,
+        fold: Fold::None,
+        body: Arc::new(RowBody::Output(OutputChunk {
+            kind: OutputKind::Result,
+            source: "line".into(),
+            range: 0..4,
+            first_line: 1,
+            lines: 1,
+            preview: false,
+            more: false,
+            remaining: 0,
+        })),
+    };
+    let after = 3 + NESTED;
+    let mut rows = vec![answer(1), call];
+    rows.extend((0..NESTED).map(|k| result(3 + k)));
+    rows.extend((0..40).map(|k| answer(after + k)));
+    let tree: Tree<Row> = rows.into_iter().collect();
+    let list = FeedList::new(tree, Arc::new(Folds::default()));
+
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap, 1 << 16);
+    let pool = Pool::inline(Arc::new(FixedShaper), Atlas::default(), arena);
+    let mut surface = Surface::new(Arc::new(Stub), &pool);
+    surface.set_rows(
+        list.clone(),
+        &[Change {
+            old: 0..0,
+            new: 0..list.len(),
+        }],
+    );
+    // the tab mirrors the folds into the surface
+    surface.set_folded(2, true);
+    surface.scroll_to(Anchor::Row {
+        id: after,
+        offset: 0.0,
+    });
+    let budget = Duration::from_millis(10);
+    surface.layout(Rect::new(0.0, 0.0, 600.0, 800.0), Scale(1.0), budget);
+    for n in 0..SAMPLES {
+        let view = Rect::new(0.0, 0.0, 600.0 + (n % 200) as f32, 800.0);
+        run.sample(|| surface.layout(view, Scale(1.0), budget));
+    }
+    run.note("hidden_rows", NESTED as f64);
+    run.note("reads", list.reads() as f64);
 }

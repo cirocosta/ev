@@ -21,6 +21,7 @@
 //! [`FeedTab`]: super::view::FeedTab
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ev_live::row::model::{BlockKind, DiffChunk, DiffKind, OutputKind, Role, ToolState};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
@@ -568,6 +569,10 @@ pub struct FeedList {
     pans: Arc<FxHashMap<u64, f32>>,
     /// What answering the approval that waits asks of the reader.
     note: Option<Arc<str>>,
+    /// How many times a row fetch read the rows' storage, shared by the
+    /// clones of a list: what a test asserts to show that fetching a row
+    /// costs no more in a long transcript than in a short one.
+    reads: Arc<AtomicU64>,
 }
 
 impl FeedList {
@@ -584,7 +589,20 @@ impl FeedList {
             sources: Arc::default(),
             pans: Arc::default(),
             note: None,
+            reads: Arc::default(),
         }
+    }
+
+    /// How many reads of the rows' storage fetching rows has made, over
+    /// every clone of this list.
+    pub fn reads(&self) -> u64 {
+        self.reads.load(Ordering::Relaxed)
+    }
+
+    /// The row at `index`, counted as one read.
+    fn read(&self, index: usize) -> Option<&LiveRow> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.rows.get(index)
     }
 
     /// The same rows with `note` under the buttons of the approval that
@@ -724,8 +742,10 @@ impl FeedList {
     }
 
     /// The row at `index` with what its painter reads of the rows beside
-    /// it.
+    /// it, except the row above: that is `Before::Other` until
+    /// [`with_above`](Self::with_above) says.
     fn feed_row(&self, index: usize) -> Option<FeedRow> {
+        self.reads.fetch_add(1, Ordering::Relaxed);
         let mut around = self
             .rows
             .range(index.saturating_sub(1)..index.saturating_add(2));
@@ -761,7 +781,7 @@ impl FeedList {
         Some(FeedRow {
             open,
             default,
-            before: self.before_at(index, row.depth),
+            before: Before::Other,
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
@@ -775,44 +795,56 @@ impl FeedList {
         })
     }
 
-    /// What the row shown above the row at `index` is to it. That is
-    /// not always the row before it in the list: the surface hides the
-    /// rows under a closed fold, so after a closed call the row above is
-    /// the call, not its result.
-    fn before_at(&self, index: usize, depth: u8) -> Before {
-        let Some(mut at) = index.checked_sub(1) else {
+    /// The row `row`, which is at `index`, with what the row shown at
+    /// index `above` is to it.
+    fn with_above(&self, mut row: FeedRow, above: Option<usize>) -> FeedRow {
+        if let Some(shown) = above {
+            row.before = self.before_of(shown);
+        }
+        row
+    }
+
+    /// What the row at `shown`, shown above another row, is to it: two
+    /// reads, whatever lies between the two rows in the list.
+    fn before_of(&self, shown: usize) -> Before {
+        let Some(row) = self.read(shown) else {
             return Before::Other;
         };
+        let (_, open) = self.fold_of(shown, row);
+        Before::of(row, open)
+    }
+
+    /// The row shown above the row at `index` when no surface says, found
+    /// by walking the rows before it. A surface never calls this: it
+    /// knows which rows it hides and passes the row above to
+    /// [`RowList::get_at`], at the cost of its own index. It is the
+    /// reference the surface's answer is tested against, and what `get`
+    /// uses for painters' tests and tools that hold no surface. Not
+    /// always the row before: the rows under a closed fold are hidden,
+    /// so after a closed call the row above is the call, not its result.
+    fn above_by_walk(&self, index: usize, depth: u8) -> Option<usize> {
+        let mut at = index.checked_sub(1)?;
         let mut shown = at;
-        let mut level = self.rows.get(at).map_or(0, |r| r.depth);
+        let mut level = self.read(at).map_or(0, |r| r.depth);
         while level > depth && at > 0 {
             at -= 1;
-            let Some(up) = self.rows.get(at) else { break };
+            let Some(up) = self.read(at) else { break };
             if up.depth >= level {
                 continue;
             }
             level = up.depth;
-            let (default, open) = self.fold_of(at);
+            let (default, open) = self.fold_of(at, up);
             if default != Fold::None && !open {
                 shown = at;
             }
         }
-        let (_, open) = self.fold_of(shown);
-        self.rows
-            .get(shown)
-            .map_or(Before::Other, |r| Before::of(r, open))
+        Some(shown)
     }
 
-    /// The default fold of the row at `at` and whether it is open, as
+    /// The default fold of `row`, at `at`, and whether it is open, as
     /// `feed_row` finds them for a row that is not cut.
-    fn fold_of(&self, at: usize) -> (Fold, bool) {
-        let Some(row) = self.rows.get(at) else {
-            return (Fold::None, false);
-        };
-        let next = self
-            .rows
-            .get(at + 1)
-            .map_or(Next::Other, |r| Next::of(&r.body));
+    fn fold_of(&self, at: usize, row: &LiveRow) -> (Fold, bool) {
+        let next = self.read(at + 1).map_or(Next::Other, |r| Next::of(&r.body));
         let default = default_fold(row, next, self.compact, self.clips.get(row.id.0));
         (default, self.folds.is_open(row.id.0, default))
     }
@@ -872,12 +904,23 @@ impl FeedList {
 impl RowList for FeedList {
     type Row = FeedRow;
 
+    const READS_ABOVE: bool = true;
+
     fn len(&self) -> usize {
         self.rows.len()
     }
 
+    /// The row with the row before it found by walking back, for what
+    /// holds no surface. Reads as many rows as a block of nested rows
+    /// that precedes it has.
     fn get(&self, index: usize) -> Option<FeedRow> {
-        self.feed_row(index)
+        let row = self.feed_row(index)?;
+        let above = self.above_by_walk(index, row.row.depth);
+        Some(self.with_above(row, above))
+    }
+
+    fn get_at(&self, index: usize, above: Option<usize>) -> Option<FeedRow> {
+        Some(self.with_above(self.feed_row(index)?, above))
     }
 }
 
