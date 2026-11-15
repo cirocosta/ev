@@ -1,7 +1,7 @@
 //! The glyph atlas: glyphs and small images rasterize into shared CPU
 //! pages. Instances name a slot, never coordinates, so the atlas may grow
 //! or repack without rebuilding a chunk; a renderer resolves slots through
-//! the slot table that [`Atlas::take_updates`] keeps it informed of.
+//! the slot table that [`Atlas::take_batches`] keeps it informed of.
 //!
 //! Limits: at most `max_pages` pages per kind (mask and color), 16 unless
 //! the atlas is built with [`Atlas::with_page_limit`] (the Metal renderer
@@ -40,6 +40,34 @@
 //! glyphs larger than the atlas makes chunks go stale as fast as they are
 //! built; size the limit for the largest screen's glyph set.
 //!
+//! Upload batches. Pixels reach a renderer in batches that the threads that
+//! rasterize build, so that the render thread copies nothing and holds the
+//! atlas lock only to swap pointers:
+//!
+//! - A bitmap is copied once, by the thread that rasterized it, into the
+//!   open batch's staging rows (`UploadBatch`): one run of a shelf's rows
+//!   per `DirtyRect`, `stride` pixels apart, so neighbors on a shelf are one
+//!   upload. The CPU keeps no page pixels. The slot entry goes into the same
+//!   batch, so a slot never reaches a renderer without its pixels.
+//! - A batch is sealed (queued, immutable) when it holds 64 KiB, or when a
+//!   renderer takes it. Slot ids grow with batches, so a batch covers the
+//!   ids from `first_slot` up to the next batch's.
+//! - [`Atlas::take_batches`] is what a renderer calls each frame. The frame
+//!   names the highest slot its instances use ([`BatchLimits::needed`]; a
+//!   `Frame` tracks it for every chunk and transient handed to it). The
+//!   invariant: every batch up to the one that holds that slot is handed
+//!   over, whatever the byte quota, so any chunk a frame draws has its
+//!   pixels and entries in or before that frame. Past that prefix the call
+//!   hands over more batches, oldest first, while fewer than
+//!   [`BatchLimits::quota`] bytes were taken, so work for upcoming rows
+//!   lands a little per frame and a frame's upload stays bounded by what it
+//!   draws plus the quota. A slot whose batch is not applied yet is not in
+//!   the renderer's slot table (the table covers only ids it has applied),
+//!   and a slot beyond the table draws nothing, never another glyph.
+//! - A renderer hands spent batches back with [`Atlas::recycle`], which
+//!   keeps their buffers for the next batch, so steady frames allocate
+//!   nothing.
+//!
 //! Locking, so that nothing waits behind a rasterization:
 //!
 //! - the key map is split in 16 shards, each a read-mostly lock padded to
@@ -50,10 +78,12 @@
 //!   key meanwhile wait on that cell (they need its result, and hold no
 //!   lock); threads that ask for other keys, and `take_updates`, never see
 //!   it, so one rasterization happens per key.
-//! - packing and copying into a page happen under one `core` mutex, after
-//!   the rasterizer has finished. That section copies one bitmap, so
-//!   `take_updates` and `entry` wait at most for that.
+//! - packing and copying into the open batch happen under one `core` mutex,
+//!   after the rasterizer has finished. That section copies one bitmap, so
+//!   `take_batches` and `entry` wait at most for that, and a renderer's own
+//!   section is a handful of pointer moves.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -148,7 +178,7 @@ pub struct NewPage {
     pub size: u16,
 }
 
-/// A region of a page to upload; its pixels are in `AtlasUpdates::bytes`.
+/// A region of a page to upload; its pixels are in the batch's `bytes`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DirtyRect {
     pub page: u16,
@@ -156,12 +186,19 @@ pub struct DirtyRect {
     pub y: u16,
     pub w: u16,
     pub h: u16,
-    /// Where the rows start in `AtlasUpdates::bytes`, tightly packed.
+    /// Where the first row starts in the batch's `bytes`.
     pub offset: usize,
+    /// Pixels from the start of one row to the next, at least `w`.
+    pub stride: u16,
+    /// 0 mask (A8), 1 color (RGBA8): the page's kind, which sets the bytes
+    /// per pixel.
+    pub kind: u16,
 }
 
 /// Everything a renderer must apply since the last [`Atlas::take_updates`].
-/// Keep one and pass it again: its buffers are reused.
+/// Keep one and pass it again: its buffers are reused. Prefer
+/// [`Atlas::take_batches`], which copies nothing: this is the same data,
+/// copied tightly, for headless renderers and tests.
 #[derive(Clone, Debug, Default)]
 pub struct AtlasUpdates {
     pub new_pages: Vec<NewPage>,
@@ -177,8 +214,8 @@ pub struct AtlasUpdates {
     pub epoch: u64,
     /// The first slot id of that epoch: the entry table starts there.
     pub slot_base: u32,
-    /// How long the last `take_updates` waited for the atlas lock, for
-    /// reports.
+    /// How long the last `take_updates` or `take_batches` waited for the
+    /// atlas lock, for reports.
     pub lock_wait: Duration,
 }
 
@@ -196,6 +233,78 @@ impl AtlasUpdates {
         self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty() && !self.reset
     }
 }
+
+/// Pixels and slot entries a renderer applies together, built by the
+/// threads that rasterize and immutable once the renderer holds it. See the
+/// module docs.
+#[derive(Debug, Default)]
+pub struct UploadBatch {
+    /// Pages to create first.
+    pub new_pages: Vec<NewPage>,
+    /// Regions to upload, with rows at `DirtyRect::stride` in `bytes`.
+    pub rects: Vec<DirtyRect>,
+    pub bytes: Vec<u8>,
+    /// Slot-table entries to add.
+    pub entries: Vec<(GlyphSlot, SlotEntry)>,
+    /// True when the batch starts a new epoch: drop every page and entry
+    /// before applying it.
+    pub reset: bool,
+    /// The epoch the batch belongs to.
+    pub epoch: u64,
+    /// The first slot id of that epoch.
+    pub slot_base: u32,
+    /// The id of the first entry the batch holds, or would hold.
+    first_slot: u32,
+}
+
+impl UploadBatch {
+    /// True when there is nothing to apply.
+    pub fn is_empty(&self) -> bool {
+        self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty() && !self.reset
+    }
+
+    /// Bytes of page pixels the regions cover (what an upload copies).
+    pub fn pixel_bytes(&self) -> usize {
+        self.rects
+            .iter()
+            .map(|r| usize::from(r.w) * usize::from(r.h) * bytes_per_pixel(r.kind))
+            .sum()
+    }
+
+    fn clear(&mut self) {
+        self.new_pages.clear();
+        self.rects.clear();
+        self.bytes.clear();
+        self.entries.clear();
+        self.reset = false;
+    }
+}
+
+/// What a frame asks of [`Atlas::take_batches`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BatchLimits {
+    /// One more than the highest slot id the frame's instances name, or 0
+    /// when they name none (`Frame::atlas_slot_limit`). Every batch up to
+    /// the one holding that slot is handed over.
+    pub needed: u32,
+    /// Past that, batches are handed over while fewer staged bytes
+    /// (`UploadBatch::bytes`) than this were taken in all. Staged bytes,
+    /// not pixels: the cost of an upload is mostly one `replaceRegion` per
+    /// region (about 4.5 us each on an M4 Pro, whatever its size), and a
+    /// run of rows stages at least one 2 KiB row per shelf row, so the
+    /// staged bytes bound the regions and the copies together.
+    pub quota: usize,
+}
+
+/// Bytes of staged pixels after which the open batch is sealed.
+const SEAL_BYTES: usize = 64 * 1024;
+/// Staged bytes per row of a run, unless one bitmap is wider. A wider run
+/// holds more neighbors of a shelf in one region, but costs more to
+/// zero when it opens; measured with `draw.metal.atlas_contention`, 512
+/// bytes gave p99 frames 66 us over idle ones, 2048 gave 30 us.
+const RUN_ROW_BYTES: usize = 2048;
+/// Spent batches kept for reuse.
+const SPENT_BATCHES: usize = 16;
 
 /// Counters for tests and reports.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -230,7 +339,6 @@ struct Shelf {
 
 struct Page {
     kind: u16,
-    pixels: Vec<u8>,
     shelves: Vec<Shelf>,
     next_y: u32,
 }
@@ -243,10 +351,10 @@ struct Core {
     /// The first slot id of the current epoch.
     base: u32,
     epoch: u64,
-    dirty: Vec<DirtyRect>,
-    reported_pages: usize,
-    reported_entries: usize,
-    reported_epoch: u64,
+    /// The batch being filled by the threads that rasterize.
+    open: UploadBatch,
+    /// Sealed batches no renderer has taken yet, oldest first.
+    sealed: VecDeque<UploadBatch>,
 }
 
 struct Inner {
@@ -259,6 +367,9 @@ struct Inner {
     shards: [Shard; SHARDS],
     core: Mutex<Core>,
     pool: Mutex<Vec<Bitmap>>,
+    /// Batches a renderer finished with, for the next ones. Never held
+    /// while taking `core`, and only briefly under it.
+    spent: Mutex<Vec<UploadBatch>>,
     misses: AtomicU64,
 }
 
@@ -286,11 +397,6 @@ fn shard_of(key: &GlyphKey) -> usize {
 #[allow(clippy::cast_possible_truncation)] // a page id is bounded when pages open
 fn page_id(i: usize) -> u16 {
     i as u16
-}
-
-#[allow(clippy::cast_possible_truncation)] // slot ids are bounded by memory long before 2^32
-fn slot_id(i: usize) -> GlyphSlot {
-    GlyphSlot(i as u32)
 }
 
 /// The id that new slots get once 2^32 have been made: no entry, so it
@@ -324,6 +430,7 @@ impl Atlas {
                 shards: std::array::from_fn(|_| Shard(RwLock::new(FxHashMap::default()))),
                 core: Mutex::new(Core::default()),
                 pool: Mutex::new(Vec::new()),
+                spent: Mutex::new(Vec::new()),
                 misses: AtomicU64::new(0),
             }),
         }
@@ -402,52 +509,94 @@ impl Atlas {
                 ..SlotEntry::default()
             }
         };
-        core.push_entry(entry)
+        let slot = core.push_entry(entry);
+        self.inner.seal_if_full(&mut core);
+        slot
     }
 
-    /// Moves what a renderer must upload into `out` (clearing it first).
-    /// Holds the core lock only while copying the dirty bytes, never during
-    /// a rasterization, so a frame can call it on the UI thread.
-    pub fn take_updates(&self, out: &mut AtlasUpdates) {
-        out.clear();
+    /// Hands a renderer the batches it must apply for a frame: every batch
+    /// up to the one holding slot `limits.needed - 1`, then more, oldest
+    /// first, while fewer than `limits.quota` bytes were taken (see the
+    /// module docs). Appends them to `out` in the order to apply them and
+    /// returns how long it waited for the lock. The lock is held for a
+    /// few pointer moves: nothing is copied. Hand the batches back with
+    /// [`Atlas::recycle`] after applying them.
+    pub fn take_batches(&self, limits: BatchLimits, out: &mut Vec<UploadBatch>) -> Duration {
         let waiting = Instant::now();
         let mut core = self.inner.core.lock();
-        out.lock_wait = waiting.elapsed();
-        let size = self.inner.page_size;
-        if core.reported_epoch != core.epoch {
-            out.reset = true;
-            core.reported_epoch = core.epoch;
+        let waited = waiting.elapsed();
+        // the open batch joins the queue when the frame needs a slot in it
+        if limits.needed > core.open.first_slot && !core.open.is_empty() {
+            self.inner.seal(&mut core);
         }
-        out.epoch = core.epoch;
-        out.slot_base = core.base;
-        for (i, page) in core.pages.iter().enumerate().skip(core.reported_pages) {
-            out.new_pages.push(NewPage {
-                page: page_id(i),
-                kind: page.kind,
-                size,
-            });
-        }
-        core.reported_pages = core.pages.len();
-        let edge = usize::from(size);
-        for rect in &core.dirty {
-            let page = &core.pages[usize::from(rect.page)];
-            let bpp = bytes_per_pixel(page.kind);
-            let row = usize::from(rect.w) * bpp;
-            out.rects.push(DirtyRect {
-                offset: out.bytes.len(),
-                ..*rect
-            });
-            for y in 0..usize::from(rect.h) {
-                let start = ((usize::from(rect.y) + y) * edge + usize::from(rect.x)) * bpp;
-                out.bytes
-                    .extend_from_slice(&page.pixels[start..start + row]);
+        let required = core
+            .sealed
+            .iter()
+            .rposition(|batch| batch.first_slot < limits.needed)
+            .map_or(0, |last| last + 1);
+        let mut taken = 0;
+        for _ in 0..required {
+            if let Some(batch) = core.sealed.pop_front() {
+                taken += batch.bytes.len();
+                out.push(batch);
             }
         }
-        core.dirty.clear();
-        for (i, entry) in core.entries.iter().enumerate().skip(core.reported_entries) {
-            out.entries.push((slot_id(core.base as usize + i), *entry));
+        // the background share: whatever else is ready, up to the quota
+        while taken < limits.quota {
+            if core.sealed.is_empty() && !core.open.is_empty() {
+                self.inner.seal(&mut core);
+            }
+            let Some(batch) = core.sealed.pop_front() else {
+                break;
+            };
+            taken += batch.bytes.len();
+            out.push(batch);
         }
-        core.reported_entries = core.entries.len();
+        waited
+    }
+
+    /// Takes back batches a renderer applied, keeping their buffers.
+    pub fn recycle(&self, batches: &mut Vec<UploadBatch>) {
+        self.inner.recycle(batches);
+    }
+
+    /// Moves everything a renderer must upload into `out` (clearing it
+    /// first), copying the staged pixels tightly. A headless renderer or a
+    /// test takes this; the Metal renderer takes batches. Everything the
+    /// atlas holds is handed over, not a quota.
+    pub fn take_updates(&self, out: &mut AtlasUpdates) {
+        out.clear();
+        let mut batches = Vec::new();
+        let limits = BatchLimits {
+            needed: u32::MAX,
+            quota: usize::MAX,
+        };
+        let waited = self.take_batches(limits, &mut batches);
+        out.lock_wait = waited;
+        for batch in &batches {
+            out.reset |= batch.reset;
+            out.new_pages.extend_from_slice(&batch.new_pages);
+            out.entries.extend_from_slice(&batch.entries);
+            for rect in &batch.rects {
+                let bpp = bytes_per_pixel(rect.kind);
+                let tight = DirtyRect {
+                    offset: out.bytes.len(),
+                    stride: rect.w,
+                    ..*rect
+                };
+                let row = usize::from(rect.w) * bpp;
+                for y in 0..usize::from(rect.h) {
+                    let start = rect.offset + y * usize::from(rect.stride) * bpp;
+                    out.bytes
+                        .extend_from_slice(&batch.bytes[start..start + row]);
+                }
+                out.rects.push(tight);
+            }
+        }
+        self.recycle(&mut batches);
+        let core = self.inner.core.lock();
+        out.epoch = core.epoch;
+        out.slot_base = core.base;
     }
 
     /// The slot table entry for `slot`; a default (empty) entry when the
@@ -467,7 +616,14 @@ impl Atlas {
             pages: u32::try_from(core.pages.len()).unwrap_or(u32::MAX),
             slots: u32::try_from(core.entries.len()).unwrap_or(u32::MAX),
             misses: self.inner.misses.load(Ordering::Relaxed),
-            page_bytes: core.pages.iter().map(|p| p.pixels.len() as u64).sum(),
+            page_bytes: core
+                .pages
+                .iter()
+                .map(|p| {
+                    let edge = u64::from(self.inner.page_size);
+                    edge * edge * bytes_per_pixel(p.kind) as u64
+                })
+                .sum(),
             epoch: core.epoch,
         }
     }
@@ -512,6 +668,7 @@ impl Inner {
             }
         };
         let slot = core.push_entry(entry);
+        self.seal_if_full(&mut core);
         drop(core);
         self.pool.lock().push(bitmap);
         Resolved { slot, entry }
@@ -519,6 +676,16 @@ impl Inner {
 }
 
 impl Inner {
+    fn recycle(&self, batches: &mut Vec<UploadBatch>) {
+        let mut spent = self.spent.lock();
+        for mut batch in batches.drain(..) {
+            if spent.len() < SPENT_BATCHES {
+                batch.clear();
+                spent.push(batch);
+            }
+        }
+    }
+
     /// Places a bitmap; when its kind has no room and is at its page
     /// limit, starts a new epoch first. The caller holds the core lock.
     fn place(&self, core: &mut Core, bitmap: &Placed) -> SlotEntry {
@@ -529,6 +696,23 @@ impl Inner {
         // an empty page takes any bitmap that fits one
         core.place(self.page_size, self.max_pages, bitmap)
             .unwrap_or_default()
+    }
+
+    /// Queues the open batch and starts the next one, from a spent batch's
+    /// buffers when there is one.
+    fn seal(&self, core: &mut Core) {
+        let mut next = self.spent.lock().pop().unwrap_or_default();
+        next.epoch = core.epoch;
+        next.slot_base = core.base;
+        next.first_slot = core.base + u32::try_from(core.entries.len()).unwrap_or(u32::MAX);
+        let full = std::mem::replace(&mut core.open, next);
+        core.sealed.push_back(full);
+    }
+
+    fn seal_if_full(&self, core: &mut Core) {
+        if core.open.bytes.len() >= SEAL_BYTES {
+            self.seal(core);
+        }
     }
 
     /// Drops every page, entry and key. Order matters to readers without
@@ -544,10 +728,18 @@ impl Inner {
             .saturating_add(u32::try_from(core.entries.len()).unwrap_or(u32::MAX));
         core.entries.clear();
         core.pages.clear();
-        core.dirty.clear();
-        core.reported_pages = 0;
-        core.reported_entries = 0;
+        // nothing of the old epoch reaches a renderer any more: the next
+        // batch tells it to start over
+        let mut spent: Vec<UploadBatch> = core.sealed.drain(..).collect();
+        let mut open = std::mem::take(&mut core.open);
+        open.clear();
         core.epoch += 1;
+        open.reset = true;
+        open.epoch = core.epoch;
+        open.slot_base = core.base;
+        open.first_slot = core.base;
+        core.open = open;
+        self.recycle(&mut spent);
         self.epoch.store(core.epoch, Ordering::Release);
     }
 }
@@ -562,6 +754,7 @@ impl Core {
             return EXHAUSTED;
         };
         self.entries.push(entry);
+        self.open.entries.push((GlyphSlot(id), entry));
         GlyphSlot(id)
     }
 
@@ -580,52 +773,72 @@ impl Core {
             // nothing to draw, or too big for any page: the slot stays valid
             return Some(entry);
         }
-        let (page, x, y) = self.pack(
+        let (page, x, y, shelf_h) = self.pack(
             page_size,
             max_pages,
             bitmap.kind,
             u32::from(w),
             u32::from(h),
         )?;
-        let bpp = bytes_per_pixel(bitmap.kind);
-        let edge = usize::from(page_size);
-        let row = usize::from(w) * bpp;
-        let pixels = &mut self.pages[usize::from(page)].pixels;
-        for r in 0..usize::from(h) {
-            let dst = ((usize::from(y) + r) * edge + usize::from(x)) * bpp;
-            pixels[dst..dst + row].copy_from_slice(&bitmap.data[r * row..(r + 1) * row]);
-        }
+        self.stage(page_size, (page, x, y, shelf_h), bitmap);
         entry.page = page;
         entry.x = x;
         entry.y = y;
         entry.w = w;
         entry.h = h;
-        self.mark_dirty(DirtyRect {
-            page,
-            x,
-            y,
-            w,
-            h,
-            offset: 0,
-        });
         Some(entry)
     }
 
-    /// Neighbors on one shelf merge into a single upload.
-    fn mark_dirty(&mut self, rect: DirtyRect) {
-        if let Some(last) = self.dirty.last_mut() {
-            let end = u32::from(last.x) + u32::from(last.w);
-            if last.page == rect.page
-                && last.y == rect.y
-                && end <= u32::from(rect.x)
-                && end + GAP >= u32::from(rect.x)
-            {
-                last.w = rect.x + rect.w - last.x;
-                last.h = last.h.max(rect.h);
-                return;
-            }
+    /// Copies a placed bitmap's rows into the open batch: into the run of
+    /// its shelf that has room for it, else into a new run starting at it.
+    /// A run stages `stride` pixels for each of the shelf's rows, and the
+    /// region to upload covers only what the bitmaps used.
+    fn stage(
+        &mut self,
+        page_size: u16,
+        (page, x, y, shelf_h): (u16, u16, u16, u16),
+        bitmap: &Placed,
+    ) {
+        let bpp = bytes_per_pixel(bitmap.kind);
+        let (w, h) = (usize::from(bitmap.w), usize::from(bitmap.h));
+        let batch = &mut self.open;
+        let found = batch.rects.iter().rposition(|r| {
+            r.page == page
+                && r.y == y
+                && x >= r.x
+                && usize::from(x) + w <= usize::from(r.x) + usize::from(r.stride)
+        });
+        let at = if let Some(at) = found {
+            at
+        } else {
+            let room = usize::from(page_size - x);
+            let stride = (RUN_ROW_BYTES / bpp).max(w).min(room);
+            let offset = batch.bytes.len();
+            batch
+                .bytes
+                .resize(offset + stride * bpp * usize::from(shelf_h), 0);
+            batch.rects.push(DirtyRect {
+                page,
+                x,
+                y,
+                w: 0,
+                h: 0,
+                offset,
+                stride: u16::try_from(stride).unwrap_or(u16::MAX),
+                kind: bitmap.kind,
+            });
+            batch.rects.len() - 1
+        };
+        let run = &mut batch.rects[at];
+        let stride = usize::from(run.stride);
+        let column = usize::from(x - run.x);
+        for r in 0..h {
+            let dst = run.offset + (r * stride + column) * bpp;
+            let row = w * bpp;
+            batch.bytes[dst..dst + row].copy_from_slice(&bitmap.data[r * row..(r + 1) * row]);
         }
-        self.dirty.push(rect);
+        run.w = run.w.max(x - run.x + bitmap.w);
+        run.h = run.h.max(bitmap.h);
     }
 
     /// Shelf packing: best-fit among the open shelves of pages of `kind`,
@@ -639,7 +852,7 @@ impl Core {
         kind: u16,
         w: u32,
         h: u32,
-    ) -> Option<(u16, u16, u16)> {
+    ) -> Option<(u16, u16, u16, u16)> {
         let edge = u32::from(page_size);
         let mut best: Option<(usize, usize)> = None;
         let mut best_h = u32::MAX;
@@ -658,9 +871,9 @@ impl Core {
         }
         if let Some((pi, si)) = best {
             let target = &mut self.pages[pi].shelves[si];
-            let (x, y) = (target.x, target.y);
+            let (x, y, shelf_h) = (target.x, target.y, target.h);
             target.x += w + GAP;
-            return Some((page_id(pi), x as u16, y as u16));
+            return Some((page_id(pi), x as u16, y as u16, shelf_h as u16));
         }
         for (pi, page) in self
             .pages
@@ -669,7 +882,8 @@ impl Core {
             .filter(|(_, p)| p.kind == kind)
         {
             if let Some(y) = page.open_shelf(edge, w, h) {
-                return Some((page_id(pi), 0, y as u16));
+                let shelf_h = page.shelves.last().map_or(h, |s| s.h);
+                return Some((page_id(pi), 0, y as u16, shelf_h as u16));
             }
         }
         if self.pages.iter().filter(|p| p.kind == kind).count() >= usize::from(max_pages) {
@@ -677,13 +891,19 @@ impl Core {
         }
         let mut page = Page {
             kind,
-            pixels: vec![0; (edge * edge) as usize * bytes_per_pixel(kind)],
             shelves: Vec::new(),
             next_y: 0,
         };
         let y = page.open_shelf(edge, w, h)?;
+        let shelf_h = page.shelves.last().map_or(h, |s| s.h);
         self.pages.push(page);
-        Some((page_id(self.pages.len() - 1), 0, y as u16))
+        let id = page_id(self.pages.len() - 1);
+        self.open.new_pages.push(NewPage {
+            page: id,
+            kind,
+            size: page_size,
+        });
+        Some((id, 0, y as u16, shelf_h as u16))
     }
 }
 
