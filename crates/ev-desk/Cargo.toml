@@ -34,6 +34,16 @@ tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 # private temp directories that clean up after a failed test.
 tempfile = "3"
+# the terminal demo and its tests join the data plane to the toolkit.
+ev-draw.workspace = true
+ev-gauge.workspace = true
+ev-host.workspace = true
+ev-ui.workspace = true
+png = "0.18"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "term_demo"
+path = "examples/term_demo.rs"
