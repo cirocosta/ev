@@ -153,18 +153,54 @@ fn score(key: &str, query: &str) -> Option<Match> {
 
 /// Match ranges always address the original string, even for expanding lowercase
 /// characters such as İ. Merge overlapping token ranges for `StyledText`.
+#[cfg(test)]
 pub(crate) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    highlights_into(text, query, &mut ranges, &mut Scratch::default());
+    ranges
+}
+
+impl Scratch {
+    pub(crate) const fn new() -> Self {
+        Self {
+            text: String::new(),
+            mapping: Vec::new(),
+        }
+    }
+}
+
+/// What [`highlights_into`] works in: kept between calls, it grows once.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// The lowercase text.
+    text: String,
+    /// Where each character of it came from, for text that is not ASCII.
+    mapping: Vec<(Range<usize>, Range<usize>)>,
+}
+
+/// [`highlights`] into `ranges`, which it empties first, in `scratch`: a
+/// caller that keeps both allocates nothing once they have grown.
+pub(crate) fn highlights_into(
+    text: &str,
+    query: &Query,
+    ranges: &mut Vec<Range<usize>>,
+    scratch: &mut Scratch,
+) {
+    ranges.clear();
     if query.tokens.is_empty() {
-        return Vec::new();
+        return;
     }
     let ascii = text.is_ascii();
-    let mut normalized = if ascii {
-        text.to_ascii_lowercase()
+    let Scratch {
+        text: normalized,
+        mapping,
+    } = scratch;
+    normalized.clear();
+    mapping.clear();
+    if ascii {
+        normalized.push_str(text);
+        normalized.make_ascii_lowercase();
     } else {
-        String::new()
-    };
-    let mut mapping = Vec::new();
-    if !ascii {
         for (at, c) in text.char_indices() {
             for lower in c.to_lowercase() {
                 let start = normalized.len();
@@ -173,9 +209,9 @@ pub(crate) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
             }
         }
     }
-    let mut ranges = Vec::new();
+    let normalized: &str = normalized;
     for token in &query.tokens {
-        let Some(found) = score(&normalized, token) else {
+        let Some(found) = score(normalized, token) else {
             continue;
         };
         if found.class != 4 {
@@ -213,7 +249,6 @@ pub(crate) fn highlights(text: &str, query: &Query) -> Vec<Range<usize>> {
             false
         }
     });
-    ranges
 }
 
 #[cfg(test)]

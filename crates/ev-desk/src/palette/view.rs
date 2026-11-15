@@ -106,14 +106,19 @@ fn marked(
         .align(Align::Start, Align::Center)
         .clip();
     ui.container(id, &style, |ui| {
-        let ranges = search::highlights(text, query);
+        // the ranges and the lowercase text are scratch that the frames
+        // share: taken out for the row and put back, so a frame that
+        // changes nothing allocates nothing
+        let (mut ranges, mut scratch) = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        search::highlights_into(text, query, &mut ranges, &mut scratch);
         if ranges.is_empty() {
+            SCRATCH.with(|s| *s.borrow_mut() = (ranges, scratch));
             ui.label_truncated(Id::new("t"), text, base);
             return;
         }
         let mut at = 0;
         let mut n = 0u64;
-        for range in ranges {
+        for range in &ranges {
             if range.start > at {
                 ui.label(Id::new("s").with(n), &text[at..range.start], base, false);
                 n += 1;
@@ -130,7 +135,13 @@ fn marked(
         if at < text.len() {
             ui.label(Id::new("s").with(n), &text[at..], base, false);
         }
+        SCRATCH.with(|s| *s.borrow_mut() = (ranges, scratch));
     });
+}
+
+thread_local! {
+    static SCRATCH: std::cell::RefCell<(Vec<std::ops::Range<usize>>, search::Scratch)> =
+        const { std::cell::RefCell::new((Vec::new(), search::Scratch::new())) };
 }
 
 fn row(
@@ -219,18 +230,14 @@ fn scope_bar(ui: &mut Ui, styles: &Styles, palette: &Palette) -> Option<Scope> {
             if active {
                 style = style.fill(hover);
             }
-            let text = if active {
-                format!("\u{2022} {}", scope.name())
-            } else {
-                scope.name().to_owned()
-            };
+            let text = if active { scope.marked() } else { scope.name() };
             let ink = if active { &styles.bold } else { &styles.small };
             let r = ui.clickable(
                 Id::new("scope").with(index as u64),
                 Role::Button,
                 scope.name(),
                 &style,
-                |ui, _| ui.label(Id::new("l"), &text, ink, false),
+                |ui, _| ui.label(Id::new("l"), text, ink, false),
             );
             if r.clicked() {
                 chosen = Some(scope);
@@ -369,10 +376,8 @@ fn panel_body(
         out.changed = true;
     }
     // the count line
-    let count = match palette.selected() {
-        Some(at) => format!("{} of {} results", at + 1, palette.len()),
-        None => format!("{} results", palette.len()),
-    };
+    palette.count_line();
+    palette.footer_line();
     let line = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(16.0, 4.0));
@@ -381,8 +386,7 @@ fn panel_body(
         .border(1.0, ui.theme().border);
     ui.container(Id::new("count-box"), &rule, |ui| {
         ui.container(Id::new("count"), &line, |ui| {
-            let text = format!("{count} \u{b7} Ctrl+1\u{2013}6 scope \u{b7} \u{2191}\u{2193} select \u{b7} Esc close");
-            ui.label_truncated(Id::new("l"), &text, &styles.faint);
+            ui.label_truncated(Id::new("l"), &palette.count.1, &styles.faint);
         });
     });
     // the rows
@@ -403,9 +407,8 @@ fn panel_body(
             let Some(item) = palette.row(at) else {
                 continue;
             };
-            let item = item.clone();
-            if row(ui, styles, palette, at, &item, inner) {
-                clicked = Some(item.target);
+            if row(ui, styles, palette, at, item, inner) {
+                clicked = Some(item.target.clone());
             }
         }
     });
@@ -418,28 +421,25 @@ fn panel_body(
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges::xy(16.0, 8.0));
         ui.container(Id::new("note-box"), &pad, |ui| {
-            let note = palette.note().to_owned();
-            ui.label(Id::new("note"), &note, &styles.small, true);
+            ui.label(Id::new("note"), palette.note(), &styles.small, true);
         });
     }
     // the details of the selected row
     if window.1 - 48.0 >= DETAILS_FROM
         && let Some(item) = palette.selected().and_then(|at| palette.row(at))
     {
-        let reason = palette.reason(item);
         let details = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
             .border(1.0, ui.theme().border)
             .padding(Edges::xy(16.0, 8.0));
-        let hint = format!("{reason} \u{b7} {}", item.hint());
-        let (label, context) = (item.label.clone(), item.context.clone());
+        let (label, context) = (item.label.as_str(), item.context.as_str());
         let query = palette.parsed();
         let accent = hit_style(styles);
         ui.container(Id::new("details"), &details, |ui| {
             marked(
                 ui,
                 Id::new("d-label"),
-                &label,
+                label,
                 query,
                 &styles.body,
                 &accent,
@@ -457,7 +457,7 @@ fn panel_body(
                 );
             }
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
-            ui.label_truncated(Id::new("d-hint"), &hint, &styles.faint);
+            ui.label_truncated(Id::new("d-hint"), &palette.footer.1, &styles.faint);
         });
     }
 }

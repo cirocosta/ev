@@ -376,23 +376,6 @@ macro_rules! states {
     };
 }
 
-/// A state that is known to allocate: it is measured and its number
-/// printed, and it is not asserted. Each stays here with the source of
-/// what allocates, until it is fixed or while it needs a change of the
-/// toolkit, which this crate cannot make.
-macro_rules! known {
-    ($($name:ident => $make:expr, $why:literal;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                let mut rig = $make;
-                let _ = $why;
-                steady(&mut rig, stringify!($name));
-            }
-        )*
-    };
-}
-
 states! {
     the_slash_menu_on_a_slash_allocates_nothing => slash("/");
     a_slash_query_with_no_match_allocates_nothing => slash("/zzzz");
@@ -404,9 +387,6 @@ states! {
     home_allocates_nothing => home();
     the_prompt_page_allocates_nothing => prompt_page();
     the_second_question_allocates_nothing => second_question();
-}
-
-known! {
-    the_palette_with_an_empty_query_allocates_nothing => palette(""), "the palette's view formats and clones per frame";
-    the_palette_with_a_typed_query_allocates_nothing => palette("toggle"), "the palette's view formats, clones and lowercases per frame";
+    the_palette_with_an_empty_query_allocates_nothing => palette("");
+    the_palette_with_a_typed_query_allocates_nothing => palette("toggle");
 }
