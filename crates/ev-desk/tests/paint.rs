@@ -52,6 +52,7 @@ struct Painted {
     height: f32,
     chunk: Chunk,
     back: Vec<Instance>,
+    fore: Vec<Instance>,
 }
 
 impl Painted {
@@ -133,10 +134,12 @@ impl Bench {
         };
         let prepared = self.prepare.prepare(row, &mut cx);
         let back = self.heap.read(prepared.chunk.back());
+        let fore = self.heap.read(prepared.chunk.fore());
         Painted {
             height: prepared.height,
             chunk: prepared.chunk,
             back,
+            fore,
         }
     }
 
@@ -982,6 +985,30 @@ fn a_turn_header_has_a_dim_prompt_control_that_does_not_fold_the_turn() {
     assert_eq!(
         painted.chunk.hit(Point::new(column_right - 20.0, 20.0)),
         None
+    );
+}
+
+#[test]
+fn a_turn_header_is_the_old_24_point_row_with_a_plain_prompt_text_and_an_svg_chevron() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Turn(_)) && r.open());
+    let painted = bench.paint(&row, 780.0, 1.0);
+    // 14 above a 24 point row
+    assert!((painted.height - 38.0).abs() < 0.01, "{}", painted.height);
+    // no box around "Prompt": the only quad is the rule
+    assert!(
+        painted.back.iter().all(|q| q.rect().h <= 6.0),
+        "{:?}",
+        painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
+    // the chevron is a vector icon, not a text glyph
+    assert!(!painted.has_text("\u{25BE}") && !painted.has_text("\u{25B8}"));
+    assert!(
+        painted
+            .fore
+            .iter()
+            .any(|i| i.glyph_slot().is_some() && (i.rect().w - 12.0).abs() < 0.01),
+        "a 12 point icon"
     );
 }
 

@@ -11,12 +11,12 @@
 //! therefore declares its node at the top level of the frame.
 
 use ev_draw::atlas::{Atlas, GlyphKey, GlyphSlot};
+use ev_draw::chunk::ChunkBuilder;
 use ev_draw::color::Paint;
 use ev_draw::frame::Slot;
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::{Point, Rect, Scale};
 use ev_draw::instance::Instance;
 use ev_draw::text::FontId;
-use ev_raster::svg::Svg;
 use ev_ui::{Id, PaintCx};
 
 /// An icon of the chrome.
@@ -48,9 +48,35 @@ pub enum Icon {
     Square,
     /// The empty page's mark.
     MessageSquarePlus,
+    /// A shell command.
+    Terminal,
+    /// A file read.
+    FileText,
+    /// A file edit.
+    FilePen,
+    /// A directory listing.
+    Folder,
+    /// A subagent.
+    Users,
+    /// A machine.
+    Server,
+    /// Memory and skills.
+    Bookmark,
+    /// The browser.
+    Globe,
+    /// A tool from a plugin server.
+    Plug,
+    /// Thinking.
+    Brain,
+    /// Any other tool.
+    CircleCheck,
+    /// A call that runs.
+    Loader,
+    /// Copies a message.
+    Copy,
 }
 
-const SOURCES: [(Icon, &str); 13] = [
+const SOURCES: [(Icon, &str); 26] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -85,6 +111,25 @@ const SOURCES: [(Icon, &str); 13] = [
         Icon::MessageSquarePlus,
         include_str!("../assets/icons/message-square-plus.svg"),
     ),
+    (Icon::Terminal, include_str!("../assets/icons/terminal.svg")),
+    (
+        Icon::FileText,
+        include_str!("../assets/icons/file-text.svg"),
+    ),
+    (Icon::FilePen, include_str!("../assets/icons/file-pen.svg")),
+    (Icon::Folder, include_str!("../assets/icons/folder.svg")),
+    (Icon::Users, include_str!("../assets/icons/users.svg")),
+    (Icon::Server, include_str!("../assets/icons/server.svg")),
+    (Icon::Bookmark, include_str!("../assets/icons/bookmark.svg")),
+    (Icon::Globe, include_str!("../assets/icons/globe.svg")),
+    (Icon::Plug, include_str!("../assets/icons/plug.svg")),
+    (Icon::Brain, include_str!("../assets/icons/brain.svg")),
+    (
+        Icon::CircleCheck,
+        include_str!("../assets/icons/circle-check.svg"),
+    ),
+    (Icon::Loader, include_str!("../assets/icons/loader.svg")),
+    (Icon::Copy, include_str!("../assets/icons/copy.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.
@@ -104,51 +149,79 @@ pub struct Mark {
     pub slot: u8,
 }
 
-/// The icons, parsed on first use.
+/// The atlas slot of `icon` at `px` device pixels: rasterized once per
+/// size, on the first ask.
+pub fn slot_of(atlas: &Atlas, icon: Icon, px: u32) -> GlyphSlot {
+    let at = index(icon);
+    let key = GlyphKey {
+        font: ICON_FONT,
+        glyph: u32::try_from(at).unwrap_or(0),
+        size_q: u16::try_from(px.saturating_mul(4)).unwrap_or(u16::MAX),
+        subpixel: 0,
+    };
+    atlas.glyph(key, &mut |bitmap| {
+        // the SVG is parsed on a miss only, and an atlas hit is a lookup
+        let Some(raster) = ev_raster::svg::prepare(SOURCES[at].1)
+            .ok()
+            .and_then(|svg| svg.render(px, px).ok())
+        else {
+            return;
+        };
+        bitmap.width = u16::try_from(raster.width).unwrap_or(0);
+        bitmap.height = u16::try_from(raster.height).unwrap_or(0);
+        bitmap.left = 0;
+        bitmap.top = 0;
+        bitmap.color = false;
+        bitmap
+            .data
+            .extend(raster.rgba.as_chunks::<4>().0.iter().map(|p| p[3]));
+    })
+}
+
+fn index(icon: Icon) -> usize {
+    SOURCES.iter().position(|(i, _)| *i == icon).unwrap_or(0)
+}
+
+/// An icon `size` points square with its top-left corner at `at`, in the
+/// palette slot `ink`, on whole device pixels, in the chunk under
+/// construction.
+pub fn put(
+    (builder, atlas, scale): (&mut ChunkBuilder, &Atlas, Scale),
+    icon: Icon,
+    at: Point,
+    size: f32,
+    ink: u8,
+) {
+    let scale = scale.0.max(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let px = (size * scale).round().max(1.0) as u32;
+    builder.use_atlas(atlas);
+    let glyph = slot_of(atlas, icon, px);
+    #[allow(clippy::cast_precision_loss)] // a few dozen pixels
+    let edge = px as f32 / scale;
+    let x = (at.x * scale).round() / scale;
+    let y = (at.y * scale).round() / scale;
+    builder.fore(Instance::glyph(
+        Rect::new(x, y, edge, edge),
+        glyph,
+        Paint::indexed(ink),
+    ));
+}
+
+/// The icons of the chrome, drawn through one atlas.
 pub struct Icons {
     atlas: Atlas,
-    svgs: Vec<Option<Svg>>,
 }
 
 impl Icons {
     /// Icons that draw through `atlas`.
     pub fn new(atlas: Atlas) -> Self {
-        Self {
-            atlas,
-            svgs: SOURCES.iter().map(|_| None).collect(),
-        }
-    }
-
-    fn index(icon: Icon) -> usize {
-        SOURCES.iter().position(|(i, _)| *i == icon).unwrap_or(0)
+        Self { atlas }
     }
 
     /// The atlas slot of `icon` at `px` device pixels.
     fn slot(&mut self, icon: Icon, px: u32) -> GlyphSlot {
-        let at = Self::index(icon);
-        if self.svgs[at].is_none() {
-            self.svgs[at] = ev_raster::svg::prepare(SOURCES[at].1).ok();
-        }
-        let svg = self.svgs[at].as_ref();
-        let key = GlyphKey {
-            font: ICON_FONT,
-            glyph: u32::try_from(at).unwrap_or(0),
-            size_q: u16::try_from(px.saturating_mul(4)).unwrap_or(u16::MAX),
-            subpixel: 0,
-        };
-        self.atlas.glyph(key, &mut |bitmap| {
-            let Some(raster) = svg.and_then(|svg| svg.render(px, px).ok()) else {
-                return;
-            };
-            bitmap.width = u16::try_from(raster.width).unwrap_or(0);
-            bitmap.height = u16::try_from(raster.height).unwrap_or(0);
-            bitmap.left = 0;
-            bitmap.top = 0;
-            bitmap.color = false;
-            bitmap
-                .data
-                .extend(raster.rgba.as_chunks::<4>().0.iter().map(|p| p[3]));
-        })
+        slot_of(&self.atlas, icon, px)
     }
 
     /// Draws the marks, each centered in its node, on whole device pixels.
@@ -202,7 +275,7 @@ mod tests {
     #[test]
     fn sources_are_listed_once() {
         for (at, (icon, _)) in SOURCES.iter().enumerate() {
-            assert_eq!(Icons::index(*icon), at);
+            assert_eq!(index(*icon), at);
         }
     }
 }
