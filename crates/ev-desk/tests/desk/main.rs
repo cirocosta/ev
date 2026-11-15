@@ -63,6 +63,7 @@ mod fold_plan_still;
 mod goal_buttons;
 mod golden;
 mod header;
+mod idle_window;
 mod inbox;
 mod inbox_buttons;
 mod inline;

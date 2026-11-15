@@ -365,7 +365,7 @@ impl Desk {
                 &mut self.actions,
                 &menu,
             );
-            self.view_menu_out(ui, picked);
+            self.view_menu_out(picked);
             if self.views.file_shown() {
                 self.file_page(ui);
             } else if self.views.term_shown() {

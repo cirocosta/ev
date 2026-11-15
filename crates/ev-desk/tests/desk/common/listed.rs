@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ev_live::{DirectoryUpdate, SessionKey, SessionStatus, Source, Summary};
 
-use super::Fixture;
+use super::{Bus, Fixture};
 
 /// An idle session of machine `alpha`, a child of `parent` if one is
 /// named.
@@ -41,6 +41,28 @@ impl Listed {
             sessions,
             later: Arc::default(),
             fixture: Fixture::parse(journal),
+        }
+    }
+
+    /// The handles of the fixture's commands, folders and files.
+    pub fn bus(&self) -> Bus {
+        let f = &self.fixture;
+        Bus {
+            hold: Arc::clone(&f.hold),
+            stall: Arc::clone(&f.stall),
+            commands: Arc::clone(&f.commands),
+            entered: Arc::clone(&f.entered),
+            refusals: Arc::clone(&f.refusals),
+            later: Arc::clone(&f.later),
+            blobs: Arc::clone(&f.blobs),
+            facts: Arc::clone(&f.facts),
+            dirs: Arc::clone(&f.dirs),
+            files: Arc::clone(&f.files),
+            uploaded: Arc::clone(&f.uploaded),
+            upload_entered: Arc::clone(&f.upload_entered),
+            upload_hold: Arc::clone(&f.upload_hold),
+            upload_refusals: Arc::clone(&f.upload_refusals),
+            upload_refusals_named: Arc::clone(&f.upload_refusals_named),
         }
     }
 }

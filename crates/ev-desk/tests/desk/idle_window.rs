@@ -1,0 +1,200 @@
+//! An idle window draws nothing (`CONTRIBUTING.md`, "Performance"): in
+//! every state a reader leaves it in (a conversation, Details, Files, a
+//! file, a terminal, Home, Settings, and with a menu, panel or picker
+//! open and untouched), once what it was given is drawn it asks for no
+//! frame. A failure names what asked, as the trace line does.
+
+use crate::common;
+
+use std::sync::Arc;
+
+use common::listed::{Listed, summary};
+use common::rest::assert_rests;
+use common::{Bus, Rig, calm};
+use ev_desk::app::Setup;
+use ev_draw::geom::Rect;
+use ev_host::{Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, code};
+use ev_live::{Firehose, Params, SessionKey, Status, SyntheticTerminals};
+
+const NOW: i64 = 1_800_000_000_000;
+const MINUTE: i64 = 60_000;
+
+/// Four sessions, one with two children, the first shown in a tab; the
+/// clock stands still.
+fn window() -> (Rig, Bus) {
+    let sessions = vec![
+        summary("fixture", None, NOW - MINUTE),
+        summary("a", None, NOW - 2 * MINUTE),
+        summary("b", None, NOW - 5 * MINUTE),
+        summary("c1", Some("b"), NOW - 6 * MINUTE),
+        summary("c2", Some("b"), NOW - 7 * MINUTE),
+    ];
+    let source = Listed::new(
+        sessions,
+        &common::journal_titled("A named session", &[("hi", "hello")]),
+    );
+    let bus = source.bus();
+    let mut setup = Setup::new(Arc::new(source));
+    setup.clock = Arc::new(|| NOW);
+    setup.terminals = Some(SyntheticTerminals::new());
+    setup.open = vec![SessionKey::new("alpha", "fixture")];
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the listing and the conversation, drawn", |desk| {
+        desk.sidebar().len() == 5
+            && desk.feed().is_some_and(|f| {
+                matches!(f.snapshot().status, Status::Live)
+                    && f.view()
+                        .layout()
+                        .is_some_and(|l| !l.rows_in_view.is_empty() && !l.needs_frame)
+            })
+    });
+    (rig, bus)
+}
+
+fn escape(rig: &mut Rig) {
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+}
+
+fn click_at(rig: &mut Rig, rect: Rect) {
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+}
+
+fn right_click(rig: &mut Rig, x: f32, y: f32) {
+    let at = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, y),
+            button: Some(Button::Right),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+    rig.pump();
+    rig.send(at(PointerKind::Down));
+    rig.pump();
+    rig.send(at(PointerKind::Up));
+    rig.pump();
+}
+
+/// Moves the pointer off every control, where it rests in the real
+/// window between looks.
+fn pointer_away(rig: &mut Rig) {
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Moved,
+        (700.0, 500.0),
+    )));
+    rig.pump();
+}
+
+#[test]
+fn every_kind_of_tab_rests() {
+    let (mut rig, bus) = window();
+    assert_rests(&mut rig, "a conversation");
+
+    rig.desk().show_details();
+    rig.nudge();
+    assert_rests(&mut rig, "Details");
+
+    rig.desk().show_files(&[]);
+    rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
+    bus.answer_dir(0, Ok(&["notes.txt"]));
+    rig.settle("the listing is shown", |desk| desk.listings_consumed() == 1);
+    assert_rests(&mut rig, "Files");
+
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
+    click_at(&mut rig, node);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    let consumed = rig.desk().documents_consumed();
+    bus.answer_read(0, Ok(("one\ntwo\n", "v1")));
+    rig.settle("the file is shown", |desk| {
+        desk.documents_consumed() > consumed
+    });
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "a file tab");
+
+    // an edit saved through the tab, as in the window that kept drawing
+    let key =
+        |c: char| Event::Key(KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string()));
+    for c in ['A', '!'] {
+        rig.send(key(c));
+        rig.pump();
+    }
+    escape(&mut rig);
+    rig.cmd('s', code::S);
+    rig.settle("the save is asked for", |_| bus.file_calls().len() == 2);
+    let consumed = rig.desk().documents_consumed();
+    bus.answer_save(1, Ok("v2"));
+    rig.settle("the save is answered", |desk| {
+        desk.documents_consumed() > consumed
+    });
+    assert_rests(&mut rig, "a file saved");
+
+    rig.key(Key::char('`'), Modifiers::CTRL, code::BACKQUOTE);
+    rig.settle("the shell is live", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|tab| tab.snapshot().status.is_live())
+    });
+    assert_rests(&mut rig, "a terminal tab");
+}
+
+#[test]
+fn home_and_settings_rest() {
+    let (mut rig, _bus) = window();
+    rig.desk().open_home();
+    rig.nudge();
+    assert_eq!(rig.desk().start_page(), Some("home"));
+    assert_rests(&mut rig, "Home");
+    escape(&mut rig);
+    rig.desk().set_settings_open(true);
+    rig.nudge();
+    assert_rests(&mut rig, "Settings");
+}
+
+#[test]
+fn an_open_menu_panel_or_picker_rests() {
+    let (mut rig, _bus) = window();
+
+    rig.click_label("Open view");
+    pointer_away(&mut rig);
+    assert!(rig.center_of("Details").is_some(), "the view menu is open");
+    assert_rests(&mut rig, "the view menu open");
+    escape(&mut rig);
+
+    rig.click_label("Notification center");
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "the notification panel open");
+    rig.click_label("Notification center");
+
+    right_click(&mut rig, 120.0, 190.0);
+    assert!(
+        rig.center_of("Copy Session ID").is_some(),
+        "the row menu is open"
+    );
+    assert_rests(&mut rig, "the row menu open");
+    escape(&mut rig);
+
+    rig.click_label("All machines");
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "the machine menu open");
+    escape(&mut rig);
+
+    rig.cmd('k', code::K);
+    assert_rests(&mut rig, "the palette open");
+    escape(&mut rig);
+
+    rig.click_label("Default effort");
+    rig.settle("the lists arrived", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    pointer_away(&mut rig);
+    assert!(rig.center_of("high").is_some(), "the effort picker is open");
+    assert_rests(&mut rig, "the effort picker open");
+    escape(&mut rig);
+}

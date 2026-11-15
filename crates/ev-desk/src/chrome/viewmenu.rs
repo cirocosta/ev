@@ -56,6 +56,12 @@ pub fn menu(ui: &mut Ui, styles: &Styles, trigger: Id, items: &[Item]) -> Out {
         align: Align::End,
         offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
+    // the menu is placed by where its button was laid out: the first
+    // frame of a menu that was not there knows nothing of it yet. The
+    // float is looked up here, in the scope it is declared in: from
+    // another scope it is never found, and the open menu asked for a
+    // frame on every refresh
+    let placed = ui.rect(float).is_some();
     ui.floating(float, at, &panel, |ui| {
         for (n, item) in items.iter().enumerate() {
             if row(ui, styles, n as u64, item) {
@@ -63,6 +69,9 @@ pub fn menu(ui: &mut Ui, styles: &Styles, trigger: Id, items: &[Item]) -> Out {
             }
         }
     });
+    if !placed {
+        ui.request_frame();
+    }
     out
 }
 

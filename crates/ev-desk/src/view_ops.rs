@@ -329,14 +329,9 @@ impl Desk {
     }
 
     /// What the reader did in the view menu this frame.
-    pub(crate) fn view_menu_out(&mut self, ui: &mut Ui, out: viewmenu::Out) {
+    pub(crate) fn view_menu_out(&mut self, out: viewmenu::Out) {
         if self.view_menu.is_none() {
             return;
-        }
-        // the menu is placed by where its button was laid out: the first
-        // frame of a menu that was not there knows nothing of it yet
-        if ui.rect(Id::new("view-menu-float")).is_none() {
-            ui.request_frame();
         }
         if out.dismissed {
             self.view_menu = None;
