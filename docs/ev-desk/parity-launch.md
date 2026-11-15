@@ -8,11 +8,11 @@ columns is in [Parity](parity.md). Paths are relative to `crates/`.
 This is the area with the most code in the tree: `ev-desk/src/` holds
 the command parser, the paths, the instance, the records, the shortcuts
 file, the panic log, and the `sessions` and `dump` commands, all tested
-on Linux. The window is not built: `run_window` in `ev-desk/src/app.rs`
-drops the instance and exits 2 with `the window is not built yet`.
+on Linux. The window is built (`ev-desk/src/window.rs`); only `sound-test` and
+`dictation-preview` still exit 2 with `the window is not built yet`.
 Records are in [workspace](parity-workspace.md); shortcuts are in
-[commands](parity-commands.md). The old `ev view` command and the
-packaging scripts still start `ev-view`; nothing starts `ev-desk` yet.
+[commands](parity-commands.md). `ev view` and the packaging scripts start the binary `ev-view`, which
+the crate `ev-desk` builds on this branch.
 
 ## Command line
 
@@ -36,10 +36,10 @@ packaging scripts still start `ev-view`; nothing starts `ev-desk` yet.
 | `sound-test` and `dictation-preview` (macOS only) | [Development: Build and run](../ev-view/development.md#build-and-run) | Missing | unit: `cli.rs` `simple_commands` | None | Parsed only |
 | `perf ...` runs the perf harness, only in builds with the `perf` feature; without it, status 2 | [Development: Build and run](../ev-view/development.md#build-and-run) | Implemented | `ev-desk/tests/cli.rs` `no_perf_cases_without_the_feature` | None | |
 | Any other argument prints the usage line and exits with status 2 | [Development: Build and run](../ev-view/development.md#build-and-run) | Implemented | `ev-desk/tests/cli.rs` `an_unknown_command_prints_usage_and_exits_2` | None | |
-| `ev view` starts the new viewer binary beside `ev`, or the one on `PATH`, and returns at once for a window | [Overview: How the viewer finds the server](../ev-view/README.md#how-the-viewer-finds-the-server) | Missing | None | None | `ev-cli/src/view.rs` still launches `ev-view` |
-| `ev view DIR` creates a session on the local server and opens it; `--resume ID` opens an existing one; `ev view -- NAME` opens a directory named like a command | [Overview: Launch the viewer](../ev-view/README.md#launch-the-viewer) | Missing | None | None | Lives in `ev-cli`; the new viewer only receives `open --local ID` |
+| `ev view` starts the new viewer binary beside `ev`, or the one on `PATH`, and returns at once for a window | [Overview: How the viewer finds the server](../ev-view/README.md#how-the-viewer-finds-the-server) | Implemented | `scripts/desk-smoke.sh` step 2; `ev-cli/tests/executable.rs` | None | The crate `ev-desk` builds `ev-view`, which `ev view` starts beside `ev` |
+| `ev view DIR` creates a session on the local server and opens it; `--resume ID` opens an existing one; `ev view -- NAME` opens a directory named like a command | [Overview: Launch the viewer](../ev-view/README.md#launch-the-viewer) | Implemented | `scripts/desk-smoke.sh` step 4 | None | `ev-cli` creates the session; the viewer receives `open --local ID` (`ev-desk/tests/cli.rs` `every_window_form_is_accepted_with_the_environment_ev_adds`) |
 | `ev view` starts a local server if none answers on `$EV_STATE/ev.sock`; the viewer never starts one | [Overview: How the viewer finds the server](../ev-view/README.md#how-the-viewer-finds-the-server) | Missing | None | None | `ev-cli` behavior, unchanged |
-| If the viewer binary is missing: `cannot start ev-view: ...; install it beside ev, as make install does on macOS only` | [Overview: How the viewer finds the server](../ev-view/README.md#how-the-viewer-finds-the-server) | Missing | None | None | |
+| If the viewer binary is missing: `cannot start ev-view: ...; install it beside ev, as make install does on macOS only` | [Overview: How the viewer finds the server](../ev-view/README.md#how-the-viewer-finds-the-server) | Implemented | `ev-cli/tests/executable.rs` (the `cannot start ev-view` case) | None | `ev-cli` behavior, unchanged |
 | Exit statuses: 0 done or handed off, 1 failed, 2 bad command line or unavailable command, 70 after a panic | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Implemented (`ev-desk/src/app.rs`) | unit: `ev-desk/src/app.rs` `a_bad_command_line_is_status_2` | None | |
 
 ## One instance
@@ -70,22 +70,22 @@ packaging scripts still start `ev-view`; nothing starts `ev-desk` yet.
 | At start a log over 1 MiB is copied to `view.log.1` and emptied in place; it is checked at no other time | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Implemented | unit: `log.rs` `rotate_moves_a_large_log_aside_in_place` | None | A holder of the lock keeps the log |
 | A panic under a window callback shows the alert `ev stopped after an internal error` naming the log and exits with status 70 | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Missing | unit: `log.rs` `the_exit_status_is_ex_software` | None | `exit_after_panic` exists; nothing calls it and no alert exists |
 | A panic in a task on another thread exits 70 with no alert | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Missing | None | None | |
-| The viewer that `ev view` starts appends its stderr to the same log | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Missing | None | None | Needs the `ev view` change |
-| An app opened from Finder takes `PATH` from the login shell (`EV_LOGIN_PATH=1`), cached in `$EV_STATE/login-path`, refreshed in the background | [Overview: PATH in the app](../ev-view/README.md#path-in-the-app) | Missing | `ev-cli/tests/login_path.rs` (old code) | None | `ev-cli` does it for `ev view --exec`; the new bundle must keep that launcher |
-| `EV_LOGIN_PATH=0` turns it off; the `ev-view` wrapper passes the terminal's `PATH` | [Overview: PATH in the app](../ev-view/README.md#path-in-the-app) | Missing | None | None | |
+| The viewer that `ev view` starts appends its stderr to the same log | [Development: Read a panic](../ev-view/development.md#read-a-panic) | Implemented | `ev-cli/src/view.rs` `a_spawned_viewers_stderr_appends_to_the_log` | None | `ev-cli` does it; the viewer writes its panics to the same log |
+| An app opened from Finder takes `PATH` from the login shell (`EV_LOGIN_PATH=1`), cached in `$EV_STATE/login-path`, refreshed in the background | [Overview: PATH in the app](../ev-view/README.md#path-in-the-app) | Implemented | `ev-cli/tests/login_path.rs` | None | `ev-cli` does it for `ev view --exec`; the bundle launcher is `packaging/macos/ev-launch` |
+| `EV_LOGIN_PATH=0` turns it off; the `ev-view` wrapper passes the terminal's `PATH` | [Overview: PATH in the app](../ev-view/README.md#path-in-the-app) | Implemented | `scripts/test-local-app-install.sh` (`test_gui_wrapper`) | None | The wrapper passes `EV_LOGIN_PATH=0` |
 
 ## Packaging and developer tools
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `make install` on macOS builds `ev` and the viewer and installs `~/.cargo/bin/ev`, `~/Applications/ev.app` and an `ev-view` wrapper | [Overview: Install](../ev-view/README.md#install) | Missing | None | None | `make desk` only builds `ev-desk` |
-| `BINDIR`, `APPDIR` and `INSTALL_VIEW=` change what installs where | [Overview: Install](../ev-view/README.md#install) | Missing | None | None | |
-| The bundle declares macOS 13.0 as its minimum | [Overview: Install](../ev-view/README.md#install) | Missing | None | None | `ev-desk` needs macOS 14 (`CADisplayLink`), so the plist must change |
-| The installed app runs `ev view --exec` with the absolute path of the installed `ev` | [Overview: Install](../ev-view/README.md#install) | Missing | None | None | |
-| `make macos-app` writes `dist/ev.app` and `dist/ev-VERSION-macos-ARCH.zip`, signed for local use and not notarized | [Overview: Install](../ev-view/README.md#install) | Missing | None | None | |
-| The `ev-view` wrapper runs `sessions`, `dump` and `perf` directly and opens the app through Launch Services for everything else | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Missing | None | None | |
-| Signing uses the bundle identifier `dev.ev.view` so Accessibility and Microphone grants survive a rebuild; `make signing-setup` creates the local identity | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Missing | None | None | A new identifier would drop the grants of dictation |
-| `make macos-test` checks shell syntax, the plist identity, the launcher and invalid versions | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Missing | None | None | |
+| `make install` on macOS builds `ev` and the viewer and installs `~/.cargo/bin/ev`, `~/Applications/ev.app` and an `ev-view` wrapper | [Overview: Install](../ev-view/README.md#install) | Implemented | `scripts/test-local-app-install.sh`; run by hand with scratch `BINDIR` and `APPDIR` | None | `make view` builds the crate `ev-desk` |
+| `BINDIR`, `APPDIR` and `INSTALL_VIEW=` change what installs where | [Overview: Install](../ev-view/README.md#install) | Implemented | `scripts/test-local-app-install.sh` (`test_cli_only`, `test_literal_appdir`) | None |  |
+| The bundle declares macOS 13.0 as its minimum | [Overview: Install](../ev-view/README.md#install) | Implemented | `packaging/macos/test.sh` `test_plist` | None | Now 14.0; `bundle.sh` accepts binaries targeting up to 14.0 |
+| The installed app runs `ev view --exec` with the absolute path of the installed `ev` | [Overview: Install](../ev-view/README.md#install) | Implemented | `scripts/test-local-app-install.sh` (`test_bundle_launcher`) | None |  |
+| `make macos-app` writes `dist/ev.app` and `dist/ev-VERSION-macos-ARCH.zip`, signed for local use and not notarized | [Overview: Install](../ev-view/README.md#install) | Implemented | `packaging/macos/test.sh` with `EV_TEST_MACOS_APP` | None | `bundle.sh` run by hand with scratch directories; the bundle verifies |
+| The `ev-view` wrapper runs `sessions`, `dump` and `perf` directly and opens the app through Launch Services for everything else | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Implemented | `scripts/test-local-app-install.sh` (`test_foreground_commands`) | None |  |
+| Signing uses the bundle identifier `dev.ev.view` so Accessibility and Microphone grants survive a rebuild; `make signing-setup` creates the local identity | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Implemented | `scripts/test-local-app-install.sh` (`test_signing_identity`) | None |  |
+| `make macos-test` checks shell syntax, the plist identity, the launcher and invalid versions | [Development: Package and sign](../ev-view/development.md#package-and-sign) | Implemented | `make macos-test` | None |  |
 | `make view-check` and `make view-test` run format, clippy and tests on the viewer crates | [Development: Tests](../ev-view/development.md#tests) | Implemented (`Makefile`: `desk-check`, `desk-test`) | None | None | Make targets; not run by this page |
 | `make view-perf` runs every case and compares it to a baseline; `make view-perf-baseline` records one | [Development: Measure](../ev-view/development.md#measure) | Implemented (`Makefile`: `desk-perf`) | `ev-desk/tests/cli.rs` `perf_runs_the_registered_cases_against_a_baseline_path` | None | Baseline is `perf/desk-baseline.json` |
 | A case fails as SLOWER (p95 over 30% and 50 us), OVER BUDGET, or by allocation or instruction counts; a loaded machine downgrades timing failures | [Development: Measure](../ev-view/development.md#measure) | Implemented (`ev-gauge/src/compare.rs`, `load.rs`) | unit: `compare.rs` (inline tests) | None | The MAX rule and the 20 us floor differ in detail |
