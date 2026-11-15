@@ -1,0 +1,151 @@
+{
+ "window": [
+  200,
+  100
+ ],
+ "scale": 2,
+ "nodes": [
+  {
+   "i": 0,
+   "parent": -1,
+   "id": "0000000000000001",
+   "kind": "container",
+   "rect": [
+    0,
+    0,
+    200,
+    100
+   ],
+   "padding": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gap": 0,
+   "dir": "column",
+   "flags": []
+  },
+  {
+   "i": 1,
+   "parent": 0,
+   "id": "0000000000000002",
+   "kind": "container",
+   "rect": [
+    0,
+    0,
+    120,
+    60
+   ],
+   "padding": [
+    8,
+    4,
+    6,
+    4
+   ],
+   "gap": 5,
+   "dir": "column",
+   "flags": [],
+   "name": "card"
+  },
+  {
+   "i": 2,
+   "parent": 1,
+   "id": "0000000000000003",
+   "kind": "container",
+   "rect": [
+    8,
+    4,
+    100,
+    12
+   ],
+   "padding": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gap": 5,
+   "dir": "row",
+   "flags": []
+  },
+  {
+   "i": 3,
+   "parent": 2,
+   "id": "0000000000000004",
+   "kind": "text",
+   "rect": [
+    8,
+    4,
+    40,
+    12
+   ],
+   "padding": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gap": 0,
+   "dir": "column",
+   "flags": [],
+   "text": "Title",
+   "baseline": 14,
+   "size": 10,
+   "line_height": 12,
+   "lines": 1
+  },
+  {
+   "i": 4,
+   "parent": 2,
+   "id": "0000000000000005",
+   "kind": "text",
+   "rect": [
+    53,
+    5,
+    40,
+    12
+   ],
+   "padding": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gap": 0,
+   "dir": "column",
+   "flags": [],
+   "text": "Sub",
+   "baseline": 15,
+   "size": 10,
+   "line_height": 12,
+   "lines": 1
+  },
+  {
+   "i": 5,
+   "parent": 1,
+   "id": "0000000000000006",
+   "kind": "text",
+   "rect": [
+    10,
+    21,
+    50,
+    12
+   ],
+   "padding": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "gap": 0,
+   "dir": "column",
+   "flags": [],
+   "text": "Body",
+   "baseline": 31,
+   "size": 10,
+   "line_height": 12,
+   "lines": 1
+  }
+ ]
+}
