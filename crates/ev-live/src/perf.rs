@@ -22,6 +22,7 @@ mod child;
 mod client;
 mod derive;
 mod notifications;
+mod retire;
 mod stream;
 mod streaming;
 mod summary;
@@ -74,6 +75,7 @@ pub const CASES: &[Case] = &[
     ),
     Case::new("live.child.update", 60, child::child_update),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
+    Case::new("live.hub.retire_burst", 20, retire::retire_burst),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
     Case::new("live.stream.sustained_1k", 20, streaming::sustained_1k),
     Case::new("live.stream.sustained_16k", 20, streaming::sustained_16k),

@@ -188,6 +188,29 @@ impl From<Arc<DirectorySnap>> for Retired {
 struct Garbage {
     items: Mutex<Vec<Retired>>,
     wake: Notify,
+    #[cfg(feature = "probe")]
+    stats: RetireProbe,
+}
+
+/// What retiring did, for tests and the perf case of the overload.
+#[cfg(feature = "probe")]
+#[derive(Default)]
+struct RetireProbe {
+    caller_frees: std::sync::atomic::AtomicU64,
+    runtime_frees: std::sync::atomic::AtomicU64,
+    peak: std::sync::atomic::AtomicUsize,
+}
+
+/// Where retired snapshots were freed, and how many waited at most.
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetireStats {
+    /// Snapshots `retire` freed on its caller's thread.
+    pub caller_frees: u64,
+    /// Snapshots the runtime freed.
+    pub runtime_frees: u64,
+    /// The most snapshots that waited for the runtime at once.
+    pub peak_backlog: usize,
 }
 
 /// How a hub runs.
@@ -335,6 +358,8 @@ impl Hub {
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(GARBAGE)),
                 wake: Notify::new(),
+                #[cfg(feature = "probe")]
+                stats: RetireProbe::default(),
             },
             tasks: TaskTracker::new(),
             cancel: CancellationToken::new(),
@@ -435,6 +460,18 @@ impl Hub {
     /// once per chunk; a test reads this to check it does.
     pub fn chunk_yields(&self) -> u64 {
         self.inner.yields.load(Ordering::Relaxed)
+    }
+
+    /// Where retired snapshots were freed so far.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub fn retire_stats(&self) -> RetireStats {
+        let stats = &self.inner.garbage.stats;
+        RetireStats {
+            caller_frees: stats.caller_frees.load(Ordering::Relaxed),
+            runtime_frees: stats.runtime_frees.load(Ordering::Relaxed),
+            peak_backlog: stats.peak.load(Ordering::Relaxed),
+        }
     }
 
     /// Runtime tasks alive: four of the hub's own (the directory's source
@@ -1120,11 +1157,25 @@ impl Hub {
             let mut items = self.inner.garbage.items.lock();
             if items.len() < GARBAGE {
                 items.push(old);
+                #[cfg(feature = "probe")]
+                self.inner
+                    .garbage
+                    .stats
+                    .peak
+                    .fetch_max(items.len(), Ordering::Relaxed);
                 None
             } else {
                 Some(old)
             }
         };
+        #[cfg(feature = "probe")]
+        if rejected.is_some() {
+            self.inner
+                .garbage
+                .stats
+                .caller_frees
+                .fetch_add(1, Ordering::Relaxed);
+        }
         drop(rejected);
         self.inner.garbage.wake.notify_one();
     }
@@ -1361,6 +1412,12 @@ async fn garbage_task(inner: Arc<Inner>) {
             () = inner.garbage.wake.notified() => {}
         }
         std::mem::swap(&mut *inner.garbage.items.lock(), &mut spare);
+        #[cfg(feature = "probe")]
+        inner
+            .garbage
+            .stats
+            .runtime_frees
+            .fetch_add(spare.len() as u64, Ordering::Relaxed);
         spare.clear();
     }
 }
