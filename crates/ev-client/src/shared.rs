@@ -267,6 +267,42 @@ impl Transport {
         self.post(session, &encode(&Command::Answer(answer))?).await
     }
 
+    /// Removes accepted input a turn has not delivered yet, like
+    /// [`Client::discard`]: input already delivered or discarded succeeds
+    /// and changes nothing, so a cut request is sent again.
+    pub async fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
+        let body = encode(&Command::Discard(command::Discard {
+            input: input.to_owned(),
+        }))?;
+        let mut tries = 0u32;
+        loop {
+            match self.post(session, &body).await {
+                Err(Error::Io(_)) if tries < 2 => tries += 1,
+                result => return result,
+            }
+        }
+    }
+
+    /// Switches the model or the effort from the next turn on, once.
+    pub async fn configure(
+        &self,
+        session: &str,
+        change: &ev_protocol::Change,
+    ) -> Result<(), Error> {
+        let configure = command::Configure {
+            provider: change.provider.clone(),
+            model: change.model.clone(),
+            effort: change.effort.clone(),
+        };
+        self.post(session, &encode(&Command::Configure(configure))?)
+            .await
+    }
+
+    /// `GET /v1/models`: the models and efforts a session may switch to.
+    pub async fn models(&self) -> Result<crate::Models, Error> {
+        self.get_json("/v1/models").await
+    }
+
     /// Stops a turn (empty `turn`: whichever runs), once.
     pub async fn interrupt(&self, session: &str, turn: &str) -> Result<(), Error> {
         self.post(session, &encode(&interrupt(turn))?).await
