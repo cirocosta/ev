@@ -497,6 +497,8 @@ pub struct Fixture {
     pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
     /// Reasons for the next uploads to fail, front first.
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    /// Reasons for the uploads of an image of this name to fail.
+    pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 /// One file request the source received.
@@ -543,6 +545,7 @@ impl Fixture {
             upload_entered: Arc::default(),
             upload_hold: Arc::default(),
             upload_refusals: Arc::default(),
+            upload_refusals_named: Arc::default(),
         }
     }
 }
@@ -632,13 +635,16 @@ impl ev_live::Source for Fixture {
             Arc::clone(&self.upload_hold),
             Arc::clone(&self.upload_refusals),
         );
+        let named = Arc::clone(&self.upload_refusals_named);
         Box::pin(async move {
             entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             progress(image.bytes.len() / 2);
             while hold.load(std::sync::atomic::Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            if let Some(reason) = refusals.lock().expect("refusals").pop_front() {
+            let by_name = named.lock().expect("named").get(&image.name).cloned();
+            if let Some(reason) = by_name.or_else(|| refusals.lock().expect("refusals").pop_front())
+            {
                 return Err(ev_live::UploadError::Failed {
                     name: image.name.into(),
                     reason: reason.into(),
@@ -814,6 +820,7 @@ pub struct Bus {
     pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
     pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
     pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    pub upload_refusals_named: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 impl Bus {
@@ -854,6 +861,14 @@ impl Bus {
             version: version.to_owned(),
             git_head: None,
         }));
+    }
+
+    /// Fails every upload of an image called `name` with `why`.
+    pub fn refuse_upload_of(&self, name: &str, why: &str) {
+        self.upload_refusals_named
+            .lock()
+            .expect("named")
+            .insert(name.to_owned(), why.to_owned());
     }
 
     /// The images the source took, in order: name, content type, length.
@@ -1105,6 +1120,7 @@ impl Rig {
             upload_entered: Arc::clone(&fixture.upload_entered),
             upload_hold: Arc::clone(&fixture.upload_hold),
             upload_refusals: Arc::clone(&fixture.upload_refusals),
+            upload_refusals_named: Arc::clone(&fixture.upload_refusals_named),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         if let Some(dir) = records {

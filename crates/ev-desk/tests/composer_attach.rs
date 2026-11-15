@@ -243,6 +243,9 @@ fn an_image_that_cannot_be_read_fails_with_the_reason_and_retries_from_the_start
 #[test]
 fn the_late_answer_of_a_removed_chip_changes_nothing() {
     let (mut rig, bus) = Rig::with_bus(&calm_session());
+    // the removed image's upload ends in failure: if its answer reached
+    // the chip that took its place, that chip would fail
+    bus.refuse_upload_of("Screenshot 1", "gone");
     bus.hold_uploads(true);
     paste(&mut rig, png(64, 64));
     entered(&mut rig, &bus, 1);
@@ -262,6 +265,7 @@ fn the_late_answer_of_a_removed_chip_changes_nothing() {
     let now = chips(&mut rig);
     assert_eq!(now.len(), 1);
     assert_eq!(now[0].0, "Screenshot 2");
+    assert_eq!(notice(&mut rig), None);
 }
 
 #[test]
