@@ -49,6 +49,10 @@ unsafe impl Send for Data {}
 unsafe impl Sync for Data {}
 
 impl ImageSource for Data {
+    fn size(&self) -> usize {
+        self.0.length()
+    }
+
     fn to_vec(&self) -> Vec<u8> {
         self.0.to_vec()
     }

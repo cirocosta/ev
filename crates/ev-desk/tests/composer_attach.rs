@@ -478,3 +478,19 @@ fn closing_a_tab_releases_the_thumbnails_of_its_chips() {
     rig.pump();
     assert_eq!(rig.images.stats().entries, before, "the thumbnail left");
 }
+
+#[test]
+fn a_pasted_image_past_the_size_cap_fails_with_the_old_words() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let size = usize::try_from(ev_desk::chrome::attach::MAX_FILE).expect("a size") + 1;
+    paste(&mut rig, vec![0; size]);
+    settle_chips(&mut rig, "the image failed", |c| {
+        c.first()
+            .is_some_and(|(_, s)| matches!(s, State::Failed(_)))
+    });
+    assert_eq!(
+        chips(&mut rig)[0].1,
+        State::Failed("This image is too large to send".into())
+    );
+    assert_eq!(bus.uploads().len(), 0);
+}

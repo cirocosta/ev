@@ -12,6 +12,9 @@ use crate::keys::Modifiers;
 /// them: the host keeps the OS's own data object, so the copy happens on
 /// the thread that asks, not on the UI thread that found the image.
 pub trait ImageSource: Send + Sync {
+    /// How many bytes [`ImageSource::to_vec`] would copy, known without
+    /// copying them.
+    fn size(&self) -> usize;
     /// Copies the encoded bytes out.
     fn to_vec(&self) -> Vec<u8>;
 }
@@ -19,6 +22,10 @@ pub trait ImageSource: Send + Sync {
 struct Held(Vec<u8>);
 
 impl ImageSource for Held {
+    fn size(&self) -> usize {
+        self.0.len()
+    }
+
     fn to_vec(&self) -> Vec<u8> {
         self.0.clone()
     }
@@ -39,6 +46,16 @@ impl ClipboardImage {
     /// An image whose bytes are already in memory.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         Self::new(Held(bytes))
+    }
+
+    /// How many bytes [`ClipboardImage::to_vec`] copies.
+    pub fn len(&self) -> usize {
+        self.0.size()
+    }
+
+    /// Whether there are no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.0.size() == 0
     }
 
     /// Copies the encoded bytes out.

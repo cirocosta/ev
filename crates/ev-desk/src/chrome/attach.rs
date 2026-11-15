@@ -542,6 +542,10 @@ mod tests {
     struct Watched(Arc<AtomicBool>);
 
     impl ev_host::ImageSource for Watched {
+        fn size(&self) -> usize {
+            0
+        }
+
         fn to_vec(&self) -> Vec<u8> {
             Vec::new()
         }
