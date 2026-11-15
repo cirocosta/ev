@@ -219,6 +219,11 @@ pub struct Desk {
     pub(crate) side_machines: Vec<Choice>,
     /// The projects the filter menu lists.
     pub(crate) side_projects: Vec<Choice>,
+    /// The generation of the project catalog last given to the menus.
+    pub(crate) projects_taken: u64,
+    /// The project the breadcrumb names, and what it was built for.
+    pub(crate) crumb_project: String,
+    pub(crate) crumb_for: Option<(u64, u64, u64)>,
     /// The icons of the chrome, and what this frame draws of them.
     pub(crate) icons: Icons,
     pub(crate) marks: Vec<Mark>,
@@ -459,6 +464,9 @@ impl Desk {
             dir_taken: 0,
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
+            projects_taken: 0,
+            crumb_project: crate::sidebar::PROJECT.to_owned(),
+            crumb_for: None,
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
             jump_mark: None,
@@ -748,6 +756,8 @@ impl Desk {
         // the new directory counts its generations from the start: one
         // that equals the old world's would never be taken
         self.dir_taken = 0;
+        self.projects_taken = 0;
+        self.crumb_for = None;
         self.hub_rows.sent = None;
         self.header_for = None;
         self.settings_open = false;
@@ -765,6 +775,7 @@ impl Desk {
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
+        self.sync_projects();
         self.notices.take();
         self.notices.build((self.clock)());
         let generation = self.wiring.requests().generation();
@@ -821,6 +832,7 @@ impl Desk {
                 self.header.update(&tab.key, tab.data.snapshot());
             }
         }
+        self.sync_crumb();
         self.see_active();
         self.keep_time(ui);
         self.remember(ui);
@@ -1103,7 +1115,10 @@ impl Desk {
             self.texts.update(&next);
             self.side_machines = machine_choices(&next);
             let names: Vec<Arc<str>> = next.machines.iter().map(|m| Arc::clone(&m.name)).collect();
-            self.notices.follow(self.wiring.hub(), &names);
+            // a machine seen for the first time is asked for its projects
+            for machine in self.notices.follow(self.wiring.hub(), &names) {
+                self.wiring.hub().refresh_projects(&machine);
+            }
             self.sidebar.apply(next, generation, self.wiring.hub());
         }
     }
@@ -1259,6 +1274,7 @@ impl App for Desk {
         }
         let mut frame = self.directory_wants_frame();
         frame |= self.notices.stale();
+        frame |= self.wiring.hub().projects().generation() != self.projects_taken;
         frame |= self.requests_want_frame();
         frame |= self.pictures_changed();
         frame |= self

@@ -107,8 +107,8 @@ impl Desk {
 
     /// The projects the window knows, as `(id, name)`: the project menu
     /// lists them after "Unassigned", and the search matches a session
-    /// by its project's name. The server's catalog is not read yet, so
-    /// nothing calls this outside tests.
+    /// by its project's name. The frame calls it when the hub publishes a
+    /// new catalog (`sync_projects`).
     pub fn set_projects(&mut self, projects: Vec<(String, String)>) {
         let mut names: Vec<(Arc<str>, Arc<str>)> = projects
             .iter()
@@ -122,6 +122,75 @@ impl Desk {
             .collect();
         self.filter_dirty = true;
         self.again = true;
+    }
+
+    /// The project menu's choices: `(id, name)`, "Unassigned" first.
+    pub fn project_choices(&self) -> &[(String, String)] {
+        &self.side_projects
+    }
+
+    /// The name of the project of `key` as the breadcrumb shows it: its
+    /// own association, or the nearest ancestor's (a subagent files under
+    /// its parent's), "Project unavailable" for a project the catalog does
+    /// not list, "Unassigned" for none.
+    fn project_of(&self, key: &SessionKey) -> String {
+        let snap = self.sidebar.snapshot();
+        let mut at = snap.session(key);
+        // a cycle is cut by the directory; the depth bounds the walk
+        for _ in 0..=u32::from(at.map_or(0, |s| s.depth)) {
+            let Some(summary) = at else { break };
+            if let Some(id) = &summary.project {
+                let found = self
+                    .filters
+                    .names
+                    .binary_search_by(|(k, _)| (**k).cmp(&**id))
+                    .ok();
+                return found.map_or_else(
+                    || "Project unavailable".to_owned(),
+                    |n| self.filters.names[n].1.to_string(),
+                );
+            }
+            at = summary.parent.as_ref().and_then(|p| snap.session(p));
+        }
+        crate::sidebar::PROJECT.to_owned()
+    }
+
+    /// The project the breadcrumb names.
+    pub fn crumb_project(&self) -> &str {
+        &self.crumb_project
+    }
+
+    /// Rebuilds the breadcrumb's project when the shown session, the
+    /// directory or the catalog changed.
+    pub(crate) fn sync_crumb(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let print = (tab.serial, self.dir_taken, self.projects_taken);
+        if self.crumb_for == Some(print) {
+            return;
+        }
+        let name = self.project_of(&tab.key);
+        self.crumb_for = Some(print);
+        self.crumb_project = name;
+    }
+
+    /// Gives the menus and the search the project catalog when the data
+    /// plane published a new one.
+    pub(crate) fn sync_projects(&mut self) {
+        let slot = self.wiring.hub().projects();
+        let generation = slot.generation();
+        if generation == self.projects_taken {
+            return;
+        }
+        self.projects_taken = generation;
+        let projects = slot.load();
+        let list = projects
+            .list()
+            .iter()
+            .map(|p| (p.id.to_string(), p.name.to_string()))
+            .collect();
+        self.set_projects(list);
     }
 
     /// Shows the tab at `index`.
