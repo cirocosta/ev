@@ -92,3 +92,27 @@ fn matches_in_an_answer_are_painted_as_a_control() {
     let both = match_rects(Role::Answer, src, &[(19, 28), (43, 52)], Some(1));
     assert_eq!(both, none + 2);
 }
+
+#[test]
+fn two_matches_of_one_line_differ_when_one_is_the_current() {
+    use ev_desk::theme::slots;
+    use ev_draw::color::Paint;
+    use ev_draw::text::{StyleRun, TextStyle};
+    // the helper every row kind marks its text with, tool output included
+    let style = TextStyle {
+        font: ev_draw::text::FontId(0),
+        size: 12.0,
+        line_height: 18.0,
+        paint: Paint::indexed(ev_ui::slot::TEXT),
+        underline: false,
+        strike: false,
+        background: None,
+    };
+    let runs = vec![StyleRun { len: 20, style }];
+    let marked = ev_desk::feed::paint::mark_ranges(runs, 0, &[(2..5, false), (10..13, true)]);
+    let backgrounds: Vec<_> = marked.iter().filter_map(|r| r.style.background).collect();
+    assert_eq!(backgrounds.len(), 2, "{marked:?}");
+    assert_eq!(backgrounds[0], Paint::indexed(slots::MATCH));
+    assert_eq!(backgrounds[1], Paint::indexed(slots::MATCH_CURRENT));
+    assert_ne!(backgrounds[0], backgrounds[1]);
+}
