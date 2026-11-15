@@ -58,7 +58,7 @@ use crate::request::{RequestError, SubmitMode};
 use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
-use crate::summary::{SessionSummary, Summarizer};
+use crate::summary::{CallAt, SessionSummary, Summarizer};
 use crate::tree::{Change, Tree};
 
 mod inline;
@@ -655,6 +655,24 @@ impl Folder {
             .tool_of(&self.transcript, row)
             .ok_or_else(|| RequestError::new("that row is not a call"))?;
         crate::query::shell_transcript(&self.transcript, at)
+    }
+
+    /// The rows of the calls `calls` name (see
+    /// [`Call::at`](crate::summary::Call::at)), each found by its entry
+    /// and item in O(1): the row, or none when the call is shown by
+    /// another row (a poll of a shell process, a question) or the
+    /// session's rows changed since the summary that named it.
+    ///
+    /// # Errors
+    /// When the rows are those of a session being replayed after a reset.
+    pub fn call_rows(&self, calls: &[CallAt]) -> Result<Vec<Option<Row>>, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        Ok(calls
+            .iter()
+            .map(|call| self.index.call_row(&self.rows, call))
+            .collect())
     }
 
     /// The transcript entry of the turn whose head row is `head`.

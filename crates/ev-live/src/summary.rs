@@ -28,7 +28,8 @@ use std::sync::Arc;
 use ev_protocol::{Entry, Item, Time, ToolCallItem, Transcript, Turn};
 use rustc_hash::FxHashMap;
 
-use crate::row::tools;
+use crate::row::{RowId, tool_id, tools, turn_key};
+use crate::tree::Tree;
 
 /// A stretch of a turn spent waiting on the model or running tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,114 @@ pub struct ChildLink {
     pub status: Arc<str>,
 }
 
+impl ChildLink {
+    /// The linked session's key as the directory names it, given the
+    /// machine of the session that started it (a link to a session of
+    /// the same machine names none).
+    pub fn key(&self, own_machine: &Arc<str>) -> crate::SessionKey {
+        crate::SessionKey {
+            machine: if self.machine.is_empty() {
+                Arc::clone(own_machine)
+            } else {
+                Arc::clone(&self.machine)
+            },
+            id: Arc::clone(&self.id),
+        }
+    }
+}
+
+/// One call of a tool, as the details panel lists it. It holds only what
+/// is free to record when the call is folded: no text is made. The call's
+/// line is the `ToolLine::hint` of its row, which a reader asks for
+/// ([`Hub::call_rows`](crate::Hub::call_rows)) when the call is shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    /// The id of the call's row in the feed: where a jump goes.
+    pub row: RowId,
+    /// The call's entry in the transcript and its place in the entry's
+    /// items: where the data plane finds the row without a search.
+    pub entry: u32,
+    pub item: u32,
+    /// The call's result says it failed.
+    pub failed: bool,
+    /// When the call started.
+    pub time: Time,
+    /// The absolute directory the call itself names (`cwd`), if any.
+    pub own: Option<Arc<str>>,
+    /// The absolute directory the latest shell call before this one named
+    /// (`cwd`), carried across turns. The old panel relativized a call's
+    /// path to the first of the session's directory, `own` and `scope`
+    /// that holds it; the row's hint is relative to the session's alone.
+    pub scope: Option<Arc<str>>,
+}
+
+impl Call {
+    /// Where the call's row is, for [`Hub::call_rows`](crate::Hub::call_rows).
+    pub fn at(&self) -> CallAt {
+        CallAt {
+            entry: self.entry,
+            item: self.item,
+            row: self.row,
+        }
+    }
+}
+
+/// Where a call is: its entry and item in the transcript, and its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallAt {
+    pub entry: u32,
+    pub item: u32,
+    pub row: RowId,
+}
+
+/// The calls of one tool in order: those of the finished turns, which a
+/// snapshot shares with the next one, then those of the turns still
+/// running, which are made again with every summary.
+#[derive(Debug, Clone, Default)]
+pub struct ToolCalls {
+    finished: Arc<Tree<Call>>,
+    open: Arc<Vec<Call>>,
+}
+
+impl ToolCalls {
+    /// How many calls.
+    pub fn len(&self) -> usize {
+        self.finished.len() + self.open.len()
+    }
+
+    /// Whether there is none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The `index`th call, in O(log n).
+    pub fn get(&self, index: usize) -> Option<&Call> {
+        match index.checked_sub(self.finished.len()) {
+            None => self.finished.get(index),
+            Some(at) => self.open.get(at),
+        }
+    }
+
+    /// The calls from `from` to the end.
+    pub fn iter_from(&self, from: usize) -> impl Iterator<Item = &Call> {
+        let split = self.finished.len();
+        self.finished
+            .range(from.min(split)..split)
+            .chain(self.open.iter().skip(from.saturating_sub(split)))
+    }
+}
+
+/// Equal calls: the same finished tree, or the same calls in it.
+impl PartialEq for ToolCalls {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |a: &Arc<Tree<Call>>, b: &Arc<Tree<Call>>| {
+            Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().eq(b.iter()))
+        };
+        same(&self.finished, &other.finished)
+            && (Arc::ptr_eq(&self.open, &other.open) || self.open == other.open)
+    }
+}
+
 /// Lines added and removed by a session's file edits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EditTotals {
@@ -162,6 +271,8 @@ pub struct SessionSummary {
     /// Repeated edits of one file all count, as in the old toolbar.
     /// Children's edits are not included.
     pub edits: EditTotals,
+    /// The calls of each tool named in `tools`, in the same order.
+    pub calls: Arc<[(Arc<str>, ToolCalls)]>,
     /// Successful reads of the finished turns, by path lexically relative
     /// to the workspace, shared with the memo.
     reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
@@ -176,12 +287,20 @@ impl PartialEq for SessionSummary {
             && self.files == other.files
             && self.children == other.children
             && self.edits == other.edits
+            && self.calls == other.calls
             && self.reads == other.reads
             && self.running_reads == other.running_reads
     }
 }
 
 impl SessionSummary {
+    /// The calls of the tool `name`, oldest first.
+    pub fn calls_of(&self, name: &str) -> Option<&ToolCalls> {
+        self.calls
+            .iter()
+            .find_map(|(tool, calls)| (**tool == *name).then_some(calls))
+    }
+
     /// The successful reads of the file at `path`, lexical and relative
     /// to the workspace.
     pub fn read(&self, path: &str) -> Option<ReadActivity> {
@@ -220,6 +339,19 @@ struct Acc {
     file_at: FxHashMap<Arc<str>, usize>,
     children: Vec<ChildLink>,
     edits: EditTotals,
+    /// The calls of each tool, shared with the summaries published from
+    /// it until the next call joins them.
+    /// One list for each of `tools`, in its order: the finished turns'
+    /// share their nodes with the summaries, and are all the memo keeps.
+    calls: Vec<Arc<Tree<Call>>>,
+    /// The same for the turns still running, which a summary makes again:
+    /// a plain list, cheaper to fill than a tree.
+    tail: Vec<Vec<Call>>,
+    /// This adds the turns still running: their calls go to `tail`.
+    running: bool,
+    /// The directory the latest shell call named, carried across turns;
+    /// none until one did.
+    scope: Option<Arc<str>>,
 }
 
 /// What is kept of the leading finished turns, which never change.
@@ -300,7 +432,10 @@ impl Summarizer {
     fn summarize(&mut self, t: &Transcript, now: Time) -> SessionSummary {
         let cwd = &t.state.session.cwd;
         let mut busy = Vec::new();
-        let mut open = Acc::default();
+        let mut open = Acc {
+            running: true,
+            ..Acc::default()
+        };
         let mut running_reads = FxHashMap::default();
         let mut items = 0;
         let mut finishing = true;
@@ -328,7 +463,7 @@ impl Summarizer {
                     &mut memo.acc,
                     Arc::make_mut(&mut memo.reads),
                     turn,
-                    number,
+                    (number, at),
                     cwd,
                     now,
                     &mut busy,
@@ -340,13 +475,18 @@ impl Summarizer {
                 memo.cursor = at + 1;
                 continue;
             }
+            if finishing {
+                // the turns still running go on from the scope the
+                // finished ones left
+                open.scope.clone_from(&self.memo.acc.scope);
+            }
             finishing = false;
             items += turn.items.len();
             add(
                 &mut open,
                 &mut running_reads,
                 turn,
-                number,
+                (number, at),
                 cwd,
                 now,
                 &mut busy,
@@ -367,20 +507,9 @@ impl Summarizer {
             }
             files.into()
         };
-        let children = if open.children.is_empty() {
-            Arc::clone(
-                memo.children
-                    .get_or_insert_with(|| memo.acc.children.as_slice().into()),
-            )
-        } else {
-            memo.acc
-                .children
-                .iter()
-                .chain(&open.children)
-                .cloned()
-                .collect()
-        };
+        let children = published_children(memo, &open);
         let tools = ranked(&memo.acc.tools, &open.tools);
+        let calls = published_calls(&tools, &memo.acc, &open);
         let parts = [&memo.acc.line, &open.line];
         let (model_ms, tools_ms) = (
             parts[0].model_ms() + parts[1].model_ms(),
@@ -396,6 +525,7 @@ impl Summarizer {
             files,
             children,
             edits: memo.acc.edits.plus(open.edits).plus(notes),
+            calls,
             reads: Arc::clone(&memo.reads),
             running_reads: Arc::new(running_reads),
         }
@@ -418,6 +548,7 @@ fn reuse(prev: &Arc<SessionSummary>, now: SessionSummary) -> Arc<SessionSummary>
     share(&mut now.tools, &prev.tools);
     share(&mut now.files, &prev.files);
     share(&mut now.children, &prev.children);
+    share(&mut now.calls, &prev.calls);
     if *now.running_reads == *prev.running_reads {
         now.running_reads = Arc::clone(&prev.running_reads);
     }
@@ -544,21 +675,23 @@ fn add(
     acc: &mut Acc,
     reads: &mut FxHashMap<Arc<str>, ReadActivity>,
     turn: &Turn,
-    number: usize,
+    (number, entry): (usize, usize),
     cwd: &str,
     now: Time,
     busy: &mut Vec<(Time, Time)>,
 ) {
+    let key = turn_key(&turn.id, entry);
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
-    for item in &turn.items {
+    for (at, item) in turn.items.iter().enumerate() {
         if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = item {
             acc.edits.take(edit.edit.added, edit.edit.removed);
         }
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
         busy.push((tool.time, finished.min(end)));
-        count(&mut acc.tools, &tool.call.name, 1);
+        let place = count(&mut acc.tools, &tool.call.name, 1);
+        add_call(acc, tool, place, (key, entry, at));
         touch(acc, &tool.call);
         if let Some((added, removed)) = tool_edit(tool) {
             acc.edits.take(added, removed);
@@ -573,6 +706,102 @@ fn add(
         }
     }
     stretches(&mut acc.line, turn.start, end, busy);
+}
+
+/// The subagent links of the memo and of the turns still running.
+fn published_children(memo: &mut Finished, open: &Acc) -> Arc<[ChildLink]> {
+    if open.children.is_empty() {
+        Arc::clone(
+            memo.children
+                .get_or_insert_with(|| memo.acc.children.as_slice().into()),
+        )
+    } else {
+        memo.acc
+            .children
+            .iter()
+            .chain(&open.children)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The calls of each of `tools`: those the memo keeps, shared, and
+/// those of the turns still running.
+fn published_calls(
+    tools: &[(Arc<str>, u32)],
+    memo: &Acc,
+    open: &Acc,
+) -> Arc<[(Arc<str>, ToolCalls)]> {
+    tools
+        .iter()
+        .map(|(name, _)| {
+            let place = |from: &Acc| from.tools.iter().position(|(tool, _)| tool == name);
+            let calls = ToolCalls {
+                finished: place(memo)
+                    .and_then(|at| memo.calls.get(at))
+                    .cloned()
+                    .unwrap_or_default(),
+                open: Arc::new(
+                    place(open)
+                        .and_then(|at| open.tail.get(at))
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+            };
+            (Arc::clone(name), calls)
+        })
+        .collect()
+}
+
+/// Adds the call of `tool`, the `item`th of entry `entry` whose turn has
+/// the key `key`, to `acc`'s list for its tool. A shell call that names an
+/// absolute directory scopes the calls from it on, as the old panel did:
+/// the scope is recorded as it stood, and no text is made.
+fn add_call(
+    acc: &mut Acc,
+    tool: &ToolCallItem,
+    place: usize,
+    (key, entry, item): (u64, usize, usize),
+) {
+    let arg = |name: &str| {
+        tool.call
+            .arguments
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+    };
+    // only the tools whose line holds a path, and the shell, read `cwd`
+    let own = matches!(
+        tool.call.name.as_str(),
+        "shell" | "read_file" | "edit_file" | "write_file" | "grep_files" | "glob_files"
+    )
+    .then(|| arg("cwd").filter(|dir| dir.starts_with('/')))
+    .flatten();
+    if let Some(dir) = own
+        && tool.call.name == "shell"
+        && arg("action").is_none_or(|action| action.is_empty() || action == "run")
+    {
+        acc.scope = Some(dir.into());
+    }
+    let call = Call {
+        row: tool_id(key, &tool.call.id),
+        entry: u32::try_from(entry).unwrap_or(u32::MAX),
+        item: u32::try_from(item).unwrap_or(u32::MAX),
+        failed: tool.result.as_ref().is_some_and(|r| r.failed),
+        time: tool.time,
+        own: own.map(Arc::from),
+        scope: acc.scope.clone(),
+    };
+    if acc.running {
+        if acc.tail.len() <= place {
+            acc.tail.resize_with(place + 1, Vec::new);
+        }
+        acc.tail[place].push(call);
+    } else {
+        if acc.calls.len() <= place {
+            acc.calls.resize_with(place + 1, Default::default);
+        }
+        Arc::make_mut(&mut acc.calls[place]).push(call);
+    }
 }
 
 /// The tools of the memo and of the open turns, most used first.
@@ -615,11 +844,14 @@ fn has_subagent(turn: &Turn) -> bool {
     })
 }
 
-fn count(tools: &mut Vec<(Arc<str>, u32)>, name: &str, by: u32) {
-    match tools.iter_mut().find(|(n, _)| **n == *name) {
-        Some((_, n)) => *n += by,
-        None => tools.push((name.into(), by)),
+/// Counts `by` more calls of the tool `name`; returns its place in `tools`.
+fn count(tools: &mut Vec<(Arc<str>, u32)>, name: &str, by: u32) -> usize {
+    if let Some(at) = tools.iter().position(|(n, _)| **n == *name) {
+        tools[at].1 += by;
+        return at;
     }
+    tools.push((name.into(), by));
+    tools.len() - 1
 }
 
 fn touch(acc: &mut Acc, call: &ev_protocol::ToolCall) {

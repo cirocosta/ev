@@ -36,6 +36,7 @@ use super::layout::{EntryKind, EntryRows, TurnRows, new_row};
 use super::model::{Fold, Row};
 use super::stream::StreamState;
 use super::{Kind, RowId};
+use crate::summary::CallAt;
 use crate::tree::Tree;
 
 /// Touches kept before duplicates are folded away.
@@ -149,6 +150,19 @@ impl EntryIndex {
         None
     }
 
+    /// The row of the call `call` names, by its entry and item: O(log n)
+    /// for the tree's descent, no search. None when the rows there are
+    /// not the call's (it is shown by another row, or the rows moved).
+    pub(crate) fn call_row(&self, rows: &Tree<Row>, call: &CallAt) -> Option<Row> {
+        let entry = self.entries.get(call.entry as usize)?;
+        let item = entry.turn.items.get(call.item as usize)?;
+        // a group's head row may stand before the call's own row
+        let first = entry.start + item.off as usize;
+        [first, first + 1]
+            .into_iter()
+            .find_map(|at| rows.get(at).filter(|row| row.id == call.row).cloned())
+    }
+
     /// One past the last entry's last row.
     pub(super) fn rows_end(&self) -> usize {
         self.entries.last().map_or(0, |e| e.start + e.len)
@@ -157,7 +171,7 @@ impl EntryIndex {
 
 /// The key of a turn's rows: its id and its place, so two turns with the
 /// same (or no) id still differ.
-pub(super) fn turn_key(turn_id: &str, entry: usize) -> u64 {
+pub(crate) fn turn_key(turn_id: &str, entry: usize) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(turn_id.as_bytes());
     hasher.write_usize(entry);
