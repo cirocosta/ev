@@ -104,6 +104,8 @@ pub(crate) struct Core {
     pub latency: LatencyRing,
     /// A frame capture the application asked for this frame, by tag.
     pub capture: Option<u64>,
+    /// Layout guides to paint over the frame, when asked for.
+    pub guides: Option<crate::guides::Guides>,
     /// A window size the application asked for this frame.
     pub resize: Option<(f32, f32)>,
     /// The timing of the frame being built.
@@ -140,6 +142,7 @@ impl Core {
             stats: FrameStats::default(),
             latency: LatencyRing::new(),
             capture: None,
+            guides: None,
             resize: None,
             frame_time: FrameTime::new(Time::default(), Time::default(), 0),
             duplicate_ids: 0,

@@ -431,6 +431,28 @@ impl Ui<'_> {
         self.core.capture = Some(tag);
     }
 
+    /// Paints layout guides over this frame and the ones after, until
+    /// set to `None`: for reading spacing off screenshots. With `None`
+    /// the frame is untouched.
+    pub fn set_guides(&mut self, guides: Option<crate::Guides>) {
+        self.core.guides = guides;
+    }
+
+    /// The frame on screen as JSON (see `Driver::layout_json`); this is
+    /// the one before the frame being declared, which is the one a
+    /// settled screen repeats. Walks the whole table: for a screenshot,
+    /// never for a steady frame.
+    pub fn layout_json(&self) -> String {
+        let mut out = String::new();
+        crate::dump::write(
+            &self.core.prev,
+            &self.core.texts,
+            self.core.input.scale.0,
+            &mut out,
+        );
+        out
+    }
+
     /// The node the pointer is over, as of the events since the last frame.
     pub fn hovered(&self) -> Option<Id> {
         self.core.inter.hover

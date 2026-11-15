@@ -803,6 +803,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 core.table.decl[root].id,
             );
         }
+        if let Some(guides) = core.guides {
+            crate::guides::paint(
+                guides,
+                &core.table,
+                &core.texts,
+                &mut self.frame,
+                self.scale.0,
+            );
+        }
         self.painter.sweep();
         self.stats.nodes = u32::try_from(core.table.len()).unwrap_or(u32::MAX);
         self.stats.texts_shaped = core.texts.shaped;
