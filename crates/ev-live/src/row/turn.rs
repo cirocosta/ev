@@ -225,6 +225,14 @@ impl Deriver<'_> {
             .is_some_and(|j| items::classify(turn, j) != st.items[j].class)
     }
 
+    /// Whether the new item `at` is a later `plan` call: the plan row
+    /// at the turn's first call takes what it records, so that row is
+    /// derived again, and it may only now be a row.
+    fn plan_changes(turn: &Turn, at: usize) -> bool {
+        matches!(&turn.items[at], Item::Tool(t) if t.is_plan())
+            && items::first_plan(turn).is_some_and(|first| first < at)
+    }
+
     /// Derives the new items `range` of a turn after its last item.
     /// Returns whether the turn must be derived again instead.
     fn append_items(
@@ -242,7 +250,7 @@ impl Deriver<'_> {
             cwd: &transcript.state.session.cwd,
         };
         for i in range {
-            if Self::question_changes(st, turn, i) {
+            if Self::question_changes(st, turn, i) || Self::plan_changes(turn, i) {
                 return true;
             }
             let mut cursor = st.call;

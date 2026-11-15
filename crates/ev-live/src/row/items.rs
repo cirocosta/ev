@@ -106,7 +106,7 @@ fn is_plan(item: &Item) -> bool {
     matches!(item, Item::Tool(tool) if tool.is_plan())
 }
 
-fn first_plan(turn: &Turn) -> Option<usize> {
+pub(super) fn first_plan(turn: &Turn) -> Option<usize> {
     turn.items.iter().position(is_plan)
 }
 
@@ -132,9 +132,10 @@ pub fn classify(turn: &Turn, at: usize) -> Class {
         }
         item @ Item::Tool(tool) => {
             if tool.is_plan() {
-                // the plan's row stands in for the first call; later calls
-                // update it and show nothing.
-                if turn.plan().is_none() || first_plan(turn) == Some(at) {
+                // the plan's row stands in for the first call and ends a
+                // run; later calls update it and show nothing. With no
+                // recorded plan a call is no row and does not end a run.
+                if turn.plan().is_some() && first_plan(turn) == Some(at) {
                     Class::Barrier
                 } else {
                     Class::Hidden

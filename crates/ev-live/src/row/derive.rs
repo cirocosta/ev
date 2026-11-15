@@ -31,8 +31,8 @@ use ev_protocol::{Entry, Item, Streamed, Touched, Transcript};
 use rustc_hash::{FxHashSet, FxHasher};
 
 use super::entries;
-use super::items::model_id;
-use super::layout::{EntryKind, EntryRows, NONE, TurnRows, new_row};
+use super::items::{first_plan, model_id};
+use super::layout::{EntryKind, EntryRows, TurnRows, new_row};
 use super::model::{Fold, Row};
 use super::stream::StreamState;
 use super::{Kind, RowId};
@@ -337,17 +337,15 @@ impl Deriver<'_> {
                 Some(item) => {
                     self.sync_items(touch.entry);
                     self.rebuild_item(touch.entry, item);
-                    // a later plan call updates the plan in place.
-                    let plan_call = matches!(
-                        self.transcript.entries.get(touch.entry),
-                        Some(Entry::Turn(turn))
-                            if matches!(turn.items.get(item), Some(Item::Tool(t)) if t.is_plan())
-                    );
-                    if plan_call {
-                        let plan = self.index.entries[touch.entry].turn.plan;
-                        if plan != NONE && plan as usize != item {
-                            self.rebuild_item(touch.entry, plan as usize);
-                        }
+                    // a plan call updates the plan row at the turn's first
+                    // plan call, which also takes the row when this call
+                    // is the one that records the plan.
+                    if let Some(Entry::Turn(turn)) = self.transcript.entries.get(touch.entry)
+                        && matches!(turn.items.get(item), Some(Item::Tool(t)) if t.is_plan())
+                        && let Some(first) = first_plan(turn)
+                        && first != item
+                    {
+                        self.rebuild_item(touch.entry, first);
                     }
                 }
             }
