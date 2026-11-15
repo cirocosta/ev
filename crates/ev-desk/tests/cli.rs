@@ -161,11 +161,10 @@ fn a_second_launch_hands_its_request_to_the_owner_and_exits_0() {
     }
 }
 
+// without the feature no case is registered; with it the next test runs
+#[cfg(not(feature = "perf"))]
 #[test]
 fn no_perf_cases_without_the_feature() {
-    if cfg!(feature = "perf") {
-        return;
-    }
     let scratch = Scratch::new();
     let output = scratch.run(&["perf"]);
     assert_eq!(output.status.code(), Some(2));

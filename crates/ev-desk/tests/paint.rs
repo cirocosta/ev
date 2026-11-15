@@ -460,6 +460,7 @@ fn a_table_aligns_its_columns_whatever_the_cells_hold() {
         .iter()
         .map(|(_, p)| p.chunk.texts()[1].origin.x)
         .collect();
+    assert!(seconds.len() >= 3, "a header and two rows: {seconds:?}");
     assert!(
         seconds.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01),
         "{seconds:?}"

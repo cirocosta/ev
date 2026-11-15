@@ -92,11 +92,14 @@ fn the_defaults_are_the_documented_table() {
 #[test]
 fn every_default_key_finds_its_command() {
     let keymap = Keymap::defaults();
+    let mut checked = 0;
     for binding in keymap.bindings() {
         let Some(chord) = binding.chord else { continue };
         let found = keymap.lookup(&press(&chord.canonical()), ALL);
         assert_eq!(found.map(|e| e.id), Some(binding.entry.id), "{chord}");
+        checked += 1;
     }
+    assert!(checked > 10, "only {checked} default keys were checked");
 }
 
 #[test]
@@ -329,13 +332,9 @@ fn a_hand_written_file_is_normalized_and_checked() {
         Some(chord("cmd-shift-p"))
     );
     // no file and an empty object are the defaults.
-    assert!(
-        Keymap::decode(None)
-            .unwrap()
-            .bindings()
-            .iter()
-            .all(|b| !b.modified())
-    );
+    let defaults = Keymap::decode(None).unwrap();
+    assert_ne!(defaults.bindings().len(), 0, "the defaults have bindings");
+    assert!(defaults.bindings().iter().all(|b| !b.modified()));
     assert!(loaded("{}").is_ok());
     // the retired id is dropped, not an error.
     assert!(loaded(r#"{"app.expand_children": "cmd-y"}"#).is_ok());

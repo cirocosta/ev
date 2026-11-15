@@ -36,6 +36,7 @@ fn journals() -> Vec<PathBuf> {
 
 #[test]
 fn dump_matches_the_golden_files() {
+    assert_ne!(journals().len(), 0, "the fixtures directory has journals");
     let bless = std::env::var_os("EV_DESK_BLESS").is_some();
     let mut expected_files = BTreeSet::new();
     let mut wrong = Vec::new();
@@ -95,6 +96,7 @@ fn dump_matches_the_golden_files() {
 
 #[test]
 fn every_fixture_dumps_deterministically() {
+    assert_ne!(journals().len(), 0, "the fixtures directory has journals");
     for journal in journals() {
         let first = ev_desk::dump::file(&journal, true).expect("dump");
         let second = ev_desk::dump::file(&journal, true).expect("dump");
