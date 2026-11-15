@@ -55,6 +55,9 @@ pub(crate) struct Clipboard {
     pub text: Option<String>,
     /// Text a widget asked to put on the clipboard.
     pub pending: Option<String>,
+    /// The clipboard's image, read for a paste shortcut that found no text:
+    /// kept for the frame that handles that shortcut and no longer.
+    pub image: Option<Vec<u8>>,
 }
 
 pub(crate) struct Core {

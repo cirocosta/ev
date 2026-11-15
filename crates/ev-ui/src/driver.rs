@@ -642,6 +642,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 // that will handle it in the build
                 if crate::text_field::is_paste(k) {
                     core.clipboard.text = host.clipboard_text();
+                    // a copied image has no text: it goes to whoever asks
+                    // for it in the frame (`Ui::take_pasted_image`)
+                    core.clipboard.image = match core.clipboard.text {
+                        Some(_) => None,
+                        None => host.clipboard_image(),
+                    };
                 }
                 let routed = core.inter.key(&core.prev, &mut core.input, k);
                 match routed {
@@ -855,6 +861,9 @@ impl<A: App, P: Presenter> Driver<A, P> {
         if let Some(text) = core.clipboard.pending.take() {
             host.set_clipboard_text(&text);
         }
+        // the paste that read an image was handled in this frame or by
+        // no one
+        core.clipboard.image = None;
         let hover = core.inter.hover;
         let cursor = override_cursor.unwrap_or_else(|| self.cursor_for(hover));
         self.set_cursor(host, cursor);
