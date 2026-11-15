@@ -23,7 +23,7 @@ use ev_live::{Command as Cmd, Config, DirectorySnap, Firehose, Hub, Requests, Se
 use ev_ui::surface::Anchor;
 use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
-use crate::chrome::titlebar::{TabAction, tab_width, title_room};
+use crate::chrome::titlebar::TabAction;
 use crate::cli::Launch;
 use crate::feed::FeedTab;
 use crate::instance::Owner;
@@ -77,9 +77,6 @@ pub struct Setup {
     pub launch: Launch,
     /// Sessions to open at start, besides the restored tabs.
     pub open: Vec<SessionKey>,
-    /// End the process on a quit that the host cannot take (see
-    /// `Desk::command`).
-    pub exit_on_quit: bool,
 }
 
 impl Setup {
@@ -98,7 +95,6 @@ impl Setup {
             firehose: None,
             launch: Launch::Activate,
             open: Vec::new(),
-            exit_on_quit: false,
         }
     }
 }
@@ -160,7 +156,6 @@ pub struct Desk {
     pub(crate) forced: Option<bool>,
     pub(crate) switch_to: Option<bool>,
     pub(crate) keys: Keys,
-    pub(crate) menus_set: bool,
     pub(crate) persist: Option<Persist>,
     pub(crate) restored: Restored,
     pub(crate) owner: Option<Owner>,
@@ -184,9 +179,10 @@ pub struct Desk {
     pub(crate) measuring: bool,
     pub(crate) script: Option<Box<dyn Script>>,
     pub(crate) sink: Option<Sink>,
-    pub(crate) exit_on_quit: bool,
     pub(crate) quit_requested: bool,
-    pub(crate) activations: u32,
+    /// A second launch or a reopen asked to bring the window forward and
+    /// the host has not been reached yet (see `Desk::reach_host`).
+    pub(crate) activate: bool,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
     /// What opens a link: the system's opener, or a test's recorder.
@@ -241,7 +237,6 @@ impl Desk {
             firehose,
             launch,
             open,
-            exit_on_quit,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -269,7 +264,6 @@ impl Desk {
             forced: forced_dark,
             switch_to: None,
             keys,
-            menus_set: false,
             persist,
             restored,
             owner,
@@ -293,19 +287,18 @@ impl Desk {
             measuring: trace,
             script: None,
             sink: None,
-            exit_on_quit,
             quit_requested: false,
-            activations: 0,
+            activate: false,
             again: false,
             opener: Box::new(open_url),
             focus_feed: false,
         };
-        desk.start(launch, &open);
+        desk.restore(launch, &open);
         desk
     }
 
     /// Restores the tabs, opens what the command line named.
-    fn start(&mut self, launch: Launch, open: &[SessionKey]) {
+    fn restore(&mut self, launch: Launch, open: &[SessionKey]) {
         let tabs = self.restored.tabs.clone();
         for key in tabs.iter().chain(open) {
             self.open_tab(key);
@@ -419,9 +412,9 @@ impl Desk {
         self.quit_requested
     }
 
-    /// How many times a second launch asked to bring the window forward.
-    pub fn activations(&self) -> u32 {
-        self.activations
+    /// A request to bring the window forward is waiting for the host.
+    pub fn activation_pending(&self) -> bool {
+        self.activate
     }
 
     /// The session of the active tab.
@@ -494,17 +487,12 @@ impl Desk {
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             if shown == Some(at) {
-                tab.data.sync(hub);
+                tab.data.sync(hub, ui);
             } else {
                 tab.data.glance(hub);
             }
         }
         self.sync_watches();
-        let width = tab_width(self.tab_area(ui), self.tabs.len());
-        let (cx, style) = (&self.cx, ui.theme().caption);
-        for tab in self.tabs.iter_mut() {
-            tab.data.refresh_label(cx, style, title_room(width));
-        }
         if let Some(tab) = self.tabs.active_tab() {
             let print = (tab.serial, tab.data.seen());
             if self.header_for != Some(print) {
@@ -617,10 +605,13 @@ impl Desk {
         self.actions.clear();
     }
 
-    fn ensure_menus(&mut self, cx: &mut EventCx) {
-        if !self.menus_set {
-            self.menus_set = true;
-            cx.host().set_menus(&self.keys.menus());
+    /// Does what needs the host and could not be done where it was
+    /// asked: `App::build` and `App::wake` have no host in reach, so a
+    /// second launch only raises `activate`, and the next call that has
+    /// one (an event, a command) brings the window forward.
+    fn reach_host(&mut self, cx: &mut EventCx) {
+        if std::mem::take(&mut self.activate) {
+            cx.host().activate();
         }
     }
 
@@ -704,8 +695,12 @@ impl App for Desk {
         frame || self.surfaces_need_frame()
     }
 
+    fn start(&mut self, cx: &mut EventCx) {
+        cx.host().set_menus(&self.keys.menus());
+    }
+
     fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {
-        self.ensure_menus(cx);
+        self.reach_host(cx);
         match event {
             Event::Appearance(appearance) => {
                 let dark = *appearance == ev_host::Appearance::Dark;
@@ -740,20 +735,27 @@ impl App for Desk {
         }
     }
 
-    fn command(&mut self, command: Command) {
+    fn command(&mut self, cx: &mut EventCx, command: Command) {
         match command {
             Command::Menu(id) => {
                 if let Some(action) = Action::from_menu(id) {
                     self.run(action);
+                    if self.quit_requested {
+                        cx.host().quit();
+                    }
                 }
             }
-            // `App::command` has no host to call `quit` on, so a system
-            // quit (Cmd-Q from the application menu, the Dock, a logout)
-            // ends the process here, after the records are written
-            Command::QuitRequested => self.quit(),
-            Command::Reopen => self.bring_forward(),
+            // a system quit (Cmd-Q from the application menu, the Dock, a
+            // logout): the records are written first, then the host is
+            // told yes, which ends the process from inside AppKit
+            Command::QuitRequested => {
+                self.quit();
+                cx.host().quit();
+            }
+            Command::Reopen => cx.host().activate(),
             Command::OpenUrls(_) | Command::Timer(_) => {}
         }
+        self.reach_host(cx);
     }
 
     fn captured(&mut self, tag: u64, capture: &Capture) {

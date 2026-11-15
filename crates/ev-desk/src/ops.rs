@@ -171,9 +171,6 @@ impl Desk {
     pub(crate) fn quit(&mut self) {
         self.shutdown();
         self.quit_requested = true;
-        if self.exit_on_quit {
-            std::process::exit(0);
-        }
     }
 
     /// Writes the records and releases the instance: before the process
@@ -290,13 +287,10 @@ impl Desk {
         }
     }
 
-    /// Brings the window to the front.
-    ///
-    /// The host's public API has no call for it (`ev_host::Window` can
-    /// minimize and go full screen, not activate), so this counts the ask
-    /// and does nothing else. Fill it in when the host grows
-    /// `Window::activate`; it is the one place the application needs it.
+    /// Asks to bring the window to the front. `Host::activate` needs a
+    /// host, which `App::build` does not have, so the call is made by the
+    /// next event or command (`Desk::reach_host`).
     pub(crate) fn bring_forward(&mut self) {
-        self.activations += 1;
+        self.activate = true;
     }
 }

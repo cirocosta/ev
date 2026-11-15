@@ -152,7 +152,6 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
     setup.trace = env.trace.is_some();
     setup.owner = owner;
     setup.launch = launch;
-    setup.exit_on_quit = true;
     setup
 }
 

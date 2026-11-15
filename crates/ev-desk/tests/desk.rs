@@ -11,7 +11,7 @@ use ev_desk::persist::Persist;
 use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_desk::wiring::Mail;
-use ev_host::{Appearance, Command, Host, Key, Modifiers, code};
+use ev_host::{Appearance, Command, Event, Host, Key, Modifiers, code};
 use ev_live::{Fold, Row, RowBody, SessionKey};
 
 /// A tool call that starts closed: one the reader can open.
@@ -242,7 +242,14 @@ fn a_second_launch_activates_opens_and_waits_for_unlisted_sessions() {
     let inbox = rig.desk().inbox().clone();
     inbox.push(Mail::Request(Request::Activate), &waker);
     rig.pump();
-    assert_eq!(rig.desk().activations(), 1);
+    // `App::build` has no host: the window raises itself at the next
+    // event or command, which has one
+    assert!(rig.desk().activation_pending());
+    assert_eq!(rig.script.host().activations(), 0);
+    rig.send(Event::Appearance(Appearance::Dark));
+    rig.pump();
+    assert_eq!(rig.script.host().activations(), 1);
+    assert!(!rig.desk().activation_pending());
     inbox.push(Mail::Request(Request::Settings), &waker);
     rig.pump();
     assert!(rig.desk().settings_open());
@@ -352,4 +359,62 @@ fn traffic_for_slots_that_are_not_on_screen_draws_no_frame() {
         .sum();
     assert!(events > 600, "the follows kept streaming ({events})");
     let _ = waker_fired;
+}
+
+#[test]
+fn reopen_activates_and_the_menus_exist_before_any_input() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    assert!(
+        !rig.script.host().menus.is_empty(),
+        "App::start installed the menus"
+    );
+    assert_eq!(rig.script.host().activations(), 0);
+    rig.script.command(Command::Reopen);
+    rig.pump();
+    assert_eq!(rig.script.host().activations(), 1);
+}
+
+#[test]
+fn a_system_quit_flushes_the_records_and_asks_the_host_to_quit() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (persist, restored) = Persist::open(Records::new(dir.path())).expect("records");
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    rig.desk().set_sidebar_width(333.0);
+    assert!(!rig.script.host().quit_called);
+    rig.script.command(Command::QuitRequested);
+    rig.pump();
+    assert!(rig.script.host().quit_called);
+    assert!(rig.desk().quit_requested());
+    // the layout was written before the host was told yes
+    let layout = std::fs::read_to_string(dir.path().join("view-layout.json")).expect("layout");
+    assert!(layout.contains("333"), "{layout}");
+}
+
+#[test]
+fn a_middle_click_closes_a_tab_and_the_title_is_cut_by_the_toolkit() {
+    let mut rig = Rig::new(calm(), 3);
+    pause(&rig);
+    rig.ready();
+    let titles: Vec<String> = rig
+        .desk()
+        .tabs()
+        .iter()
+        .map(|tab| tab.data.label().to_owned())
+        .collect();
+    assert_eq!(titles.len(), 3);
+    // the label is the whole title, whatever room the bar leaves it
+    assert!(
+        titles.iter().all(|t| !t.ends_with('\u{2026}')),
+        "{titles:?}"
+    );
+    let doomed = key_of(&rig, 1);
+    let at = rig.center_of(&titles[1]).expect("the tab");
+    rig.middle_click(at.x, at.y);
+    assert_eq!(rig.desk().tabs().len(), 2);
+    assert!(rig.desk().tabs().iter().all(|tab| tab.key != doomed));
 }

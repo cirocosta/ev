@@ -152,16 +152,15 @@ impl Header {
                 .fill(ev_draw::color::Paint::indexed(self.dot))
                 .radius(4.0);
             ui.container(Id::new("dot"), &dot, |_| {});
-            // the title may be long: it shrinks and clips
+            // the title may be long: it shrinks and ends with an ellipsis
             let title = Style::row()
                 .size(
                     Sizing::grow_between(0.0, 520.0),
                     Sizing::Fixed(size::HEADER),
                 )
-                .align(Align::Start, Align::Center)
-                .clip();
+                .align(Align::Start, Align::Center);
             ui.container(Id::new("title-box"), &title, |ui| {
-                ui.label(Id::new("title"), &self.title, &heading, false);
+                ui.label_truncated(Id::new("title"), &self.title, &heading);
             });
             ui.label(Id::new("meta"), &self.meta, &caption, false);
             ui.label(Id::new("state"), &self.state, &caption, false);

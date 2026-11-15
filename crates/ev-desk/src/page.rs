@@ -182,8 +182,7 @@ impl Desk {
             ui.clipboard_set(&text);
         }
         if jump && let Some(tab) = self.tabs.active_tab_mut() {
-            tab.data.jump_to_latest();
-            self.again = true;
+            tab.data.jump_to_latest(ui);
         }
         if let Some(click) = click {
             self.feed_click(&click);

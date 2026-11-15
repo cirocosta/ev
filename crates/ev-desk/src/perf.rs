@@ -18,8 +18,7 @@
 // fixture arithmetic on counts far below any precision limit
 #![allow(clippy::cast_precision_loss)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_draw::arena::{Arena, HeapBlocks};
@@ -27,7 +26,7 @@ use ev_draw::atlas::Atlas;
 use ev_draw::render::NullRenderer;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_gauge::{Case, Run};
-use ev_host::{Appearance, Event, Host, Script, Waker, WindowId, WindowOptions};
+use ev_host::{Appearance, Event, Script, WindowId, WindowOptions};
 use ev_live::{Firehose, Params, Status};
 use ev_ui::surface::Pool;
 use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presenter};
@@ -127,7 +126,6 @@ struct World<P: Present> {
     script: Script<Driver<Desk, P>>,
     window: WindowId,
     pool: Arc<Pool>,
-    pending: Arc<AtomicBool>,
     // the firehose stops with the world
     _firehose: Arc<Firehose>,
 }
@@ -146,47 +144,34 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
     if spec.paused {
         firehose.pause_live();
     }
-    let late: Arc<OnceLock<Waker>> = Arc::new(OnceLock::new());
-    let pending = Arc::new(AtomicBool::new(false));
-    let forward = Arc::clone(&late);
-    let waker = Waker::new(
-        Arc::clone(&pending),
-        Arc::new(move || {
-            if let Some(host) = forward.get() {
-                host.wake();
-            }
-        }),
-    );
-    let context = Context {
-        shaper: Arc::clone(&parts.shaper),
-        shapes: Arc::new(ShapeCache::new(ev_draw::text::DEFAULT_CACHE_BYTES)),
-        atlas: parts.atlas.clone(),
-        arena: parts.arena.clone(),
-        pool: Arc::clone(&parts.pool),
-        scale,
-        waker,
-        appearance: Appearance::Dark,
-    };
-    let desk = Desk::new(&context, setup);
-    let theme = desk.theme();
-    let options = WindowOptions {
-        size: (WIDTH, HEIGHT),
-        ..WindowOptions::default()
-    };
-    let driver = Driver::new(
-        desk,
-        presenter,
-        Arc::clone(&parts.shaper),
-        parts.atlas.clone(),
-        parts.arena.clone(),
-        options,
-        theme,
-    );
-    let mut script = Script::new(driver);
+    let mut script = Script::with_waker(|waker| {
+        let context = Context {
+            shaper: Arc::clone(&parts.shaper),
+            shapes: Arc::new(ShapeCache::new(ev_draw::text::DEFAULT_CACHE_BYTES)),
+            atlas: parts.atlas.clone(),
+            arena: parts.arena.clone(),
+            pool: Arc::clone(&parts.pool),
+            scale,
+            waker,
+            appearance: Appearance::Dark,
+        };
+        let desk = Desk::new(&context, setup);
+        let theme = desk.theme();
+        let options = WindowOptions {
+            size: (WIDTH, HEIGHT),
+            ..WindowOptions::default()
+        };
+        Driver::new(
+            desk,
+            presenter,
+            Arc::clone(&parts.shaper),
+            parts.atlas.clone(),
+            parts.arena.clone(),
+            options,
+            theme,
+        )
+    });
     let window = script.windows()[0];
-    let _ = late.set(script.host().waker());
-    pending.store(false, Ordering::SeqCst);
-    script.host().waker().wake();
     script.send(
         window,
         Event::Resized {
@@ -198,7 +183,6 @@ fn build<P: Present>(spec: Spec, parts: &Parts, scale: f32, presenter: P) -> Wor
         script,
         window,
         pool: Arc::clone(&parts.pool),
-        pending,
         _firehose: firehose,
     }
 }
@@ -248,7 +232,6 @@ impl Sums {
 
 impl<P: Present> World<P> {
     fn deliver(&mut self) {
-        self.pending.store(false, Ordering::SeqCst);
         self.script.wake_pending();
         self.pool.run_pending(usize::MAX);
     }
@@ -318,7 +301,6 @@ impl<P: Present> Bench for World<P> {
     }
 
     fn wake(&mut self) -> bool {
-        self.pending.store(false, Ordering::SeqCst);
         self.script.wake_pending()
     }
 }
