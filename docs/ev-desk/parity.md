@@ -9,7 +9,18 @@ exists so that nobody mistakes partial work for parity.
 
 The old behavior is defined by the pages under
 [docs/ev-view](../ev-view/README.md). Each row cites the page and section
-that define it. When a row and the old page disagree, the old page is
+that define it.
+
+## The reference commit
+
+Every "old behavior" in this matrix, and every "old" capture, means the
+viewer and its docs at one commit of `main`, pinned in the one-line file
+`docs/ev-desk/reference` (a full commit hash). A plain file, not a
+section of this page, because `scripts/parity-capture.sh` reads it to
+build the old viewer, and a script should not parse prose. Git history
+keeps that commit, so it is also the rollback. The pin moves only in a
+commit of its own, whose message says what changed in the old viewer
+between the two pins. When a row and the old page disagree, the old page is
 right until the owner agrees to change it; record the change in the
 row's Notes.
 
