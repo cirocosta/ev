@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    Batch, BoxFuture, Command, Config, DirectoryUpdate, Hub, RequestError, SessionKey, Signal,
-    Source, SubmitMode, Wakes,
+    Batch, BoxFuture, Command, Config, DirectoryUpdate, Hub, Outcome, RequestError, SessionKey,
+    Signal, Source, SubmitMode, Wakes,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc::Sender;
@@ -83,6 +83,8 @@ impl Source for Scripted {
             let outcome = if text.starts_with("slow") {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 Ok(())
+            } else if text.contains("failstop") {
+                Err(RequestError::new("the stop was refused"))
             } else if text.starts_with("fail") {
                 Err(RequestError::new("the server refused it"))
             } else if text.starts_with("hang") {
@@ -210,6 +212,119 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
         ]
     );
     assert_eq!(SubmitMode::default(), SubmitMode::Queue);
+    hub.shutdown();
+}
+
+fn stop(turn: &str) -> Command {
+    Command::Interrupt { turn: turn.into() }
+}
+
+#[test]
+fn two_failures_before_the_reader_looks_keep_their_own_outcomes() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    // a submit fails, and a stop fails after it, before anyone reads.
+    let draft = hub.request(&key("a"), submit("fail draft"));
+    let halt = hub.request(&key("a"), stop("failstop"));
+    wait_for("both commands settle", || {
+        let seen = requests.load();
+        seen.pending(&key("a")) == 0 && seen.last_error(&key("a")).map(|f| f.id) == Some(halt)
+    });
+    let seen = requests.load();
+    // the session's last error is the stop's: deciding from it would
+    // take the submit for accepted.
+    assert_eq!(seen.last_error(&key("a")).map(|f| f.id), Some(halt));
+    // each command has its own outcome, with its own error.
+    assert_eq!(
+        seen.outcome(&key("a"), draft),
+        Some(&Outcome::Failed(RequestError::new("the server refused it")))
+    );
+    assert_eq!(
+        seen.outcome(&key("a"), halt),
+        Some(&Outcome::Failed(RequestError::new("the stop was refused")))
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn an_accepted_submit_is_not_held_by_unrelated_pending_commands() {
+    let (hub, log, _) = hub(Scripted::default());
+    let requests = hub.requests();
+    let (_a, _b) = (hub.open(key("a")), hub.open(key("b")));
+    let other = hub.request(&key("b"), submit("hang elsewhere"));
+    let sent = hub.request(&key("a"), submit("fine"));
+    let behind = hub.request(&key("a"), submit("hang behind it"));
+    wait_for("the submit is accepted", || {
+        requests.load().outcome(&key("a"), sent) == Some(&Outcome::Accepted)
+    });
+    let seen = requests.load();
+    // the others still wait, and say so by their own ids.
+    assert_eq!(seen.outcome(&key("b"), other), Some(&Outcome::Pending));
+    assert_eq!(seen.outcome(&key("a"), behind), Some(&Outcome::Pending));
+    assert_eq!((seen.pending(&key("a")), seen.pending(&key("b"))), (1, 1));
+    assert_eq!(started(&log, "a"), ["fine", "hang behind it"]);
+    // an id of another session, or one never sent, has no outcome.
+    assert_eq!(seen.outcome(&key("b"), sent), None);
+    hub.shutdown();
+}
+
+#[test]
+fn an_acknowledged_outcome_goes_and_a_pending_one_stays() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    let failed = hub.request(&key("a"), submit("fail once"));
+    let done = hub.request(&key("a"), submit("fine"));
+    let waiting = hub.request(&key("a"), submit("hang on"));
+    wait_for("the first two settle", || {
+        let seen = requests.load();
+        seen.outcome(&key("a"), done) == Some(&Outcome::Accepted)
+            && matches!(seen.outcome(&key("a"), failed), Some(Outcome::Failed(_)))
+    });
+    for id in [failed, done, waiting] {
+        hub.acknowledge(&key("a"), id);
+    }
+    wait_for("the settled outcomes go", || {
+        let seen = requests.load();
+        seen.outcome(&key("a"), failed).is_none() && seen.outcome(&key("a"), done).is_none()
+    });
+    let seen = requests.load();
+    assert_eq!(seen.outcome(&key("a"), waiting), Some(&Outcome::Pending));
+    // the session's last error is not an outcome, and is left as it was.
+    assert_eq!(seen.last_error(&key("a")).map(|f| f.id), Some(failed));
+    hub.shutdown();
+}
+
+#[test]
+fn the_outcomes_kept_are_bounded_and_the_loss_is_counted() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    let mut last = None;
+    for n in 0..1_000 {
+        last = Some(hub.request(&key("a"), submit(&format!("fine {n}"))));
+    }
+    wait_for("every command settles", || {
+        let seen = requests.load();
+        seen.pending(&key("a")) == 0 && seen.session(&key("a")).is_some_and(|s| s.dropped > 0)
+    });
+    let seen = requests.load();
+    let session = seen.session(&key("a")).expect("the session");
+    assert!(
+        session.outcomes.len() <= ev_live::OUTCOMES,
+        "{}",
+        session.outcomes.len()
+    );
+    // each of the 1,000 is kept or counted as dropped.
+    assert_eq!(session.outcomes.len() as u64 + session.dropped, 1_000);
+    // the newest is kept, and the ids are in order.
+    let last = last.expect("a request");
+    assert!(matches!(
+        session.outcome(last),
+        Some(Outcome::Accepted | Outcome::Failed(_))
+    ));
+    assert!(session.outcomes.windows(2).all(|w| w[0].0 < w[1].0));
     hub.shutdown();
 }
 

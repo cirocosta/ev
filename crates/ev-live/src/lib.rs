@@ -24,7 +24,8 @@ pub use directory::{
 pub use firehose::{Firehose, Params};
 pub use hub::{Config, Hub, Retired};
 pub use request::{
-    Command, RequestError, RequestFailure, RequestId, Requests, SessionRequests, SubmitMode,
+    Command, OUTCOMES, Outcome, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
+    SubmitMode,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{Controller, Folder, SessionSnap, Status, Totals};
