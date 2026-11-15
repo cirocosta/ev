@@ -24,10 +24,11 @@ use ev_draw::geom::{Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::FixedShaper;
 use ev_host::{Cursor, Event, Host, Key, Scroll, ScrollPhase, ScrollUnit, Waker};
+use ev_ui::surface::Anchor;
 use ev_ui::surface::{
     Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface, SurfaceHit,
 };
-use ev_ui::{Id, LINK, Style, SurfaceView, Ui, ViewResponse};
+use ev_ui::{FrameRequest, Id, LINK, Style, SurfaceView, Ui, ViewResponse};
 
 const ROW: f32 = 40.0;
 const VIEW: Id = Id::new("feed");
@@ -539,4 +540,39 @@ fn a_pool_wake_reaches_the_application_which_asks_for_a_frame() {
     }
     assert!(env.rig.app().wakes >= 1, "the application heard the wake");
     assert!(env.rig.wants_frame(), "and said a frame is needed");
+}
+
+#[derive(Default)]
+struct Counting(u32);
+
+impl FrameRequest for Counting {
+    fn request_frame(&mut self) {
+        self.0 += 1;
+    }
+}
+
+#[test]
+fn every_programmatic_move_of_the_view_asks_for_one_frame() {
+    let env = inline_env(1000);
+    let mut view = env.view.borrow_mut();
+    let mut cx = Counting::default();
+    view.jump_to_latest(&mut cx);
+    view.scroll_by(&mut cx, 10.0);
+    view.reveal(&mut cx, 500);
+    view.scroll_to_top(&mut cx);
+    view.scroll_to(&mut cx, Anchor::Tail);
+    assert_eq!(cx.0, 5);
+}
+
+#[test]
+fn a_jump_to_latest_from_a_command_draws_exactly_one_frame() {
+    let mut env = inline_env(1000);
+    assert_eq!(env.scroll(), 0.0);
+    let view = env.view.clone();
+    env.rig.app().on_command = Some(Box::new(move |cx, _| view.borrow_mut().jump_to_latest(cx)));
+    let frames = env.rig.frames();
+    env.rig.script.command(ev_host::Command::Menu(1));
+    settle(&mut env);
+    assert_eq!(env.rig.frames(), frames + 1);
+    assert_eq!(env.scroll(), 1000.0 * ROW - 300.0);
 }
