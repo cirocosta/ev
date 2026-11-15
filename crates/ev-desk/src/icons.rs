@@ -78,9 +78,11 @@ pub enum Icon {
     Pencil,
     /// The composer's Send.
     ArrowUp,
+    /// A plan step not started.
+    Circle,
 }
 
-const SOURCES: [(Icon, &str); 28] = [
+const SOURCES: [(Icon, &str); 29] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -136,6 +138,7 @@ const SOURCES: [(Icon, &str); 28] = [
     (Icon::Copy, include_str!("../assets/icons/copy.svg")),
     (Icon::Pencil, include_str!("../assets/icons/pencil.svg")),
     (Icon::ArrowUp, include_str!("../assets/icons/arrow-up.svg")),
+    (Icon::Circle, include_str!("../assets/icons/circle.svg")),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.

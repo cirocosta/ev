@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use ev_live::{Command, Outcome, RequestId, SessionKey};
+use ev_live::{Command, GoalCommand, Outcome, RequestId, SessionKey};
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::details::{Field, Out};
+use crate::chrome::details::{Field, GoalAct, Out};
 use crate::wiring::Mail;
 
 /// A save that was sent and has not come back.
@@ -32,26 +32,108 @@ impl Desk {
             });
         }
         if let Some((field, text)) = out.save.take() {
-            let (title, description) = match field {
-                Field::Title => (Some(text), None),
-                Field::Description => (None, Some(text)),
+            self.save_field(key, field, text);
+        }
+        if let Some(act) = out.goal.take() {
+            let goal = match act {
+                GoalAct::Pause => GoalCommand::Pause,
+                GoalAct::Resume => GoalCommand::Resume,
+                GoalAct::Clear => GoalCommand::Clear,
             };
-            let request = self.wiring.hub().request(
-                key,
-                Command::SetMeta {
-                    title,
-                    description,
-                    expect_title: None,
-                },
-            );
-            self.details_saves.push(Save {
-                key: key.clone(),
-                request,
-                field,
-            });
-            self.again = true;
+            self.wiring.hub().request(key, Command::Goal(goal));
+        }
+        if std::mem::take(&mut out.instructions) {
+            self.open_instructions(key);
+        }
+        if let Some(child) = out.child.take() {
+            self.open_child(&child.machine, &child.id);
         }
         self.settle_saves();
+    }
+
+    /// Sends the text of an editor: a title or description to the
+    /// server's metadata, a goal's new objective, or a fact for memory.
+    fn save_field(&mut self, key: &SessionKey, field: Field, text: String) {
+        let hub = self.wiring.hub();
+        let command = match field {
+            Field::Title => Command::SetMeta {
+                title: Some(text),
+                description: None,
+                expect_title: None,
+            },
+            Field::Description => Command::SetMeta {
+                title: None,
+                description: Some(text),
+                expect_title: None,
+            },
+            Field::Goal => Command::Goal(GoalCommand::Edit {
+                objective: text,
+                budget: 0,
+            }),
+            Field::Remember => {
+                let draft = ev_live::FactDraft {
+                    level: ev_protocol::LEVEL_SESSION.into(),
+                    scope: key.id.to_string(),
+                    text,
+                    pinned: false,
+                };
+                let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+                let reply = key.clone();
+                hub.add_fact(&key.machine, draft, move |answer| {
+                    let answer = answer.map(drop).map_err(|e| e.to_string());
+                    inbox.push(Mail::Remembered(reply, answer), &waker);
+                });
+                return;
+            }
+        };
+        let request = hub.request(key, command);
+        self.details_saves.push(Save {
+            key: key.clone(),
+            request,
+            field,
+        });
+        self.again = true;
+    }
+
+    /// The store's answer to a fact the reader asked to remember.
+    pub(crate) fn remembered(&mut self, key: &SessionKey, answer: Result<(), String>) {
+        let edit = self
+            .details
+            .get_mut(key)
+            .and_then(|d| d.edit.as_mut())
+            .filter(|e| e.field == Field::Remember);
+        match (answer, edit) {
+            (Ok(()), Some(_)) => {
+                if let Some(d) = self.details.get_mut(key) {
+                    d.edit = None;
+                }
+                self.notify("Remembered for this session".to_owned());
+            }
+            (Ok(()), None) => self.notify("Remembered for this session".to_owned()),
+            (Err(why), Some(edit)) => {
+                edit.saving = false;
+                edit.error = Some(format!("Could not remember: {why}"));
+            }
+            (Err(why), None) => self.notify(format!("Could not remember: {why}")),
+        }
+        self.again = true;
+    }
+
+    /// Opens the prompt inspector on the sources of the session's first
+    /// turn, as the old viewer's "Inspect loaded context and prompt".
+    fn open_instructions(&mut self, key: &SessionKey) {
+        let turn = self.tabs.active_tab().and_then(|tab| {
+            tab.data
+                .snapshot()
+                .rows
+                .iter()
+                .find(|r| matches!(&*r.body, ev_live::RowBody::Turn(_)))
+                .map(|r| r.id.0)
+        });
+        match turn {
+            Some(turn) => self.open_prompt(key, turn),
+            None => self.notify("No turn has run yet: no prompt to inspect".to_owned()),
+        }
     }
 
     /// Closes the editor of a save the server accepted, and shows why one
@@ -102,6 +184,19 @@ impl Desk {
             self.inspector_open = true;
         } else {
             self.inspector_overlay = true;
+        }
+        self.again = true;
+    }
+
+    /// Opens the sections of the active session's Details: a
+    /// screenshot's pose.
+    pub fn unfold_details(&mut self, titles: &[&str]) {
+        let Some(key) = self.tabs.active_tab().map(|t| t.key.clone()) else {
+            return;
+        };
+        let details = self.details.entry(key).or_default();
+        for title in titles {
+            details.unfold(title);
         }
         self.again = true;
     }

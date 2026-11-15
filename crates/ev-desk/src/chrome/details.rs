@@ -32,6 +32,18 @@ use crate::theme::{Styles, slots};
 pub enum Field {
     Title,
     Description,
+    /// The objective of the goal.
+    Goal,
+    /// A fact for the session's memory.
+    Remember,
+}
+
+/// A change of the goal the reader chose.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GoalAct {
+    Pause,
+    Resume,
+    Clear,
 }
 
 /// The editor in the panel.
@@ -53,6 +65,12 @@ pub struct Out {
     pub journal: bool,
     /// A field's new text to save (`""` resets it to automatic).
     pub save: Option<(Field, String)>,
+    /// A change of the goal.
+    pub goal: Option<GoalAct>,
+    /// "Inspect loaded context and prompt" was chosen.
+    pub instructions: bool,
+    /// A linked session to open.
+    pub child: Option<SessionKey>,
     /// The first palette mark the tab declared and the node that clips
     /// the marks: icons are drawn outside the toolkit's clipping.
     pub marks: Option<(usize, Id)>,
@@ -63,12 +81,18 @@ pub struct Out {
 pub struct Details {
     pub edit: Option<Edit>,
     texts: Texts,
+    sections: super::sections::State,
     /// The directory listing's `cwd` of the session, and the listing it
     /// was read from: the snapshot of the session does not carry it.
     listed: (u64, Arc<str>),
 }
 
 impl Details {
+    /// Opens the section titled `title`.
+    pub fn unfold(&mut self, title: &str) {
+        self.sections.unfold(title);
+    }
+
     /// Reads the session's directory from the listing `dir` when that is
     /// a newer one than the last read.
     pub fn list(&mut self, dir: &ev_live::DirectorySnap, key: &SessionKey) {
@@ -121,7 +145,7 @@ struct Texts {
     companion: Vec<String>,
 }
 
-fn address<T: ?Sized>(arc: &Arc<T>) -> usize {
+pub(super) fn address<T: ?Sized>(arc: &Arc<T>) -> usize {
     Arc::as_ptr(arc).cast::<()>() as usize
 }
 
@@ -309,15 +333,21 @@ fn companion_lines(figure: &ev_protocol::CompanionUsage, out: &mut Vec<String>) 
 }
 
 /// The text styles of the tab, from the window's.
-struct Look {
+pub(super) struct Look {
     /// 13 points, the full ink.
-    text: TextStyle,
+    pub(super) text: TextStyle,
     /// 13 points, muted.
-    muted: TextStyle,
+    pub(super) muted: TextStyle,
     /// 13 points, medium.
-    medium: TextStyle,
+    pub(super) medium: TextStyle,
     /// 12 points, faint: the old `note`.
-    note: TextStyle,
+    pub(super) note: TextStyle,
+    /// 12 points, muted.
+    pub(super) small: TextStyle,
+    /// 12 points, medium, muted: a section's title.
+    pub(super) head: TextStyle,
+    /// 13 points, faint.
+    pub(super) faint13: TextStyle,
 }
 
 impl Look {
@@ -331,11 +361,14 @@ impl Look {
                 ..text
             },
             note: styles.faint,
+            small: styles.small,
+            head: styles.turn_title,
+            faint13: ink(&text, slots::FAINT),
         }
     }
 }
 
-fn ink(style: &TextStyle, slot: u8) -> TextStyle {
+pub(super) fn ink(style: &TextStyle, slot: u8) -> TextStyle {
     TextStyle {
         paint: Paint::indexed(slot),
         ..*style
@@ -343,7 +376,7 @@ fn ink(style: &TextStyle, slot: u8) -> TextStyle {
 }
 
 /// An icon in a square of its own size, noted for the paint.
-fn glyph(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, icon: Icon, size: f32, ink: u8) {
+pub(super) fn glyph(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, icon: Icon, size: f32, ink: u8) {
     let at = ui.scoped(id);
     marks.push(Mark {
         id: at,
@@ -406,6 +439,17 @@ pub fn show(
             .gap(20.0);
         ui.container(Id::new("body"), &body, |ui| {
             overview(ui, &look, marks, details, snap, cx, &mut out);
+            let cwd = (details.texts.cwd.as_str(), address(&details.listed.1));
+            super::sections::show(
+                ui,
+                &look,
+                marks,
+                &mut details.sections,
+                &mut details.edit,
+                snap,
+                cwd,
+                &mut out,
+            );
         });
     });
     out.marks = Some((first, viewport));
@@ -447,7 +491,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
         .as_ref()
         .is_some_and(|edit| edit.field == Field::Title);
     if editing {
-        edit_box(ui, look, details, "Name this session", out);
+        edit_box(ui, look, &mut details.edit, "Name this session", out);
         return;
     }
     let outer = Style::row()
@@ -466,15 +510,7 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
             })
             .clicked();
         if clicked {
-            let mut state = TextFieldState::new();
-            state.set_text(title);
-            details.edit = Some(Edit {
-                field: Field::Title,
-                state,
-                saving: false,
-                error: None,
-                focus: true,
-            });
+            start_edit(&mut details.edit, Field::Title, title);
         }
     });
     let inset = Style::row()
@@ -487,17 +523,26 @@ fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, ou
             snap.facts.title_edited,
             "Automatic",
             Field::Title,
+            8.0,
             out,
         );
     });
 }
 
 /// "Automatic", or "Edited · Reset to auto".
-fn origin(ui: &mut Ui, look: &Look, edited: bool, auto: &str, field: Field, out: &mut Out) {
-    let pad = Style::row()
+pub(super) fn origin(
+    ui: &mut Ui,
+    look: &Look,
+    edited: bool,
+    auto: &str,
+    field: Field,
+    pad: f32,
+    out: &mut Out,
+) {
+    let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(8.0, 0.0));
-    ui.container(Id::new("note"), &pad, |ui| {
+        .padding(Edges::xy(pad, 0.0));
+    ui.container(Id::new("note"), &row, |ui| {
         if !edited {
             ui.label(Id::new("auto"), auto, &look.note, false);
             return;
@@ -518,10 +563,29 @@ fn origin(ui: &mut Ui, look: &Look, edited: bool, auto: &str, field: Field, out:
     });
 }
 
+/// Opens the editor of `field` on `text`.
+pub(super) fn start_edit(slot: &mut Option<Edit>, field: Field, text: &str) {
+    let mut state = TextFieldState::new();
+    state.set_text(text);
+    *slot = Some(Edit {
+        field,
+        state,
+        saving: false,
+        error: None,
+        focus: true,
+    });
+}
+
 /// The in-place editor of a field: its box, what Enter and Esc do, and
 /// how a save stands.
-fn edit_box(ui: &mut Ui, look: &Look, details: &mut Details, placeholder: &str, out: &mut Out) {
-    let Some(edit) = details.edit.as_mut() else {
+pub(super) fn edit_box(
+    ui: &mut Ui,
+    look: &Look,
+    slot: &mut Option<Edit>,
+    placeholder: &str,
+    out: &mut Out,
+) {
+    let Some(edit) = slot.as_mut() else {
         return;
     };
     let theme = ui.theme();
@@ -577,7 +641,7 @@ fn edit_box(ui: &mut Ui, look: &Look, details: &mut Details, placeholder: &str, 
             edit.error = None;
             out.save = Some((edit.field, edit.state.text().trim().to_owned()));
         }
-        Some(false) => details.edit = None,
+        Some(false) => *slot = None,
         None => {}
     }
 }

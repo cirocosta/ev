@@ -1,0 +1,995 @@
+//! The collapsible sections of the Details tab, below the session's
+//! facts: Goal, Summary, Plan, Instructions, Memory, Activity, Linked
+//! sessions, Tools, Files and Skills, in the old inspector's order and
+//! with its defaults (Linked sessions, Tools, Files and Skills start
+//! folded). The fold state lives in memory, per session, as the old one.
+//!
+//! Each section's text is formatted when the `Arc`s it reads change
+//! (`facts`, `summary`, `plan`) and kept in [`Rows`].
+
+use std::sync::Arc;
+
+use ev_draw::color::Paint;
+use ev_live::summary::{Activity, Touch};
+use ev_live::{SessionKey, SessionSnap};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
+use rustc_hash::FxHashSet;
+
+use super::details::{
+    Edit, Field, GoalAct, Look, Out, address, edit_box, glyph, ink, start_edit, tilde,
+};
+use crate::icons::{Icon, Mark};
+use crate::theme::slots;
+
+/// The sections that start folded.
+pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
+
+/// The skills one group lists before it counts the rest.
+const SKILLS_SHOWN: usize = 50;
+
+/// The facts of memory listed before "Show more".
+const MEMORY_SHOWN: usize = 40;
+
+/// The fold state of the sections.
+pub struct State {
+    pub closed: FxHashSet<&'static str>,
+    /// All the memory is listed, not the first 40.
+    all_memory: bool,
+    rows: Rows,
+}
+
+impl State {
+    /// Opens the section titled `title`.
+    pub fn unfold(&mut self, title: &str) {
+        self.closed.retain(|t| *t != title);
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            closed: FOLDED.into_iter().collect(),
+            all_memory: false,
+            rows: Rows::default(),
+        }
+    }
+}
+
+struct FileRow {
+    dir: String,
+    name: String,
+    touch: Touch,
+}
+
+struct SkillRow {
+    name: String,
+    description: String,
+    path: String,
+}
+
+struct SkillGroup {
+    label: &'static str,
+    count: String,
+    rows: Vec<SkillRow>,
+    more: String,
+}
+
+struct ChildRow {
+    title: String,
+    detail: String,
+    machine: Arc<str>,
+    id: Arc<str>,
+}
+
+struct MemoryRow {
+    text: String,
+    action: &'static str,
+}
+
+/// What the sections' text was built from.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Key {
+    facts: usize,
+    summary: usize,
+    plan: usize,
+    cwd: usize,
+}
+
+/// The formatted text of the sections.
+#[derive(Default)]
+struct Rows {
+    key: Option<Key>,
+    goal_turn: String,
+    next: String,
+    plan_progress: String,
+    instructions: String,
+    memory_count: String,
+    memory: Vec<MemoryRow>,
+    percent: String,
+    tools_count: String,
+    tools: Vec<(String, String)>,
+    files_count: String,
+    files: Vec<FileRow>,
+    children_count: String,
+    children: Vec<ChildRow>,
+    skills_count: String,
+    skills: Vec<SkillGroup>,
+}
+
+/// `12s`, `0.4s`, `8m 48s`: a duration in the fewest characters.
+pub fn duration(ms: i64) -> String {
+    let ms = ms.max(0);
+    match ms {
+        ..10_000 => format!("{}.{}s", ms / 1000, ms % 1000 / 100),
+        10_000..60_000 => format!("{}s", ms / 1000),
+        _ => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
+/// A path as the panel labels it: relative to the session's directory
+/// (`./x`), or written from `~`.
+pub fn workspace_path(path: &str, cwd: &str) -> String {
+    if !cwd.starts_with('/') || path.is_empty() {
+        return tilde(path);
+    }
+    if !path.starts_with('/') {
+        let kept =
+            matches!(path, "." | "..") || ["./", "../", "~/"].iter().any(|p| path.starts_with(p));
+        return if kept {
+            path.to_string()
+        } else {
+            format!("./{path}")
+        };
+    }
+    match path.strip_prefix(cwd.trim_end_matches('/')) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => match rest.trim_matches('/') {
+            "" => ".".to_string(),
+            rest => format!("./{rest}"),
+        },
+        _ => tilde(path),
+    }
+}
+
+/// The share of `part` in `total`, in whole percent.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)] // a percentage
+fn percent(part: i64, total: i64) -> u32 {
+    (part as f32 / total.max(1) as f32 * 100.0).round() as u32
+}
+
+/// The label of a goal's standing and its ink.
+pub fn stand(status: &str, running: bool) -> (&'static str, u8, bool, bool) {
+    // (word, ink, active, paused)
+    match status {
+        ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING if !running => {
+            ("Jev is checking", slots::FAINT, true, false)
+        }
+        ev_protocol::GOAL_WORKING | ev_protocol::GOAL_AUDITING => {
+            ("Working", slot::ACCENT, true, false)
+        }
+        ev_protocol::GOAL_VERIFIED => ("Verified", slots::RUNNING, false, false),
+        ev_protocol::GOAL_PAUSED => ("Paused", slots::WAITING, false, true),
+        _ => ("Cleared", slots::FAINT, false, false),
+    }
+}
+
+impl Rows {
+    fn update(&mut self, snap: &SessionSnap, cwd: &str, cwd_key: usize) {
+        let key = Key {
+            facts: address(&snap.facts),
+            summary: address(&snap.summary),
+            plan: snap.plan.as_ref().map_or(0, address),
+            cwd: cwd_key,
+        };
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        let facts = &*snap.facts;
+        let summary = &*snap.summary;
+        self.goal_turn.clear();
+        if let Some(goal) = &facts.goal {
+            self.goal_turn = format!("Turn {} of {}", goal.used, goal.budget);
+        }
+        self.next = facts
+            .label
+            .as_ref()
+            .filter(|l| !l.next.is_empty())
+            .map(|l| format!("Next: {}", l.next))
+            .unwrap_or_default();
+        self.plan_progress = snap
+            .plan
+            .as_ref()
+            .map(|p| format!("{}/{}", p.done(), p.steps.len()))
+            .unwrap_or_default();
+        self.instructions = count(facts.instruction_sources as usize);
+        self.memory_count = count(facts.memory.len());
+        self.memory = facts
+            .memory
+            .iter()
+            .map(|m| MemoryRow {
+                text: m.fact.text.clone(),
+                action: match m.action.as_str() {
+                    "add" => "added",
+                    "update" => "updated",
+                    "forget" => "forgot",
+                    _ if m.recalled.is_some() => "recalled",
+                    _ => "",
+                },
+            })
+            .collect();
+        let bar = &summary.bar;
+        let total = bar.model_ms + bar.tools_ms;
+        self.percent = format!(
+            "Model {}% \u{b7} tools {}% \u{b7} {}",
+            percent(bar.model_ms, total),
+            percent(bar.tools_ms, total),
+            duration(total)
+        );
+        self.tools_count = count(summary.tools.len());
+        self.tools = summary
+            .tools
+            .iter()
+            .map(|(name, n)| (tool_label(name), n.to_string()))
+            .collect();
+        self.files_count = count(summary.files.len());
+        self.files = summary
+            .files
+            .iter()
+            .map(|(path, touch)| {
+                let path = workspace_path(path, cwd);
+                let (dir, name) = match path.rsplit_once('/') {
+                    Some((dir, name)) => (format!("{dir}/"), name.to_string()),
+                    None => (String::new(), path.clone()),
+                };
+                FileRow {
+                    dir,
+                    name,
+                    touch: *touch,
+                }
+            })
+            .collect();
+        self.children_count = count(summary.children.len());
+        self.children = summary
+            .children
+            .iter()
+            .map(|c| ChildRow {
+                title: c.id.chars().take(12).collect(),
+                detail: if c.machine.is_empty() {
+                    c.status.to_string()
+                } else {
+                    format!("{} \u{b7} {}", c.machine, c.status)
+                },
+                machine: Arc::clone(&c.machine),
+                id: Arc::clone(&c.id),
+            })
+            .collect();
+        let catalog = &facts.skills;
+        self.skills_count = count(catalog.skills.len());
+        self.skills = skill_groups(&catalog.root, &catalog.skills);
+    }
+}
+
+/// A tool's name as people read it: a remote MCP tool is `TOOL on
+/// SERVER` (the data plane's own helper is not public).
+fn tool_label(name: &str) -> String {
+    match name {
+        "mcp_search" => "MCP search".into(),
+        "mcp_select_tool" => "MCP selection".into(),
+        _ => name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+            .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
+            .map_or_else(
+                || name.to_string(),
+                |(server, tool)| format!("{tool} on {server}"),
+            ),
+    }
+}
+
+/// A count as text; nothing for zero.
+fn count(n: usize) -> String {
+    if n == 0 { String::new() } else { n.to_string() }
+}
+
+/// The catalog as the old inspector groups it: the project's skills
+/// (under the root), then the global ones.
+fn skill_groups(root: &str, skills: &[ev_protocol::Skill]) -> Vec<SkillGroup> {
+    let root = root.trim_end_matches('/');
+    let under =
+        |s: &&ev_protocol::Skill| !root.is_empty() && s.path.starts_with(&format!("{root}/"));
+    let project: Vec<_> = skills.iter().filter(under).collect();
+    let global: Vec<_> = skills.iter().filter(|s| !under(s)).collect();
+    [("Project", project), ("Global", global)]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(label, rows)| SkillGroup {
+            label,
+            count: rows.len().to_string(),
+            more: rows
+                .len()
+                .checked_sub(SKILLS_SHOWN)
+                .filter(|n| *n > 0)
+                .map(|n| format!("{n} more"))
+                .unwrap_or_default(),
+            rows: rows
+                .iter()
+                .take(SKILLS_SHOWN)
+                .map(|s| SkillRow {
+                    name: s.name.clone(),
+                    description: s.description.clone(),
+                    path: s.path.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Declares the sections of the tab.
+#[allow(clippy::too_many_arguments)] // the pieces of one frame
+pub(super) fn show(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    state: &mut State,
+    edit: &mut Option<Edit>,
+    snap: &SessionSnap,
+    cwd: (&str, usize),
+    out: &mut Out,
+) {
+    state.rows.update(snap, cwd.0, cwd.1);
+    let State {
+        closed,
+        all_memory,
+        rows,
+    } = state;
+    let facts = &*snap.facts;
+    let explicit = facts
+        .goal
+        .as_ref()
+        .filter(|g| g.status != ev_protocol::GOAL_CLEARED && !g.objective.trim().is_empty());
+    section(ui, look, marks, closed, "Goal", "", |ui, _| {
+        goal(ui, look, rows, edit, snap, explicit, out);
+    });
+    if let Some(label) = facts
+        .label
+        .as_ref()
+        .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
+    {
+        section(ui, look, marks, closed, "Summary", "", |ui, _| {
+            if !label.summary.is_empty() {
+                ui.label(Id::new("summary"), &label.summary, &look.text, true);
+            }
+            if !rows.next.is_empty() {
+                ui.label(Id::new("next"), &rows.next, &look.note, true);
+            }
+            let fresh = label.through > 0 && facts.source_seq > label.through;
+            let text = if fresh {
+                "Auto-generated \u{b7} New activity since summary"
+            } else {
+                "Auto-generated"
+            };
+            ui.label(Id::new("origin"), text, &look.note, true);
+        });
+    }
+    if let Some(plan) = &snap.plan {
+        section(ui, look, marks, closed, "Plan", "", |ui, marks| {
+            plan_body(ui, look, marks, rows, plan);
+        });
+    }
+    section(
+        ui,
+        look,
+        marks,
+        closed,
+        "Instructions",
+        &rows.instructions,
+        |ui, _| {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(24.0))
+                .radius(6.0)
+                .align(Align::Start, Align::Center);
+            let text = "Inspect loaded context and prompt";
+            ui.container(
+                Id::new("inspect-row"),
+                &Style::row().size(Sizing::GROW, Sizing::FIT),
+                |ui| {
+                    if ui
+                        .clickable(Id::new("inspect"), Role::Button, text, &row, |ui, _| {
+                            ui.label(Id::new("l"), text, &look.muted, false);
+                        })
+                        .clicked()
+                    {
+                        out.instructions = true;
+                    }
+                },
+            );
+        },
+    );
+    section(
+        ui,
+        look,
+        marks,
+        closed,
+        "Memory",
+        &rows.memory_count,
+        |ui, marks| memory(ui, look, marks, rows, all_memory, edit, out),
+    );
+    let State { closed, rows, .. } = state;
+    later(ui, look, marks, closed, rows, snap, out);
+}
+
+/// The sections after Memory: Activity, Linked sessions, Tools, Files
+/// and Skills.
+fn later(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    closed: &mut FxHashSet<&'static str>,
+    rows: &Rows,
+    snap: &SessionSnap,
+    out: &mut Out,
+) {
+    if !snap.summary.bar.segments.is_empty() {
+        section(ui, look, marks, closed, "Activity", "", |ui, _| {
+            activity(ui, look, snap, rows);
+        });
+    }
+    if !rows.children.is_empty() {
+        section(
+            ui,
+            look,
+            marks,
+            closed,
+            "Linked sessions",
+            &rows.children_count,
+            |ui, marks| children(ui, look, marks, rows, out),
+        );
+    }
+    if !rows.tools.is_empty() {
+        section(
+            ui,
+            look,
+            marks,
+            closed,
+            "Tools",
+            &rows.tools_count,
+            |ui, _| tools(ui, look, rows),
+        );
+    }
+    if !rows.files.is_empty() {
+        section(
+            ui,
+            look,
+            marks,
+            closed,
+            "Files",
+            &rows.files_count,
+            |ui, _| files(ui, look, rows),
+        );
+    }
+    if !rows.skills.is_empty() {
+        section(
+            ui,
+            look,
+            marks,
+            closed,
+            "Skills",
+            &rows.skills_count,
+            |ui, _| skills(ui, look, rows, out),
+        );
+    }
+}
+
+/// A section: its header, and its body while it is open.
+fn section(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    closed: &mut FxHashSet<&'static str>,
+    title: &'static str,
+    count: &str,
+    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
+) {
+    let open = !closed.contains(title);
+    let column = Style::column().size(Sizing::GROW, Sizing::FIT);
+    let mut toggled = false;
+    ui.container(Id::new(title), &column, |ui| {
+        let header = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(24.0))
+            .padding(Edges::xy(8.0, 0.0))
+            .radius(6.0)
+            .align(Align::Start, Align::Center);
+        toggled = ui
+            .clickable(Id::new("header"), Role::Button, title, &header, |ui, _| {
+                let head = ink(&look.head, slot::TEXT_DIM);
+                ui.label(Id::new("title"), title, &head, false);
+                if !count.is_empty() {
+                    ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+                    ui.label(Id::new("count"), count, &look.note, false);
+                }
+                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                let chevron = if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                glyph(ui, marks, Id::new("chevron"), chevron, 12.0, slots::FAINT);
+            })
+            .clicked();
+        if open {
+            let inset = Style::column()
+                .size(Sizing::GROW, Sizing::FIT)
+                .padding(Edges {
+                    left: 8.0,
+                    right: 8.0,
+                    top: 6.0,
+                    bottom: 0.0,
+                })
+                .gap(6.0);
+            ui.container(Id::new("body"), &inset, |ui| body(ui, marks));
+        }
+    });
+    if toggled {
+        if open {
+            closed.insert(title);
+        } else {
+            closed.remove(title);
+        }
+    }
+}
+
+/// What the session is for, when it has no goal: its description, or
+/// "Set a goal", which opens the description's editor.
+#[allow(clippy::single_match_else)] // two looks of one row
+fn purpose(ui: &mut Ui, look: &Look, edit: &mut Option<Edit>, snap: &SessionSnap, out: &mut Out) {
+    match snap.description() {
+        Some(text) => {
+            let style = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .padding(Edges::xy(0.0, 2.0))
+                .radius(6.0)
+                .cursor(ev_host::Cursor::IBeam);
+            ui.container(
+                Id::new("desc-row"),
+                &Style::row().size(Sizing::GROW, Sizing::FIT),
+                |ui| {
+                    if ui
+                        .clickable(Id::new("desc"), Role::Button, text.text, &style, |ui, _| {
+                            ui.label(Id::new("t"), text.text, &look.text, true);
+                        })
+                        .clicked()
+                    {
+                        start_edit(edit, Field::Description, text.text);
+                    }
+                },
+            );
+            ui.container(
+                Id::new("origin-row"),
+                &Style::row().size(Sizing::GROW, Sizing::FIT),
+                |ui| {
+                    super::details::origin(
+                        ui,
+                        look,
+                        text.edited,
+                        "Auto-generated",
+                        Field::Description,
+                        0.0,
+                        out,
+                    );
+                },
+            );
+        }
+        None => {
+            let style = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .padding(Edges::xy(0.0, 2.0))
+                .radius(6.0);
+            let faint = ink(&look.text, slots::FAINT);
+            ui.container(
+                Id::new("set-row"),
+                &Style::row().size(Sizing::GROW, Sizing::FIT),
+                |ui| {
+                    if ui
+                        .clickable(
+                            Id::new("set"),
+                            Role::Button,
+                            "Set a goal",
+                            &style,
+                            |ui, _| {
+                                ui.label(Id::new("l"), "Set a goal", &faint, false);
+                            },
+                        )
+                        .clicked()
+                    {
+                        start_edit(edit, Field::Description, "");
+                    }
+                },
+            );
+        }
+    }
+}
+
+/// The goal, or what the session is for.
+#[allow(clippy::too_many_arguments)] // the pieces of one frame
+fn goal(
+    ui: &mut Ui,
+    look: &Look,
+    rows: &Rows,
+    edit: &mut Option<Edit>,
+    snap: &SessionSnap,
+    explicit: Option<&Arc<ev_protocol::Goal>>,
+    out: &mut Out,
+) {
+    let editing = |edit: &Option<Edit>, field| edit.as_ref().is_some_and(|e| e.field == field);
+    let Some(goal) = explicit else {
+        if editing(edit, Field::Description) {
+            edit_box(ui, look, edit, "What is this session for?", out);
+            return;
+        }
+        purpose(ui, look, edit, snap, out);
+        return;
+    };
+    if editing(edit, Field::Goal) {
+        edit_box(ui, look, edit, "What should the session reach?", out);
+        return;
+    }
+    let (word, paint, active, paused) = stand(&goal.status, snap.running);
+    let status = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(8.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("status"), &status, |ui| {
+        ui.label(Id::new("word"), word, &ink(&look.medium, paint), false);
+        ui.label(Id::new("turn"), &rows.goal_turn, &look.note, false);
+    });
+    let controls = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(4.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("controls"), &controls, |ui| {
+        if active || paused {
+            let (label, act) = if paused {
+                ("Resume", GoalAct::Resume)
+            } else {
+                ("Pause", GoalAct::Pause)
+            };
+            if action(ui, look, "act", label) {
+                out.goal = Some(act);
+            }
+            if action(ui, look, "edit", "Edit") {
+                start_edit(edit, Field::Goal, &goal.objective);
+            }
+        }
+        if action(ui, look, "clear", "Clear") {
+            out.goal = Some(GoalAct::Clear);
+        }
+    });
+    ui.label(Id::new("objective"), &goal.objective, &look.text, true);
+}
+
+/// A goal's button: 22 high, 12 points, muted.
+fn action(ui: &mut Ui, look: &Look, id: &'static str, label: &str) -> bool {
+    let style = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(22.0))
+        .padding(Edges::xy(8.0, 0.0))
+        .radius(5.0)
+        .align(Align::Center, Align::Center);
+    ui.clickable(Id::new(id), Role::Button, label, &style, |ui, _| {
+        ui.label(Id::new("l"), label, &look.small, false);
+    })
+    .clicked()
+}
+
+/// The plan: its title and progress, its goal, and its steps.
+fn plan_body(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    rows: &Rows,
+    plan: &ev_protocol::Plan,
+) {
+    let head = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(8.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("plan-title"), &head, |ui| {
+        ui.label_truncating(Id::new("t"), &plan.title, &look.text, Truncate::End);
+        ui.label(Id::new("n"), &rows.plan_progress, &look.note, false);
+    });
+    if !plan.goal.is_empty() {
+        ui.label(Id::new("plan-goal"), &plan.goal, &look.note, true);
+    }
+    for (at, step) in plan.steps.iter().enumerate() {
+        let (icon, mark, text) = match step.status.as_str() {
+            ev_protocol::STEP_DONE => (Icon::CircleCheck, slots::FAINT, look.faint13),
+            ev_protocol::STEP_IN_PROGRESS => (Icon::Loader, slot::ACCENT, look.text),
+            _ => (Icon::Circle, slots::FAINT, look.muted),
+        };
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(0.0, 3.0));
+        ui.container(Id::new("step").with(at as u64), &row, |ui| {
+            let mark_col = Style::row()
+                .size(Sizing::Fixed(21.0), Sizing::Fixed(20.0))
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("m"), &mark_col, |ui| {
+                glyph(ui, marks, Id::new("i"), icon, 13.0, mark);
+            });
+            ui.label(Id::new("t"), &step.text, &text, true);
+        });
+    }
+}
+
+/// The facts the session used, and "Remember something".
+fn memory(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    rows: &Rows,
+    all: &mut bool,
+    edit: &mut Option<Edit>,
+    out: &mut Out,
+) {
+    if rows.memory.is_empty() {
+        ui.label(
+            Id::new("none"),
+            "This session used no memory yet.",
+            &look.note,
+            true,
+        );
+    }
+    let shown = if *all {
+        rows.memory.len()
+    } else {
+        rows.memory.len().min(MEMORY_SHOWN)
+    };
+    for (at, fact) in rows.memory.iter().take(shown).enumerate() {
+        let column = Style::column().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("fact").with(at as u64), &column, |ui| {
+            ui.label(Id::new("t"), &fact.text, &look.text, true);
+            if !fact.action.is_empty() {
+                ui.label(Id::new("a"), fact.action, &look.note, false);
+            }
+        });
+    }
+    if rows.memory.len() > shown {
+        let more = format!("Show {} more", rows.memory.len() - shown);
+        let row = Style::row().padding(Edges::xy(0.0, 2.0));
+        if ui
+            .clickable(Id::new("more"), Role::Button, &more, &row, |ui, _| {
+                ui.label(Id::new("l"), &more, &look.small, false);
+            })
+            .clicked()
+        {
+            *all = true;
+        }
+    }
+    if edit.as_ref().is_some_and(|e| e.field == Field::Remember) {
+        edit_box(ui, look, edit, "What should be remembered?", out);
+        return;
+    }
+    let row = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(22.0))
+        .radius(4.0)
+        .gap(6.0)
+        .align(Align::Start, Align::Center);
+    let label = "Remember something";
+    if ui
+        .clickable(Id::new("remember"), Role::Button, label, &row, |ui, _| {
+            glyph(ui, marks, Id::new("i"), Icon::Plus, 11.0, slots::FAINT);
+            ui.label(Id::new("l"), label, &look.note, false);
+        })
+        .clicked()
+    {
+        start_edit(edit, Field::Remember, "");
+    }
+}
+
+/// The bar of where the time went and its note.
+fn activity(ui: &mut Ui, look: &Look, snap: &SessionSnap, rows: &Rows) {
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            top: 4.0,
+            ..Edges::default()
+        })
+        .gap(6.0);
+    ui.container(Id::new("activity"), &column, |ui| {
+        let bar = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(4.0))
+            .radius(2.0)
+            .clip()
+            .fill(Paint::indexed(slot::HOVER));
+        ui.container(Id::new("bar"), &bar, |ui| {
+            for (at, (kind, share)) in snap.summary.bar.segments.iter().enumerate() {
+                let paint = match kind {
+                    Activity::Model => slots::MODEL,
+                    Activity::Tools => slots::TOOL,
+                };
+                let part = Style::row()
+                    .size(Sizing::grow(*share), Sizing::GROW)
+                    .fill(Paint::indexed(paint));
+                ui.container(Id::new("s").with(at as u64), &part, |_| {});
+            }
+        });
+        ui.label(Id::new("note"), &rows.percent, &look.note, false);
+    });
+}
+
+/// The subagents this session started; a click opens one.
+fn children(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, rows: &Rows, out: &mut Out) {
+    for (at, child) in rows.children.iter().enumerate() {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(24.0))
+            .radius(6.0)
+            .align(Align::Start, Align::Center);
+        let mut clicked = false;
+        ui.container(
+            Id::new("child-row").with(at as u64),
+            &Style::row().size(Sizing::GROW, Sizing::FIT),
+            |ui| {
+                clicked = ui
+                    .clickable(
+                        Id::new("child"),
+                        Role::Button,
+                        &child.title,
+                        &row,
+                        |ui, _| {
+                            glyph(ui, marks, Id::new("i"), Icon::Users, 13.0, slots::FAINT);
+                            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                            ui.label_truncating(
+                                Id::new("t"),
+                                &child.title,
+                                &look.text,
+                                Truncate::End,
+                            );
+                            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                            ui.label(Id::new("d"), &child.detail, &look.note, false);
+                        },
+                    )
+                    .clicked();
+            },
+        );
+        if clicked {
+            out.child = Some(SessionKey {
+                machine: Arc::clone(&child.machine),
+                id: Arc::clone(&child.id),
+            });
+        }
+    }
+}
+
+/// Each tool with how often it ran.
+fn tools(ui: &mut Ui, look: &Look, rows: &Rows) {
+    for (at, (label, n)) in rows.tools.iter().enumerate() {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(24.0))
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("tool").with(at as u64), &row, |ui| {
+            ui.label_truncating(Id::new("t"), label, &look.muted, Truncate::End);
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            ui.label(Id::new("n"), n, &look.faint13, false);
+        });
+    }
+}
+
+/// The files the session touched: where, and what was done.
+fn files(ui: &mut Ui, look: &Look, rows: &Rows) {
+    for (at, file) in rows.files.iter().enumerate() {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("file").with(at as u64), &row, |ui| {
+            if !file.dir.is_empty() {
+                ui.label_truncating(Id::new("d"), &file.dir, &look.faint13, Truncate::Middle);
+            }
+            ui.label_truncating(Id::new("n"), &file.name, &look.text, Truncate::Middle);
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+            let paint = match file.touch {
+                Touch::Read => slots::FAINT,
+                _ => slots::RUNNING,
+            };
+            ui.label(
+                Id::new("t"),
+                file.touch.label(),
+                &ink(&look.note, paint),
+                false,
+            );
+        });
+    }
+}
+
+/// The catalog the agent was offered; a click copies a skill's path.
+fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
+    for (g, group) in rows.skills.iter().enumerate() {
+        let head = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges {
+                top: 4.0,
+                ..Edges::default()
+            })
+            .gap(6.0);
+        ui.container(Id::new("group").with(g as u64), &head, |ui| {
+            ui.label(Id::new("l"), group.label, &look.note, false);
+            ui.label(Id::new("n"), &group.count, &look.note, false);
+        });
+        for (at, skill) in group.rows.iter().enumerate() {
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .radius(6.0)
+                .gap(8.0);
+            let id = Id::new("skill").with((g * 1000 + at) as u64);
+            if ui
+                .clickable(id, Role::Button, &skill.name, &row, |ui, _| {
+                    ui.label(Id::new("n"), &skill.name, &look.muted, false);
+                    if !skill.description.is_empty() {
+                        let faint = ink(&look.text, slots::FAINT);
+                        ui.label_truncating(
+                            Id::new("d"),
+                            &skill.description,
+                            &faint,
+                            Truncate::End,
+                        );
+                    }
+                })
+                .clicked()
+            {
+                out.copy = Some(skill.path.clone());
+            }
+        }
+        if !group.more.is_empty() {
+            ui.label(
+                Id::new("more").with(g as u64),
+                &group.more,
+                &look.note,
+                false,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_take_the_fewest_characters() {
+        assert_eq!(duration(400), "0.4s");
+        assert_eq!(duration(12_000), "12s");
+        assert_eq!(duration(528_000), "8m 48s");
+    }
+
+    #[test]
+    fn paths_are_relative_to_the_session_directory() {
+        assert_eq!(workspace_path("/w/a/b.go", "/w"), "./a/b.go");
+        assert_eq!(workspace_path("/w", "/w"), ".");
+        assert_eq!(workspace_path("a/b.go", "/w"), "./a/b.go");
+        assert_eq!(workspace_path("/wx/a", "/w"), "/wx/a");
+    }
+
+    #[test]
+    fn skills_split_into_project_and_global() {
+        let skill = |path: &str| ev_protocol::Skill {
+            name: "s".into(),
+            description: String::new(),
+            path: path.into(),
+        };
+        let groups = skill_groups("/w", &[skill("/w/.skills/a"), skill("/home/x/b")]);
+        let labels: Vec<_> = groups.iter().map(|g| (g.label, g.rows.len())).collect();
+        assert_eq!(labels, [("Project", 1), ("Global", 1)]);
+    }
+
+    #[test]
+    fn a_goal_stands_by_its_status_and_the_turn() {
+        assert_eq!(stand("working", true).0, "Working");
+        assert_eq!(stand("working", false).0, "Jev is checking");
+        assert_eq!(stand("paused", false).0, "Paused");
+        assert!(stand("working", true).2 && !stand("verified", false).2);
+    }
+}

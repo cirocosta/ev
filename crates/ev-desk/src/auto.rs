@@ -464,6 +464,8 @@ enum Pose {
     EffortMenu,
     /// The right panel's Details tab.
     Details,
+    /// The same with every section open.
+    DetailsOpen,
 }
 
 struct Shot {
@@ -482,7 +484,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 69] = [
+const SHOTS: [Shot; 71] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -597,6 +599,18 @@ const SHOTS: [Shot; 69] = [
     shot("67-details-closed-light", CLOSED, false, Pose::Details),
     shot("68-details-goal-light", DETAILED_GOAL, false, Pose::Details),
     shot("69-details-goal-dark", DETAILED_GOAL, true, Pose::Details),
+    shot(
+        "70-details-open-light",
+        DETAILED_GOAL,
+        false,
+        Pose::DetailsOpen,
+    ),
+    shot(
+        "71-details-open-dark",
+        DETAILED_GOAL,
+        true,
+        Pose::DetailsOpen,
+    ),
 ];
 
 #[derive(Default)]
@@ -915,6 +929,10 @@ impl Auto {
         match pose {
             Pose::Plain | Pose::Waiting => {}
             Pose::Details => desk.show_details(),
+            Pose::DetailsOpen => {
+                desk.show_details();
+                desk.unfold_details(&["Files", "Linked sessions", "Skills"]);
+            }
             Pose::PromptPage => {
                 let turn = desk.feed().and_then(|f| {
                     let key = f.key().clone();
