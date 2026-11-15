@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -43,19 +42,15 @@ fn a_file_is_written_after_the_delay_without_a_flush() {
 fn the_newest_value_per_file_wins() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("r.json");
-    let recorder = Recorder::with_delay(Duration::from_millis(300)).unwrap();
-    let mut seen = BTreeSet::new();
+    // the delay is longer than the test: no write can happen but the one
+    // the flush asks for, so nothing depends on how fast the puts run
+    let recorder = Recorder::with_delay(LONG).unwrap();
     for value in 1..=50 {
         recorder.put(&path, value.to_string().into_bytes()).unwrap();
+        assert!(!path.exists(), "value {value} was written on its own");
     }
-    let until = Instant::now() + Duration::from_millis(700);
-    while Instant::now() < until {
-        if let Ok(bytes) = fs::read(&path) {
-            seen.insert(String::from_utf8(bytes).unwrap());
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(seen, BTreeSet::from(["50".to_owned()]));
+    recorder.flush().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"50");
 }
 
 #[test]
