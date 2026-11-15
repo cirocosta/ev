@@ -677,3 +677,90 @@ fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries
     };
     assert_eq!((id, text.as_str()), (first, "important"));
 }
+
+fn queue_input(id: &str, text: &str, mode: &str) -> String {
+    format!(
+        r#"{{"seq":11,"time":"2026-10-18T11:00:00Z","type":"input","input":{{"id":"{id}","text":"{text}","mode":"{mode}"}}}}"#
+    )
+}
+
+#[test]
+fn queued_inputs_show_as_lines_and_remove_discards_one_and_the_line_stays_until_the_event() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.append(&queue_input("q1", "write the docs", "queue"));
+    rig.settle("the queued line", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().pending.len() == 1)
+    });
+    rig.pump();
+    assert!(rig.center_of("Queued").is_some(), "the label");
+    assert!(rig.center_of("write the docs").is_some(), "the text");
+    rig.click_label("Remove pending input");
+    settle_sent(&mut rig, &bus, 1);
+    assert_eq!(bus.sent(), [Command::Discard { input: "q1".into() }]);
+    // the line stays, its button off, until the server's event arrives
+    rig.settle("the removal shows", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().pending.iter().any(|p| p.removing))
+    });
+    rig.pump();
+    assert!(rig.center_of("write the docs").is_some());
+    assert!(rig.center_of("Removing pending input").is_some());
+    rig.click_label("Removing pending input");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(bus.sent().len(), 1, "a second click asks nothing");
+    bus.append(
+        r#"{"seq":12,"time":"2026-10-18T11:00:01Z","type":"discard","discard":{"input":"q1"}}"#,
+    );
+    rig.settle("the line is gone", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().pending.is_empty())
+    });
+    rig.pump();
+    assert!(rig.center_of("write the docs").is_none());
+}
+
+#[test]
+fn a_message_in_flight_is_a_sending_line_with_no_working_button() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    type_and_send(&mut rig, "slow one");
+    rig.settle("the sending line", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot()
+                .pending
+                .iter()
+                .any(|p| !p.recorded && p.mine && &*p.text == "slow one")
+        })
+    });
+    rig.pump();
+    assert!(rig.center_of("Sending").is_some());
+    assert!(
+        rig.center_of("Input is still sending").is_some(),
+        "its button says why it is off"
+    );
+    rig.click_label("Input is still sending");
+    bus.hold(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(
+        bus.sent()
+            .iter()
+            .all(|c| !matches!(c, Command::Discard { .. })),
+        "nothing discards an input the server has not recorded"
+    );
+}
+
+#[test]
+fn another_clients_control_turns_the_remove_button_off() {
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    bus.append(&queue_input("q1", "theirs", "steer"));
+    rig.settle("the queued line", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().pending.len() == 1)
+    });
+    rig.pump();
+    assert!(
+        rig.center_of("Take control first to remove pending input")
+            .is_some()
+    );
+    rig.click_label("Take control first to remove pending input");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(bus.sent(), [], "a discard never takes control");
+}

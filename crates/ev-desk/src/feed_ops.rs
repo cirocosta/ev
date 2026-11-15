@@ -223,6 +223,23 @@ impl Desk {
         if out.back {
             composer::back(composer);
         }
+        if let Some(input) = &out.discard {
+            let recorded: Vec<&str> = snap
+                .pending
+                .iter()
+                .filter(|p| p.recorded && !p.removing)
+                .map(|p| &*p.id)
+                .collect();
+            if composer.discard(input, &recorded, snap.closed) == composer::Discard::Dispatch {
+                let id = hub.request(
+                    &key,
+                    Cmd::Discard {
+                        input: input.clone(),
+                    },
+                );
+                composer.discard_sent(id, input);
+            }
+        }
         let mut action = out.action.clone();
         if out.escape {
             // Esc stops the turn that runs; with none it returns to the feed
