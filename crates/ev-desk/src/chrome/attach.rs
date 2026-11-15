@@ -21,7 +21,7 @@
 //! attachments of the next message, or why it cannot go yet, in the old
 //! viewer's words.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -30,6 +30,7 @@ use ev_protocol::Attachment;
 use ev_raster::prepare::{self, Prepared};
 
 use crate::feed::paint::fmt;
+use crate::record::workbench::SavedChip;
 
 /// What the box says for a file that is not an image
 /// (`144c5067:crates/ev-view/src/session/attaching.rs:519`).
@@ -52,6 +53,9 @@ pub enum Source {
     /// The clipboard's data object, copied by the worker.
     Pasted(ev_host::ClipboardImage),
     Path(PathBuf),
+    /// Nothing to read again: the image came from a previous run and its
+    /// file is gone, or it was pasted.
+    Lost,
 }
 
 /// How far a chip is.
@@ -165,6 +169,81 @@ impl Attachments {
         });
         self.revision += 1;
         id
+    }
+
+    /// What the record keeps of the chips: a ready one names its
+    /// attachment, the others the file they came from, if any.
+    pub fn saved(&self) -> Vec<SavedChip> {
+        self.chips
+            .iter()
+            .map(|chip| match &chip.state {
+                State::Ready(attachment) => SavedChip {
+                    name: chip.name.clone(),
+                    attachment: Some(attachment.clone()),
+                    path: None,
+                },
+                _ => SavedChip {
+                    name: chip.name.clone(),
+                    attachment: None,
+                    path: match &chip.source {
+                        Source::Path(path) => Some(path.to_string_lossy().into_owned()),
+                        _ => None,
+                    },
+                },
+            })
+            .collect()
+    }
+
+    /// Puts back the chips of the record, after the old viewer
+    /// (`attaching.rs:163`, `restore_interrupted`): a ready image is ready
+    /// again, as the server still holds it; one that did not finish is
+    /// failed. It can try again only when its file `readable`. Returns
+    /// the line for the box naming what did not come back whole.
+    pub fn restore(&mut self, saved: &[SavedChip], readable: impl Fn(&Path) -> bool) -> String {
+        let mut unfinished = Vec::new();
+        let mut gone = false;
+        for item in saved {
+            if let Some(attachment) = &item.attachment {
+                self.stage(&item.name, State::Ready(attachment.clone()), false);
+                continue;
+            }
+            let path = item.path.as_deref().map(PathBuf::from);
+            let (source, why) = match path {
+                Some(path) if readable(&path) => (
+                    Source::Path(path),
+                    "Upload interrupted. Retry it or remove it.",
+                ),
+                Some(_) => {
+                    gone = true;
+                    (
+                        Source::Lost,
+                        "Upload interrupted and its file is gone. Remove this selection and select the file again.",
+                    )
+                }
+                None => {
+                    gone = true;
+                    (
+                        Source::Lost,
+                        "Upload interrupted. Remove this selection and select the file again.",
+                    )
+                }
+            };
+            let id = self.stage(&item.name, State::Failed(why.to_owned()), false);
+            if let Some(chip) = self.chips.iter_mut().find(|c| c.id == id) {
+                chip.source = source;
+            }
+            unfinished.push(item.name.as_str());
+        }
+        if unfinished.is_empty() {
+            return String::new();
+        }
+        // the old viewer's words when nothing can be tried again
+        let tail = if gone {
+            "Select these files again to attach them."
+        } else {
+            "Retry them or remove them."
+        };
+        format!("Uploads interrupted: {}. {tail}", unfinished.join(", "))
     }
 
     /// The ids of chips removed since the last call: their thumbnails
@@ -295,7 +374,7 @@ impl Attachments {
     /// else from the start.
     pub fn retry(&mut self, id: u64) -> Option<Work> {
         let chip = self.chips.iter_mut().find(|c| c.id == id)?;
-        if !matches!(chip.state, State::Failed(_)) {
+        if !matches!(chip.state, State::Failed(_)) || !chip.can_retry() {
             return None;
         }
         let work = if let Some(prepared) = chip.prepared.clone() {
@@ -361,6 +440,11 @@ impl Attachments {
 }
 
 impl Chip {
+    /// Whether trying again has anything to read from.
+    pub fn can_retry(&self) -> bool {
+        !matches!(self.source, Source::Lost)
+    }
+
     fn upload(&mut self, prepared: Arc<Prepared>) -> Work {
         self.ticket = ticket();
         self.state = State::Uploading(0);

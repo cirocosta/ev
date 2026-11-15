@@ -74,6 +74,7 @@ use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
 use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
+use crate::record::workbench::SavedChip;
 use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
 use crate::theme::{Styles, size, slots};
 
@@ -267,6 +268,8 @@ pub struct Composer {
     retry: Option<(String, String)>,
     /// The images above the box.
     pub attach: Attachments,
+    /// The revision of the chips the records last saw.
+    saved_chips: u64,
     /// The thumbnails of the chips in the last frame, for the paint pass.
     pub thumbs: Vec<crate::chrome::chips::Thumb>,
     error: Option<String>,
@@ -354,6 +357,37 @@ impl Composer {
         composer.field.set_text(draft);
         composer.saved = composer.field.revision();
         composer
+    }
+
+    /// A composer holding `draft` and the images that were above the box
+    /// when the viewer last ran.
+    pub fn restored(draft: &str, chips: &[SavedChip]) -> Self {
+        let mut composer = Self::new(draft);
+        composer.restore_chips(chips);
+        composer
+    }
+
+    /// Puts back the images of the record: a ready one as it was, one that
+    /// did not finish as failed, with Retry when its file can still be
+    /// read. `is_file` reads the disk, so this runs when a session opens
+    /// from the records, never in a frame.
+    pub fn restore_chips(&mut self, chips: &[SavedChip]) {
+        if chips.is_empty() {
+            return;
+        }
+        let lost = self.attach.restore(chips, std::path::Path::is_file);
+        self.saved_chips = self.attach.revision();
+        if !lost.is_empty() {
+            self.notice = Some(lost);
+        }
+    }
+
+    /// What the record keeps of the images when they changed since the
+    /// last call.
+    pub fn changed_chips(&mut self) -> Option<Vec<SavedChip>> {
+        let revision = self.attach.revision();
+        (revision != std::mem::replace(&mut self.saved_chips, revision))
+            .then(|| self.attach.saved())
     }
 
     /// Asks for keyboard focus in the next frame.

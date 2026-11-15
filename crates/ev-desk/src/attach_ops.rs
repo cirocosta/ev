@@ -54,6 +54,7 @@ fn make(source: &Source) -> Result<Arc<Prepared>, String> {
         Source::Bytes(bytes) => Arc::clone(bytes),
         // the copy out of the pasteboard's data happens here, on the worker
         Source::Pasted(image) => Arc::new(image.to_vec()),
+        Source::Lost => return Err("There is nothing to read it from".to_owned()),
         Source::Path(path) => {
             let size = std::fs::metadata(path)
                 .map_err(|err| format!("Could not read it: {err}"))?

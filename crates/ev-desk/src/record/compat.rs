@@ -139,3 +139,26 @@ fn the_old_viewer_reads_a_workbench_with_open_files() {
     assert_eq!(old.version, 1);
     assert_eq!(old.content.state.surfaces.len(), 0);
 }
+
+#[test]
+fn the_old_viewer_reads_a_workbench_that_holds_attachments_and_unknown_fields_survive() {
+    use super::workbench::SavedChip;
+    let key = SessionKey("m".into(), "a".into());
+    let mut file = WorkbenchFile::default();
+    let state = file.content.state.sessions.entry(&key);
+    state.attachments = vec![SavedChip {
+        name: "shot.png".into(),
+        attachment: None,
+        path: Some("/tmp/shot.png".into()),
+    }];
+    state.extra.insert("later".into(), serde_json::json!(7));
+    let bytes = file.encode().unwrap();
+    let old: OldRecord = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(old.version, 1);
+    // read again by this version: the chips and the field it does not know
+    // come back
+    let back: WorkbenchFile = serde_json::from_slice(&bytes).unwrap();
+    let state = back.content.state.sessions.get(&key).unwrap();
+    assert_eq!(state.attachments.len(), 1);
+    assert_eq!(state.extra["later"], 7);
+}

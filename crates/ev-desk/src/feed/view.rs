@@ -57,6 +57,8 @@ pub struct Restore {
     pub draft: String,
     /// Compact was on when the folds were chosen.
     pub compact: bool,
+    /// The images that were above the box.
+    pub attachments: Vec<crate::record::workbench::SavedChip>,
 }
 
 /// One session open in a tab.
@@ -203,7 +205,7 @@ impl FeedTab {
             judged: FxHashMap::default(),
             watched: false,
             label: String::new(),
-            composer: Composer::new(&restore.draft),
+            composer: Composer::restored(&restore.draft, &restore.attachments),
             inline_open: std::collections::HashSet::new(),
             placing: restore.anchor.is_none(),
             placed: None,

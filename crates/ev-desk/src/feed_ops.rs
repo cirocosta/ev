@@ -523,6 +523,9 @@ impl Desk {
             if let Some(text) = tab.data.composer.changed_draft() {
                 persist.draft(&tab.key, text);
             }
+            if let Some(chips) = tab.data.composer.changed_chips() {
+                persist.chips(&tab.key, chips);
+            }
         }
     }
 

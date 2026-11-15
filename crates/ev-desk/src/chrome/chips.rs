@@ -138,7 +138,8 @@ pub fn show(
                     &faint
                 };
                 ui.label(Id::new("detail"), &chip.detail, style, false);
-                if bad {
+                // a chip whose file is gone has nothing to try again
+                if bad && chip.can_retry() {
                     ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
                     if button(ui, marks, "retry", "Retry", Icon::RotateCw) {
                         out.retry = Some(chip.id);

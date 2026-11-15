@@ -162,6 +162,22 @@ pub struct Folds {
     pub collapsed: BTreeSet<u64>,
 }
 
+/// An image above the composer's box when the viewer last wrote the
+/// record: what it takes to send it again, never its bytes. A ready one
+/// names the attachment the server holds. One that did not finish names
+/// the file it came from, when there is one: a pasted image has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedChip {
+    pub name: String,
+    /// The attachment of a ready chip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<ev_protocol::Attachment>,
+    /// The file of a chip that did not finish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 /// The local state of one session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -176,6 +192,9 @@ pub struct SessionState {
     /// open or closed under the other setting are dropped on restore.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub compact: bool,
+    /// The images above the composer's box.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<SavedChip>,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,

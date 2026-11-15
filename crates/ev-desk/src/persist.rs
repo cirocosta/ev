@@ -29,7 +29,7 @@ use crate::feed::{Folds, Restore};
 use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::workbench::{
-    self, Anchor, Column, Draft, Loaded, OpenFile, SessionState, Tab, WorkbenchFile,
+    self, Anchor, Column, Draft, Loaded, OpenFile, SavedChip, SessionState, Tab, WorkbenchFile,
 };
 use crate::record::{Layout, Recorder, Records};
 
@@ -105,6 +105,8 @@ struct PerSession {
     /// The draft was set this run: the record follows it, an empty one
     /// removing the entry.
     draft: Option<String>,
+    /// The chips were set this run: the record follows them.
+    chips: Option<Vec<SavedChip>>,
 }
 
 // independent switches of the model, not a state machine
@@ -185,6 +187,7 @@ impl Persist {
                             collapsed: r.collapsed.clone(),
                             compact: r.compact,
                             draft: None,
+                            chips: None,
                         },
                     )
                 })
@@ -329,6 +332,17 @@ impl Persist {
         let entry = model.sessions.entry(key.clone()).or_default();
         if entry.draft.as_deref() != Some(text) {
             entry.draft = Some(text.to_owned());
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the images above the box of `key`: the record keeps what
+    /// it takes to send them again, never their bytes.
+    pub fn chips(&self, key: &SessionKey, chips: Vec<SavedChip>) {
+        let mut model = lock(&self.shared.model);
+        let entry = model.sessions.entry(key.clone()).or_default();
+        if entry.chips.as_ref() != Some(&chips) {
+            entry.chips = Some(chips);
             self.touch(model);
         }
     }
@@ -483,6 +497,9 @@ fn merged(model: &Model) -> WorkbenchFile {
         state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
         state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
         state.compact = entry.compact;
+        if let Some(chips) = &entry.chips {
+            state.attachments.clone_from(chips);
+        }
         if let Some(text) = &entry.draft {
             let name = record_key(key).name();
             if text.is_empty() {
@@ -538,6 +555,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
                     .map(|s| s.folds.collapsed.iter().copied().collect())
                     .unwrap_or_default(),
                 compact: state.is_some_and(|s| s.compact),
+                attachments: state.map(|s| s.attachments.clone()).unwrap_or_default(),
                 draft: match file.content.drafts.get(&record_key(key).name()) {
                     Some(Draft::Inline(text)) => text.clone(),
                     _ => String::new(),
