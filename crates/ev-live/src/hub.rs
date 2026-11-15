@@ -32,7 +32,9 @@ use tokio_util::task::TaskTracker;
 
 use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::pace::Pace;
+use crate::query::TurnPrompt;
 use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
+use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
@@ -420,6 +422,59 @@ impl Hub {
         }
     }
 
+    /// The instructions and the prompt `session` gave the model in the
+    /// turn whose head row is `turn_row` (the `Turn` row), whole: the
+    /// recorded revisions of the system prompt with the tool definitions,
+    /// the instruction files and skills, and the user messages in full.
+    /// `TurnHead::prompt` holds only the first line.
+    ///
+    /// It returns at once. The follow task of the session computes the
+    /// answer from its transcript and calls `done` on a runtime thread,
+    /// never on the caller's, with `Err` when the session is not open, the
+    /// row is not a turn, or the follow ended. The answer is a copy that
+    /// is as new as the moment the follow task ran it.
+    pub fn turn_prompt(
+        &self,
+        session: &SessionKey,
+        turn_row: RowId,
+        done: impl FnOnce(Result<TurnPrompt, RequestError>) + Send + 'static,
+    ) {
+        self.ask(session, move |folder| folder.turn_prompt(turn_row), done);
+    }
+
+    /// Runs `query` in the follow task of `session` and gives its answer
+    /// to `done`, both on the runtime.
+    fn ask<T: Send + 'static>(
+        &self,
+        session: &SessionKey,
+        query: impl FnOnce(&Folder) -> Result<T, RequestError> + Send + 'static,
+        done: impl FnOnce(Result<T, RequestError>) + Send + 'static,
+    ) {
+        let inner = &self.inner;
+        let locals = inner
+            .follows
+            .lock()
+            .by_key
+            .get(session)
+            .filter(|entry| entry.opened > 0)
+            .map(|entry| entry.locals.clone());
+        let Some(locals) = locals else {
+            inner.handle.spawn(async move {
+                done(Err(RequestError::new("the session is not open")));
+            });
+            return;
+        };
+        let reply = Reply {
+            done: Some(Box::new(done)),
+            handle: inner.handle.clone(),
+        };
+        // a question the follow never runs (it ended, or the channel was
+        // closed) is dropped, and the reply answers `Err` from the runtime.
+        let _ = locals.send(Local::Ask(Box::new(move |folder| {
+            reply.finish(query(folder));
+        })));
+    }
+
     /// Drops the outcome of command `id` of `session` from
     /// [`Hub::requests`], once the UI has acted on it. It never waits; a
     /// command that still waits keeps its `Pending` outcome.
@@ -520,6 +575,33 @@ impl Drop for Hub {
         self.inner.cancel.cancel();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
+        }
+    }
+}
+
+/// The callback of a question, which runs once on the runtime: with the
+/// answer, or with an error when the question is dropped unanswered.
+type Done<T> = Box<dyn FnOnce(Result<T, RequestError>) + Send>;
+
+struct Reply<T: Send + 'static> {
+    done: Option<Done<T>>,
+    handle: Handle,
+}
+
+impl<T: Send + 'static> Reply<T> {
+    fn finish(mut self, answer: Result<T, RequestError>) {
+        if let Some(done) = self.done.take() {
+            done(answer);
+        }
+    }
+}
+
+impl<T: Send + 'static> Drop for Reply<T> {
+    fn drop(&mut self) {
+        if let Some(done) = self.done.take() {
+            self.handle.spawn(async move {
+                done(Err(RequestError::new("the follow ended")));
+            });
         }
     }
 }

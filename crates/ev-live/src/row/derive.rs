@@ -121,6 +121,13 @@ impl EntryIndex {
         })
     }
 
+    /// The transcript entry of the turn whose head row is `head`.
+    pub(crate) fn turn_of(&self, head: RowId) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.kind == EntryKind::Turn && RowId::of(Kind::TurnStart, e.key) == head)
+    }
+
     /// One past the last entry's last row.
     pub(super) fn rows_end(&self) -> usize {
         self.entries.last().map_or(0, |e| e.start + e.len)
