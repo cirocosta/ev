@@ -441,6 +441,7 @@ impl Task {
         };
         let (session, id) = (self.session.clone(), Arc::clone(&self.id));
         let started_with = self.wanted;
+        let started_here = self.create && !self.known;
         let first: BoxFuture<'static, Result<super::source::Info, TerminalError>> =
             if self.create && !self.known {
                 source.start(&session, &id, self.wanted.wire(), appearance(self.dark))
@@ -453,9 +454,6 @@ impl Task {
         match info {
             Ok(info) => {
                 // the server started the shell at the size it was asked for
-                if self.create && !self.known {
-                    self.told = Some(started_with);
-                }
                 self.set_known(&info.cwd);
             }
             Err(error) => {
@@ -472,7 +470,12 @@ impl Task {
             return Flow::End;
         };
         match attached {
-            Ok(attachment) => Flow::Attached(attachment),
+            Ok(attachment) => {
+                // each attachment is told the size: only a shell started
+                // just now at the view's size already has it
+                self.told = started_here.then_some(started_with);
+                Flow::Attached(attachment)
+            }
             Err(error) => {
                 self.set_lost(error.message());
                 Flow::Idle

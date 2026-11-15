@@ -354,6 +354,31 @@ fn a_close_that_keeps_failing_is_uncertain_and_the_id_stays_for_restore() {
 }
 
 #[test]
+fn a_reconnect_tells_the_server_the_size_again() {
+    let rig = rig();
+    let handle = rig.live();
+    let size = Size::new(100, 30);
+    handle.resize(size).unwrap();
+    let told = |cols: u16| {
+        rig.source
+            .stats()
+            .inputs
+            .iter()
+            .filter(|i| matches!(i, ev_live::terminal::WireInput::Resize(s) if s.cols == cols))
+            .count()
+    };
+    wait_for("the size is told", || told(100) == 1);
+    rig.source.drop_connection(handle.id(), "connection reset");
+    wait_for("lost", || {
+        matches!(handle.slot().load().status, Status::Lost(_))
+    });
+    handle.reconnect().unwrap();
+    // a new attachment is a new conversation: the server may hold another
+    // size than the view's, so the view's is told again
+    wait_for("the size is told again", || told(100) == 2);
+}
+
+#[test]
 fn a_dropped_connection_is_lost_and_reconnect_attaches_again() {
     let rig = rig();
     let handle = rig.live();
