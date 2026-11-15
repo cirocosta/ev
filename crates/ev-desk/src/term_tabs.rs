@@ -473,6 +473,17 @@ pub struct Page {
 /// The bottom line: where the shell runs, and how it fared. Returns
 /// whether Reconnect was clicked.
 fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
+    // the old status line: 11 points of faint mono on a 24 point row under
+    // a hairline (`terminal_status`)
+    let faint = ev_draw::text::TextStyle {
+        size: 11.0,
+        line_height: 16.0,
+        ..styles.mono_dim
+    };
+    let hairline = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(1.0))
+        .fill(ui.theme().border);
+    ui.container(Id::new("hairline"), &hairline, |_| {});
     let line = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(24.0))
         .padding(Edges::xy(12.0, 0.0))
@@ -480,12 +491,12 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
         .align(Align::Start, Align::Center);
     let mut reconnect = false;
     ui.container(Id::new("status"), &line, |ui| {
-        ui.label_truncated(Id::new("detail"), &tab.snap.detail, &styles.mono_dim);
+        ui.label_truncated(Id::new("detail"), &tab.snap.detail, &faint);
         let note = tab.refused.as_ref().or(tab.note.as_ref());
         if let Some(note) = note {
             let danger = ev_draw::text::TextStyle {
                 paint: ev_draw::color::Paint::indexed(slots::FAILED),
-                ..styles.mono_dim
+                ..faint
             };
             ui.label_truncated(Id::new("note"), note, &danger);
         }
