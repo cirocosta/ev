@@ -77,16 +77,20 @@ pub struct WindowOptions {
     /// Content extends under a transparent title bar, for a custom one.
     pub transparent_titlebar: bool,
     /// How long before the next refresh a clock frame is delivered. `None`
-    /// delivers it as soon as the display link fires, which is about one
-    /// refresh early: input that arrives in between waits for the next
-    /// frame. With `Some(lead)` the host waits until `target - lead`, so a
-    /// later input still makes it. A smaller lead means fresher input but
-    /// risks a missed refresh when the frame takes longer than `lead`: on
-    /// an Apple M4 Pro with a 120 Hz display 3 ms worked and 1.5 ms missed
-    /// frames. It needs the layer's `maximumDrawableCount` of 2, which the
-    /// host sets: with a third drawable even a 4 ms lead presented a
-    /// refresh later. Tune it per application; see `Window::set_frame_lead`.
+    /// (the default) delivers it as soon as the display link fires, about
+    /// one refresh early. With `Some(lead)` the host waits until `target -
+    /// lead`, so input that arrives later still makes the frame, and a
+    /// frame that takes longer than `lead` misses its refresh. With
+    /// continuous wheel input on an Apple M4 Pro at 120 Hz, leads of 3 to
+    /// 6 ms were no better than none: the renderer waits for a drawable
+    /// for most of a refresh either way (see `docs/ev-desk/README.md`).
+    /// `Window::set_frame_lead` changes it while the window lives.
     pub frame_lead: Option<Duration>,
+    /// How many drawables the window's layer can hold, 2 (the default) or
+    /// 3; other values are clamped. A third drawable lets frames queue one
+    /// refresh deeper, which raised input-to-present latency by about 4 ms
+    /// in the measurements of `docs/ev-desk/README.md`.
+    pub drawable_count: u8,
 }
 
 impl Default for WindowOptions {
@@ -98,6 +102,7 @@ impl Default for WindowOptions {
             resizable: true,
             transparent_titlebar: false,
             frame_lead: None,
+            drawable_count: 2,
         }
     }
 }
@@ -223,6 +228,7 @@ mod tests {
         let o = WindowOptions::default();
         assert!(o.resizable && !o.transparent_titlebar);
         assert_eq!(o.frame_lead, None);
+        assert_eq!(o.drawable_count, 2);
         assert_eq!(Cursor::default(), Cursor::Arrow);
     }
 }

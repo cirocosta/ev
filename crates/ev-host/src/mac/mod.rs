@@ -28,6 +28,7 @@ mod menu;
 mod pointer;
 mod present;
 mod probe;
+mod synth;
 mod timers;
 mod usage;
 mod view;
@@ -38,5 +39,6 @@ pub use app::run;
 pub use present::on_presented;
 #[doc(hidden)]
 pub use probe::{input_client, set_marked_text};
+pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};
 pub use window::{MacWindow, metal_layer};
