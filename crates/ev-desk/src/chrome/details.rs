@@ -282,10 +282,13 @@ fn tilde_in(path: &str, home: &str) -> String {
 }
 
 /// The session's directory: the pod's workspace for a session that runs
-/// in a pod, else the `Setup` row's, which is the log's first.
+/// in a pod, else the one the log records, which the facts carry.
 fn directory(snap: &SessionSnap, listed: &str) -> String {
     if let Some(pod) = &snap.facts.pod_workspace {
         return pod.to_string();
+    }
+    if !snap.facts.cwd.is_empty() {
+        return snap.facts.cwd.to_string();
     }
     snap.rows
         .iter()
@@ -902,6 +905,19 @@ mod tests {
         let built = texts.detail.as_ptr();
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
         assert_eq!(texts.detail.as_ptr(), built);
+    }
+
+    #[test]
+    fn the_directory_is_the_one_the_facts_carry() {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        snap.facts = Arc::new(ev_live::SessionFacts {
+            cwd: "/work/facts".into(),
+            ..ev_live::SessionFacts::default()
+        });
+        let listed: Arc<str> = "/work/listing".into();
+        let mut texts = Texts::default();
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.cwd, "/work/facts", "the listing is the fallback");
     }
 
     #[test]

@@ -242,7 +242,7 @@ impl Rows {
         self.tools = summary
             .tools
             .iter()
-            .map(|(name, n)| (tool_label(name), n.to_string()))
+            .map(|(name, n)| (ev_live::row::tool_label(name), n.to_string()))
             .collect();
         self.files_count = count(summary.files.len());
         self.files = summary
@@ -279,23 +279,6 @@ impl Rows {
         let catalog = &facts.skills;
         self.skills_count = count(catalog.skills.len());
         self.skills = skill_groups(&catalog.root, &catalog.skills);
-    }
-}
-
-/// A tool's name as people read it: a remote MCP tool is `TOOL on
-/// SERVER` (the data plane's own helper is not public).
-fn tool_label(name: &str) -> String {
-    match name {
-        "mcp_search" => "MCP search".into(),
-        "mcp_select_tool" => "MCP selection".into(),
-        _ => name
-            .strip_prefix("mcp__")
-            .and_then(|rest| rest.split_once("__"))
-            .filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
-            .map_or_else(
-                || name.to_string(),
-                |(server, tool)| format!("{tool} on {server}"),
-            ),
     }
 }
 
