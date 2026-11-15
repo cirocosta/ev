@@ -112,6 +112,8 @@ pub(crate) struct TextCache {
     map: FxHashMap<Id, u32>,
     entries: Vec<Entry>,
     free: Vec<u32>,
+    /// The payload of a slot that holds nothing, shared by all of them.
+    empty: (Arc<Shaped>, Arc<Lines>),
     epoch: u64,
     next_rev: u64,
     /// Counters for the frame being built.
@@ -160,6 +162,10 @@ impl TextCache {
             map: FxHashMap::default(),
             entries: Vec::new(),
             free: Vec::new(),
+            empty: (
+                Arc::new(shape(&NoShaper, "", &[])),
+                Arc::new(Lines::default()),
+            ),
             epoch: 0,
             next_rev: 1,
             shaped: 0,
@@ -317,8 +323,8 @@ impl TextCache {
                 background: None,
             },
             wrap: false,
-            shaped: Arc::new(shape(&NoShaper, "", &[])),
-            lines: Arc::new(Lines::default()),
+            shaped: Arc::clone(&self.empty.0),
+            lines: Arc::clone(&self.empty.1),
             natural: 0.0,
             min_content: 0.0,
             key: f32::NAN,
@@ -399,7 +405,19 @@ impl TextCache {
         }
     }
 
-    /// Drops the entries no label touched this frame.
+    /// Weak references to the payloads of the live entries.
+    pub fn payloads(&self) -> Vec<(std::sync::Weak<Shaped>, std::sync::Weak<Lines>)> {
+        self.entries
+            .iter()
+            .filter(|e| e.live)
+            .map(|e| (Arc::downgrade(&e.shaped), Arc::downgrade(&e.lines)))
+            .collect()
+    }
+
+    /// Drops the entries no label touched this frame. A freed slot keeps
+    /// its place in the table but not its payload: the glyphs and lines
+    /// of a large label go as soon as the retained chunks that draw them
+    /// do, not when another label takes the slot.
     pub fn sweep(&mut self) {
         let epoch = self.epoch;
         let mut died = false;
@@ -407,6 +425,9 @@ impl TextCache {
             if e.live && e.seen != epoch {
                 e.live = false;
                 e.text = String::new();
+                e.shaped = Arc::clone(&self.empty.0);
+                e.lines = Arc::clone(&self.empty.1);
+                e.external = None;
                 self.free.push(u32::try_from(slot).unwrap_or(u32::MAX));
                 died = true;
             }

@@ -332,3 +332,53 @@ fn a_frame_that_copies_cached_subtrees_allocates_nothing() {
         assert!(rig.stats().nodes_cached > 60);
     }
 }
+
+#[test]
+fn freed_text_slots_release_their_payloads_and_steady_frames_still_allocate_nothing() {
+    use std::cell::Cell;
+
+    const LABELS: u64 = 30;
+    let big = Rc::new(Cell::new(true));
+    let flag = big.clone();
+    let paragraph = "a long label that wraps over several lines of the box ".repeat(6);
+    let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        let body = Style::column()
+            .layer()
+            .size(Sizing::GROW, Sizing::GROW)
+            .fill(Paint::indexed(1));
+        ui.container(Id::new("body"), &body, |ui| {
+            if flag.get() {
+                for i in 0..LABELS {
+                    ui.label(Id::new("big").with(i), &paragraph, &style(10.0), true);
+                }
+            } else {
+                ui.label(Id::new("small"), "small", &style(10.0), false);
+            }
+        });
+    });
+    let weak = rig.driver().text_payloads();
+    assert!(weak.len() >= LABELS as usize, "{} payloads", weak.len());
+    assert!(
+        weak.iter()
+            .all(|(s, l)| s.strong_count() > 0 && l.strong_count() > 0)
+    );
+    // the labels go away; the frames that follow rebuild the layer that
+    // held their chunks
+    big.set(false);
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    rig.send(Event::Visibility(true));
+    rig.settle();
+    let alive = weak
+        .iter()
+        .filter(|(s, l)| s.strong_count() > 0 || l.strong_count() > 0)
+        .count();
+    // the one small label may have taken a freed slot
+    assert_eq!(alive, 0, "payloads still owned by the cache");
+    for _ in 0..5 {
+        steady_frame(&mut rig);
+    }
+    for n in 0..20 {
+        assert_eq!(steady_frame(&mut rig), 0, "steady frame {n}");
+    }
+}

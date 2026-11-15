@@ -44,7 +44,7 @@ use ev_draw::atlas::Atlas;
 use ev_draw::frame::Frame;
 use ev_draw::geom::{Point, Scale, Size};
 use ev_draw::render::RenderStats;
-use ev_draw::text::Shaper;
+use ev_draw::text::{Lines, Shaped, Shaper};
 use ev_host::{
     Command, Cursor, Event, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
 };
@@ -358,6 +358,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.core.prev.cached.clear();
         self.painter = Painter::new();
         self.laid = layout::Laid::default();
+    }
+
+    /// Weak references to the glyph and line payloads of every live text
+    /// of the cache, for tests that check what the cache keeps alive.
+    pub fn text_payloads(&self) -> Vec<(std::sync::Weak<Shaped>, std::sync::Weak<Lines>)> {
+        self.core.texts.payloads()
     }
 
     /// The theme.
