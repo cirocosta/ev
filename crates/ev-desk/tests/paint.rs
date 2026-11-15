@@ -501,6 +501,56 @@ fn a_table_aligns_its_columns_whatever_the_cells_hold() {
     );
 }
 
+/// The x of each cell of every row of the table in `src`, painted at
+/// `width`.
+fn table_edges(src: &str, width: f32) -> Vec<Vec<f32>> {
+    let bench = Bench::new();
+    let list = markdown(src, Role::Answer);
+    painted_rows(&list, &bench, width)
+        .iter()
+        .map(|(_, p)| p.chunk.texts().iter().map(|t| t.origin.x).collect())
+        .collect()
+}
+
+#[test]
+fn a_table_fits_its_content_and_every_row_shares_the_column_edges() {
+    // narrow cells: the columns are as wide as they need, not equal shares
+    let rows = table_edges("| a | b | c |\n|--|--|--|\n| 1 | 2 | 3 |\n", 780.0);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], rows[1], "header and row agree: {rows:?}");
+    let (first, second, third) = (rows[0][0], rows[0][1], rows[0][2]);
+    assert!(second - first < 60.0 && third - second < 60.0, "{rows:?}");
+    // the same shape with a wide cell widens only its column
+    let rows = table_edges(
+        "| a | b | c |\n|--|--|--|\n| a longer cell | 2 | 3 |\n",
+        780.0,
+    );
+    assert_eq!(rows[0], rows[1]);
+    assert!(rows[0][1] - rows[0][0] > 80.0, "{rows:?}");
+    assert!(rows[0][2] - rows[0][1] < 60.0, "{rows:?}");
+}
+
+#[test]
+fn a_column_stops_at_240_and_a_table_at_860_points() {
+    let long = "w".repeat(80);
+    let src = format!("| a | b |\n|--|--|\n| {long} | x |\n");
+    let rows = table_edges(&src, 1400.0);
+    // 8 of padding sits between the columns, which the cap includes
+    assert!(rows[0][1] - rows[0][0] <= 240.0 + 8.0 + 0.5, "{rows:?}");
+    // five wide columns would take 5 x 240: they share 860
+    let wide = "w".repeat(60);
+    let src = format!(
+        "| a | b | c | d | e |\n|--|--|--|--|--|\n| {wide} | {wide} | {wide} | {wide} | {wide} |\n"
+    );
+    let rows = table_edges(&src, 1400.0);
+    let last = *rows[0].last().expect("a cell");
+    assert!(last - rows[0][0] < 860.0, "{rows:?}");
+    assert!(
+        rows[0].windows(2).all(|w| w[1] - w[0] >= 100.0),
+        "no column falls below its floor: {rows:?}"
+    );
+}
+
 #[test]
 fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     let bench = Bench::new();

@@ -313,12 +313,12 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             header,
             cells,
             aligns,
-            ..
+            shape,
         } => table::row(
             c,
             b,
             base,
-            (*header, cells, aligns),
+            (*header, cells, aligns, shape),
             (body.x, body.w, body.y),
         ),
         BlockKind::Rule => rule(c, &body),
