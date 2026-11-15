@@ -154,6 +154,12 @@ impl Desk {
                 status_bar(ui, &self.sidebar.snapshot().machines, &text);
             }
             self.declare_preview(ui);
+            self.declare_palette(ui);
+            self.focused.at = ui.focused();
+            self.focused.composer = self
+                .tabs
+                .active_tab()
+                .and_then(|t| t.data.composer.field_id);
         });
     }
 
@@ -191,6 +197,7 @@ impl Desk {
                 // the keyboard moves a cursor over the rows before the surface
                 // takes the arrow keys to scroll
                 let list = ui.scoped(Id::new("sidebar-list"));
+                self.focused.sidebar = Some(list);
                 if self.sidebar.take_focus() {
                     ui.focus(Id::new("sidebar-list"));
                 }
@@ -471,6 +478,7 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                self.focused.feed = Some(response.response.id());
                 click.clone_from(&response.click);
                 keys = feed_input(ui, response.response.id());
                 if keys.moved {

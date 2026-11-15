@@ -175,6 +175,59 @@ impl Tree {
         matches!(self.dirs.get(path), Some(Dir::Loaded { entries, .. }) if entries.git_deferred)
     }
 
+    /// Every file of the folders listed so far, by path from the
+    /// workspace, in order: what the palette searches. Folders that were
+    /// never listed contribute nothing.
+    pub fn known_files(&self) -> Vec<String> {
+        let mut files = Vec::new();
+        for (path, dir) in &self.dirs {
+            if let Dir::Loaded { entries, .. } = dir {
+                files.extend(
+                    entries
+                        .entries
+                        .iter()
+                        .filter(|e| !e.directory)
+                        .map(|e| join(path, &e.name)),
+                );
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// The folders that were listed and have folders in them that were
+    /// never asked for: the palette lists those too.
+    pub fn unasked_folders(&self) -> Vec<String> {
+        let mut folders = Vec::new();
+        for (path, dir) in &self.dirs {
+            if let Dir::Loaded { entries, .. } = dir {
+                for entry in entries.entries.iter().filter(|e| e.directory) {
+                    let child = join(path, &entry.name);
+                    if entry.name != ".git" && !self.asked.contains_key(&child) {
+                        folders.push(child);
+                    }
+                }
+            }
+        }
+        folders.sort();
+        folders
+    }
+
+    /// How the root folder stands: `None` while it loads or was not
+    /// asked for, the reason when it failed.
+    pub fn root(&self) -> Option<Result<(), &str>> {
+        match self.dirs.get("")? {
+            Dir::Loaded { .. } => Some(Ok(())),
+            Dir::Failed(why) => Some(Err(why)),
+            Dir::Loading => None,
+        }
+    }
+
+    /// Whether a listing of `path` was asked for.
+    pub fn was_asked(&self, path: &str) -> bool {
+        self.asked.contains_key(path)
+    }
+
     /// The folders that show: the root and the open ones. A Refresh asks
     /// for them again, keeping what is on screen until they answer.
     pub fn visible(&self) -> Vec<String> {

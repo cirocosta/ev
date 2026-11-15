@@ -295,6 +295,23 @@ impl Keys {
             .map(|(_, action)| *action)
     }
 
+    /// The actions the palette lists: every application command but Open
+    /// Palette, in catalog order, with its name and its key now (empty
+    /// when it has none).
+    pub fn actions(&self) -> Vec<(&'static str, String, Action)> {
+        self.keymap
+            .bindings()
+            .iter()
+            .filter(|b| b.entry.scope != crate::shortcuts::catalog::Scope::Composer)
+            .filter(|b| b.entry.id != "app.palette")
+            .filter_map(|b| {
+                let (_, action) = COMMANDS.iter().find(|(id, _)| *id == b.entry.id)?;
+                let key = b.chord.map(|c| c.to_string()).unwrap_or_default();
+                Some((b.entry.name, key, *action))
+            })
+            .collect()
+    }
+
     /// What a key press in the message box asks of it, by the table with
     /// the user's changes; `None` for a key that is not one of the box's
     /// commands (text, the editing keys, the application's shortcuts).

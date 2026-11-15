@@ -476,6 +476,10 @@ enum Pose {
     DetailsOpen,
     /// The Files tab with `crates` and `crates/app` opened.
     Files,
+    /// The palette open on its suggestions.
+    Palette,
+    /// The palette with `toggle` typed.
+    PaletteTyped,
 }
 
 struct Shot {
@@ -494,7 +498,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 75] = [
+const SHOTS: [Shot; 78] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -625,6 +629,9 @@ const SHOTS: [Shot; 75] = [
     shot("73-files-tab-dark", DETAILED, true, Pose::Files),
     shot("74-tables-light", TABLED, false, Pose::Plain),
     shot("75-tables-dark", TABLED, true, Pose::Plain),
+    shot("76-palette-light", CALM, false, Pose::Palette),
+    shot("77-palette-dark", CALM, true, Pose::Palette),
+    shot("78-palette-typed-dark", CALM, true, Pose::PaletteTyped),
 ];
 
 #[derive(Default)]
@@ -944,6 +951,14 @@ impl Auto {
             Pose::Plain | Pose::Waiting => {}
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
+            Pose::Palette => desk.toggle_palette(crate::palette::Scope::All),
+            Pose::PaletteTyped => {
+                desk.toggle_palette(crate::palette::Scope::All);
+                if let Some(palette) = desk.palette_mut() {
+                    palette.query.set_text("toggle");
+                    palette.filter("toggle");
+                }
+            }
             Pose::DetailsOpen => {
                 desk.show_details();
                 desk.unfold_details(&["Files", "Linked sessions", "Skills"]);

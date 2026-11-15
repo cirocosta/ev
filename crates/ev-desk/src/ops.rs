@@ -95,7 +95,12 @@ impl Desk {
     /// remember the tabs, show the new header.
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
-        self.history.visit(self.tabs.active_tab().map(|t| &t.key));
+        let active = self.tabs.active_tab().map(|t| t.key.clone());
+        self.history.visit(active.as_ref());
+        if let Some(key) = active {
+            self.used.retain(|used| *used != key);
+            self.used.push(key);
+        }
         self.sync_watches();
         self.header_for = None;
         self.tabs_dirty = true;
@@ -162,9 +167,8 @@ impl Desk {
                 }
             }
             Action::Search => self.start_search(),
-            Action::Palette | Action::Files => {
-                self.notify("The palette is not built yet".to_owned());
-            }
+            Action::Palette => self.toggle_palette(crate::palette::Scope::All),
+            Action::Files => self.toggle_palette(crate::palette::Scope::Files),
             Action::Unbuilt(id) => {
                 let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
                 self.notify(format!("{name} is not built yet"));
@@ -423,6 +427,7 @@ impl Desk {
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;
+                    self.palette_sync_files();
                 }
                 Mail::Status(key, path, answer) => {
                     self.git_status(&key, &path, &answer);
