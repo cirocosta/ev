@@ -116,9 +116,6 @@ pub struct FeedTab {
     end_below: bool,
     /// The message under the pointer, which shows its controls.
     hovered: Option<Hovered>,
-    /// What the approval that waits asks to allow, found once for each
-    /// snapshot shown.
-    call: Option<(u64, Option<Arc<super::paint::call::Call>>)>,
     /// The "Search this chat" field and what it found, while it shows.
     search: Option<super::search::Search>,
 }
@@ -216,7 +213,6 @@ impl FeedTab {
             reveal: None,
             end_below: false,
             hovered: None,
-            call: None,
             search: None,
         };
         tab.view.set_line_height(40.0);
@@ -612,19 +608,6 @@ impl FeedTab {
                 .surface_mut()
                 .set_rows(self.list.clone(), &[super::model::one(at)]);
         }
-    }
-
-    /// The command or path of the call the pending approval is about.
-    pub fn approval_call(&mut self) -> Option<Arc<super::paint::call::Call>> {
-        if self
-            .call
-            .as_ref()
-            .is_none_or(|(seen, _)| *seen != self.seen)
-        {
-            let found = super::paint::call::pending(self.list.rows());
-            self.call = Some((self.seen, found));
-        }
-        self.call.as_ref().and_then(|(_, call)| call.clone())
     }
 
     /// The row's place in a cut message, if it is in one.
