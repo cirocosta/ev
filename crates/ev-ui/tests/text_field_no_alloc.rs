@@ -120,7 +120,7 @@ fn extending_the_selection_allocates_only_the_text_input() {
 #[test]
 fn a_steady_masked_frame_allocates_nothing() {
     let mut f = Field::new();
-    f.state.borrow_mut().set_masked(true);
+    f.state.borrow_mut().set_secret(true);
     warm(&mut f);
     for round in 0..20 {
         f.rig.send(Event::Visibility(true));

@@ -249,9 +249,9 @@ impl TextFieldState {
                 let len = self.buf.len();
                 self.set_selection(0, len, Affinity::Downstream, now, false);
             }
-            // a masked field never gives its text away: Copy and Cut do
+            // a secret field never gives its text away: Copy and Cut do
             // nothing at all (Cut deletes nothing either)
-            Cmd::Copy | Cmd::Cut if self.masked => {}
+            Cmd::Copy | Cmd::Cut if self.secret => {}
             Cmd::Copy => {
                 if !self.buf.range().is_empty() {
                     out.copy = Some(self.selected_text().to_owned());
@@ -285,6 +285,28 @@ impl TextFieldState {
         }
     }
 
+    /// Where a word move from `at` ends. In a secret field it goes to the
+    /// edge of the paragraph: stopping at words would show where the
+    /// spaces and punctuation of the text are.
+    fn word_edge(&self, at: usize, forward: bool) -> usize {
+        match (self.secret, forward) {
+            (true, true) => self.buf.paragraph_end(at),
+            (true, false) => self.buf.paragraph_start(at),
+            (false, true) => self.buf.next_word(at),
+            (false, false) => self.buf.prev_word(at),
+        }
+    }
+
+    /// What a double click at `at` selects: the word, or in a secret field
+    /// the whole paragraph, for the same reason.
+    pub(super) fn word_at(&self, at: usize) -> Range<usize> {
+        if self.secret {
+            self.buf.paragraph_start(at)..self.buf.paragraph_end(at)
+        } else {
+            self.buf.word_at(at)
+        }
+    }
+
     fn motion(&mut self, motion: Motion, forward: bool, extend: bool, cx: &Cx) {
         let sel = self.buf.range();
         // a plain Left or Right collapses a selection to its edge
@@ -305,11 +327,7 @@ impl TextFieldState {
                 side = Affinity::Downstream;
             }
             Motion::Word => {
-                head = if forward {
-                    self.buf.next_word(head)
-                } else {
-                    self.buf.prev_word(head)
-                };
+                head = self.word_edge(head, forward);
                 side = Affinity::Downstream;
             }
             Motion::Edge => {
@@ -358,8 +376,8 @@ impl TextFieldState {
         let (range, kind) = match (unit, forward) {
             (Unit::Char, false) => (self.buf.prev(head)..head, Kind::Backspace),
             (Unit::Char, true) => (head..self.buf.next(head), Kind::Other),
-            (Unit::Word, false) => (self.buf.prev_word(head)..head, Kind::Other),
-            (Unit::Word, true) => (head..self.buf.next_word(head), Kind::Other),
+            (Unit::Word, false) => (self.word_edge(head, false)..head, Kind::Other),
+            (Unit::Word, true) => (head..self.word_edge(head, true), Kind::Other),
             (Unit::Line, _) => {
                 self.ensure_layout(cx);
                 let (start, _) = self.layout.line_edge(head, self.affinity, false);

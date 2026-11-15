@@ -18,7 +18,7 @@ const BULLET: char = '\u{2022}';
 
 fn masked(text: &str) -> Field {
     let mut f = Field::single();
-    f.state.borrow_mut().set_masked(true);
+    f.state.borrow_mut().set_secret(true);
     f.focus();
     f.set(text, text.len(), text.len());
     f
@@ -72,14 +72,22 @@ fn the_caret_moves_by_cluster_of_the_real_text() {
 }
 
 #[test]
-fn words_follow_the_real_text() {
+fn word_moves_do_not_show_where_the_words_are() {
     let mut f = masked("ab cd ef");
     f.key_with(Key::Left, ALT);
-    assert_eq!(f.selection(), (6, 6));
-    f.key_with(Key::Left, ALT);
-    assert_eq!(f.selection(), (3, 3));
+    assert_eq!(f.selection(), (0, 0), "to the edge, not to a word");
+    f.key_with(Key::Right, ALT);
+    assert_eq!(f.selection(), (8, 8));
+    f.key(Key::Left);
     f.key_with(Key::Backspace, ALT);
-    assert_eq!(f.text(), "cd ef");
+    assert_eq!(f.text(), "f", "everything before the caret");
+    // a double click selects all of it, revealed or not
+    let mut f = masked("ab cd");
+    f.press_at(Field::x_of(4) + 1.0, 8.0, 2, NONE);
+    assert_eq!(f.selection(), (0, 5));
+    f.state.borrow_mut().set_revealed(true);
+    f.press_at(Field::x_of(1) + 1.0, 8.0, 2, NONE);
+    assert_eq!(f.selection(), (0, 5));
 }
 
 #[test]
@@ -108,10 +116,10 @@ fn a_click_lands_on_the_bullet_it_is_over() {
     assert_eq!(f.selection(), (CUTS[2], CUTS[2]));
     f.click_at(Field::x_of(3) - 1.0, 8.0);
     assert_eq!(f.selection(), (CUTS[3], CUTS[3]));
-    // a double click selects a word of the real text
+    // a double click selects the whole line (see the word moves)
     let mut f = masked("ab cd");
     f.press_at(Field::x_of(4) + 1.0, 8.0, 2, NONE);
-    assert_eq!(f.selection(), (3, 5));
+    assert_eq!(f.selection(), (0, 5));
 }
 
 #[test]
@@ -188,7 +196,7 @@ fn nothing_but_bullets_reaches_the_host_or_the_dump() {
     assert!(json.contains(BULLET), "the dump has the bullets");
     // the same field unmasked does give the text to the input method:
     // the check can fail
-    f.state.borrow_mut().set_masked(false);
+    f.state.borrow_mut().set_secret(false);
     f.send(ev_host::Event::Visibility(true));
     assert!(f.text_input().expect("told").text.contains("hunter2"));
 }
@@ -205,11 +213,11 @@ fn switching_the_mask_shapes_again() {
     f.focus();
     f.set("abc", 3, 3);
     assert_eq!(shaped(&mut f), 0, "a steady frame shapes nothing");
-    f.state.borrow_mut().set_masked(true);
+    f.state.borrow_mut().set_secret(true);
     assert_eq!(shaped(&mut f), 1, "masking shaped");
     assert!(f.rig.driver().layout_json().contains(BULLET));
     assert_eq!(shaped(&mut f), 0);
-    f.state.borrow_mut().set_masked(false);
+    f.state.borrow_mut().set_secret(false);
     assert_eq!(shaped(&mut f), 1, "unmasking shaped");
     assert!(!f.rig.driver().layout_json().contains(BULLET));
 }
@@ -239,7 +247,7 @@ fn a_masked_field_is_secure_text_for_a_screen_reader_with_no_value() {
     // what a screen reader can read: the placeholder, never the text
     assert_eq!(node.label(), "Message");
     assert!(node.focusable());
-    f.state.borrow_mut().set_masked(false);
+    f.state.borrow_mut().set_secret(false);
     f.send(ev_host::Event::Visibility(true));
     let geo = f.rig.driver().geometry();
     assert_eq!(geo.get(FIELD).expect("node").role(), ev_ui::Role::TextField);
@@ -249,7 +257,59 @@ fn a_masked_field_is_secure_text_for_a_screen_reader_with_no_value() {
 fn switching_the_mask_is_not_an_edit() {
     let f = masked("abc");
     let revision = f.state.borrow().revision();
-    f.state.borrow_mut().set_masked(false);
-    f.state.borrow_mut().set_masked(true);
+    f.state.borrow_mut().set_secret(false);
+    f.state.borrow_mut().set_secret(true);
     assert_eq!(f.state.borrow().revision(), revision);
+}
+
+#[test]
+fn a_revealed_secret_draws_its_glyphs_and_keeps_every_other_protection() {
+    // wide characters are 12 px and a bullet is 6
+    let mut f = masked("\u{4e2d}\u{4e2d}");
+    f.state.borrow_mut().select(0, 6);
+    f.send(ev_host::Event::Visibility(true));
+    assert_eq!(selected_width(&f), 2.0 * CHAR, "bullets");
+    f.state.borrow_mut().set_revealed(true);
+    f.send(ev_host::Event::Visibility(true));
+    assert_eq!(selected_width(&f), 4.0 * CHAR, "the glyphs");
+    // everything else is the secret's
+    f.rig.script.host_mut().clipboard = Some("before".to_owned());
+    f.shortcut('a', META);
+    f.shortcut('c', META);
+    f.shortcut('x', META);
+    assert_eq!(clipboard(&f).as_deref(), Some("before"));
+    assert_eq!(f.text(), "\u{4e2d}\u{4e2d}", "Cut deleted nothing");
+    let told = f.text_input().expect("the field told the host");
+    assert_eq!(
+        told.text,
+        BULLET.to_string().repeat(2),
+        "bullets to the host"
+    );
+    let geo = f.rig.driver().geometry();
+    assert_eq!(
+        geo.get(FIELD).expect("node").role(),
+        ev_ui::Role::SecureTextField
+    );
+    let json = f.rig.driver().layout_json();
+    assert!(
+        json.contains(BULLET) && !json.contains('\u{4e2d}'),
+        "labels"
+    );
+}
+
+#[test]
+fn a_pasted_secret_is_not_kept_by_the_toolkit() {
+    let mut f = masked("ab");
+    f.rig.script.host_mut().clipboard = Some("secret".to_owned());
+    f.shortcut('v', META);
+    assert_eq!(f.text(), "absecret");
+    f.key(Key::Left);
+    assert_eq!(f.seen.borrow().clipboard, None, "no copy of the paste");
+    // a field that is no secret keeps it for the next command, as before
+    let mut f = Field::single();
+    f.focus();
+    f.rig.script.host_mut().clipboard = Some("plain".to_owned());
+    f.shortcut('v', META);
+    f.key(Key::Left);
+    assert_eq!(f.seen.borrow().clipboard.as_deref(), Some("plain"));
 }

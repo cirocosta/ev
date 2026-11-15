@@ -132,7 +132,7 @@ impl TextFieldState {
         };
         let (from, to) = (from.min(to), from.max(to));
         let to_byte = |at: usize| {
-            if self.masked {
+            if self.secret {
                 bullet_to_byte(text, at)
             } else {
                 utf16_to_byte(text, at)
@@ -278,7 +278,7 @@ impl TextFieldState {
         };
         // a window of a masked field starts and ends between clusters, so
         // that its bullets count whole ones
-        let (base, end) = if self.masked {
+        let (base, end) = if self.secret {
             (self.buf.snap(base), self.buf.snap(end))
         } else {
             (base, end)
@@ -309,7 +309,7 @@ impl TextFieldState {
         }
         let text = &self.buf.text[base..end];
         // the rectangle of the start of the selection
-        let (shown, selection) = if self.masked {
+        let (shown, selection) = if self.secret {
             (
                 // one bullet per cluster, never the text
                 std::iter::repeat_n(super::view::BULLET, text.graphemes(true).count()).collect(),

@@ -37,6 +37,18 @@ pub(crate) const BULLET: char = '\u{2022}';
 /// The bytes of one bullet: the unit of a masked paragraph's shaped text.
 const BULLET_LEN: usize = BULLET.len_utf8();
 
+/// What a field of the secret kind draws.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Mask {
+    /// The text itself: a field that is not a secret.
+    #[default]
+    Plain,
+    /// One bullet per grapheme cluster.
+    Bullets,
+    /// The real glyphs of a secret; its labels still say bullets.
+    Revealed,
+}
+
 /// One paragraph, shaped and wrapped.
 pub(crate) struct Para {
     /// Byte offset in the text.
@@ -89,7 +101,7 @@ impl Para {
 
 /// Writes one bullet per grapheme cluster of `body` into `shown` and the
 /// cluster starts into `map` (see `Para::map`).
-fn mask(body: &str, shown: &mut String, map: &mut Vec<u32>) {
+fn bullets_of(body: &str, shown: &mut String, map: &mut Vec<u32>) {
     shown.clear();
     map.clear();
     for (at, _) in body.grapheme_indices(true) {
@@ -110,7 +122,7 @@ struct Built {
     rev: u64,
     style: TextStyle,
     width: Option<f32>,
-    masked: bool,
+    mask: Mask,
 }
 
 /// The paragraphs of a field's text.
@@ -176,15 +188,9 @@ impl Layout {
     }
 
     /// Whether the paragraphs are those of `rev` at this width and style.
-    pub fn is_current(
-        &self,
-        rev: u64,
-        style: &TextStyle,
-        width: Option<f32>,
-        masked: bool,
-    ) -> bool {
+    pub fn is_current(&self, rev: u64, style: &TextStyle, width: Option<f32>, mask: Mask) -> bool {
         self.built.as_ref().is_some_and(|b| {
-            b.rev == rev && b.style == *style && same_width(b.width, width) && b.masked == masked
+            b.rev == rev && b.style == *style && same_width(b.width, width) && b.mask == mask
         })
     }
 
@@ -232,16 +238,24 @@ impl Layout {
         body: &str,
         comp: Option<(usize, usize)>,
         style: &TextStyle,
-        masked: bool,
+        mask: Mask,
     ) -> (Shaped, Vec<u32>, String) {
-        if masked {
-            Self::shape_masked(shaper, body, comp, style)
-        } else {
-            (
+        match mask {
+            Mask::Bullets => Self::shape_masked(shaper, body, comp, style),
+            Mask::Revealed => {
+                let (mut shown, mut map) = (String::new(), Vec::new());
+                bullets_of(body, &mut shown, &mut map);
+                (
+                    Self::shape_para(shaper, body, comp, style),
+                    Vec::new(),
+                    shown,
+                )
+            }
+            Mask::Plain => (
                 Self::shape_para(shaper, body, comp, style),
                 Vec::new(),
                 String::new(),
-            )
+            ),
         }
     }
 
@@ -255,7 +269,7 @@ impl Layout {
     ) -> (Shaped, Vec<u32>, String) {
         let mut shown = String::new();
         let mut map = Vec::new();
-        mask(body, &mut shown, &mut map);
+        bullets_of(body, &mut shown, &mut map);
         let bullet_of = |real: usize, up: bool| {
             let k = map
                 .partition_point(|&b| b as usize <= real)
@@ -279,16 +293,16 @@ impl Layout {
         style: &TextStyle,
         width: Option<f32>,
         shaper: &dyn Shaper,
-        masked: bool,
+        mask: Mask,
     ) -> Work {
-        if self.is_current(rev, style, width, masked) {
+        if self.is_current(rev, style, width, mask) {
             return Work::default();
         }
         let mut work = Work::default();
         let restyled = self
             .built
             .as_ref()
-            .is_none_or(|b| b.style != *style || b.masked != masked);
+            .is_none_or(|b| b.style != *style || b.mask != mask);
         let rewrap = self
             .built
             .as_ref()
@@ -334,7 +348,7 @@ impl Layout {
                 let (lo, hi) = (c.start.max(start), c.end.min(start + len));
                 (lo < hi).then_some((lo - start, hi - start))
             });
-            let (glyphs, map, shown) = Self::shape_body(shaper, body, rel, style, masked);
+            let (glyphs, map, shown) = Self::shape_body(shaper, body, rel, style, mask);
             let mut lines = Lines::default();
             glyphs.wrap(width, &mut lines);
             work.shaped += 1;
@@ -390,7 +404,7 @@ impl Layout {
             rev,
             style: *style,
             width,
-            masked,
+            mask,
         });
         work
     }
@@ -602,20 +616,48 @@ mod tests {
     fn an_edit_reshapes_only_its_paragraph() {
         let mut layout = Layout::default();
         let text = "alpha\nbeta\ngamma\ndelta";
-        let work = layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper, false);
+        let work = layout.ensure(
+            &buf(text),
+            1,
+            &style(),
+            Some(200.0),
+            &FixedShaper,
+            Mask::Plain,
+        );
         assert_eq!(work.shaped, 4);
         let edited = "alpha\nbeta!\ngamma\ndelta";
-        let work = layout.ensure(&buf(edited), 2, &style(), Some(200.0), &FixedShaper, false);
+        let work = layout.ensure(
+            &buf(edited),
+            2,
+            &style(),
+            Some(200.0),
+            &FixedShaper,
+            Mask::Plain,
+        );
         assert_eq!(work.shaped, 1);
         let starts: Vec<usize> = layout.paras().iter().map(|p| p.start).collect();
         assert_eq!(starts, vec![0, 6, 12, 18]);
         // a newline splits one paragraph in two: two are shaped
         let split = "alpha\nbe\nta!\ngamma\ndelta";
-        let work = layout.ensure(&buf(split), 3, &style(), Some(200.0), &FixedShaper, false);
+        let work = layout.ensure(
+            &buf(split),
+            3,
+            &style(),
+            Some(200.0),
+            &FixedShaper,
+            Mask::Plain,
+        );
         assert_eq!(work.shaped, 2);
         assert_eq!(layout.paras().len(), 5);
         // a new width wraps again and shapes nothing
-        let work = layout.ensure(&buf(split), 3, &style(), Some(20.0), &FixedShaper, false);
+        let work = layout.ensure(
+            &buf(split),
+            3,
+            &style(),
+            Some(20.0),
+            &FixedShaper,
+            Mask::Plain,
+        );
         assert_eq!(work.shaped, 0);
         assert_eq!(work.wrapped, 5);
         assert!(layout.height() > 5.0 * 14.0);
@@ -625,7 +667,14 @@ mod tests {
     fn an_edit_keeps_the_unchanged_paragraphs_in_place() {
         let mut layout = Layout::default();
         let text = "alpha\nbeta\ngamma\ndelta";
-        layout.ensure(&buf(text), 1, &style(), Some(200.0), &FixedShaper, false);
+        layout.ensure(
+            &buf(text),
+            1,
+            &style(),
+            Some(200.0),
+            &FixedShaper,
+            Mask::Plain,
+        );
         let table = layout.paras().as_ptr();
         let shaped: Vec<_> = layout
             .paras()
@@ -638,7 +687,7 @@ mod tests {
             &style(),
             Some(200.0),
             &FixedShaper,
-            false,
+            Mask::Plain,
         );
         assert_eq!(layout.paras().as_ptr(), table, "the vector was kept");
         for k in [0, 2, 3] {
@@ -670,10 +719,17 @@ mod tests {
                 &style(),
                 Some(60.0),
                 &FixedShaper,
-                false,
+                Mask::Plain,
             );
             let mut fresh = Layout::default();
-            fresh.ensure(&buf(text), 1, &style(), Some(60.0), &FixedShaper, false);
+            fresh.ensure(
+                &buf(text),
+                1,
+                &style(),
+                Some(60.0),
+                &FixedShaper,
+                Mask::Plain,
+            );
             let table = |l: &Layout| -> Vec<(usize, usize, f32, f32)> {
                 l.paras()
                     .iter()
@@ -690,7 +746,7 @@ mod tests {
         let mut layout = Layout::default();
         let mut marked = buf("ab\ncdefgh");
         marked.comp = Some(5..7);
-        layout.ensure(&marked, 1, &style(), Some(200.0), &FixedShaper, false);
+        layout.ensure(&marked, 1, &style(), Some(200.0), &FixedShaper, Mask::Plain);
         let underlined = |p: &Para| -> Vec<bool> {
             let glyphs = p.shaped.glyphs();
             glyphs
@@ -705,7 +761,7 @@ mod tests {
         );
         // ending the composition shapes that paragraph again, plain
         marked.comp = None;
-        let work = layout.ensure(&marked, 2, &style(), Some(200.0), &FixedShaper, false);
+        let work = layout.ensure(&marked, 2, &style(), Some(200.0), &FixedShaper, Mask::Plain);
         assert_eq!(work.shaped, 1);
         assert!(underlined(&layout.paras()[1]).iter().all(|u| !u));
     }
@@ -720,7 +776,7 @@ mod tests {
             &style(),
             Some(30.0),
             &FixedShaper,
-            false,
+            Mask::Plain,
         );
         let (line_end, side) = layout.line_edge(0, Affinity::Downstream, true);
         assert_eq!((line_end, side), (5, Affinity::Upstream));

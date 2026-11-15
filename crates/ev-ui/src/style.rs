@@ -418,8 +418,11 @@ pub enum Role {
     Tab,
     /// A single or multi-line text field.
     TextField,
-    /// A text field that holds a secret: a screen reader is told it is
-    /// secure text and gets no value (a masked field's own mode).
+    /// A text field that holds a secret (see `TextFieldState::set_secret`):
+    /// a screen reader is to be told it is secure text and given no value.
+    /// The role reaches a screen reader only once the host has an
+    /// accessibility bridge; the macOS host exposes one group with no
+    /// children today.
     SecureTextField,
     /// A list or a surface of rows.
     List,

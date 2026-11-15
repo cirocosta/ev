@@ -88,6 +88,8 @@ pub struct Seen {
     /// the frames so far.
     pub keys: Vec<KeyPress>,
     pub frames: u32,
+    /// What `Ui::clipboard_get` said in the last frame.
+    pub clipboard: Option<String>,
 }
 
 /// The selection and caret rectangles of the last frame drawn, in window
@@ -129,6 +131,7 @@ impl Field {
             s.response = Some(r);
             s.keys.extend(ui.input().keys.iter().copied());
             s.frames += 1;
+            s.clipboard = ui.clipboard_get().map(str::to_owned);
             if button {
                 let size = Style::row().size(Sizing::Fixed(80.0), Sizing::Fixed(30.0));
                 ui.clickable(BUTTON, Role::Button, "go", &size, |_, _| {});

@@ -362,15 +362,25 @@ fn reveal_shows_the_key_until_it_is_hidden_or_the_reader_leaves() {
     rig.type_text(KEY);
     bring(rig, "Reveal");
     rig.click_label("Reveal");
-    // the input method hears the field's text only while it has focus
+    // what is drawn changes; what is told and copied does not
     focus_key(rig);
-    let told = |rig: &Rig| {
-        rig.script
-            .window(rig.window)
-            .and_then(|w| w.text_input())
-            .map(|t| t.text.clone())
-    };
-    assert_eq!(told(rig).as_deref(), Some(KEY), "the key shows");
+    let told = rig
+        .script
+        .window(rig.window)
+        .and_then(|w| w.text_input())
+        .map(|t| t.text.clone());
+    assert_eq!(told, Some(BULLET.to_string().repeat(KEY.len())));
+    assert_hidden(rig);
+    rig.script.host_mut().clipboard = Some("before".to_owned());
+    rig.cmd('a', code::A);
+    rig.cmd('c', code::C);
+    rig.cmd('x', code::X);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("before"));
+    assert_eq!(
+        rig.desk().providers_key().0,
+        KEY.len(),
+        "cut deleted nothing"
+    );
     bring(rig, "Hide");
     rig.click_label("Hide");
     focus_key(rig);
@@ -380,4 +390,19 @@ fn reveal_shows_the_key_until_it_is_hidden_or_the_reader_leaves() {
     rig.click_label("Providers");
     assert!(rig.rect_of("Reveal").is_some(), "hidden again");
     assert_hidden(rig);
+}
+
+#[test]
+fn a_revealed_key_is_hidden_when_the_window_stops_being_active() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    rig.type_text(KEY);
+    bring(rig, "Reveal");
+    rig.click_label("Reveal");
+    assert!(rig.rect_of("Hide").is_some(), "revealed");
+    rig.send(Event::Focus(false));
+    rig.pump();
+    assert!(rig.rect_of("Reveal").is_some(), "hidden again");
+    assert_eq!(rig.desk().providers_key().0, KEY.len(), "the key stays");
 }

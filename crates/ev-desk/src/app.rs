@@ -1553,6 +1553,8 @@ impl App for Desk {
                 // a window the reader left holds nothing still: its
                 // sidebar takes the directory as it is
                 self.window_active = *active;
+                // a revealed key is hidden again when the reader looks away
+                self.settings.providers.reveal &= *active;
                 cx.request_frame();
                 // the keys of a recording belong to an active window
                 if !active && self.settings.shortcuts.recording.take().is_some() {

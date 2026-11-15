@@ -50,8 +50,8 @@
 //!
 //! # Masked mode
 //!
-//! [`TextFieldState::set_masked`] makes a field for a secret. Where the
-//! text could leave the process, a masked field gives bullets or nothing:
+//! [`TextFieldState::set_secret`] makes a field for a secret. Where the
+//! text could leave the process, a secret field gives bullets or nothing:
 //! the shaped glyphs and the layout dump (one bullet per grapheme
 //! cluster), the input method's surrounding text and marked text
 //! (bullets, see `ime`), the clipboard (Copy and Cut do nothing), the
@@ -90,7 +90,7 @@ use crate::ui::Ui;
 use buffer::Buffer;
 use edit::History;
 pub(crate) use view::FieldOverlay;
-use view::Layout;
+use view::{Layout, Mask};
 
 /// How long the caret is on, and off.
 const BLINK: Duration = Duration::from_millis(500);
@@ -267,8 +267,10 @@ pub struct TextFieldState {
     work: view::Work,
     scratch: Vec<Rect>,
     line_rects: Vec<Rect>,
-    /// The field is a secret: see [`TextFieldState::set_masked`].
-    masked: bool,
+    /// The field holds a secret: see [`TextFieldState::set_secret`].
+    secret: bool,
+    /// A secret's real glyphs are drawn: see [`TextFieldState::set_revealed`].
+    revealed: bool,
 }
 
 impl TextFieldState {
@@ -342,30 +344,42 @@ impl TextFieldState {
         self.set_text("");
     }
 
-    /// Turns the masked mode on or off. A masked field is for a secret
-    /// such as an API key:
+    /// Turns the secret mode on or off. A secret field is for a secret
+    /// such as an API key, and what it does for the secret is policy that
+    /// [`TextFieldState::set_revealed`] does not change:
     ///
     /// - it paints one bullet per grapheme cluster, shapes only bullets
-    ///   (so the glyphs, the layout dump and the accessibility tree never
-    ///   hold the text), and keeps the map from each bullet to its
-    ///   cluster, so the caret, the selection, pointer hits and every
-    ///   motion and deletion work on the real text and land on cluster
-    ///   boundaries of it;
+    ///   (so the glyphs, the layout dump and the labels never hold the
+    ///   text), and keeps the map from each bullet to its cluster, so the
+    ///   caret, the selection, pointer hits and every motion and deletion
+    ///   work on the real text and land on cluster boundaries of it;
     /// - Copy and Cut do nothing: the clipboard is not written, and Cut
     ///   does not delete either. Paste, typing and the other edits work;
+    ///   the toolkit does not keep a pasted text either;
     /// - the input method is told one bullet per cluster as the
     ///   surrounding text, never the text, and the offsets it sends back
     ///   are read as bullets (see `ime`);
-    /// - word motions and double click still follow the real text's
-    ///   words, which shows where its spaces and punctuation are.
+    /// - word motions, Option-Backspace and a double click go to the
+    ///   edges of the line, so that they do not show where the spaces and
+    ///   punctuation of the text are;
+    /// - the node's role is [`Role::SecureTextField`], which a screen
+    ///   reader hears only once the host has an accessibility bridge (the
+    ///   macOS host exposes one group with no children today);
+    /// - the host is asked for secure event input while the field has the
+    ///   keyboard.
     ///
     /// Switching the mode shapes the field again. The text and the undo
     /// history are kept: [`TextFieldState::text`], `selected_text` and
     /// the undo steps stay reachable by the owner, which must not log
-    /// them.
-    pub fn set_masked(&mut self, masked: bool) {
-        if self.masked != masked {
-            self.masked = masked;
+    /// them. A slicing bug in this field must never panic with the text
+    /// in the message (Rust's char-boundary panic prints up to 256 bytes
+    /// of the string and the panic hook writes it to the log): index
+    /// arithmetic goes through the snapping helpers of `buffer` only.
+    pub fn set_secret(&mut self, secret: bool) {
+        if self.secret != secret {
+            self.secret = secret;
+            // a field that is no secret has nothing to reveal
+            self.revealed &= secret;
             // the layout shapes again by itself (it remembers the mode it
             // was built for) and the host is told again; the content, and
             // so `revision`, is the same
@@ -374,9 +388,34 @@ impl TextFieldState {
         }
     }
 
-    /// Whether the field is masked.
-    pub fn is_masked(&self) -> bool {
-        self.masked
+    /// Whether the field holds a secret.
+    pub fn is_secret(&self) -> bool {
+        self.secret
+    }
+
+    /// Draws the real glyphs of a secret instead of its bullets, and
+    /// nothing else: Copy and Cut stay off, the input method still hears
+    /// bullets, the role and the labels stay those of a secret. It has no
+    /// effect on a field that is no secret.
+    pub fn set_revealed(&mut self, revealed: bool) {
+        let revealed = revealed && self.secret;
+        if self.revealed != revealed {
+            self.revealed = revealed;
+            self.reveal = true;
+        }
+    }
+
+    /// Whether the real glyphs of the secret are drawn.
+    pub fn is_revealed(&self) -> bool {
+        self.revealed
+    }
+
+    fn mask(&self) -> Mask {
+        match (self.secret, self.revealed) {
+            (false, _) => Mask::Plain,
+            (true, false) => Mask::Bullets,
+            (true, true) => Mask::Revealed,
+        }
     }
 
     /// A number that rises on every change of the content, the marked
@@ -537,6 +576,10 @@ impl Ui<'_> {
                         && let Some(cmd) = keys::resolve(k, rules)
                     {
                         state.run(cmd, &cx, &mut out);
+                        // the toolkit keeps no copy of a pasted secret
+                        if state.secret && cmd == keys::Cmd::Paste {
+                            self.core.clipboard.text = None;
+                        }
                         // a copy is on the clipboard for the next command
                         if let Some(text) = out.copy.take() {
                             self.clipboard_set(&text);
@@ -691,7 +734,7 @@ impl Ui<'_> {
         self.core.open(&Spec {
             id,
             // a screen reader is told it is secure text, and no value
-            role: if state.masked {
+            role: if state.secret {
                 Role::SecureTextField
             } else {
                 Role::TextField
@@ -902,7 +945,7 @@ impl TextFieldState {
             &cx.style.text,
             cx.width,
             cx.shaper,
-            self.masked,
+            self.mask(),
         );
         self.work.shaped += w.shaped;
         self.work.wrapped += w.wrapped;
@@ -975,7 +1018,7 @@ impl TextFieldState {
                     }
                     1 => (index, index, Snap::Char, index..index),
                     2 => {
-                        let w = self.buf.word_at(index);
+                        let w = self.word_at(index);
                         (w.start, w.end, Snap::Word, w)
                     }
                     _ => {
@@ -1013,7 +1056,7 @@ impl TextFieldState {
         let (index, side) = self.layout.index_at(at);
         let unit = match drag.snap {
             Snap::Char => index..index,
-            Snap::Word => self.buf.word_at(index),
+            Snap::Word => self.word_at(index),
             Snap::Line => self.buf.paragraph_at(index),
         };
         let o = drag.origin;

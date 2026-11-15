@@ -20,7 +20,7 @@ const NOTICE: &str = "Changes apply to new work. Existing sessions keep their mo
 /// What a machine that is not this one says of its connections.
 const READ_ONLY: &str = "Connections and login are read-only remotely. Manage them on this machine; Defaults remain editable.";
 /// What the connection editor says of a key.
-const KEY_NOTE: &str = "The key goes to this machine's server and is not shown again. Copy and cut do nothing in the field; Reveal shows it until you leave.";
+const KEY_NOTE: &str = "The key goes to this machine's server and is not shown again. Copy and cut do nothing in the field, shown or not; Reveal draws it on screen until you leave.";
 /// The key field's label and what it shows while empty.
 const KEY_LABEL: &str = "API key (write only)";
 
@@ -109,7 +109,10 @@ fn field(
 /// The API key's field: masked, so it shows one bullet per character, and
 /// Enter sets the key. Returns whether Enter was pressed with a key typed.
 fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> bool {
-    s.key.set_masked(!s.reveal);
+    // the field is a secret always; Reveal changes what is drawn, and
+    // nothing else
+    s.key.set_secret(true);
+    s.key.set_revealed(s.reveal);
     let mut submitted = false;
     let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
     ui.container(Id::new("f-key"), &column, |ui| {
