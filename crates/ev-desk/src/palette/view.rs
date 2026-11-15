@@ -249,8 +249,10 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
     let t = ui.theme();
     let (raised, border, background) = (t.raised, t.border, t.background);
     let width = (window.0 - 32.0).clamp(0.0, WIDTH);
-    let covering = Style::column()
-        .size(Sizing::Fixed(window.0), Sizing::Fixed(window.1))
+    // the modal's root is the window itself, with no padding of its own:
+    // padding would inset the scrim, which a child places inside it
+    let root = Style::column().size(Sizing::Fixed(window.0), Sizing::Fixed(window.1));
+    let covering = root
         .padding(Edges {
             left: 16.0,
             top: TOP,
@@ -266,7 +268,7 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
             y: Align::Start,
             offset: Point::default(),
         },
-        &covering,
+        &root,
         |ui| {
             // a click outside the panel closes it
             let scrim = ui.clickable(

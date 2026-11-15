@@ -67,14 +67,25 @@ fn the_palette_is_modal_and_a_click_outside_closes_it() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
     open(&mut rig);
-    // a click on the toolbar's Home button below the layer goes nowhere
+    // the scrim covers the toolbar too: a click on its Home button
+    // closes the palette and does not run Home
     let before = rig.desk().start_page();
     rig.click_label("Home");
     assert_eq!(rig.desk().start_page(), before, "input below is blocked");
-    assert!(rig.desk().palette().is_some(), "the click did not run Home");
-    // a click on the window outside the panel closes it
+    assert!(rig.desk().palette().is_none(), "the click closed it");
+    // and a click on the window outside the panel closes it
+    open(&mut rig);
     rig.click(600.0, 700.0);
     assert!(rig.desk().palette().is_none());
+}
+
+#[test]
+fn the_scrim_covers_the_whole_window() {
+    let mut rig = Rig::new(calm(), 1);
+    rig.ready();
+    open(&mut rig);
+    let (w, h) = Rig::window_size();
+    assert_eq!(rig.rect_of("Close palette"), Some((0.0, 0.0, w, h)));
 }
 
 #[test]
