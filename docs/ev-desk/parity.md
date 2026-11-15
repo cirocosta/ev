@@ -32,8 +32,8 @@ The values of New:
 | --- | --- |
 | `Missing` | Not in the tree and not on a branch. |
 | `Model only` | The data plane produces it (`ev-live` rows, snapshots, requests); nothing draws or runs it. |
-| `In progress` | On a working branch that is not merged. Only the application window, sidebar, tabs, feed cards and composer wiring have this value. |
-| `Implemented` | In the tree. For a row of a service (a record, the command line, the shortcuts file) the behavior exists. For a row of a screen it means the screen exists. |
+| `In progress` | Partly built: the window, sidebar, tabs, feed cards, composer wiring and the inspector's Details and Files tabs have this value. |
+| `Implemented` | In the tree, including a difference from the old viewer that the owner decided (say so in Notes). For a row of a service (a record, the command line, the shortcuts file) the behavior exists. For a row of a screen it means the screen exists. |
 
 A Test cell starts with the kind of test:
 
@@ -103,21 +103,21 @@ capture and rows that meet the rule above.
 
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Feed](parity-feed.md) | 117 | 40 | 51 | 4 | 22 | 83 | 5 | 5 | 1 |
+| [Feed](parity-feed.md) | 118 | 45 | 50 | 4 | 19 | 87 | 7 | 7 | 1 |
 | [Composer](parity-composer.md) | 72 | 29 | 2 | 4 | 37 | 32 | 27 | 12 | 0 |
 | [Workspace](parity-workspace.md) | 87 | 38 | 7 | 23 | 19 | 58 | 15 | 10 | 0 |
 | [Commands](parity-commands.md) | 79 | 52 | 1 | 4 | 22 | 57 | 37 | 20 | 0 |
 | [Documents](parity-documents.md) | 70 | 34 | 6 | 1 | 29 | 41 | 10 | 0 | 0 |
-| Panels (four pages, below) | 258 | 12 | 11 | 0 | 235 | 17 | 9 | 0 | 0 |
+| Panels (four pages, below) | 258 | 12 | 11 | 6 | 229 | 22 | 12 | 12 | 0 |
 | [Launch](parity-launch.md) | 63 | 32 | 3 | 1 | 27 | 34 | 1 | 0 | 0 |
-| Total | 746 | 237 | 81 | 37 | 391 | 322 | 104 | 47 | 1 |
+| Total | 747 | 242 | 80 | 43 | 382 | 331 | 109 | 61 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
 
 | Page | Rows | Implemented | Model only | In progress | Missing | Tested |
 | --- | --- | --- | --- | --- | --- | --- |
-| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 9 | 0 | 0 | 91 | 9 |
+| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 9 | 0 | 6 | 85 | 14 |
 | [Terminal](parity-terminal.md) | 42 | 1 | 1 | 0 | 40 | 2 |
 | [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 63 | 2 | 9 | 0 | 52 | 5 |
 | [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |

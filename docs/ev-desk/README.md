@@ -45,24 +45,28 @@ data.
 ```mermaid
 flowchart TD
     D["ev-desk (application)"] --> U["ev-ui (toolkit)"]
-    D --> E["ev-edit (editor, preview)"]
-    E --> U
     D --> L["ev-live (data plane)"]
-    U --> H["ev-host (OS windows and input)"]
-    U --> R["ev-draw (text, chunks, renderer)"]
-    L --> C["ev-client"]
-    L --> P["ev-protocol"]
-    D -.->|"perf feature"| G["ev-gauge (measurement)"]
+    D --> R["ev-draw (text, chunks, renderer)"]
+    D --> H["ev-host (OS windows and input)"]
+    D --> X["ev-raster (image codecs, SVG, diagrams)"]
+    D --> F["ev-fonts (IBM Plex)"]
+    D --> G["ev-gauge (measurement)"]
+    U --> H
+    U --> R
+    L --> C
+    L --> P
+    E["ev-edit (editor, preview)"] --> U
 ```
 
 | Crate | Owns | May depend on (ev crates) |
 | --- | --- | --- |
 | `ev-gauge` | Perf cases, samples, counting allocator, instruction counters, baseline comparison | none |
 | `ev-fonts` | The bundled IBM Plex Sans and Mono files as bytes, with their license; the old viewer and the diagram code include the same files | none |
-| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge` |
+| `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge`; `ev-raster` and `ev-fonts` in its tests |
+| `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
-| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
-| `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
+| `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge`; `ev-raster` in its demo |
+| `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview; `ev-desk` does not use it yet | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
 | `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | any crate (it has no rule; its tests start the real `ev-server`) |
 
@@ -94,8 +98,9 @@ generation number. `publish` swaps the `Arc` and raises the generation.
 The UI registers the slots it shows; a publish to one of those sends one
 coalesced wake, and a publish to any other slot wakes nothing. A wake is
 a hint: the UI reads its slots at the start of each frame and again
-after each wake. A replaced snapshot is dropped on the runtime, never on
-the UI thread.
+after each wake. The UI hands a replaced snapshot to `Hub::retire`, which
+queues it for the runtime to free; once 256 are queued, `retire` frees
+the snapshot on the caller's thread, the one case where the UI pays.
 
 **Watching and following are different jobs.** The viewer *watches*
 every session through the **directory**: one snapshot of the summaries
@@ -162,16 +167,17 @@ table. For each chunk in view the UI thread appends its instance range
 and a slot to the current layer; `Frame::layer` starts a new layer above
 all earlier ones, so a menu, a dialog, or a button can paint over
 content below it. Slots are frame-global. Within a layer the order is its
-`back` ranges, its transient `mid` instances (selection, hover), its
-`fore` ranges, its transient `over` instances (carets, focus rings);
-everything in a higher layer is above everything in a lower one, so a
-focus ring in the feed stays under a menu. The renderer draws each
+`back` ranges, its image draws, its transient `mid` instances (selection,
+hover), its `fore` ranges, its transient `over` instances (carets, focus
+rings); everything in a higher layer is above everything in a lower one,
+so a focus ring in the feed stays under a menu. The renderer draws each
 layer's non-empty segments in turn, one instanced draw call per segment
 (and per arena block it spans), with every atlas page bound at once;
 nothing is sorted or flattened. The index list is kept while the span
 lists and the layer boundaries are the same, so when the same rows stay
-in view a scroll step writes only the slot table, whose scroll offset is
-latched just before the frame is committed.
+in view a scroll step writes only the slot table. The surface sets each
+row's slot origin as it appends the row; `Frame::slot_mut` could rewrite
+a slot before the commit, but nothing in `ev-ui` or `ev-desk` calls it.
 
 **Text** is shaped in two steps on the prepare pool: shaping, which does
 not depend on width and is cached with the row, and line breaking for a
@@ -213,8 +219,9 @@ It is a pure function that the application supplies. The rules:
 - A row in view with no chunk (a click that unfolds a card) is prepared
   on the UI thread within a budget of 2 ms per frame.
 - A row whose new revision is not ready draws its previous chunk.
-- A surface that is not shown (a background tab) prepares its rows around
-  its anchor ahead (`Surface::warm`), behind every shown surface's jobs.
+- A surface that is not shown (a background tab) prepares nothing: the
+  tab only reads its title and status dot from its snapshot (`glance`),
+  and prepares its rows when it is shown. No `Surface::warm` exists.
 - A resize re-breaks only rows near the view; other rows keep an
   estimated height until the reader approaches them.
 - A row never takes longer than the budget: big content is many rows.
@@ -285,9 +292,9 @@ The cases that state the goal:
 | `desk.open_300k` | Opening a 300,000-event session | Time to first frame, worst frame |
 | `desk.tab_switch` | Switching between open tabs | Frame time |
 | `desk.resize` | A live resize of a long session | Frame time |
-| `desk.latency` | A key, a wheel step, and a server event | Time to the presented frame, on real Metal |
 | `desk.idle` | Background traffic, nothing in view changes | Wakes and frames (zero), CPU |
-| `desk.memory` | 5,000 sessions | Resident and GPU memory |
+| `desk.fetch_after_fold` | Rows in view after a closed call with 100,000 result rows under it | Frame time independent of the hidden rows |
+| `desk.palette_*` | The open palette over 1,000, 10,000 or 50,000 sessions (`all`, `query`, `files`; `steady`; `keystroke`) | Frame time and the items the UI thread builds |
 
 Cases also report counters (draw calls, bytes uploaded, chunks built);
 the old viewer's numbers are in the baseline's note.
@@ -302,7 +309,7 @@ the old viewer's numbers are in the baseline's note.
 | `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
 | `ev-live` | Present: slots, the row tree, the directory (nested and filtered by the hub, with a child session under its parent), follows, the hub, the firehose, the `ev-client` source with requests (commands and their outcomes by request id, blobs, models), and a row model with merged shell surfaces, attachments, tables and typed links |
 | `ev-ui` | Present: the toolkit, surfaces, the prepare pool, the gallery window, and `App::paint_float` for what a floating layer draws itself |
-| `ev-desk` | Present: the window frame (toolbar, sidebar, right panel), tabs, the sidebar from the hub's rows, the feed with painters for every row of the model (merged shell surfaces, attachments with image loading and a preview, Mermaid and SVG pictures, typed links, search, approvals and questions answered on their own rows), the composer (send, steer and queue, stop, control, drafts, a closed session's line), records, and the `showcase` and `perf` commands. The feed's looks were matched element by element to the old viewer on the paired captures `dense-answer`, `dense-feed`, `composer-empty` and `recorded-multiturn`: type scale, spacing by the kind of the row above, prompt bubbles, code, tool rows and groups, results and diffs, the turn header and end, the closing note, the jump control. The showcase takes 49 poses. Not built: comments, slash commands, mentions, the composer's model and effort pickers, the panels' content, terminal, settings, and the file preview. Known gaps: a table sits 4.5 points above the old one on `dense-answer`, and the inspector panels are empty |
+| `ev-desk` | Present: the window frame (toolbar, sidebar, right panel), tabs, the sidebar from the hub's rows, the feed with painters for every row of the model (merged shell surfaces, attachments with image loading and a preview, Mermaid and SVG pictures, typed links, search, approvals and questions answered on their own rows), the composer (send, steer and queue, stop, control, drafts, a closed session's line, some slash commands, and the model and effort pickers), the command palette (all, sessions, actions, commands, machines and files scopes, ranked off the UI thread), the right panel's Details, Files and Prompt tabs, records, and the `showcase` and `perf` commands. The feed's looks were matched element by element to the old viewer on the paired captures `dense-answer`, `dense-feed`, `composer-empty` and `recorded-multiturn`: type scale, spacing by the kind of the row above, prompt bubbles, code, tool rows and groups, results and diffs, the turn header and end, the closing note, the jump control. The showcase takes numbered poses (`showcase --auto`). Not built: comments, mentions, the composer's attachments, the slash commands that say "is not built yet" (new, archive, fold, plan, fork and others), terminal, settings, the machine pages, and the file preview and editor (`ev-edit` is not used yet). Known gaps: a table sits 4.5 points above the old one on `dense-answer`, and the inspector's other panels are not built |
 
 ## Related
 

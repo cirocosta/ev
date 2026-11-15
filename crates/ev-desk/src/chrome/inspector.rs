@@ -4,11 +4,14 @@
 //! Its bar is the toolbar's height and holds the "Files" and "Details" tab
 //! headers and the panel's toggle; the body is below a hairline.
 //!
-//! Only the container is built. The tabs switch, the toggle and the edge
-//! resize and persist, and the body says plainly that its contents are not
-//! built yet. The page the feed gets is what is left of the window after
-//! the sidebar and this panel, which is what sets the feed's column and the
-//! composer's width, as in the old window.
+//! The container holds three tabs: Files (a lazy tree of the workspace,
+//! [`files`](super::files)), Details (the session's facts and sections,
+//! [`details`](super::details)) and Prompt (what the model was given for a
+//! turn, [`prompt`](super::prompt)). The tabs switch, the toggle and the
+//! edge resize and persist. A tab whose contents the application has not
+//! handed to [`panel`] says so in its body. The page the feed gets is what
+//! is left of the window after the sidebar and this panel, which is what
+//! sets the feed's column and the composer's width, as in the old window.
 //!
 //! The panel shows beside a session only: the empty pages have none.
 

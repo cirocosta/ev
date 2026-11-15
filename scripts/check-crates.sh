@@ -26,9 +26,10 @@ check_crate ev-gauge gauge 'ev-gauge'
 # ev-fonts is the bundled typefaces as bytes: no dependencies at all.
 check_crate ev-fonts fonts 'ev-fonts'
 # ev-raster holds the image codecs, resvg and the diagram rasterizer, apart
-# from ev-draw, which draws only pixels it is given; ev-draw reaches it only
-# through dev-dependencies (its tests and the decode perf case); the
-# font registration tests load the bundled faces from ev-fonts.
+# from ev-draw, which draws only pixels it is given. The check counts normal,
+# build and dev edges alike, so it allows ev-draw to reach ev-raster and
+# ev-fonts (today only its tests and the decode perf case do) but cannot tell
+# a dev edge from a normal one.
 check_crate ev-raster raster 'ev-raster|ev-mermaid|ev-visuals'
 check_crate ev-draw draw 'ev-draw|ev-gauge|ev-raster|ev-fonts|ev-mermaid|ev-visuals'
 check_crate ev-host host 'ev-host|ev-gauge'
