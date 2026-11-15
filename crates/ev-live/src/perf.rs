@@ -58,6 +58,7 @@ pub const CASES: &[Case] = &[
         5000,
         directory_hidden_update,
     ),
+    Case::new("live.directory.find_50k", 5000, directory_find),
     Case::new("live.summary.cold_100k", 3_000, summary::cold_100k),
     Case::new("live.summary.publish_100k", 300, summary::publish_100k),
     Case::new("live.child.update", 60, child::child_update),
@@ -516,6 +517,36 @@ fn directory_hidden_update(run: &mut Run) {
     }
     run.note("shown", f64::from(published.matched));
     black_box(published);
+}
+
+/// 64 sessions found by key among 50,000 with the application's filter:
+/// each sample is 64 lookups spread over the listing (a child under a
+/// parent among them), which say where the row is or what hides it.
+fn directory_find(run: &mut Run) {
+    let listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let published = directory.snapshot();
+    let keys: Vec<_> = listing.iter().map(|s| s.key.clone()).collect();
+    let mut listed = 0;
+    for round in 0..300 {
+        listed = run.sample(|| {
+            let mut listed = 0;
+            for n in 0..64 {
+                let key = &keys[(round * 64 + n) * 7919 % keys.len()];
+                listed += usize::from(published.find(key).is_some_and(|f| f.shown.is_some()));
+            }
+            black_box(listed)
+        });
+    }
+    run.note(
+        "listed of 64",
+        f64::from(u32::try_from(listed).unwrap_or(0)),
+    );
 }
 
 /// 100 updates spread over 50,000 sessions while a parent cycle is

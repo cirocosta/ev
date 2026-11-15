@@ -39,11 +39,13 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
 use crate::tree::{Change, Tree};
 
+mod find;
 mod order;
 mod sidebar;
 #[cfg(test)]
 mod tests;
 
+pub use find::{Found, Hiding};
 pub use sidebar::{
     Attention, FILTERED_EVERY, Filter, Hidden, PREVIEW, ProjectFilter, SidebarBody, SidebarRow,
 };
@@ -477,6 +479,8 @@ pub struct DirectorySnap {
     pub changes: Arc<[Change]>,
     /// The snapshot `changes` are relative to.
     pub prev_generation: u64,
+    /// Every session in key order: see [`DirectorySnap::find`].
+    index: Tree<Arc<Summary>>,
     /// The publisher has no list: the edit was a rebuild or touched more
     /// than [`crate::MAX_REGIONS`] regions. A reader diffs.
     pub full: bool,
@@ -499,6 +503,7 @@ impl DirectorySnap {
             generation: 0,
             changes: Arc::from([]),
             prev_generation: 0,
+            index: Tree::new(),
             full: false,
         }
     }
@@ -598,6 +603,9 @@ pub struct Directory {
     expanded: FxHashSet<SessionKey>,
     /// The parents whose children the reader folded.
     folded: FxHashSet<SessionKey>,
+    /// Every session by key, in key order: what `DirectorySnap::find`
+    /// reads. It follows `by_key`; see `find`.
+    index: find::KeyIndex,
     filter: Arc<Filter>,
     /// Sessions the filter keeps (not kept up while it keeps all).
     kept: u32,
@@ -637,6 +645,7 @@ impl Directory {
     /// A snapshot of the current state.
     pub fn snapshot(&mut self) -> Arc<DirectorySnap> {
         self.sync_view();
+        self.sync_index();
         let prev_generation = self.generation;
         self.generation += 1;
         let full = !self.rows.take_changes(&mut self.changed);
@@ -679,6 +688,7 @@ impl Directory {
             generation: self.generation,
             changes,
             prev_generation,
+            index: self.index.tree.clone(),
             full,
         })
     }
@@ -731,12 +741,14 @@ impl Directory {
         }
         if self.rows.is_empty() || (changed.len() + gone.len()) * 4 > self.by_key.len() {
             self.view_all = true;
+            self.index.bulk = true;
             for incoming in changed {
                 self.put(incoming.clone(), mark);
             }
             for key in &gone {
                 self.forget(key);
             }
+            self.index.bulk = false;
             self.reorder();
             return;
         }
@@ -869,6 +881,7 @@ impl Directory {
                 },
             )
             .map(|entry| entry.summary);
+        self.index_put(&summary);
         if let Some(old) = &old {
             self.count(old.status, false);
             // a status change does not move the link: skip the sets.
@@ -896,6 +909,7 @@ impl Directory {
     fn forget(&mut self, key: &SessionKey) -> Option<Arc<Summary>> {
         self.touch_children(key);
         let entry = self.by_key.remove(key)?;
+        self.index_remove(key);
         self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
@@ -1110,6 +1124,7 @@ impl Directory {
             });
             if let Some(entry) = self.by_key.get_mut(&moved.key) {
                 entry.summary = Arc::clone(&moved);
+                self.index_put(&moved);
             }
             *slot = moved;
         }

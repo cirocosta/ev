@@ -299,42 +299,57 @@ impl Filter {
     }
 
     /// The words of the query, lowercase.
-    fn words(&self) -> Vec<String> {
+    pub(super) fn words(&self) -> Vec<String> {
         self.query
             .split_whitespace()
             .map(str::to_lowercase)
             .collect()
     }
 
-    /// Whether `summary` matches, given the project its tree files under
-    /// (`project` is the outermost listed parent's).
-    fn matches(&self, summary: &Summary, project: Option<&str>, words: &[String]) -> bool {
-        if self
-            .machine
+    /// Whether the machine menu names another machine than `summary`'s.
+    pub(super) fn machine_excludes(&self, summary: &Summary) -> bool {
+        self.machine
             .as_deref()
             .is_some_and(|machine| machine != &*summary.key.machine)
-        {
-            return false;
-        }
+    }
+
+    /// Whether the project menu names another project than `project`, the
+    /// one its tree files under (the outermost listed parent's).
+    pub(super) fn project_excludes(&self, project: Option<&str>) -> bool {
         match &self.project {
-            ProjectFilter::Any => {}
-            ProjectFilter::Unassigned => {
-                if project.is_some() {
-                    return false;
-                }
-            }
-            ProjectFilter::Id(id) => {
-                if project != Some(&**id) {
-                    return false;
-                }
-            }
+            ProjectFilter::Any => false,
+            ProjectFilter::Unassigned => project.is_some(),
+            ProjectFilter::Id(id) => project != Some(&**id),
         }
+    }
+
+    /// Whether some word of the query is in none of the title, the
+    /// machine's name and the project's name.
+    pub(super) fn query_excludes(
+        &self,
+        summary: &Summary,
+        project: Option<&str>,
+        words: &[String],
+    ) -> bool {
         let name = project.map_or("", |id| self.project_name(id));
-        words.iter().all(|word| {
+        !words.iter().all(|word| {
             contains(&summary.title, word)
                 || contains(&summary.key.machine, word)
                 || contains(name, word)
         })
+    }
+
+    /// Whether `summary` matches, given the project its tree files under
+    /// (`project` is the outermost listed parent's).
+    pub(super) fn matches(
+        &self,
+        summary: &Summary,
+        project: Option<&str>,
+        words: &[String],
+    ) -> bool {
+        !self.machine_excludes(summary)
+            && !self.project_excludes(project)
+            && !self.query_excludes(summary, project, words)
     }
 }
 

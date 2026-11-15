@@ -315,8 +315,97 @@ fn follow_random_changes(filter: &Filter) {
             let oracle: Tree<SidebarRow> = oracle.into_iter().collect();
             assert_eq!(detail(&oracle), detail(&last.shown), "step {step}: oracle");
             assert_eq!(kept, last.matched, "step {step}: oracle matched");
+            check_find(&last, &model, filter, step);
         }
     }
+}
+
+/// `find` agrees with the rows: the index holds exactly the sessions in
+/// key order, a session is `shown` where its row is, and one that is not
+/// listed says why (closed, or an ancestor's fold or preview).
+fn check_find(
+    snap: &DirectorySnap,
+    model: &FxHashMap<String, Summary>,
+    filter: &Filter,
+    step: u32,
+) {
+    let mut keys: Vec<SessionKey> = model.keys().map(|id| SessionKey::new("m", id)).collect();
+    keys.sort();
+    let indexed: Vec<SessionKey> = snap.index.iter().map(|s| s.key.clone()).collect();
+    assert_eq!(indexed, keys, "step {step}: the index");
+    for n in 0..120 {
+        let id = format!("s{n}");
+        let key = SessionKey::new("m", &id);
+        let found = snap.find(&key);
+        let Some(summary) = model.get(&id) else {
+            assert!(found.is_none(), "step {step}: {id} is gone");
+            continue;
+        };
+        let found = found.unwrap_or_else(|| panic!("step {step}: {id} is listed"));
+        assert_eq!(found.summary.key, summary.key);
+        assert!(
+            snap.rows.iter().any(|s| Arc::ptr_eq(s, &found.summary)),
+            "step {step}: {id} is the summary the rows hold"
+        );
+        let at = snap
+            .shown
+            .iter()
+            .position(|row| row.session().is_some_and(|s| s.key == key));
+        assert_eq!(found.shown, at, "step {step}: where {id} is");
+        if at.is_none() {
+            let h = &found.hiding;
+            assert!(
+                h.closed || h.filtered() || !h.ancestors.is_empty(),
+                "step {step}: {id} is out, so something hides it: {h:?}"
+            );
+            assert!(
+                !h.closed || filter.hide_closed,
+                "step {step}: {id} is closed only for a filter that hides them"
+            );
+        } else {
+            assert_eq!(
+                found.hiding,
+                Hiding::default(),
+                "step {step}: {id} is listed"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_filter_and_a_fold_are_named_as_what_hides_a_session() {
+    let mut directory = Directory::new();
+    directory.relist(&m(), &branchy());
+    directory.fold_children(&SessionKey::new("m", "p"), true);
+    let snap = directory.snapshot();
+    let g = snap.find(&SessionKey::new("m", "g")).expect("g");
+    assert_eq!(g.shown, None);
+    let names: Vec<_> = g.hiding.ancestors.iter().map(|k| &*k.id).collect();
+    assert_eq!(names, ["a", "p"], "nearest first");
+    assert!(!g.hiding.filtered() && !g.hiding.closed);
+    assert_eq!(
+        snap.find(&SessionKey::new("m", "p")).expect("p").shown,
+        Some(0)
+    );
+    assert!(snap.find(&SessionKey::new("m", "nobody")).is_none());
+    // `d` is past the preview while the parent is open
+    directory.fold_children(&SessionKey::new("m", "p"), false);
+    let snap = directory.snapshot();
+    let d = snap.find(&SessionKey::new("m", "d")).expect("d");
+    assert_eq!((d.shown, d.hiding.ancestors.len()), (None, 1));
+    // a search that names neither its title nor its machine
+    directory.set_filter(Filter {
+        query: "title".into(),
+        machine: Some("other".into()),
+        ..Filter::default()
+    });
+    let snap = directory.snapshot();
+    let a = snap.find(&SessionKey::new("m", "a")).expect("a");
+    assert!(
+        a.hiding.machine && a.hiding.query && !a.hiding.project,
+        "{a:?}"
+    );
+    assert_eq!(a.shown, None);
 }
 
 #[test]
