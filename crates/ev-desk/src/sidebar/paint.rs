@@ -42,6 +42,8 @@ const TITLE_LINE: f32 = 21.0;
 const LINES: f32 = 2.0;
 /// The deepest nesting that still indents.
 const MAX_DEPTH: u8 = 6;
+/// The height of a "View more" row (the old `ROW_HEIGHT`).
+pub const MORE_HEIGHT: f32 = 32.0;
 /// What the row says of the project: the directory carries none yet.
 pub const PROJECT: &str = "Unassigned";
 
@@ -98,6 +100,17 @@ impl SidebarPrepare {
 
     /// The first line: the title, cut to what the age leaves, and the age
     /// at the right edge.
+    /// The "View more (N)" row: faint 12-point text, 8 in from the card.
+    fn more_line(&self, cx: &mut PrepareCx<'_>, more: &super::model::More, x: f32) {
+        let style = TextStyle {
+            size: 12.0,
+            line_height: scale::line(12.0),
+            ..self.styles.row_meta
+        };
+        let top = (MORE_HEIGHT - scale::line(12.0)) / 2.0;
+        self.text(cx, &more.label(), style, Point::new(x, top));
+    }
+
     fn title_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) {
         let styles = &self.styles;
         let untitled = row.summary.title.is_empty();
@@ -161,15 +174,31 @@ impl SidebarPrepare {
 impl Prepare for SidebarPrepare {
     type Row = SidebarRow;
 
-    fn estimate(&self, _: &SidebarRow, _: f32) -> f32 {
-        size::ROW
+    fn estimate(&self, row: &SidebarRow, _: f32) -> f32 {
+        if row.more.is_some() {
+            MORE_HEIGHT
+        } else {
+            size::ROW
+        }
     }
 
     fn prepare(&self, row: &SidebarRow, cx: &mut PrepareCx<'_>) -> Prepared {
-        let depth = row.summary.depth.min(MAX_DEPTH);
+        let depth = row.depth.min(MAX_DEPTH);
         let left = card_left(depth);
         let x = left + INSET;
         let right = (cx.width - PAD - INSET).max(x + 20.0);
+        if let Some(more) = &row.more {
+            cx.builder
+                .hit(Rect::new(0.0, 0.0, cx.width, MORE_HEIGHT), LINK);
+            self.more_line(cx, more, x);
+            let chunk = cx
+                .builder
+                .finish(Size::new(cx.width, MORE_HEIGHT), cx.arena);
+            return Prepared {
+                height: MORE_HEIGHT,
+                chunk,
+            };
+        }
         // a hit region over the whole row gives the pointing hand
         cx.builder
             .hit(Rect::new(0.0, 0.0, cx.width, size::ROW), LINK);

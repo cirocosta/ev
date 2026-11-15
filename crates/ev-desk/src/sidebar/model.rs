@@ -1,15 +1,17 @@
-//! The sidebar's rows: the directory's tree of summaries as a `RowList`
+//! The sidebar's rows: the directory's `shown` tree as a `RowList`
 //! for a surface, and the changes between two directory snapshots as the
 //! surface's `Change`s.
 //!
-//! A directory snapshot's rows are `Arc<Summary>`s that are shared with
-//! the previous snapshot while the session did not change, so the diff
-//! compares pointers and costs what changed, not the number of sessions.
+//! The hub builds the rows: nesting, the preview of three children with
+//! a "View more" row, and the filter. They are shared with the previous
+//! snapshot while the session did not change, so the diff compares
+//! pointers and costs what changed, not the number of sessions.
 
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use ev_live::{SessionKey, SessionStatus, Summary, Tree};
+use ev_live::SidebarRow as Shown;
+use ev_live::{SessionKey, SessionStatus, SidebarBody, Summary, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHasher;
 
@@ -44,11 +46,39 @@ pub enum Mark {
     Quiet,
 }
 
+/// What a "View more" row asks of the hub when clicked.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct More {
+    /// The session whose children the row shows or hides.
+    pub parent: SessionKey,
+    /// Children not shown while collapsed.
+    pub hidden: u32,
+    /// All the children are shown: the row reads "View less".
+    pub expanded: bool,
+}
+
+impl More {
+    /// What the row says.
+    pub fn label(&self) -> String {
+        if self.expanded {
+            "View less".to_owned()
+        } else {
+            format!("View more ({})", self.hidden)
+        }
+    }
+}
+
 /// One row as the surface and its painter see it.
 #[derive(Clone)]
 pub struct SidebarRow {
-    /// The session's summary.
+    /// The session's summary. For a "View more" row it is a stand-in
+    /// that carries the parent's key and nothing else.
     pub summary: Arc<Summary>,
+    /// How deep the row nests in this view: the filter changes it, so it
+    /// is not the summary's own depth.
+    pub depth: u8,
+    /// Set for a "View more (N)" row, which is not a session.
+    pub more: Option<More>,
     /// The session's machine cannot be listed: its row is dimmed.
     pub offline: bool,
     /// A turn finished since the reader looked.
@@ -76,27 +106,40 @@ impl SidebarRow {
         }
     }
 
-    fn new(summary: Arc<Summary>, now_ms: i64, multi: bool, marks: (bool, bool)) -> Self {
+    fn new(
+        (summary, depth, more): (Arc<Summary>, u8, Option<More>),
+        now_ms: i64,
+        multi: bool,
+        marks: (bool, bool),
+    ) -> Self {
         let (offline, unread) = marks;
         let mut hasher = FxHasher::default();
+        (depth, &more).hash(&mut hasher);
+        summary.key.hash(&mut hasher);
         (offline, unread).hash(&mut hasher);
         summary.status.hash(&mut hasher);
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
         summary.activity.hash(&mut hasher);
-        summary.depth.hash(&mut hasher);
         (now_ms / MINUTE_MS).hash(&mut hasher);
         multi.hash(&mut hasher);
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
+        let id = match &more {
+            // a "View more" row is not its parent's row
+            Some(more) => row_id(&more.parent) ^ 0x9e37_79b9_7f4a_7c15,
+            None => row_id(&summary.key),
+        };
         Self {
-            id: row_id(&summary.key),
             summary,
+            depth,
+            more,
             offline,
             unread,
             now_ms,
             multi,
+            id,
             rev,
         }
     }
@@ -112,14 +155,14 @@ impl Row for SidebarRow {
     }
 
     fn depth(&self) -> u8 {
-        self.summary.depth
+        self.depth
     }
 }
 
 /// The directory's rows for a surface.
 #[derive(Clone)]
 pub struct SidebarList {
-    rows: Tree<Arc<Summary>>,
+    rows: Tree<Shown>,
     now_ms: i64,
     multi: bool,
     /// The machines that cannot be listed.
@@ -130,7 +173,7 @@ pub struct SidebarList {
 
 impl SidebarList {
     /// A list over `rows`, with ages measured to `now_ms`.
-    pub fn new(rows: Tree<Arc<Summary>>, now_ms: i64, multi: bool) -> Self {
+    pub fn new(rows: Tree<Shown>, now_ms: i64, multi: bool) -> Self {
         Self {
             rows,
             now_ms,
@@ -161,13 +204,29 @@ impl SidebarList {
         &self.seen
     }
 
-    /// The summary at `index`.
+    /// The session at `index`; none for a "View more" row.
     pub fn summary(&self, index: usize) -> Option<&Arc<Summary>> {
-        self.rows.get(index)
+        self.rows.get(index)?.session()
+    }
+
+    /// What the "View more" row at `index` asks; none for a session.
+    pub fn more(&self, index: usize) -> Option<More> {
+        match &self.rows.get(index)?.body {
+            SidebarBody::More {
+                parent,
+                hidden,
+                expanded,
+            } => Some(More {
+                parent: parent.clone(),
+                hidden: *hidden,
+                expanded: *expanded,
+            }),
+            SidebarBody::Session { .. } => None,
+        }
     }
 
     /// The rows.
-    pub fn rows(&self) -> &Tree<Arc<Summary>> {
+    pub fn rows(&self) -> &Tree<Shown> {
         &self.rows
     }
 
@@ -190,17 +249,43 @@ impl RowList for SidebarList {
     }
 
     fn get(&self, index: usize) -> Option<SidebarRow> {
-        let summary = self.rows.get(index)?;
+        let shown = self.rows.get(index)?;
+        let (summary, more) = match &shown.body {
+            SidebarBody::Session { summary, .. } => (Arc::clone(summary), None),
+            SidebarBody::More { .. } => {
+                let more = self.more(index)?;
+                (Arc::new(stand_in(&more.parent)), Some(more))
+            }
+        };
         let offline = self.offline.iter().any(|m| **m == *summary.key.machine);
-        let unread = summary.status == SessionStatus::Idle
+        let unread = more.is_none()
+            && summary.status == SessionStatus::Idle
             && summary.parent.is_none()
             && self.seen.unread(&summary.key, summary.updated_ms);
         Some(SidebarRow::new(
-            Arc::clone(summary),
+            (summary, shown.depth, more),
             self.now_ms,
             self.multi,
             (offline, unread),
         ))
+    }
+}
+
+/// The summary a "View more" row carries: the parent's key and nothing
+/// else.
+fn stand_in(parent: &SessionKey) -> Summary {
+    Summary {
+        key: parent.clone(),
+        title: "".into(),
+        status: SessionStatus::Idle,
+        updated_ms: 0,
+        parent: None,
+        depth: 0,
+        cwd: "".into(),
+        activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
     }
 }
 
@@ -220,7 +305,7 @@ pub fn diff(old: &SidebarList, new: &SidebarList, out: &mut Vec<Change>) {
         });
         return;
     }
-    new.rows.diff(&old.rows, Arc::ptr_eq, |change| {
+    new.rows.diff(&old.rows, Shown::same, |change| {
         out.push(Change {
             old: change.old,
             new: change.new,
@@ -246,50 +331,48 @@ pub fn age(now_ms: i64, updated_ms: i64, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use ev_live::SessionStatus;
+    use ev_live::{Directory, SessionStatus};
 
     use super::*;
 
-    fn summary(n: usize, status: SessionStatus) -> Arc<Summary> {
-        Arc::new(Summary {
+    fn summary(n: usize, status: SessionStatus, parent: Option<usize>) -> Summary {
+        Summary {
             key: SessionKey::new("m", &format!("s{n}")),
             title: format!("title {n}").into(),
             status,
             updated_ms: 1000 * i64::try_from(n).unwrap_or(0),
-            parent: None,
+            parent: parent.map(|p| SessionKey::new("m", &format!("s{p}"))),
             depth: 0,
             cwd: "".into(),
             activity: "".into(),
             last_turn: None,
             project: None,
             extra: None,
-        })
+        }
     }
 
-    fn list(rows: &[Arc<Summary>]) -> SidebarList {
-        let mut tree = Tree::new();
-        for row in rows {
-            tree.push(Arc::clone(row));
-        }
-        SidebarList::new(tree, 10_000_000, false)
+    fn shown(directory: &mut Directory) -> SidebarList {
+        SidebarList::new(directory.snapshot().shown.clone(), 10_000_000, false)
     }
 
     #[test]
     fn the_diff_names_only_the_rows_that_changed() {
-        let rows: Vec<_> = (0..200).map(|n| summary(n, SessionStatus::Idle)).collect();
-        let old = list(&rows);
-        let mut edited = old.clone();
-        let mut tree = edited.rows.clone();
-        tree.set(120, summary(120, SessionStatus::Running));
-        edited.rows = tree;
+        let machine: Arc<str> = "m".into();
+        let mut directory = Directory::new();
+        let mut all: Vec<_> = (0..200)
+            .map(|n| summary(n, SessionStatus::Idle, None))
+            .collect();
+        directory.relist(&machine, &all);
+        let old = shown(&mut directory);
+        all[120] = summary(120, SessionStatus::Running, None);
+        directory.relist(&machine, &all);
+        let edited = shown(&mut directory);
         let mut out = Vec::new();
         diff(&old, &edited, &mut out);
-        assert_eq!(
-            out,
-            vec![Change {
-                old: 120..121,
-                new: 120..121
-            }]
+        // the running session sorts first: only the rows it passed move
+        assert!(
+            !out.is_empty() && out.iter().all(|c| c.new.end <= 121),
+            "{out:?}"
         );
         diff(&old, &old, &mut out);
         assert_eq!(out, []);
@@ -297,8 +380,12 @@ mod tests {
 
     #[test]
     fn a_new_minute_or_a_second_machine_changes_every_row() {
-        let rows: Vec<_> = (0..5).map(|n| summary(n, SessionStatus::Idle)).collect();
-        let old = list(&rows);
+        let mut directory = Directory::new();
+        let all: Vec<_> = (0..5)
+            .map(|n| summary(n, SessionStatus::Idle, None))
+            .collect();
+        directory.relist(&"m".into(), &all);
+        let old = shown(&mut directory);
         let mut later = old.clone();
         later.now_ms += 2 * MINUTE_MS;
         let mut out = Vec::new();
@@ -309,6 +396,24 @@ mod tests {
         let b = later.get(1).expect("row");
         assert_ne!(a.rev(), b.rev(), "the label may differ, so the rev does");
         assert_eq!(a.id(), b.id(), "the id is the session's");
+    }
+
+    #[test]
+    fn a_view_more_row_has_an_id_of_its_own_and_says_how_many_hide() {
+        let mut directory = Directory::new();
+        let mut all = vec![summary(0, SessionStatus::Idle, None)];
+        all.extend((1..=5).map(|n| summary(n, SessionStatus::Idle, Some(0))));
+        directory.relist(&"m".into(), &all);
+        let list = shown(&mut directory);
+        // the parent, its first three children, and the row
+        assert_eq!(list.len(), 5);
+        let row = list.get(4).expect("the view more row");
+        assert_eq!(row.depth, 1);
+        let more = row.more.clone().expect("a more row");
+        assert_eq!(more.label(), "View more (2)");
+        assert_eq!(more.parent, SessionKey::new("m", "s0"));
+        assert_ne!(row.id(), list.get(0).expect("parent").id());
+        assert!(list.summary(4).is_none() && list.more(4).is_some());
     }
 
     #[test]

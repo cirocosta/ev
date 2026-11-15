@@ -38,7 +38,6 @@ use crate::ops::Pending;
 use crate::persist::{Persist, Restored};
 use crate::pictures::{Fetch, Pictures};
 use crate::record::Compact;
-use crate::sidebar::filter::{Spec, Worker};
 use crate::sidebar::{Sidebar, row_id};
 use crate::tabs::Tabs;
 use crate::theme::{Palettes, Styles, make_theme, size};
@@ -193,10 +192,8 @@ pub struct Desk {
     pub(crate) filters: Filters,
     /// The filters changed: the next frame asks for the rows again.
     pub(crate) filter_dirty: bool,
-    /// The filters the sidebar's rows were asked for with.
-    pub(crate) filter_spec: Spec,
-    /// The worker that filters the directory snapshot.
-    pub(crate) filter_worker: Worker,
+    /// What the hub's rows were asked for.
+    pub(crate) hub_rows: HubRows,
     /// The generation of the directory snapshot last taken from the slot.
     pub(crate) dir_taken: u64,
     /// The machines the filter menu lists, rebuilt with the directory.
@@ -406,8 +403,7 @@ impl Desk {
             sidebar_drag: None,
             filters: Filters::default(),
             filter_dirty: false,
-            filter_spec: Spec::default(),
-            filter_worker: Worker::new(cx.waker.clone()),
+            hub_rows: HubRows::default(),
             dir_taken: 0,
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
@@ -668,7 +664,7 @@ impl Desk {
         // the new directory counts its generations from the start: one
         // that equals the old world's would never be taken
         self.dir_taken = 0;
-        self.filter_worker.invalidate();
+        self.hub_rows.sent = None;
         self.header_for = None;
         self.settings_open = false;
         for key in open {
@@ -801,6 +797,12 @@ impl Desk {
     pub(crate) fn click_row(&mut self, index: usize) {
         if let Some(key) = self.sidebar.key_at(index) {
             self.open_session(&key);
+        } else if let Some(more) = self.sidebar.more_at(index) {
+            // the hub rebuilds the parent's branch and publishes it
+            self.hub_rows.expand = Some(self.wiring.directory().generation());
+            self.wiring
+                .hub()
+                .expand_children(&more.parent, !more.expanded);
         }
     }
 
@@ -915,7 +917,12 @@ impl Desk {
 
     fn directory_wants_frame(&mut self) -> bool {
         let generation = self.wiring.directory().generation();
-        if generation == self.dir_taken || generation == self.dir_checked || self.holds_order() {
+        if generation == self.dir_taken
+            || generation == self.dir_checked
+            || (self.holds_order()
+                && !self.hub_rows.waits
+                && self.hub_rows.expand.is_none_or(|at| generation <= at))
+        {
             return false;
         }
         self.dir_checked = generation;
@@ -946,40 +953,32 @@ impl Desk {
 }
 
 impl Desk {
-    /// Takes the directory the sidebar shows: straight from the slot, or
-    /// through the filter worker while a filter is on. While the pointer is
-    /// over the sidebar the order holds still, except for what the reader
-    /// asked for with the filters.
+    /// Takes the directory the sidebar shows. The hub builds the rows the
+    /// filters ask for (`Hub::set_directory_filter`), on its runtime. While
+    /// the pointer is over the sidebar the order holds still, except for
+    /// what the reader asked for with the filters.
     fn sync_directory(&mut self) {
-        let asked = std::mem::take(&mut self.filter_dirty);
-        if asked {
-            self.filter_spec = self.filters.spec();
-            // the snapshot on screen is asked for again
+        let mut asked = std::mem::take(&mut self.filter_dirty);
+        let filter = self.filters.filter();
+        if self.hub_rows.sent.as_ref() != Some(&filter) {
+            self.wiring.hub().set_directory_filter(filter.clone());
+            self.hub_rows.sent = Some(filter);
+            self.hub_rows.waits = true;
+            // the snapshot with the new rows is another generation
             self.dir_taken = u64::MAX;
         }
+        // the rows for the filter the reader asked for arrive later, on
+        // the hub's runtime: they are taken even while the order holds
         let generation = self.wiring.directory().generation();
+        asked |= self.hub_rows.waits || self.hub_rows.expand.is_some_and(|at| generation > at);
         if generation != self.dir_taken && (asked || !self.holds_order()) {
             let next = self.wiring.directory().load();
             self.dir_taken = generation;
+            self.hub_rows.waits = self.hub_rows.sent.as_ref() != Some(&*next.filter);
+            self.hub_rows.expand = self.hub_rows.expand.filter(|&at| generation <= at);
             self.texts.update(&next);
             self.side_machines = machine_choices(&next);
-            if self.filter_spec.is_empty() {
-                // an answer still on its way is for filters no longer on
-                self.filter_worker.invalidate();
-                self.sidebar.apply(next, generation, self.wiring.hub());
-            } else {
-                // `Hub::set_directory_filter` would replace this: the
-                // snapshots would arrive filtered
-                self.filter_worker.submit(next, self.filter_spec.clone());
-            }
-        }
-        if let Some(done) = self.filter_worker.take() {
-            if done.ticket == self.filter_worker.latest() {
-                let generation = done.filtered.generation;
-                self.sidebar
-                    .apply(done.filtered, generation, self.wiring.hub());
-            }
-            self.wiring.hub().retire(done.source);
+            self.sidebar.apply(next, generation, self.wiring.hub());
         }
     }
 
@@ -1047,6 +1046,19 @@ impl Desk {
     }
 }
 
+/// What the application asked the hub for in the sidebar's rows.
+#[derive(Default)]
+pub(crate) struct HubRows {
+    /// The filter the rows follow, as last sent; none until the first
+    /// frame, and again after the world restarts.
+    pub(crate) sent: Option<ev_live::Filter>,
+    /// The rows of the filter last sent have not arrived.
+    pub(crate) waits: bool,
+    /// The generation of the directory when the reader asked for more of
+    /// a branch: the first snapshot after it is the answer.
+    pub(crate) expand: Option<u64>,
+}
+
 /// The machines the filter menu lists: by name, "offline" beside those
 /// out of reach.
 fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
@@ -1101,7 +1113,7 @@ impl App for Desk {
         if self.inbox.waiting() {
             return true;
         }
-        let mut frame = self.directory_wants_frame() || self.filter_worker.waiting();
+        let mut frame = self.directory_wants_frame();
         frame |= self.requests_want_frame();
         frame |= self.pictures_changed();
         let shown = self.shown_tab();
