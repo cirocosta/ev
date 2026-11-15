@@ -384,15 +384,19 @@ impl<A: Adapter> Host<A> {
         step
     }
 
-    fn send(&mut self, request: SaveRequest) {
+    fn send(&mut self, mut request: SaveRequest) {
         // the editor starts one save at a time; a second `:w` while one is
         // out never reaches here, and this keeps it so.
         if self.saving.is_some() {
             return;
         }
         let port = self.port();
-        self.saving = Some((port.ticket, request.clone()));
-        self.adapter.save(port, request.text, request.version);
+        // the text moves to the adapter; the editor's acknowledgement
+        // needs only the token, the generation and the close flag
+        let text = std::mem::take(&mut request.text);
+        let version = request.version.clone();
+        self.saving = Some((port.ticket, request));
+        self.adapter.save(port, text, version);
     }
 
     /// Declares the editor in the frame and carries out what it asks.
@@ -567,6 +571,17 @@ mod tests {
         );
         assert!(!host.dirty());
         assert_eq!(host.editor().files.version.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn the_host_keeps_no_copy_of_the_text_it_sent() {
+        let (mut host, log, _posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (_, kept) = host.saving.as_ref().expect("a save is out");
+        assert!(kept.text.is_empty(), "the text went to the adapter once");
+        assert_eq!(log.lock().unwrap().saves[0].1, "Xabc\n");
     }
 
     #[test]
