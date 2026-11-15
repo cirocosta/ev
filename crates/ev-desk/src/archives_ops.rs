@@ -317,20 +317,23 @@ impl Desk {
         let Some(page) = self.archives.as_mut() else {
             return;
         };
-        if let Some((index, on_box, mods)) = out.click {
+        if let Some((index, id, on_box, mods)) = out.click {
             self.again = true;
-            let key = page.record(index).map(|r| r.summary.key.clone());
+            // the row the reader clicked, wherever the newest snapshot
+            // put it: a click never lands on whatever now sits at its index
+            let at = crate::archives::locate(&page.snap.rows, index, id);
+            let key = at.and_then(|at| page.record(at).map(|r| r.summary.key.clone()));
             let shift = mods.contains(Modifiers::SHIFT);
             let command = mods.contains(Modifiers::META);
-            if let Some(key) = key {
+            if let (Some(at), Some(key)) = (at, key) {
                 if shift {
-                    page.check_range(index);
+                    page.check_range(at);
                 } else if on_box || command {
                     page.checked.toggle(&key);
-                    page.anchor = Some(index);
+                    page.anchor = Some(key);
                 } else {
-                    page.select(index, ui);
-                    page.anchor = Some(index);
+                    page.select(at, ui);
+                    page.anchor = Some(key);
                 }
             }
         }
@@ -448,6 +451,7 @@ impl Desk {
         let ticket = self.delete_ticket;
         page.deletion = Some(Deletion {
             ticket,
+            name: String::new(),
             stage: Stage::Planning,
         });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
@@ -544,6 +548,20 @@ impl Desk {
                             true,
                         );
                     } else {
+                        if let [only] = &*plan.targets {
+                            deletion.name = page
+                                .snap
+                                .position(only)
+                                .and_then(|at| page.snap.rows.get(at))
+                                .map(|r| {
+                                    format!(
+                                        "{} \u{b7} {}",
+                                        crate::archives::title_of(r),
+                                        r.summary.key.machine
+                                    )
+                                })
+                                .unwrap_or_default();
+                        }
                         deletion.stage = Stage::Asking {
                             plan: std::sync::Arc::new(plan),
                             drafts,

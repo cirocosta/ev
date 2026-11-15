@@ -184,6 +184,20 @@ pub fn meta(row: &ArchiveRow, out: &mut String) {
     out.push_str(row.record.state().label());
 }
 
+/// Where the row the reader clicked sits in `rows` now: a click carries
+/// the index and the id the row had in the snapshot on screen, and a
+/// newer snapshot may have moved it. The index is tried first, so the
+/// scan that finds a moved row runs only after a change.
+pub fn locate(rows: &[ArchiveRecord], index: usize, id: u64) -> Option<usize> {
+    if rows
+        .get(index)
+        .is_some_and(|r| row_id(&r.summary.key) == id)
+    {
+        return Some(index);
+    }
+    rows.iter().position(|r| row_id(&r.summary.key) == id)
+}
+
 /// The words of a record's title: the session's, or `Untitled session`.
 pub fn title_of(record: &ArchiveRecord) -> &str {
     let title = record.summary.title.trim();
@@ -304,6 +318,9 @@ pub struct Running {
 /// A deletion the reader asked for, and the ticket its answers carry.
 pub struct Deletion {
     pub ticket: u64,
+    /// The session a deletion of one names, as the reader's last check:
+    /// its title and its machine. Empty for several.
+    pub name: String,
     pub stage: Stage,
 }
 
@@ -354,7 +371,7 @@ pub struct Library {
     pub selected: Option<SessionKey>,
     pub checked: Checked,
     /// The row last clicked: where a shift-click range starts.
-    pub anchor: Option<usize>,
+    pub anchor: Option<SessionKey>,
     pub details_open: bool,
     pub deletion: Option<Deletion>,
     pub banner: Option<Banner>,
@@ -490,9 +507,14 @@ impl Library {
         self.select(at, cx);
     }
 
-    /// Checks the records between the anchor and `index`.
+    /// Checks the records between the anchor and `index`. The anchor is
+    /// a record, not a position: the list may have moved since the click.
     pub fn check_range(&mut self, index: usize) {
-        let start = self.anchor.unwrap_or(index);
+        let start = self
+            .anchor
+            .as_ref()
+            .and_then(|key| self.snap.position(key))
+            .unwrap_or(index);
         let (low, high) = (start.min(index), start.max(index));
         for at in low..=high {
             if let Some(record) = self.snap.rows.get(at) {
@@ -610,4 +632,41 @@ pub fn trees(n: usize) -> String {
 /// The first eight characters of an id, as a notice names a session.
 pub fn short(id: &str) -> String {
     id.chars().take(8).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_live::{SessionStatus, Summary};
+
+    fn record(id: &str) -> ArchiveRecord {
+        ArchiveRecord {
+            summary: Arc::new(Summary {
+                key: SessionKey::new("alpha", id),
+                title: id.into(),
+                status: SessionStatus::Closed,
+                updated_ms: 0,
+                parent: None,
+                depth: 0,
+                cwd: "".into(),
+                activity: "".into(),
+                last_turn: None,
+                project: None,
+                extra: None,
+            }),
+            offline: false,
+        }
+    }
+
+    #[test]
+    fn a_click_finds_its_row_after_the_list_moved() {
+        let id = |name: &str| row_id(&SessionKey::new("alpha", name));
+        let before = [record("a"), record("b")];
+        assert_eq!(locate(&before, 0, id("a")), Some(0));
+        // a newer record sorted in at the top: row 0 is another record
+        let after = [record("c"), record("a"), record("b")];
+        assert_eq!(locate(&after, 0, id("a")), Some(1), "not the record at 0");
+        // and one that is gone is not found
+        assert_eq!(locate(&after, 1, id("z")), None);
+    }
 }

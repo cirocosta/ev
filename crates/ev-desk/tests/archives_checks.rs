@@ -63,3 +63,18 @@ fn a_record_that_leaves_the_listing_is_not_checked_any_more() {
         "no hidden check is left to delete"
     );
 }
+
+#[test]
+fn the_dialog_of_one_deletion_names_the_session_and_its_machine() {
+    let (mut rig, _world) = three();
+    open_page(&mut rig, 3);
+    click_box(&mut rig, 1);
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    assert!(rig.rect_of("Delete this archived session?").is_some());
+    assert!(
+        rig.rect_of("b \u{b7} alpha").is_some(),
+        "the reader's last check names what goes"
+    );
+}

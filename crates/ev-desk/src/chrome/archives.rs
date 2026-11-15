@@ -26,9 +26,9 @@ pub struct Out {
     pub back: bool,
     /// The search changed.
     pub changed: bool,
-    /// A click on a row: its index, whether on the checkbox, the
-    /// modifiers down.
-    pub click: Option<(usize, bool, Modifiers)>,
+    /// A click on a row: the index and id the row had in the snapshot
+    /// on screen, whether on the checkbox, the modifiers down.
+    pub click: Option<(usize, u64, bool, Modifiers)>,
     /// Up (-1) and Down (+1) pressed on the list or the search.
     pub step: isize,
     /// Enter on the list or the search: open the full record.
@@ -189,9 +189,11 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     lib.list_focus = response.response.focused();
     if response.response.clicked()
         && let Some(click) = &response.click
+        // a snapshot that removed the row the reader saw: nothing to act on
+        && click.hit.present
     {
         let on_box = click.hit.hit == Some(crate::archives::CHECK);
-        out.click = Some((click.hit.index, on_box, ui.input().modifiers));
+        out.click = Some((click.hit.index, click.hit.id, on_box, ui.input().modifiers));
     }
     for e in ui
         .events()
@@ -557,6 +559,7 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         Stage::Asking { plan, .. } => (plan, false),
         Stage::Running(plan) => (plan, true),
     };
+    let name = deletion.name.as_str();
     let drafts = matches!(&deletion.stage, Stage::Asking { drafts: true, .. });
     let t = ui.theme();
     let (raised, border, surface) = (t.raised, t.border, t.surface);
@@ -597,6 +600,9 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                             .gap(space::S8);
                         ui.container(Id::new("body"), &body, |ui| {
                             ui.label(Id::new("title"), &title, &styles.bold, true);
+                            if !name.is_empty() {
+                                ui.label(Id::new("name"), name, &styles.control, true);
+                            }
                             ui.label(Id::new("what"), &describe(plan), &styles.small, true);
                             if drafts {
                                 ui.label(
