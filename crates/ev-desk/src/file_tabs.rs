@@ -156,7 +156,13 @@ impl Desk {
             .find(|t| t.identity == identity)
             .map(|tab| tab.serial);
         let serial = match found {
-            Some(serial) => serial,
+            // opened again from here: the tab is placed after this
+            // conversation, which is open, rather than the one that first
+            // opened it, which may close
+            Some(serial) => {
+                self.views.reparent(serial, session);
+                serial
+            }
             None => self.make_file_tab(session, identity, line, true),
         };
         if line > 0
@@ -324,7 +330,7 @@ impl Desk {
 
     /// Asks the file's editor to close its tab: it closes at once when
     /// nothing is unsaved and asks otherwise, on the tab itself.
-    pub(crate) fn close_file(&mut self, serial: u64) {
+    pub fn close_file(&mut self, serial: u64) {
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
@@ -338,8 +344,9 @@ impl Desk {
         if tab.host.pump() == Step::Close {
             self.views.file_closing.push((serial, false));
         } else {
-            // the question is on the tab: show it
-            self.views.shown = Some(serial);
+            // the question is on the tab: show it, with its conversation
+            // and the keyboard, as showing the file does
+            self.show_file(serial);
         }
         self.again = true;
     }

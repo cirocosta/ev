@@ -74,6 +74,13 @@ impl Views {
         self.list.iter().filter(move |view| view.owner == *owner)
     }
 
+    /// Places the view after `owner`'s conversation.
+    pub(crate) fn reparent(&mut self, serial: u64, owner: &SessionKey) {
+        if let Some(view) = self.list.iter_mut().find(|view| view.serial == serial) {
+            view.owner = owner.clone();
+        }
+    }
+
     /// The next serial.
     pub(crate) fn next_serial(&mut self) -> u64 {
         self.serial += 1;
