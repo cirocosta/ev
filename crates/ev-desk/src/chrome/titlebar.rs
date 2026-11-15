@@ -8,8 +8,9 @@
 //! 6-point status dot (a conversation, or a file with unsaved edits) or a
 //! 16-point icon of its kind (a view), then its label in the `ui` role and
 //! a 20-point close button that shows on the pointer's tab and on the
-//! selected one, with its room kept. A tab is as wide as its label, 72 to
-//! 200 points; they shrink together to 72 before the strip scrolls. The
+//! selected one, with its room kept. A tab is as wide as its label, 112 (the
+//! selected one 160) to 200 points; they shrink together to those widths
+//! and below them the strip scrolls. The
 //! selected tab has the `fill_2` tone and nothing else: no underline.
 //!
 //! There is no line under the strip at rest: a hairline shows only while
@@ -146,15 +147,20 @@ struct One<'a> {
     activate: TabAction,
     close: TabAction,
     entry: Entry,
+    /// The end of the name matters (a file): cut in the middle.
+    middle: bool,
 }
 
 /// The side of a status dot.
 const DOT: f32 = 6.0;
 /// The narrowest a tab gets before the strip scrolls, and the widest.
-const MIN_TAB: f32 = 72.0;
+const MIN_TAB: f32 = 112.0;
+/// The least width of the selected tab, which keeps its label and its
+/// close button.
+const MIN_SELECTED: f32 = 160.0;
 /// Below this width an unselected tab keeps no room for its close
 /// button: it shows on the pointer's tab, over the label's end.
-const CLOSE_ROOM: f32 = 120.0;
+const CLOSE_ROOM: f32 = 140.0;
 const MAX_TAB: f32 = 200.0;
 /// The room kept at the end of the tabs that no tab covers.
 const DRAG: f32 = space::S16;
@@ -182,6 +188,7 @@ fn one_of<'a>(
                 activate: TabAction::Activate(index),
                 close: TabAction::Close(index),
                 entry,
+                middle: false,
             })
         }
         Entry::View(serial) => {
@@ -202,6 +209,7 @@ fn one_of<'a>(
                     activate: TabAction::ActivateFile(serial),
                     close: TabAction::CloseFile(serial),
                     entry,
+                    middle: true,
                 },
                 Body::Terminal(tab) => One {
                     id: Id::new("term-tab").with(serial),
@@ -211,6 +219,7 @@ fn one_of<'a>(
                     activate: TabAction::ActivateTerm(serial),
                     close: TabAction::CloseTerm(serial),
                     entry,
+                    middle: false,
                 },
                 Body::Files(_) | Body::Details | Body::Prompt(_) => One {
                     id: Id::new("view-tab").with(serial),
@@ -224,6 +233,7 @@ fn one_of<'a>(
                     activate: TabAction::ActivateView(serial),
                     close: TabAction::CloseView(serial),
                     entry,
+                    middle: false,
                 },
             })
         }
@@ -308,7 +318,7 @@ pub fn strip(
             let Some(one) = one_of(tabs, views, entry, selected) else {
                 continue;
             };
-            let width = plan.width(natural(widths, shaper, styles, &one));
+            let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
             if selected == Some(entry) {
                 lies = Some((left, width));
                 break;
@@ -322,7 +332,7 @@ pub fn strip(
                 let Some(one) = one_of(tabs, views, entry, selected) else {
                     continue;
                 };
-                let width = plan.width(natural(widths, shaper, styles, &one));
+                let width = plan.width(natural(widths, shaper, styles, &one), one.selected);
                 one_tab(ui, styles, marks, out, &one, width);
             }
         });
@@ -368,9 +378,9 @@ pub fn strip(
     chosen
 }
 
-/// How wide the tabs are: each as wide as its label asks (within 72 to
+/// How wide the tabs are: each as wide as its label asks (within 112 to
 /// 200) while they all fit in the strip; when they do not, none is wider
-/// than an even share of it, and below 72 the strip scrolls.
+/// than an even share of it, and below that the strip scrolls.
 struct Plan {
     fits: bool,
     share: f32,
@@ -390,11 +400,11 @@ impl Plan {
         }
     }
 
-    fn width(&self, natural: f32) -> f32 {
+    fn width(&self, natural: f32, selected: bool) -> f32 {
         if self.fits {
             natural
         } else {
-            natural.min(self.share).max(MIN_TAB)
+            natural.min(self.share).max(least(selected))
         }
     }
 }
@@ -402,10 +412,16 @@ impl Plan {
 /// The gap between tabs.
 const GAP: f32 = space::S4;
 
+/// The least width of a tab: the selected one is wider.
+fn least(selected: bool) -> f32 {
+    if selected { MIN_SELECTED } else { MIN_TAB }
+}
+
 /// The width a tab asks for.
 fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One) -> f32 {
     let label = widths.of(shaper, styles.control, one.label);
-    (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8).clamp(MIN_TAB, MAX_TAB)
+    (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8)
+        .clamp(least(one.selected), MAX_TAB)
 }
 
 /// Scrolls the strip so that the selected tab, which lies at `(left,
@@ -493,7 +509,12 @@ fn one_tab(
             .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("title-box"), &title, |ui| {
-            ui.label_truncated(Id::new("title"), tab.label, &text);
+            let how = if tab.middle {
+                ev_ui::Truncate::Middle
+            } else {
+                ev_ui::Truncate::End
+            };
+            ui.label_truncating(Id::new("title"), tab.label, &text, how);
         });
         let close = IconButton {
             size: (CLOSE, CLOSE),

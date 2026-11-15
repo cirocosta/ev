@@ -316,7 +316,7 @@ fn a_restore_looks_and_attaches_and_never_creates() {
     wait_for("live", || handle.slot().load().status.is_live());
     let snap = handle.slot().load();
     assert_eq!(&*snap.detail, "mac · /Users/you/project");
-    assert_eq!(&*snap.title, "project");
+    assert_eq!(&*snap.title, "terminal \u{2014} project");
     let methods: Vec<_> = rig.server.seen().into_iter().map(|s| s.method).collect();
     assert_eq!(methods, ["GET", "ATTACH"], "no POST: nothing was started");
 }

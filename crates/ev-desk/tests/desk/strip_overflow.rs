@@ -14,7 +14,7 @@ fn tabs(rig: &Rig) -> Vec<(f32, f32)> {
     let mut found: Vec<(f32, f32)> = (0..geometry.len())
         .filter_map(|i| geometry.node(i))
         // the right panel has tabs of its own, further right
-        .filter(|n| n.role() == Role::Tab && n.rect().x < 900.0)
+        .filter(|n| n.role() == Role::Tab && n.rect().x < 1200.0)
         .map(|n| (n.rect().x, n.rect().w))
         .collect();
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -33,9 +33,16 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     rig.pump();
     let shown = tabs(&rig);
     assert!(!shown.is_empty(), "the strip has tabs");
-    for (_, width) in &shown {
-        assert!((width - 72.0).abs() < 0.5, "tabs shrank to 72, not {width}");
+    // the ones that are not selected shrank to 112, the selected one is
+    // never narrower than 160: past that the strip scrolls
+    let (last, others) = shown.split_last().expect("tabs");
+    for (_, width) in others {
+        assert!(
+            (width - 112.0).abs() < 0.5,
+            "tabs shrank to 112, not {width}"
+        );
     }
+    assert!(last.1 >= 159.5, "the selected tab keeps {} points", last.1);
     // the strip scrolls: the last tab is the selected one and in view,
     // clear of the free end, and the first is scrolled out to the left of
     // the column

@@ -265,7 +265,13 @@ impl Task {
 
     fn retitle(&mut self) {
         self.title = if self.program_title.is_empty() {
-            directory_title(self.cwd.as_deref().unwrap_or("")).into()
+            // the program is not known: "terminal", then the directory
+            let dir = directory_title(self.cwd.as_deref().unwrap_or(""));
+            if dir == "terminal" {
+                dir.into()
+            } else {
+                format!("terminal \u{2014} {dir}").into()
+            }
         } else {
             Arc::clone(&self.program_title)
         };

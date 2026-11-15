@@ -149,7 +149,10 @@ fn a_terminal_starts_goes_live_and_shows_what_is_typed() {
     wait_for("live", || handle.slot().load().status.is_live());
     let snap = handle.slot().load();
     assert_eq!(&*snap.detail, "mac · /synthetic/project");
-    assert_eq!(&*snap.title, "project", "the start directory's name");
+    assert_eq!(
+        &*snap.title, "terminal \u{2014} project",
+        "the start directory's name"
+    );
     assert_eq!((snap.size.cols, snap.size.rows), (80, 24));
     assert!(snap.cursor.is_some());
     assert!(snap.colors.is_some());

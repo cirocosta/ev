@@ -56,7 +56,7 @@ fn the_strip_titles_a_terminal_by_its_program_and_falls_back_to_the_directory() 
     // the program has set no title: the start directory's name (the
     // session's directory is `/synthetic/project`)
     assert!(
-        has(&rig, Some(Role::Tab), "project"),
+        has(&rig, Some(Role::Tab), "terminal \u{2014} project"),
         "the directory names the tab"
     );
     // the program sets a title: the strip shows it
@@ -69,17 +69,17 @@ fn the_strip_titles_a_terminal_by_its_program_and_falls_back_to_the_directory() 
     });
     rig.pump();
     assert!(has(&rig, Some(Role::Tab), "builder"));
-    assert!(!has(&rig, Some(Role::Tab), "project"));
+    assert!(!has(&rig, Some(Role::Tab), "terminal \u{2014} project"));
     // and clears it: the directory's name is back
     rig.type_text("title");
     rig.enter(false);
     rig.settle("the directory names the tab again", |desk| {
         desk.terms()
             .shown_tab()
-            .is_some_and(|t| t.label() == "project")
+            .is_some_and(|t| t.label() == "terminal \u{2014} project")
     });
     rig.pump();
-    assert!(has(&rig, Some(Role::Tab), "project"));
+    assert!(has(&rig, Some(Role::Tab), "terminal \u{2014} project"));
 }
 
 #[test]

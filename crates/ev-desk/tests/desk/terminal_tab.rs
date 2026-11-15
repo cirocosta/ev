@@ -342,7 +342,11 @@ fn the_tab_is_named_by_the_program_or_the_start_directory() {
             .label()
             .to_owned()
     };
-    assert_eq!(label(&mut rig), "project", "the directory's name");
+    assert_eq!(
+        label(&mut rig),
+        "terminal \u{2014} project",
+        "the directory's name"
+    );
     rig.type_text("title build");
     rig.enter(false);
     rig.settle("the program's title", |desk| {
@@ -387,7 +391,9 @@ fn a_strip_with_more_tabs_than_fit_keeps_the_shown_tab_inside_its_column() {
     rig.pump();
     // the strip ends at the window's edge: there is no panel beside it
     let panel = 1200.0;
-    let tab = rig.rect_of("project").expect("the terminal's tab");
+    let tab = rig
+        .rect_of("terminal \u{2014} project")
+        .expect("the terminal's tab");
     assert!(
         tab.0 >= 0.0 && tab.0 + tab.2 <= panel,
         "the tab at {tab:?} spills under the panel at {panel}"
