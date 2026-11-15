@@ -305,6 +305,8 @@ cargo test -p ev-desk --all-features --test desk composer::a_pick_sends_nothing_
 `desk_no_alloc.rs` is its own binary because it installs a global
 allocator and arms a process-wide allocation trap.
 
+`ev-ui` and `ev-live` do the same (`--test ui`, `--test live`).
+
 The cases that state the goal:
 
 | Case | Load | Measures |

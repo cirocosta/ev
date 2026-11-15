@@ -184,10 +184,14 @@ cargo test -p ev-desk --all-features --test desk composer::   # one module
 cargo test -p ev-desk --all-features --test desk composer::NAME -- --exact   # one test
 ```
 
-The window tests of `ev-desk` are one integration binary,
-`crates/ev-desk/tests/desk/main.rs`, with one module per former file.
+The integration tests of `ev-desk`, `ev-ui` and `ev-live` are one binary per
+crate (`crates/ev-desk/tests/desk/main.rs`, `crates/ev-ui/tests/ui/main.rs`,
+`crates/ev-live/tests/live/main.rs`), with one module per former file. A test
+binary links the whole crate stack, so one per file cost gigabytes of disk.
 Add a test as a module and one `mod` line, in alphabetical order. The test
-name is `module::name`.
+name is `module::name`: `cargo test -p ev-ui --all-features --test ui
+layout::`. A test that installs a global allocator, or that needs a process
+to itself, stays a target of its own and says why in its first lines.
 
 For the native computer helper and the Swift test fixtures, use [SwiftFormat
 0.64.4](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.4). These
