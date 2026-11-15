@@ -53,7 +53,15 @@ use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, Version};
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
 /// drops it, so the UI hands it back with [`Hub::retire`].
-const GARBAGE: usize = 256;
+///
+/// The most snapshots that wait for the runtime to free them. A frame
+/// retires about one snapshot per slot it shows, so with 16 slots this
+/// holds 64 frames while the runtime frees nothing. The list is
+/// allocated once, at this size: `retire` never allocates, never waits
+/// and never frees while the list has room. Only when this many wait,
+/// which takes a runtime that freed nothing over all of them, is the
+/// next one freed by the caller, and the probe counts it.
+pub const RETIRE_BACKLOG: usize = 1024;
 
 /// What a machine's server answered, and when.
 type KeptModels = (Instant, Arc<Models>);
@@ -183,8 +191,8 @@ impl From<Arc<DirectorySnap>> for Retired {
     }
 }
 
-/// Retired snapshots waiting for the runtime to free them: a bounded
-/// list and a wake, so retiring allocates nothing.
+/// Retired snapshots waiting for the runtime to free them: a list of
+/// [`RETIRE_BACKLOG`] slots, allocated once, and a wake, so retiring allocates nothing.
 struct Garbage {
     items: Mutex<Vec<Retired>>,
     wake: Notify,
@@ -370,7 +378,7 @@ impl Hub {
             uploads: tokio::sync::Semaphore::new(UPLOADS),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
-                items: Mutex::new(Vec::with_capacity(GARBAGE)),
+                items: Mutex::new(Vec::with_capacity(RETIRE_BACKLOG)),
                 wake: Notify::new(),
                 #[cfg(feature = "probe")]
                 stats: RetireProbe::default(),
@@ -1177,13 +1185,15 @@ impl Hub {
     }
 
     /// Hands a snapshot the UI is done with to the runtime, which frees
-    /// it. This allocates nothing and does not wait. When 256 are
-    /// already waiting the caller frees this one, the only case it pays.
+    /// it. This allocates nothing, does not wait, and wakes the runtime
+    /// at once. At most [`RETIRE_BACKLOG`] snapshots wait; when that many
+    /// do (the runtime has freed none of them), the caller frees this
+    /// one, the only case it pays.
     pub fn retire(&self, old: impl Into<Retired>) {
         let old = old.into();
         let rejected = {
             let mut items = self.inner.garbage.items.lock();
-            if items.len() < GARBAGE {
+            if items.len() < RETIRE_BACKLOG {
                 items.push(old);
                 #[cfg(feature = "probe")]
                 self.inner
@@ -1431,16 +1441,21 @@ fn close_session(inner: &Inner, session: &SessionKey) {
     }
 }
 
-/// Frees retired snapshots on the runtime.
+/// Frees retired snapshots on the runtime. Cancelling ends it after one
+/// last pass, so a shutdown leaves none for the thread that drops the hub.
 async fn garbage_task(inner: Arc<Inner>) {
-    let mut spare = Vec::with_capacity(GARBAGE);
+    let mut spare = Vec::with_capacity(RETIRE_BACKLOG);
     loop {
-        tokio::select! {
-            () = inner.cancel.cancelled() => return,
-            () = inner.garbage.wake.notified() => {}
-        }
+        let cancelled = tokio::select! {
+            () = inner.cancel.cancelled() => true,
+            () = inner.garbage.wake.notified() => false,
+        };
         #[cfg(feature = "probe")]
-        let _turn = inner.garbage.stats.gate.acquire().await;
+        let _turn = if cancelled {
+            None
+        } else {
+            Some(inner.garbage.stats.gate.acquire().await)
+        };
         std::mem::swap(&mut *inner.garbage.items.lock(), &mut spare);
         #[cfg(feature = "probe")]
         let freed = spare.len() as u64;
@@ -1451,6 +1466,9 @@ async fn garbage_task(inner: Arc<Inner>) {
             .stats
             .runtime_frees
             .fetch_add(freed, Ordering::Relaxed);
+        if cancelled {
+            return;
+        }
     }
 }
 
