@@ -40,6 +40,7 @@ pub mod group;
 pub mod message;
 pub mod note;
 pub mod shell;
+pub mod table;
 pub mod text;
 pub mod tool;
 pub mod turn;
