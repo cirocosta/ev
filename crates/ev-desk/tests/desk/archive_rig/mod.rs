@@ -245,3 +245,39 @@ pub fn rig(sessions: Vec<Summary>) -> (Rig, World) {
     }));
     (Rig::with_setup(setup, firehose), world)
 }
+
+/// A closed session of the machine `alpha`.
+pub fn closed(id: &str, title: &str, updated: i64) -> Summary {
+    session(id, title, SessionStatus::Closed, updated)
+}
+
+/// Opens the Archives page and waits until it lists `records`.
+pub fn open_page(rig: &mut Rig, records: usize) {
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    rig.click_label("Archive");
+    rig.settle("the page", |desk| desk.archives_open());
+    rig.settle("the records", |desk| {
+        desk.archive_records() == Some(records)
+    });
+    rig.pump();
+}
+
+/// Clicks the checkbox of the record at `index`.
+pub fn click_box(rig: &mut Rig, index: usize) {
+    let (x, y, _, h) = rig.desk().archive_rect(index).expect("a row in view");
+    rig.click(x + 24.0, y + h / 2.0);
+}
+
+/// Clicks the record at `index`, off its checkbox.
+pub fn click_row(rig: &mut Rig, index: usize) {
+    let (x, y, w, h) = rig.desk().archive_rect(index).expect("a row in view");
+    rig.click(x + w / 2.0, y + h / 2.0);
+}
+
+/// The titles of the records the page lists, in order.
+pub fn titles(rig: &mut Rig) -> Vec<String> {
+    let n = rig.desk().archive_records().unwrap_or(0);
+    (0..n)
+        .filter_map(|i| rig.desk().archive_row(i).map(|r| r.0))
+        .collect()
+}

@@ -270,6 +270,10 @@ pub struct Desk {
     /// The session whose archive another client's control refused: the
     /// next archive of it takes control.
     pub(crate) archive_armed: Option<SessionKey>,
+    /// The deletion of archived sessions that runs, and the last ticket
+    /// given to one: both outlive the page, which may close meanwhile.
+    pub(crate) deleting: Option<crate::archives::Running>,
+    pub(crate) delete_ticket: u64,
     /// The context menu of a sidebar row, when one is open.
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
@@ -544,6 +548,8 @@ impl Desk {
             start: None,
             archives: None,
             archive_armed: None,
+            deleting: None,
+            delete_ticket: 0,
             row_menu: None,
             tab_menu: None,
             view_menu: None,

@@ -298,6 +298,14 @@ pub enum Stage {
     Running(Arc<DeletePlan>),
 }
 
+/// A deletion that was confirmed and runs. The window keeps it, not the
+/// page: the report of the data plane reaches the window whether the
+/// page is still open or not.
+pub struct Running {
+    pub ticket: u64,
+    pub plan: Arc<DeletePlan>,
+}
+
 /// A deletion the reader asked for, and the ticket its answers carry.
 pub struct Deletion {
     pub ticket: u64,
@@ -361,7 +369,6 @@ pub struct Library {
     pub pose: Option<(usize, bool)>,
     /// The keyboard is on the list: Up and Down move the selection.
     pub list_focus: bool,
-    next_ticket: u64,
 }
 
 impl Library {
@@ -401,14 +408,7 @@ impl Library {
             texts: Texts::default(),
             pose: None,
             list_focus: false,
-            next_ticket: 0,
         }
-    }
-
-    /// A ticket for the next request to the data plane.
-    pub fn ticket(&mut self) -> u64 {
-        self.next_ticket += 1;
-        self.next_ticket
     }
 
     /// Whether the slot published something the page has not taken.

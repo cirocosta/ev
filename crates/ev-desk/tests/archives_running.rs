@@ -1,0 +1,104 @@
+//! A deletion that runs belongs to the window, not to the page: the
+//! page may close, and the report still arrives, closes the tabs of the
+//! sessions that are gone and says how it went. While it runs, keys do
+//! not stop it.
+
+mod archive_rig;
+mod common;
+
+use std::sync::atomic::Ordering;
+
+use archive_rig::{World, click_box, closed, rig, session};
+use common::Rig;
+use ev_host::{Key, Modifiers, code};
+use ev_live::SessionStatus;
+
+fn world() -> (Rig, World) {
+    rig(vec![
+        session("live", "still going", SessionStatus::Idle, 900),
+        closed("older", "Fix flaky retries", 100),
+        closed("newer", "Write the docs", 500),
+    ])
+}
+
+/// Checks the first record, asks to delete it and confirms, with the
+/// server holding its answer.
+fn start_held_deletion(rig: &mut Rig, world: &World) {
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let newer = ev_live::SessionKey::new("alpha", "newer");
+    rig.desk().open_session(&newer);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk().open_archives();
+    rig.settle("the records", |desk| desk.archive_records() == Some(2));
+    rig.pump();
+    click_box(rig, 0);
+    world.hold.store(true, Ordering::SeqCst);
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    rig.click_label("Delete permanently");
+    rig.settle("running", |desk| desk.archive_dialog() == Some("running"));
+}
+
+#[test]
+fn leaving_the_page_during_a_deletion_still_reports_it_and_closes_the_tabs() {
+    let (mut rig, world) = world();
+    start_held_deletion(&mut rig, &world);
+    rig.desk().close_archives();
+    assert!(!rig.desk().archives_open());
+    world.hold.store(false, Ordering::SeqCst);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Deleted 1 session"))
+    });
+    assert_eq!(world.calls(), ["delete newer"]);
+    assert!(
+        rig.desk().tabs().is_empty(),
+        "the deleted session's tab closed with the page gone"
+    );
+}
+
+#[test]
+fn keys_do_not_stop_a_deletion_that_runs_and_a_second_confirm_sends_nothing() {
+    let (mut rig, world) = world();
+    start_held_deletion(&mut rig, &world);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().archive_dialog(), Some("running"));
+    assert!(rig.desk().archives_open());
+    rig.click_label("Deleting...");
+    world.hold.store(false, Ordering::SeqCst);
+    rig.settle("the deletion", |desk| desk.archive_records() == Some(1));
+    assert_eq!(world.calls(), ["delete newer"], "one deletion, once");
+    assert_eq!(
+        rig.desk().archive_banner(),
+        Some(("Session deletion", "Deleted 1 session"))
+    );
+}
+
+#[test]
+fn a_report_of_an_earlier_deletion_is_not_taken_for_the_next_ones() {
+    // the page's tickets restarted at 1 each time it opened: the report
+    // of a deletion that outlived its page was taken for the new one's
+    let (mut rig, world) = world();
+    start_held_deletion(&mut rig, &world);
+    rig.desk().close_archives();
+    rig.desk().open_archives();
+    rig.settle("the records", |desk| desk.archive_records().is_some());
+    rig.pump();
+    // a new page asks for a deletion while the first still runs: the
+    // window refuses a second one
+    click_box(&mut rig, 0);
+    rig.click_label("Delete");
+    rig.pump();
+    assert_eq!(
+        rig.desk().archive_dialog(),
+        None,
+        "no dialog while a deletion runs"
+    );
+    world.hold.store(false, Ordering::SeqCst);
+    rig.settle("the report", |desk| {
+        desk.notice()
+            .is_some_and(|n| n.contains("Deleted 1 session"))
+    });
+    assert_eq!(world.calls(), ["delete newer"]);
+}

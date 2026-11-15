@@ -21,7 +21,7 @@ use ev_ui::{PaintCx, Ui};
 use std::fmt::Write as _;
 
 use crate::app::Desk;
-use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Stage};
+use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Running, Stage};
 use crate::chrome::archives::{self, Out};
 use crate::icons::Icon;
 use crate::sidebar::row_id;
@@ -432,6 +432,12 @@ impl Desk {
     // -- deleting ---------------------------------------------------------
 
     fn begin_delete(&mut self, selection: Selection) {
+        // one deletion at a time: the report of a running one is told to
+        // the window, and a second would share its page
+        if self.deleting.is_some() {
+            self.notify("A deletion is still running".to_owned());
+            return;
+        }
         let Some(page) = self.archives.as_mut() else {
             return;
         };
@@ -439,7 +445,8 @@ impl Desk {
             return;
         }
         page.banner = None;
-        let ticket = page.ticket();
+        self.delete_ticket += 1;
+        let ticket = self.delete_ticket;
         page.deletion = Some(Deletion {
             ticket,
             stage: Stage::Planning,
@@ -466,6 +473,10 @@ impl Desk {
         let plan = std::sync::Arc::clone(plan);
         let ticket = deletion.ticket;
         deletion.stage = Stage::Running(std::sync::Arc::clone(&plan));
+        self.deleting = Some(Running {
+            ticket,
+            plan: std::sync::Arc::clone(&plan),
+        });
         let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
         self.wiring.hub().delete_sessions(plan, move |report| {
             inbox.push(Mail::Archives(ticket, Answer::Deleted(report)), &waker);
@@ -500,6 +511,16 @@ impl Desk {
 
     /// An answer of the data plane to the page's request.
     pub(crate) fn archives_answer(&mut self, ticket: u64, answer: Answer) {
+        // the report of the deletion that runs is the window's: it counts
+        // whether the page is open or not
+        if let Answer::Deleted(report) = &answer {
+            if self.deleting.as_ref().is_some_and(|d| d.ticket == ticket)
+                && let Some(running) = self.deleting.take()
+            {
+                self.deleted(&running, report);
+            }
+            return;
+        }
         let current = self
             .archives
             .as_ref()
@@ -536,21 +557,14 @@ impl Desk {
                     deletion_ends(page, "Could not delete sessions", why.to_string(), true);
                 }
             }
-            Answer::Deleted(report) => self.deleted(&report),
+            Answer::Deleted(_) => {}
         }
     }
 
     /// What the page and the window do once the deletions ended.
-    fn deleted(&mut self, report: &DeleteReport) {
-        let plan = match self
-            .archives
-            .as_ref()
-            .and_then(|a| a.deletion.as_ref())
-            .map(|d| &d.stage)
-        {
-            Some(Stage::Running(plan)) => std::sync::Arc::clone(plan),
-            _ => return,
-        };
+    fn deleted(&mut self, running: &Running, report: &DeleteReport) {
+        self.again = true;
+        let plan = std::sync::Arc::clone(&running.plan);
         // the sessions that are gone leave the window: their tabs close
         // (with any unsaved text, as the dialog said)
         let page = self.archives.take();
@@ -592,9 +606,17 @@ impl Desk {
             || !report.failed.is_empty()
             || !plan.skipped.is_empty()
             || kept > 0;
-        if let Some(page) = &mut self.archives {
+        let page = self.archives.as_mut().filter(|p| {
+            p.deletion
+                .as_ref()
+                .is_some_and(|d| d.ticket == running.ticket)
+        });
+        if let Some(page) = page {
             page.checked.clear();
             deletion_ends(page, "Session deletion", detail, failed);
+        } else {
+            // the page was put away meanwhile: the toast says it
+            self.notify(format!("Session deletion: {detail}"));
         }
     }
 
