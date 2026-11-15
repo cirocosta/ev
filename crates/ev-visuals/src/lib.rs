@@ -699,9 +699,9 @@ mod tests {
     #[test]
     fn visual_fixtures_remain_within_scratch_budget() {
         for source in [
-            include_str!("../../ev-view-document/tests/svg/small-diagram.svg"),
-            include_str!("../../ev-view-document/tests/svg/medium-chart.svg"),
-            include_str!("../../ev-view-document/tests/svg/complex-illustration.svg"),
+            include_str!("../tests/svg/small-diagram.svg"),
+            include_str!("../tests/svg/medium-chart.svg"),
+            include_str!("../tests/svg/complex-illustration.svg"),
         ] {
             assert!(prepare(source).is_ok());
         }

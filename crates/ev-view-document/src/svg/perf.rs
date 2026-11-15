@@ -16,9 +16,9 @@ use crate::{
 };
 
 const FIXTURES: [&str; 3] = [
-    include_str!("../../tests/svg/small-diagram.svg"),
-    include_str!("../../tests/svg/medium-chart.svg"),
-    include_str!("../../tests/svg/complex-illustration.svg"),
+    include_str!("../../../ev-visuals/tests/svg/small-diagram.svg"),
+    include_str!("../../../ev-visuals/tests/svg/medium-chart.svg"),
+    include_str!("../../../ev-visuals/tests/svg/complex-illustration.svg"),
 ];
 
 pub const CASES: &[Case] = &[
