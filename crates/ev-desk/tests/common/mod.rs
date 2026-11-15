@@ -464,7 +464,15 @@ pub struct Fixture {
     pub children: std::collections::HashMap<String, Vec<ev_protocol::Event>>,
     /// The text of every fact the memory store kept.
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
+    /// The folder listings asked for, each waiting for `Bus::answer_dir`.
+    pub dirs: Dirs,
 }
+
+/// Folder listings asked for and not answered: the path, and where to
+/// answer.
+pub type Dirs = Arc<std::sync::Mutex<Vec<(String, Option<DirAnswer>)>>>;
+type DirAnswer =
+    tokio::sync::oneshot::Sender<Result<ev_live::DirectoryListing, ev_live::RequestError>>;
 
 impl Fixture {
     /// The journal in `lines` (one event of JSON each).
@@ -483,6 +491,7 @@ impl Fixture {
             blobs: Arc::default(),
             children: std::collections::HashMap::new(),
             facts: Arc::default(),
+            dirs: Arc::default(),
         }
     }
 }
@@ -588,6 +597,20 @@ impl ev_live::Source for Fixture {
         })
     }
 
+    /// A listing waits until the test answers it.
+    fn list_dir(
+        &self,
+        _session: SessionKey,
+        path: String,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::DirectoryListing, ev_live::RequestError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.dirs.lock().expect("dirs").push((path, Some(tx)));
+        Box::pin(async move {
+            rx.await
+                .unwrap_or_else(|_| Err(ev_live::RequestError::new("nobody answered")))
+        })
+    }
+
     fn blob(
         &self,
         _session: SessionKey,
@@ -653,9 +676,40 @@ pub struct Bus {
     pub later: Arc<std::sync::Mutex<Vec<ev_protocol::Event>>>,
     pub blobs: Blobs,
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
+    pub dirs: Dirs,
 }
 
 impl Bus {
+    /// The folders asked for so far, in order.
+    pub fn dir_calls(&self) -> Vec<String> {
+        let dirs = self.dirs.lock().expect("dirs");
+        dirs.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// Answers the `n`th listing asked for: the names it holds (a
+    /// trailing `/` marks a folder), or why there is none.
+    pub fn answer_dir(&self, n: usize, answer: Result<&[&str], &str>) {
+        let mut dirs = self.dirs.lock().expect("dirs");
+        let (path, tx) = &mut dirs[n];
+        let tx = tx.take().expect("answered once");
+        let answer = answer
+            .map(|names| ev_live::DirectoryListing {
+                path: path.clone(),
+                entries: names
+                    .iter()
+                    .map(|name| ev_protocol::FileEntry {
+                        name: name.trim_end_matches('/').to_owned(),
+                        directory: name.ends_with('/'),
+                        git_status: String::new(),
+                    })
+                    .collect(),
+                truncated: false,
+                git_deferred: false,
+            })
+            .map_err(ev_live::RequestError::new);
+        let _ = tx.send(answer);
+    }
+
     /// The facts the memory store kept, in order.
     pub fn facts(&self) -> Vec<String> {
         self.facts.lock().expect("facts").clone()
@@ -758,6 +812,7 @@ impl Rig {
             later: Arc::clone(&fixture.later),
             blobs: Arc::clone(&fixture.blobs),
             facts: Arc::clone(&fixture.facts),
+            dirs: Arc::clone(&fixture.dirs),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         setup.open = vec![SessionKey::new("alpha", "fixture")];

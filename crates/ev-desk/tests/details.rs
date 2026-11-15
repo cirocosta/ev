@@ -340,3 +340,30 @@ fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() 
         metas(&bus).last().is_some_and(|t| t == "Draft") && metas(&bus).len() == 2
     });
 }
+
+#[test]
+fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    rig.desk().show_files(&[]);
+    rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
+    rig.nudge();
+    let refresh = node_from(&rig, "Reload files and Git working-tree status", 900.0)
+        .expect("the Refresh button");
+    click_at(&mut rig, refresh);
+    rig.settle("the root is asked for again", |_| {
+        bus.dir_calls().len() == 2
+    });
+    // the second request is answered first, the first one late
+    bus.answer_dir(1, Ok(&["new.txt"]));
+    wait_for_text(&mut rig, "new.txt");
+    bus.answer_dir(0, Err("timed out"));
+    for _ in 0..4 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        !says(&rig, "timed out"),
+        "the old failure replaced the list"
+    );
+    assert!(says(&rig, "new.txt"));
+}
