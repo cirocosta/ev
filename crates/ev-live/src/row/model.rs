@@ -205,7 +205,7 @@ pub struct TableColumn {
 /// A body cell a painter measures to size its column: its text and its
 /// inline styles over that text (a code span sets a cell in the
 /// monospaced face).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Candidate {
     pub text: Arc<str>,
     pub spans: Arc<[Span]>,
@@ -227,9 +227,10 @@ pub struct TableShape {
     /// measures with its own font. Empty when the column has no body
     /// cell.
     pub widest: Vec<Arc<str>>,
-    /// The header cell of each column, which the old viewer sets in a
-    /// heavier face and measures too.
-    pub heads: Vec<Arc<str>>,
+    /// The header cell of each column with its inline styles, which the
+    /// old viewer sets in a heavier face and measures as drawn (a code
+    /// span is monospaced).
+    pub heads: Vec<Candidate>,
     /// Per column, the body cells that can be the widest in points,
     /// widest in display columns first: see the `candidates` module for
     /// why they bound the error of measuring only these. A painter

@@ -22,9 +22,10 @@ use std::sync::Arc;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
-use super::candidates::{Offer, Picker};
+use super::candidates::{Offer, Picker, candidate};
 use super::model::{
-    Align, BlockKind, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell, numeric_cell,
+    Align, BlockKind, Candidate, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell,
+    numeric_cell,
 };
 
 /// Bytes that Markdown does not read in a line that starts with a letter:
@@ -518,7 +519,7 @@ impl Builder {
             })
             .collect();
         let mut widest: Vec<(u32, &str)> = vec![(0, ""); columns.len()];
-        let mut heads: Vec<&str> = vec![""; columns.len()];
+        let mut heads: Vec<Candidate> = columns.iter().map(|_| Candidate::default()).collect();
         let mut pickers: Vec<Picker> = columns.iter().map(|_| Picker::default()).collect();
         // per column: every body cell so far is blank or numeric, and
         // one was numeric.
@@ -537,7 +538,7 @@ impl Builder {
                     });
                     widest.push((0, ""));
                     pickers.push(Picker::default());
-                    heads.push("");
+                    heads.push(Candidate::default());
                     all_numeric.push((true, false));
                 }
                 let text = row
@@ -549,7 +550,12 @@ impl Builder {
                 column.width = column.width.max(width);
                 column.chars = column.chars.max(text.chars().count() as u32);
                 if *header {
-                    heads[at] = text;
+                    heads[at] = candidate(&Offer {
+                        text,
+                        spans: &row.spans,
+                        cell: (cell.start, cell.end),
+                        width,
+                    });
                     continue;
                 }
                 if width > widest[at].0 {
@@ -578,7 +584,7 @@ impl Builder {
         let shape = Arc::new(TableShape {
             columns,
             widest: widest.into_iter().map(|(_, text)| text.into()).collect(),
-            heads: heads.into_iter().map(Into::into).collect(),
+            heads,
             candidates: pickers.into_iter().map(Picker::finish).collect(),
             rows: rows.len() as u32,
             last: false,

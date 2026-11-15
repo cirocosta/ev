@@ -173,7 +173,7 @@ fn same(a: &Kept, b: &Kept) -> bool {
 }
 
 /// The cell as a text of its own, with its spans moved to it.
-fn candidate(offer: &Offer) -> Candidate {
+pub(super) fn candidate(offer: &Offer) -> Candidate {
     let (start, end) = offer.cell;
     let spans: Vec<Span> = offer
         .spans
