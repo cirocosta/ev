@@ -33,19 +33,22 @@ use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{shows_strip, tab_bar};
 use crate::chrome::{empty, inspector, side, toolbar};
 use crate::feed::copy::row_text;
+use crate::icons::{Icon, Mark};
 use crate::theme::{size, slots};
 
-/// The jump-to-latest button's side, and how far above the feed's end it
-/// floats.
+/// The jump-to-latest button's side, how far above the feed's end it
+/// floats, and its chevron's.
 const JUMP_SIZE: f32 = 28.0;
 const JUMP_LIFT: f32 = 12.0;
-/// How far the chevron glyph is lifted to center in the button.
-const JUMP_GLYPH_LIFT: f32 = 10.0;
+const JUMP_ICON: f32 = 14.0;
 
 /// The old viewer's "jump to latest": a 28 point square with 6 point
 /// corners and a hairline, 12 points above the feed's end, at the right
-/// edge of the reading column. Returns whether it was clicked.
-fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, small: ev_draw::text::TextStyle) -> bool {
+/// edge of the reading column, with a 14 point chevron. Returns whether
+/// it was clicked; `mark` is the float's id and its chevron, which
+/// `App::paint_float` draws into the float's own layer, above the
+/// button's fill.
+fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, mark: &mut Option<(Id, Mark)>) -> bool {
     let (left, width) = crate::feed::paint::column(area.w);
     let corner = Float::Inside {
         id: Id::new("feed"),
@@ -53,24 +56,12 @@ fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, small: ev_draw::text::
         y: Align::End,
         offset: Point::new(-(area.w - left - width), -JUMP_LIFT),
     };
-    // the whole square is the button; the glyph sits low in its line, so
-    // its padding lifts it
     let button = Style::row()
         .size(Sizing::Fixed(JUMP_SIZE), Sizing::Fixed(JUMP_SIZE))
-        .padding(Edges {
-            bottom: JUMP_GLYPH_LIFT,
-            ..Edges::default()
-        })
         .radius(6.0)
         .fill(Paint::indexed(ev_ui::slot::BACKGROUND))
-        .border(1.0, Paint::indexed(slots::JUMP_EDGE))
-        .align(Align::Center, Align::Center);
-    let ink = ev_draw::text::TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        size: 14.0,
-        line_height: 14.0,
-        ..small
-    };
+        .border(1.0, Paint::indexed(slots::JUMP_EDGE));
+    let float = ui.scoped(Id::new("jump"));
     let mut clicked = false;
     ui.floating_clipped(
         Id::new("jump"),
@@ -83,10 +74,17 @@ fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, small: ev_draw::text::
                 Role::Button,
                 "Jump to latest",
                 &button,
-                |ui, _| {
-                    ui.label(Id::new("l"), "\u{2304}", &ink, false);
-                },
+                |_, _| {},
             );
+            *mark = Some((
+                float,
+                Mark {
+                    id: ui.scoped(Id::new("go")),
+                    icon: Icon::ChevronDown,
+                    size: JUMP_ICON,
+                    slot: ev_ui::slot::TEXT_DIM,
+                },
+            ));
             clicked = r.clicked();
         },
     );
@@ -119,6 +117,7 @@ impl Desk {
     /// Declares the window for one frame.
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
         self.marks.clear();
+        self.jump_mark = None;
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
@@ -432,7 +431,7 @@ impl Desk {
                         .map(|row| row_text(&row.body));
                 }
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
-                    jump = jump_to_latest(ui, area, self.styles.small);
+                    jump = jump_to_latest(ui, area, &mut self.jump_mark);
                 }
             });
         }

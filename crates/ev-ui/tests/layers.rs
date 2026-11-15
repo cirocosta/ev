@@ -16,7 +16,7 @@ use common::events::{key_down, key_up, pointer_move};
 use ev_draw::atlas::{Atlas, Bitmap, GlyphKey};
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::Slot;
-use ev_draw::geom::Point;
+use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_draw::text::{FontId, TextStyle};
 use ev_host::Key;
@@ -234,4 +234,56 @@ fn a_chunk_from_an_earlier_atlas_epoch_is_rebuilt() {
     rig.send(ev_host::Event::Visibility(true));
     rig.settle();
     assert_eq!(rig.stats().layers_rebuilt, 0, "and then it is steady again");
+}
+
+#[test]
+fn an_app_draws_into_a_floats_layer_above_the_floats_fill() {
+    let mut rig = Rig::new(300.0, 200.0, 1.0, |ui: &mut Ui| {
+        ui.floating(
+            Id::new("menu"),
+            Anchor::Point(Point::new(10.0, 10.0)),
+            &menu_style(),
+            |_| {},
+        );
+    });
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let mark = Rgba::new(250, 0, 0, 255);
+    rig.app().paint = Some(Box::new(move |cx| {
+        // the app's own paint lies under every float
+        let slot = cx
+            .frame()
+            .slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        let quad = Instance::quad(Rect::new(12.0, 12.0, 4.0, 4.0), Paint::Literal(mark));
+        cx.frame().mid(quad, slot);
+    }));
+    rig.app().paint_float = Some(Box::new(move |cx, float| {
+        log.borrow_mut().push((float, cx.rect(float)));
+        let slot = cx
+            .frame()
+            .slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        cx.frame().mid(
+            Instance::quad(
+                Rect::new(14.0, 14.0, 4.0, 4.0),
+                Paint::Literal(Rgba::new(0, 250, 0, 255)),
+            ),
+            slot,
+        );
+    }));
+    // a key redraws the window
+    rig.send(key_down(Key::Tab));
+    rig.send(key_up(Key::Tab));
+    rig.settle();
+    let all = drawn(&rig);
+    let seen = seen.borrow();
+    let (id, rect) = seen.last().expect("called for the float");
+    assert_eq!(*id, Id::new("menu"));
+    assert_eq!(rect.expect("its rect").w, 60.0);
+    let app_mark = position(&all, |i| i.fill_paint() == Paint::Literal(mark));
+    let fill = position(&all, is_menu_fill);
+    let from_float = position(&all, |i| {
+        i.fill_paint() == Paint::Literal(Rgba::new(0, 250, 0, 255))
+    });
+    assert!(app_mark < fill, "the app's paint is under the float");
+    assert!(fill < from_float, "the float's own paint is above its fill");
 }

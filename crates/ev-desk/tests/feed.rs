@@ -198,6 +198,37 @@ fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
             (rect.w - 28.0).abs() < 0.5 && (rect.h - 28.0).abs() < 0.5,
             "{rect:?}"
         );
+        // its chevron is the old viewer's icon, 14 points and centered,
+        // drawn above the button's fill in the float's own layer
+        let all: Vec<_> = rig
+            .script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .map(|(i, _)| i)
+            .collect();
+        let fill = all
+            .iter()
+            .position(|i| {
+                i.glyph_slot().is_none()
+                    && (i.rect().w - 28.0).abs() < 0.5
+                    && (i.rect().h - 28.0).abs() < 0.5
+                    && (i.corner_radius() - 6.0).abs() < 0.01
+            })
+            .expect("the button's fill");
+        let icon = all
+            .iter()
+            .position(|i| {
+                let r = i.rect();
+                i.glyph_slot().is_some()
+                    && (r.w - 14.0).abs() < 0.5
+                    && (r.h - 14.0).abs() < 0.5
+                    && (r.x + r.w / 2.0 - (rect.x + rect.w / 2.0)).abs() < 0.5
+                    && (r.y + r.h / 2.0 - (rect.y + rect.h / 2.0)).abs() < 0.5
+            })
+            .expect("the chevron, centered in the button");
+        assert!(icon > fill, "the chevron is above the fill");
     }
     rig.click_label("Jump to latest");
     rig.pump();

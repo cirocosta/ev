@@ -83,6 +83,14 @@ pub trait App {
     /// layers.
     fn paint(&mut self, _cx: &mut PaintCx) {}
 
+    /// Draws custom content into the layer of a floating layer, after
+    /// the layer's own nodes, so it lies above their fills: an icon in a
+    /// float's button, which `paint` would draw under the float. `float`
+    /// is the id the float was declared with, in full scoped form, as
+    /// `PaintCx::rect` takes it. Called once for each float, in float
+    /// order.
+    fn paint_float(&mut self, _cx: &mut PaintCx, _float: Id) {}
+
     /// An event nobody consumed during the build (keys with no widget
     /// that wants them, scroll over a reserved node, files dropped, text
     /// from the input method, appearance changes), with the id of the node
@@ -757,6 +765,22 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.painter.draw(&paint_env, &mut self.frame, scope);
             self.painter
                 .transients(&paint_env, &mut self.frame, &core.inter, &core.theme, scope);
+            let root = core.table.floats[k].node as usize;
+            self.app.paint_float(
+                &mut PaintCx {
+                    table: &core.table,
+                    frame: &mut self.frame,
+                    scale: self.scale,
+                    request: &mut paint_request,
+                    request_at: &mut paint_at,
+                    capture: &mut core.capture,
+                    window,
+                    now,
+                    target: time.target,
+                    started: frame_start,
+                },
+                core.table.decl[root].id,
+            );
         }
         self.painter.sweep();
         self.stats.nodes = u32::try_from(core.table.len()).unwrap_or(u32::MAX);

@@ -60,6 +60,7 @@ fn script() -> Script<Driver<TestApp, Tracking>> {
             ui.clickable(Id::new("b"), Role::Button, "b", &style, |_, _| {});
         }),
         paint: None,
+        paint_float: None,
         events: Vec::new(),
         commands: Vec::new(),
         wakes: 0,
