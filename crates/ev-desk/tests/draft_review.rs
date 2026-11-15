@@ -196,3 +196,31 @@ fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does
     rig.settle("the save is consumed", |d| d.documents_consumed() > before);
     assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
 }
+#[test]
+fn d5_the_editor_is_not_opened_on_a_closed_session_or_over_the_answer_form() {
+    use ev_desk::keys::Action;
+    let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let journal: Vec<_> = text.lines().take(10).collect();
+    let (mut rig, _bus) = Rig::with_bus(&format!("{}\n{closed}", journal.join("\n")));
+    rig.settle("the session shows as closed", |_| true);
+    rig.pump();
+    assert!(rig.center_of("This session is closed").is_some());
+    rig.desk().run(Action::EditDraft);
+    rig.pump();
+    assert!(
+        draft_text(&mut rig).is_none(),
+        "a closed session has no box to write to"
+    );
+    assert!(rig.desk().notice().is_some());
+
+    let lines = fixture_lines("question");
+    let (mut rig, _bus) = Rig::with_bus(&lines[..6].join("\n"));
+    rig.settle("the question shows", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().question.is_some())
+    });
+    rig.pump();
+    rig.desk().run(Action::EditDraft);
+    rig.pump();
+    assert!(draft_text(&mut rig).is_none(), "the form replaces the box");
+}

@@ -48,6 +48,10 @@ pub const COMPOSING: &str = "Finish text composition before opening the draft ed
 pub const CLOSE_BLOCKED: &str =
     "Save or explicitly discard the draft editor's text before closing this tab";
 
+/// What the window says when the box is not there to edit
+/// (`144c5067:crates/ev-view-ui/src/editor.rs:302`).
+pub const UNAVAILABLE: &str = "The original composer is unavailable.";
+
 /// A composer's open draft editor.
 pub struct Draft {
     /// The editor and its load and save state.
@@ -114,10 +118,21 @@ impl Desk {
             return;
         };
         let serial = tab.serial;
+        let snapshot = std::sync::Arc::clone(tab.data.snapshot());
+        let searching = tab.data.search().is_some();
         let composer = &mut tab.data.composer;
         if let Some(draft) = composer.draft.as_mut() {
             draft.focus = true;
             self.again = true;
+            return;
+        }
+        // as the old viewer: no editor without a box to write back to (a
+        // closed session, the answer form in its place, a search)
+        if snapshot.closed
+            || (snapshot.question.is_some() && !composer.form.message_mode)
+            || searching
+        {
+            self.notify(UNAVAILABLE.to_owned());
             return;
         }
         if composer.field.composition().is_some() {
