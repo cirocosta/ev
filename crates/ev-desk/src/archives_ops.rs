@@ -744,6 +744,13 @@ impl Desk {
     /// attempt that another client's control refused arms the session:
     /// archiving it again takes control.
     pub fn archive(&mut self, key: &SessionKey) {
+        // the server removes the workspace under an open file: refuse while
+        // a file of the session or of a subagent under it has unsaved edits
+        // or a save in flight, as a delete does
+        if let Some(why) = self.archive_blocker(key) {
+            self.notify(why.to_owned());
+            return;
+        }
         let claim = self.archive_armed.as_ref() == Some(key);
         self.archive_armed = None;
         let mode = ArchiveMode {
@@ -756,6 +763,32 @@ impl Desk {
             inbox.push(Mail::Archived(asked, report), &waker);
         });
         self.notify(format!("Archiving {}...", key.id));
+    }
+
+    /// What keeps `key` from being archived now: an open file of it or of
+    /// a subagent under it that holds unsaved edits or a save in flight.
+    fn archive_blocker(&self, key: &SessionKey) -> Option<&'static str> {
+        let dir = self.wiring.directory().load();
+        let in_tree = |session: &SessionKey| {
+            let mut at = session.clone();
+            // a parent chain is a few links; the bound stops a cycle
+            for _ in 0..64 {
+                if at == *key {
+                    return true;
+                }
+                match dir.session(&at).and_then(|s| s.parent.clone()) {
+                    Some(parent) => at = parent,
+                    None => return false,
+                }
+            }
+            false
+        };
+        blocker(
+            self.file_tabs()
+                .iter()
+                .map(|t| (&t.session, t.dirty(), t.host.saving())),
+            in_tree,
+        )
     }
 
     /// How an archive ended: the sessions it closed leave their tabs, and
@@ -814,6 +847,28 @@ impl Desk {
             }
         }
     }
+}
+
+/// What an open file says against archiving: `(session, unsaved edits,
+/// save in flight)` of each file, and whether its session is the one
+/// archived or under it.
+pub(crate) fn blocker<'a>(
+    files: impl Iterator<Item = (&'a SessionKey, bool, bool)>,
+    in_tree: impl Fn(&SessionKey) -> bool,
+) -> Option<&'static str> {
+    let mut saving = false;
+    for (session, dirty, saves) in files {
+        if !in_tree(session) {
+            continue;
+        }
+        if dirty {
+            return Some(
+                "A file of this session has unsaved changes: save or close it before archiving, which removes the workspace.",
+            );
+        }
+        saving |= saves;
+    }
+    saving.then_some("Wait for file saves to finish, then archive again.")
 }
 
 /// Ends a deletion that did not run or ran: the dialog goes and the page
@@ -899,5 +954,29 @@ fn plural(n: usize) -> String {
         "1 session".to_owned()
     } else {
         format!("{n} sessions")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(id: &str) -> SessionKey {
+        SessionKey::new("alpha", id)
+    }
+
+    #[test]
+    fn an_archive_waits_for_unsaved_files_and_saves_of_its_tree_only() {
+        let (a, b, other) = (key("a"), key("b"), key("other"));
+        let in_tree = |k: &SessionKey| *k == a || *k == b;
+        // a clean file of the tree, a dirty one elsewhere: nothing stops it
+        let files = [(&a, false, false), (&other, true, true)];
+        assert_eq!(blocker(files.into_iter(), in_tree), None);
+        // unsaved edits in a subagent's file
+        let files = [(&b, true, false)];
+        assert!(blocker(files.into_iter(), in_tree).is_some_and(|w| w.contains("unsaved")));
+        // a save in flight
+        let files = [(&a, false, true)];
+        assert!(blocker(files.into_iter(), in_tree).is_some_and(|w| w.contains("file saves")));
     }
 }
