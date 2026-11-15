@@ -305,7 +305,11 @@ impl Desk {
         let Some(tab) = self.file_tabs.get_mut(serial) else {
             return;
         };
-        let focus = std::mem::take(&mut tab.focus);
+        // the keyboard goes to the editor once there is one
+        let focus = tab.focus && *tab.host.phase() == Phase::Ready;
+        if focus {
+            tab.focus = false;
+        }
         let mut closed = false;
         let mut retry = false;
         let styles = self.styles;

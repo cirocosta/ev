@@ -31,7 +31,7 @@ pub mod instance;
 pub mod keys;
 pub mod log;
 pub mod meter;
-mod ops;
+pub mod ops;
 mod page;
 pub mod palette;
 mod palette_ops;

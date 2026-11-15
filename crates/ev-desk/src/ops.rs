@@ -48,6 +48,10 @@ pub(crate) fn find(snap: &DirectorySnap, wants: &[(String, bool)]) -> Vec<Sessio
     found.into_iter().flatten().collect()
 }
 
+/// What the window says when unsaved file edits stop a quit; the old
+/// viewer's words.
+pub const QUIT_BLOCKED: &str = "Save or explicitly discard all file drafts before quitting";
+
 impl Desk {
     // -- tabs -----------------------------------------------------------
 
@@ -489,6 +493,13 @@ impl Desk {
     }
 
     pub(crate) fn quit(&mut self) {
+        // as the old viewer: unsaved file edits refuse the quit, and the
+        // reader saves or discards them first (nothing keeps a copy)
+        if let Some(serial) = self.file_tabs.first_blocking() {
+            self.show_file(serial);
+            self.notify(QUIT_BLOCKED.to_owned());
+            return;
+        }
         self.shutdown();
         self.quit_requested = true;
     }

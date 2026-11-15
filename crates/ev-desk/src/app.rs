@@ -1415,7 +1415,10 @@ impl App for Desk {
             // told yes, which ends the process from inside AppKit
             Command::QuitRequested => {
                 self.quit();
-                cx.host().quit();
+                // not agreeing answers no: unsaved file edits stay
+                if self.quit_requested {
+                    cx.host().quit();
+                }
             }
             Command::Reopen => cx.host().activate(),
             Command::OpenUrls(_) | Command::Timer(_) => {}
