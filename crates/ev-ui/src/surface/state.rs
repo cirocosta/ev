@@ -187,6 +187,9 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     /// Exchange tokens that no job uses.
     pub(super) tokens: Vec<u32>,
     removed: Vec<Removed<Entry>>,
+    /// Ids of the rows after the covers a change rewrote, until
+    /// `set_rows` takes their revisions.
+    pub(super) bounds: Vec<u64>,
     /// Scratch for `recompute_covers`.
     pub(super) open: Vec<(u8, u16)>,
 }
@@ -249,6 +252,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             tokens: Vec::new(),
             removed: Vec::new(),
             open: Vec::new(),
+            bounds: Vec::new(),
         }
     }
 
@@ -357,6 +361,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         for change in changes {
             self.refresh_above(change.new.clone());
         }
+        let mut bounds = std::mem::take(&mut self.bounds);
+        for id in bounds.drain(..) {
+            if let Some(at) = self.index.find(id) {
+                self.refresh_row(at);
+            }
+        }
+        self.bounds = bounds;
         // `view.cursor` is of the old shape now, and only a layout reads
         // it after picking it again; input and paint use the presented
         // table, which holds what the reader saw
@@ -453,7 +464,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 self.batch.spent.push(held);
             }
         }
-        self.recompute_covers(at, inserted, min_depth);
+        let end = self.recompute_covers(at, inserted, min_depth);
+        // the row at the end of the rewrite follows what the change did to
+        // the folds before it; later changes move it, so keep its id
+        if L::READS_ABOVE
+            && let Some(row) = self.index.get(end)
+        {
+            self.bounds.push(row.id);
+        }
     }
 
     /// Updates the revision of rows that keep their id and depth. Returns
