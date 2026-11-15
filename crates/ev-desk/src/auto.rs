@@ -575,6 +575,20 @@ enum Pose {
     PlanReady,
     /// The Plan line of a plan whose file changed after it was presented.
     PlanChanged,
+    /// The conversation shown, with Files, Details and a file in the strip.
+    StripViews,
+    /// More tabs than the strip holds, the last file shown.
+    StripOverflow,
+    /// The view menu open, the keyboard on its second row.
+    ViewMenu,
+    /// The Files view, two folders open.
+    FilesView,
+    /// The Details view.
+    DetailsView,
+    /// The strip over Home.
+    HomePage,
+    /// The conversation with the sidebar collapsed.
+    Collapsed,
 }
 
 /// What a terminal pose shows.
@@ -653,7 +667,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 125] = [
+const SHOTS: [Shot; 140] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -941,7 +955,92 @@ const SHOTS: [Shot; 125] = [
         Pose::Buttons,
         (640.0, 900.0),
     ),
+    sized(
+        "170-strip-views-light",
+        DETAILED,
+        false,
+        Pose::StripViews,
+        WIDE,
+    ),
+    sized(
+        "171-strip-views-dark",
+        DETAILED,
+        true,
+        Pose::StripViews,
+        WIDE,
+    ),
+    sized(
+        "172-strip-overflow-light",
+        DETAILED,
+        false,
+        Pose::StripOverflow,
+        WIDE,
+    ),
+    sized("173-view-menu-light", DETAILED, false, Pose::ViewMenu, WIDE),
+    sized("174-view-menu-dark", DETAILED, true, Pose::ViewMenu, WIDE),
+    sized(
+        "175-files-view-light",
+        DETAILED,
+        false,
+        Pose::FilesView,
+        WIDE,
+    ),
+    sized("176-files-view-dark", DETAILED, true, Pose::FilesView, WIDE),
+    sized(
+        "177-details-view-light",
+        DETAILED,
+        false,
+        Pose::DetailsView,
+        WIDE,
+    ),
+    sized(
+        "178-details-view-dark",
+        DETAILED,
+        true,
+        Pose::DetailsView,
+        WIDE,
+    ),
+    sized(
+        "181-strip-collapsed-light",
+        DETAILED,
+        false,
+        Pose::Collapsed,
+        WIDE,
+    ),
+    sized(
+        "182-strip-collapsed-dark",
+        DETAILED,
+        true,
+        Pose::Collapsed,
+        WIDE,
+    ),
+    sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
+    sized(
+        "179-strip-narrow-light",
+        DETAILED,
+        false,
+        Pose::StripViews,
+        NARROW,
+    ),
+    sized(
+        "180-strip-narrow-dark",
+        DETAILED,
+        true,
+        Pose::StripViews,
+        NARROW,
+    ),
+    sized(
+        "184-strip-collapsed-narrow-light",
+        DETAILED,
+        false,
+        Pose::Collapsed,
+        NARROW,
+    ),
 ];
+
+/// The windows of the strip's poses: the showcase's default, and narrow.
+const WIDE: (f32, f32) = (1440.0, 900.0);
+const NARROW: (f32, f32) = (700.0, 900.0);
 
 /// The message the draft poses edit.
 const DRAFT_TEXT: &str = "Please make the greeting read the name from an argument first,\nand fall back to standard input when none is given.\n\nShow me the diff before you run the tests.";
@@ -1293,6 +1392,46 @@ impl Auto {
             },
             Pose::PlanReady => desk.stage_plan("v1"),
             Pose::PlanChanged => desk.stage_plan("v2"),
+            Pose::StripViews => {
+                desk.clear_views();
+                desk.show_files(&["crates", "app"]);
+                desk.show_details();
+                desk.stage_file(
+                    "crates/app/main.rs",
+                    FILE_TEXT,
+                    crate::file_tabs::Staged::Normal,
+                );
+                // the conversation shows over its views
+                desk.activate_tab(0);
+            }
+            Pose::StripOverflow => {
+                desk.clear_views();
+                desk.show_files(&["crates", "app"]);
+                desk.show_details();
+                for n in 0..11 {
+                    desk.open_file(&format!("crates/app/module_{n}.rs"), 0);
+                }
+            }
+            Pose::ViewMenu => {
+                desk.clear_views();
+                desk.stage_view_menu(1);
+            }
+            Pose::FilesView => {
+                desk.clear_views();
+                desk.show_files(&["crates", "app"]);
+            }
+            Pose::DetailsView => {
+                desk.clear_views();
+                desk.show_details();
+            }
+            Pose::HomePage => {
+                desk.clear_views();
+                desk.open_home();
+            }
+            Pose::Collapsed => {
+                desk.clear_views();
+                desk.set_sidebar_open(false);
+            }
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {

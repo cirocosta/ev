@@ -327,6 +327,23 @@ impl Desk {
         !self.covered() && self.tabs.active().is_some()
     }
 
+    /// Closes every view and the view menu, so that a pose of the
+    /// showcase starts from the conversation alone.
+    pub fn clear_views(&mut self) {
+        self.view_menu = None;
+        self.views.list.clear();
+        self.views.shown = None;
+        self.again = true;
+    }
+
+    /// Opens the view menu with the keyboard on row `cursor`: a
+    /// screenshot's pose.
+    pub fn stage_view_menu(&mut self, cursor: usize) {
+        self.view_menu = None;
+        self.toggle_view_menu();
+        self.view_menu_cursor.set(cursor);
+    }
+
     /// The "+" of the strip: opens the menu, or closes it.
     pub(crate) fn toggle_view_menu(&mut self) {
         self.again = true;
