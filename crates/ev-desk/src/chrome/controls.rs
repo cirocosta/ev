@@ -244,6 +244,9 @@ pub struct Button<'a> {
     pub icon_after: bool,
     /// It does something now: a disabled one takes no input.
     pub enabled: bool,
+    /// What a screen reader says when it is not the label ("Record Quit"
+    /// on a button that reads "Record").
+    pub name: Option<&'a str>,
 }
 
 impl<'a> Button<'a> {
@@ -255,6 +258,7 @@ impl<'a> Button<'a> {
             icon: None,
             icon_after: false,
             enabled: true,
+            name: None,
         }
     }
 
@@ -281,6 +285,15 @@ impl<'a> Button<'a> {
     #[must_use]
     pub fn enabled(self, enabled: bool) -> Self {
         Self { enabled, ..self }
+    }
+
+    /// The same, with the name a screen reader says.
+    #[must_use]
+    pub fn named(self, name: &'a str) -> Self {
+        Self {
+            name: Some(name),
+            ..self
+        }
     }
 }
 
@@ -326,6 +339,7 @@ pub fn button_as(
         State::Rest
     };
     let look = look(spec.kind, state);
+    let name = spec.name.unwrap_or(spec.label);
     let mut style = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
         .padding(Edges::xy(space::S12, 0.0))
@@ -362,10 +376,10 @@ pub fn button_as(
         }
     };
     if spec.enabled && shown.is_none() {
-        ui.control(id, Role::Button, spec.label, &style, |ui, _| body(ui))
+        ui.control(id, Role::Button, name, &style, |ui, _| body(ui))
             .clicked()
     } else {
-        ui.group(id, Role::None, spec.label, &style, |ui| body(ui));
+        ui.group(id, Role::None, name, &style, |ui| body(ui));
         false
     }
 }

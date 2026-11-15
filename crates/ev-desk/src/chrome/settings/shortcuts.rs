@@ -6,9 +6,10 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, TextFieldState, Ui};
 
 use super::{dim, note, section_title, sized};
+use crate::chrome::controls::{Button, Kind, button};
 use crate::settings::shortcuts::{Recording, Table};
 use crate::theme::{Styles, slots};
 
@@ -53,30 +54,19 @@ pub struct Out {
     pub searched: bool,
 }
 
-/// A 26 point button of a row; a disabled one is only text.
+/// A ghost button of a row (a list of thirty rows must not show ninety
+/// filled ones); `name` is what a screen reader says. One that cannot be
+/// used now is the disabled look.
 fn small(ui: &mut Ui, styles: &Styles, id: Id, name: &str, label: &str, on: bool) -> bool {
-    let border = ui.theme().border;
-    let style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(26.0))
-        .padding(Edges::xy(10.0, 0.0))
-        .radius(6.0)
-        .border(1.0, border)
-        .align(Align::Center, Align::Center);
-    let text = sized(styles.body, 12.0, None);
-    if !on {
-        let faint = TextStyle {
-            paint: Paint::indexed(slots::FAINT),
-            ..text
-        };
-        ui.container(id, &style, |ui| {
-            ui.label(Id::new("l"), label, &faint, false);
-        });
-        return false;
-    }
-    ui.clickable(id, Role::Button, name, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &text, false);
-    })
-    .clicked()
+    let spec = Button::new(Kind::Ghost, label).enabled(on);
+    // a disabled one is not offered to a screen reader by name
+    button(
+        ui,
+        styles,
+        None,
+        id,
+        if on { spec.named(name) } else { spec },
+    )
 }
 
 fn row(
@@ -244,10 +234,12 @@ fn recorder(ui: &mut Ui, styles: &Styles, rec: &Recording, out: &mut Out) {
                 false,
             );
             let valid = rec.candidate.is_some() && rec.error.is_none();
-            if super::super::start::button(ui, styles, Id::new("save"), "Save", valid) {
+            let save = Button::new(Kind::Primary, "Save").enabled(valid);
+            if button(ui, styles, None, Id::new("save"), save) {
                 out.save = true;
             }
-            if super::super::start::button(ui, styles, Id::new("cancel"), "Cancel", false) {
+            let cancel = Button::new(Kind::Secondary, "Cancel");
+            if button(ui, styles, None, Id::new("cancel"), cancel) {
                 out.cancel = true;
             }
         });
@@ -275,12 +267,12 @@ pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, search: &mut TextFieldS
         let field = ui.text_field(Id::new("search"), search, "Search shortcuts", &style);
         out.escaped = field.escaped;
         out.searched = field.changed;
-        if super::super::start::button(ui, styles, Id::new("reload"), "Retry / Reload", false)
-            && !facts.busy
-        {
+        let reload = Button::new(Kind::Secondary, "Retry / Reload");
+        if button(ui, styles, None, Id::new("reload"), reload) && !facts.busy {
             out.reload = true;
         }
-        if super::super::start::button(ui, styles, Id::new("reset-all"), "Reset all", false)
+        let reset_all = Button::new(Kind::Secondary, "Reset all");
+        if button(ui, styles, None, Id::new("reset-all"), reset_all)
             && facts.editable
             && facts.recording.is_none()
         {

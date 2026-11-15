@@ -9,7 +9,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::{action, dim, note, section_title, sized};
 use crate::settings::general::{General, MOST_WORKERS, WorkerRow};
-use crate::theme::{Styles, slots};
+use crate::theme::Styles;
 
 /// The words under the two preferences about what the dictation asks for.
 pub const DICTATION_NOTE: &str = "Dictation asks for Accessibility and Microphone access. It sees every keystroke\u{2019}s keycode and modifiers, never the text. Off by default.";
@@ -140,10 +140,11 @@ fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bo
                 .padding(Edges::xy(3.0, 3.0))
                 .radius(10.0)
                 .align(if on { Align::End } else { Align::Start }, Align::Center)
+                // on is the ink: amber means "waiting for you"
                 .fill(Paint::indexed(if on {
-                    ev_ui::slot::ACCENT
+                    crate::theme::role::TEXT
                 } else {
-                    slots::SELECTED
+                    crate::theme::role::FILL_2
                 }));
             ui.container(Id::new("track"), &track, |ui| {
                 let knob = Style::row()

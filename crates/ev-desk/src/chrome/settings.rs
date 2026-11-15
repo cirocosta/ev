@@ -24,6 +24,7 @@ pub mod general;
 pub mod providers;
 pub mod shortcuts;
 
+use super::controls::{Button, Kind, button};
 use crate::settings::Tab;
 use crate::theme::{Styles, scale, slots};
 
@@ -63,7 +64,7 @@ fn nav_item(ui: &mut Ui, styles: &Styles, tab: Tab, on: bool) -> bool {
     let mut style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(32.0))
         .padding(Edges::xy(12.0, 0.0))
-        .radius(8.0)
+        .radius(crate::theme::radius::CONTROL)
         .align(Align::Start, Align::Center);
     let mut text = sized(styles.body, 13.0, None);
     if on {
@@ -115,7 +116,8 @@ fn navigation(ui: &mut Ui, styles: &Styles, tab: Tab, out: &mut Out) {
                 }
             }
             ui.spacer(Sizing::GROW, Sizing::GROW);
-            out.back = super::start::button(ui, styles, Id::new("back"), "Back to app", false);
+            let back = Button::new(Kind::Ghost, "Back to app");
+            out.back = button(ui, styles, None, Id::new("back"), back);
         });
         let hairline = Style::row()
             .size(Sizing::Fixed(1.0), Sizing::GROW)
@@ -212,8 +214,9 @@ where
     out
 }
 
-/// A button of the page's footer and its forms: 30 points tall; one that
-/// cannot be used is only text.
+/// A button of the page's footer and its forms on the button component:
+/// the ink one when `filled` (the one action of its region), a secondary
+/// one otherwise; one that cannot be used is the disabled look.
 pub fn action(
     ui: &mut Ui,
     styles: &Styles,
@@ -222,31 +225,18 @@ pub fn action(
     enabled: bool,
     filled: bool,
 ) -> bool {
-    let border = ui.theme().border;
-    let mut style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(30.0))
-        .padding(Edges::xy(14.0, 0.0))
-        .radius(8.0)
-        .border(1.0, border)
-        .align(Align::Center, Align::Center);
-    if filled {
-        style = style.fill(Paint::indexed(slots::SELECTED));
-    }
-    let text = sized(styles.body, 13.0, None);
-    if !enabled {
-        let faint = TextStyle {
-            paint: Paint::indexed(slots::FAINT),
-            ..text
-        };
-        ui.container(id, &style, |ui| {
-            ui.label(Id::new("l"), label, &faint, false);
-        });
-        return false;
-    }
-    ui.clickable(id, Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &text, false);
-    })
-    .clicked()
+    let kind = if filled {
+        Kind::Primary
+    } else {
+        Kind::Secondary
+    };
+    button(
+        ui,
+        styles,
+        None,
+        id,
+        Button::new(kind, label).enabled(enabled),
+    )
 }
 
 /// A line of muted words.
