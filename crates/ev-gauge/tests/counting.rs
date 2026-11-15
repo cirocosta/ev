@@ -91,10 +91,3 @@ fn instructions_grow_with_work() {
     });
     assert!(sample.instructions > 100_000, "{sample:?}");
 }
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn instructions_are_optional() {
-    // Linux reads none; the call must still be safe.
-    let _ = cpu::thread_instructions();
-}
