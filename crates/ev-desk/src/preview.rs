@@ -116,6 +116,7 @@ impl Desk {
             .align(Align::Center, Align::Center);
         let panel_width = (w + 24.0).max(PANEL_MIN).min((window.0 - 32.0).max(1.0));
         let mut close = false;
+        let mut nodes = None;
         let modal = Id::new("preview");
         ui.modal(
             modal,
@@ -157,6 +158,9 @@ impl Desk {
                                 let closer = ui.button(Id::new("close"), "Close");
                                 close |= closer.clicked();
                             });
+                            // the ids as the modal's scope makes them
+                            nodes =
+                                Some((ui.scoped(Id::new("panel")), ui.scoped(Id::new("picture"))));
                             ui.reserve(
                                 Id::new("picture"),
                                 Role::Image,
@@ -182,11 +186,7 @@ impl Desk {
             self.close_preview();
         } else {
             // the nodes `paint` draws in
-            self.preview_nodes = Some((
-                ui.scoped(Id::new("panel")),
-                ui.scoped(Id::new("picture")),
-                window,
-            ));
+            self.preview_nodes = nodes.map(|(panel, picture)| (panel, picture, window));
         }
     }
 
