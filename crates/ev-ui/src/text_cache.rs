@@ -20,18 +20,53 @@
 //! Every shape or wrap stamps the entry with a fresh revision number, the
 //! text identity that a paint unit's hash includes.
 //!
+//! A truncating label (`Truncate::End` or `Middle`) is one line: its text
+//! up to the first newline, then `…`, is shaped once. The glyph advances
+//! of that shaping give the legal cut points (glyph starts that are
+//! grapheme boundaries) with their x positions, and the ellipsis's own
+//! advance. For a width the entry builds `Lines` that draw pieces of the
+//! one shaping side by side on the same baseline (the head, the ellipsis
+//! glyphs, the tail), each line placed by `left`, so nothing is shaped
+//! again when the width changes. The cut is redone only when the width
+//! (clamped to the natural width) changes.
+//!
 //! Limits: text is left to right; the minimum width is computed from the
 //! same break rules as `ev_draw::text` (whitespace, hyphen, CJK).
 
 use std::sync::Arc;
 
-use ev_draw::text::{Lines, Shaped, ShapedGlyph, Shaper, StyleRun, TextStyle, shape};
+use ev_draw::geom::Size;
+use ev_draw::text::{Line, Lines, Shaped, ShapedGlyph, Shaper, StyleRun, TextStyle, shape};
 use rustc_hash::FxHashMap;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::id::Id;
+use crate::style::Truncate;
 
 /// Widths within this much of the natural width do not wrap.
 const EPSILON: f32 = 1e-3;
+
+/// A place where a truncated text may be cut: glyph `glyph` is the first
+/// one after the cut, and `x` is the advance of everything before it.
+#[derive(Copy, Clone)]
+struct Cut {
+    glyph: u32,
+    x: f32,
+}
+
+/// What a truncating entry keeps from its shaping.
+struct Cuts {
+    /// The text's glyphs are `0..text_glyphs`; the ellipsis's follow.
+    text_glyphs: u32,
+    /// Legal cuts in order, the first at glyph 0 and the last after the
+    /// text's last glyph.
+    points: Vec<Cut>,
+    /// The advance of the ellipsis's glyphs.
+    ellipsis: f32,
+    /// The first line of the unwrapped shaping, whose vertical metrics
+    /// every piece takes.
+    proto: Line,
+}
 
 struct Entry {
     id: Id,
@@ -40,6 +75,11 @@ struct Entry {
     text: String,
     style: TextStyle,
     wrap: bool,
+    truncate: Truncate,
+    /// The text's first line and the ellipsis, as shaped for a truncating
+    /// entry (`shaped` holds its glyphs); empty otherwise.
+    shown: String,
+    cuts: Option<Cuts>,
     shaped: Arc<Shaped>,
     lines: Arc<Lines>,
     natural: f32,
@@ -188,6 +228,7 @@ impl TextCache {
     /// The entry of label `id`, shaped again only if `text` or the shape
     /// of `style` differs from what it holds. `hint` is a slot to try
     /// before the id map.
+    #[cfg(test)]
     pub fn label(
         &mut self,
         shaper: &dyn Shaper,
@@ -197,6 +238,24 @@ impl TextCache {
         style: &TextStyle,
         wrap: bool,
     ) -> TextSizes {
+        self.label_truncating(shaper, id, hint, text, style, wrap, Truncate::None)
+    }
+
+    /// Like [`TextCache::label`], for a label that is cut with an
+    /// ellipsis when it has less room than its text (`wrap` is ignored
+    /// then: a truncating label is one line).
+    #[allow(clippy::too_many_arguments)] // one call site, each argument its own thing
+    pub fn label_truncating(
+        &mut self,
+        shaper: &dyn Shaper,
+        id: Id,
+        hint: Option<u32>,
+        text: &str,
+        style: &TextStyle,
+        wrap: bool,
+        truncate: Truncate,
+    ) -> TextSizes {
+        let wrap = wrap && truncate == Truncate::None;
         let hinted = hint.filter(|&h| {
             self.entries
                 .get(h as usize)
@@ -213,10 +272,11 @@ impl TextCache {
         let e = &mut self.entries[slot as usize];
         e.seen = epoch;
         let ((held_shape, held_paint), (shape_now, paint_now)) = (split(&e.style), split(style));
-        if e.text != text || held_shape != shape_now {
+        if e.text != text || held_shape != shape_now || e.truncate != truncate {
             e.text.clear();
             e.text.push_str(text);
             e.style = *style;
+            e.truncate = truncate;
             let rev = self.stamp();
             Self::reshape(shaper, &mut self.entries[slot as usize], wrap, rev);
             self.shaped += 1;
@@ -226,7 +286,9 @@ impl TextCache {
                 let rev = self.stamp();
                 let e = &mut self.entries[slot as usize];
                 // the glyphs do not change: the lines on hand stay valid
-                e.shaped = Arc::new(recolored(shaper, &e.text, &e.shaped, style));
+                // a truncating entry shaped its first line and the ellipsis
+                let shown = if e.cuts.is_some() { &e.shown } else { &e.text };
+                e.shaped = Arc::new(recolored(shaper, shown, &e.shaped, style));
                 e.rev = rev;
             }
             // a color change and a line rule change can come together
@@ -247,7 +309,11 @@ impl TextCache {
         TextSizes {
             slot,
             natural: e.natural,
-            min_content: if wrap { e.min_content } else { e.natural },
+            min_content: if wrap || e.cuts.is_some() {
+                e.min_content
+            } else {
+                e.natural
+            },
             height: e.lines.size.h,
             rev: e.rev,
         }
@@ -290,6 +356,8 @@ impl TextCache {
             e.external = Some(generation);
             e.text.clear();
             e.wrap = false;
+            e.truncate = Truncate::None;
+            e.cuts = None;
             e.shaped = Arc::clone(shaped);
             e.lines = Arc::clone(lines);
             e.natural = shaped.width();
@@ -323,6 +391,9 @@ impl TextCache {
                 background: None,
             },
             wrap: false,
+            truncate: Truncate::None,
+            shown: String::new(),
+            cuts: None,
             shaped: Arc::clone(&self.empty.0),
             lines: Arc::clone(&self.empty.1),
             natural: 0.0,
@@ -343,6 +414,12 @@ impl TextCache {
     }
 
     fn reshape(shaper: &dyn Shaper, e: &mut Entry, wrap: bool, rev: u64) {
+        if e.truncate != Truncate::None {
+            Self::reshape_truncating(shaper, e, rev);
+            return;
+        }
+        e.cuts = None;
+        e.shown = String::new();
         let runs = [StyleRun {
             len: u32::try_from(e.text.len()).unwrap_or(u32::MAX),
             style: e.style,
@@ -355,6 +432,160 @@ impl TextCache {
         // the natural lines; a narrower width wraps in the layout pass
         e.key = e.natural;
         Self::break_lines(e, None, rev);
+    }
+
+    /// Shapes the first line and an ellipsis in one call, and derives the
+    /// cut points from the glyph advances.
+    #[allow(clippy::cast_possible_truncation)] // glyph counts are below 4 GiB
+    fn reshape_truncating(shaper: &dyn Shaper, e: &mut Entry, rev: u64) {
+        let line = e.text.split('\n').next().unwrap_or("");
+        let line_len = line.len();
+        e.shown.clear();
+        e.shown.push_str(line);
+        e.shown.push('\u{2026}');
+        let runs = [StyleRun {
+            len: u32::try_from(e.shown.len()).unwrap_or(u32::MAX),
+            style: e.style,
+        }];
+        let whole = shape(shaper, &e.shown, &runs);
+        let glyphs = whole.glyphs();
+        let text_glyphs = glyphs
+            .iter()
+            .position(|g| g.cluster as usize >= line_len)
+            .unwrap_or(glyphs.len());
+        // a glyph that starts a new cluster on a grapheme boundary is a
+        // legal place to cut: marks with a cluster of their own, and the
+        // inside of a ligature, are not
+        let mut cuts = vec![Cut { glyph: 0, x: 0.0 }];
+        let mut bounds = line.grapheme_indices(true).map(|(at, _)| at).peekable();
+        let mut x = 0.0f32;
+        for (k, g) in glyphs[..text_glyphs].iter().enumerate() {
+            if k > 0 && g.cluster != glyphs[k - 1].cluster {
+                let at = g.cluster as usize;
+                while bounds.next_if(|&b| b < at).is_some() {}
+                if bounds.peek() == Some(&at) {
+                    cuts.push(Cut { glyph: k as u32, x });
+                }
+            }
+            x += g.advance;
+        }
+        cuts.push(Cut {
+            glyph: text_glyphs as u32,
+            x,
+        });
+        let ellipsis: f32 = glyphs[text_glyphs..].iter().map(|g| g.advance).sum();
+        let mut unwrapped = Lines::default();
+        whole.wrap(None, &mut unwrapped);
+        let proto = unwrapped.lines.first().cloned().unwrap_or(Line {
+            glyphs: 0..0,
+            bytes: 0..0,
+            width: 0.0,
+            left: 0.0,
+            top: 0.0,
+            baseline: 0.0,
+            height: 0.0,
+        });
+        e.wrap = false;
+        e.natural = x;
+        // it can always shrink to the ellipsis
+        e.min_content = ellipsis.min(x);
+        e.shaped = Arc::new(whole);
+        e.cuts = Some(Cuts {
+            text_glyphs: text_glyphs as u32,
+            points: cuts,
+            ellipsis,
+            proto,
+        });
+        e.key = e.natural;
+        e.lines = Arc::new(Self::cut_lines(e, None));
+        e.rev = rev;
+    }
+
+    /// The lines of a truncating entry for `width`: the whole text when it
+    /// fits (`None`), else pieces of the shaping around the ellipsis.
+    #[allow(clippy::cast_possible_truncation)] // glyph counts are below 4 GiB
+    fn cut_lines(e: &Entry, width: Option<f32>) -> Lines {
+        let Some(c) = &e.cuts else {
+            return Lines::default();
+        };
+        let glyphs = e.shaped.glyphs();
+        let total = c.points.last().map_or(0.0, |cut| cut.x);
+        let end = glyphs.len() as u32;
+        // (first glyph, glyph after the last) of each piece in order
+        let mut pieces: Vec<(u32, u32)> = Vec::with_capacity(3);
+        match width {
+            None => pieces.push((0, c.text_glyphs)),
+            Some(width) => {
+                let budget = width - c.ellipsis + EPSILON;
+                let last = c.points.len() - 1;
+                if e.truncate == Truncate::Middle {
+                    // grow the head and the tail in turn, head first,
+                    // while both and the ellipsis fit
+                    let (mut head, mut tail) = (0, last);
+                    let (mut head_open, mut tail_open) = (true, true);
+                    while (head_open || tail_open) && head + 1 < tail {
+                        if head_open {
+                            let span = c.points[head + 1].x + (total - c.points[tail].x);
+                            if span <= budget && head + 1 < tail {
+                                head += 1;
+                            } else {
+                                head_open = false;
+                            }
+                        }
+                        if tail_open && head + 1 < tail {
+                            let span = c.points[head].x + (total - c.points[tail - 1].x);
+                            if span <= budget {
+                                tail -= 1;
+                            } else {
+                                tail_open = false;
+                            }
+                        }
+                    }
+                    if head > 0 {
+                        pieces.push((0, c.points[head].glyph));
+                    }
+                    pieces.push((c.text_glyphs, end));
+                    if tail < last {
+                        pieces.push((c.points[tail].glyph, c.text_glyphs));
+                    }
+                } else {
+                    let keep = c
+                        .points
+                        .iter()
+                        .rposition(|cut| cut.x <= budget)
+                        .unwrap_or(0);
+                    if keep > 0 {
+                        pieces.push((0, c.points[keep].glyph));
+                    }
+                    pieces.push((c.text_glyphs, end));
+                }
+            }
+        }
+        let advance = |range: (u32, u32)| -> f32 {
+            glyphs[range.0 as usize..range.1 as usize]
+                .iter()
+                .map(|g| g.advance)
+                .sum()
+        };
+        let at = |glyph: u32| glyphs.get(glyph as usize).map_or(u32::MAX, |g| g.cluster);
+        let mut lines = Vec::with_capacity(pieces.len());
+        let mut left = 0.0f32;
+        for &(from, to) in &pieces {
+            let w = advance((from, to));
+            let bytes_end = at(to).min(e.shown.len() as u32);
+            lines.push(Line {
+                glyphs: from..to,
+                bytes: at(from).min(bytes_end)..bytes_end,
+                width: w,
+                left,
+                ..c.proto.clone()
+            });
+            left += w;
+        }
+        Lines {
+            lines,
+            size: Size::new(left, c.proto.height),
+        }
     }
 
     /// Breaks into a fresh `Lines` (the old one may sit in a retained
@@ -370,7 +601,19 @@ impl TextCache {
     /// Does nothing when the effective width is the one already used.
     pub fn wrap_to(&mut self, slot: u32, width: f32) -> f32 {
         let e = &self.entries[slot as usize];
-        if e.wrap {
+        if e.cuts.is_some() {
+            let width = if width.is_nan() { 0.0 } else { width.max(0.0) };
+            let fits = width >= e.natural - EPSILON;
+            let key = if fits { e.natural } else { width };
+            if e.key.is_nan() || (e.key - key).abs() > f32::EPSILON {
+                let rev = self.stamp();
+                let e = &mut self.entries[slot as usize];
+                e.key = key;
+                e.lines = Arc::new(Self::cut_lines(e, if fits { None } else { Some(key) }));
+                e.rev = rev;
+                self.wrapped += 1;
+            }
+        } else if e.wrap {
             let width = if width.is_nan() { 0.0 } else { width.max(0.0) };
             let fits = width >= e.natural - EPSILON;
             let key = if fits { e.natural } else { width };
@@ -425,6 +668,8 @@ impl TextCache {
             if e.live && e.seen != epoch {
                 e.live = false;
                 e.text = String::new();
+                e.shown = String::new();
+                e.cuts = None;
                 e.shaped = Arc::clone(&self.empty.0);
                 e.lines = Arc::clone(&self.empty.1);
                 e.external = None;

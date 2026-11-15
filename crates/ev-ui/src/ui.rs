@@ -30,7 +30,7 @@ use crate::core::{Core, Spec};
 use crate::id::Id;
 use crate::input::{DropState, Input, Response, UiEvent};
 use crate::node::{Label, NONE, flag};
-use crate::style::{Anchor, Edges, Role, Sizing, Style};
+use crate::style::{Anchor, Edges, Role, Sizing, Style, Truncate};
 use crate::theme::Theme;
 use ev_draw::geom::Rect;
 
@@ -87,6 +87,32 @@ impl Ui<'_> {
     /// Text. It is shaped when `text` or `style` differs from last frame's,
     /// and broken into lines (when `wrap`) only when its width changed.
     pub fn label(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool) {
+        self.text_node(id, text, style, wrap, Truncate::None);
+    }
+
+    /// One line of text that ends with an ellipsis (`…`) when the width
+    /// layout gives the node is less than the text's. The label's natural
+    /// width is the whole text's, and it can shrink down to the ellipsis,
+    /// so a container that is too narrow cuts it. The cut is measured from
+    /// the glyph advances of the text's cached shaping, never falls inside
+    /// a grapheme cluster, and is redone only when the text, the style's
+    /// shape or the width changes: a steady frame shapes and cuts nothing.
+    /// The full text stays the node's accessibility label. Text after a
+    /// newline is not shown. This keeps the start of the text
+    /// (`Truncate::End`); see [`Ui::label_truncating`] for the middle.
+    pub fn label_truncated(&mut self, id: Id, text: &str, style: &TextStyle) {
+        self.text_node(id, text, style, false, Truncate::End);
+    }
+
+    /// Like [`Ui::label_truncated`], with the cut chosen: `Truncate::End`
+    /// keeps the start of the text, `Truncate::Middle` its start and its
+    /// end with the ellipsis between (a path or a file name), and
+    /// `Truncate::None` is a plain one-line label.
+    pub fn label_truncating(&mut self, id: Id, text: &str, style: &TextStyle, truncate: Truncate) {
+        self.text_node(id, text, style, false, truncate);
+    }
+
+    fn text_node(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool, truncate: Truncate) {
         let at = self
             .core
             .open(&Self::spec(id, Role::Label, 0, &Style::default(), text));
@@ -101,7 +127,9 @@ impl Ui<'_> {
             .get(at)
             .filter(|d| d.id == full && d.label != NONE)
             .map(|d| c.prev.labels[d.label as usize].slot);
-        let sizes = c.texts.label(self.shaper, full, hint, text, style, wrap);
+        let sizes = c
+            .texts
+            .label_truncating(self.shaper, full, hint, text, style, wrap, truncate);
         let t = &mut c.table;
         t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);
         t.hot[at].flags |= flag::TEXT;
