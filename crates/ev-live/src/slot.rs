@@ -68,6 +68,9 @@ struct SlotInner<T> {
     generation: AtomicU64,
     watched: AtomicBool,
     wakes: Wakes,
+    /// Wakes the runtime tasks that wait for a publish: see
+    /// [`Slot::changed`].
+    published: tokio::sync::Notify,
 }
 
 impl<T> Clone for Slot<T> {
@@ -88,6 +91,7 @@ impl<T> Slot<T> {
                 generation: AtomicU64::new(0),
                 watched: AtomicBool::new(false),
                 wakes: hub.clone(),
+                published: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -117,7 +121,26 @@ impl<T> Slot<T> {
         if self.inner.watched.load(Ordering::Acquire) {
             self.inner.wakes.wake();
         }
+        // a no-op while no runtime task waits.
+        self.inner.published.notify_waiters();
         drop(replaced);
+    }
+
+    /// Resolves once the generation is not `seen`: at once when it
+    /// already differs, else after the next publish. For runtime tasks
+    /// that follow a slot, as the UI follows it with `generation`. A wake
+    /// is a hint: load the slot after it.
+    pub async fn changed(&self, seen: u64) {
+        loop {
+            let mut waiting = std::pin::pin!(self.inner.published.notified());
+            // registered before the check, so a publish between the two
+            // is not lost.
+            waiting.as_mut().enable();
+            if self.generation() != seen {
+                return;
+            }
+            waiting.await;
+        }
     }
 
     /// The UI registers interest: only watched slots wake it. Watching

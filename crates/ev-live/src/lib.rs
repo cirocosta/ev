@@ -31,7 +31,7 @@ pub use request::{
     SubmitMode,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
-pub use session::{Controller, Folder, PendingInput, SessionSnap, Status, Totals};
+pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};

@@ -18,6 +18,7 @@ use crate::session::SessionSnap;
 use crate::slot::{Slot, Wakes};
 use crate::tree::Tree;
 
+mod child;
 mod client;
 mod derive;
 mod stream;
@@ -44,6 +45,7 @@ pub const CASES: &[Case] = &[
         directory_remove_parents,
     ),
     Case::new("live.directory.cycle", 5000, directory_cycle),
+    Case::new("live.child.update", 60, child::child_update),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
     Case::new("live.stream.sustained_1k", 20, streaming::sustained_1k),
