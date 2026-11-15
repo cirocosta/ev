@@ -30,7 +30,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 # the fixture source of the feed tests implements `ev_live::Source`.
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
 # private temp directories that clean up after a failed test.
 tempfile = "3"

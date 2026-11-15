@@ -296,7 +296,7 @@ the old viewer's numbers are in the baseline's note.
 | `ev-host` | Present: AppKit host and scripted host. Input-method composition with a real input method, file drops, and how a live resize looks were not exercised by a person |
 | `ev-live` | Slots, the row tree, the directory, follows, the hub, and the firehose are present, with a simple row model. The `ev-client` source and requests are not |
 | `ev-ui` | Present: the toolkit, surfaces, the prepare pool, and the gallery window |
-| `ev-desk` | Planned |
+| `ev-desk` | Present: the window, the sidebar, tabs, the feed with painters for every row of the model, the composer (send, steer and queue, stop, approvals, questions, control, drafts), records, and the `showcase` and `perf` commands. Not built: search, comments, slash commands, attachments, mentions, panels, terminal, settings, and diagrams and images in answers |
 
 ## Related
 

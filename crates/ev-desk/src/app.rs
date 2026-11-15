@@ -669,6 +669,9 @@ impl App for Desk {
         self.handle_mail(ui);
         self.sync(ui);
         self.declare(ui);
+        // what the reader typed in this frame is recorded in this frame:
+        // no later frame is promised
+        self.remember_draft();
         // clicks and keys of this frame's widgets are applied after the
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();

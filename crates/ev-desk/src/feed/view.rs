@@ -418,6 +418,30 @@ impl FeedTab {
         self.view.surface_mut().scroll_to(Anchor::Tail);
     }
 
+    /// Opens every folded row above the row at `index` that hides it (the
+    /// group and the call it sits under), as a click on each would, and
+    /// returns the row's id. For scripted views and screenshots.
+    pub fn open_to(&mut self, index: usize) -> Option<u64> {
+        let target = self.list.rows().get(index)?;
+        let (id, mut depth) = (target.id.0, target.depth);
+        let mut at = index;
+        while depth > 0 && at > 0 {
+            at -= 1;
+            let Some(row) = self.list.rows().get(at) else {
+                break;
+            };
+            if row.depth < depth {
+                depth = row.depth;
+                if let Some((rid, default)) = self.list.foldable_at(at)
+                    && !self.list.is_open(rid, default)
+                {
+                    self.toggle(at);
+                }
+            }
+        }
+        Some(id)
+    }
+
     /// The row at `index` of the snapshot the view shows.
     pub fn row(&self, index: usize) -> Option<ev_live::Row> {
         self.list.rows().get(index).cloned()

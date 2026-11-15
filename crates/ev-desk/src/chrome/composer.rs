@@ -45,7 +45,7 @@
 //! effort pickers, the modes (search, comment, fork, plan, goal), mentions,
 //! review comments, the draft editor, and voice.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashSet;
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
@@ -58,8 +58,6 @@ use crate::theme::{size, slots};
 
 /// The most lines the field grows to before it scrolls.
 pub const MAX_LINES: u32 = 10;
-
-static INPUTS: AtomicU64 = AtomicU64::new(0);
 
 /// What a send means.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -77,6 +75,41 @@ pub enum Send {
 pub fn command(text: String, id: String, mode: Send) -> Command {
     let _ = mode;
     Command::Submit { text, id }
+}
+
+/// What asking to discard a pending input came to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Discard {
+    /// Another client controls the session, it is closed, or the server
+    /// has not recorded the input: nothing is asked.
+    Refused,
+    /// A removal of this input already waits.
+    Duplicate,
+    /// Ask the server to discard it.
+    Dispatch,
+}
+
+/// The box after a failed send: the failed text, then what is there now,
+/// unless the box still starts with the failed text.
+fn stack(failed: &str, now: &str) -> String {
+    if now.trim_end().starts_with(failed) || failed.is_empty() {
+        now.to_owned()
+    } else if now.trim().is_empty() {
+        failed.to_owned()
+    } else {
+        format!("{failed}\n{now}")
+    }
+}
+
+/// The box after the server accepted `sent`: what follows the sent text
+/// when the box still starts with it (the reader typed on), nothing when
+/// it holds only that, and the box as it is when the reader rewrote the
+/// sent part (that is a new draft).
+fn remainder(now: &str, sent: &str) -> String {
+    match now.trim_end().strip_prefix(sent) {
+        Some(rest) => rest.trim_start().to_owned(),
+        None => now.to_owned(),
+    }
 }
 
 /// How a failed request reads to the composer.
@@ -119,21 +152,14 @@ fn failure_text(error: &str) -> String {
     }
 }
 
-/// An input id no other send of any run shares: the clock, the process
-/// and a counter.
-fn fresh_input_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let n = INPUTS.fetch_add(1, Ordering::Relaxed);
-    format!("desk-{nanos:x}-{:x}-{n}", std::process::id())
-}
-
 /// A send that waits for its outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     request: RequestId,
     input: String,
+    /// The text the request carries: what an acceptance takes out of the
+    /// box, and a failure puts back.
+    text: String,
     mode: Send,
     /// The requests slot's generation when it was sent.
     generation: u64,
@@ -168,6 +194,8 @@ pub struct Composer {
     control_text: String,
     /// The first Enter asked to take control; the next one does.
     confirm: Option<Send>,
+    /// Pending inputs whose removal waits for the server.
+    discarding: HashSet<String>,
     /// Focus the field in the next frame.
     focus: bool,
     /// The revision of the field the records last saw.
@@ -313,19 +341,48 @@ impl Composer {
         // knows whether it ever arrived
         let input = match self.retry.take() {
             Some((id, was)) if was == text => id,
-            _ => fresh_input_id(),
+            _ => ev_client::new_input_id(),
         };
         if self.other.is_some() {
             hub.request(session, Command::Claim);
         }
+        let text_sent = text.clone();
         let request = hub.request(session, command(text, input.clone(), mode));
         self.error = None;
         self.sent = Some(Sent {
             request,
             input,
+            text: text_sent,
             mode,
             generation,
         });
+    }
+
+    /// Asks to discard a pending input, the way the list of pending
+    /// inputs will: the data plane has no request for it yet, so a
+    /// `Dispatch` is the call the window will make when it has. `recorded`
+    /// holds the ids the server recorded and has not run. Never takes
+    /// control, and never deletes anything here: the entry goes when the
+    /// server's discard event arrives ([`Composer::discard_done`]).
+    pub fn discard(&mut self, input: &str, recorded: &[&str], closed: bool) -> Discard {
+        if self.other.is_some() || closed || !recorded.contains(&input) {
+            return Discard::Refused;
+        }
+        if !self.discarding.insert(input.to_owned()) {
+            return Discard::Duplicate;
+        }
+        Discard::Dispatch
+    }
+
+    /// The server answered a discard (its event arrived, or the request
+    /// failed): the input is no longer being removed.
+    pub fn discard_done(&mut self, input: &str) {
+        self.discarding.remove(input);
+    }
+
+    /// Whether a discard of `input` waits for the server.
+    pub fn discarding(&self, input: &str) -> bool {
+        self.discarding.contains(input)
     }
 
     /// Takes control before an action that does so on its first use
@@ -348,10 +405,21 @@ impl Composer {
                     self.confirm = Some(sent.mode);
                 }
                 self.error = Some(failure_text(&f.error.0));
-                self.retry = Some((sent.input.clone(), self.field.text().trim_end().to_owned()));
+                // the failed text is back in the box without losing what
+                // was typed since (the old viewer's `composer::stack`)
+                let merged = stack(&sent.text, self.field.text());
+                if merged != self.field.text() {
+                    self.field.set_text(&merged);
+                }
+                self.retry = Some((sent.input.clone(), sent.text.clone()));
                 self.sent = None;
             } else if generation > sent.generation && requests.pending(session) == 0 {
-                self.field.clear();
+                // only the accepted text leaves the box: what was typed
+                // while the request was outstanding stays
+                let left = remainder(self.field.text(), &sent.text);
+                if left != self.field.text() {
+                    self.field.set_text(&left);
+                }
                 self.error = None;
                 self.retry = None;
                 self.sent = None;
@@ -522,7 +590,10 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
                     }
                 });
             }
-            let row = Style::row().gap(8.0).align(Align::Start, Align::End);
+            let row = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .gap(8.0)
+                .align(Align::Start, Align::End);
             ui.container(Id::new("input"), &row, |ui| {
                 if std::mem::take(&mut composer.focus) {
                     ui.focus(Id::new("field"));
@@ -610,6 +681,7 @@ fn question_panel(ui: &mut Ui, composer: &Composer, question: &Question, out: &m
         return;
     };
     let panel = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(12.0, 10.0))
         .gap(6.0)
         .radius(radius)
@@ -740,6 +812,39 @@ mod tests {
             "Another client took control first; your message is back in the box"
         );
         assert_eq!(failure_text("session is closed"), "This session is closed");
+    }
+
+    #[test]
+    fn what_was_typed_during_a_send_survives_its_outcome() {
+        assert_eq!(remainder("hello", "hello"), "");
+        assert_eq!(remainder("hello\nand more", "hello"), "and more");
+        assert_eq!(remainder("rewritten", "hello"), "rewritten");
+        assert_eq!(stack("hello", "hello and more"), "hello and more");
+        assert_eq!(stack("hello", ""), "hello");
+        assert_eq!(stack("hello", "other"), "hello\nother");
+    }
+
+    #[test]
+    fn a_discard_asks_only_for_a_recorded_input_of_an_open_owned_session() {
+        let mut c = Composer::default();
+        assert_eq!(
+            c.discard("x", &["a"], false),
+            Discard::Refused,
+            "not recorded"
+        );
+        assert_eq!(c.discard("a", &["a"], true), Discard::Refused, "closed");
+        assert_eq!(c.discard("a", &["a"], false), Discard::Dispatch);
+        assert_eq!(c.discard("a", &["a"], false), Discard::Duplicate);
+        assert!(c.discarding("a"), "the entry stays until the server says");
+        c.discard_done("a");
+        assert!(!c.discarding("a"));
+        c.set_controller("terminal-1", false);
+        assert_eq!(
+            c.discard("a", &["a"], false),
+            Discard::Refused,
+            "another client controls"
+        );
+        assert!(!c.discarding("a"));
     }
 
     #[test]
