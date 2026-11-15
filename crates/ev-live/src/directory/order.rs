@@ -87,6 +87,8 @@ impl Directory {
         for moved in fixed {
             if let Some(entry) = self.by_key.get_mut(&moved.key) {
                 entry.summary = moved;
+                // the sort fixed depths: the index holds the old ones
+                self.index.stale = true;
             }
         }
         self.cycles = cycles;
