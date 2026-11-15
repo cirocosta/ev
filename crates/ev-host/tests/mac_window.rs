@@ -54,6 +54,16 @@ mod window_test {
         pub static LOG: RefCell<Vec<Logged>> = RefCell::new(Vec::with_capacity(4096));
         static FAILS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static RECORD: Cell<bool> = const { Cell::new(false) };
+        /// What the handler does to the text input when text arrives.
+        pub static REACT: Cell<React> = const { Cell::new(React::Off) };
+    }
+
+    /// A handler's reaction to a text event, run inside the dispatch.
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum React {
+        Off,
+        EndInput,
+        ReplaceInput,
     }
 
     pub fn fail(what: String) {
@@ -164,6 +174,18 @@ mod window_test {
                 host.close_window(id);
             }
             host.quit();
+        }
+
+        fn react(&mut self, host: &mut dyn Host) {
+            let react = REACT.with(Cell::get);
+            if react == React::Off {
+                return;
+            }
+            if react == React::ReplaceInput {
+                self.text_input(host, "replaced", (1, 1));
+            } else if let Some(w) = self.window_of(host) {
+                w.set_text_input(None);
+            }
         }
 
         fn window_of<'a>(&self, host: &'a mut dyn Host) -> Option<&'a mut dyn ev_host::Window> {
@@ -421,8 +443,19 @@ mod window_test {
                             frames.len()
                         )
                     });
-                    Self::probe(host, probes::terminate_later);
+                    // handlers that change the text input from inside a text event.
+                    self.text_input(host, "hello", (0, 0));
+                    Self::probe(host, probes::commit_ends_input);
                 }
+                20 => {
+                    self.text_input(host, "hello", (0, 0));
+                    Self::probe(host, probes::compose_changes_input);
+                }
+                21 => {
+                    self.text_input(host, "hello", (0, 0));
+                    Self::probe(host, probes::cancel_and_insert_end_input);
+                }
+                22 => Self::probe(host, probes::terminate_later),
                 _ => {
                     check(self.quit_requests == 1, || {
                         format!("{} QuitRequested commands, wanted 1", self.quit_requests)
@@ -471,6 +504,9 @@ mod window_test {
                     self.alloc_end = Some(thread_counts().0);
                     return;
                 }
+            }
+            if let Event::Text(..) = event {
+                self.react(host);
             }
             if RECORD.with(Cell::get) {
                 let tx = matches!(event, Event::Frame(_))
@@ -630,7 +666,7 @@ mod window_test {
 }
 
 #[cfg(target_os = "macos")]
-use window_test::{LOG, fail, log_len, since};
+use window_test::{LOG, REACT, React, fail, log_len, since};
 
 #[cfg(target_os = "macos")]
 fn main() {
