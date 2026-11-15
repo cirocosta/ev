@@ -555,7 +555,7 @@ pub const ASK_ID: &str = "fedcba9876543210fedcba9876543210";
 /// A session that waits for an approval: a shell command about 300
 /// characters long, with pipes and a long path (`edit` false), or an
 /// edit of a file with a long path (`edit` true).
-pub fn approval(edit: bool) -> (Staged, SessionKey) {
+pub fn approval(edit: bool, decided: bool) -> (Staged, SessionKey) {
     let command = "cd /Users/dev/workspace/platform/services/billing-gateway && grep -rhoE 'host-[0-9]+: (pushing|restarting|rollback)[^\\n]*' /var/log/deploy/2026-11/*.log | sort | uniq -c | sort -rn | awk '$1 > 3 {print $2, $3}' | head -n 50 | xargs -I{} sh -c 'echo checking {}; ssh {} uptime'";
     let (prompt, call, effect) = if edit {
         (
@@ -573,7 +573,7 @@ pub fn approval(edit: bool) -> (Staged, SessionKey) {
             format!("run {command} in /Users/dev/workspace/platform/services/billing-gateway"),
         )
     };
-    let lines = vec![
+    let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": ASK_ID, "cwd": "/Users/dev/workspace/platform",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
@@ -585,6 +585,12 @@ pub fn approval(edit: bool) -> (Staged, SessionKey) {
         json!({"seq":6,"time":"2026-10-18T10:00:06Z","type":"approval","approval":{
             "id":"a0","call_id": call["id"], "tool": call["name"], "effect": effect}}),
     ];
+    if decided {
+        lines.push(
+            json!({"seq":7,"time":"2026-10-18T10:00:10Z","type":"decision",
+            "decision":{"approval":"a0","approved":true}}),
+        );
+    }
     let events: Vec<ev_protocol::Event> = lines
         .into_iter()
         .map(|line| serde_json::from_value(line).expect("an event"))

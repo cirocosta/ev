@@ -74,6 +74,8 @@ enum Staging {
     AskCommand,
     /// An approval for an edit of a file with a long path.
     AskEdit,
+    /// An approval of a long command that the reader approved.
+    AskApproved,
     /// A shell process followed over turns: one merged surface.
     Shell,
     /// Messages with image attachments and a file chip.
@@ -133,8 +135,11 @@ impl World {
                     let (source, key) = crate::staged::messages();
                     (Arc::new(source), idle, vec![key])
                 }
-                Staging::AskCommand | Staging::AskEdit => {
-                    let (source, key) = crate::staged::approval(self.staged == Staging::AskEdit);
+                Staging::AskCommand | Staging::AskEdit | Staging::AskApproved => {
+                    let (source, key) = crate::staged::approval(
+                        self.staged == Staging::AskEdit,
+                        self.staged == Staging::AskApproved,
+                    );
                     (Arc::new(source), idle, vec![key])
                 }
                 Staging::Shell => one(crate::staged::shell(), idle),
@@ -246,6 +251,11 @@ const ASK_COMMAND: World = World {
 /// A session that waits for an approval of an edit of a long path.
 const ASK_EDIT: World = World {
     staged: Staging::AskEdit,
+    ..MESSAGES
+};
+/// A session whose approval of a long command was approved.
+const ASK_APPROVED: World = World {
+    staged: Staging::AskApproved,
     ..MESSAGES
 };
 /// A shell process followed over two turns.
@@ -549,6 +559,8 @@ enum Pose {
     Slash,
     /// The box holding `/f`, the second chip highlighted.
     SlashTyped,
+    /// The sidebar's search box focused, with a query in it.
+    SidebarSearch,
     /// A terminal tab on the synthetic shell, in a state of its own.
     Terminal(Scene),
     /// The Plan line of a plan that is ready.
@@ -618,7 +630,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 113] = [
+const SHOTS: [Shot; 116] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -862,6 +874,14 @@ const SHOTS: [Shot; 113] = [
     shot("121-plan-ready-dark", PLANNING, true, Pose::PlanReady),
     shot("122-plan-changed-light", PLANNING, false, Pose::PlanChanged),
     shot("123-plan-changed-dark", PLANNING, true, Pose::PlanChanged),
+    shot("127-approved-light", ASK_APPROVED, false, Pose::Plain),
+    shot("128-approved-dark", ASK_APPROVED, true, Pose::Plain),
+    shot(
+        "129-sidebar-search-focus-light",
+        MESSAGES,
+        false,
+        Pose::SidebarSearch,
+    ),
 ];
 
 /// The message the draft poses edit.
@@ -1511,6 +1531,10 @@ impl Auto {
                         false,
                     ),
                 ]);
+            }
+            Pose::SidebarSearch => {
+                desk.filters.field.set_text("mul");
+                desk.filters.focus = true;
             }
             Pose::ChipsReady => {
                 desk.focus_composer();
