@@ -90,12 +90,69 @@ pub enum Command {
         model: String,
         effort: String,
     },
+    /// Sets the session's title, its description, or both, as the
+    /// details panel's editor does: `None` keeps a field and `Some("")`
+    /// clears it, so that the label routine's shows again. With
+    /// `expect_title` the change fails if a newer title than that one
+    /// replaced it meanwhile. The change shows in the snapshot's facts
+    /// when the server's event arrives, not before.
+    SetMeta {
+        title: Option<String>,
+        description: Option<String>,
+        expect_title: Option<ev_protocol::Edited>,
+    },
+    /// Changes the session's goal; see [`GoalCommand`]. The goal shows in
+    /// the snapshot's facts when the server's event arrives.
+    Goal(GoalCommand),
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with
     /// [`RequestError::NotController`] is never claimed and sent again
     /// for the user, who confirms first and then sends `Claim` and the
     /// command again.
     Claim,
+}
+
+/// A change of a session's goal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoalCommand {
+    /// Sets the goal. The `id` makes a repeat start no second goal; take
+    /// it from [`GoalCommand::set`]. A `budget` of zero takes the
+    /// server's default.
+    Set {
+        id: String,
+        objective: String,
+        budget: u32,
+    },
+    /// Changes the objective, the budget, or both; an empty objective and
+    /// a zero budget keep theirs.
+    Edit {
+        objective: String,
+        budget: u32,
+    },
+    Pause,
+    Resume,
+    Clear,
+}
+
+impl GoalCommand {
+    /// A new goal with a fresh id.
+    pub fn set(objective: &str, budget: u32) -> Self {
+        Self::Set {
+            id: ev_client::new_input_id(),
+            objective: objective.into(),
+            budget,
+        }
+    }
+}
+
+/// What a refresh of the label came to: the label the server wrote, and
+/// whether the custom title it was asked to replace was cleared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refreshed {
+    pub label: Arc<ev_client::Label>,
+    /// `Ok` when no title reset was asked for. The label was refreshed
+    /// either way: a failed reset says why the custom title stays.
+    pub title_reset: Result<(), RequestError>,
 }
 
 /// How a submitted input meets a turn that runs: the composer's Enter

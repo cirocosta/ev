@@ -31,8 +31,8 @@ pub use firehose::{Firehose, Params};
 pub use hub::{Blobs, Config, Hub, Retired};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
-    Command, OUTCOMES, Outcome, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
-    SubmitMode,
+    Command, GoalCommand, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure, RequestId,
+    Requests, SessionRequests, SubmitMode,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};

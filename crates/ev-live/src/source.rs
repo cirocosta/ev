@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, RequestError};
+use crate::request::{Command, Refreshed, RequestError};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -133,6 +133,30 @@ pub trait Source: Send + Sync + 'static {
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {
         let _ = machine;
         Box::pin(async { Err(RequestError::new("this source lists no models")) })
+    }
+
+    /// Regenerates the AI title and summary of `session` (a call that
+    /// takes a model's time, so the future may run for minutes). With
+    /// `replace_title`, the custom title the caller saw, a successful
+    /// refresh also clears it, unless a newer one replaced it meanwhile.
+    /// A source that has no labels keeps this default, which refuses.
+    fn refresh_label(
+        &self,
+        session: SessionKey,
+        replace_title: Option<ev_protocol::Edited>,
+    ) -> BoxFuture<'static, Result<Refreshed, RequestError>> {
+        let _ = (session, replace_title);
+        Box::pin(async { Err(RequestError::new("this source writes no labels")) })
+    }
+
+    /// The path of the file that holds `session`'s journal on its
+    /// machine: the server's sessions directory and `<id>.jsonl`.
+    fn journal_path(
+        &self,
+        session: SessionKey,
+    ) -> BoxFuture<'static, Result<String, RequestError>> {
+        let _ = session;
+        Box::pin(async { Err(RequestError::new("this source has no journals")) })
     }
 
     /// Streams directory changes: full listings and/or deltas, until

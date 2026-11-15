@@ -17,11 +17,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::{Error, Transport};
+use ev_protocol::command::{self, Command as Wire};
 use ev_protocol::{Answer, Decision, Input};
 
 use super::Inner;
 use crate::directory::SessionKey;
-use crate::request::{Command, RequestError};
+use crate::request::{Command, GoalCommand, Refreshed, RequestError};
 
 /// How long a request waits for discovery to name its machine.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
@@ -102,6 +103,46 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
         }
         Command::Interrupt { turn } => transport.interrupt(session, turn).await,
         Command::Claim => transport.claim(session).await,
+        Command::SetMeta {
+            title,
+            description,
+            expect_title,
+        } => {
+            let meta = command::Meta {
+                title: title.clone(),
+                description: description.clone(),
+                expect: expect_title
+                    .clone()
+                    .map(|title| command::ExpectTitle { title }),
+            };
+            transport.set_meta(session, &meta).await
+        }
+        Command::Goal(goal) => transport
+            .command(session, &goal_command(goal))
+            .await
+            .map(drop),
+    }
+}
+
+/// The wire form of a goal change.
+fn goal_command(goal: &GoalCommand) -> Wire {
+    match goal {
+        GoalCommand::Set {
+            id,
+            objective,
+            budget,
+        } => Wire::GoalSet(command::GoalSet {
+            id: id.clone(),
+            objective: objective.clone(),
+            budget: *budget,
+        }),
+        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
+            objective: objective.clone(),
+            budget: *budget,
+        }),
+        GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
+        GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
+        GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
     }
 }
 
@@ -166,4 +207,77 @@ pub(super) async fn models(
         .models()
         .await
         .map_err(|error| RequestError::new(&message(&error)))
+}
+
+/// The transport of `machine`, waiting for discovery to name it when the
+/// first discovery has not yet.
+async fn transport_of(inner: &Inner, machine: &Arc<str>) -> Result<Transport, RequestError> {
+    if let Some(transport) = inner.registry.transport(machine) {
+        return Ok(transport);
+    }
+    let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
+    inner
+        .registry
+        .transport(machine)
+        .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
+}
+
+/// Regenerates the label of `session`, and clears the custom title that
+/// the caller asked to replace once the label is new.
+pub(super) async fn refresh_label(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    replace_title: Option<ev_protocol::Edited>,
+) -> Result<Refreshed, RequestError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    let label = transport
+        .refresh_label(&session.id)
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))?;
+    let title_reset = match replace_title {
+        None => Ok(()),
+        Some(title) => {
+            let reset = command::Meta {
+                title: Some(String::new()),
+                expect: Some(command::ExpectTitle { title }),
+                ..command::Meta::default()
+            };
+            transport
+                .set_meta(&session.id, &reset)
+                .await
+                .map_err(|error| {
+                    RequestError::new(&format!(
+                        "AI label refreshed, but could not replace the custom title: {}",
+                        message(&error)
+                    ))
+                })
+        }
+    };
+    inner.wake_listings();
+    Ok(Refreshed {
+        label: Arc::new(label),
+        title_reset,
+    })
+}
+
+/// Where the server of `session`'s machine keeps its journal.
+pub(super) async fn journal_path(
+    inner: Arc<Inner>,
+    session: SessionKey,
+) -> Result<String, RequestError> {
+    let transport = transport_of(&inner, &session.machine).await?;
+    let info = transport
+        .info()
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))?;
+    if info.sessions_directory.is_empty() {
+        return Err(RequestError::new(
+            "the server did not say where it keeps journals",
+        ));
+    }
+    Ok(format!(
+        "{}/{}.jsonl",
+        info.sessions_directory.trim_end_matches('/'),
+        session.id
+    ))
 }
