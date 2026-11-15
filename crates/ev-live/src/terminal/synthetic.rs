@@ -830,6 +830,10 @@ impl Engine {
         let split = all.len() - rows;
         self.live = all.split_off(split);
         self.history = all.into();
+        // a smaller screen pushes lines into the history: it keeps its limit
+        while self.history.len() > self.scrollback {
+            self.history.pop_front();
+        }
         self.cols = cols;
         self.rows = rows;
         self.y = cursor_line.saturating_sub(split).min(rows - 1);
@@ -913,7 +917,7 @@ impl Engine {
             "│ cell     │ grid     │",
             "├──────────┼──────────┤",
             "│ 日本語   │ ＡＢＣ   │",
-            "│ héllo wörld │ 😀 ok │",
+            "│ héllo    │ 😀 ok    │",
             "└──────────┴──────────┘",
             "▁▂▃▄▅▆▇█ ░▒▓ ╭─╮╰─╯",
         ] {
@@ -1154,6 +1158,41 @@ mod tests {
     fn baseline_colors_have_the_wire_length() {
         assert_eq!(default_colors(true).len(), 259);
         assert_eq!(default_colors(false).len(), 259);
+    }
+
+    #[test]
+    fn a_resize_makes_a_baseline_the_replica_takes() {
+        let size = |cols, rows| wire::Size {
+            cols,
+            rows,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        let mut engine = Engine::new(size(40, 8));
+        let mut replica = super::super::replica::Replica::new(super::super::snap::START, 5000);
+        assert!(replica.apply(engine.frame(true)));
+        for _ in 0..20 {
+            engine.write_line("scrolling");
+        }
+        assert!(replica.apply(engine.frame(false)));
+        engine.input(&WireInput::Resize(size(30, 12)));
+        assert!(replica.apply(engine.frame(false)), "the resize baseline");
+        // a full scrollback and a screen that shrinks: the history stays in bounds
+        for _ in 0..12 {
+            for _ in 0..500 {
+                engine.write_line("history");
+            }
+            assert!(replica.apply(engine.frame(false)));
+        }
+        engine.input(&WireInput::Resize(size(30, 5)));
+        assert!(
+            replica.apply(engine.frame(false)),
+            "a full history, a smaller screen"
+        );
+        engine.input(&WireInput::Resize(size(60, 5)));
+        assert!(replica.apply(engine.frame(false)), "and again");
+        engine.write_line("after");
+        assert!(replica.apply(engine.frame(false)));
     }
 
     #[test]
