@@ -22,9 +22,10 @@ pub mod terminal;
 pub mod tree;
 
 pub use directory::{
-    ApprovalLine, Directory, DirectorySnap, DirectoryUpdate, Extra, FILTERED_EVERY, Filter,
-    Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine, ProjectFilter,
-    SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary, SummaryChange, TurnEnd,
+    ApprovalLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra, FILTERED_EVERY,
+    Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine,
+    ProjectFilter, SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary, SummaryChange,
+    TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};

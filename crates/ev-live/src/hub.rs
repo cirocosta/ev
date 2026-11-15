@@ -311,6 +311,17 @@ impl Hub {
             .send(DirectoryControl::Expand(parent.clone(), expanded));
     }
 
+    /// Folds the children of `parent` (`folded`) or shows them again, the
+    /// sidebar's fold control. A folded parent's row has no child rows;
+    /// its [`Hidden`](crate::Hidden) says what they would have shown. The
+    /// state lives in the directory task, like `expand_children`'s.
+    pub fn fold_children(&self, parent: &SessionKey, folded: bool) {
+        let _ = self
+            .inner
+            .directory_control
+            .send(DirectoryControl::Fold(parent.clone(), folded));
+    }
+
     /// Makes `filter` the one the directory's `shown` rows follow, the
     /// sidebar's search and its machine and project menus. The task
     /// computes the rows on the runtime and publishes them: 50,000
@@ -1148,6 +1159,7 @@ async fn garbage_task(inner: Arc<Inner>) {
 enum DirectoryControl {
     Expand(SessionKey, bool),
     Filter(Box<Filter>),
+    Fold(SessionKey, bool),
 }
 
 /// Owns the directory: applies what the source reports and publishes at
@@ -1170,6 +1182,9 @@ async fn directory_task(
                 match ask {
                     DirectoryControl::Expand(parent, expanded) => {
                         directory.expand_children(&parent, expanded);
+                    }
+                    DirectoryControl::Fold(parent, folded) => {
+                        directory.fold_children(&parent, folded);
                     }
                     DirectoryControl::Filter(filter) => directory.set_filter(*filter),
                 }

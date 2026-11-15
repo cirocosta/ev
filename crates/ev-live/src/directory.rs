@@ -44,7 +44,9 @@ mod sidebar;
 #[cfg(test)]
 mod tests;
 
-pub use sidebar::{FILTERED_EVERY, Filter, PREVIEW, ProjectFilter, SidebarBody, SidebarRow};
+pub use sidebar::{
+    Attention, FILTERED_EVERY, Filter, Hidden, PREVIEW, ProjectFilter, SidebarBody, SidebarRow,
+};
 
 /// A session on a machine. The strings are interned so the many keys of
 /// one machine share storage and compare by pointer first.
@@ -594,6 +596,8 @@ pub struct Directory {
     view_all: bool,
     /// The parents whose children were all asked for.
     expanded: FxHashSet<SessionKey>,
+    /// The parents whose children the reader folded.
+    folded: FxHashSet<SessionKey>,
     filter: Arc<Filter>,
     /// Sessions the filter keeps (not kept up while it keeps all).
     kept: u32,
