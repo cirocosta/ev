@@ -1,0 +1,188 @@
+//! Finding a session by key in the window: the search matches a
+//! session's project by name, and opening a session the sidebar does not
+//! list clears only the filters that hide it, as the old viewer's
+//! `reveal` does.
+
+use crate::common;
+
+use std::sync::{Arc, Mutex};
+
+use common::{Rig, calm};
+use ev_desk::app::Setup;
+use ev_desk::record::Seen;
+use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
+
+/// Before the record of what was seen began: nothing is new.
+const OLD: i64 = 1_700_000_000_000;
+const NOW: i64 = 1_800_000_000_000;
+
+fn summary(id: &str, parent: Option<&str>, project: Option<&str>) -> Summary {
+    Summary {
+        key: SessionKey::new("alpha", id),
+        title: format!("title of {id}").into(),
+        status: SessionStatus::Idle,
+        updated_ms: OLD,
+        parent: parent.map(|p| SessionKey::new("alpha", p)),
+        depth: 0,
+        cwd: "".into(),
+        activity: "".into(),
+        last_turn: None,
+        project: project.map(Into::into),
+        extra: None,
+    }
+}
+
+/// A source whose directory is what the test says, and can change.
+struct Roster {
+    first: Vec<DirectoryUpdate>,
+    later: Arc<Mutex<Vec<DirectoryUpdate>>>,
+}
+
+impl Source for Roster {
+    fn follow(
+        &self,
+        _session: SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        let first = self.first.clone();
+        let later = Arc::clone(&self.later);
+        Box::pin(async move {
+            for update in first {
+                let _ = out.send(update).await;
+            }
+            loop {
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+                }
+                let more: Vec<_> = std::mem::take(&mut *later.lock().expect("later"));
+                for update in more {
+                    let _ = out.send(update).await;
+                }
+            }
+        })
+    }
+}
+
+type Later = Arc<Mutex<Vec<DirectoryUpdate>>>;
+
+/// A window over `sessions` of one machine.
+fn rig(sessions: Vec<Summary>) -> (Rig, Later) {
+    let later = Arc::new(Mutex::new(Vec::new()));
+    let count = sessions.len();
+    let source = Roster {
+        first: vec![DirectoryUpdate::Listing {
+            machine: "alpha".into(),
+            sessions,
+        }],
+        later: Arc::clone(&later),
+    };
+    let mut setup = Setup::new(Arc::new(source));
+    setup.clock = Arc::new(|| NOW);
+    setup.restored.seen =
+        Seen::new(chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a date"));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the listing", |desk| desk.sidebar().len() >= count.min(1));
+    (rig, later)
+}
+
+/// The ids of the rows the sidebar shows.
+fn ids(rig: &mut Rig) -> Vec<String> {
+    let side = rig.desk().sidebar();
+    (0..side.len())
+        .filter_map(|at| side.row(at))
+        .filter(|row| row.more.is_none())
+        .map(|row| row.summary.key.id.to_string())
+        .collect()
+}
+
+fn search(rig: &mut Rig, text: &str) {
+    rig.click_label("Search sessions");
+    rig.type_text(text);
+}
+
+#[test]
+fn a_project_word_in_the_search_matches_the_sessions_of_that_project() {
+    let (mut rig, _later) = rig(vec![
+        summary("a", None, Some("p1")),
+        summary("b", None, None),
+        summary("c", None, Some("p2")),
+    ]);
+    rig.desk().set_projects(vec![
+        ("p1".into(), "Atlas".into()),
+        ("p2".into(), "Borealis".into()),
+    ]);
+    rig.settle("all three", |desk| desk.sidebar().len() == 3);
+    search(&mut rig, "atlas");
+    rig.settle("the search keeps one", |desk| desk.sidebar().len() == 1);
+    assert_eq!(ids(&mut rig), ["a"]);
+    assert_eq!(rig.desk().sidebar().snapshot().filter.query, "atlas");
+}
+
+#[test]
+fn opening_a_session_the_search_hides_clears_the_search_and_a_matching_one_keeps_it() {
+    let (mut rig, _later) = rig(vec![summary("a", None, None), summary("b", None, None)]);
+    rig.settle("both", |desk| desk.sidebar().len() == 2);
+    // "b" is in no machine name: only the title of `b` has it
+    search(&mut rig, "of b");
+    rig.settle("one row", |desk| desk.sidebar().len() == 1);
+    // `b` matches: opening it leaves the search as it is
+    rig.desk().open_session(&SessionKey::new("alpha", "b"));
+    rig.nudge();
+    assert_eq!(ids(&mut rig), ["b"]);
+    assert_eq!(rig.desk().sidebar().snapshot().filter.query, "of b");
+    // `a` does not: the search goes and both rows are back
+    rig.desk().open_session(&SessionKey::new("alpha", "a"));
+    // a change made outside a frame needs one to be seen
+    rig.nudge();
+    rig.settle("the search is cleared", |desk| desk.sidebar().len() == 2);
+    assert_eq!(rig.desk().sidebar().snapshot().filter.query, "");
+    assert_eq!(&*rig.desk().active_key().expect("a tab").id, "a");
+}
+
+#[test]
+fn opening_a_session_past_the_preview_or_under_a_fold_lists_it() {
+    let mut all = vec![summary("p", None, None)];
+    all.extend(["c1", "c2", "c3", "c4"].map(|id| summary(id, Some("p"), None)));
+    let (mut rig, _later) = rig(all);
+    rig.settle("the preview", |desk| desk.sidebar().len() == 5);
+    let hidden = SessionKey::new("alpha", "c4");
+    assert!(
+        !ids(&mut rig).contains(&"c4".to_owned()),
+        "past the preview"
+    );
+    rig.desk().open_session(&hidden);
+    rig.nudge();
+    rig.settle("the branch opens", |desk| {
+        desk.sidebar()
+            .snapshot()
+            .find(&hidden)
+            .is_some_and(|f| f.shown.is_some())
+    });
+    // folded: the same
+    let parent = SessionKey::new("alpha", "p");
+    rig.desk().hub().fold_children(&parent, true);
+    rig.settle("folded", |desk| desk.sidebar().len() == 1);
+    rig.desk().open_session(&hidden);
+    rig.nudge();
+    rig.settle("unfolded", |desk| {
+        desk.sidebar()
+            .snapshot()
+            .find(&hidden)
+            .is_some_and(|f| f.shown.is_some())
+    });
+}

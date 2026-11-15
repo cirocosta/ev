@@ -2,6 +2,7 @@
 //! on the UI thread after warm-up. The counting allocator counts per
 //! thread, so each test sees only its own allocations.
 
+#[path = "desk/common/mod.rs"]
 mod common;
 
 use common::{Rig, calm};

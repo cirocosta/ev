@@ -30,7 +30,7 @@
 )]
 
 // the adapter the tests use too
-#[path = "../tests/terminal_support/adapter.rs"]
+#[path = "../tests/desk/terminal_support/adapter.rs"]
 #[cfg(target_os = "macos")]
 mod adapter;
 

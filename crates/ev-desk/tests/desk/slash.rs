@@ -1,0 +1,368 @@
+//! The slash commands of the message box through the window
+//! (`docs/ev-view/commands.md`, "Slash commands"): the chips that `/`
+//! opens, the keys that move and take them, and what each command does.
+
+use crate::common;
+
+use common::{Bus, Rig};
+use ev_desk::chrome::composer::Composer;
+use ev_desk::chrome::inspector::Tab;
+use ev_host::{Key, Modifiers, code};
+use ev_live::{Command, GoalCommand};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+/// The first `n` lines of a fixture journal.
+fn head(name: &str, n: usize) -> String {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/{name}.jsonl")).expect("fixture");
+    text.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+/// A finished turn: nothing runs.
+fn calm() -> String {
+    head("idle", 10)
+}
+
+/// A turn that runs.
+fn running() -> String {
+    head("idle", 4)
+}
+
+fn composer(rig: &mut Rig) -> &mut Composer {
+    &mut rig.desk().feed().expect("feed").composer
+}
+
+fn text(rig: &mut Rig) -> String {
+    composer(rig).field.text().to_owned()
+}
+
+fn labels(rig: &mut Rig) -> Vec<String> {
+    composer(rig)
+        .slash_items()
+        .map(|items| items.iter().map(|s| s.label.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// Focuses the box and types `typed`.
+fn typed(rig: &mut Rig, typed: &str) {
+    rig.cmd('l', code::L);
+    rig.type_text(typed);
+}
+
+fn press(rig: &mut Rig, key: Key, hardware: u16) {
+    rig.key(key, Modifiers::NONE, hardware);
+}
+
+fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
+    rig.settle(
+        &format!("{count} commands arrived, have {:?}", bus.sent()),
+        |_| bus.sent().len() >= count,
+    );
+}
+
+#[test]
+fn a_slash_shows_the_commands_as_chips_and_typing_filters_them() {
+    let mut rig = Rig::with_journal(&calm());
+    typed(&mut rig, "/");
+    let all = labels(&mut rig);
+    assert_eq!(all.len(), 18, "every command is on offer");
+    assert_eq!(&all[..3], ["/new", "/model", "/effort"]);
+    // the row draws the first 12 of them: /changes is the twelfth
+    assert!(rig.center_of("/stop").is_some());
+    assert!(rig.center_of("/search").is_none() && rig.center_of("/help").is_none());
+    // the line of the highlighted one is under the box
+    assert!(rig.center_of("Start a session in this directory").is_some());
+    // names that start with the text first, then those that hold it
+    rig.type_text("f");
+    assert_eq!(
+        labels(&mut rig),
+        ["/fold", "/files", "/fork", "/effort", "/unfold"]
+    );
+    // text that is not a command shows nothing
+    let mut other = Rig::with_journal(&calm());
+    typed(&mut other, "hello");
+    assert!(composer(&mut other).slash_items().is_none());
+    assert!(other.center_of("/new").is_none());
+}
+
+#[test]
+fn up_and_down_wrap_around_and_the_footer_follows_the_highlight() {
+    let mut rig = Rig::with_journal(&calm());
+    typed(&mut rig, "/");
+    assert_eq!(composer(&mut rig).slash_at(), 0);
+    press(&mut rig, Key::Down, code::ARROW_DOWN);
+    assert_eq!(composer(&mut rig).slash_at(), 1);
+    let detail = composer(&mut rig).slash_items().expect("chips")[1]
+        .detail
+        .clone();
+    assert!(detail.starts_with("Switch the model from the next message"));
+    assert!(
+        rig.center_of(&detail).is_some(),
+        "the footer reads {detail:?}"
+    );
+    press(&mut rig, Key::Up, code::ARROW_UP);
+    press(&mut rig, Key::Up, code::ARROW_UP);
+    // above the first is the last chip drawn, the twelfth
+    assert_eq!(composer(&mut rig).slash_at(), 11);
+    press(&mut rig, Key::Down, code::ARROW_DOWN);
+    assert_eq!(composer(&mut rig).slash_at(), 0);
+    // the keys moved the highlight, not the caret nor the text
+    assert_eq!(text(&mut rig), "/");
+}
+
+#[test]
+fn escape_clears_the_box_and_does_not_stop_the_turn() {
+    let (mut rig, bus) = Rig::with_bus(&running());
+    typed(&mut rig, "/st");
+    assert_eq!(labels(&mut rig)[0], "/stop");
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    assert_eq!(text(&mut rig), "");
+    assert!(composer(&mut rig).slash_items().is_none());
+    // with no command showing, Escape stops the turn that runs: this is
+    // the first command the source ever sees
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(bus.sent()[0], Command::Interrupt { .. }));
+    assert_eq!(bus.sent().len(), 1);
+}
+
+#[test]
+fn a_command_that_matches_nothing_says_so_and_never_sends() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/zzz");
+    assert!(
+        composer(&mut rig)
+            .slash_items()
+            .is_some_and(<[_]>::is_empty)
+    );
+    assert!(rig.center_of("No command matches").is_some());
+    rig.enter(false);
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("No command matches; Esc to clear the box")
+    );
+    assert_eq!(text(&mut rig), "/zzz", "the text stays");
+    // typing on takes the notice away
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    assert_eq!(text(&mut rig), "");
+    rig.type_text("ok");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    // the only command is the message: the Enter on /zzz sent nothing
+    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "ok"));
+    assert_eq!(bus.sent().len(), 1);
+}
+
+#[test]
+fn a_line_that_adds_text_to_a_command_without_choices_is_a_message() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/new later");
+    assert!(composer(&mut rig).slash_items().is_none());
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(&bus.sent()[0], Command::Submit { text, .. } if text == "/new later"));
+}
+
+#[test]
+fn tab_shows_a_commands_choices_and_picking_one_stages_it_for_the_next_message() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/mod");
+    press(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(text(&mut rig), "/model ", "Tab writes the command");
+    // the lists come from the server when `/model` needs them
+    rig.settle("the models are listed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.slash_items().is_some_and(|i| i.len() == 2))
+    });
+    assert_eq!(labels(&mut rig), ["gpt-a", "gpt-b"]);
+    press(&mut rig, Key::Down, code::ARROW_DOWN);
+    press(&mut rig, Key::Tab, code::TAB);
+    assert_eq!(text(&mut rig), "", "a local command clears the box");
+    assert_eq!(composer(&mut rig).staged.model, "gpt-b");
+    // nothing was sent for the pick; the next message carries it
+    assert_eq!(bus.sent(), []);
+    rig.type_text("go");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert!(matches!(
+        &bus.sent()[0],
+        Command::Configure { model, .. } if model == "gpt-b"
+    ));
+    assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "go"));
+}
+
+#[test]
+fn effort_lists_the_values_and_marks_the_one_in_use() {
+    let mut rig = Rig::with_journal(&calm());
+    typed(&mut rig, "/effort ");
+    rig.settle("the efforts are listed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.slash_items().is_some_and(|i| !i.is_empty()))
+    });
+    let items = composer(&mut rig).slash_items().expect("chips").to_vec();
+    assert_eq!(
+        items.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+        ["minimal", "low", "medium", "high"]
+    );
+    // the one in use is the session's own (the fixture sets none, so
+    // none is marked), and the rest say what they do
+    let effort = rig.desk().feed().expect("feed").snapshot().effort.clone();
+    assert_eq!(&*effort, "");
+    assert!(items.iter().all(|s| !s.current));
+    assert!(items.iter().all(|s| if s.current {
+        s.detail == "In use now"
+    } else {
+        s.detail == format!("Use {} from the next message", s.label)
+    }));
+}
+
+#[test]
+fn stop_keeps_its_text_until_the_server_accepts_and_a_refusal_keeps_it() {
+    let (mut rig, bus) = Rig::with_bus(&running());
+    bus.hold(true);
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    bus.await_entered(1);
+    // the request waits: the text stays in the box
+    assert_eq!(text(&mut rig), "/stop");
+    bus.hold(false);
+    rig.settle("the box emptied when the stop was accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    assert!(matches!(bus.sent()[0], Command::Interrupt { .. }));
+    // a refusal leaves the text and says why
+    bus.refuse("the turn is gone");
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    rig.settle("the refusal shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert_eq!(
+        composer(&mut rig).error(),
+        Some("Could not stop the turn: the turn is gone")
+    );
+    assert_eq!(text(&mut rig), "/stop", "the draft stays");
+}
+
+#[test]
+fn stop_without_a_turn_says_so() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    assert_eq!(composer(&mut rig).notice(), Some("No turn is running"));
+    assert_eq!(text(&mut rig), "/stop");
+    assert!(rig.center_of("No turn is running").is_some());
+    // the next message is the first thing the source gets
+    rig.cmd('a', code::A);
+    rig.type_text("hello");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(&bus.sent()[0], Command::Submit { .. }));
+}
+
+#[test]
+fn goal_sets_pauses_and_follows_the_server_with_the_text_kept_until_then() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/goal ship it");
+    assert_eq!(labels(&mut rig), ["Set the goal"]);
+    bus.hold(true);
+    rig.enter(false);
+    bus.await_entered(1);
+    assert_eq!(text(&mut rig), "/goal ship it");
+    bus.hold(false);
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| f.composer.field.is_empty())
+    });
+    let Command::Goal(GoalCommand::Set { objective, .. }) = bus.sent()[0].clone() else {
+        panic!("a goal set, got {:?}", bus.sent());
+    };
+    assert_eq!(objective, "ship it");
+    // with no goal there is nothing to pause: only the objective
+    typed(&mut rig, "/goal ");
+    assert_eq!(labels(&mut rig), ["Write the objective"]);
+}
+
+#[test]
+fn a_command_for_the_controller_asks_first_when_another_client_has_control() {
+    let (mut rig, bus) = Rig::with_control(&running(), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    typed(&mut rig, "/stop");
+    rig.enter(false);
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("A terminal has control. Press Enter again to take control and stop the turn.")
+    );
+    assert_eq!(text(&mut rig), "/stop");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert_eq!(bus.sent()[0], Command::Claim, "control first");
+    assert!(matches!(bus.sent()[1], Command::Interrupt { .. }));
+    assert_eq!(bus.sent().len(), 2, "the first Enter sent nothing");
+}
+
+#[test]
+fn local_commands_run_and_clear_the_box() {
+    let mut rig = Rig::with_journal(&calm());
+    // /files shows the Files tab of the right panel
+    typed(&mut rig, "/files");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "");
+    assert_eq!(rig.desk().inspector_tab(), Tab::Files);
+    assert_ne!(
+        rig.desk().panel_mode(),
+        ev_desk::chrome::inspector::Mode::Collapsed
+    );
+    // /search opens the search bar
+    typed(&mut rig, "/search");
+    rig.enter(false);
+    rig.settle("the search bar shows", |desk| {
+        desk.feed().is_some_and(|f| f.searching())
+    });
+    // /help writes a slash into the box and lists the commands
+    let mut rig = Rig::with_journal(&calm());
+    typed(&mut rig, "/hel");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "/");
+    assert_eq!(labels(&mut rig).len(), 18);
+}
+
+#[test]
+fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
+    let (mut rig, bus) = Rig::with_bus(&calm());
+    typed(&mut rig, "/");
+    // a click on a chip takes it, whatever the highlight
+    rig.click_label("/voice");
+    assert_eq!(composer(&mut rig).notice(), Some("Voice is not built yet"));
+    assert_eq!(text(&mut rig), "/", "a command that sends keeps its text");
+    rig.cmd('l', code::L);
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    typed(&mut rig, "/new");
+    rig.enter(false);
+    assert_eq!(text(&mut rig), "", "a local command clears the box");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("Starting a session in this directory is not built yet")
+    );
+    // Send takes the highlighted chip as Enter does
+    typed(&mut rig, "/plan");
+    rig.click_label("Send");
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("Plan mode is not built yet")
+    );
+    assert_eq!(
+        text(&mut rig),
+        "/plan",
+        "a request's command keeps its text"
+    );
+    // none of it reached the source
+    rig.cmd('l', code::L);
+    press(&mut rig, Key::Escape, code::ESCAPE);
+    rig.type_text("x");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 1);
+    assert!(matches!(&bus.sent()[0], Command::Submit { .. }));
+}

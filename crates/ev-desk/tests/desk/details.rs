@@ -1,0 +1,473 @@
+//! The right panel's Details tab: what it says of a session, how its
+//! sections fold, and what its edits send.
+
+use crate::common;
+
+use common::{Rig, journal_titled};
+use ev_draw::geom::Rect;
+use ev_live::Command;
+
+/// The first node with this label whose left edge is at `from` or more.
+fn node_from(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .find(|n| n.label() == label && n.rect().x >= from)
+        .map(|n| n.rect())
+}
+
+fn labelled(rig: &Rig, label: &str) -> bool {
+    node_from(rig, label, 0.0).is_some()
+}
+
+fn click_at(rig: &mut Rig, rect: Rect) {
+    rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+}
+
+#[test]
+fn the_facts_say_where_the_session_stands() {
+    let rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    for label in [
+        "Automatic",
+        "Permissions: ask",
+        "Memory",
+        "Instructions",
+        "Inspect loaded context and prompt",
+    ] {
+        assert!(labelled(&rig, label), "{label}");
+    }
+    // a finished turn says since when it rests
+    let geometry = rig.script.handler().geometry();
+    let has_idle = (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .any(|n| n.label() == "Idle");
+    assert!(has_idle, "the state's word");
+    // folded by default: the sections the old inspector starts closed
+    assert!(!labelled(&rig, "Skills"), "no catalog, no section");
+}
+
+#[test]
+fn a_section_header_folds_and_opens_its_body() {
+    let mut rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    let body = "This session used no memory yet.";
+    assert!(labelled(&rig, body), "Memory starts open");
+    let header = node_from(&rig, "Memory", 900.0).expect("the header");
+    click_at(&mut rig, header);
+    assert!(!labelled(&rig, body), "folded");
+    let header = node_from(&rig, "Memory", 900.0).expect("the header");
+    click_at(&mut rig, header);
+    assert!(labelled(&rig, body), "open again");
+}
+
+#[test]
+fn editing_the_title_sends_it_and_escape_cancels() {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]));
+    let title = node_from(&rig, "hi", 900.0)
+        .expect("the title in the panel: the first prompt names a session no one named");
+    click_at(&mut rig, title);
+    assert!(
+        labelled(&rig, "Enter to save \u{b7} Esc to cancel"),
+        "the editor is open"
+    );
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
+    assert!(!labelled(&rig, "Enter to save \u{b7} Esc to cancel"));
+    assert!(bus.sent().is_empty(), "nothing was sent");
+    let title = node_from(&rig, "hi", 900.0).expect("the title");
+    click_at(&mut rig, title);
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text("Renamed");
+    rig.enter(false);
+    let meta = bus
+        .sent()
+        .into_iter()
+        .find(|c| matches!(c, Command::SetMeta { .. }));
+    assert!(
+        matches!(
+            &meta,
+            Some(Command::SetMeta { title: Some(t), description: None, .. }) if t == "Renamed"
+        ),
+        "{meta:?}"
+    );
+}
+
+#[test]
+fn set_a_goal_opens_the_description_editor() {
+    let mut rig = Rig::with_journal(&journal_titled("A named session", &[("hi", "hello")]));
+    let set = node_from(&rig, "Set a goal", 900.0).expect("the button");
+    click_at(&mut rig, set);
+    assert!(labelled(&rig, "What is this session for?"));
+}
+
+const HINT: &str = "Enter to save \u{b7} Esc to cancel";
+
+fn session() -> ev_live::SessionKey {
+    ev_live::SessionKey::new("alpha", "fixture")
+}
+
+fn escape(rig: &mut Rig) {
+    rig.key(
+        ev_host::Key::Escape,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ESCAPE,
+    );
+}
+
+/// Opens the title's editor and replaces its text with `text`.
+fn retitle(rig: &mut Rig, text: &str) {
+    let title = node_from(rig, "hi", 900.0).expect("the title in the panel");
+    click_at(rig, title);
+    rig.cmd('a', ev_host::code::A);
+    rig.type_text(text);
+}
+
+/// Opens the memory editor and types `text`.
+fn remember(rig: &mut Rig, text: &str) {
+    let open = node_from(rig, "Remember something", 900.0).expect("the button");
+    click_at(rig, open);
+    rig.type_text(text);
+}
+
+/// Waits, with the commands released, until the hub settled every
+/// command of the session and the window acted on the outcomes.
+fn settled(rig: &mut Rig) {
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&session()) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig.settle("the window read the outcomes", |_| {
+        requests
+            .load()
+            .session(&session())
+            .is_none_or(|s| s.outcomes.is_empty())
+    });
+    rig.pump();
+}
+
+/// Whether some node's label contains `text`.
+fn says(rig: &Rig, text: &str) -> bool {
+    let geometry = rig.script.handler().geometry();
+    (0..geometry.len())
+        .filter_map(|i| geometry.node(i))
+        .any(|n| n.label().contains(text))
+}
+
+/// Pumps until a node says `text`.
+fn wait_for_text(rig: &mut Rig, text: &str) {
+    let started = std::time::Instant::now();
+    while !says(rig, text) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "never said: {text}"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn metas(bus: &common::Bus) -> Vec<String> {
+    bus.sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::SetMeta { title, .. } => title,
+            _ => None,
+        })
+        .collect()
+}
+
+fn session_with_title() -> String {
+    journal_titled("A named session", &[("hi", "hello")])
+}
+
+#[test]
+fn an_old_save_that_is_accepted_does_not_close_the_newer_edit() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    retitle(&mut rig, "A");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"), "the save is out");
+    escape(&mut rig);
+    assert!(!labelled(&rig, HINT), "Esc closed the editor");
+    retitle(&mut rig, "B");
+    bus.hold(false);
+    rig.settle("A reached the server", |_| metas(&bus) == ["A"]);
+    settled(&mut rig);
+    assert!(labelled(&rig, HINT), "the editor of B is still open");
+    // with its draft, which saves
+    rig.enter(false);
+    rig.settle("B arrives", |_| metas(&bus) == ["A", "B"]);
+}
+
+#[test]
+fn an_old_save_that_fails_puts_no_error_on_the_newer_edit() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    bus.refuse("the server is down");
+    retitle(&mut rig, "A");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    escape(&mut rig);
+    retitle(&mut rig, "B");
+    bus.hold(false);
+    rig.settle("A reached the server", |_| metas(&bus) == ["A"]);
+    settled(&mut rig);
+    assert!(labelled(&rig, HINT), "the editor of B is open");
+    assert!(
+        !labelled(&rig, "Could not save: the server is down"),
+        "the failure belongs to A"
+    );
+    // the reader still hears that A did not save
+    assert!(
+        says(&rig, "Could not save \u{201c}A\u{201d}: the server is down"),
+        "a note names the save that failed"
+    );
+}
+
+#[test]
+fn text_typed_while_a_save_is_out_survives_its_acceptance() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    retitle(&mut rig, "A");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    rig.type_text("!");
+    bus.hold(false);
+    rig.settle("A reached the server", |_| metas(&bus) == ["A"]);
+    settled(&mut rig);
+    assert!(labelled(&rig, HINT), "the editor is open");
+    assert!(!labelled(&rig, "Saving"), "and it is not saving");
+    rig.enter(false);
+    rig.settle("A! arrives", |_| metas(&bus) == ["A", "A!"]);
+}
+
+#[test]
+fn an_old_remember_that_is_accepted_does_not_close_the_newer_edit() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    remember(&mut rig, "fact A");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    escape(&mut rig);
+    remember(&mut rig, "fact B");
+    bus.hold(false);
+    wait_for_text(&mut rig, "Remembered for this session");
+    assert!(labelled(&rig, HINT), "the editor of B is still open");
+    rig.enter(false);
+    rig.settle("B is kept", |_| bus.facts() == ["fact A", "fact B"]);
+}
+
+#[test]
+fn an_old_remember_that_fails_puts_no_error_on_the_newer_edit() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    bus.refuse("the store is down");
+    remember(&mut rig, "fact A");
+    rig.enter(false);
+    escape(&mut rig);
+    remember(&mut rig, "fact B");
+    bus.hold(false);
+    wait_for_text(&mut rig, "the store is down");
+    assert!(labelled(&rig, HINT), "the editor of B is open");
+    // the failure is told apart from the editor, naming what failed
+    assert!(says(
+        &rig,
+        "Could not remember \u{201c}fact A\u{201d}: the store is down"
+    ));
+    assert!(!says(&rig, "Could not remember: the store is down"));
+    rig.enter(false);
+    rig.settle("B is kept", |_| bus.facts() == ["fact B"]);
+}
+
+#[test]
+fn text_typed_while_a_remember_is_out_survives_its_acceptance() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    remember(&mut rig, "fact A");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    rig.type_text("!");
+    bus.hold(false);
+    wait_for_text(&mut rig, "Remembered for this session");
+    assert!(labelled(&rig, HINT), "the editor is open");
+    assert!(!labelled(&rig, "Saving"));
+    rig.enter(false);
+    rig.settle("the newer text is kept", |_| {
+        bus.facts() == ["fact A", "fact A!"]
+    });
+}
+#[test]
+fn a_save_that_settles_unread_leaves_the_draft_and_says_the_result_is_unknown() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    bus.hold(true);
+    retitle(&mut rig, "Draft");
+    rig.enter(false);
+    assert!(labelled(&rig, "Saving"));
+    // the source holds the save, so the 64 queue behind it and none is
+    // refused. They finish before the window looks: the hub drops the
+    // save's outcome unread
+    bus.await_entered(1);
+    for _ in 0..64 {
+        rig.desk().hub().request(
+            &session(),
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+    bus.hold(false);
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&session()) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // the hub published its last word outside a frame: ask for one
+    rig.nudge();
+    assert!(!labelled(&rig, "Saving"), "saving ended");
+    assert!(labelled(&rig, HINT), "the editor is open");
+    assert!(
+        says(&rig, "result of the save is unknown"),
+        "the editor says the result is unknown"
+    );
+    // saving again is possible and sets the same text
+    rig.enter(false);
+    rig.settle("the second save arrives", |_| {
+        metas(&bus).last().is_some_and(|t| t == "Draft") && metas(&bus).len() == 2
+    });
+}
+
+#[test]
+fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_title());
+    rig.desk().show_files(&[]);
+    rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
+    rig.nudge();
+    let refresh = node_from(&rig, "Reload files and Git working-tree status", 900.0)
+        .expect("the Refresh button");
+    click_at(&mut rig, refresh);
+    rig.settle("the root is asked for again", |_| {
+        bus.dir_calls().len() == 2
+    });
+    // the second request is answered first, the first one late
+    bus.answer_dir(1, Ok(&["new.txt"]));
+    wait_for_text(&mut rig, "new.txt");
+    let before = rig.desk().listings_consumed();
+    bus.answer_dir(0, Err("timed out"));
+    // the window consumed the late answer: refused, not applied
+    rig.settle("the late answer was consumed", |desk| {
+        desk.listings_consumed() == before + 1
+    });
+    rig.pump();
+    assert!(
+        !says(&rig, "timed out"),
+        "the old failure replaced the list"
+    );
+    assert!(says(&rig, "new.txt"));
+}
+
+/// A session with an explicit goal that works.
+fn session_with_goal() -> String {
+    format!(
+        "{}\n{}",
+        session_with_title(),
+        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer"}}"#
+    )
+}
+
+fn goal_commands(bus: &common::Bus) -> usize {
+    bus.sent()
+        .iter()
+        .filter(|c| matches!(c, Command::Goal(_)))
+        .count()
+}
+
+fn press(rig: &mut Rig, label: &str) {
+    let button = node_from(rig, label, 900.0).unwrap_or_else(|| panic!("the {label} button"));
+    click_at(rig, button);
+}
+
+#[test]
+fn a_goal_action_is_one_pending_request_then_an_error_the_reader_can_act_on() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    assert!(labelled(&rig, "Ship the viewer"), "the goal shows");
+    bus.hold(true);
+    bus.refuse("the server refused it");
+    press(&mut rig, "Pause");
+    rig.pump();
+    // the request waits: a second click sends nothing
+    press(&mut rig, "Pause");
+    bus.hold(false);
+    rig.settle("the first action arrives", |_| goal_commands(&bus) >= 1);
+    settled(&mut rig);
+    assert_eq!(goal_commands(&bus), 1, "one action was sent");
+    assert!(
+        says(&rig, "Could not change the goal: the server refused it"),
+        "the failure shows in the Goal section"
+    );
+    // the control works again
+    press(&mut rig, "Pause");
+    rig.settle("the second action arrives", |_| goal_commands(&bus) == 2);
+    settled(&mut rig);
+    assert!(
+        !says(&rig, "Could not change the goal"),
+        "a new action clears the old error"
+    );
+}
+
+#[test]
+fn an_accepted_goal_action_leaves_the_goal_to_the_journal() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    bus.hold(true);
+    press(&mut rig, "Clear");
+    rig.pump();
+    press(&mut rig, "Clear");
+    bus.hold(false);
+    rig.settle("the action arrives", |_| goal_commands(&bus) >= 1);
+    settled(&mut rig);
+    assert_eq!(goal_commands(&bus), 1);
+    assert!(!says(&rig, "Could not change the goal"));
+    assert!(
+        labelled(&rig, "Ship the viewer"),
+        "the goal is the journal's"
+    );
+    press(&mut rig, "Clear");
+    rig.settle("it works again", |_| goal_commands(&bus) == 2);
+}
+
+#[test]
+fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    bus.hold(true);
+    press(&mut rig, "Pause");
+    rig.pump();
+    // the source holds the action, so the 64 queue behind it
+    bus.await_entered(1);
+    for _ in 0..64 {
+        rig.desk().hub().request(
+            &session(),
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+    bus.hold(false);
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&session()) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // the hub published its last word outside a frame: ask for one
+    rig.nudge();
+    assert!(says(&rig, "result of changing the goal is unknown"));
+    press(&mut rig, "Pause");
+    rig.settle("it works again", |_| goal_commands(&bus) == 2);
+}

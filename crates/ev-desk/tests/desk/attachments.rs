@@ -1,0 +1,213 @@
+//! The attachments of messages and tool results: thumbnails of the size
+//! the metadata gives, a chip for other files, images that load through
+//! the data plane's blob loader into the shared store, rows that paint
+//! again when an image fails, and the preview over the window.
+
+use crate::common;
+
+use common::{Rig, png};
+use ev_desk::feed::hit::Hit;
+use ev_desk::pictures::{Pictures, Variant};
+use ev_draw::image::ImageState;
+use ev_host::{Key, Modifiers, code};
+use ev_live::RowBody;
+use ev_ui::Click;
+use ev_ui::surface::SurfaceHit;
+use serde_json::Value;
+
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../ev-live/tests/fixtures/attachments.jsonl"
+);
+
+/// The references of the fixture's images.
+const SHOT1: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const SHOT2: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const PAGE: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const SHOT3: &str = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+
+/// The attachments journal with a text file besides the two screenshots
+/// of the first message.
+fn journal() -> String {
+    let text = std::fs::read_to_string(FIXTURE).expect("fixture");
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("an event"))
+        .collect();
+    lines[2]["message"]["attachments"]
+        .as_array_mut()
+        .expect("attachments")
+        .push(serde_json::json!({
+            "ref": "1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "notes.txt", "mime": "text/plain", "size": 1536
+        }));
+    lines
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The indexes of the attachments rows.
+fn attachment_rows(rig: &mut Rig) -> Vec<usize> {
+    let feed = rig.desk().feed().expect("feed");
+    feed.snapshot()
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(&*r.body, RowBody::Attachments(_)))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+fn click_hit(rig: &mut Rig, index: usize, hit: Hit) {
+    let id = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .row(index)
+        .expect("row")
+        .id
+        .0;
+    let click = Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(hit.id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    };
+    rig.desk().feed_click(&click);
+    rig.nudge();
+}
+
+fn ready(rig: &Rig, reference: &str, variant: Variant) -> bool {
+    matches!(
+        rig.images.peek(Pictures::key(reference, variant)),
+        ImageState::Ready(_)
+    )
+}
+
+fn settle_ready(rig: &mut Rig, reference: &str, variant: Variant) {
+    let started = std::time::Instant::now();
+    while !ready(rig, reference, variant) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{reference} never became ready: {:?}",
+            rig.images.stats()
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn images_load_through_the_blob_loader_into_the_shared_store_keyed_by_their_blob() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    for (reference, w, h) in [
+        (SHOT1, 640, 480),
+        (SHOT2, 800, 600),
+        (PAGE, 1280, 720),
+        (SHOT3, 300, 200),
+    ] {
+        bus.set_blob(reference, png(w, h));
+    }
+    for reference in [SHOT1, SHOT2, PAGE, SHOT3] {
+        settle_ready(&mut rig, reference, Variant::Thumb);
+    }
+    // the thumbnail is cropped to its box at twice the pixels: 80 points
+    // tall and the width of the picture's shape
+    let ImageState::Ready(thumb) = rig.images.peek(Pictures::key(SHOT1, Variant::Thumb)) else {
+        unreachable!()
+    };
+    assert_eq!(thumb.size(), (213, 160));
+    // the picture with no size in its metadata is a square thumbnail
+    let ImageState::Ready(square) = rig.images.peek(Pictures::key(SHOT3, Variant::Thumb)) else {
+        unreachable!()
+    };
+    assert_eq!(square.size(), (160, 160));
+    // one image, one texture, whoever shows it: nothing else was loaded
+    assert_eq!(rig.images.stats().loads, 4);
+    assert_eq!(attachment_rows(&mut rig).len(), 3);
+}
+
+#[test]
+fn a_row_whose_size_was_unknown_paints_again_when_it_is_known_and_when_a_load_fails() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    let rows = attachment_rows(&mut rig);
+    let (first, third) = (rows[0], rows[2]);
+    let before = {
+        let feed = rig.desk().feed().expect("feed");
+        (feed.row_rev(first), feed.row_rev(third))
+    };
+    // the third row's image has no size in its metadata: it learns the
+    // size when the decode reads the picture; the first's load fails
+    bus.set_blob(SHOT3, png(300, 200));
+    bus.fail_blob(SHOT1, "the server lost it");
+    bus.set_blob(SHOT2, png(800, 600));
+    rig.settle("both rows were prepared again", |desk| {
+        let feed = desk.feed().expect("feed");
+        feed.row_rev(first) != before.0 && feed.row_rev(third) != before.1
+    });
+}
+
+#[test]
+fn clicking_a_thumbnail_opens_the_preview_and_escape_a_click_outside_or_close_dismisses_it() {
+    let (mut rig, bus) = Rig::with_bus(&journal());
+    for (reference, w, h) in [
+        (SHOT1, 640, 480),
+        (SHOT2, 800, 600),
+        (PAGE, 1280, 720),
+        (SHOT3, 300, 200),
+    ] {
+        bus.set_blob(reference, png(w, h));
+    }
+    settle_ready(&mut rig, SHOT1, Variant::Thumb);
+    let first = attachment_rows(&mut rig)[0];
+    assert!(rig.desk().preview().is_none());
+    click_hit(&mut rig, first, Hit::Preview(0));
+    rig.pump();
+    let preview = rig.desk().preview().cloned().expect("the preview opened");
+    assert_eq!(&*preview.name, "Screenshot 1");
+    assert_eq!(&*preview.blob, SHOT1);
+    // the full picture loads on the store, and the caption names it
+    settle_ready(&mut rig, SHOT1, Variant::Full);
+    assert!(
+        rig.center_of("Close").is_some(),
+        "the preview shows its Close button"
+    );
+    // the frame drew the panel and, inside it, the picture at the size
+    // that fits: 640x480 pixels at two to a point
+    rig.pump();
+    let (drawn_panel, drawn_picture) = rig.desk().preview_drawn().expect("the preview was drawn");
+    assert_eq!((drawn_picture.w, drawn_picture.h), (320.0, 240.0));
+    assert!(drawn_panel.x <= drawn_picture.x && drawn_panel.y < drawn_picture.y);
+    assert!(drawn_panel.x + drawn_panel.w >= drawn_picture.x + drawn_picture.w);
+    assert!(drawn_panel.y + drawn_panel.h >= drawn_picture.y + drawn_picture.h);
+    // a click on the panel does not dismiss it
+    let panel = rig.center_of("Preview").expect("the panel");
+    rig.click(panel.x, panel.y);
+    assert!(rig.desk().preview().is_some(), "the panel absorbs a click");
+    // Escape does
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.desk().preview().is_none(), "Escape dismissed it");
+    // so does the Close button
+    click_hit(&mut rig, first, Hit::Preview(1));
+    rig.pump();
+    assert_eq!(rig.desk().preview().map(|p| &*p.name), Some("Screenshot 2"));
+    rig.click_label("Close");
+    assert!(rig.desk().preview().is_none());
+    // and a click on the scrim, outside the panel
+    click_hit(&mut rig, first, Hit::Preview(0));
+    rig.pump();
+    assert!(rig.desk().preview().is_some());
+    rig.click(4.0, 4.0);
+    assert!(rig.desk().preview().is_none(), "a click outside closed it");
+    rig.pump();
+    assert!(
+        rig.desk().preview_drawn().is_none(),
+        "nothing is drawn once closed"
+    );
+}
