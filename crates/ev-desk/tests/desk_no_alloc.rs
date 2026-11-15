@@ -341,9 +341,7 @@ fn file_tab_open() -> Rig {
     rig.pump();
     rig.click_label("main.rs");
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
-    let text: String = (0..40)
-        .map(|n| format!("fn f{n}(a: u32) -> u32 {{ a + {n} }} // line {n}\n"))
-        .collect();
+    let text = "fn f(a: u32) -> u32 { a + 1 } // a line\n".repeat(40);
     let before = rig.desk().documents_consumed();
     bus.answer_read(0, Ok((&text, "v1")));
     rig.settle("the file arrived", |desk| {
