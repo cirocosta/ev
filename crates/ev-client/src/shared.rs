@@ -254,6 +254,49 @@ impl Transport {
             .await
     }
 
+    /// Uploads an image to a session, for an input to name, and answers
+    /// how the server describes it, as [`Client::upload`] does: a POST of
+    /// the raw bytes to `/v1/sessions/{session}/blobs` with `mime` as the
+    /// content type. `progress` learns how many bytes were handed to the
+    /// connection, in chunks of 64 KiB. The deadline grows with the size,
+    /// a second for each 64 KiB past the first.
+    pub async fn upload(
+        &self,
+        session: &str,
+        mime: &str,
+        bytes: Arc<[u8]>,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+    ) -> Result<ev_protocol::Attachment, Error> {
+        const CHUNK: usize = 64 << 10;
+        let path = format!("/v1/sessions/{session}/blobs");
+        // shared with the caller, not copied.
+        let bytes = Bytes::from_owner(bytes);
+        let length = bytes.len();
+        let mut sent = 0;
+        let chunks: Vec<Bytes> = (0..length)
+            .step_by(CHUNK)
+            .map(|from| bytes.slice(from..length.min(from + CHUNK)))
+            .collect();
+        let body = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks.into_iter().map(
+            move |chunk| {
+                sent += chunk.len();
+                progress(sent);
+                Ok::<_, std::io::Error>(chunk)
+            },
+        )));
+        let request = self
+            .request(reqwest::Method::POST, &path)
+            .header(reqwest::header::CONTENT_TYPE, mime)
+            .header(reqwest::header::CONTENT_LENGTH, length)
+            .body(body);
+        let deadline = HEAD_TIMEOUT + Duration::from_secs((length / CHUNK) as u64);
+        let reply = self.exchange_within(request, 16 << 20, deadline).await?;
+        if reply.status != 200 {
+            return Err(refusal(reply.status, &reply.body));
+        }
+        crate::decode(&path, &reply.body)
+    }
+
     /// Regenerates the AI title and summary without changing personal
     /// metadata, once, as [`Client::refresh_label`] does: the same route,
     /// no body, and the long deadline the model's call needs.
