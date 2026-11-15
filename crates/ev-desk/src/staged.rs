@@ -463,15 +463,18 @@ fn single(
     status: SessionStatus,
 ) -> (Staged, SessionKey) {
     let key = SessionKey::new("alpha", &id);
+    let mut row = summary(
+        "alpha",
+        &id,
+        title,
+        status,
+        crate::showcase::NOW_MS - 60_000,
+    );
+    // the listing carries the directory, which the details panel shows
+    row.cwd = "/work/deploy".into();
     let listing = DirectoryUpdate::Listing {
         machine: "alpha".into(),
-        sessions: vec![summary(
-            "alpha",
-            &id,
-            title,
-            status,
-            crate::showcase::NOW_MS - 60_000,
-        )],
+        sessions: vec![row],
     };
     let mut journals = HashMap::new();
     journals.insert(id, events);
@@ -657,6 +660,24 @@ fn running_with(controller: &str, queued: &[(&str, &str, &str)]) -> (Staged, Ses
         SessionStatus::Running,
     );
     (staged.controlled_by(controller), key)
+}
+
+/// A finished turn of file reads, edits and a command, for the details
+/// panel: with `goal`, a goal the session works towards.
+pub fn detailed(goal: bool) -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/facts.jsonl"
+    ));
+    let (id, mut events) = read(text);
+    if goal {
+        events.extend(lines_to_events(vec![
+            json!({"seq":17,"time":"2026-10-18T21:43:00+02:00","type":"goal","goal":{
+                "action":"set","id":"g1","budget":6,
+                "objective":"Keep `hello.txt` at two lines and **verify** it after each change."}}),
+        ]));
+    }
+    single((id, events), "Create hello.txt", SessionStatus::Idle)
 }
 
 /// A session that finished its turn and was closed.

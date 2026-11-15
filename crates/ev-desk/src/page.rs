@@ -27,6 +27,7 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Outcome, View, show};
+use crate::chrome::details::{self, Details};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
@@ -265,6 +266,7 @@ impl Desk {
         if self.settings_open || self.tabs.active().is_none() {
             return;
         }
+        self.details_clip = None;
         let mode = self.panel_mode();
         let overlay = mode == inspector::Mode::Overlay;
         if mode == inspector::Mode::Collapsed {
@@ -281,6 +283,31 @@ impl Desk {
             self.inspector_tab = inspector::Tab::Details;
         }
         let prompt = page;
+        // the Details tab reads the snapshot of the session shown
+        let shown = self
+            .tabs
+            .active_tab()
+            .map(|t| (t.key.clone(), std::sync::Arc::clone(t.data.snapshot())));
+        if let Some((key, _)) = &shown
+            && !self.details.contains_key(key)
+        {
+            self.details.insert(key.clone(), Details::default());
+        }
+        if self.inspector_tab == inspector::Tab::Details
+            && let Some((key, _)) = &shown
+            && let Some(details) = self.details.get_mut(key)
+        {
+            details.list(&self.wiring.directory().load(), key);
+        }
+        let now = crate::zone::now((self.clock)());
+        let body = shown.as_ref().and_then(|(key, snap)| {
+            Some(inspector::Body {
+                details: self.details.get_mut(key)?,
+                snap,
+                context: details::Context { key, now },
+            })
+        });
+        let pages = inspector::Pages { prompt, body };
         if overlay {
             // over the right of the session, which keeps its width
             let height = ui.input().size.h;
@@ -299,7 +326,7 @@ impl Desk {
                     self.inspector_width,
                     true,
                     &mut self.marks,
-                    prompt,
+                    pages,
                 );
             });
         } else {
@@ -310,8 +337,12 @@ impl Desk {
                 self.inspector_width,
                 false,
                 &mut self.marks,
-                prompt,
+                pages,
             );
+        }
+        self.details_clip = out.details.marks;
+        if let Some((key, _)) = &shown {
+            self.details_out(ui, key, &mut out.details);
         }
         if let Some(tab) = out.tab {
             self.inspector_tab = tab;
@@ -528,13 +559,23 @@ impl Desk {
     }
 
     /// Paints the two surfaces into the nodes `declare` reserved.
+    /// Draws the chrome's icons; the Details tab's are clipped to its
+    /// scroll area.
+    fn paint_marks(&mut self, cx: &mut PaintCx) {
+        let clip = self.details_clip.filter(|_| {
+            self.inspector_tab == inspector::Tab::Details
+                && self.panel_mode() != inspector::Mode::Collapsed
+        });
+        self.icons.paint_clipped(cx, &self.marks, clip);
+    }
+
     pub(crate) fn paint_surfaces(&mut self, cx: &mut PaintCx) {
         if self.sidebar_open {
             self.sidebar.view().paint(cx);
             self.paint_selection(cx);
             self.paint_cursor(cx);
         }
-        self.icons.paint(cx, &self.marks);
+        self.paint_marks(cx);
         if !self.settings_open
             && let Some(tab) = self.tabs.active_tab_mut()
         {

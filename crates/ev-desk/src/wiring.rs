@@ -86,6 +86,8 @@ pub enum Mail {
     /// What a copy of a shell call puts on the clipboard, or why it
     /// cannot be made.
     Copy(Result<String, String>),
+    /// Where the session's journal file is, or why it cannot be said.
+    Journal(Result<String, String>),
 }
 
 /// Mail for the UI thread, from any thread.

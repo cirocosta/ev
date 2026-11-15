@@ -85,6 +85,10 @@ enum Staging {
     Asking,
     /// A turn whose prompt changed while it ran.
     Prompted,
+    /// A finished turn of reads, edits and a command.
+    Detailed,
+    /// The same, with a goal.
+    DetailedGoal,
 }
 
 impl World {
@@ -130,6 +134,8 @@ impl World {
                 Staging::Closed => one(crate::staged::closed(), idle),
                 Staging::Asking => one(crate::staged::asking(), idle),
                 Staging::Prompted => one(crate::staged::prompted(), idle),
+                Staging::Detailed => one(crate::staged::detailed(false), idle),
+                Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -241,6 +247,16 @@ const WAITING: World = World {
 /// A turn whose prompt was recorded twice.
 const PROMPTED: World = World {
     staged: Staging::Prompted,
+    ..MESSAGES
+};
+/// A finished turn of reads, edits and a command.
+const DETAILED: World = World {
+    staged: Staging::Detailed,
+    ..MESSAGES
+};
+/// The same with a goal.
+const DETAILED_GOAL: World = World {
+    staged: Staging::DetailedGoal,
     ..MESSAGES
 };
 /// A session that asks two questions.
@@ -446,6 +462,8 @@ enum Pose {
     QuestionFirst,
     /// The effort picker open, with a model and an effort staged.
     EffortMenu,
+    /// The right panel's Details tab.
+    Details,
 }
 
 struct Shot {
@@ -464,7 +482,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 63] = [
+const SHOTS: [Shot; 69] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -573,6 +591,12 @@ const SHOTS: [Shot; 63] = [
     shot("61-question-card-feed-dark", ASKING, true, Pose::Plain),
     shot("62-prompt-page-light", PROMPTED, false, Pose::PromptPage),
     shot("63-prompt-page-dark", PROMPTED, true, Pose::PromptPage),
+    shot("64-details-idle-light", DETAILED, false, Pose::Details),
+    shot("65-details-idle-dark", DETAILED, true, Pose::Details),
+    shot("66-details-running-light", RUNNING, false, Pose::Details),
+    shot("67-details-closed-light", CLOSED, false, Pose::Details),
+    shot("68-details-goal-light", DETAILED_GOAL, false, Pose::Details),
+    shot("69-details-goal-dark", DETAILED_GOAL, true, Pose::Details),
 ];
 
 #[derive(Default)]
@@ -890,6 +914,7 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting => {}
+            Pose::Details => desk.show_details(),
             Pose::PromptPage => {
                 let turn = desk.feed().and_then(|f| {
                     let key = f.key().clone();

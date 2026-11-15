@@ -183,6 +183,13 @@ pub struct Desk {
     pub(crate) inspector_overlay: bool,
     /// The right panel's tab.
     pub(crate) inspector_tab: crate::chrome::inspector::Tab,
+    /// The Details tab's state of each session: folds and the editor, in
+    /// memory only.
+    pub(crate) details: rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
+    /// Saves of a title or description the server has not answered.
+    pub(crate) details_saves: Vec<crate::details_ops::Save>,
+    /// Where the Details tab's marks start and what clips them.
+    pub(crate) details_clip: Option<(usize, Id)>,
     /// The prompt of a turn, which the panel's Prompt tab shows.
     pub(crate) prompt: Option<crate::chrome::prompt::Page>,
     /// A drag of the panel's edge: the width it started with and the
@@ -409,6 +416,9 @@ impl Desk {
             window_w: 0.0,
             inspector_overlay: pane_open,
             inspector_tab: crate::chrome::inspector::Tab::default(),
+            details: rustc_hash::FxHashMap::default(),
+            details_clip: None,
+            details_saves: Vec::new(),
             prompt: None,
             inspector_drag: None,
             sidebar_drag: None,
