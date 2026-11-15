@@ -5,7 +5,7 @@
 use ev_draw::color::Paint;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
-use crate::theme::{Styles, height, radius, slots, space};
+use crate::theme::{Styles, height, radius, role, space};
 
 /// The menu's width.
 const WIDTH: f32 = 220.0;
@@ -126,13 +126,14 @@ fn row(ui: &mut Ui, styles: &Styles, at: u64, item: &Item, on: bool) -> bool {
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     if on {
-        style = style.fill(Paint::indexed(slots::SELECTED));
+        // the keyboard's row: the fill the other menus show it with
+        style = style.fill(ui.theme().row_focus);
     }
     let text = if item.enabled {
         styles.control
     } else {
         ev_draw::text::TextStyle {
-            paint: Paint::indexed(slots::FAINT),
+            paint: Paint::indexed(role::TEXT_3),
             ..styles.control
         }
     };
@@ -145,10 +146,10 @@ fn row(ui: &mut Ui, styles: &Styles, at: u64, item: &Item, on: bool) -> bool {
     };
     let id = Id::new("item").with(at);
     if item.enabled {
-        ui.clickable(id, Role::Button, item.label, &style, |ui, _| draw(ui))
+        ui.clickable(id, Role::MenuItem, item.label, &style, |ui, _| draw(ui))
             .clicked()
     } else {
-        ui.group(id, Role::Button, item.label, &style, draw);
+        ui.group(id, Role::MenuItem, item.label, &style, draw);
         false
     }
 }

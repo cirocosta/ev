@@ -31,7 +31,7 @@ use super::viewmenu;
 use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
-use crate::theme::{Styles, height, icon, radius, slots, space};
+use crate::theme::{Styles, height, icon, radius, role, slots, space};
 use crate::views::{Body, Entry, Views, strip as order};
 
 /// What the user did in the strip.
@@ -450,7 +450,7 @@ fn one_tab(
         .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     if tab.selected {
-        style = style.fill(Paint::indexed(slots::SELECTED));
+        style = style.fill(Paint::indexed(role::FILL_2));
     }
     let (selected, lead) = (tab.selected, tab.lead);
     let r = ui.clickable(tab.id, Role::Tab, tab.label, &style, |ui, response| {
@@ -468,11 +468,7 @@ fn one_tab(
                     id: ui.scoped(Id::new("kind")),
                     icon: kind,
                     size: icon::ROW,
-                    slot: if selected {
-                        ev_ui::slot::TEXT
-                    } else {
-                        ev_ui::slot::TEXT_DIM
-                    },
+                    slot: if selected { role::TEXT } else { role::TEXT_2 },
                 });
                 let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
                 ui.container(Id::new("kind"), &glyph, |_| {});
