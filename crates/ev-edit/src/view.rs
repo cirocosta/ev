@@ -495,7 +495,14 @@ impl View {
                     self.lh,
                 )),
                 Some(w) => {
-                    for r in ca / w..=(cb - 1) / w {
+                    // only the rows that meet the view: a 1 MiB line has
+                    // thousands of rows and the selection may cover them all
+                    let above = ((self.rect.y - top) / self.lh).floor().max(0.0) as usize;
+                    let below = ((self.rect.y + self.rect.h - top) / self.lh)
+                        .ceil()
+                        .max(0.0) as usize;
+                    let rows = (ca / w).max(above)..=((cb - 1) / w).min(below);
+                    for r in rows {
                         let from = ca.max(r * w) - r * w;
                         let to = cb.min((r + 1) * w) - r * w;
                         push(Rect::new(
