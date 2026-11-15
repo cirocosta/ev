@@ -161,10 +161,28 @@ pub(crate) struct View {
     rows: Vec<Arc<Summary>>,
     by_key: FxHashMap<SessionKey, usize>,
     by_lower: FxHashMap<(String, Arc<str>), usize>,
+    /// The machines that answered, lowercase.
+    machines: FxHashSet<String>,
+    /// The parent ids that some row names through a machine nobody
+    /// lists: a child of a session with that id may hide behind it.
+    unlisted: FxHashSet<Arc<str>>,
+}
+
+/// Where a session's parent link leads.
+pub(crate) enum Parent<'a> {
+    /// It has none.
+    None,
+    /// The parent session.
+    Found(&'a Arc<Summary>),
+    /// Its machine answered and holds no such session: a true orphan.
+    Orphan,
+    /// Its machine is not among those that answered: the link cannot be
+    /// followed, and a live parent may be there.
+    Unlisted,
 }
 
 impl View {
-    fn new(rows: Vec<Arc<Summary>>) -> Self {
+    fn new(rows: Vec<Arc<Summary>>, machines: FxHashSet<String>) -> Self {
         let mut by_key = FxHashMap::default();
         let mut by_lower = FxHashMap::default();
         for (at, row) in rows.iter().enumerate() {
@@ -177,16 +195,34 @@ impl View {
                 at,
             );
         }
-        Self {
+        let mut view = Self {
             rows,
             by_key,
             by_lower,
-        }
+            machines,
+            unlisted: FxHashSet::default(),
+        };
+        let unlisted = view
+            .rows
+            .iter()
+            .filter_map(|row| match view.parent(row) {
+                Parent::Unlisted => row.parent.as_ref().map(|p| Arc::clone(&p.id)),
+                _ => None,
+            })
+            .collect();
+        view.unlisted = unlisted;
+        view
     }
 
     /// The directory's sessions.
     pub(crate) fn of(dir: &DirectorySnap) -> Self {
-        Self::new(dir.rows.iter().map(Arc::clone).collect())
+        Self::new(
+            dir.rows.iter().map(Arc::clone).collect(),
+            dir.machines
+                .iter()
+                .map(|m| m.name.to_ascii_lowercase())
+                .collect(),
+        )
     }
 
     /// The sessions of fresh listings, one per machine.
@@ -195,6 +231,10 @@ impl View {
             listings
                 .iter()
                 .flat_map(|(_, sessions)| sessions.iter().cloned().map(Arc::new))
+                .collect(),
+            listings
+                .iter()
+                .map(|(name, _)| name.to_ascii_lowercase())
                 .collect(),
         )
     }
@@ -206,19 +246,41 @@ impl View {
         })?;
         self.rows.get(*at)
     }
+
+    /// Where `summary`'s parent link leads. A link names its machine as the
+    /// server wrote it: empty or `local` for the child's own machine, else
+    /// a lowercased name, compared here without case.
+    pub(crate) fn parent(&self, summary: &Summary) -> Parent<'_> {
+        let Some(link) = &summary.parent else {
+            return Parent::None;
+        };
+        let own = link.machine.is_empty() || link.machine.eq_ignore_ascii_case("local");
+        let machine = if own {
+            &summary.key.machine
+        } else {
+            &link.machine
+        };
+        let key = SessionKey {
+            machine: Arc::clone(machine),
+            id: Arc::clone(&link.id),
+        };
+        if let Some(found) = self.session(&key) {
+            Parent::Found(found)
+        } else if self.machines.contains(&machine.to_ascii_lowercase()) {
+            Parent::Orphan
+        } else {
+            Parent::Unlisted
+        }
+    }
 }
 
 /// The children of each session, by key, for a walk of subagent trees.
 fn children_of(dir: &View) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
     let mut children: FxHashMap<SessionKey, Vec<Arc<Summary>>> = FxHashMap::default();
     for summary in &dir.rows {
-        if let Some(parent) = &summary.parent {
-            // under the parent's key as the view names it
-            let parent = dir
-                .session(parent)
-                .map_or_else(|| parent.clone(), |p| p.key.clone());
+        if let Parent::Found(parent) = dir.parent(summary) {
             children
-                .entry(parent)
+                .entry(parent.key.clone())
                 .or_default()
                 .push(Arc::clone(summary));
         }
@@ -387,6 +449,8 @@ pub(crate) fn delete_error(error: &Error) -> DeleteError {
 const DAMAGED: &str = "Its journal is damaged; repair or remove the file on the server";
 const ACTIVE_CHILD: &str = "Active subagent history cannot be deleted; archive it separately first";
 const LIVE_PARENT: &str = "Archive the parent session before deleting its subagent";
+const UNLISTED_LINK: &str =
+    "A parent link names a machine that is not listed; refresh all machines and try again";
 const CYCLE: &str = "Subagent cycle; deletion refused";
 
 fn peers_offline(dir: &DirectorySnap) -> bool {
@@ -426,6 +490,11 @@ fn visit(
     if summary.status != SessionStatus::Closed {
         return Err(ACTIVE_CHILD);
     }
+    // a link that cannot be followed may hide a child of this session, or
+    // a live parent of it
+    if dir.unlisted.contains(&summary.key.id) || matches!(dir.parent(summary), Parent::Unlisted) {
+        return Err(UNLISTED_LINK);
+    }
     for child in children.get(key).into_iter().flatten() {
         visit(&child.key, dir, children, active, done, out)?;
     }
@@ -437,11 +506,11 @@ fn visit(
 
 /// Whether a listed session that is not archived started `summary`.
 fn live_parent(dir: &View, summary: &Summary) -> bool {
-    summary
-        .parent
-        .as_ref()
-        .and_then(|parent| dir.session(parent))
-        .is_some_and(|parent| parent.status != SessionStatus::Closed)
+    match dir.parent(summary) {
+        Parent::Found(parent) => parent.status != SessionStatus::Closed,
+        Parent::Unlisted => true,
+        Parent::None | Parent::Orphan => false,
+    }
 }
 
 /// What deleting `selection` would remove. Each selected tree is staged
@@ -532,7 +601,7 @@ pub(crate) fn plan_delete(
     }
     let subagents = targets
         .iter()
-        .filter(|t| t.parent.as_ref().is_some_and(|p| taken.contains(p)))
+        .filter(|t| matches!(dir.parent(t), Parent::Found(p) if taken.contains(&p.key)))
         .count();
     Ok(DeletePlan {
         frozen: targets.iter().map(|t| Frozen::of(t)).collect(),
@@ -590,11 +659,15 @@ pub(crate) fn recheck(
         }
     }
     for summary in &dir.rows {
-        let child_of_target = summary
-            .parent
-            .as_ref()
-            .and_then(|p| dir.session(p))
-            .is_some_and(|p| planned.contains(&p.key));
+        // a link nobody can follow that names a target's id may be a child
+        let child_of_target = match dir.parent(summary) {
+            Parent::Found(p) => planned.contains(&p.key),
+            Parent::Unlisted => summary
+                .parent
+                .as_ref()
+                .is_some_and(|p| plan.targets.iter().any(|t| t.id == p.id)),
+            Parent::None | Parent::Orphan => false,
+        };
         if child_of_target && !planned.contains(&summary.key) {
             return Err(
                 "A new subagent appeared; no sessions deleted. Refresh and confirm again".into(),

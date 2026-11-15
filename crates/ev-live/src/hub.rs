@@ -660,10 +660,7 @@ impl Hub {
                 // a parent whose child stays cannot go
                 let blocked = kept.iter().any(|child| {
                     dir.session(child).is_some_and(|s| {
-                        s.parent
-                            .as_ref()
-                            .and_then(|p| dir.session(p))
-                            .is_some_and(|p| p.key == *key)
+                        matches!(dir.parent(s), crate::archive_ops::Parent::Found(p) if p.key == *key)
                     })
                 });
                 if blocked {

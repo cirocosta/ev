@@ -411,3 +411,111 @@ fn a_source_that_panics_mid_deletion_still_ends_in_a_report() {
     assert!(why.contains("ended without a report"), "{why}");
     assert_eq!(report.removed.len(), 0, "what was done is not claimed");
 }
+
+#[test]
+fn a_parent_link_to_a_machine_nobody_lists_refuses_the_target_it_names() {
+    // another machine's name for this one, or a machine not discovered:
+    // a child of `owner` may hide behind it, so `owner` is not deleted
+    let r = rig(
+        vec![listing(
+            "alpha",
+            vec![
+                closed("alpha", "owner"),
+                session(
+                    "alpha",
+                    "hidden",
+                    SessionStatus::Closed,
+                    Some(("ciros-air", "owner")),
+                ),
+            ],
+        )],
+        &["alpha"],
+        Ok(None),
+    );
+    let plan = r.plan(&[("alpha", "owner")]).expect("a plan");
+    assert_eq!(plan.targets.len(), 0, "owner stays: {plan:?}");
+    assert_eq!(plan.skipped.len(), 1);
+}
+
+#[test]
+fn a_target_whose_own_parent_link_names_an_unlisted_machine_is_refused() {
+    let r = rig(
+        vec![listing(
+            "alpha",
+            vec![session(
+                "alpha",
+                "kid",
+                SessionStatus::Closed,
+                Some(("ciros-air", "boss")),
+            )],
+        )],
+        &["alpha"],
+        Ok(None),
+    );
+    let plan = r.plan(&[("alpha", "kid")]).expect("a plan");
+    assert_eq!(plan.targets.len(), 0);
+    assert_eq!(plan.skipped.len(), 1);
+}
+
+#[test]
+fn an_orphan_under_a_listed_machine_can_still_be_deleted() {
+    // the parent id is gone but its machine answered: a true orphan
+    let r = rig(
+        vec![listing(
+            "alpha",
+            vec![session(
+                "alpha",
+                "kid",
+                SessionStatus::Closed,
+                Some(("alpha", "gone")),
+            )],
+        )],
+        &["alpha"],
+        Ok(None),
+    );
+    let plan = r.plan(&[("alpha", "kid")]).expect("a plan");
+    assert_eq!(plan.targets.len(), 1);
+}
+
+#[test]
+fn an_empty_link_and_local_both_mean_the_machine_of_the_child() {
+    for link in ["", "local", "LOCAL"] {
+        let r = rig(
+            vec![listing(
+                "alpha",
+                vec![
+                    session("alpha", "boss", SessionStatus::Idle, None),
+                    session("alpha", "kid", SessionStatus::Closed, Some((link, "boss"))),
+                ],
+            )],
+            &["alpha"],
+            Ok(None),
+        );
+        let plan = r.plan(&[("alpha", "kid")]).expect("a plan");
+        assert_eq!(
+            plan.targets.len(),
+            0,
+            "the live parent was found for {link:?}"
+        );
+    }
+}
+
+#[test]
+fn a_subagent_that_hides_behind_an_unlisted_link_after_the_confirmation_refuses() {
+    let (r, plan) = confirmed(one_machine(), &["alpha"], Ok(None));
+    r.wire.lock().expect("wire").fresh = Ok(Some(vec![(
+        "alpha".into(),
+        vec![
+            closed("alpha", "a"),
+            session(
+                "alpha",
+                "new",
+                SessionStatus::Closed,
+                Some(("ciros-air", "a")),
+            ),
+        ],
+    )]));
+    let report = r.delete(plan);
+    assert!(report.refused.is_some(), "{report:?}");
+    assert_eq!(r.deletes(), Vec::<String>::new());
+}
