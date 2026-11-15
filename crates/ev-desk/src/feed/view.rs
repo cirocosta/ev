@@ -181,7 +181,8 @@ impl FeedTab {
                 new: 0..list.rows().len(),
             }],
         );
-        let view = SurfaceView::new(Id::new("feed"), surface);
+        let mut view = SurfaceView::new(Id::new("feed"), surface);
+        view.set_describe(describe);
         let mut tab = Self {
             key: key.clone(),
             slot,
@@ -806,4 +807,13 @@ fn settled(snap: &SessionSnap) -> bool {
 pub fn short(id: &str) -> &str {
     let end = id.char_indices().nth(8).map_or(id.len(), |(at, _)| at);
     &id[..end]
+}
+
+/// Names a row for the layout dump: the kind of its body (the variant's
+/// name) and the start of its text.
+fn describe(row: &crate::feed::FeedRow) -> String {
+    let debug = format!("{:?}", row.body());
+    let kind: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
+    let text = super::copy::row_text(row.body()).replace('\n', " ");
+    format!("{kind} {text}")
 }

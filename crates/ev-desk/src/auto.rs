@@ -1739,10 +1739,10 @@ impl Script for Auto {
             self.record(desk, sample);
         }
         // guides belong to the poses: the measured phases never show them
-        ui.set_guides(match self.stage {
-            Stage::Shot { .. } => self.guides,
-            _ => None,
-        });
+        let posing = matches!(self.stage, Stage::Shot { .. });
+        ui.set_guides(if posing { self.guides } else { None });
+        // the lists report their rows while a pose is up
+        ui.set_trace(posing && (self.layout.is_some() || self.guides.is_some()));
         match self.stage {
             Stage::ShotWorld(n) => {
                 let only = only_shots();
@@ -1938,6 +1938,11 @@ pub fn run(args: &Showcase) -> u8 {
     {
         eprintln!("ev-view: cannot create {}: {error}", dir.to_string_lossy());
         return 2;
+    }
+    if std::env::var_os("EV_DESK_LAYOUT").is_some() || std::env::var_os("EV_DESK_GUIDES").is_some()
+    {
+        // the rows of the lists are built from now on with their shapes kept
+        ev_draw::chunk::set_trace(true);
     }
     let (mut setup, _) = showcase::setup(STILL.params(), STILL.follows);
     // the Settings poses read and show files: scratch ones, in the
