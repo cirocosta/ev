@@ -2210,6 +2210,9 @@ impl Script for Auto {
                 Self::start(desk, &SHOTS[n].world);
                 self.typed = false;
                 desk.set_sidebar_open(true);
+                // a search a pose typed would leave the next world's
+                // sidebar with no row, which the pose waits for
+                desk.filters.field.clear();
                 desk.set_settings_open(false);
                 desk.set_buttons_gallery(false);
                 if let Some((w, h)) = SHOTS[n].size {
