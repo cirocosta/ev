@@ -68,6 +68,37 @@ fn a_session_opens_at_the_readers_latest_message() {
 }
 
 #[test]
+fn placing_the_reader_reads_a_constant_number_of_rows() {
+    // a replay publishes many snapshots while the view still places the
+    // reader; each used to walk the tail for the newest user message. The
+    // data plane now says where it is (`SessionSnap::latest_user_row`),
+    // so placing reads at most the first row, and only while the replay
+    // has shown no user message yet: a few reads for a feed of hundreds.
+    let mut rig = Rig::new(calm(), 1);
+    pause(&rig);
+    rig.ready();
+    let want = latest_message(&mut rig);
+    let feed = rig.desk().feed().expect("feed");
+    assert!(feed.snapshot().rows.len() > 100, "a feed worth walking");
+    assert_eq!(feed.snapshot().latest_user_row.map(|id| id.0), Some(want));
+    assert!(
+        feed.place_reads() <= 3,
+        "placing read {} rows of {}",
+        feed.place_reads(),
+        feed.snapshot().rows.len()
+    );
+    // and it was placed: the message is in view
+    let index = feed
+        .snapshot()
+        .rows
+        .iter()
+        .position(|r| r.id.0 == want)
+        .expect("its index");
+    let layout = feed.view().layout().expect("laid out");
+    assert!(layout.rows_in_view.contains(&index));
+}
+
+#[test]
 fn a_reader_who_scrolled_before_the_rows_came_is_not_moved() {
     // a long replay, so the wheel comes while the history still arrives
     let mut rig = Rig::new(

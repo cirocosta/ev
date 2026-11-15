@@ -100,6 +100,8 @@ pub struct FeedTab {
     placing: bool,
     /// The anchor the placing set, to tell the reader's scroll from it.
     placed: Option<Anchor>,
+    /// How many rows of the feed placing has read, in all.
+    place_reads: u64,
     /// The end of the feed is below the view.
     end_below: bool,
     /// The message under the pointer, which shows its controls.
@@ -192,6 +194,7 @@ impl FeedTab {
             composer: Composer::new(&restore.draft),
             placing: restore.anchor.is_none(),
             placed: None,
+            place_reads: 0,
             end_below: false,
             hovered: None,
             call: None,
@@ -399,26 +402,15 @@ impl FeedTab {
             self.placing = false;
             return;
         }
-        let rows = self.list.rows();
-        let target = (0..rows.len()).rev().find_map(|at| {
-            let row = rows.get(at)?;
-            matches!(&*row.body, RowBody::Text(t) if t.role == Role::User).then_some(at)
-        });
-        // the first block of that message
-        let first = target.map(|mut at| {
-            while at > 0
-                && rows
-                    .get(at - 1)
-                    .is_some_and(|r| matches!(&*r.body, RowBody::Text(t) if t.role == Role::User))
-            {
-                at -= 1;
-            }
-            at
-        });
-        let id = first
-            .or(if rows.is_empty() { None } else { Some(0) })
-            .and_then(|at| rows.get(at))
-            .map(|r| r.id.0);
+        // the data plane keeps the first row of the newest user message as
+        // it derives rows, so placing reads no row of the feed; a feed
+        // with no user message places at its first row
+        let id = if let Some(id) = self.snap.latest_user_row {
+            Some(id.0)
+        } else {
+            self.place_reads += 1;
+            self.list.rows().get(0).map(|r| r.id.0)
+        };
         if let Some(id) = id {
             let anchor = Anchor::Row { id, offset: 0.0 };
             self.view.scroll_to(cx, anchor);
@@ -427,6 +419,12 @@ impl FeedTab {
         if self.snap.status == Status::Live && id.is_some() {
             self.placing = false;
         }
+    }
+
+    /// How many rows of the feed placing has read since the tab opened:
+    /// none while the snapshot says where the newest user message is.
+    pub fn place_reads(&self) -> u64 {
+        self.place_reads
     }
 
     /// The reader scrolled: the view no longer places them.
