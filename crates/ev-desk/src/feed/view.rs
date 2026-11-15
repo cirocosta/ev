@@ -222,7 +222,11 @@ impl FeedTab {
             return false;
         }
         next.changes_since(self.snap.generation, &self.snap.rows, &mut self.live);
-        convert(&self.live, &mut self.changes);
+        convert(
+            &self.live,
+            (self.snap.rows.len(), next.rows.len()),
+            &mut self.changes,
+        );
         let list = self.list.with_rows(next.rows.clone());
         self.list = list;
         if !self.changes.is_empty() {

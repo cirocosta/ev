@@ -623,7 +623,9 @@ impl Auto {
                         .iter()
                         .enumerate()
                         .find_map(|(at, row)| {
-                            crate::feed::paint::foldable(&row.body).then_some((at, row.id.0))
+                            (row.fold == ev_live::Fold::Closed
+                                && matches!(*row.body, ev_live::RowBody::Tool(_)))
+                            .then_some((at, row.id.0))
                         });
                     if let Some((at, id)) = found {
                         feed.toggle(at);

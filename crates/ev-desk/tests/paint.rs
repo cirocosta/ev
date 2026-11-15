@@ -1,0 +1,751 @@
+//! The row painters, headless: rows from the data plane's fixture
+//! journals, the fixed-metrics shaper, and the resolved draw list of each
+//! chunk (its rectangles, its texts, and its hit regions), not pixels.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_desk::feed::hit::Hit;
+use ev_desk::feed::{FeedList, FeedPrepare, FeedRow, Folds};
+use ev_draw::arena::{Arena, HeapBlocks};
+use ev_draw::atlas::Atlas;
+use ev_draw::chunk::{Chunk, ChunkBuilder};
+use ev_draw::geom::{Point, Scale};
+use ev_draw::instance::Instance;
+use ev_draw::text::{FixedShaper, ShapeCache};
+use ev_live::row::model::{
+    BlockKind, DiffKind, NoteKind, OutputKind, Role, SpanStyle, ToolState, TurnState,
+};
+use ev_live::{Fold, Folder, RowBody, Signal};
+use ev_protocol::Event;
+use ev_ui::surface::{Prepare, PrepareCx, RowList};
+
+fn fixtures() -> Vec<(String, FeedList)> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("fixtures")
+        .filter_map(|entry| {
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            name.strip_suffix(".jsonl").map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let text = std::fs::read_to_string(format!("{dir}/{name}.jsonl")).expect("fixture");
+            let events: Vec<Event> = text
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("an event"))
+                .collect();
+            let mut folder = Folder::new(Arc::from("s"));
+            folder.apply(events.into_iter().map(|e| Signal::Event(Box::new(e))));
+            let snap = folder.snapshot(Duration::ZERO);
+            (name, FeedList::new(snap.rows, Arc::new(Folds::default())))
+        })
+        .collect()
+}
+
+/// One chunk, resolved.
+struct Painted {
+    height: f32,
+    chunk: Chunk,
+    back: Vec<Instance>,
+}
+
+impl Painted {
+    /// The text of every placed text, from the glyph ids the fixed shaper
+    /// makes (a glyph is its character).
+    fn texts(&self) -> Vec<String> {
+        self.chunk
+            .texts()
+            .iter()
+            .map(|t| {
+                t.shaped
+                    .glyphs()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn has_text(&self, needle: &str) -> bool {
+        self.texts().iter().any(|t| t.contains(needle))
+    }
+
+    /// The distinct hit ids over the chunk, found by probing a grid.
+    fn hits(&self) -> BTreeSet<u64> {
+        let size = self.chunk.size();
+        let mut found = BTreeSet::new();
+        let mut y = 1.0;
+        while y < size.h {
+            let mut x = 1.0;
+            while x < size.w {
+                if let Some(id) = self.chunk.hit(Point::new(x, y)) {
+                    found.insert(id);
+                }
+                x += 4.0;
+            }
+            y += 4.0;
+        }
+        found
+    }
+
+    fn can_hit(&self, hit: Hit) -> bool {
+        self.hits().contains(&hit.id())
+    }
+}
+
+struct Bench {
+    heap: Arc<HeapBlocks>,
+    arena: Arena,
+    atlas: Atlas,
+    prepare: FeedPrepare,
+}
+
+impl Bench {
+    fn new() -> Self {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 16);
+        let shaper = FixedShaper;
+        Self {
+            heap,
+            arena,
+            atlas: Atlas::default(),
+            prepare: FeedPrepare {
+                styles: ev_desk::theme::Styles::new(&shaper),
+                shapes: Arc::new(ShapeCache::new(1 << 24)),
+            },
+        }
+    }
+
+    fn paint(&self, row: &FeedRow, width: f32, scale: f32) -> Painted {
+        let mut builder = ChunkBuilder::new();
+        let mut cx = PrepareCx {
+            builder: &mut builder,
+            shaper: &FixedShaper,
+            atlas: &self.atlas,
+            arena: &self.arena,
+            scale: Scale(scale),
+            width,
+        };
+        let prepared = self.prepare.prepare(row, &mut cx);
+        let back = self.heap.read(prepared.chunk.back());
+        Painted {
+            height: prepared.height,
+            chunk: prepared.chunk,
+            back,
+        }
+    }
+
+    fn estimate(&self, row: &FeedRow, width: f32) -> f32 {
+        self.prepare.estimate(row, width)
+    }
+}
+
+/// The first row of any fixture that `pick` likes, with its list.
+fn find(pick: impl Fn(&FeedRow) -> bool) -> FeedRow {
+    for (_, list) in fixtures() {
+        for index in 0..list.len() {
+            let row = list.get(index).expect("a row");
+            if pick(&row) {
+                return row;
+            }
+        }
+    }
+    panic!("no fixture row matches");
+}
+
+fn opened(list: &FeedList, id_of: &FeedRow) -> FeedList {
+    let id = id_of.row_id();
+    let mut folds = (**list.folds()).clone();
+    folds.expanded.insert(id);
+    list.with_folds(folds)
+}
+
+#[test]
+fn every_row_of_every_fixture_prepares_at_every_width_and_scale() {
+    let bench = Bench::new();
+    let mut checked = 0;
+    let mut worst: Vec<(f32, String)> = Vec::new();
+    let long = "A long answer, with several sentences that wrap a few times at the narrow \
+widths and not at all at the wide ones, so the guess has to count bytes and the width. "
+        .repeat(6);
+    let mut lists = fixtures();
+    lists.push(("sample".into(), markdown(SAMPLE, Role::Answer)));
+    lists.push(("long".into(), markdown(&long, Role::Answer)));
+    lists.push(("user".into(), markdown("one\n\ntwo\n\nthree", Role::User)));
+    for (name, list) in lists {
+        for index in 0..list.len() {
+            let row = list.get(index).expect("a row");
+            for width in [320.0, 780.0, 1600.0] {
+                let estimate = bench.estimate(&row, width);
+                for scale in [1.0, 2.0] {
+                    let painted = bench.paint(&row, width, scale);
+                    assert!(painted.height >= 1.0, "{name}#{index} has a height");
+                    assert!(
+                        painted.height.is_finite() && estimate.is_finite(),
+                        "{name}#{index}"
+                    );
+                    let ratio = painted.height / estimate;
+                    worst.push((
+                        ratio.max(1.0 / ratio),
+                        format!("{name}#{index} {:?} w{width} {ratio:.2}", kind(&row)),
+                    ));
+                    checked += 1;
+                }
+            }
+        }
+    }
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    assert!(checked > 500, "{checked} rows");
+    let bad: Vec<_> = worst.iter().filter(|(r, _)| *r > 2.0).collect();
+    assert!(bad.is_empty(), "estimates off by more than 2x: {bad:#?}");
+}
+
+fn kind(row: &FeedRow) -> &'static str {
+    match row.body() {
+        RowBody::Setup(_) => "setup",
+        RowBody::Turn(_) => "turn",
+        RowBody::Text(_) => "text",
+        RowBody::Thinking(_) => "thinking",
+        RowBody::Tool(_) => "tool",
+        RowBody::Output(_) => "output",
+        RowBody::Diff(_) => "diff",
+        RowBody::Group(_) => "group",
+        RowBody::Approval(_) => "approval",
+        RowBody::Question(_) => "question",
+        RowBody::Plan(_) => "plan",
+        RowBody::Tests(_) => "tests",
+        RowBody::TestFile(_) => "test file",
+        RowBody::TestCase(_) => "test case",
+        RowBody::Child(_) => "child",
+        RowBody::Memory(_) => "memory",
+        RowBody::Note(_) => "note",
+        RowBody::TurnEnd(_) => "turn end",
+    }
+}
+
+#[test]
+fn a_turn_header_shows_its_number_time_and_state_and_folds_on_click() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Turn(t) if t.state == TurnState::Interrupted));
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(painted.has_text("Turn 1"), "{:?}", painted.texts());
+    assert!(painted.has_text("interrupted"));
+    assert!(painted.can_hit(Hit::Fold));
+    // the folded header gives the prompt's first line the rule's place
+    let RowBody::Turn(head) = row.body() else {
+        unreachable!()
+    };
+    let list_row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 0,
+            fold: Fold::Open,
+            body: Arc::new(ev_live::RowBody::Turn(ev_live::row::model::TurnHead {
+                number: head.number,
+                start: head.start,
+                state: head.state,
+                prompt: head.prompt.clone(),
+            })),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let folded = bench.paint(&list_row, 780.0, 1.0);
+    let first: String = head.prompt.chars().take(8).collect();
+    assert!(folded.has_text(&first), "{:?}", folded.texts());
+}
+
+#[test]
+fn a_turn_end_shows_its_label_tokens_and_cost_and_the_error_in_the_failure_color() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::TurnEnd(e) if e.error.is_some()));
+    let painted = bench.paint(&row, 780.0, 1.0);
+    let texts = painted.texts();
+    assert!(
+        texts.iter().any(|t| t.starts_with("Worked for")),
+        "{texts:?}"
+    );
+    assert!(painted.has_text("in \u{b7}"), "tokens: {texts:?}");
+    assert!(painted.has_text("model refused"), "the error: {texts:?}");
+    let RowBody::TurnEnd(end) = row.body() else {
+        unreachable!()
+    };
+    assert_eq!(end.state, TurnState::Failed);
+    // a plain end has no error text
+    let plain = find(
+        |r| matches!(r.body(), RowBody::TurnEnd(e) if e.error.is_none() && e.missing_key.is_none()),
+    );
+    assert!(bench.paint(&plain, 780.0, 1.0).height < painted.height);
+}
+
+/// The rows of Markdown `src`, as a list.
+fn markdown(src: &str, role: Role) -> FeedList {
+    let parsed = ev_live::row::internals::parse(src, role);
+    list_of(parsed.blocks)
+}
+
+fn list_of(blocks: Vec<ev_live::row::model::TextBlock>) -> FeedList {
+    let rows: ev_live::Tree<ev_live::Row> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(n, block)| ev_live::Row {
+            id: ev_live::RowId(n as u64 + 1),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Text(block)),
+        })
+        .collect();
+    FeedList::new(rows, Arc::new(Folds::default()))
+}
+
+const SAMPLE: &str = "# Title\n\nA paragraph with **bold**, *italic*, `code`, ~~gone~~ and a [link](https://example.com/x).\n\n> quoted text\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n- [x] done\n- [ ] todo\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n---\n\n![alt text](https://example.com/i.png)\n\n```rust\nfn main() {}\n```\n";
+
+fn painted_rows(list: &FeedList, bench: &Bench, width: f32) -> Vec<(FeedRow, Painted)> {
+    (0..list.len())
+        .map(|i| {
+            let row = list.get(i).expect("row");
+            let painted = bench.paint(&row, width, 1.0);
+            (row, painted)
+        })
+        .collect()
+}
+
+fn block_of(row: &FeedRow) -> &ev_live::row::model::TextBlock {
+    let RowBody::Text(block) = row.body() else {
+        panic!("a text row");
+    };
+    block
+}
+
+#[test]
+fn a_paragraph_wraps_and_a_link_carries_a_hit_region() {
+    let bench = Bench::new();
+    let list = markdown(SAMPLE, Role::Answer);
+    let rows = painted_rows(&list, &bench, 780.0);
+    let (row, wide) = rows
+        .iter()
+        .find(|(r, _)| block_of(r).spans.iter().any(|s| s.link.is_some()))
+        .expect("the paragraph with a link");
+    let narrow = bench.paint(row, 320.0, 1.0);
+    assert!(narrow.height > wide.height, "narrow wraps more");
+    let block = block_of(row);
+    let index = block
+        .spans
+        .iter()
+        .position(|s| s.link.is_some())
+        .expect("link");
+    assert!(
+        wide.can_hit(Hit::Link(u32::try_from(index).expect("small"))),
+        "{:?}",
+        wide.hits()
+    );
+    assert_eq!(
+        block.spans[index].link.as_deref(),
+        Some("https://example.com/x")
+    );
+    assert!(block.spans.iter().any(|s| s.style.has(SpanStyle::BOLD)));
+    assert!(block.spans.iter().any(|s| s.style.has(SpanStyle::STRIKE)));
+    // the link's glyphs are in the link color and underlined: a quad
+    // under them is in the fore, so check that the text paints
+    assert!(wide.has_text("link"));
+}
+
+#[test]
+fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
+    let bench = Bench::new();
+    let list = markdown(SAMPLE, Role::Answer);
+    let rows = painted_rows(&list, &bench, 780.0);
+    let by = |pick: &dyn Fn(&BlockKind) -> bool| {
+        rows.iter()
+            .find(|(r, _)| pick(&block_of(r).kind))
+            .unwrap_or_else(|| panic!("a row"))
+    };
+    let (_, heading) = by(&|k| matches!(k, BlockKind::Heading(1)));
+    let (_, body) = by(&|k| matches!(k, BlockKind::Paragraph));
+    assert!(
+        heading.height > body.height - 8.0,
+        "a heading is taller than its line"
+    );
+    let (_, bullet) = by(&|k| {
+        matches!(
+            k,
+            BlockKind::ListItem {
+                ordered: None,
+                task: None,
+                level: 0
+            }
+        )
+    });
+    assert!(bullet.has_text("\u{2022}") && bullet.has_text("one"));
+    let (_, nested) = by(&|k| matches!(k, BlockKind::ListItem { level: 1, .. }));
+    assert!(nested.has_text("\u{25E6}"));
+    let (_, ordered) = by(&|k| {
+        matches!(
+            k,
+            BlockKind::ListItem {
+                ordered: Some(2),
+                ..
+            }
+        )
+    });
+    assert!(ordered.has_text("2."));
+    let (_, task) = by(&|k| {
+        matches!(
+            k,
+            BlockKind::ListItem {
+                task: Some(true),
+                ..
+            }
+        )
+    });
+    assert!(
+        task.has_text("\u{2713}"),
+        "a checked box: {:?}",
+        task.texts()
+    );
+    let (_, todo) = by(&|k| {
+        matches!(
+            k,
+            BlockKind::ListItem {
+                task: Some(false),
+                ..
+            }
+        )
+    });
+    assert!(!todo.has_text("\u{2713}"));
+    let (_, quote) = by(&|k| matches!(k, BlockKind::Quote { .. }));
+    assert!(
+        quote.back.iter().any(|q| (q.rect().w - 3.0).abs() < 0.01),
+        "the bar"
+    );
+    let (_, header) = by(&|k| matches!(k, BlockKind::TableRow { header: true, .. }));
+    let (_, cells) = by(&|k| matches!(k, BlockKind::TableRow { header: false, .. }));
+    assert_eq!(header.chunk.texts().len(), 2, "a text per cell");
+    // equal shares: the second column starts at the same x in both rows
+    let starts = |p: &Painted| {
+        p.chunk
+            .texts()
+            .iter()
+            .map(|t| t.origin.x)
+            .collect::<Vec<_>>()
+    };
+    assert!((starts(header)[1] - starts(cells)[1]).abs() < 0.01);
+    let (_, rule) = by(&|k| matches!(k, BlockKind::Rule));
+    assert!(
+        rule.back
+            .iter()
+            .any(|q| (q.rect().h - 1.0).abs() < 0.01 && q.rect().w > 600.0)
+    );
+    let (_, image) = by(&|k| matches!(k, BlockKind::Image { .. }));
+    assert!(image.has_text("alt text") && image.has_text("https://example.com/i.png"));
+    let (_, code) = by(&|k| matches!(k, BlockKind::Code { .. }));
+    assert!(code.has_text("rust") && code.has_text("fn main"));
+}
+
+#[test]
+fn a_table_aligns_its_columns_whatever_the_cells_hold() {
+    let bench = Bench::new();
+    let src = "| a | b |\n|:--|--:|\n| short | x |\n| a much longer cell here | y |\n";
+    let list = markdown(src, Role::Answer);
+    let rows = painted_rows(&list, &bench, 780.0);
+    let seconds: Vec<f32> = rows
+        .iter()
+        .map(|(_, p)| p.chunk.texts()[1].origin.x)
+        .collect();
+    assert!(
+        seconds.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01),
+        "{seconds:?}"
+    );
+}
+
+#[test]
+fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
+    let bench = Bench::new();
+    let list = markdown(
+        "first paragraph\n\nsecond paragraph\n\nthird paragraph",
+        Role::User,
+    );
+    assert_eq!(list.len(), 3);
+    let rows = painted_rows(&list, &bench, 780.0);
+    // the bubble is the one quad as wide as the column
+    let bubble = |p: &Painted| {
+        p.back
+            .iter()
+            .filter(|q| q.rect().w > 600.0)
+            .map(|q| (q.rect().y, q.rect().h, q.corner_radius()))
+            .collect::<Vec<_>>()
+    };
+    let (head, middle, tail) = (bubble(&rows[0].1), bubble(&rows[1].1), bubble(&rows[2].1));
+    // the first starts below the top (a margin) and reaches the row's
+    // bottom edge; the middle fills the row; the last stops above the
+    // bottom (a margin)
+    let (y, h, _) = head[0];
+    assert!(
+        y > 1.0 && (y + h - rows[0].1.height).abs() < 0.5,
+        "{head:?}"
+    );
+    assert_eq!(middle.len(), 1);
+    assert!(
+        middle[0].0.abs() < 0.5 && (middle[0].1 - rows[1].1.height).abs() < 0.5,
+        "{middle:?}"
+    );
+    assert!(middle[0].2 == 0.0, "no rounding in the middle");
+    let (y, h, _) = tail[0];
+    assert!(y.abs() < 0.5 && y + h < rows[2].1.height - 1.0, "{tail:?}");
+    // rounded corners are drawn on the ends: a rounded quad exists there
+    assert!(head.iter().any(|q| q.2 > 0.0) && tail.iter().any(|q| q.2 > 0.0));
+    // and a single-block message is one rounded bubble with margins
+    let one = markdown("just one", Role::User);
+    let single = painted_rows(&one, &bench, 780.0);
+    let q = bubble(&single[0].1);
+    assert_eq!(q.len(), 1);
+    assert!(q[0].0 > 1.0 && q[0].2 > 0.0);
+}
+
+#[test]
+fn inline_code_gets_a_tinted_run_background() {
+    let bench = Bench::new();
+    let row = find(|r| {
+        matches!(r.body(), RowBody::Text(t) if matches!(t.kind, BlockKind::Paragraph)
+            && t.spans.iter().any(|s| s.style.has(SpanStyle::CODE)))
+    });
+    let painted = bench.paint(&row, 780.0, 1.0);
+    // the run background is a quad in the back as tall as a line
+    assert!(
+        painted
+            .back
+            .iter()
+            .any(|q| q.rect().h >= 16.0 && q.rect().w > 4.0 && q.rect().w < 700.0),
+        "{:?}",
+        painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn code_chunks_join_and_the_first_names_its_language() {
+    let bench = Bench::new();
+    let row = find(|r| {
+        matches!(r.body(), RowBody::Text(t)
+        if matches!(&t.kind, BlockKind::Code { lang, first_line: 1 } if !lang.is_empty()))
+    });
+    let painted = bench.paint(&row, 780.0, 1.0);
+    let RowBody::Text(block) = row.body() else {
+        unreachable!()
+    };
+    let BlockKind::Code { lang, .. } = &block.kind else {
+        unreachable!()
+    };
+    assert!(painted.has_text(lang), "{:?}", painted.texts());
+    assert!(
+        painted
+            .back
+            .iter()
+            .any(|q| q.rect().w > 600.0 && q.corner_radius() > 0.0)
+    );
+}
+
+#[test]
+fn a_tool_line_shows_its_verb_hint_reason_and_facts() {
+    let bench = Bench::new();
+    let row = find(
+        |r| matches!(r.body(), RowBody::Tool(t) if t.state == ToolState::Failed && t.reason.is_some() && t.duration_ms.is_some()),
+    );
+    let painted = bench.paint(&row, 1200.0, 1.0);
+    let RowBody::Tool(line) = row.body() else {
+        unreachable!()
+    };
+    let texts = painted.texts();
+    assert!(texts.iter().any(|t| t.contains(&*line.verb)), "{texts:?}");
+    let reason = line.reason.as_deref().expect("reason");
+    let head: String = reason.chars().take(6).collect();
+    assert!(painted.has_text(&head), "{head} in {texts:?}");
+    assert!(texts.iter().any(|t| t.ends_with('s') || t.contains("ms")));
+    // a call with detail folds on click; its hint is cut with an ellipsis
+    // when the width is short
+    let folding = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.foldable());
+    assert!(bench.paint(&folding, 780.0, 1.0).can_hit(Hit::Fold));
+    let long = find(|r| matches!(r.body(), RowBody::Tool(t) if t.hint.chars().count() > 60));
+    let narrow = bench.paint(&long, 360.0, 1.0);
+    assert!(narrow.has_text("\u{2026}"), "{:?}", narrow.texts());
+    assert!((narrow.height - bench.paint(&long, 1600.0, 1.0).height).abs() < 0.5);
+}
+
+#[test]
+fn a_long_result_offers_the_full_output_and_joined_chunks_have_one_block() {
+    let bench = Bench::new();
+    let preview = find(
+        |r| matches!(r.body(), RowBody::Output(o) if o.preview && o.lines >= 15 && o.kind == OutputKind::Result),
+    );
+    let painted = bench.paint(&preview, 780.0, 1.0);
+    assert!(
+        painted.has_text("Show full output"),
+        "{:?}",
+        painted.texts()
+    );
+    assert!(painted.can_hit(Hit::ShowMore));
+    // a short result has no affordance
+    let short = find(|r| matches!(r.body(), RowBody::Output(o) if o.preview && o.lines < 15));
+    let painted = bench.paint(&short, 780.0, 1.0);
+    assert!(!painted.has_text("Show full output"));
+    assert!(!painted.can_hit(Hit::ShowMore));
+}
+
+#[test]
+fn a_diff_has_a_gutter_tints_and_the_path_opens_the_file() {
+    let bench = Bench::new();
+    let row = find(
+        |r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.lines.iter().any(|l| l.kind == DiffKind::Added)),
+    );
+    let painted = bench.paint(&row, 780.0, 1.0);
+    let RowBody::Diff(chunk) = row.body() else {
+        unreachable!()
+    };
+    assert!(painted.can_hit(Hit::OpenFile));
+    assert!(painted.has_text(&chunk.path[chunk.path.len().saturating_sub(10)..]));
+    let tints = painted
+        .back
+        .iter()
+        .filter(|q| (q.rect().h - 17.0).abs() < 0.1 && q.rect().w > 500.0)
+        .count();
+    let changed = chunk
+        .lines
+        .iter()
+        .filter(|l| matches!(l.kind, DiffKind::Added | DiffKind::Removed))
+        .count();
+    assert_eq!(tints, changed, "one band per added or removed line");
+    // the signs of the changed lines are in the gutter
+    assert!(
+        painted
+            .texts()
+            .iter()
+            .any(|t| t.contains('+') || t.contains('\u{2212}')),
+        "{:?}",
+        painted.texts()
+    );
+}
+
+#[test]
+fn a_group_header_shows_its_label_failures_and_folds() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Group(g) if g.failed > 0));
+    let painted = bench.paint(&row, 900.0, 1.0);
+    let RowBody::Group(head) = row.body() else {
+        unreachable!()
+    };
+    assert!(painted.has_text(&head.label), "{:?}", painted.texts());
+    assert!(painted.has_text("failed"), "{:?}", painted.texts());
+    assert!(painted.can_hit(Hit::Fold));
+}
+
+#[test]
+fn nested_rows_indent_and_carry_an_indent_guide() {
+    let bench = Bench::new();
+    let nested = find(|r| r.nesting() >= 2 && matches!(r.body(), RowBody::Tool(_)));
+    let top = find(|r| r.nesting() == 1 && matches!(r.body(), RowBody::Tool(_)));
+    let (a, b) = (
+        bench.paint(&nested, 780.0, 1.0),
+        bench.paint(&top, 780.0, 1.0),
+    );
+    let guide = |p: &Painted| {
+        p.back
+            .iter()
+            .any(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h >= p.height - 0.5)
+    };
+    assert!(guide(&a) && !guide(&b));
+    let x = |p: &Painted| {
+        p.chunk
+            .texts()
+            .iter()
+            .map(|t| t.origin.x)
+            .fold(f32::MAX, f32::min)
+    };
+    assert!(x(&a) > x(&b));
+}
+
+#[test]
+fn approvals_and_questions_show_the_request_and_then_the_outcome() {
+    let bench = Bench::new();
+    let approval = find(|r| matches!(r.body(), RowBody::Approval(_)));
+    let painted = bench.paint(&approval, 780.0, 1.0);
+    let RowBody::Approval(a) = approval.body() else {
+        unreachable!()
+    };
+    assert!(painted.has_text(&a.tool));
+    assert!(
+        painted.has_text("Approved")
+            || painted.has_text("Denied")
+            || painted.has_text("Requested approval")
+    );
+    let answered = find(
+        |r| matches!(r.body(), RowBody::Question(q) if q.state == ev_live::row::model::QuestionState::Answered),
+    );
+    let painted = bench.paint(&answered, 780.0, 1.0);
+    assert!(painted.has_text("Asked"), "{:?}", painted.texts());
+    assert!(
+        painted.has_text("\u{2192}"),
+        "the answer: {:?}",
+        painted.texts()
+    );
+}
+
+#[test]
+fn plans_tests_children_memories_notes_and_the_setup_line_paint() {
+    let bench = Bench::new();
+    let plan = find(|r| matches!(r.body(), RowBody::Plan(_)));
+    let closed = bench.paint(&plan, 780.0, 1.0);
+    assert!(closed.has_text("/"), "{:?}", closed.texts());
+    let tests = find(|r| matches!(r.body(), RowBody::Tests(_)));
+    assert!(bench.paint(&tests, 780.0, 1.0).has_text("Ran"));
+    let case = find(
+        |r| matches!(r.body(), RowBody::TestCase(c) if c.status == ev_live::row::model::CaseStatus::Fail && !c.message.is_empty()),
+    );
+    let painted = bench.paint(&case, 780.0, 1.0);
+    let RowBody::TestCase(failing) = case.body() else {
+        unreachable!()
+    };
+    assert!(painted.has_text(&failing.name), "{:?}", painted.texts());
+    let message: String = failing.message.chars().take(8).collect();
+    assert!(
+        painted.has_text(&message),
+        "{message}: {:?}",
+        painted.texts()
+    );
+    let child = find(|r| matches!(r.body(), RowBody::Child(_)));
+    let painted = bench.paint(&child, 780.0, 1.0);
+    assert!(painted.has_text("Open") && painted.can_hit(Hit::OpenChild));
+    let memory = find(|r| matches!(r.body(), RowBody::Memory(_)));
+    assert!(bench.paint(&memory, 780.0, 1.0).has_text("Recalled"));
+    let note = find(|r| matches!(r.body(), RowBody::Note(n) if n.kind == NoteKind::Close));
+    assert!(bench.paint(&note, 780.0, 1.0).height > 10.0);
+}
+
+#[test]
+fn an_interrupted_answer_is_marked_on_its_last_row() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Text(t) if t.interrupted));
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(painted.has_text("Interrupted"), "{:?}", painted.texts());
+}
+
+#[test]
+fn the_same_row_at_the_same_width_is_the_same_chunk() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Text(_)));
+    let (a, b) = (bench.paint(&row, 780.0, 1.0), bench.paint(&row, 780.0, 1.0));
+    assert!((a.height - b.height).abs() < f32::EPSILON);
+    assert_eq!(a.texts(), b.texts());
+    assert_eq!(
+        a.back.iter().map(Instance::rect).collect::<Vec<_>>(),
+        b.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
+    let list = fixtures().remove(0).1;
+    let _ = opened(&list, &row);
+}

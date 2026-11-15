@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 
+use ev_live::row::model::{BlockKind, Role};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
@@ -73,12 +74,48 @@ impl Folds {
     }
 }
 
-/// A row as the surface and its painter see it.
+/// What the row after a row is, as far as the row's painter cares.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Next {
+    #[default]
+    Other,
+    /// A block of the same user message.
+    User,
+    /// A later chunk of a code block.
+    CodeMore,
+    /// A later chunk of a tool result.
+    OutputMore,
+    /// A later chunk of a diff.
+    DiffMore,
+}
+
+impl Next {
+    fn of(body: &RowBody) -> Self {
+        match body {
+            RowBody::Text(t) if t.role == Role::User => Self::User,
+            RowBody::Text(t) if matches!(t.kind, BlockKind::Code { first_line, .. } if first_line > 1) => {
+                Self::CodeMore
+            }
+            RowBody::Output(o) if o.more => Self::OutputMore,
+            RowBody::Diff(d) if d.more => Self::DiffMore,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// A row as the surface and its painter see it. The painter reads the
+/// row and these facts about its neighbors, so rows that join (the
+/// blocks of a user's bubble, the chunks of a code block) draw their
+/// edges without the surface knowing; `FeedList` widens the regions it
+/// hands the surface by one row on each side so a neighbor that changed
+/// prepares again.
 #[derive(Clone)]
 pub struct FeedRow {
     row: LiveRow,
     open: bool,
-    more_after: bool,
+    default: Fold,
+    prev_user: bool,
+    next: Next,
 }
 
 impl FeedRow {
@@ -102,17 +139,36 @@ impl FeedRow {
         self.open
     }
 
-    /// Chunks of the same result follow this one (a diff's first chunk).
-    pub fn more_after(&self) -> bool {
-        self.more_after
+    /// What the row folds to by default; `Fold::None` for a row that does
+    /// not fold.
+    pub fn default_fold(&self) -> Fold {
+        self.default
+    }
+
+    /// The row can fold.
+    pub fn foldable(&self) -> bool {
+        self.default != Fold::None
+    }
+
+    /// The row before this one is a block of a user message.
+    pub fn prev_user(&self) -> bool {
+        self.prev_user
+    }
+
+    /// What follows the row.
+    pub fn next(&self) -> Next {
+        self.next
     }
 
     /// A row built outside a list, for painters' tests.
-    pub fn standalone(row: LiveRow, open: bool, more_after: bool) -> Self {
+    pub fn standalone(row: LiveRow, open: bool, prev_user: bool, next: Next) -> Self {
+        let default = default_fold(&row.body, row.fold, next == Next::DiffMore);
         Self {
             row,
             open,
-            more_after,
+            default,
+            prev_user,
+            next,
         }
     }
 }
@@ -149,7 +205,10 @@ impl Row for FeedRow {
         // the data plane raises `rev` whenever a body changes; the fold
         // state and the chunks ahead are more bits of what the painter
         // draws
-        self.row.rev.wrapping_mul(4) | u32::from(self.open) | (u32::from(self.more_after) << 1)
+        self.row.rev.wrapping_mul(32)
+            | u32::from(self.open)
+            | (u32::from(self.prev_user) << 1)
+            | ((self.next as u32) << 2)
     }
 
     fn depth(&self) -> u8 {
@@ -200,21 +259,33 @@ impl FeedList {
         }
     }
 
-    /// Whether the row after `index` is a later chunk of the diff at
-    /// `index`.
-    fn chunks_follow(&self, index: usize, body: &RowBody) -> bool {
-        matches!(body, RowBody::Diff(d) if !d.more)
-            && self
-                .rows
-                .get(index + 1)
-                .is_some_and(|next| matches!(&*next.body, RowBody::Diff(d) if d.more))
+    /// The row at `index` with what its painter reads of the rows beside
+    /// it.
+    fn feed_row(&self, index: usize) -> Option<FeedRow> {
+        let mut around = self
+            .rows
+            .range(index.saturating_sub(1)..index.saturating_add(2));
+        let first = around.next()?;
+        let (prev, row) = if index == 0 {
+            (None, first)
+        } else {
+            (Some(first), around.next()?)
+        };
+        let next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
+        let default = default_fold(&row.body, row.fold, next == Next::DiffMore);
+        Some(FeedRow {
+            open: self.folds.is_open(row.id.0, default),
+            default,
+            prev_user: prev.is_some_and(|p| Next::of(&p.body) == Next::User),
+            next,
+            row: row.clone(),
+        })
     }
 
     /// The default fold of the row at `index`.
     pub fn default_at(&self, index: usize) -> Option<(u64, Fold)> {
-        let row = self.rows.get(index)?;
-        let after = self.chunks_follow(index, &row.body);
-        Some((row.id.0, default_fold(&row.body, row.fold, after)))
+        let row = self.feed_row(index)?;
+        Some((row.row_id(), row.default))
     }
 
     /// Whether the row is open under the reader's folds.
@@ -237,27 +308,34 @@ impl RowList for FeedList {
     }
 
     fn get(&self, index: usize) -> Option<FeedRow> {
-        let row = self.rows.get(index)?;
-        let more_after = self.chunks_follow(index, &row.body);
-        let default = default_fold(&row.body, row.fold, more_after);
-        Some(FeedRow {
-            open: self.folds.is_open(row.id.0, default),
-            more_after,
-            row: row.clone(),
-        })
+        self.feed_row(index)
     }
 }
 
-/// The regions of `live` as changes for `Surface::set_rows`, in `out`.
+/// The regions of `live` as changes for `Surface::set_rows`, in `out`,
+/// each widened by the row before and the row after it when those exist
+/// in both lists: a row's painter reads its neighbors (see [`FeedRow`]).
 /// The regions come from `SessionSnap::changes_since`: the publisher's
 /// own list when the reader saw the generation before, else a diff, so
-/// this thread walks no tree for what the publisher knows.
-pub fn convert(live: &[LiveChange], out: &mut Vec<Change>) {
+/// this thread walks no tree for what the publisher knows. A region the
+/// widening makes touch the one before it is merged with it.
+pub fn convert(live: &[LiveChange], (old_len, new_len): (usize, usize), out: &mut Vec<Change>) {
     out.clear();
-    out.extend(live.iter().map(|c| Change {
-        old: c.old.clone(),
-        new: c.new.clone(),
-    }));
+    for c in live {
+        let before = usize::from(c.old.start > 0 && c.new.start > 0);
+        let after = usize::from(c.old.end < old_len && c.new.end < new_len);
+        let next = Change {
+            old: c.old.start - before..c.old.end + after,
+            new: c.new.start - before..c.new.end + after,
+        };
+        match out.last_mut() {
+            Some(last) if last.new.end >= next.new.start && last.old.end >= next.old.start => {
+                last.old.end = next.old.end.max(last.old.end);
+                last.new.end = next.new.end.max(last.new.end);
+            }
+            _ => out.push(next),
+        }
+    }
 }
 
 /// The change that says one row, at `index`, differs: a fold toggled.
