@@ -210,3 +210,41 @@ fn a_file_through_the_recorder_reads_back() {
     recorder.flush().unwrap();
     assert_eq!(WorkbenchFile::load(&path), Loaded::Ready(Box::new(file)));
 }
+
+#[test]
+fn open_file_tabs_round_trip_with_no_text_and_unknown_fields_survive() {
+    let mut value = old_file();
+    value["content"]["state"]["files"] = json!([
+        {"session": ["mac","a"], "root": "/work", "path": "src/a.rs", "line": 12,
+         "shown": true, "pinned": 1},
+        {"session": ["mac","a"], "root": "", "path": "/tmp/x.txt"},
+        {"nothing": "of ours"}
+    ]);
+    let file = parse(&value);
+    let files = &file.content.state.files;
+    assert_eq!(files.len(), 2, "an entry of another shape is skipped");
+    assert_eq!(
+        (files[0].path.as_str(), files[0].line, files[0].shown),
+        ("src/a.rs", 12, true)
+    );
+    assert_eq!((files[1].line, files[1].shown), (0, false));
+    let written = serde_json::to_value(&file).unwrap();
+    let out = &written["content"]["state"]["files"];
+    assert_eq!(out[0], value["content"]["state"]["files"][0]);
+    assert_eq!(
+        out[1],
+        json!({"session": ["mac","a"], "root": "", "path": "/tmp/x.txt"}),
+        "line and shown are written only when set"
+    );
+    // the rest of the file is as the old viewer wrote it
+    assert_eq!(
+        written["content"]["state"]["workbench"],
+        value["content"]["state"]["workbench"]
+    );
+}
+
+#[test]
+fn a_file_without_open_files_writes_none() {
+    let written = serde_json::to_value(parse(&old_file())).unwrap();
+    assert!(written["content"]["state"].get("files").is_none());
+}

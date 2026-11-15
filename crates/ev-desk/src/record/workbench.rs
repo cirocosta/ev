@@ -31,6 +31,13 @@
 //! - `sessions` is this viewer's: folds and the scroll anchor keyed by row
 //!   id (`u64`, stable across replays), under `"v":2`. A missing `sessions`
 //!   or another `v` reads as empty and is preserved until the first change.
+//! - `files` is this viewer's too: the open file tabs, each
+//!   `{"session":["mac","0123"],"root":"/work","path":"src/a.rs","line":12,
+//!   "shown":true}` (`line` and `shown` only when set). It holds no text:
+//!   a draft that was never saved is not kept, and the file is read again
+//!   when its tab is first shown. A missing `files` reads as none, an
+//!   entry that is not this shape is skipped, and the old viewer, which
+//!   does not know the field, reads the rest as before.
 //! - A file larger than [`LIMIT`] is not written.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,6 +250,42 @@ impl<'de> Deserialize<'de> for Sessions {
     }
 }
 
+/// An open file tab: which file, from which session, and where it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenFile {
+    /// The session the file was opened from: its server answers.
+    pub session: SessionKey,
+    /// The workspace the path is relative to (empty for an absolute path),
+    /// which names the file together with the path.
+    pub root: String,
+    /// The path as the tab keeps it.
+    pub path: String,
+    /// The line the cursor was on, from 1; 0 when it was never moved.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub line: u32,
+    /// Whether the file was on screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Reads the entries that are this shape and leaves the rest, so that a
+/// field another version shaped differently does not make the whole file
+/// unusable.
+fn open_files<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<OpenFile>, D::Error> {
+    let values = Vec::<Value>::deserialize(input)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
+}
+
 /// What the viewer keeps of its window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -255,6 +298,13 @@ pub struct State {
     /// Folds and scroll anchors by row id.
     #[serde(default)]
     pub sessions: Sessions,
+    /// The open file tabs, left to right.
+    #[serde(
+        default,
+        deserialize_with = "open_files",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub files: Vec<OpenFile>,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -270,6 +320,7 @@ impl Default for State {
             workbench: Workbench::default(),
             surfaces: empty_array(),
             sessions: Sessions::default(),
+            files: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

@@ -123,3 +123,19 @@ fn the_old_viewer_reads_a_workbench_written_here() {
     assert_eq!(old.version, 1);
     assert_eq!(old.content.state.surfaces.len(), 0);
 }
+
+#[test]
+fn the_old_viewer_reads_a_workbench_with_open_files() {
+    let mut file = WorkbenchFile::default();
+    file.content.state.files.push(super::workbench::OpenFile {
+        session: SessionKey("m".into(), "a".into()),
+        root: "/w".into(),
+        path: "src/a.rs".into(),
+        line: 3,
+        shown: true,
+        extra: BTreeMap::new(),
+    });
+    let old: OldRecord = serde_json::from_slice(&file.encode().unwrap()).unwrap();
+    assert_eq!(old.version, 1);
+    assert_eq!(old.content.state.surfaces.len(), 0);
+}
