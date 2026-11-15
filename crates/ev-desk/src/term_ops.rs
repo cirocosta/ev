@@ -42,7 +42,7 @@ impl Desk {
         };
         // a terminal that cannot take input is not the one to show
         let live = self
-            .terms
+            .terms()
             .of(&owner)
             .find(|tab| tab.snapshot().status.is_live())
             .map(|tab| tab.serial);
@@ -65,8 +65,8 @@ impl Desk {
             return;
         }
         let serial = self
-            .terms
-            .open(self.wiring.hub(), &self.cx, owner, None, self.dark);
+            .views
+            .open_term(self.wiring.hub(), &self.cx, owner, None, self.dark);
         self.show_terminal(serial);
         self.terminals_changed();
     }
@@ -74,7 +74,7 @@ impl Desk {
     /// Shows the terminal tab `serial` over its session and gives it the
     /// keyboard.
     pub fn show_terminal(&mut self, serial: u64) {
-        let Some(session) = self.terms.get(serial).map(|tab| tab.session.clone()) else {
+        let Some(session) = self.views.term(serial).map(|tab| tab.session.clone()) else {
             return;
         };
         // its session is the tab under it; the bookkeeping of a changed
@@ -85,8 +85,7 @@ impl Desk {
         self.settings_open = false;
         self.start = None;
         // one page covers the session: a terminal replaces a file
-        self.file_tabs.shown = None;
-        self.terms.show(serial);
+        self.views.show_term(serial);
         // the focus is saved with the tabs, also when the session was
         // already the one on screen
         self.terminals_changed();
@@ -98,7 +97,7 @@ impl Desk {
     /// ends in the background.
     pub fn close_terminal(&mut self, serial: u64) {
         // a refused close leaves the tab, with the reason on its line
-        let _ = self.terms.close(serial);
+        let _ = self.views.close_term(serial);
         self.leave_closed_terminal();
         self.terminals_changed();
         self.sync_watches();
@@ -109,7 +108,7 @@ impl Desk {
     /// the first tab of the column (its workbench removed the terminal
     /// and took the column's first tab) with the keyboard in its box.
     fn leave_closed_terminal(&mut self) {
-        if self.terms.take_left_shown() && !self.tabs.is_empty() {
+        if self.views.take_left_shown() && !self.tabs.is_empty() {
             self.activate_tab(0);
             self.focus_composer();
         }
@@ -123,15 +122,15 @@ impl Desk {
             return;
         };
         let serial = self
-            .terms
-            .open(self.wiring.hub(), &self.cx, &owner, Some(id), self.dark);
+            .views
+            .open_term(self.wiring.hub(), &self.cx, &owner, Some(id), self.dark);
         self.show_terminal(serial);
         self.terminals_changed();
     }
 
     /// Types `text` into the terminal on screen, as the grid does.
     pub fn terminal_text(&mut self, text: &str) {
-        if let Some(tab) = self.terms.shown_tab() {
+        if let Some(tab) = self.views.shown_term() {
             let _ = tab.send_text(text);
         }
     }
@@ -143,10 +142,13 @@ impl Desk {
         let kept = self.restored.terminals.clone();
         let mut serials = Vec::with_capacity(kept.len());
         for (owner, id) in &kept {
-            serials.push(
-                self.terms
-                    .open(self.wiring.hub(), &self.cx, owner, Some(id), self.dark),
-            );
+            serials.push(self.views.open_term(
+                self.wiring.hub(),
+                &self.cx,
+                owner,
+                Some(id),
+                self.dark,
+            ));
         }
         let shown = self.restored.terminal_active.and_then(|at| serials.get(at));
         // a launch into Settings (or onto a page) is not undone by the
@@ -171,18 +173,18 @@ impl Desk {
         // the server closes a session's terminals when it is archived: its
         // tabs go, and no close is sent for what is already gone
         let closed: Vec<SessionKey> = self
-            .terms
-            .sessions()
+            .views
+            .term_sessions()
             .filter(|key| self.session_closed(key))
             .cloned()
             .collect();
         let archived =
-            !closed.is_empty() && self.terms.retain_sessions(|key| !closed.contains(key));
+            !closed.is_empty() && self.views.retain_term_sessions(|key| !closed.contains(key));
         if archived {
             self.sync_watches();
             self.terminals_changed();
         }
-        let changed = self.terms.sync();
+        let changed = self.views.sync_terms();
         for (id, why) in changed.uncertain {
             self.notify(format!(
                 "Terminal close uncertain: {id}: {why}; the tab was restored in the background. Close it again to retry."
@@ -192,14 +194,14 @@ impl Desk {
         if changed.ids {
             self.terminals_changed();
         }
-        self.terms.sync_watches();
+        self.views.sync_term_watches();
     }
 
     /// Declares the page of the terminal on screen.
     pub(crate) fn term_page(&mut self, ui: &mut Ui) {
-        let page = self.terms.declare(ui, &self.styles);
+        let page = self.views.declare_term(ui, &self.styles);
         if page.reconnect {
-            self.terms.reconnect();
+            self.views.reconnect_term();
             self.again = true;
         }
     }

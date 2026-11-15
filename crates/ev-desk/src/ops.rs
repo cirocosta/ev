@@ -237,8 +237,7 @@ impl Desk {
         self.again = true;
         // a session tab is on screen from here on, unless the caller shows a file
         // or a terminal
-        self.file_tabs.shown = None;
-        self.terms.shown = None;
+        self.views.shown = None;
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
@@ -258,7 +257,7 @@ impl Desk {
             tab.data
                 .set_watched(shown == Some(at) || tab.data.untitled());
         }
-        self.terms.sync_watches();
+        self.views.sync_term_watches();
     }
 
     /// The tab whose feed is on screen: the active one, unless the
@@ -268,7 +267,7 @@ impl Desk {
         // not watched, synced or woken for until it shows again
         self.tabs
             .active()
-            .filter(|_| !self.settings_open && self.terms.shown.is_none())
+            .filter(|_| !self.settings_open && !self.views.term_shown())
     }
 
     /// Runs what a key or a menu item asks for.
@@ -277,9 +276,9 @@ impl Desk {
             Action::Quit => self.quit(),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => {
-                if let Some(serial) = self.file_tabs.shown {
+                if let Some(serial) = self.views.shown_file().map(|t| t.serial) {
                     self.close_file(serial);
-                } else if let Some(serial) = self.terms.shown {
+                } else if let Some(serial) = self.views.shown_term().map(|t| t.serial) {
                     self.close_terminal(serial);
                 } else if !self.covered() && self.close_draft() {
                     // Cmd-W closes the draft editor first, as the old viewer's did
@@ -317,7 +316,7 @@ impl Desk {
             // only a Markdown file has a preview, and no file tab exists
             Action::ToggleFilePreview => {}
             Action::FocusComposer => {
-                if !self.covered() {
+                if self.conversation_shown() {
                     self.focus_composer();
                 }
             }
@@ -537,7 +536,7 @@ impl Desk {
     /// the first such file and says why. A quit and the window's close
     /// button ask the same question.
     pub(crate) fn quit_blocked(&mut self) -> bool {
-        if let Some(serial) = self.file_tabs.first_blocking() {
+        if let Some(serial) = self.views.first_blocking_file() {
             self.show_file(serial);
             self.notify(QUIT_BLOCKED.to_owned());
             return true;

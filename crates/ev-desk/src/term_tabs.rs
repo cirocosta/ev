@@ -2,10 +2,9 @@
 //!
 //! A terminal tab is not a session tab: it has no follow, no feed and no
 //! composer, so a frame that shows a session pays nothing for it. The
-//! session tabs stay in [`Tabs`](crate::tabs::Tabs); the terminal tabs
-//! are listed after them in the strip, and at most one of all of them is
-//! on screen: [`TermTabs::shown`], a terminal's serial, or none when a
-//! session tab is.
+//! session tabs stay in [`Tabs`](crate::tabs::Tabs); a terminal is a
+//! [`View`](crate::views::View) of its session, and at most one view is
+//! on screen: [`Views::shown`].
 //!
 //! Each tab holds the data plane's [`TerminalHandle`], the last snapshot
 //! it took from the handle's slot, and a [`GridView`] that draws it. The
@@ -20,7 +19,7 @@
 //! `CloseUncertain`, which puts the tab back in the strip, not shown,
 //! with its terminal id, so closing again retries the same terminal.
 //! While a close is in flight the id is still on the saved list
-//! ([`TermTabs::ids`]).
+//! ([`Views::term_ids`]).
 
 use std::sync::Arc;
 
@@ -35,6 +34,7 @@ use ev_ui::{Align, Context, Edges, Id, PaintCx, Sizing, Style, Ui};
 use crate::chrome::controls::text_button;
 use crate::term_lines::{TermLines, grid_colors};
 use crate::theme::{MONO_FAMILY, Styles, slots};
+use crate::views::{Body, View, Views};
 
 /// The words of a shell that died on a signal.
 const SIGNAL: &str = "exited on a signal";
@@ -170,99 +170,27 @@ pub struct Changed {
     pub ids: bool,
 }
 
-/// The open terminals and which one shows.
-#[derive(Default)]
-pub struct TermTabs {
-    list: Vec<TermTab>,
-    serial: u64,
-    /// The serial of the tab on screen, if a terminal is.
-    pub shown: Option<u64>,
-    /// Tabs gone from the strip whose close the server has not answered.
-    closing: Vec<TermTab>,
-    /// The tab on screen went (closed, or its shell ended) since the
-    /// window last asked: [`TermTabs::take_left_shown`].
-    left_shown: bool,
-}
-
-impl TermTabs {
-    /// How many terminal tabs are open.
-    pub fn len(&self) -> usize {
-        self.list.len()
-    }
-
-    /// Whether none is open.
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
-    }
-
-    /// The tabs, left to right.
-    pub fn iter(&self) -> impl Iterator<Item = &TermTab> {
-        self.list.iter()
-    }
-
-    /// The tab with `serial`.
-    pub fn get(&self, serial: u64) -> Option<&TermTab> {
-        self.list.iter().find(|tab| tab.serial == serial)
-    }
-
-    fn get_mut(&mut self, serial: u64) -> Option<&mut TermTab> {
-        self.list.iter_mut().find(|tab| tab.serial == serial)
-    }
-
-    /// The tab on screen.
-    pub fn shown_tab(&self) -> Option<&TermTab> {
-        self.get(self.shown?)
-    }
-
-    /// The tab on screen, to change.
-    pub fn shown_tab_mut(&mut self) -> Option<&mut TermTab> {
-        let serial = self.shown?;
-        self.get_mut(serial)
-    }
-
-    /// Whether the keyboard is in the terminal on screen.
-    pub fn grid_focused(&self) -> bool {
-        self.shown_tab().is_some_and(|tab| tab.focused)
-    }
-
-    /// The terminals of `session` that are open, oldest first.
-    pub fn of<'a>(&'a self, session: &'a SessionKey) -> impl Iterator<Item = &'a TermTab> {
-        self.list.iter().filter(move |tab| tab.session == *session)
-    }
-
+impl Views {
     /// The `(session, id)` of every terminal the workbench keeps: the
     /// open tabs and those whose close the server has not answered.
-    pub fn ids(&self) -> impl Iterator<Item = (&SessionKey, &Arc<str>)> {
-        self.list
-            .iter()
-            .chain(&self.closing)
+    pub fn term_ids(&self) -> impl Iterator<Item = (&SessionKey, &Arc<str>)> {
+        self.term_iter()
+            .chain(&self.term_closing)
             .map(|tab| (&tab.session, tab.handle.id()))
     }
 
-    /// The index in the list of the tab on screen.
-    pub fn shown_index(&self) -> Option<usize> {
-        let shown = self.shown?;
-        self.list.iter().position(|tab| tab.serial == shown)
-    }
-
     /// How many closes the window asked of the terminals it holds.
-    pub fn closes_asked(&self) -> u64 {
-        self.list
-            .iter()
-            .chain(&self.closing)
+    pub fn term_closes_asked(&self) -> u64 {
+        self.term_iter()
+            .chain(&self.term_closing)
             .map(|t| t.handle.closes_asked())
             .sum()
     }
 
-    /// Terminals whose close is in flight.
-    pub fn closing(&self) -> usize {
-        self.closing.len()
-    }
-
     /// Opens a terminal of `session`: a new shell when `id` is `None`,
     /// otherwise the terminal `id` the server already has, which is only
-    /// looked at and never replaced. The tab is not shown.
-    pub fn open(
+    /// looked at and never replaced. The view is not shown.
+    pub fn open_term(
         &mut self,
         hub: &Hub,
         cx: &Context,
@@ -278,11 +206,11 @@ impl TermTabs {
             Some(id) => hub.attach_terminal(session, id, options),
             None => hub.open_terminal(session, options),
         };
-        self.serial += 1;
+        let serial = self.next_serial();
         let snap = handle.slot().load();
         let seen = handle.slot().generation();
         let mut tab = TermTab {
-            serial: self.serial,
+            serial,
             session: session.clone(),
             handle,
             note: note_of(&snap),
@@ -296,49 +224,65 @@ impl TermTabs {
             focused: false,
         };
         tab.view.set_colors(grid_colors(&tab.snap));
-        self.list.push(tab);
-        self.serial
+        self.list.push(View {
+            serial,
+            owner: session.clone(),
+            body: Body::Terminal(Box::new(tab)),
+        });
+        serial
     }
 
-    /// Whether the tab that was on screen went since the last call.
+    /// Whether the terminal that was on screen went since the last call.
     pub fn take_left_shown(&mut self) -> bool {
         std::mem::take(&mut self.left_shown)
     }
 
-    /// Shows the tab `serial` and gives its grid the keyboard.
-    pub fn show(&mut self, serial: u64) {
-        if let Some(tab) = self.get_mut(serial) {
+    /// Shows the terminal `serial` and gives its grid the keyboard.
+    pub fn show_term(&mut self, serial: u64) {
+        if let Some(tab) = self.term_mut(serial) {
             tab.focus = true;
             self.shown = Some(serial);
         }
     }
 
-    /// Closes the tab `serial`: it leaves the strip now and the shell
-    /// ends in the background. A tab that was not shown stays unshown.
+    /// Closes the terminal `serial`: it leaves the strip now and the
+    /// shell ends in the background. A view that was not shown stays
+    /// unshown.
     ///
     /// # Errors
     /// The data plane refused the close (its queue is full or its task is
     /// over): nothing was sent, so the tab stays where it is, says why,
     /// and closing again retries.
-    pub fn close(&mut self, serial: u64) -> Result<(), ev_live::terminal::InputRefused> {
-        let Some(at) = self.list.iter().position(|tab| tab.serial == serial) else {
+    pub fn close_term(&mut self, serial: u64) -> Result<(), ev_live::terminal::InputRefused> {
+        let Some(at) = self.term_at(serial) else {
             return Ok(());
         };
         // the close is queued before the tab leaves: a refused close must
         // not leave a shell running with no tab and no retry
-        if let Err(why) = self.list[at].handle.close() {
-            self.list[at].refused =
-                Some(format!("could not close the terminal: {why}; try again").into());
+        let Body::Terminal(tab) = &mut self.list[at].body else {
+            return Ok(());
+        };
+        if let Err(why) = tab.handle.close() {
+            tab.refused = Some(format!("could not close the terminal: {why}; try again").into());
             return Err(why);
         }
-        self.retire(at);
+        self.retire_term(at);
         Ok(())
     }
 
-    /// Moves the tab at `at` to the closes in flight.
-    fn retire(&mut self, at: usize) {
-        let tab = self.list.remove(at);
-        let serial = tab.serial;
+    /// Where in the list the terminal `serial` is.
+    fn term_at(&self, serial: u64) -> Option<usize> {
+        self.list
+            .iter()
+            .position(|view| view.serial == serial && matches!(view.body, Body::Terminal(_)))
+    }
+
+    /// Moves the terminal at `at` to the closes in flight.
+    fn retire_term(&mut self, at: usize) {
+        let View { serial, body, .. } = self.list.remove(at);
+        let Body::Terminal(tab) = body else {
+            return;
+        };
         if self.shown == Some(serial) {
             self.shown = None;
             self.left_shown = true;
@@ -346,31 +290,31 @@ impl TermTabs {
         // the answer of the close wakes the window; the data plane stops
         // publishing the output of a terminal while its close is in flight
         tab.handle.slot().watch(true);
-        self.closing.push(tab);
+        self.term_closing.push(*tab);
     }
 
     /// Tells every terminal the viewer's appearance.
-    pub fn set_dark(&self, dark: bool) {
-        for tab in self.list.iter().chain(&self.closing) {
+    pub fn set_term_dark(&self, dark: bool) {
+        for tab in self.term_iter().chain(&self.term_closing) {
             let _ = tab.handle.set_dark(dark);
         }
     }
 
     /// Whether a slot the window watches has a snapshot to take: the
     /// shown terminal, or one whose close is in flight.
-    pub fn wants_frame(&self) -> bool {
-        self.shown_tab()
+    pub fn terms_want_frame(&self) -> bool {
+        self.shown_term()
             .is_some_and(|tab| tab.handle.slot().generation() != tab.seen)
             || self
-                .closing
+                .term_closing
                 .iter()
                 .any(|tab| tab.handle.slot().generation() != tab.seen)
     }
 
-    /// Watches the slot of the tab on screen and of closing tabs, and no
-    /// other: a hidden terminal costs the window nothing.
-    pub fn sync_watches(&self) {
-        for tab in &self.list {
+    /// Watches the slot of the terminal on screen and of closing ones,
+    /// and no other: a hidden terminal costs the window nothing.
+    pub fn sync_term_watches(&self) {
+        for tab in self.term_iter() {
             // `Slot::watch(true)` wakes the window each time: only a change
             // is told, or an idle shown terminal wakes it every frame
             let want = self.shown == Some(tab.serial);
@@ -383,16 +327,15 @@ impl TermTabs {
     /// Takes the snapshots that changed. A shell that ended with a status
     /// leaves the strip; a close the server answered ends the tab or puts
     /// it back.
-    pub fn sync(&mut self) -> Changed {
+    pub fn sync_terms(&mut self) -> Changed {
         let mut changed = Changed::default();
-        for tab in &mut self.list {
+        for tab in self.term_iter_mut() {
             tab.take();
         }
         // a shell that returned a status (or a close the reader asked for
         // elsewhere) is `Closed`: the tab goes, the release continues
         let ended: Vec<u64> = self
-            .list
-            .iter()
+            .term_iter()
             .filter(|tab| tab.snap.status == Status::Closed)
             .map(|tab| tab.serial)
             .collect();
@@ -400,15 +343,15 @@ impl TermTabs {
             // the data plane is closing it already (the shell returned a
             // status, or the reader closed it): asking again could land
             // after its task's last poll and never be answered
-            if let Some(at) = self.list.iter().position(|tab| tab.serial == serial) {
-                self.retire(at);
+            if let Some(at) = self.term_at(serial) {
+                self.retire_term(at);
             }
             changed.ids = true;
         }
         let mut at = 0;
-        while at < self.closing.len() {
-            self.closing[at].take();
-            let tab = &self.closing[at];
+        while at < self.term_closing.len() {
+            self.term_closing[at].take();
+            let tab = &self.term_closing[at];
             // a snapshot from before the task took the close says nothing
             // (a close queued just as the task ended is never taken: an
             // over task settles it)
@@ -419,7 +362,7 @@ impl TermTabs {
                 at += 1;
                 continue;
             }
-            let mut tab = self.closing.remove(at);
+            let mut tab = self.term_closing.remove(at);
             changed.ids = true;
             if let Status::CloseUncertain(why) = &tab.snap.status {
                 changed
@@ -427,48 +370,52 @@ impl TermTabs {
                     .push((Arc::clone(tab.handle.id()), Arc::clone(why)));
                 tab.focus = false;
                 tab.handle.slot().watch(false);
-                self.list.push(tab);
+                self.list.push(View {
+                    serial: tab.serial,
+                    owner: tab.session.clone(),
+                    body: Body::Terminal(Box::new(tab)),
+                });
             }
         }
         changed
     }
 
     /// The sessions that have terminals, open or closing.
-    pub fn sessions(&self) -> impl Iterator<Item = &SessionKey> {
-        self.list
-            .iter()
-            .chain(&self.closing)
+    pub fn term_sessions(&self) -> impl Iterator<Item = &SessionKey> {
+        self.term_iter()
+            .chain(&self.term_closing)
             .map(|tab| &tab.session)
     }
 
     /// Forgets the terminals of the sessions `keep` refuses, without
     /// closing them: the server closed them with their session (archived
     /// or deleted). Returns whether any went.
-    pub fn retain_sessions(&mut self, mut keep: impl FnMut(&SessionKey) -> bool) -> bool {
-        let before = self.list.len() + self.closing.len();
-        self.list.retain(|tab| keep(&tab.session));
-        self.closing.retain(|tab| keep(&tab.session));
-        if self
-            .shown
-            .is_some_and(|serial| !self.list.iter().any(|tab| tab.serial == serial))
-        {
+    pub fn retain_term_sessions(&mut self, mut keep: impl FnMut(&SessionKey) -> bool) -> bool {
+        let before = self.term_iter().count() + self.term_closing.len();
+        self.list
+            .retain(|view| !matches!(view.body, Body::Terminal(_)) || keep(&view.owner));
+        self.term_closing.retain(|tab| keep(&tab.session));
+        if self.shown.is_some_and(|serial| self.get(serial).is_none()) {
             self.shown = None;
         }
-        self.list.len() + self.closing.len() != before
+        self.term_iter().count() + self.term_closing.len() != before
     }
 
     /// Releases every terminal: they detach and the shells keep running.
-    pub fn detach_all(&mut self) {
-        self.shown = None;
-        self.list.clear();
-        self.closing.clear();
+    pub fn detach_terms(&mut self) {
+        if self.term_shown() {
+            self.shown = None;
+        }
+        self.list
+            .retain(|view| !matches!(view.body, Body::Terminal(_)));
+        self.term_closing.clear();
     }
 
-    /// Declares the page of the tab on screen: the grid, then the status
-    /// line. Returns what the reader did: `reconnect` was clicked.
-    pub fn declare(&mut self, ui: &mut Ui, styles: &Styles) -> Page {
+    /// Declares the page of the terminal on screen: the grid, then the
+    /// status line. Returns what the reader did: `reconnect` was clicked.
+    pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles) -> Page {
         let mut page = Page::default();
-        let Some(tab) = self.shown_tab_mut() else {
+        let Some(tab) = self.shown_term_mut() else {
             return page;
         };
         // the pane is the server's background, which follows the viewer's
@@ -492,9 +439,9 @@ impl TermTabs {
         page
     }
 
-    /// Paints the grid of the tab on screen.
-    pub fn paint(&mut self, cx: &mut PaintCx) -> bool {
-        let Some(tab) = self.shown_tab_mut() else {
+    /// Paints the grid of the terminal on screen.
+    pub fn paint_term(&mut self, cx: &mut PaintCx) -> bool {
+        let Some(tab) = self.shown_term_mut() else {
             return false;
         };
         let lines = TermLines(&tab.snap);
@@ -502,9 +449,9 @@ impl TermTabs {
         true
     }
 
-    /// The tab on screen asks to attach again.
-    pub fn reconnect(&mut self) {
-        if let Some(tab) = self.shown_tab_mut() {
+    /// The terminal on screen asks to attach again.
+    pub fn reconnect_term(&mut self) {
+        if let Some(tab) = self.shown_term_mut() {
             // the click took the keyboard from the grid: it goes back
             tab.focus = true;
             let _ = tab.handle.reconnect();

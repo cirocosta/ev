@@ -182,7 +182,6 @@ pub struct Desk {
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
     /// The terminal tabs, listed after the session tabs.
-    pub(crate) terms: crate::term_tabs::TermTabs,
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
     pub(crate) sidebar: Sidebar,
@@ -208,7 +207,7 @@ pub struct Desk {
     /// an answer it expects to change nothing waits on these.
     pub(crate) files_consumed: (u64, u64),
     /// The file tabs, listed after the session tabs.
-    pub(crate) file_tabs: crate::file_tabs::FileTabs,
+    pub(crate) views: crate::views::Views,
     /// The answers of file adapters the window has consumed, applied or
     /// dropped as stale: a reader that waits for an answer expected to
     /// change nothing waits on this.
@@ -479,7 +478,6 @@ impl Desk {
             inbox,
             notices,
             tabs: Tabs::default(),
-            terms: crate::term_tabs::TermTabs::default(),
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -495,7 +493,7 @@ impl Desk {
             goal_sent: Vec::new(),
             files: rustc_hash::FxHashMap::default(),
             files_consumed: (0, 0),
-            file_tabs: crate::file_tabs::FileTabs::default(),
+            views: crate::views::Views::default(),
             documents_consumed: 0,
             draft_frames: 0,
             attach_worker: None,
@@ -639,7 +637,7 @@ impl Desk {
     /// Switches the palette, and nothing else, in the frame being built.
     pub fn set_dark(&mut self, ui: &mut Ui, dark: bool) {
         self.dark = dark;
-        self.terms.set_dark(dark);
+        self.views.set_term_dark(dark);
         ui.set_palette(self.palettes.get(dark).clone());
         // diagrams draw in the colors of the theme: their rows prepare
         // again, and the other theme's tiles stay until the new ones are
@@ -658,8 +656,8 @@ impl Desk {
     }
 
     /// The terminal tabs.
-    pub fn terms(&self) -> &crate::term_tabs::TermTabs {
-        &self.terms
+    pub fn terms(&self) -> crate::views::Terms<'_> {
+        crate::views::Terms::new(&self.views)
     }
 
     /// The tabs.
@@ -739,8 +737,8 @@ impl Desk {
     }
 
     /// The file tabs.
-    pub fn file_tabs(&self) -> &crate::file_tabs::FileTabs {
-        &self.file_tabs
+    pub fn file_tabs(&self) -> crate::views::Files<'_> {
+        crate::views::Files::new(&self.views)
     }
 
     /// The right panel's width.
@@ -829,7 +827,7 @@ impl Desk {
             self.persist.is_none(),
             "restart is for the showcase, which keeps no records"
         );
-        self.terms.detach_all();
+        self.views.detach_terms();
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
         if let Some(terminals) = &self.terminal_source {
             self.wiring.hub().set_terminal_source(Arc::clone(terminals));
@@ -995,8 +993,8 @@ impl Desk {
             persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
             persist.files(&self.open_files());
             persist.terminals(
-                self.terms.ids().map(|(key, id)| (key, &**id)),
-                self.terms.shown_index(),
+                self.views.term_ids().map(|(key, id)| (key, &**id)),
+                self.terms().shown_index(),
             );
             self.tabs_dirty = false;
         }
@@ -1412,7 +1410,7 @@ impl App for Desk {
             .values()
             .any(crate::chrome::details::Details::answers_waiting);
         frame |= self.file_wants_frame();
-        frame |= self.terms.wants_frame();
+        frame |= self.views.terms_want_frame();
         frame |= self.draft_wants_frame();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
@@ -1468,7 +1466,7 @@ impl App for Desk {
             Event::Key(key) => {
                 let focus = Focus {
                     composer: false,
-                    terminal: self.terms.grid_focused(),
+                    terminal: self.terms().grid_focused(),
                 };
                 if self.settings_takes_key(key) {
                     cx.request_frame();

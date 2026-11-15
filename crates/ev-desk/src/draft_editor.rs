@@ -393,8 +393,7 @@ impl Desk {
 
     /// Whether the editor on screen asks for a frame.
     pub(crate) fn draft_wants_frame(&self) -> bool {
-        !self.covered()
-            && self.file_tabs.shown.is_none()
+        self.conversation_shown()
             && self
                 .tabs
                 .active_tab()

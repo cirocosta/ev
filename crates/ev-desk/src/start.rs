@@ -102,6 +102,12 @@ impl Desk {
         self.settings_open || self.start.is_some()
     }
 
+    /// Whether the active conversation's feed is what the page shows:
+    /// no page covers it and no file or terminal view lies over it.
+    pub fn conversation_shown(&self) -> bool {
+        !self.covered() && self.views.shown.is_none()
+    }
+
     /// Shows Home (Cmd-N, New, Go > Home). Creates nothing.
     pub fn open_home(&mut self) {
         self.show_start(Kind::Home);

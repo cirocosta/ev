@@ -19,11 +19,10 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::controls::{IconButton, icon_button};
 use crate::feed::FeedTab;
-use crate::file_tabs::FileTabs;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
-use crate::term_tabs::TermTabs;
 use crate::theme::{Styles, size, slots};
+use crate::views::{Body, Views};
 
 /// What the user did in the strip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -56,8 +55,7 @@ pub fn tab_bar(
     ui: &mut Ui,
     styles: &Styles,
     tabs: &Tabs<FeedTab>,
-    files: &FileTabs,
-    terms: &TermTabs,
+    views: &Views,
     marks: &mut Vec<Mark>,
     out: &mut Vec<TabAction>,
 ) {
@@ -74,19 +72,20 @@ pub fn tab_bar(
         .size(Sizing::GROW, Sizing::Fixed(size::TABS))
         .gap(4.0)
         .align(Align::Start, Align::Center);
-    // a file or a terminal on screen is the selected tab, not the session
-    // under it
-    let active = tabs
-        .active()
-        .filter(|_| files.shown.is_none() && terms.shown.is_none());
+    // a view on screen is the selected tab, not the session under it
+    let active = tabs.active().filter(|_| views.shown.is_none());
+    // files first, then terminals: the order the strip lists them in
+    let ordered = || {
+        views
+            .iter()
+            .filter(|v| matches!(v.body, Body::File(_)))
+            .chain(views.iter().filter(|v| matches!(v.body, Body::Terminal(_))))
+    };
     let selected = active.or_else(|| {
-        if let Some(at) = files.iter().position(|t| Some(t.serial) == files.shown) {
-            return Some(tabs.len() + at);
-        }
-        let at = terms.iter().position(|t| Some(t.serial) == terms.shown)?;
-        Some(tabs.len() + files.len() + at)
+        let at = ordered().position(|v| Some(v.serial) == views.shown)?;
+        Some(tabs.len() + at)
     });
-    let count = tabs.len() + files.len() + terms.len();
+    let count = tabs.len() + views.len();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
         reveal(ui, selected, count);
         ui.scroll(Id::new("tabs"), &row, |ui| {
@@ -101,29 +100,28 @@ pub fn tab_bar(
                 };
                 one_tab(ui, styles, marks, out, &one);
             }
-            for tab in files.iter() {
-                let one = One {
-                    id: Id::new("file-tab").with(tab.serial),
-                    label: &tab.label,
-                    dot: if tab.dirty() {
-                        slots::WAITING
-                    } else {
-                        slots::IDLE
+            for view in ordered() {
+                let one = match &view.body {
+                    Body::File(tab) => One {
+                        id: Id::new("file-tab").with(view.serial),
+                        label: &tab.label,
+                        dot: if tab.dirty() {
+                            slots::WAITING
+                        } else {
+                            slots::IDLE
+                        },
+                        selected: views.shown == Some(view.serial),
+                        activate: TabAction::ActivateFile(view.serial),
+                        close: TabAction::CloseFile(view.serial),
                     },
-                    selected: files.shown == Some(tab.serial),
-                    activate: TabAction::ActivateFile(tab.serial),
-                    close: TabAction::CloseFile(tab.serial),
-                };
-                one_tab(ui, styles, marks, out, &one);
-            }
-            for tab in terms.iter() {
-                let one = One {
-                    id: Id::new("term-tab").with(tab.serial),
-                    label: tab.label(),
-                    dot: slots::IDLE,
-                    selected: terms.shown == Some(tab.serial),
-                    activate: TabAction::ActivateTerm(tab.serial),
-                    close: TabAction::CloseTerm(tab.serial),
+                    Body::Terminal(tab) => One {
+                        id: Id::new("term-tab").with(view.serial),
+                        label: tab.label(),
+                        dot: slots::IDLE,
+                        selected: views.shown == Some(view.serial),
+                        activate: TabAction::ActivateTerm(view.serial),
+                        close: TabAction::CloseTerm(view.serial),
+                    },
                 };
                 one_tab(ui, styles, marks, out, &one);
             }

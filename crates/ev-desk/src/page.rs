@@ -424,7 +424,8 @@ impl Desk {
     fn main_column(&mut self, ui: &mut Ui) {
         let background = ui.theme().background;
         let style = Style::column().grow().fill(background);
-        let active = self.tabs.active();
+        // the conversation behind a view or a page keeps its state too
+        let active = self.tabs.active().filter(|_| self.conversation_shown());
         for (at, tab) in self.tabs.iter().enumerate() {
             if active != Some(at) {
                 // a hidden tab keeps its retained state: scroll offset,
@@ -434,7 +435,7 @@ impl Desk {
         }
         let window = ui.input().size;
         let machine = self.only_machine();
-        let strip = shows_strip(self.tabs.len() + self.file_tabs.len() + self.terms.len());
+        let strip = shows_strip(self.tabs.len() + self.views.len());
         self.retain_file_tabs(ui);
         ui.container(Id::new("main"), &style, |ui| {
             let facts = facts!(self);
@@ -454,10 +455,7 @@ impl Desk {
                 self.declare_start(ui);
                 return;
             }
-            if self.tabs.active().is_none()
-                && self.file_tabs.shown.is_none()
-                && self.terms.shown.is_none()
-            {
+            if self.tabs.active().is_none() && self.views.shown.is_none() {
                 if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
                     // a window with nothing to open starts on Home
                     self.open_home();
@@ -482,15 +480,14 @@ impl Desk {
                     ui,
                     &self.styles,
                     &self.tabs,
-                    &self.file_tabs,
-                    &self.terms,
+                    &self.views,
                     &mut self.marks,
                     &mut self.actions,
                 );
             }
-            if self.file_tabs.shown.is_some() {
+            if self.views.file_shown() {
                 self.file_page(ui);
-            } else if self.terms.shown.is_some() {
+            } else if self.views.term_shown() {
                 self.term_page(ui);
             } else {
                 self.feed_page(ui);
@@ -666,9 +663,9 @@ impl Desk {
         self.paint_marks(cx);
         if !self.covered() && self.paint_file(cx) {
             // a file is on screen, not the feed
-        } else if !self.covered() && self.terms.paint(cx) {
+        } else if !self.covered() && self.views.paint_term(cx) {
             // a terminal is on screen, not the feed
-        } else if !self.covered()
+        } else if self.conversation_shown()
             && let Some(tab) = self.tabs.active_tab_mut()
         {
             tab.data.view().paint(cx);
@@ -762,7 +759,7 @@ impl Desk {
     /// Whether a surface on screen has rows waiting for the pool.
     pub(crate) fn surfaces_need_frame(&mut self) -> bool {
         let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
-        let feed = !self.covered()
+        let feed = self.conversation_shown()
             && self
                 .tabs
                 .active_tab_mut()

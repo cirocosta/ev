@@ -3,10 +3,9 @@
 //!
 //! A file tab is not a session tab: it has no follow, no feed and no
 //! composer, so a frame that shows a session pays nothing for it. The
-//! session tabs stay in [`Tabs`](crate::tabs::Tabs); the file tabs are
-//! listed after them in the strip, and at most one of all of them is on
-//! screen. Which one is [`FileTabs::shown`]: a file's serial, or none when
-//! a session tab is.
+//! session tabs stay in [`Tabs`](crate::tabs::Tabs); a file is a
+//! [`View`] of its session, and at most one view is on screen:
+//! [`Views::shown`].
 //!
 //! One tab per file: the identity is the machine, the workspace (the
 //! session's directory, so two sessions of one workspace share a tab) and
@@ -33,6 +32,7 @@ use crate::app::Desk;
 use crate::document::{Answered, Host, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
 use crate::record::workbench::OpenFile;
+use crate::views::{Body, View, Views};
 use crate::wiring::Mail;
 
 /// What a claim says when the hub dropped its outcome unread.
@@ -86,60 +86,11 @@ impl FileTab {
     }
 }
 
-/// The open file tabs and which one shows.
-#[derive(Default)]
-pub struct FileTabs {
-    list: Vec<FileTab>,
-    serial: u64,
-    /// The serial of the tab on screen, if a file is.
-    pub shown: Option<u64>,
-    /// Tabs whose editors asked to close, applied after the frame. The
-    /// flag marks a close a save's answer decided: the keys of the same
-    /// frame may have made the buffer dirty since, and then the tab stays.
-    closing: Vec<(u64, bool)>,
-}
-
-impl FileTabs {
-    /// How many file tabs are open.
-    pub fn len(&self) -> usize {
-        self.list.len()
-    }
-
-    /// Whether none is open.
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
-    }
-
-    /// The tabs, left to right.
-    pub fn iter(&self) -> impl Iterator<Item = &FileTab> {
-        self.list.iter()
-    }
-
-    /// The tab with `serial`.
-    pub fn get(&self, serial: u64) -> Option<&FileTab> {
-        self.list.iter().find(|tab| tab.serial == serial)
-    }
-
-    fn get_mut(&mut self, serial: u64) -> Option<&mut FileTab> {
-        self.list.iter_mut().find(|tab| tab.serial == serial)
-    }
-
-    /// The tab on screen.
-    pub fn shown_tab(&self) -> Option<&FileTab> {
-        self.get(self.shown?)
-    }
-
-    /// The tab on screen, to change.
-    pub fn shown_tab_mut(&mut self) -> Option<&mut FileTab> {
-        let serial = self.shown?;
-        self.get_mut(serial)
-    }
-
+impl Views {
     /// The first file that quitting would lose: it has unsaved edits, or
     /// a save is out whose outcome is not known.
-    pub fn first_blocking(&self) -> Option<u64> {
-        self.list
-            .iter()
+    pub fn first_blocking_file(&self) -> Option<u64> {
+        self.file_iter()
             .find(|tab| tab.dirty() || tab.host.saving())
             .map(|tab| tab.serial)
     }
@@ -200,8 +151,8 @@ impl Desk {
             .unwrap_or_else(|| Arc::clone(&session.id));
         let identity = identity_of(&session.machine, &cwd, path);
         let found = self
-            .file_tabs
-            .iter()
+            .views
+            .file_iter()
             .find(|t| t.identity == identity)
             .map(|tab| tab.serial);
         let serial = match found {
@@ -209,7 +160,7 @@ impl Desk {
             None => self.make_file_tab(session, identity, line, true),
         };
         if line > 0
-            && let Some(tab) = self.file_tabs.get_mut(serial)
+            && let Some(tab) = self.views.file_mut(serial)
         {
             tab.line = line;
             if *tab.host.phase() == Phase::Ready {
@@ -235,8 +186,7 @@ impl Desk {
         line: u32,
         start: bool,
     ) -> u64 {
-        self.file_tabs.serial += 1;
-        let serial = self.file_tabs.serial;
+        let serial = self.views.next_serial();
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let post: Poster = Arc::new(move |ticket, answer| {
             inbox.push(Mail::Document(serial, ticket, answer), &waker);
@@ -269,7 +219,11 @@ impl Desk {
             unstarted: !start,
         };
         tab.describe();
-        self.file_tabs.list.push(tab);
+        self.views.list.push(View {
+            serial,
+            owner: session.clone(),
+            body: Body::File(Box::new(tab)),
+        });
         serial
     }
 
@@ -284,7 +238,7 @@ impl Desk {
                 root: Arc::from(record.root.as_str()),
                 path: normalized(&record.path),
             };
-            if identity.path.is_empty() || self.file_tabs.iter().any(|t| t.identity == identity) {
+            if identity.path.is_empty() || self.views.file_iter().any(|t| t.identity == identity) {
                 continue;
             }
             let session = SessionKey::new(&record.session.0, &record.session.1);
@@ -301,8 +255,8 @@ impl Desk {
     /// The file tabs as the records keep them: no text, only which file,
     /// from which session, where the cursor is and whether it is shown.
     pub(crate) fn open_files(&self) -> Vec<OpenFile> {
-        self.file_tabs
-            .iter()
+        self.views
+            .file_iter()
             .map(|tab| OpenFile {
                 session: crate::persist::record_key(&tab.session),
                 root: tab.identity.root.to_string(),
@@ -313,7 +267,7 @@ impl Desk {
                     }
                     _ => tab.line,
                 },
-                shown: self.file_tabs.shown == Some(tab.serial),
+                shown: self.views.shown == Some(tab.serial),
                 extra: std::collections::BTreeMap::new(),
             })
             .collect()
@@ -321,7 +275,7 @@ impl Desk {
 
     /// Puts the file's tab on screen.
     pub fn show_file(&mut self, serial: u64) {
-        let Some(session) = self.file_tabs.get(serial).map(|t| t.session.clone()) else {
+        let Some(session) = self.views.file(serial).map(|t| t.session.clone()) else {
             return;
         };
         self.settings_open = false;
@@ -331,8 +285,8 @@ impl Desk {
             self.tabs.activate(at);
         }
         self.tabs_changed();
-        self.file_tabs.shown = Some(serial);
-        if let Some(tab) = self.file_tabs.get_mut(serial) {
+        self.views.shown = Some(serial);
+        if let Some(tab) = self.views.file_mut(serial) {
             tab.focus = true;
             if std::mem::take(&mut tab.unstarted) {
                 tab.host.start();
@@ -349,7 +303,7 @@ impl Desk {
         ticket: u64,
         answer: crate::document::Answer,
     ) {
-        let Some(tab) = self.file_tabs.get_mut(serial) else {
+        let Some(tab) = self.views.file_mut(serial) else {
             // the tab was closed: nobody asks for this any more
             self.documents_consumed += 1;
             return;
@@ -360,9 +314,9 @@ impl Desk {
         let queued = tab.host.pump();
         tab.describe();
         if answered == Answered::Applied(Step::Close) {
-            self.file_tabs.closing.push((serial, true));
+            self.views.file_closing.push((serial, true));
         } else if queued == Step::Close {
-            self.file_tabs.closing.push((serial, false));
+            self.views.file_closing.push((serial, false));
         }
         self.documents_consumed += 1;
         self.again = true;
@@ -371,21 +325,21 @@ impl Desk {
     /// Asks the file's editor to close its tab: it closes at once when
     /// nothing is unsaved and asks otherwise, on the tab itself.
     pub(crate) fn close_file(&mut self, serial: u64) {
-        let Some(tab) = self.file_tabs.get_mut(serial) else {
+        let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
         if *tab.host.phase() != Phase::Ready {
             // nothing of the reader's is in it
-            self.file_tabs.closing.push((serial, false));
+            self.views.file_closing.push((serial, false));
             self.again = true;
             return;
         }
         tab.host.editor_mut().request_close();
         if tab.host.pump() == Step::Close {
-            self.file_tabs.closing.push((serial, false));
+            self.views.file_closing.push((serial, false));
         } else {
             // the question is on the tab: show it
-            self.file_tabs.shown = Some(serial);
+            self.views.shown = Some(serial);
         }
         self.again = true;
     }
@@ -397,7 +351,7 @@ impl Desk {
     pub(crate) fn settle_file_claims(&mut self) {
         let hub = self.wiring.hub();
         let requests = Arc::clone(&self.requests);
-        for tab in &mut self.file_tabs.list {
+        for tab in self.views.file_iter_mut() {
             let Some(id) = tab.host.adapter().claim_request() else {
                 continue;
             };
@@ -414,9 +368,9 @@ impl Desk {
 
     /// Removes the tabs that closed this frame.
     pub(crate) fn apply_file_closes(&mut self) {
-        for (serial, saved) in std::mem::take(&mut self.file_tabs.closing) {
+        for (serial, saved) in std::mem::take(&mut self.views.file_closing) {
             if saved
-                && let Some(tab) = self.file_tabs.get_mut(serial)
+                && let Some(tab) = self.views.file_mut(serial)
                 && tab.dirty()
             {
                 // typed after the save was answered: not part of it
@@ -424,12 +378,12 @@ impl Desk {
                     "Saved, but newer edits remain unsaved. Save again before closing.".into();
                 continue;
             }
-            self.file_tabs.list.retain(|tab| tab.serial != serial);
+            self.views.list.retain(|view| view.serial != serial);
             // the strip and the records lose the tab; what else was on
             // screen stays there
-            let shown = self.file_tabs.shown.filter(|on| *on != serial);
+            let shown = self.views.shown.filter(|on| *on != serial);
             self.tabs_changed();
-            self.file_tabs.shown = shown;
+            self.views.shown = shown;
             self.again = true;
         }
     }
@@ -437,10 +391,10 @@ impl Desk {
     /// Declares the file on screen: its editor, or what stands in place
     /// of it.
     pub(crate) fn file_page(&mut self, ui: &mut Ui) {
-        let Some(serial) = self.file_tabs.shown else {
+        let Some(serial) = self.views.shown else {
             return;
         };
-        let Some(tab) = self.file_tabs.get_mut(serial) else {
+        let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
         // the keyboard goes to the editor once there is one
@@ -495,15 +449,15 @@ impl Desk {
             self.again = true;
         }
         if closed {
-            self.file_tabs.closing.push((serial, false));
+            self.views.file_closing.push((serial, false));
             self.again = true;
         }
     }
 
     /// Keeps the state of the file tabs that are not on screen.
     pub(crate) fn retain_file_tabs(&self, ui: &mut Ui) {
-        for tab in self.file_tabs.iter() {
-            if self.file_tabs.shown != Some(tab.serial) {
+        for tab in self.views.file_iter() {
+            if self.views.shown != Some(tab.serial) {
                 ui.retain_scope(Id::new("file").with(tab.serial));
             }
         }
@@ -511,14 +465,14 @@ impl Desk {
 
     /// Whether the editor on screen asks for a frame.
     pub(crate) fn file_wants_frame(&self) -> bool {
-        self.file_tabs
-            .shown_tab()
+        self.views
+            .shown_file()
             .is_some_and(|tab| tab.host.editor().wants_frame())
     }
 
     /// Draws the editor on screen.
     pub(crate) fn paint_file(&mut self, cx: &mut ev_ui::PaintCx) -> bool {
-        let Some(tab) = self.file_tabs.shown_tab_mut() else {
+        let Some(tab) = self.views.shown_file_mut() else {
             return false;
         };
         if *tab.host.phase() == Phase::Ready {
@@ -551,10 +505,12 @@ impl Desk {
             return;
         };
         // each pose starts from no file tabs: poses share one window
-        self.file_tabs.list.clear();
-        self.file_tabs.shown = None;
+        self.views
+            .list
+            .retain(|view| !matches!(view.body, Body::File(_)));
+        self.views.shown = None;
         self.open_workspace_file(&session, path, 0);
-        let Some(tab) = self.file_tabs.shown_tab_mut() else {
+        let Some(tab) = self.views.shown_file_mut() else {
             return;
         };
         let answer = if staged == Staged::Binary {
