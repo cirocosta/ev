@@ -661,3 +661,46 @@ fn a_held_sidebar_asks_for_no_frame_when_a_shown_row_did_not_change() {
     assert_eq!(rig.frames(), frames, "nothing asked for a frame");
     assert_eq!(order(&mut rig), ["a", "b", "c"]);
 }
+
+/// A reordering change made while the sidebar holds, and the barrier
+/// that proves the window examined it while it held.
+fn reorder_while_held(rig: &mut Rig, later: &Arc<Mutex<Vec<DirectoryUpdate>>>) {
+    upsert(
+        later,
+        summary("alpha", "c", SessionStatus::Running, SEPTEMBER + 1),
+    );
+    rig.settle("c shows Working in place", |desk| {
+        desk.sidebar()
+            .row(2)
+            .is_some_and(|r| r.mark() == Mark::Working)
+    });
+    assert_eq!(order(rig), ["a", "b", "c"], "held");
+}
+
+#[test]
+fn the_hold_ends_when_the_pointer_leaves_the_window() {
+    let (mut rig, later) = held_rig();
+    reorder_while_held(&mut rig, &later);
+    // the host says the pointer left: no move event follows
+    rig.send(Event::Pointer(Pointer::new(
+        PointerKind::Left,
+        (120.0, 300.0),
+    )));
+    rig.settle("the order follows", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| &*r.summary.key.id == "c")
+    });
+}
+
+#[test]
+fn the_hold_ends_when_the_window_loses_focus() {
+    let (mut rig, later) = held_rig();
+    reorder_while_held(&mut rig, &later);
+    rig.send(Event::Focus(false));
+    rig.settle("the order follows", |desk| {
+        desk.sidebar()
+            .row(0)
+            .is_some_and(|r| &*r.summary.key.id == "c")
+    });
+}

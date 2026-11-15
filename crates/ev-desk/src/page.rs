@@ -246,8 +246,9 @@ impl Desk {
             .rect(Id::new("side"))
             .zip(ui.input().pointer)
             .is_some_and(|(rect, at)| rect.contains(at));
-        if (over || focused) != self.sidebar_held {
-            self.sidebar_held = over || focused;
+        let held = (over || focused) && self.window_active;
+        if held != self.sidebar_held {
+            self.sidebar_held = held;
             // the frame that lets go takes the directory that came meanwhile
             self.again = true;
         }

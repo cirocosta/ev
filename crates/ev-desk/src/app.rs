@@ -314,6 +314,8 @@ pub struct Desk {
     /// The pointer is over the sidebar or it has the keyboard: the order
     /// of its rows holds still.
     pub(crate) sidebar_held: bool,
+    /// The window is the one the reader is in.
+    pub(crate) window_active: bool,
     /// The session last marked as seen, and when.
     pub(crate) seen_at: Option<(SessionKey, i64)>,
     /// A click changed state after the tree was declared: one more frame.
@@ -565,6 +567,7 @@ impl Desk {
             activate: false,
             minimize: false,
             sidebar_held: false,
+            window_active: true,
             seen_at: None,
             again: false,
             woke: "",
@@ -1509,9 +1512,13 @@ impl App for Desk {
                     self.switch_to = Some(dark);
                 }
             }
-            Event::Focus(false) => {
+            Event::Focus(active) => {
+                // a window the reader left holds nothing still: its
+                // sidebar takes the directory as it is
+                self.window_active = *active;
+                cx.request_frame();
                 // the keys of a recording belong to an active window
-                if self.settings.shortcuts.recording.take().is_some() {
+                if !active && self.settings.shortcuts.recording.take().is_some() {
                     cx.request_frame();
                 }
             }
