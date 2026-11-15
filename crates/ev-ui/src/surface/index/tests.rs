@@ -362,3 +362,117 @@ fn an_empty_index_answers_nothing() {
     assert_eq!((index.len(), removed.len(), index.find(1)), (0, 1, None));
     assert_eq!(index.row_at(1.0), None);
 }
+
+/// The row shown above row `i` when the rows in `closed` fold, by walking
+/// the rows back one at a time: the outermost closed ancestor of the row
+/// before that is as deep as `i` or deeper (so it ends at `i`), else the
+/// row before.
+fn walked_above(depths: &[u8], closed: &[bool], i: usize) -> Option<usize> {
+    let prev = i.checked_sub(1)?;
+    let mut shown = prev;
+    let mut level = depths[prev];
+    for j in (0..prev).rev() {
+        if depths[j] < level {
+            level = depths[j];
+            if level < depths[i] {
+                break;
+            }
+            if closed[j] {
+                shown = j;
+            }
+        }
+    }
+    Some(shown)
+}
+
+fn nested(rng: &mut Rng, n: usize, max_depth: usize) -> Vec<u8> {
+    let mut depth = 0;
+    (0..n)
+        .map(|_| {
+            // mostly one level down or back up, sometimes a jump
+            depth = match rng.below(8) {
+                0 => rng.below(max_depth + 1),
+                1..=3 => (depth + 1).min(max_depth),
+                4..=6 => depth.saturating_sub(1),
+                _ => depth,
+            };
+            u8::try_from(depth).unwrap()
+        })
+        .collect()
+}
+
+/// Folds `closed` the way a surface does: a cover over each closed row's
+/// rows.
+fn fold_rows(index: &mut HeightIndex<u64>, depths: &[u8], closed: &[bool], on: &mut [bool]) {
+    for (i, &c) in closed.iter().enumerate() {
+        if c != on[i] {
+            let end = index.next_shallow(i, depths[i]);
+            index.add_cover(i + 1..end, if c { 1 } else { -1 });
+            on[i] = c;
+        }
+    }
+}
+
+#[test]
+fn the_row_above_matches_a_walk_over_random_nested_folds() {
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    let mut moved = 0;
+    for round in 0..40 {
+        // lists past a few chunks, with shallow and deep nesting
+        let n = 1 + rng.below(1500);
+        let max = 1 + rng.below(6);
+        let depths = nested(&mut rng, n, max);
+        let mut index = HeightIndex::new();
+        let new = depths.iter().enumerate().map(|(i, &depth)| NewRow {
+            id: i as u64,
+            height: 10.0,
+            depth,
+            data: i as u64,
+        });
+        index.splice(0..0, new, &mut Vec::new());
+        let mut on = vec![false; n];
+        // the folds change several times, so covers are added and removed
+        for step in 0..6 {
+            let closed: Vec<bool> = (0..n).map(|_| rng.below(4) == 0).collect();
+            fold_rows(&mut index, &depths, &closed, &mut on);
+            for i in 0..n {
+                let above = index.above(i);
+                assert_eq!(
+                    above,
+                    walked_above(&depths, &closed, i),
+                    "round {round} step {step} row {i} depth {}",
+                    depths[i]
+                );
+                moved += usize::from(above.is_some_and(|a| a + 1 != i));
+            }
+        }
+        assert_eq!(index.above(n), None, "past the end");
+    }
+    assert!(moved > 1000, "the folds moved the row above {moved} times");
+}
+
+#[test]
+fn the_row_above_after_a_folded_block_costs_no_walk_of_the_block() {
+    let mut index = HeightIndex::new();
+    // row 0 and the 100,000 rows under it, one row after
+    let new = (0..100_002u64).map(|id| NewRow {
+        id,
+        height: 20.0,
+        depth: u8::from((1..=100_000).contains(&id)),
+        data: (),
+    });
+    index.splice(0..0, new, &mut Vec::new());
+    index.add_cover(1..100_001, 1);
+    index.reset_steps();
+    assert_eq!(index.above(100_001), Some(0), "the fold's row");
+    let closed = index.steps();
+    index.add_cover(1..100_001, -1);
+    index.reset_steps();
+    assert_eq!(
+        index.above(100_001),
+        Some(100_000),
+        "the last row of the fold"
+    );
+    let open = index.steps();
+    assert!(closed < 200 && open < 200, "{closed} {open} steps");
+}

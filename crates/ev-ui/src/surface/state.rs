@@ -352,6 +352,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         }
         self.removed = removed;
         self.rows = Some(rows);
+        // the rows were fetched with the row before as the row above;
+        // where folds make it another, the revision says so now
+        for change in changes {
+            self.refresh_above(change.new.clone());
+        }
         // `view.cursor` is of the old shape now, and only a layout reads
         // it after picking it again; input and paint use the presented
         // table, which holds what the reader saw
@@ -409,31 +414,33 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             removed.iter().enumerate().map(|(k, r)| (r.id, k)).collect();
         let mut carried = false;
         let prepare = &self.prepare;
-        let fresh = (at..change.new.end).filter_map(|i| rows.get(i)).map(|row| {
-            min_depth = min_depth.min(row.depth());
-            let old = by_id.get(&row.id()).map(|&k| &mut removed[k]);
-            let (height, held) = match old {
-                Some(old) => {
-                    let held = old.data.held.take();
-                    carried |= held.is_some();
-                    (old.height, held)
+        let fresh = (at..change.new.end)
+            .filter_map(|i| rows.get_at(i, i.checked_sub(1)))
+            .map(|row| {
+                min_depth = min_depth.min(row.depth());
+                let old = by_id.get(&row.id()).map(|&k| &mut removed[k]);
+                let (height, held) = match old {
+                    Some(old) => {
+                        let held = old.data.held.take();
+                        carried |= held.is_some();
+                        (old.height, held)
+                    }
+                    None => (prepare.estimate(&row, width), None),
+                };
+                NewRow {
+                    id: row.id(),
+                    height: if height.is_finite() {
+                        height.max(0.0)
+                    } else {
+                        0.0
+                    },
+                    depth: row.depth(),
+                    data: Entry {
+                        rev: row.rev(),
+                        held,
+                    },
                 }
-                None => (prepare.estimate(&row, width), None),
-            };
-            NewRow {
-                id: row.id(),
-                height: if height.is_finite() {
-                    height.max(0.0)
-                } else {
-                    0.0
-                },
-                depth: row.depth(),
-                data: Entry {
-                    rev: row.rev(),
-                    held,
-                },
-            }
-        });
+            });
         let mut none = Vec::new();
         self.index.splice(at..at, fresh, &mut none);
         let inserted = change.new.end.saturating_sub(at);
@@ -455,7 +462,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let mut cursor = self.index.cursor(range.start);
         let mut done = 0;
         while done < range.len() {
-            let Some(row) = rows.get(range.start + done) else {
+            let at = range.start + done;
+            let Some(row) = rows.get_at(at, at.checked_sub(1)) else {
                 break;
             };
             let current = self.index.row(&cursor);

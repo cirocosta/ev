@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ev_draw::geom::Scale;
 
+use super::index::{Cursor, HeightIndex};
 use super::pool::{Batch, NO_HANDLE, Submission, Target, Worker};
 use super::state::{Entry, Held, HeldBox, JobKey, Out, Planned, Surface};
 use super::{Prepare, PrepareCx, Row, RowList};
@@ -188,6 +189,7 @@ impl Sweep {
 /// index can stay borrowed beside it.
 struct Planner<'a, L: RowList, P: Prepare<Row = L::Row>> {
     rows: &'a L,
+    index: &'a HeightIndex<Entry>,
     exchange: &'a Arc<Exchange<L::Row, P>>,
     outstanding: &'a mut rustc_hash::FxHashMap<JobKey, Out>,
     tokens: &'a mut Vec<u32>,
@@ -201,7 +203,8 @@ struct Planner<'a, L: RowList, P: Prepare<Row = L::Row>> {
 }
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Planner<'_, L, P> {
-    fn consider(&mut self, index: usize, id: u64, entry: &Entry, prio: u32) {
+    fn consider(&mut self, at: &Cursor, id: u64, entry: &Entry, prio: u32) {
+        let index = at.index();
         if entry.ready(self.width, self.scale, self.epoch) {
             return;
         }
@@ -222,7 +225,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Planner<'_, L, P> {
             }
             moving = Some(out.handle);
         }
-        let Some(row) = self.rows.get(index) else {
+        let above = if L::READS_ABOVE {
+            self.index.above_of(at)
+        } else {
+            None
+        };
+        let Some(row) = self.rows.get_at(index, above) else {
             return;
         };
         let replaces = moving.map(|handle| {
@@ -274,6 +282,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         if let (Some(first), Some(rows)) = (self.view.cursor, self.rows.as_ref()) {
             let mut planner = Planner {
                 rows,
+                index: &self.index,
                 exchange: &self.exchange,
                 outstanding: &mut self.outstanding,
                 tokens: &mut self.tokens,
@@ -297,7 +306,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             let mut last;
             loop {
                 let row = index.row(&cursor);
-                planner.consider(cursor.index(), row.id, row.data, base);
+                planner.consider(&cursor, row.id, row.data, base);
                 bottom += f64::from(row.height);
                 last = cursor;
                 if !index.skip(&mut cursor) || cursor.index() >= self.view.end {
@@ -314,14 +323,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 if more_below {
                     k_below += 1;
                     let row = index.row(&below);
-                    planner.consider(below.index(), row.id, row.data, base + ring(k_below, down));
+                    planner.consider(&below, row.id, row.data, base + ring(k_below, down));
                     bottom += f64::from(row.height);
                 }
                 more_above = more_above && above_edge > -up_px && index.skip_back(&mut above);
                 if more_above {
                     k_above += 1;
                     let row = index.row(&above);
-                    planner.consider(above.index(), row.id, row.data, base + ring(k_above, !down));
+                    planner.consider(&above, row.id, row.data, base + ring(k_above, !down));
                     above_edge -= f64::from(row.height);
                 }
             }
