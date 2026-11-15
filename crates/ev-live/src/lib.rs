@@ -37,6 +37,13 @@ pub use archive_ops::{
     PlanRefusal, Selection,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
+
+/// How many archive lists the hub built, for a test that proves a quiet
+/// directory builds none.
+#[cfg(feature = "probe")]
+pub fn archive_lists_built() -> u64 {
+    archives::LISTS_BUILT.load(std::sync::atomic::Ordering::Relaxed)
+}
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra,
     FILTERED_EVERY, Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus,

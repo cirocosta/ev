@@ -250,6 +250,74 @@ fn snapshot(
     }
 }
 
+/// Lists built since the process started, for a test that proves a
+/// quiet directory builds none (`probe` only).
+#[cfg(feature = "probe")]
+pub static LISTS_BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the task keeps between directory generations.
+#[derive(Default)]
+pub(crate) struct Builder {
+    all: Vec<ArchiveRecord>,
+    /// The lowercase text of each record, built when a search first needs
+    /// it after the records changed, not for every snapshot.
+    haystacks: Option<Vec<String>>,
+    taken: Option<u64>,
+    shown: Option<Arc<str>>,
+    built: u64,
+}
+
+impl Builder {
+    /// Takes `dir`, the snapshot of `generation`, for `query`: the new
+    /// snapshot when the list or the search changed, else nothing. A
+    /// directory that moved without changing an archived record (a live
+    /// session ticking) builds and publishes nothing: the window would
+    /// take a frame to show the same list.
+    pub(crate) fn step(
+        &mut self,
+        dir: &DirectorySnap,
+        generation: u64,
+        query: &Arc<str>,
+        before: &ArchiveSnap,
+    ) -> Option<ArchiveSnap> {
+        let mut changed = false;
+        if self.taken != Some(generation) {
+            let next = collect(dir);
+            #[cfg(feature = "probe")]
+            LISTS_BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.taken = Some(generation);
+            if region(&self.all, &next).is_some() {
+                self.all = next;
+                self.haystacks = None;
+                changed = true;
+            }
+        }
+        if !changed && self.shown.as_ref() == Some(query) {
+            return None;
+        }
+        self.built += 1;
+        self.shown = Some(Arc::clone(query));
+        Some(snapshot(
+            &self.all,
+            &mut self.haystacks,
+            query,
+            self.built,
+            before,
+        ))
+    }
+
+    /// Frees what the open library held. Whether it held anything.
+    pub(crate) fn close(&mut self) -> bool {
+        let held = self.taken.take().is_some();
+        if held {
+            self.all = Vec::new();
+            self.haystacks = None;
+            self.shown = None;
+        }
+        held
+    }
+}
+
 /// The task: idle while the library is closed, rebuilding while open.
 pub(crate) async fn run(
     directory: Slot<DirectorySnap>,
@@ -258,54 +326,24 @@ pub(crate) async fn run(
     cancel: CancellationToken,
     interval: Duration,
 ) {
-    let mut all: Vec<ArchiveRecord> = Vec::new();
-    // the lowercase text of each record, built when a search first needs
-    // it after the records changed, not for every snapshot
-    let mut haystacks: Option<Vec<String>> = None;
-    let mut taken: Option<u64> = None;
-    let mut shown: Option<Arc<str>> = None;
-    let mut built = 0;
+    let mut builder = Builder::default();
     loop {
         let wanted = control.borrow_and_update().clone();
         let mut generation = 0;
         if wanted.open {
             // the generation first: a publish after the load wakes the wait
             generation = directory.generation();
-            let dirty = taken != Some(generation);
-            // a directory that moved without changing an archived record
-            // (a live session ticking) builds and publishes nothing: the
-            // window would take a frame to show the same list
-            let mut changed = false;
-            if dirty {
-                let next = collect(&directory.load());
-                taken = Some(generation);
-                if region(&all, &next).is_some() {
-                    all = next;
-                    haystacks = None;
-                    changed = true;
-                }
-            }
-            if changed || shown.as_ref() != Some(&wanted.query) {
-                built += 1;
-                let next = Arc::new(snapshot(
-                    &all,
-                    &mut haystacks,
-                    &wanted.query,
-                    built,
-                    &out.load(),
-                ));
-                out.publish(next);
-                shown = Some(Arc::clone(&wanted.query));
+            if let Some(next) =
+                builder.step(&directory.load(), generation, &wanted.query, &out.load())
+            {
+                out.publish(Arc::new(next));
             }
             tokio::select! {
                 () = cancel.cancelled() => return,
                 () = tokio::time::sleep(interval) => {}
             }
-        } else if taken.take().is_some() {
+        } else if builder.close() {
             // closed: free what the page held
-            all = Vec::new();
-            haystacks = None;
-            shown = None;
             out.publish(Arc::default());
         }
         tokio::select! {

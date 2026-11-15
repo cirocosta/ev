@@ -42,6 +42,8 @@ pub const CASES: &[Case] = &[
     Case::new("live.replay.long_turn", 2_000_000, stream::replay_long_turn),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),
+    // report-only until a number says what to promise (see the case)
+    Case::new("live.archives.tick_10k", 1_000_000, archives_tick_10k),
     Case::new("live.directory.filter_50k", 20_000, directory_filter_50k),
     Case::new(
         "live.directory.remove_parents",
@@ -334,6 +336,48 @@ fn directory_apply(run: &mut Run) {
         });
     }
     black_box(published);
+}
+
+/// `live.archives.tick_10k`: an open Archives library over 10,000
+/// archived records while one live session ticks in the directory. Each
+/// sample is the archive task's step for one directory generation: what
+/// the runtime pays, off the UI thread, for a change that is not the
+/// library's. The step builds and publishes nothing when no archived
+/// record changed; what it costs to know that is the number.
+fn archives_tick_10k(run: &mut Run) {
+    let mut listing = directory_listing(10_000);
+    for (at, summary) in listing.iter_mut().enumerate() {
+        summary.status = SessionStatus::Closed;
+        summary.parent = None;
+        summary.updated_ms = 1_700_000_000_000 - i64::try_from(at).unwrap_or(0) * 60_000;
+    }
+    let mut live = listing[0].clone();
+    live.key.id = "ticking".into();
+    live.status = SessionStatus::Running;
+    listing.push(live.clone());
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    let mut snap = directory.snapshot();
+    let mut builder = crate::archives::Builder::default();
+    let query: Arc<str> = "".into();
+    let first = builder
+        .step(
+            &snap,
+            snap.generation,
+            &query,
+            &crate::ArchiveSnap::default(),
+        )
+        .expect("the first list");
+    let mut built = 0u32;
+    for round in 0..300 {
+        live.updated_ms += 1_000 + i64::from(round);
+        directory.apply(&[SummaryChange::Upsert(live.clone())]);
+        snap = directory.snapshot();
+        let step = run.sample(|| builder.step(&snap, snap.generation, &query, &first));
+        built += u32::from(step.is_some());
+    }
+    run.note("snapshots_built", f64::from(built));
+    black_box((snap, first));
 }
 
 /// A new filter over 50,000 sessions, to the snapshot that publishes its
