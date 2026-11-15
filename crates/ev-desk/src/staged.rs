@@ -743,6 +743,30 @@ pub fn detailed(goal: bool) -> (Staged, SessionKey) {
     single((id, events), "Create hello.txt", SessionStatus::Idle)
 }
 
+/// An answer with two tables: one whose columns hold numbers, and one
+/// whose header is wider than its cells.
+pub fn tabled() -> (Staged, SessionKey) {
+    let answer = "## Evidence\n\n\
+        | Run | Workers | Same tenant | Failures |\n|---|---|---|---|\n\
+        | local, production dump | 1 | n/a | 0 of 40 |\n\
+        | local, `-workers 4` | 4 | yes | 9 of 40 |\n\
+        | staging, last 14 nights | 4 | yes | 3 of 14 |\n\n\
+        And the per-worker numbers:\n\n\
+        | Worker | s | Rate per second |\n|---|---|---|\n\
+        | w-1 | 12 | 3.5 |\n| w-2 | 9 | 40% |\n| w-3 | 1,024 | 2.25 |\n\n\
+        That is all.";
+    let turns = [(
+        "Explain the root cause of the failing nightly import.".to_owned(),
+        answer.to_owned(),
+    )];
+    let lines = journal_lines(MESSAGES_ID, "Summarize the ledger", &turns);
+    single(
+        (MESSAGES_ID.to_owned(), lines_to_events(lines)),
+        "Summarize the ledger",
+        SessionStatus::Idle,
+    )
+}
+
 /// A session that finished its turn and was closed.
 pub fn closed() -> (Staged, SessionKey) {
     let lines = vec![
