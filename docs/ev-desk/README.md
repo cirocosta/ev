@@ -333,6 +333,10 @@ The cases that state the goal:
 Cases also report counters (draw calls, bytes uploaded, chunks built);
 the old viewer's numbers are in the baseline's note.
 
+Tests do not assert on wall-clock limits or on the text of a backtrace
+(a build without debug info has none). A test builds its rig paused
+(`Rig::new_paused`) when its meaning depends on nothing arriving.
+
 ## Measuring layout
 
 Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
