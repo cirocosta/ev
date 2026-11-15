@@ -43,6 +43,9 @@ impl Handler for Rec {
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         self.log
             .push(format!("command {command:?} at {}", host.now().as_nanos()));
+        if command == Command::Menu(99) {
+            host.activate();
+        }
         if command == Command::Timer(1) {
             // a timer that schedules another one, in the past.
             host.set_timer(Time::from_nanos(0), 9);
@@ -543,6 +546,50 @@ fn opening_and_closing_windows_moves_the_focus() {
         .filter(|l| *l == "event 2 focus")
         .count();
     assert_eq!(gained, 1);
+}
+
+#[test]
+fn activate_counts_and_unminimizes_and_focuses_the_window() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    script.host_mut().window(id).expect("open").minimize();
+    script.send(id, Event::Focus(false));
+    assert!(script.window(id).expect("open").is_minimized());
+    assert!(!script.window(id).expect("open").is_focused());
+    assert_eq!(script.host().activations(), 0);
+    let before = script.handler().log.len();
+
+    script.command(Command::Menu(99));
+
+    assert_eq!(script.host().activations(), 1);
+    let w = script.window(id).expect("open");
+    assert!(!w.is_minimized() && w.is_visible() && w.is_focused());
+    // the handler hears about it after the callback that asked
+    let log = &script.handler().log[before..];
+    let command = log
+        .iter()
+        .position(|l| l.starts_with("command"))
+        .expect("ran");
+    let focus = log
+        .iter()
+        .position(|l| l == "event 1 focus")
+        .expect("focus");
+    assert!(command < focus);
+}
+
+#[test]
+fn activate_keeps_one_key_window_among_several() {
+    let mut script = Script::new(Rec::default());
+    let one = first(&script);
+    let two = script.host_mut().open_window(WindowOptions::default());
+    script.command(Command::Reopen);
+    // the new window is key; ask for the old one back
+    script.send(two, Event::Focus(false));
+    script.send(one, Event::Focus(true));
+    script.command(Command::Menu(99));
+    assert!(script.window(one).expect("open").is_focused());
+    assert!(!script.window(two).expect("open").is_focused());
+    assert_eq!(script.host().activations(), 1);
 }
 
 #[test]

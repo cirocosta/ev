@@ -138,6 +138,16 @@ impl Host for MacHost {
         }
     }
 
+    fn activate(&mut self) {
+        // ignoring other apps: the request comes from a second launch,
+        // while another application is frontmost.
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(self.mtm).activateIgnoringOtherApps(true);
+        for window in self.windows.values() {
+            window.bring_forward();
+        }
+    }
+
     fn appearance(&self) -> Appearance {
         appearance_of(&NSApplication::sharedApplication(self.mtm).effectiveAppearance())
     }

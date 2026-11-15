@@ -74,6 +74,12 @@ pub trait Host {
     fn set_menus(&mut self, menus: &[Menu]);
     /// Opens a URL with the system's handler.
     fn open_url(&mut self, url: &str);
+    /// Brings the application forward: activates it even when another
+    /// application is frontmost (a second launch asks the running one to
+    /// show itself), un-minimizes its window if needed, and makes the
+    /// window key and front. The window then receives `Focus(true)` (and
+    /// `Visibility(true)` if it was minimized) after the current callback.
+    fn activate(&mut self);
     /// The current system appearance.
     fn appearance(&self) -> Appearance;
     /// Ends the run loop after the current callback. When the system asked
