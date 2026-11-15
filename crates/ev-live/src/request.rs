@@ -39,8 +39,11 @@ use crate::source::Source;
 
 /// Commands one session queues before the next is refused.
 pub(crate) const QUEUE: usize = 64;
-/// Outcomes one session keeps for the UI to read: the newest. Older ones
-/// are dropped, counted in [`SessionRequests::dropped`].
+/// Outcomes one session keeps for the UI to read. Past it the oldest
+/// finished one is dropped, counted in [`SessionRequests::dropped`]; a
+/// command that still waits is never dropped, so with every kept
+/// outcome pending the list can exceed this. That is bounded by what the
+/// queue and the source hold in flight, not by the UI.
 pub const OUTCOMES: usize = 64;
 /// Sessions whose last error is kept once nothing of theirs waits.
 const KEPT_ERRORS: usize = 256;
@@ -200,6 +203,9 @@ pub struct SessionRequests {
     pub outcomes: Arc<Vec<(RequestId, Outcome)>>,
     /// Outcomes dropped for the bound, oldest first, unread.
     pub dropped: u64,
+    /// The highest request id whose outcome was dropped for the bound,
+    /// `0` when none was. See [`Requests::evicted`].
+    pub floor: u64,
 }
 
 impl SessionRequests {
@@ -210,6 +216,7 @@ impl SessionRequests {
             last_error: None,
             outcomes: Arc::default(),
             dropped: 0,
+            floor: 0,
         }
     }
 
@@ -229,15 +236,26 @@ impl SessionRequests {
         let at = self.outcomes.binary_search_by_key(&id, |(id, _)| *id);
         match at {
             Ok(at) => Arc::make_mut(&mut self.outcomes)[at].1 = outcome,
-            Err(at) if add => {
-                let outcomes = Arc::make_mut(&mut self.outcomes);
-                outcomes.insert(at, (id, outcome));
-                if outcomes.len() > OUTCOMES {
-                    outcomes.remove(0);
-                    self.dropped += 1;
-                }
-            }
-            Err(_) => {}
+            Err(at) if add => Arc::make_mut(&mut self.outcomes).insert(at, (id, outcome)),
+            Err(_) => return,
+        }
+        // also when a waiting command settles: while they waited, the
+        // list could not shrink
+        while self.outcomes.len() > OUTCOMES {
+            // a command that waits keeps its place: its outcome is still
+            // to come, and a dropped one could not be told from one not
+            // published yet. The one just recorded stays too, so a
+            // refusal behind a full queue is read once, not lost at once.
+            let Some(oldest) = self
+                .outcomes
+                .iter()
+                .position(|(kept, o)| *kept != id && *o != Outcome::Pending)
+            else {
+                break;
+            };
+            let (gone, _) = Arc::make_mut(&mut self.outcomes).remove(oldest);
+            self.floor = self.floor.max(gone.0);
+            self.dropped += 1;
         }
     }
 
@@ -280,10 +298,23 @@ impl Requests {
     }
 
     /// What became of command `id` of `session`: `None` when it is not
-    /// known (never sent to this session, acknowledged, or dropped for
-    /// the bound).
+    /// known (never sent to this session, acknowledged, not published
+    /// yet, or dropped for the bound: [`Requests::evicted`] tells the
+    /// last).
     pub fn outcome(&self, session: &SessionKey, id: RequestId) -> Option<&Outcome> {
         self.session(session)?.outcome(id)
+    }
+
+    /// Whether the outcome of command `id` of `session` was dropped for
+    /// the bound before the UI read it: it is not kept and its id is at
+    /// or below the highest dropped one. An id that is not kept and
+    /// above that has not been published yet, and is not evicted. An id
+    /// the UI acknowledged below the floor also answers `true`, so ask
+    /// only about a command not acknowledged. What the command did is
+    /// unknown then: it may have been accepted or have failed.
+    pub fn evicted(&self, session: &SessionKey, id: RequestId) -> bool {
+        self.session(session)
+            .is_some_and(|entry| entry.outcome(id).is_none() && id.0 <= entry.floor)
     }
 
     /// Every session with something to show.
