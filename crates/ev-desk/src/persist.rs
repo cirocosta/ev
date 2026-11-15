@@ -1,7 +1,7 @@
 //! What the window remembers between launches, bridged to `record`: the
 //! sidebar's width and visibility, the open tabs and the active one, and
 //! for each session the scroll anchor (a row id and an offset, or the
-//! tail) and the rows the reader opened.
+//! tail), the folds the reader chose, and the unsent draft.
 //!
 //! The UI thread never serializes and never writes. It hands small values
 //! to a shared model (`set_*`, which allocate nothing when a value only
@@ -26,8 +26,10 @@ use std::time::Duration;
 use ev_live::SessionKey;
 use rustc_hash::FxHashMap;
 
-use crate::feed::Restore;
-use crate::record::workbench::{self, Anchor, Column, Loaded, SessionState, Tab, WorkbenchFile};
+use crate::feed::{Folds, Restore};
+use crate::record::workbench::{
+    self, Anchor, Column, Draft, Loaded, SessionState, Tab, WorkbenchFile,
+};
 use crate::record::{Layout, Recorder, Records};
 
 /// How long a change waits for company before it is written.
@@ -75,7 +77,11 @@ impl Restored {
 #[derive(Clone, Default)]
 struct PerSession {
     anchor: Option<(u64, f32)>,
-    open: Vec<u64>,
+    expanded: Vec<u64>,
+    collapsed: Vec<u64>,
+    /// The draft was set this run: the record follows it, an empty one
+    /// removing the entry.
+    draft: Option<String>,
 }
 
 struct Model {
@@ -141,7 +147,9 @@ impl Persist {
                         key.clone(),
                         PerSession {
                             anchor: r.anchor,
-                            open: r.open.clone(),
+                            expanded: r.expanded.clone(),
+                            collapsed: r.collapsed.clone(),
+                            draft: None,
                         },
                     )
                 })
@@ -209,7 +217,7 @@ impl Persist {
                     key.clone(),
                     PerSession {
                         anchor,
-                        open: Vec::new(),
+                        ..PerSession::default()
                     },
                 );
             }
@@ -218,14 +226,27 @@ impl Persist {
         true
     }
 
-    /// Remembers which rows of `key` the reader opened.
-    pub fn folds(&self, key: &SessionKey, open: impl Iterator<Item = u64>) {
-        let mut open: Vec<u64> = open.collect();
-        open.sort_unstable();
+    /// Remembers the folds the reader chose in `key`.
+    pub fn folds(&self, key: &SessionKey, folds: &Folds) {
+        let mut expanded: Vec<u64> = folds.expanded.iter().copied().collect();
+        let mut collapsed: Vec<u64> = folds.collapsed.iter().copied().collect();
+        expanded.sort_unstable();
+        collapsed.sort_unstable();
         let mut model = lock(&self.shared.model);
         let entry = model.sessions.entry(key.clone()).or_default();
-        if entry.open != open {
-            entry.open = open;
+        if entry.expanded != expanded || entry.collapsed != collapsed {
+            entry.expanded = expanded;
+            entry.collapsed = collapsed;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the unsent message of `key`; an empty one forgets it.
+    pub fn draft(&self, key: &SessionKey, text: &str) {
+        let mut model = lock(&self.shared.model);
+        let entry = model.sessions.entry(key.clone()).or_default();
+        if entry.draft.as_deref() != Some(text) {
+            entry.draft = Some(text.to_owned());
             self.touch(model);
         }
     }
@@ -370,7 +391,18 @@ fn merged(model: &Model) -> WorkbenchFile {
         let state: &mut SessionState = state.sessions.entry(&record_key(key));
         state.anchor = entry.anchor.map(|(row, offset)| Anchor { row, offset });
         state.tail = entry.anchor.is_none();
-        state.folds.expanded = entry.open.iter().copied().collect::<BTreeSet<u64>>();
+        state.folds.expanded = entry.expanded.iter().copied().collect::<BTreeSet<u64>>();
+        state.folds.collapsed = entry.collapsed.iter().copied().collect::<BTreeSet<u64>>();
+        if let Some(text) = &entry.draft {
+            let name = record_key(key).name();
+            if text.is_empty() {
+                file.content.drafts.remove(&name);
+            } else {
+                file.content
+                    .drafts
+                    .insert(name, Draft::Inline(text.clone()));
+            }
+        }
     }
     file
 }
@@ -409,9 +441,16 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
                     .filter(|s| !s.tail)
                     .and_then(|s| s.anchor.as_ref())
                     .map(|a| (a.row, a.offset)),
-                open: state
+                expanded: state
                     .map(|s| s.folds.expanded.iter().copied().collect())
                     .unwrap_or_default(),
+                collapsed: state
+                    .map(|s| s.folds.collapsed.iter().copied().collect())
+                    .unwrap_or_default(),
+                draft: match file.content.drafts.get(&record_key(key).name()) {
+                    Some(Draft::Inline(text)) => text.clone(),
+                    _ => String::new(),
+                },
             };
             (key.clone(), restore)
         })
@@ -449,7 +488,12 @@ mod tests {
             let keys = [key(1), key(2), key(3)];
             persist.tabs(keys.iter(), Some(1));
             assert!(persist.anchor(&key(2), Some((77, 12.5))));
-            persist.folds(&key(2), [9u64, 4].into_iter());
+            let folds = Folds {
+                expanded: [9u64, 4].into_iter().collect(),
+                collapsed: [5u64].into_iter().collect(),
+            };
+            persist.folds(&key(2), &folds);
+            persist.draft(&key(2), "half a thought");
             persist.flush().expect("flush");
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");
@@ -459,10 +503,13 @@ mod tests {
         assert_eq!(restored.active, Some(1));
         let two = restored.session(&key(2));
         assert_eq!(two.anchor, Some((77, 12.5)));
-        assert_eq!(two.open, vec![4, 9]);
+        assert_eq!(two.expanded, vec![4, 9]);
+        assert_eq!(two.collapsed, vec![5]);
+        assert_eq!(two.draft, "half a thought");
         let one = restored.session(&key(1));
         assert_eq!(one.anchor, None);
-        assert_eq!(one.open, Vec::<u64>::new());
+        assert_eq!(one.expanded, Vec::<u64>::new());
+        assert_eq!(one.draft, "");
     }
 
     #[test]

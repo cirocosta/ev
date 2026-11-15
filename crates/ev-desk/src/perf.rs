@@ -85,6 +85,7 @@ impl Spec {
             approval_every: 0,
             question_every: 0,
             client: "firehose".into(),
+            rich: true,
         }
     }
 }

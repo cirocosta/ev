@@ -542,7 +542,7 @@ impl Desk {
         let tab = self.tabs.active_tab_mut()?;
         let toggled = tab.data.toggle(index)?;
         if let Some(persist) = &self.persist {
-            persist.folds(&tab.key, tab.data.open_ids().iter().copied());
+            persist.folds(&tab.key, &tab.data.folds());
         }
         Some(toggled)
     }
