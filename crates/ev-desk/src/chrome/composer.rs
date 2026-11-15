@@ -46,10 +46,13 @@
 //! ([`picker`](crate::chrome::picker)). A command the viewer cannot run
 //! yet says `... is not built yet`.
 //!
-//! Not built: attachments and images (the data plane has `Hub::upload`
-//! and `Command::Submit` with attachments, and nothing here uses them),
-//! the comment, fork and plan modes, mentions, review comments, the draft
-//! editor, and voice.
+//! **Images.** [`attach`](crate::chrome::attach) holds the chips above the
+//! box. A send waits for them to be ready, carries them in
+//! `Command::Submit`, and an acceptance takes those chips with the text;
+//! a failure or an unknown outcome keeps both.
+//!
+//! Not built: the comment, fork and plan modes, mentions, review comments,
+//! the draft editor, and voice.
 
 use std::collections::HashSet;
 use std::sync::Arc;

@@ -36,8 +36,8 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 747 rows: 242 implemented, 80 with data but no screen,
-46 in progress and 379 missing. One row is done by the matrix's own
+The matrix has 747 rows: 250 implemented, 80 with data but no screen,
+46 in progress and 371 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
@@ -46,7 +46,8 @@ the old viewer). These workflows are missing as a whole:
 | Terminal tab | Not built. The data plane and a grid widget exist; no tab |
 | Changes tab, file preview | Not built. `ev-edit` has a source preview; the application does not use it |
 | File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Not built: Cmd-E, `/files`, Edit in Changes, a recovery copy |
-| Composer attachments and mentions | Not built. Uploads exist in the data plane |
+| Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
+| Composer mentions | Not built |
 | Settings pages, live shortcut rebinding | A stub page. A changed binding applies at the next start |
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Not built, except goal controls in Details |
@@ -144,7 +145,7 @@ diagnostic run.
 
 Work continues in small changes, in this order of use:
 
-1. Composer inputs: attachments, mentions, the full composer on Home.
+1. Composer inputs: mentions, the full composer on Home (attachments are in).
 2. The terminal tab.
 3. The Changes tab, file preview and the editor.
 4. Settings pages.
