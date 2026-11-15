@@ -51,6 +51,8 @@ pub struct Chunk {
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
     epoch: Option<u64>,
+    /// One more than the highest atlas slot id an instance names, or 0.
+    slot_limit: u32,
 }
 
 impl Chunk {
@@ -83,6 +85,13 @@ impl Chunk {
     /// atlas slots.
     pub fn atlas_epoch(&self) -> Option<u64> {
         self.epoch
+    }
+
+    /// One more than the highest atlas slot id any instance of the chunk
+    /// names, or 0 when it names none. A frame passes the largest of these
+    /// to the renderer so that every glyph it draws is uploaded first.
+    pub fn atlas_slot_limit(&self) -> u32 {
+        self.slot_limit
     }
 
     /// True when `atlas` started a new epoch since the chunk was built: its
@@ -294,6 +303,14 @@ impl ChunkBuilder {
     /// Uploads the instances to `arena`, returns the chunk, and resets the
     /// builder for the next one, keeping its capacity.
     pub fn finish(&mut self, size: Size, arena: &Arena) -> Chunk {
+        let slot_limit = self
+            .back
+            .iter()
+            .chain(&self.fore)
+            .filter_map(Instance::glyph_slot)
+            .map(|slot| slot.0.saturating_add(1))
+            .max()
+            .unwrap_or(0);
         let back = arena.upload(&self.back);
         let fore = arena.upload(&self.fore);
         self.back.clear();
@@ -308,6 +325,7 @@ impl ChunkBuilder {
             hits,
             texts,
             epoch: self.epoch.take(),
+            slot_limit,
         }
     }
 }

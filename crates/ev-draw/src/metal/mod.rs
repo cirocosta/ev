@@ -78,7 +78,7 @@ pub use self::offscreen::OffscreenTarget;
 use self::pipeline::Pipeline;
 use self::presented::Presented;
 use crate::arena::Arena;
-use crate::atlas::{Atlas, AtlasUpdates};
+use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
 use crate::frame::Frame;
 use crate::instance::Instance;
@@ -155,6 +155,10 @@ struct Completion {
     ring: Presented,
 }
 
+/// The bytes of atlas pixels a frame uploads beyond what it draws, unless
+/// [`MetalRenderer::set_atlas_quota`] says otherwise.
+pub const DEFAULT_ATLAS_QUOTA: usize = 256 * 1024;
+
 /// What the atlas cost the last frame on the render thread, see
 /// [`MetalRenderer::last_atlas_cost`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -189,7 +193,8 @@ pub struct MetalRenderer {
     /// Instances each of `block_buffers` holds, for bounds checks.
     block_instances: Vec<u32>,
     atlas: Atlas,
-    updates: AtlasUpdates,
+    batches: Vec<UploadBatch>,
+    atlas_quota: usize,
     atlas_cost: AtlasCost,
     pages: AtlasPages,
     ring: Ring,
@@ -312,7 +317,8 @@ impl MetalRenderer {
             block_buffers: Vec::new(),
             block_instances: Vec::new(),
             atlas,
-            updates: AtlasUpdates::default(),
+            batches: Vec::new(),
+            atlas_quota: DEFAULT_ATLAS_QUOTA,
             atlas_cost: AtlasCost::default(),
             pages: AtlasPages::new(&device)?,
             ring: Ring::default(),
@@ -474,6 +480,43 @@ impl MetalRenderer {
         }
     }
 
+    /// Applies the atlas batches this frame needs, and a bounded share of
+    /// the rest (see `Atlas::take_batches`). The render thread copies
+    /// nothing out of the atlas: it swaps pointers under the lock, then
+    /// uploads the staged regions. Returns the bytes uploaded.
+    fn upload_atlas(&mut self, frame: &Frame) -> Result<usize, MetalError> {
+        let limits = BatchLimits {
+            needed: frame.atlas_slot_limit(),
+            quota: self.atlas_quota,
+        };
+        let lock_wait = self.atlas.take_batches(limits, &mut self.batches);
+        let mut uploaded_bytes = 0;
+        let mut result = Ok(());
+        for batch in &self.batches {
+            match self.pages.apply(batch) {
+                Ok(bytes) => uploaded_bytes += bytes,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.atlas.recycle(&mut self.batches);
+        self.atlas_cost = AtlasCost {
+            lock_wait,
+            copied_bytes: 0,
+            uploaded_bytes,
+        };
+        result.map(|()| uploaded_bytes)
+    }
+
+    /// Sets the bytes of atlas pixels a frame uploads beyond what its own
+    /// glyphs need (default [`DEFAULT_ATLAS_QUOTA`]). Zero uploads only
+    /// what frames draw.
+    pub fn set_atlas_quota(&mut self, bytes: usize) {
+        self.atlas_quota = bytes;
+    }
+
     /// Brings the index list up to date, checking every span against the
     /// blocks and slots that exist.
     fn update_lists(&mut self, frame: &Frame, completed: u64) -> Result<(bool, usize), MetalError> {
@@ -495,13 +538,7 @@ impl MetalRenderer {
         self.arena.collect(completed);
         self.sync_blocks();
 
-        self.atlas.take_updates(&mut self.updates);
-        let uploaded_bytes = self.pages.apply(&self.updates)?;
-        self.atlas_cost = AtlasCost {
-            lock_wait: self.updates.lock_wait,
-            copied_bytes: self.updates.bytes.len(),
-            uploaded_bytes,
-        };
+        let uploaded_bytes = self.upload_atlas(frame)?;
         let (reused, index_written) = self.update_lists(frame, completed)?;
 
         // the per-frame buffer: palette, uniforms, slots, transient entries
@@ -596,7 +633,7 @@ impl MetalRenderer {
             instances: instances + count(transients),
             index_bytes: count(index_written + transients * 8),
             slot_bytes: count(size_of_val(frame.slots())),
-            atlas_bytes: count(self.updates.bytes.len()),
+            atlas_bytes: count(uploaded_bytes),
             index_list_reused: reused,
             skipped: false,
         };

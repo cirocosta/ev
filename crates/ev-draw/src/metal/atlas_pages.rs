@@ -13,7 +13,7 @@
 //! whose limit exceeds `MAX_PAGES`, so no glyph can land on an unbound page.
 //! Unused slots hold a 1x1 texture so every binding is valid.
 //!
-//! A new atlas epoch (`AtlasUpdates::reset`) drops every page texture and
+//! A new atlas epoch (`UploadBatch::reset`) drops every page texture and
 //! the entry table and makes fresh ones. A frame in flight keeps the old
 //! ones alive through its command buffer and draws what it was built with.
 //! The table covers slot ids `base..base + count`; the vertex stage draws
@@ -24,7 +24,9 @@
 //! time, so pixels land before the frame's command buffer is committed.
 //! That cannot race a frame in flight: the atlas never evicts or rewrites,
 //! so a rectangle is written once, before any instance can name its slot
-//! in a frame, and no earlier frame reads it.
+//! in a frame, and no earlier frame reads it. The pixels come from the
+//! atlas in batches (`UploadBatch`) that the threads that rasterize staged:
+//! the render thread copies nothing but the replaced regions.
 
 use std::ptr::NonNull;
 
@@ -38,7 +40,7 @@ use objc2_metal::{
 
 use super::blocks::Mapped;
 use super::{Device, MetalError};
-use crate::atlas::{AtlasUpdates, SlotEntry};
+use crate::atlas::{DirtyRect, SlotEntry, UploadBatch};
 
 /// Pages per kind that a frame can sample.
 pub(super) const MAX_PAGES: usize = 16;
@@ -153,64 +155,93 @@ impl AtlasPages {
         u32::try_from(self.entry_count).unwrap_or(u32::MAX)
     }
 
-    /// Creates new pages, copies dirty rectangles, and records new slot
-    /// entries. Returns the bytes of page pixels uploaded.
-    pub(super) fn apply(&mut self, updates: &AtlasUpdates) -> Result<usize, MetalError> {
+    /// Creates new pages, copies the batch's regions into them, and records
+    /// its slot entries. Returns the bytes of page pixels uploaded. Batches
+    /// apply in the order the atlas handed them over.
+    pub(super) fn apply(&mut self, batch: &UploadBatch) -> Result<usize, MetalError> {
         let mut uploaded = 0;
-        if updates.reset {
+        if batch.reset {
             self.reset()?;
         }
-        self.base = updates.slot_base;
-        for page in &updates.new_pages {
+        self.base = batch.slot_base;
+        for page in &batch.new_pages {
             self.add_page(page.kind, usize::from(page.size))?;
         }
-        for rect in &updates.rects {
-            let Some(PageRef {
-                kind,
-                layer: Some(layer),
-            }) = self.pages.get(usize::from(rect.page)).copied()
-            else {
-                continue;
-            };
-            let bpp = if kind == 1 { 4 } else { 1 };
-            let region = MTLRegion {
-                origin: MTLOrigin {
-                    x: usize::from(rect.x),
-                    y: usize::from(rect.y),
-                    z: 0,
-                },
-                size: MTLSize {
-                    width: usize::from(rect.w),
-                    height: usize::from(rect.h),
-                    depth: 1,
-                },
-            };
-            let Some(bytes) = updates.bytes.get(rect.offset..) else {
-                continue;
-            };
-            let index = if kind == 1 { COLOR_BASE } else { 0 } + usize::from(layer);
-            uploaded += usize::from(rect.w) * usize::from(rect.h) * bpp;
-            // SAFETY: `bound[index]` points at a live page texture held in
-            // `self.textures`. `bytes` holds `h` rows of `w * bpp` bytes
-            // from the dirty rectangle (the atlas packs them tightly), the
-            // region lies inside the page, and the pointer is only read
-            // during the call.
-            unsafe {
-                (*self.bound[index]).replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                    region,
-                    0,
-                    NonNull::from(bytes).cast(),
-                    usize::from(rect.w) * bpp,
-                );
-            }
+        for rect in &batch.rects {
+            uploaded += self.upload(rect, &batch.bytes);
         }
-        for (slot, entry) in &updates.entries {
+        for (slot, entry) in &batch.entries {
             let Some(index) = slot.0.checked_sub(self.base) else {
                 continue;
             };
             self.set_entry(index as usize, *entry)?;
         }
         Ok(uploaded)
+    }
+
+    /// Copies one region of `bytes` into its page texture; returns the
+    /// bytes of pixels it covered, or 0 for a region that does not fit its
+    /// page or its bytes (a bug in the atlas, which draws nothing for it).
+    fn upload(&self, rect: &DirtyRect, bytes: &[u8]) -> usize {
+        let Some(PageRef {
+            kind,
+            layer: Some(layer),
+        }) = self.pages.get(usize::from(rect.page)).copied()
+        else {
+            return 0;
+        };
+        let bpp = if kind == 1 { 4 } else { 1 };
+        let index = if kind == 1 { COLOR_BASE } else { 0 } + usize::from(layer);
+        let (w, h, stride) = (
+            usize::from(rect.w),
+            usize::from(rect.h),
+            usize::from(rect.stride),
+        );
+        // SAFETY: `bound[index]` points at a live page texture held in
+        // `self.textures`.
+        let texture = unsafe { &*self.bound[index] };
+        // the rows of the last line need only `w` pixels, not a stride
+        let needed = h
+            .checked_sub(1)
+            .map_or(0, |rows| rows * stride * bpp + w * bpp);
+        let fits = w > 0
+            && h > 0
+            && w <= stride
+            && usize::from(rect.x) + w <= texture.width()
+            && usize::from(rect.y) + h <= texture.height()
+            && rect
+                .offset
+                .checked_add(needed)
+                .is_some_and(|end| end <= bytes.len());
+        if !fits {
+            return 0;
+        }
+        let region = MTLRegion {
+            origin: MTLOrigin {
+                x: usize::from(rect.x),
+                y: usize::from(rect.y),
+                z: 0,
+            },
+            size: MTLSize {
+                width: w,
+                height: h,
+                depth: 1,
+            },
+        };
+        // SAFETY: the texture is live (above). The region lies inside it
+        // (checked above). The source starts at `rect.offset`, and `h` rows
+        // of `stride * bpp` bytes apart, the last needing only `w * bpp`,
+        // end inside `bytes` (checked above); the rows hold the pixels the
+        // atlas staged, and the pointer is only read during the call.
+        unsafe {
+            texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0,
+                NonNull::from(&bytes[rect.offset]).cast(),
+                stride * bpp,
+            );
+        }
+        w * h * bpp
     }
 
     fn add_page(&mut self, kind: u16, size: usize) -> Result<(), MetalError> {

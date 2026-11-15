@@ -154,6 +154,9 @@ pub struct Frame {
     /// Where each layer starts in the four lists; never empty after `begin`.
     starts: Vec<Start>,
     signature: u64,
+    /// One more than the highest atlas slot id any instance names; 0 for
+    /// none.
+    slot_limit: u32,
 }
 
 impl Default for Frame {
@@ -187,6 +190,7 @@ impl Frame {
             over: Vec::new(),
             starts: vec![Start::default()],
             signature: SEED,
+            slot_limit: 0,
         }
     }
 
@@ -204,6 +208,7 @@ impl Frame {
         self.starts.clear();
         self.starts.push(Start::default());
         self.signature = SEED;
+        self.slot_limit = 0;
     }
 
     /// Starts a new layer above all earlier ones, which becomes the
@@ -260,6 +265,7 @@ impl Frame {
     /// skipping empty ones.
     pub fn draw(&mut self, chunk: &Chunk, slot: SlotId) {
         let (back, fore) = (chunk.back(), chunk.fore());
+        self.slot_limit = self.slot_limit.max(chunk.atlas_slot_limit());
         if !back.is_empty() {
             self.back.push(Span { range: back, slot });
             self.signature = fold(self.signature, 1, back, slot);
@@ -273,13 +279,29 @@ impl Frame {
     /// A transient instance of the current layer, between its backs and
     /// its fores, such as a selection or hover highlight.
     pub fn mid(&mut self, instance: Instance, slot: SlotId) {
+        self.note_glyph(&instance);
         self.mid.push((instance, slot));
     }
 
     /// A transient instance of the current layer, above its fores, such as
     /// a caret or focus ring. A higher layer still draws above it.
     pub fn over(&mut self, instance: Instance, slot: SlotId) {
+        self.note_glyph(&instance);
         self.over.push((instance, slot));
+    }
+
+    fn note_glyph(&mut self, instance: &Instance) {
+        if let Some(glyph) = instance.glyph_slot() {
+            self.slot_limit = self.slot_limit.max(glyph.0.saturating_add(1));
+        }
+    }
+
+    /// One more than the highest atlas slot id any chunk or transient of
+    /// this frame names, or 0 when none names one. A renderer that uploads
+    /// atlas pixels in batches (`Atlas::take_batches`) uploads at least up to
+    /// that slot before it draws the frame.
+    pub fn atlas_slot_limit(&self) -> u32 {
+        self.slot_limit
     }
 
     /// A hash of the back and fore span lists and of where the layers
@@ -374,6 +396,41 @@ mod tests {
         frame.draw(&b, slot);
         frame.draw(&a, slot);
         assert_ne!(frame.spans_signature(), sig);
+    }
+
+    #[test]
+    fn the_atlas_slot_limit_follows_chunks_and_transients_and_resets() {
+        use crate::atlas::GlyphSlot;
+        let arena = Arena::new(Arc::new(HeapBlocks::new()), 64);
+        let glyph = |slot| {
+            Instance::glyph(
+                Rect::new(0.0, 0.0, 1.0, 1.0),
+                GlyphSlot(slot),
+                Paint::indexed(1),
+            )
+        };
+        let mut builder = ChunkBuilder::new();
+        builder.back(glyph(4));
+        builder.fore(glyph(9));
+        let chunk = builder.finish(Size::new(1.0, 1.0), &arena);
+        assert_eq!(chunk.atlas_slot_limit(), 10);
+        let plain = self::tests::chunk(&arena, 1, 1);
+        assert_eq!(plain.atlas_slot_limit(), 0);
+
+        let mut frame = Frame::new();
+        frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+        let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
+        assert_eq!(frame.atlas_slot_limit(), 0);
+        frame.draw(&plain, slot);
+        assert_eq!(frame.atlas_slot_limit(), 0);
+        frame.draw(&chunk, slot);
+        assert_eq!(frame.atlas_slot_limit(), 10);
+        frame.mid(glyph(30), slot);
+        assert_eq!(frame.atlas_slot_limit(), 31);
+        frame.over(glyph(12), slot);
+        assert_eq!(frame.atlas_slot_limit(), 31, "the highest wins");
+        frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+        assert_eq!(frame.atlas_slot_limit(), 0);
     }
 
     #[test]
