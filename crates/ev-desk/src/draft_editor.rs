@@ -225,12 +225,13 @@ impl Desk {
     /// keyboard in it.
     pub(crate) fn show_blocking_draft(&mut self, at: usize) {
         self.activate_tab(at);
-        if let Some(draft) = self
-            .tabs
-            .get_mut(at)
-            .and_then(|tab| tab.data.composer.draft.as_mut())
+        if let Some(composer) = self.tabs.get_mut(at).map(|tab| &mut tab.data.composer)
+            && let Some(draft) = composer.draft.as_mut()
         {
             draft.focus = true;
+            // showing the tab asked the box for the keyboard, which the
+            // editor is to have
+            composer.withdraw_focus();
         }
         self.again = true;
     }
