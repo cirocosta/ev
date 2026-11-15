@@ -1,0 +1,5 @@
+{"type": "session", "session": {"id": "synthetic-table", "cwd": "/synthetic/table", "settings": {"model": "synthetic", "permissions": "ask"}}, "seq": 1, "time": "2026-10-20T12:00:00Z"}
+{"type": "turn.start", "turn_start": {"id": "first"}, "seq": 2, "time": "2026-10-20T12:00:00Z"}
+{"type": "message", "message": {"role": "user", "text": "Compare the crates."}, "seq": 3, "time": "2026-10-20T12:00:00Z"}
+{"type": "message", "message": {"role": "assistant", "text": "| crate | tests | 名前 |\n|:--|--:|:-:|\n| ev-live | 1,204 | 你好 |\n| ev-protocol | 87 | ok |\n"}, "seq": 4, "time": "2026-10-20T12:00:01Z"}
+{"type": "turn.end", "turn_end": {"id": "first", "status": "done"}, "seq": 5, "time": "2026-10-20T12:00:02Z"}

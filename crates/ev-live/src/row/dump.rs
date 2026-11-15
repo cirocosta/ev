@@ -158,6 +158,7 @@ fn text_block(block: &TextBlock, out: &mut String) {
             header,
             cells,
             aligns,
+            shape,
         } => {
             let _ = write!(out, " {}", if *header { "th" } else { "tr" });
             let aligns: String = aligns
@@ -170,6 +171,14 @@ fn text_block(block: &TextBlock, out: &mut String) {
                 })
                 .collect();
             let _ = write!(out, " {aligns} {}", cells.len());
+            // the table's shared shape: per column, display columns and
+            // characters of the widest cell, then the row count.
+            let widths: Vec<String> = shape
+                .columns
+                .iter()
+                .map(|c| format!("{}/{}", c.width, c.chars))
+                .collect();
+            let _ = write!(out, " w{} x{}", widths.join(","), shape.rows);
         }
         BlockKind::Rule => out.push_str(" hr"),
         BlockKind::Image { url } => {

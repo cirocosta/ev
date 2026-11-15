@@ -170,6 +170,8 @@ pub enum BlockKind {
         header: bool,
         cells: Arc<[Range<u32>]>,
         aligns: Arc<[Align]>,
+        /// What every row of the table shares: see [`TableShape`].
+        shape: Arc<TableShape>,
     },
     Rule,
     /// An image; the text is its alt text.
@@ -182,6 +184,39 @@ pub enum BlockKind {
         lang: Arc<str>,
     },
 }
+
+/// One column of a table, measured over every row of it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TableColumn {
+    pub align: Align,
+    /// The widest cell in display columns (a wide character counts 2, a
+    /// combining mark 0).
+    pub width: u32,
+    /// The longest cell in characters.
+    pub chars: u32,
+}
+
+/// The shape of one table, shared by all its [`BlockKind::TableRow`]
+/// rows so a painter lays the columns out from the whole table, not from
+/// one row. Two shapes are equal when their columns are: `rows` is left
+/// out, so a row added to a growing table that changes no column's
+/// maximum does not change the revision of the rows above it. `rows`
+/// is therefore the table's row count (header included) as of the pass
+/// that built the row; a painter that needs the live count reads it from
+/// the table's last row.
+#[derive(Debug)]
+pub struct TableShape {
+    pub columns: Vec<TableColumn>,
+    pub rows: u32,
+}
+
+impl PartialEq for TableShape {
+    fn eq(&self, other: &Self) -> bool {
+        self.columns == other.columns
+    }
+}
+
+impl Eq for TableShape {}
 
 /// Inline style bits of a [`Span`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
