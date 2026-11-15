@@ -422,6 +422,11 @@ fn quiet(desk: &mut Desk) -> bool {
 
 fn finish(bench: &mut dyn Bench, run: &mut Run, sums: &Sums) {
     sums.note(run, &bench.stats());
+    // how the hand-off of replaced snapshots fared (see `Hub::retire`).
+    let retired = bench.desk().hub().retire_stats();
+    run.note("retire_peak_backlog", retired.peak_backlog as f64);
+    run.note("retire_caller_frees", retired.caller_frees as f64);
+    run.note("retire_runtime_frees", retired.runtime_frees as f64);
 }
 
 /// `desk.firehose`: 5,000 sessions whose summaries change, 4 tabs
