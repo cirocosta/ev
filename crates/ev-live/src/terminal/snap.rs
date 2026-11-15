@@ -268,6 +268,9 @@ pub struct TerminalSnap {
     pub style_revision: u64,
     /// The whole screen is in reverse video.
     pub reverse: bool,
+    /// When the task made this snapshot, for measuring how long a state
+    /// waits before a frame shows it.
+    pub published: std::time::Instant,
     pub(crate) history: History,
     pub(crate) live: Arc<[Arc<Line>]>,
 }
@@ -287,6 +290,7 @@ impl TerminalSnap {
             colors: None,
             style_revision: 0,
             reverse: false,
+            published: std::time::Instant::now(),
             history: History::default(),
             live: Arc::from([]),
         }

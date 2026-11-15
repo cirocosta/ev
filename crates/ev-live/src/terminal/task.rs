@@ -202,6 +202,7 @@ impl Task {
         snap.input_error.clone_from(&self.input_error);
         snap.internal_error.clone_from(&self.internal_error);
         self.replica.fill(&mut snap);
+        snap.published = std::time::Instant::now();
         snap
     }
 
