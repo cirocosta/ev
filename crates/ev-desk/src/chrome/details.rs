@@ -208,7 +208,7 @@ impl Details {
 }
 
 /// What the text depends on: the identity of what it was built from.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 struct Key {
     facts: usize,
     listed: usize,
@@ -271,8 +271,17 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
             ev_live::Status::Lost(_) => 3,
             ev_live::Status::Missing => 4,
         },
-        // a running turn counts seconds; an idle one names a day
-        tick: if running {
+        // the line reads the clock only where it prints a time: a running
+        // turn counts seconds, an idle one names a day. A session that
+        // waits for an approval or an answer, is closed, or has no live
+        // connection prints none (see `SessionSnap::state_line`).
+        tick: if snap.closed
+            || snap.approval.is_some()
+            || snap.question.is_some()
+            || !matches!(snap.status, ev_live::Status::Live)
+        {
+            0
+        } else if running {
             now.timestamp()
         } else {
             now.timestamp() / 600
@@ -944,6 +953,37 @@ mod tests {
         let built = texts.detail.as_ptr();
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
         assert_eq!(texts.detail.as_ptr(), built);
+    }
+
+    #[test]
+    fn a_waiting_session_builds_nothing_again_as_the_seconds_pass() {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        snap.status = ev_live::Status::Live;
+        snap.facts = Arc::new(ev_live::SessionFacts {
+            can_stop: true,
+            ..ev_live::SessionFacts::default()
+        });
+        snap.question = Some(Arc::new(ev_protocol::Question::default()));
+        let listed: Arc<str> = "/tmp/work".into();
+        let mut texts = Texts::default();
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.word, "Waiting for your answer");
+        let built = (texts.detail.as_ptr(), texts.key);
+        for seconds in 1..=5 {
+            let now = at("2026-10-18T10:30:00Z") + chrono::Duration::seconds(seconds);
+            texts.update(&snap, &snap.id, &listed, now);
+            assert_eq!(
+                (texts.detail.as_ptr(), texts.key),
+                built,
+                "the line was built again after {seconds}s"
+            );
+        }
+        // while the turn runs, the line counts seconds and is built again
+        snap.question = None;
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        let running = texts.key;
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:01Z"));
+        assert_ne!(texts.key, running, "a running turn ticks");
     }
 
     #[test]
