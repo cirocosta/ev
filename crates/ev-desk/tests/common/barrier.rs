@@ -12,6 +12,13 @@ use ev_live::Command;
 pub fn nothing_was_sent(rig: &mut Rig, bus: &Bus) {
     let sending = rig.desk().feed().is_some_and(|f| f.composer.sending());
     assert!(!sending, "the box is sending something");
+    // the box holds a send back while an image above it is still being
+    // prepared or uploaded, and nothing sends it again: on a slow machine
+    // the marker was refused and never arrived. wait for the images first
+    rig.settle("the box's images are ready to go", |desk| {
+        desk.feed()
+            .is_none_or(|f| f.composer.attach.ready().is_ok())
+    });
     if let Some(feed) = rig.desk().feed() {
         feed.composer.set_box("marker");
     }
