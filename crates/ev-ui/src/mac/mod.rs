@@ -181,6 +181,19 @@ struct Setup<F, T> {
     app: F,
     theme: T,
     options: WindowOptions,
+    /// Font files the shaper registers before anything is shaped.
+    fonts: Vec<&'static [u8]>,
+}
+
+/// Registers `fonts` with `shaper`, each once, before a font is requested.
+/// A file the backend refuses is reported and skipped: text then draws in
+/// the system font, which is a worse window and not a reason to stop.
+fn register_fonts(shaper: &dyn Shaper, fonts: &[&'static [u8]]) {
+    for (n, bytes) in fonts.iter().enumerate() {
+        if let Err(error) = shaper.register(bytes) {
+            eprintln!("ev-ui: font {n} not registered: {error}");
+        }
+    }
 }
 
 /// Builds the stack when the host starts, then forwards to the driver.
@@ -207,6 +220,8 @@ where
         let arena = Arena::new(blocks.clone(), 1 << 22);
         let atlas = Atlas::default();
         let shaper: Arc<dyn Shaper> = Arc::new(CoreTextShaper::new());
+        // before the pool, the context and the theme ask for any font
+        register_fonts(&*shaper, &setup.fonts);
         let cache = Arc::new(ShapeCache::new(DEFAULT_CACHE_BYTES));
         let waker = host.waker();
         let wake = waker.clone();
@@ -302,14 +317,72 @@ pub fn run<A: App + 'static>(
     options: WindowOptions,
     theme: impl FnOnce(&Context) -> Theme + 'static,
 ) -> ! {
+    run_with_fonts(Vec::new(), app, options, theme)
+}
+
+/// [`run`] with application fonts: the shaper registers each of `fonts`
+/// (the bytes of a TrueType or OpenType file) before `app` and `theme`
+/// run, so both can ask for them by family name. With none, text uses the
+/// system fonts, which is what [`run`] does.
+pub fn run_with_fonts<A: App + 'static>(
+    fonts: Vec<&'static [u8]>,
+    app: impl FnOnce(&Context) -> A + 'static,
+    options: WindowOptions,
+    theme: impl FnOnce(&Context) -> Theme + 'static,
+) -> ! {
     let launcher = Launcher {
         setup: Some(Setup {
             app,
             theme,
             options,
+            fonts,
         }),
         driver: None,
     };
     ev_host::mac::run(launcher);
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_draw::text::FixedShaper;
+
+    use super::register_fonts;
+
+    #[test]
+    fn every_font_is_registered_once_in_order() {
+        static A: [u8; 1] = [1];
+        static B: [u8; 2] = [2, 2];
+        register_fonts(&FixedShaper, &[&A, &B]);
+        assert_eq!(FixedShaper::registered(), vec![&A[..], &B[..]]);
+    }
+
+    #[test]
+    fn no_fonts_register_nothing() {
+        register_fonts(&FixedShaper, &[]);
+        assert_eq!(FixedShaper::registered().len(), 0);
+    }
+
+    #[test]
+    fn a_refusing_backend_is_survived() {
+        use ev_draw::atlas::{Bitmap, GlyphKey};
+        use ev_draw::text::{FontId, FontMetrics, ShapedGlyph, Shaper, StyleRun};
+        // refuses the default way: the loop reports and goes on
+        struct Bare;
+        impl Shaper for Bare {
+            fn font(&self, _: &str, _: u16, _: bool) -> FontId {
+                FontId(0)
+            }
+            fn metrics(&self, _: FontId) -> FontMetrics {
+                FontMetrics {
+                    ascent: 1.0,
+                    descent: 0.0,
+                    line_gap: 0.0,
+                }
+            }
+            fn shape(&self, _: &str, _: &[StyleRun], _: &mut Vec<ShapedGlyph>) {}
+            fn rasterize(&self, _: GlyphKey, _: &mut Bitmap) {}
+        }
+        register_fonts(&Bare, &[b"a", b"b"]);
+    }
 }

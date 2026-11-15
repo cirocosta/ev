@@ -70,7 +70,7 @@ pub use id::Id;
 pub use input::{Drag, DropState, Input, KeyPress, Response, UiEvent};
 pub use latency::{Latency, SAMPLES as LATENCY_SAMPLES};
 #[cfg(target_os = "macos")]
-pub use mac::{MetalPresenter, run};
+pub use mac::{MetalPresenter, run, run_with_fonts};
 pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
 pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style, Truncate};
