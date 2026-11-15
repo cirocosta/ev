@@ -347,9 +347,12 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     rig.desk().show_files(&[]);
     rig.settle("the root is asked for", |_| bus.dir_calls().len() == 1);
     rig.nudge();
-    let refresh = node_from(&rig, "Reload files and Git working-tree status", 900.0)
-        .expect("the Refresh button");
-    click_at(&mut rig, refresh);
+    // away and back: the view lists its folders again when it shows
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    rig.pump();
+    rig.desk().open_files_view();
+    rig.nudge();
     rig.settle("the root is asked for again", |_| {
         bus.dir_calls().len() == 2
     });

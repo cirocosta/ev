@@ -65,7 +65,7 @@ fn refused_for_control() -> (Rig, Bus) {
     rig.pump();
     let at = (0..rig.script.handler().geometry().len())
         .filter_map(|i| rig.script.handler().geometry().node(i))
-        .find(|n| n.label() == "notes.txt" && n.rect().x >= 900.0)
+        .find(|n| n.label() == "notes.txt" && n.rect().y >= 90.0)
         .map(|n| n.rect())
         .expect("the file in the tree");
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);

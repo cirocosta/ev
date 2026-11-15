@@ -41,7 +41,8 @@ fn with_tree(names: &[&str]) -> (Rig, Bus) {
 /// Clicks the file `name` of the tree and waits for the window to ask
 /// the source for it.
 fn open(rig: &mut Rig, bus: &Bus, name: &str, asked: usize) {
-    let node = node_from(rig, name, 900.0).unwrap_or_else(|| panic!("{name} is in the tree"));
+    let node =
+        common::views::tree_node(rig, name).unwrap_or_else(|| panic!("{name} is in the tree"));
     click_at(rig, node);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == asked);
 }
@@ -90,7 +91,10 @@ fn a_second_open_of_the_same_file_shows_its_tab() {
     rig.desk().activate_tab(0);
     rig.pump();
     assert!(rig.desk().file_tabs().shown.is_none(), "the session shows");
-    let node = node_from(&rig, "notes.txt", 900.0).expect("the file in the tree");
+    rig.desk().open_files_view();
+    rig.nudge();
+    rig.pump();
+    let node = common::views::tree_node(&rig, "notes.txt").expect("the file in the tree");
     click_at(&mut rig, node);
     rig.pump();
     assert_eq!(rig.desk().file_tabs().len(), 1, "one tab per file");

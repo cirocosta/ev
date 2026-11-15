@@ -1143,6 +1143,8 @@ impl Desk {
                 TabAction::CloseFile(serial) => self.close_file(serial),
                 TabAction::ActivateTerm(serial) => self.show_terminal(serial),
                 TabAction::CloseTerm(serial) => self.close_terminal(serial),
+                TabAction::ActivateView(serial) => self.show_view(serial),
+                TabAction::CloseView(serial) => self.close_view(serial),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
             }
         }

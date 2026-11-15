@@ -6,7 +6,6 @@ use crate::common;
 
 use common::{Bus, Rig};
 use ev_desk::chrome::composer::Composer;
-use ev_desk::chrome::inspector::Tab;
 use ev_host::{Key, Modifiers, code};
 use ev_live::{Command, GoalCommand};
 
@@ -306,15 +305,13 @@ fn a_command_for_the_controller_asks_first_when_another_client_has_control() {
 #[test]
 fn local_commands_run_and_clear_the_box() {
     let mut rig = Rig::with_journal(&calm());
-    // /files shows the Files tab of the right panel
+    // /files shows the Files view
     typed(&mut rig, "/files");
     rig.enter(false);
-    assert_eq!(text(&mut rig), "");
-    assert_eq!(rig.desk().inspector_tab(), Tab::Files);
-    assert_ne!(
-        rig.desk().panel_mode(),
-        ev_desk::chrome::inspector::Mode::Collapsed
-    );
+    let files = rig.desk().views().shown.expect("a view is on screen");
+    assert!(rig.desk().views().files_view(files).is_some());
+    rig.desk().activate_tab(0);
+    rig.pump();
     // /search opens the search bar
     typed(&mut rig, "/search");
     rig.enter(false);

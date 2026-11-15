@@ -59,6 +59,7 @@ mod slash_ops;
 mod start;
 mod term_ops;
 pub mod term_tabs;
+mod view_ops;
 pub mod views;
 /// The words of the pages that start a session.
 pub mod start_words {

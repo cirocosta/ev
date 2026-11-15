@@ -330,9 +330,6 @@ impl Desk {
             if self.inspector_tab == inspector::Tab::Details {
                 details.list(&dir, key);
             }
-            if self.inspector_tab == inspector::Tab::Files {
-                self.files.entry(key.clone()).or_default();
-            }
         }
         let now = crate::zone::now((self.clock)());
         let body = shown.as_ref().and_then(|(key, snap)| {
@@ -342,18 +339,7 @@ impl Desk {
                 context: details::Context { key, now },
             })
         });
-        let files = shown.as_ref().and_then(|(key, snap)| {
-            Some(inspector::FilesBody {
-                tree: self.files.get_mut(key)?,
-                machine: &key.machine,
-                running: snap.running,
-            })
-        });
-        let pages = inspector::Pages {
-            prompt,
-            body,
-            files,
-        };
+        let pages = inspector::Pages { prompt, body };
         if overlay {
             // over the right of the session, which keeps its width
             let height = ui.input().size.h;
@@ -386,12 +372,11 @@ impl Desk {
                 pages,
             );
         }
-        if let Some((from, area)) = out.details.marks.or(out.files.marks) {
+        if let Some((from, area)) = out.details.marks {
             self.mark_clips.push((from, usize::MAX, area));
         }
         if let Some((key, _)) = &shown {
             self.details_out(ui, key, &mut out.details);
-            self.files_out(key, &mut out);
         }
         self.panel_acts(ui, &out);
     }
@@ -438,6 +423,7 @@ impl Desk {
         let window = ui.input().size;
         let machine = self.only_machine();
         self.retain_file_tabs(ui);
+        self.retain_views(ui);
         ui.container(Id::new("main"), &style, |ui| {
             let facts = facts!(self);
             toolbar::main_bar(
@@ -489,6 +475,8 @@ impl Desk {
                 self.file_page(ui);
             } else if self.views.term_shown() {
                 self.term_page(ui);
+            } else if self.views.shown.is_some() {
+                self.view_page(ui);
             } else {
                 self.feed_page(ui);
             }

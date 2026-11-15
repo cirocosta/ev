@@ -238,15 +238,10 @@ fn the_right_panel_is_280_wide_switches_tabs_and_folds() {
     assert_eq!(rig.desk().inspector_width(), 280.0);
     let empty = node(&rig, "Automatic").expect("its body says so");
     assert!(empty.x >= 1200.0 - 280.0, "{empty:?}");
-    // Files switches the body
-    let files = node(&rig, "Files").expect("the Files header");
-    rig.click(files.x + 5.0, files.y + 5.0);
-    assert!(node(&rig, "Reload files and Git working-tree status").is_some());
     // the toggle hides it, and the main bar's toggle shows it again
     let toggle = node(&rig, "Toggle files and session details").expect("toggle");
     rig.click(toggle.x + 5.0, toggle.y + 5.0);
     assert!(!rig.desk().inspector_open());
-    assert!(node(&rig, "Reload files and Git working-tree status").is_none());
     let toggle = node(&rig, "Toggle files and session details").expect("main bar toggle");
     rig.click(toggle.x + 5.0, toggle.y + 5.0);
     assert!(rig.desk().inspector_open());

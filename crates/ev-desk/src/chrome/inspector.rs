@@ -25,8 +25,6 @@ use crate::theme::{Styles, size, slots};
 /// The panel's tabs.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
-    /// The workspace's files.
-    Files,
     /// The session's details: the one the old panel opens on.
     #[default]
     Details,
@@ -39,7 +37,6 @@ impl Tab {
     /// The header's words.
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Files => "Files",
             Tab::Details => "Details",
             Tab::Prompt => "Prompt",
         }
@@ -48,7 +45,6 @@ impl Tab {
     /// What the body says while it has no contents.
     pub fn empty(self) -> &'static str {
         match self {
-            Tab::Files => "Files are not built yet",
             Tab::Details => "Details are not built yet",
             Tab::Prompt => "Choose Prompt on a turn to read what the model was given",
         }
@@ -98,24 +94,12 @@ pub struct Out {
     pub drag: Option<(f32, bool)>,
     /// What the reader did in the Details tab.
     pub details: super::details::Out,
-    /// What the reader did in the Files tab, and whether it asks for a
-    /// reload.
-    pub files: super::files::Out,
-    pub files_refresh: bool,
 }
 
 /// What the Prompt and Details tabs show.
 pub struct Pages<'a> {
     pub prompt: Option<&'a mut super::prompt::Page>,
     pub body: Option<Body<'a>>,
-    pub files: Option<FilesBody<'a>>,
-}
-
-/// The workspace tree the Files tab shows.
-pub struct FilesBody<'a> {
-    pub tree: &'a mut super::files::Tree,
-    pub machine: &'a str,
-    pub running: bool,
 }
 
 /// The session the Details tab shows.
@@ -135,11 +119,7 @@ pub fn panel(
     marks: &mut Vec<Mark>,
     pages: Pages,
 ) -> Out {
-    let Pages {
-        prompt,
-        mut body,
-        mut files,
-    } = pages;
+    let Pages { prompt, mut body } = pages;
     let t = ui.theme();
     let (surface, border) = (t.surface, t.border);
     let mut out = Out::default();
@@ -166,9 +146,9 @@ pub fn panel(
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("bar"), &bar, |ui| {
                 let tabs: &[Tab] = if prompt.is_some() {
-                    &[Tab::Files, Tab::Details, Tab::Prompt]
+                    &[Tab::Details, Tab::Prompt]
                 } else {
-                    &[Tab::Files, Tab::Details]
+                    &[Tab::Details]
                 };
                 for &which in tabs {
                     if header(ui, styles, which, which == tab) {
@@ -218,13 +198,6 @@ pub fn panel(
                     if let Some(b) = body.as_mut() {
                         out.details =
                             super::details::show(ui, styles, marks, b.details, b.snap, &b.context);
-                    }
-                }
-                (Tab::Files, _) if files.is_some() => {
-                    if let Some(f) = files.as_mut() {
-                        let look = super::details::Look::new(styles);
-                        (out.files, out.files_refresh) =
-                            super::files::show(ui, &look, marks, f.tree, f.machine, f.running);
                     }
                 }
                 _ => ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true),

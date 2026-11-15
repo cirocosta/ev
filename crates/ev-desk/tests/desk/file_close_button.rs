@@ -23,7 +23,7 @@ fn dirty_file() -> (Rig, Bus) {
     let geometry = rig.script.handler().geometry();
     let at = (0..geometry.len())
         .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == "notes.txt" && n.rect().x >= 900.0)
+        .find(|n| n.label() == "notes.txt" && n.rect().y >= 90.0)
         .map(|n| n.rect())
         .expect("the file in the tree");
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);

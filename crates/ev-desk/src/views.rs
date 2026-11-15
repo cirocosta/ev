@@ -8,8 +8,11 @@
 //! crate::term_tabs)); this module is the list, the serial and the typed
 //! reads the rest of the window uses.
 
+use std::sync::Arc;
+
 use ev_live::SessionKey;
 
+use crate::chrome::prompt;
 use crate::file_tabs::FileTab;
 use crate::term_tabs::TermTab;
 
@@ -19,6 +22,62 @@ pub enum Body {
     File(Box<FileTab>),
     /// A shell the server owns.
     Terminal(Box<TermTab>),
+    /// A folder's tree on a machine.
+    Files(Box<FilesView>),
+    /// The facts and sections of the session that owns the view.
+    Details,
+    /// What the model was given for one turn of the owner's session.
+    Prompt(Box<prompt::Page>),
+}
+
+/// What identifies a Files view: a machine and a root directory. The
+/// session is the one whose server answers its requests; it is not part of
+/// the identity.
+pub struct FilesView {
+    pub machine: Arc<str>,
+    pub root: Arc<str>,
+    pub session: SessionKey,
+    /// The root directory's name.
+    pub label: String,
+    /// The machine and the root, which the view's location row shows.
+    pub location: String,
+}
+
+impl FilesView {
+    /// A view of `root` on `machine`, asked through `session`.
+    pub fn new(session: &SessionKey, root: &Arc<str>) -> Self {
+        let name = root.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        // a session whose folder is not known has its id for a root
+        let known = !name.is_empty() && **root != *session.id;
+        FilesView {
+            machine: Arc::clone(&session.machine),
+            root: Arc::clone(root),
+            session: session.clone(),
+            label: if known {
+                name.to_owned()
+            } else {
+                "Files".to_owned()
+            },
+            location: if known {
+                format!("{} \u{b7} {root}", session.machine)
+            } else {
+                session.machine.to_string()
+            },
+        }
+    }
+}
+
+impl View {
+    /// The words of the view's tab.
+    pub fn label(&self) -> &str {
+        match &self.body {
+            Body::File(tab) => &tab.label,
+            Body::Terminal(tab) => tab.label(),
+            Body::Files(view) => &view.label,
+            Body::Details => "Details",
+            Body::Prompt(_) => "Prompt",
+        }
+    }
 }
 
 /// One open view.
@@ -90,7 +149,7 @@ impl Views {
     pub(crate) fn file_iter(&self) -> impl Iterator<Item = &FileTab> {
         self.list.iter().filter_map(|view| match &view.body {
             Body::File(tab) => Some(&**tab),
-            Body::Terminal(_) => None,
+            _ => None,
         })
     }
 
@@ -99,7 +158,7 @@ impl Views {
             .iter_mut()
             .filter_map(|view| match &mut view.body {
                 Body::File(tab) => Some(&mut **tab),
-                Body::Terminal(_) => None,
+                _ => None,
             })
     }
 
@@ -114,7 +173,7 @@ impl Views {
     pub(crate) fn term_iter(&self) -> impl Iterator<Item = &TermTab> {
         self.list.iter().filter_map(|view| match &view.body {
             Body::Terminal(tab) => Some(&**tab),
-            Body::File(_) => None,
+            _ => None,
         })
     }
 
@@ -123,7 +182,7 @@ impl Views {
             .iter_mut()
             .filter_map(|view| match &mut view.body {
                 Body::Terminal(tab) => Some(&mut **tab),
-                Body::File(_) => None,
+                _ => None,
             })
     }
 
@@ -133,6 +192,67 @@ impl Views {
 
     pub(crate) fn term_mut(&mut self, serial: u64) -> Option<&mut TermTab> {
         self.term_iter_mut().find(|tab| tab.serial == serial)
+    }
+
+    /// The Files view with `serial`.
+    pub fn files_view(&self, serial: u64) -> Option<&FilesView> {
+        match &self.get(serial)?.body {
+            Body::Files(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The serial of the Files view of `root` on `machine`.
+    pub fn find_files(&self, machine: &str, root: &str) -> Option<u64> {
+        self.list.iter().find_map(|view| match &view.body {
+            Body::Files(f) if *f.machine == *machine && *f.root == *root => Some(view.serial),
+            _ => None,
+        })
+    }
+
+    /// The serial of the Details view of `owner`.
+    pub fn find_details(&self, owner: &SessionKey) -> Option<u64> {
+        self.of(owner)
+            .find(|view| matches!(view.body, Body::Details))
+            .map(|view| view.serial)
+    }
+
+    /// The serial of the Prompt view of `owner`.
+    pub fn find_prompt(&self, owner: &SessionKey) -> Option<u64> {
+        self.of(owner)
+            .find(|view| matches!(view.body, Body::Prompt(_)))
+            .map(|view| view.serial)
+    }
+
+    /// The Prompt view's page, to read.
+    pub fn prompt(&self) -> Option<&prompt::Page> {
+        self.list.iter().find_map(|view| match &view.body {
+            Body::Prompt(page) => Some(&**page),
+            _ => None,
+        })
+    }
+
+    /// The Prompt page of `owner`, to change.
+    pub fn prompt_of_mut(&mut self, owner: &SessionKey) -> Option<&mut prompt::Page> {
+        self.list.iter_mut().find_map(|view| match &mut view.body {
+            Body::Prompt(page) if view.owner == *owner => Some(&mut **page),
+            _ => None,
+        })
+    }
+
+    /// Whether the Details view of `owner` is on screen.
+    pub fn details_shown_of(&self, owner: &SessionKey) -> bool {
+        self.shown
+            .and_then(|serial| self.get(serial))
+            .is_some_and(|view| view.owner == *owner && matches!(view.body, Body::Details))
+    }
+
+    /// Takes the view out of the list.
+    pub(crate) fn remove(&mut self, serial: u64) {
+        self.list.retain(|view| view.serial != serial);
+        if self.shown == Some(serial) {
+            self.shown = None;
+        }
     }
 
     /// The file on screen.
@@ -164,7 +284,7 @@ impl Views {
         self.of(owner)
             .filter_map(|view| match &view.body {
                 Body::Terminal(tab) => Some((view.serial, tab)),
-                Body::File(_) => None,
+                _ => None,
             })
             .find(|(_, tab)| {
                 matches!(

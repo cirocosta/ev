@@ -354,12 +354,11 @@ impl Desk {
         self.again = true;
     }
 
-    /// Shows the panel on its Files tab and opens the folders along
-    /// `path`: a screenshot's pose. Their listings are asked for.
+    /// Shows the Files view and opens the folders along `path`: a
+    /// screenshot's pose. Their listings are asked for.
     pub fn show_files(&mut self, path: &[&str]) {
-        self.show_details();
-        self.inspector_tab = crate::chrome::inspector::Tab::Files;
-        let Some(key) = self.tabs.active_tab().map(|t| t.key.clone()) else {
+        self.open_files_view();
+        let Some(key) = self.active_key().cloned() else {
             return;
         };
         let tree = self.files.entry(key.clone()).or_default();

@@ -13,7 +13,7 @@ use crate::app::Desk;
 use crate::feed::{FeedTab, Restore};
 use crate::instance::Request;
 use crate::keys::Action;
-use crate::views::{Body, Entry, strip};
+use crate::views::{Entry, strip};
 use crate::wiring::Mail;
 
 /// How long a second launch's id is waited for, listed or not.
@@ -239,11 +239,7 @@ impl Desk {
                 self.tabs.activate(at);
                 self.activate_current();
             }
-            Entry::View(serial) => match self.views.get(serial).map(|view| &view.body) {
-                Some(Body::File(_)) => self.show_file(serial),
-                Some(Body::Terminal(_)) => self.show_terminal(serial),
-                None => {}
-            },
+            Entry::View(serial) => self.show_view(serial),
         }
     }
 
@@ -314,6 +310,7 @@ impl Desk {
             let _ = self.views.close_term(serial);
         }
         self.terminals_changed();
+        self.close_session_views(&key);
         if let Some(mut tab) = self.tabs.close(index) {
             // what the box held goes to the records and stays for a reopen
             // in this run, which would read the launch's copy otherwise
@@ -441,32 +438,28 @@ impl Desk {
         self.notify(format!("{name} is not built yet"));
     }
 
-    /// Toggle Files: the right panel opens on Files, docked when it fits
-    /// and over the session when it does not; with Files showing, it
-    /// hides.
+    /// Toggle Files: the Files view of the session's folder opens, or
+    /// shows when it is open; with it on screen, the conversation does.
     fn toggle_files(&mut self) {
-        use crate::chrome::inspector::{Mode, Tab};
-        self.again = true;
-        if self.panel_mode() != Mode::Collapsed && self.inspector_tab == Tab::Files {
-            self.toggle_inspector();
-            return;
-        }
-        self.inspector_tab = Tab::Files;
-        if self.panel_mode() == Mode::Collapsed {
-            self.toggle_inspector();
+        let on_screen = self
+            .views
+            .shown
+            .and_then(|serial| self.views.files_view(serial))
+            .zip(self.active_key().cloned())
+            .is_some_and(|(view, key)| {
+                *view.machine == *key.machine && *view.root == *self.session_root(&key)
+            });
+        if on_screen {
+            self.show_conversation();
+        } else {
+            self.open_files_view();
         }
     }
 
-    /// Shows Files in the right panel (`/files`): docked when it fits and
-    /// over the session when it does not; unlike Toggle Files it never
-    /// hides it.
+    /// Shows the Files view (`/files`): unlike Toggle Files it never
+    /// leaves it.
     pub(crate) fn open_files_panel(&mut self) {
-        use crate::chrome::inspector::{Mode, Tab};
-        self.again = true;
-        self.inspector_tab = Tab::Files;
-        if self.panel_mode() == Mode::Collapsed {
-            self.toggle_inspector();
-        }
+        self.open_files_view();
     }
 
     /// Next Session Needing You: the session after the open one among

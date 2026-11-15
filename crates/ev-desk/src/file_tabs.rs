@@ -143,18 +143,24 @@ impl Desk {
     /// Opens `path` of the workspace of `session` in a file tab, or shows
     /// the tab it is already in.
     pub(crate) fn open_workspace_file(&mut self, session: &SessionKey, path: &str, line: u32) {
+        let cwd = self.session_root(session);
+        self.open_workspace_file_in(session, &cwd, path, line);
+    }
+
+    /// Opens `path` under `cwd`, the root of the Files view that lists it
+    /// (the session's folder, unless the view's root was changed).
+    pub(crate) fn open_workspace_file_in(
+        &mut self,
+        session: &SessionKey,
+        cwd: &Arc<str>,
+        path: &str,
+        line: u32,
+    ) {
         let path = normalized(path);
         if path.is_empty() {
             return;
         }
-        let cwd: Arc<str> = self
-            .tabs
-            .find(session)
-            .and_then(|at| self.tabs.get(at))
-            .map(|tab| Arc::clone(&tab.data.snapshot().facts.cwd))
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or_else(|| Arc::clone(&session.id));
-        let identity = identity_of(&session.machine, &cwd, path);
+        let identity = identity_of(&session.machine, cwd, path);
         let found = self
             .views
             .file_iter()

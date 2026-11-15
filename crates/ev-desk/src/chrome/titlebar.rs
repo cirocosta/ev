@@ -37,6 +37,10 @@ pub enum TabAction {
     ActivateTerm(u64),
     /// Close the terminal tab with this serial.
     CloseTerm(u64),
+    /// Show the Files, Details or Prompt view with this serial.
+    ActivateView(u64),
+    /// Close the Files, Details or Prompt view with this serial.
+    CloseView(u64),
     /// Show or hide the sidebar.
     ToggleSidebar,
 }
@@ -119,6 +123,18 @@ pub fn tab_bar(
                                 selected: views.shown == Some(serial),
                                 activate: TabAction::ActivateTerm(serial),
                                 close: TabAction::CloseTerm(serial),
+                            },
+                            Body::Files(_) | Body::Details | Body::Prompt(_) => One {
+                                id: Id::new("view-tab").with(serial),
+                                label: view.label(),
+                                lead: Lead::Icon(match &view.body {
+                                    Body::Files(_) => Icon::Folder,
+                                    Body::Details => Icon::Info,
+                                    _ => Icon::MessageSquareText,
+                                }),
+                                selected: views.shown == Some(serial),
+                                activate: TabAction::ActivateView(serial),
+                                close: TabAction::CloseView(serial),
                             },
                         };
                         one_tab(ui, styles, marks, out, &one, width);

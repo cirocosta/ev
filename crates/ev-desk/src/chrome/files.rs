@@ -1,4 +1,4 @@
-//! The right panel's Files tab: the session's workspace as a lazy tree
+//! The Files view: the session's workspace as a lazy tree
 //! with git badges, as the old explorer (`ev-view/src/session/exploring.rs`)
 //! shows it.
 //!
@@ -20,7 +20,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::details::{Look, glyph, ink};
 use crate::icons::{Icon, Mark};
-use crate::theme::slots;
+use crate::theme::{height, icon, radius, slots, space};
+
+/// The tree's column in the Files view.
+const TREE: f32 = 320.0;
 
 /// The rows the tab declares before it says the list is cut.
 const ROW_LIMIT: usize = 2000;
@@ -223,6 +226,16 @@ impl Tree {
         }
     }
 
+    /// The folders to list again: the root and the open ones, when the
+    /// tree has been shown; none before, since showing it asks.
+    pub fn visible_if_started(&self) -> Vec<String> {
+        if self.started {
+            self.visible()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The folders that show: the root and the open ones. A Refresh asks
     /// for them again, keeping what is on screen until they answer.
     pub fn visible(&self) -> Vec<String> {
@@ -362,17 +375,9 @@ impl Tree {
     }
 }
 
-/// Declares the tab: the machine, the root and Refresh, then the rows.
-pub(super) fn show(
-    ui: &mut Ui,
-    look: &Look,
-    marks: &mut Vec<Mark>,
-    tree: &mut Tree,
-    machine: &str,
-    running: bool,
-) -> (Out, bool) {
-    let mut out = Out::default();
-    let mut refresh = false;
+/// Asks for the root the first time the tree is declared and builds the
+/// rows when something changed them.
+fn begin(tree: &mut Tree, out: &mut Out) {
     if !tree.started {
         tree.started = true;
         tree.dirs.insert(String::new(), Dir::Loading);
@@ -382,82 +387,83 @@ pub(super) fn show(
     if tree.dirty {
         tree.build();
     }
-    let mut first = 0;
-    let mut viewport = Id::new("files-list");
-    let column = Style::column().size(Sizing::GROW, Sizing::GROW);
-    ui.container(Id::new("files"), &column, |ui| {
-        refresh = header(ui, look, marks, machine);
-        first = marks.len();
-        viewport = ui.scoped(Id::new("files-list"));
-        let list = Style::column()
-            .size(Sizing::GROW, Sizing::GROW)
-            .padding(Edges::xy(8.0, 0.0));
-        ui.scroll(Id::new("files-list"), &list, |ui| {
-            let mut chosen = None;
-            for (at, row) in tree.rows.iter().enumerate() {
-                if line(ui, look, marks, row, at) {
-                    chosen = Some(at);
-                }
-            }
-            if let Some(at) = chosen {
-                tree.activate(at, &mut out);
-                ui.request_frame();
-            }
-        });
-    });
-    if tree.turn_ended(running) {
-        refresh = true;
-    }
-    out.marks = Some((first, viewport));
-    (out, refresh)
 }
 
-/// The machine's name, the root button and Refresh.
-fn header(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, machine: &str) -> bool {
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(12.0, 8.0))
-        .gap(8.0);
-    let mut refresh = false;
-    ui.container(Id::new("header"), &row, |ui| {
-        let stack = Style::column().size(Sizing::GROW, Sizing::FIT).gap(2.0);
-        ui.container(Id::new("where"), &stack, |ui| {
-            ui.label_truncating(Id::new("machine"), machine, &look.note, Truncate::End);
-            let root = Style::row()
-                .size(Sizing::FIT, Sizing::FIT)
-                .gap(6.0)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("root"), &root, |ui| {
-                glyph(ui, marks, Id::new("i"), Icon::Folder, 12.0, slots::FAINT);
-                ui.label(Id::new("l"), ".", &look.small, false);
-            });
-        });
-        let button = Style::row()
-            .size(Sizing::FIT, Sizing::FIT)
-            .padding(Edges::xy(6.0, 2.0))
-            .radius(6.0);
-        let label = "Reload files and Git working-tree status";
-        refresh = ui
-            .clickable(Id::new("refresh"), Role::Button, label, &button, |ui, _| {
-                ui.label(Id::new("l"), "Refresh", &look.small, false);
-            })
-            .clicked();
+/// The rows, in a scroll area of their own; the first mark they declared
+/// and the node that clips the marks go to `out`.
+fn list(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, tree: &mut Tree, out: &mut Out) {
+    let first = marks.len();
+    let viewport = ui.scoped(Id::new("files-list"));
+    let list = Style::column()
+        .size(Sizing::GROW, Sizing::GROW)
+        .padding(Edges::xy(space::S8, space::S8));
+    ui.scroll(Id::new("files-list"), &list, |ui| {
+        let mut chosen = None;
+        for (at, row) in tree.rows.iter().enumerate() {
+            if line(ui, look, marks, row, at) {
+                chosen = Some(at);
+            }
+        }
+        if let Some(at) = chosen {
+            tree.activate(at, out);
+            ui.request_frame();
+        }
     });
-    refresh
+    out.marks = Some((first, viewport));
+}
+
+/// The Files view's page: a line with the machine and the root, the tree
+/// in a column of 320 points on the side tone, and an empty area beside
+/// it where a preview will be.
+pub fn view(
+    ui: &mut Ui,
+    styles: &crate::theme::Styles,
+    marks: &mut Vec<Mark>,
+    tree: &mut Tree,
+    location: &str,
+    running: bool,
+) -> (Out, bool) {
+    let look = Look::new(styles);
+    let mut out = Out::default();
+    begin(tree, &mut out);
+    let surface = ui.theme().surface;
+    let page = Style::column().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("files-page"), &page, |ui| {
+        let bar = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .padding(Edges::xy(space::S16, 0.0))
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("location"), &bar, |ui| {
+            ui.label_truncating(Id::new("where"), location, &look.small, Truncate::End);
+        });
+        let body = Style::row().size(Sizing::GROW, Sizing::GROW);
+        ui.container(Id::new("files-body"), &body, |ui| {
+            let side = Style::column()
+                .size(Sizing::Fixed(TREE), Sizing::GROW)
+                .fill(surface);
+            ui.container(Id::new("files"), &side, |ui| {
+                list(ui, &look, marks, tree, &mut out);
+            });
+            let preview = Style::column().size(Sizing::GROW, Sizing::GROW);
+            ui.container(Id::new("files-preview"), &preview, |_| {});
+        });
+    });
+    let refresh = tree.turn_ended(running);
+    (out, refresh)
 }
 
 /// One row of the list; whether it was clicked.
 fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -> bool {
-    let left = 6.0 + f32::from(row.depth) * 14.0;
+    let left = space::S8 + f32::from(row.depth) * space::S16;
     let style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(26.0))
+        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
         .padding(Edges {
             left,
-            right: 8.0,
+            right: space::S8,
             top: 0.0,
             bottom: 0.0,
         })
-        .radius(6.0)
+        .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     let id = Id::new("row").with(at as u64);
     let git = badge(row.git);
@@ -474,27 +480,41 @@ fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -
                 } else {
                     Icon::ChevronRight
                 };
-                glyph(ui, marks, Id::new("c"), chevron, 11.0, slots::FAINT);
-                ui.spacer(Sizing::Fixed(3.0), Sizing::Fixed(1.0));
-                glyph(ui, marks, Id::new("i"), Icon::Folder, 13.0, slots::FAINT);
+                glyph(ui, marks, Id::new("c"), chevron, icon::SMALL, slots::FAINT);
+                ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
+                glyph(
+                    ui,
+                    marks,
+                    Id::new("i"),
+                    Icon::Folder,
+                    icon::ROW,
+                    slots::FAINT,
+                );
             }
             Kind::File => {
-                ui.spacer(Sizing::Fixed(14.0), Sizing::Fixed(1.0));
-                glyph(ui, marks, Id::new("i"), Icon::FileText, 13.0, slots::FAINT);
+                ui.spacer(Sizing::Fixed(icon::SMALL + space::S4), Sizing::Fixed(1.0));
+                glyph(
+                    ui,
+                    marks,
+                    Id::new("i"),
+                    Icon::FileText,
+                    icon::ROW,
+                    slots::FAINT,
+                );
             }
             Kind::Note | Kind::Retry => {
-                ui.spacer(Sizing::Fixed(14.0), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(icon::SMALL + space::S4), Sizing::Fixed(1.0));
                 glyph(
                     ui,
                     marks,
                     Id::new("i"),
                     Icon::CircleAlert,
-                    13.0,
+                    icon::ROW,
                     slots::FAINT,
                 );
             }
         }
-        ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+        ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
         ui.label_truncating(Id::new("n"), &row.name, &text, Truncate::End);
         if let Some((badge, paint)) = git {
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));

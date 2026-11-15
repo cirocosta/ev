@@ -8,16 +8,20 @@ use std::sync::Arc;
 use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
 
 use crate::app::Desk;
-use crate::chrome::inspector::Out;
+use crate::chrome::files::Out;
 use crate::wiring::{Asked, Mail};
 
 impl Desk {
     /// Applies what the reader did in the Files tab of the session `key`.
-    pub(crate) fn files_out(&mut self, key: &SessionKey, out: &mut Out) {
-        let mut paths = std::mem::take(&mut out.files.load);
-        if out.files_refresh
-            && let Some(tree) = self.files.get(key)
-        {
+    pub(crate) fn files_out(
+        &mut self,
+        key: &SessionKey,
+        out: &mut Out,
+        refresh: bool,
+        root: &Arc<str>,
+    ) {
+        let mut paths = std::mem::take(&mut out.load);
+        if refresh && let Some(tree) = self.files.get(key) {
             // the root and the open folders again: what is on screen
             // stays until their answers come
             paths = tree.visible();
@@ -25,8 +29,8 @@ impl Desk {
         for path in paths {
             self.list_folder(key, &path);
         }
-        if let Some(path) = out.files.file.take() {
-            self.open_workspace_file(key, &path, 0);
+        if let Some(path) = out.file.take() {
+            self.open_workspace_file_in(key, root, &path, 0);
         }
     }
 
