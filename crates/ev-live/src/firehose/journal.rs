@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use ev_protocol::{Event, Reply, Time};
 use serde_json::{Value, json};
 
-use crate::request::Command;
+use crate::request::{Command, SubmitMode};
 use crate::source::Signal;
 
 /// xorshift64*, seeded: the same seed gives the same journal.
@@ -189,8 +189,9 @@ pub(crate) struct Journal {
     /// The id of the approval or question the journal waits on.
     waiting_on: String,
     resolution: Option<Resolution>,
-    /// An input a client submitted: its id and text, for the next turn.
-    next_input: Option<(String, String)>,
+    /// An input a client submitted for the next turn: its id, text and
+    /// mode.
+    next_input: Option<(String, String, SubmitMode)>,
     /// The text of the turn's prompt.
     prompt: String,
     /// The last call's approval was denied: its result says so.
@@ -362,7 +363,7 @@ impl Journal {
                 self.resolution = Some(Resolution::Reply(answers));
                 self.emit_now(out);
             }
-            Command::Submit { text, id } => self.next_input = Some((id, text)),
+            Command::Submit { text, id, mode } => self.submit(id, text, mode, out),
             Command::Interrupt { turn } => {
                 let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
                 if !open {
@@ -391,6 +392,34 @@ impl Journal {
             }
         }
         Ok(())
+    }
+
+    /// A submitted input. With a turn open, a steer is recorded at once
+    /// and read by the turn (an `input` record, then the user message in
+    /// the turn), where a queued input waits for the next turn; with no
+    /// turn open both start the next one.
+    fn submit(&mut self, id: String, text: String, mode: SubmitMode, out: &mut Vec<Signal>) {
+        let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
+        if !(open && mode == SubmitMode::Steer) {
+            self.next_input = Some((id, text, mode));
+            return;
+        }
+        let mut input = self.templates.input.clone();
+        if let Some(body) = input.input.as_mut() {
+            body.id.clone_from(&id);
+            body.text.clone_from(&text);
+            body.mode = mode.name().into();
+        }
+        let mut message = self.templates.message.clone();
+        if let Some(body) = message.message.as_mut() {
+            body.text = text;
+            body.input = id;
+        }
+        for mut event in [input, message] {
+            self.seq += 1;
+            self.stamp(&mut event);
+            out.push(Signal::Event(Box::new(event)));
+        }
     }
 
     /// Appends the next persisted event to `out`, whatever else is due.
@@ -502,14 +531,17 @@ impl Journal {
         self.prompt.clear();
         let bytes = 40 + self.rng.below(120);
         words(&mut self.rng, &mut self.prompt, bytes);
-        if let Some((id, text)) = self.next_input.take() {
+        let mut mode = SubmitMode::Queue;
+        if let Some((id, text, submitted)) = self.next_input.take() {
             self.input_id = id;
             self.prompt = text;
+            mode = submitted;
         }
         let mut event = self.templates.input.clone();
         if let Some(input) = event.input.as_mut() {
             input.id.clone_from(&self.input_id);
             input.text.clone_from(&self.prompt);
+            input.mode = mode.name().into();
         }
         event
     }
@@ -995,6 +1027,7 @@ mod tests {
                 Command::Submit {
                     text: "do the thing".into(),
                     id: "in-7".into(),
+                    mode: SubmitMode::Queue,
                 },
                 "me",
                 &mut out,
