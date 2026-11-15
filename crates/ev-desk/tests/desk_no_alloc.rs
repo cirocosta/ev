@@ -11,6 +11,9 @@ use ev_host::Event;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
+/// The label of the feed's jump control.
+const PILL: &str = "Jump to latest";
+
 /// A rig on a paused world, ready, with the pool quiet.
 fn rig() -> Rig {
     let params = ev_live::Params {
@@ -76,6 +79,21 @@ fn a_scroll_frame_allocates_nothing() {
             .scroll_by(40.0);
         rig.nudge();
     }
+    // warm up: the "Jump to latest" pill is built the first time the reader
+    // is far enough from the end, and that build allocates once; scroll
+    // until the pill is on screen, so that what follows is steady
+    let mut warm = 0;
+    while rig.center_of(PILL).is_none() {
+        assert!(warm < 100, "the pill never showed in {warm} frames");
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .view()
+            .surface_mut()
+            .scroll_by(-40.0);
+        rig.nudge();
+        warm += 1;
+    }
     let mut worst = 0;
     let mut total = 0;
     for n in 0..100 {
@@ -90,14 +108,10 @@ fn a_scroll_frame_allocates_nothing() {
         let allocs = allocations(|| {
             drew = rig.script.frame(window);
         });
-        // the "Jump to latest" pill is built the first time the reader is
-        // far enough from the end, which a taller composer moves later in
-        // the scroll: one-time work, not part of a steady frame
-        if n >= 20 {
-            assert!(drew, "frame {n} was not drawn: nothing was measured");
-            worst = worst.max(allocs);
-            total += allocs;
-        }
+        assert!(drew, "frame {n} was not drawn: nothing was measured");
+        assert!(rig.center_of(PILL).is_some(), "frame {n} lost the pill");
+        worst = worst.max(allocs);
+        total += allocs;
     }
     assert_eq!(worst, 0, "a scroll frame allocated ({total} in all)");
 }
