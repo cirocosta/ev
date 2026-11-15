@@ -288,3 +288,30 @@ fn up_and_down_move_enter_opens_and_escape_returns_the_keyboard() {
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert_eq!(rig.desk().sidebar().cursor(), None);
 }
+
+#[test]
+fn a_restarted_window_takes_the_new_worlds_directory_whose_generation_repeats_the_old() {
+    let (first, key) = ev_desk::staged::messages();
+    let mut setup = Setup::new(Arc::new(first));
+    setup.open = vec![key];
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 1,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the first world lists its sessions", |desk| {
+        !desk.sidebar().snapshot().rows.is_empty()
+    });
+    // the next world starts its directory at the same generation
+    for _ in 0..2 {
+        let (next, key) = ev_desk::staged::messages();
+        let idle = Arc::new(Firehose::new(Params {
+            sessions: 1,
+            ..calm()
+        }));
+        rig.desk().restart(Arc::new(next), idle, &[key]);
+        rig.settle("the new world lists its sessions", |desk| {
+            !desk.sidebar().snapshot().rows.is_empty()
+        });
+    }
+}

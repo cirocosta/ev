@@ -666,6 +666,10 @@ impl Desk {
         self.texts = Texts::default();
         self.requests = Arc::new(Requests::default());
         (self.requests_seen, self.requests_checked, self.dir_checked) = (0, 0, 0);
+        // the new directory counts its generations from the start: one
+        // that equals the old world's would never be taken
+        self.dir_taken = 0;
+        self.filter_worker.invalidate();
         self.header_for = None;
         self.settings_open = false;
         for key in open {
