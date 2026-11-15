@@ -675,5 +675,7 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     // the only allocation
     let (allocs, at) = take(&mut rig, ticket, 75);
     assert_eq!(shows(&mut rig), "75%");
-    assert!(allocs == 0 || at.contains("reshape"), "allocated at:\n{at}");
+    // match the full stack: the diagnostic excerpt can end inside shaping.
+    let reshaped = WHERE.with(|trace| trace.borrow().contains("reshape"));
+    assert!(allocs == 0 || reshaped, "allocated at:\n{at}");
 }
