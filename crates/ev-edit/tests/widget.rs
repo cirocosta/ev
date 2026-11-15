@@ -34,7 +34,9 @@ fn it_opens_draws_the_lines_in_view_and_a_steady_frame_builds_nothing() {
     rig.nudge();
     assert_eq!(rig.editor().stats().cells_built, 0);
     assert_eq!(rig.editor().stats().gutters_built, 0);
-    assert!(rig.stats().instances_emitted > 0);
+    // the lines are still in view (no focus ring is drawn around the
+    // editor any more, so a steady frame emits no transient instance)
+    assert!(!rig.editor().visible_lines().is_empty());
 }
 
 #[test]
