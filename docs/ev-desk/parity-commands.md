@@ -6,8 +6,9 @@ palette, and slash commands. How to read the columns is in
 
 What exists: `ev-desk/src/shortcuts/` holds the catalog (38 commands
 with their IDs, default keys and scopes), the reserved keys, the
-validation with the old messages, and the shortcuts file. It has no
-window and runs no action. The text field in `ev-ui` implements the
+validation with the old messages, and the shortcuts file. `keys.rs` runs
+the catalog's actions through one table (`COMMANDS`); a command whose
+feature is not built says so in the status bar (`Action::Unbuilt`). The text field in `ev-ui` implements the
 editing keys. The palette, the slash commands and the Shortcuts page are
 not built. Tab, pane and column actions are rows of
 [workspace](parity-workspace.md); search keys are in
@@ -17,10 +18,10 @@ not built. Tab, pane and column actions are rows of
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| The 33 application and 5 message box commands have the documented IDs, names and default keys | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ev-desk/src/shortcuts/catalog.rs`) | unit: `ev-desk/src/shortcuts/tests.rs` `the_defaults_are_the_documented_table` | None | Data only; no action runs |
-| A key press finds its command, and a binding works on other layouts by physical key | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ev-desk/src/shortcuts.rs`) | unit: `shortcuts/tests.rs` `bindings_work_on_other_layouts_by_physical_key` | None | The layout rule is new |
-| A key applies by scope: everywhere, everywhere but a terminal (Toggle Changes), or only in the message box | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`Scope`) | unit: `shortcuts/tests.rs` `scope_decides_where_a_key_applies` | None | |
-| Fixed keys (Cmd-Shift-], Cmd-Shift-[, Cmd-1 to 9, Cmd-[, Cmd-], Cmd-F, Cmd-S, Ctrl-W) and the text editing keys cannot be assigned | [Commands: Fixed keys](../ev-view/commands.md#fixed-keys) | Implemented (`catalog.rs::reserved`) | unit: `catalog.rs` `reserved_keys_follow_the_documented_tables` | None | |
+| The 33 application and 5 message box commands have the documented IDs, names and default keys | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ev-desk/src/shortcuts/catalog.rs`) | unit: `ev-desk/src/shortcuts/tests.rs` `the_defaults_are_the_documented_table`; unit: `ev-desk/src/keys.rs` `every_catalog_command_has_an_action` | None | Every command has an action in `keys.rs` |
+| A key press finds its command, and a binding works on other layouts by physical key | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ev-desk/src/shortcuts.rs`, `keys.rs`) | interaction: `ev-desk/tests/commands.rs` `a_changed_binding_moves_the_key_and_frees_the_old_one`; unit: `shortcuts/tests.rs` `bindings_work_on_other_layouts_by_physical_key` | None | The layout rule is new; the user's changed bindings apply at start, not live |
+| A key applies by scope: everywhere, everywhere but a terminal (Toggle Changes), or only in the message box | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`Scope`, `Keys::action`) | unit: `shortcuts/tests.rs` `scope_decides_where_a_key_applies` | None | The window has no terminal, so Toggle Changes applies everywhere |
+| Fixed keys (Cmd-Shift-], Cmd-Shift-[, Cmd-1 to 9, Cmd-[, Cmd-], Cmd-F, Cmd-S, Ctrl-W) and the text editing keys cannot be assigned | [Commands: Fixed keys](../ev-view/commands.md#fixed-keys) | Implemented (`catalog.rs::reserved`, `keys.rs::FIXED`) | interaction: `ev-desk/tests/commands.rs` `fixed_keys_stay_fixed_whatever_the_bindings`; unit: `catalog.rs` `reserved_keys_follow_the_documented_tables` | None | Cmd-L also focuses the message box: the new viewer's own alias, lost to any binding |
 | Outside the message box, Enter, Cmd-Enter, Shift-Enter and Esc keep their meaning and cannot be assigned; message box commands may use them | [Commands: Fixed keys](../ev-view/commands.md#fixed-keys) | Implemented | unit: `shortcuts/tests.rs` `composer_commands_may_use_keys_the_app_cannot` | None | |
 | An application shortcut must include Cmd or Ctrl: `Application shortcuts require Command or Control to protect typing.` | [Commands: Change a shortcut](../ev-view/commands.md#change-a-shortcut) | Implemented (`Keymap::new`) | unit: `shortcuts/tests.rs` `the_documented_refusals_use_the_documented_words` | None | |
 | A printable or Space message box shortcut must include Cmd or Ctrl; Enter and Esc may stand alone | [Commands: Change a shortcut](../ev-view/commands.md#change-a-shortcut) | Implemented | unit: same test | None | |
@@ -42,17 +43,17 @@ not built. Tab, pane and column actions are rows of
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Cmd-Q quits the viewer | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | |
-| Cmd-, opens Settings; Cmd-Shift-C toggles Changes; Cmd-R toggles the inspector | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | Bindings exist; no page or pane |
-| Cmd-N opens the new session page; Cmd-Shift-N opens the new directory session page | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | See [workspace](parity-workspace.md) |
-| Cmd-J opens the next session that needs you | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | The directory sorts by attention |
-| Cmd-M minimizes the window | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | |
-| Cmd-Alt-Shift-R opens Recovery Drafts | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | |
-| Toggle Files opens the inspector on Files and moves focus there; with Files showing it hides the inspector | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | |
-| Toggle Changes opens the session's Changes tab or focuses it, never closes it; in a terminal Cmd-Shift-C copies | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | The scope rule is in the catalog |
-| Toggle File Preview switches a Markdown file between editor and preview; for other files it does nothing | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | |
-| Ctrl-` opens the terminal; Cmd-T opens another | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | See [panels](parity-panels.md) |
-| Start or End Voice and Focus Message Box have no default key | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`catalog.rs`) | unit: `shortcuts/tests.rs` `the_defaults_are_the_documented_table` | None | The actions are not built |
+| Cmd-Q quits the viewer | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ops.rs::run`) | interaction: `ev-desk/tests/commands.rs` `a_key_runs_the_action_of_its_command` | None | |
+| Cmd-, opens Settings; Cmd-R toggles the inspector | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented | interaction: `ev-desk/tests/commands.rs` `a_key_runs_the_action_of_its_command`, `the_right_panel_toggles_with_its_key` | None | The Settings page is a stub |
+| Cmd-N opens the new session page; Cmd-Shift-N opens the new directory session page | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented | interaction: `ev-desk/tests/commands.rs` `a_key_runs_the_action_of_its_command` | None | See [workspace](parity-workspace.md) |
+| Cmd-J opens the next session that needs you | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`ops.rs::open_next_needing`) | interaction: `ev-desk/tests/commands.rs` `next_session_needing_you_walks_the_sessions_that_wait_and_wraps`, `next_session_needing_you_says_so_when_none_does` | None | Orders by the sidebar's marks; says `Nothing needs you` as the old viewer does |
+| Cmd-M minimizes the window | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented | interaction: `ev-desk/tests/commands.rs` `minimize_asks_the_host_to_minimize_the_window` | None | |
+| Cmd-Alt-Shift-R opens Recovery Drafts | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | The key says `Recovery Drafts is not built yet` (`a_command_whose_feature_is_not_built_says_so`) |
+| Toggle Files opens the inspector on Files and moves focus there; with Files showing it hides the inspector | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | In progress (`ops.rs::toggle_files`) | interaction: `ev-desk/tests/commands.rs` `toggle_files_opens_the_panel_on_files_and_hides_it_when_it_shows_files` | None | The tree has no keyboard yet, so focus does not move there |
+| Toggle Changes opens the session's Changes tab or focuses it, never closes it; in a terminal Cmd-Shift-C copies | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | The key says `Toggle Changes is not built yet`; the scope rule is in the catalog |
+| Toggle File Preview switches a Markdown file between editor and preview; for other files it does nothing | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | No file tab exists, so the key does nothing |
+| Ctrl-` opens the terminal; Cmd-T opens another | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Missing | None | None | The keys say `New Terminal is not built yet`; see [panels](parity-panels.md) |
+| Start or End Voice and Focus Message Box have no default key | [Commands: Application shortcuts](../ev-view/commands.md#application-shortcuts) | Implemented (`catalog.rs`) | unit: `shortcuts/tests.rs` `the_defaults_are_the_documented_table` | None | Focus Message Box runs; Start or End Voice says it is not built |
 
 ## Text editing keys
 

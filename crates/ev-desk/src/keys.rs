@@ -43,6 +43,25 @@ pub enum Action {
     Back,
     /// The tab Back came from.
     Forward,
+    /// Open the palette in All.
+    Palette,
+    /// Open the palette on the workspace's files.
+    Files,
+    /// The next session that needs the reader.
+    NextNeeding,
+    /// Minimize the window.
+    Minimize,
+    /// Show the inspector on Files, or hide it when it shows Files.
+    ToggleFiles,
+    /// Switch a Markdown file between editor and preview.
+    ToggleFilePreview,
+    /// Move the keyboard to the message box.
+    FocusComposer,
+    /// Search the conversation.
+    Search,
+    /// A catalog command whose feature the window does not have yet,
+    /// by its ID: it says so in the status bar.
+    Unbuilt(&'static str),
 }
 
 /// Menu command numbers: the action's index in this list plus one.
@@ -80,27 +99,69 @@ impl Action {
 
     /// The catalog command of this action, when it has one.
     fn command(self) -> Option<&'static str> {
-        Some(match self {
-            Action::Quit => "app.quit",
-            Action::ToggleSidebar => "app.sidebar",
-            Action::CloseTab => "app.close_tab",
-            Action::ReopenTab => "app.reopen_tab",
-            Action::Settings => "app.settings",
-            Action::ToggleInspector => "app.inspector",
-            Action::NewSession => "app.new_session",
-            Action::NewDirectory => "app.new_directory",
-            Action::NextTab
-            | Action::PreviousTab
-            | Action::GoTab(_)
-            | Action::Back
-            | Action::Forward => return None,
-        })
+        COMMANDS
+            .iter()
+            .find(|(_, action)| *action == self)
+            .map(|(id, _)| *id)
     }
 }
 
+/// What each catalog command does: every ID of the catalog is here, and a
+/// test keeps it so. A command whose feature is not built says so.
+const COMMANDS: [(&str, Action); 33] = [
+    ("app.quit", Action::Quit),
+    ("app.settings", Action::Settings),
+    ("app.next", Action::NextNeeding),
+    ("app.changes", Action::Unbuilt("app.changes")),
+    ("app.terminal", Action::Unbuilt("app.terminal")),
+    ("app.new_terminal", Action::Unbuilt("app.new_terminal")),
+    ("app.inspector", Action::ToggleInspector),
+    ("app.voice", Action::Unbuilt("app.voice")),
+    ("app.file_preview", Action::ToggleFilePreview),
+    ("app.sidebar", Action::ToggleSidebar),
+    ("app.new_session", Action::NewSession),
+    ("app.new_directory", Action::NewDirectory),
+    ("app.close_tab", Action::CloseTab),
+    ("app.reopen_tab", Action::ReopenTab),
+    ("app.minimize", Action::Minimize),
+    ("app.palette", Action::Palette),
+    ("app.files", Action::Files),
+    ("app.focus_composer", Action::FocusComposer),
+    ("app.move_tab_left", Action::Unbuilt("app.move_tab_left")),
+    ("app.move_tab_right", Action::Unbuilt("app.move_tab_right")),
+    ("app.close_column", Action::Unbuilt("app.close_column")),
+    (
+        "app.collapse_auxiliary",
+        Action::Unbuilt("app.collapse_auxiliary"),
+    ),
+    ("app.swap_companion", Action::Unbuilt("app.swap_companion")),
+    (
+        "app.promote_surface",
+        Action::Unbuilt("app.promote_surface"),
+    ),
+    ("app.widen_pane", Action::Unbuilt("app.widen_pane")),
+    ("app.narrow_pane", Action::Unbuilt("app.narrow_pane")),
+    ("app.move_beside", Action::Unbuilt("app.move_beside")),
+    ("app.next_pane", Action::Unbuilt("app.next_pane")),
+    ("app.previous_pane", Action::Unbuilt("app.previous_pane")),
+    (
+        "app.move_next_column",
+        Action::Unbuilt("app.move_next_column"),
+    ),
+    (
+        "app.move_previous_column",
+        Action::Unbuilt("app.move_previous_column"),
+    ),
+    (
+        "app.recovery_drafts",
+        Action::Unbuilt("app.recovery_drafts"),
+    ),
+    ("app.explorer", Action::ToggleFiles),
+];
+
 /// The keys the product fixes: tab navigation. The table reserves them,
 /// so no command can take them.
-const FIXED: [(&str, Action); 14] = [
+const FIXED: [(&str, Action); 17] = [
     ("cmd-shift-]", Action::NextTab),
     ("cmd-}", Action::NextTab),
     ("cmd-shift-[", Action::PreviousTab),
@@ -116,6 +177,12 @@ const FIXED: [(&str, Action); 14] = [
     // after the shifted brackets: a shifted press must find those first
     ("cmd-[", Action::Back),
     ("cmd-]", Action::Forward),
+    ("cmd-f", Action::Search),
+    // Ctrl-W closes a tab too, except in a terminal (none exists yet)
+    ("ctrl-w", Action::CloseTab),
+    // the new viewer's own way to the message box, which the catalog's
+    // command has no key for; a binding of the table wins over it
+    ("cmd-l", Action::FocusComposer),
 ];
 
 /// The key bindings in force.
@@ -142,26 +209,18 @@ impl Keys {
         Self::new(Keymap::defaults())
     }
 
-    /// What a key press does; `None` for releases and keys that are not
-    /// shortcuts.
-    pub fn action(&self, key: &KeyEvent) -> Option<Action> {
+    /// What a key press does where the keyboard is `focus`; `None` for
+    /// releases and keys that are not shortcuts.
+    pub fn action(&self, key: &KeyEvent, focus: Focus) -> Option<Action> {
         if key.state != KeyState::Down {
             return None;
         }
         let event = chord_event(key);
-        if let Some(entry) = self.keymap.lookup(&event, Focus::default()) {
-            return [
-                Action::Quit,
-                Action::ToggleSidebar,
-                Action::CloseTab,
-                Action::ReopenTab,
-                Action::Settings,
-                Action::ToggleInspector,
-                Action::NewSession,
-                Action::NewDirectory,
-            ]
-            .into_iter()
-            .find(|a| a.command() == Some(entry.id));
+        if let Some(entry) = self.keymap.lookup(&event, focus) {
+            return COMMANDS
+                .iter()
+                .find(|(id, _)| *id == entry.id)
+                .map(|(_, action)| *action);
         }
         let candidates = event.candidates();
         self.fixed
@@ -256,6 +315,17 @@ fn chord_event(key: &KeyEvent) -> ChordEvent {
         Key::Escape => (None, Some(Named::Escape)),
         Key::Tab => (None, Some(Named::Tab)),
         Key::Space => (None, Some(Named::Space)),
+        Key::Backspace => (None, Some(Named::Backspace)),
+        Key::Delete => (None, Some(Named::Delete)),
+        Key::Left => (None, Some(Named::Left)),
+        Key::Right => (None, Some(Named::Right)),
+        Key::Up => (None, Some(Named::Up)),
+        Key::Down => (None, Some(Named::Down)),
+        Key::Home => (None, Some(Named::Home)),
+        Key::End => (None, Some(Named::End)),
+        Key::PageUp => (None, Some(Named::PageUp)),
+        Key::PageDown => (None, Some(Named::PageDown)),
+        Key::F(n) => (None, Some(Named::F(n))),
         _ => (None, None),
     };
     ChordEvent {
@@ -348,15 +418,21 @@ mod tests {
     fn the_products_keys_run_the_products_actions() {
         let keys = Keys::defaults();
         let w = press(Key::char('w'), cmd(), code::W);
-        assert_eq!(keys.action(&w), Some(Action::CloseTab));
+        assert_eq!(keys.action(&w, Focus::default()), Some(Action::CloseTab));
         let b = press(Key::char('b'), cmd(), code::B);
-        assert_eq!(keys.action(&b), Some(Action::ToggleSidebar));
+        assert_eq!(
+            keys.action(&b, Focus::default()),
+            Some(Action::ToggleSidebar)
+        );
         let reopen = press(Key::char('t'), cmd() | Modifiers::SHIFT, code::T);
-        assert_eq!(keys.action(&reopen), Some(Action::ReopenTab));
+        assert_eq!(
+            keys.action(&reopen, Focus::default()),
+            Some(Action::ReopenTab)
+        );
         let one = press(Key::char('1'), cmd(), code::DIGIT_1);
-        assert_eq!(keys.action(&one), Some(Action::GoTab(1)));
+        assert_eq!(keys.action(&one, Focus::default()), Some(Action::GoTab(1)));
         let nine = press(Key::char('9'), cmd(), code::DIGIT_9);
-        assert_eq!(keys.action(&nine), Some(Action::GoTab(9)));
+        assert_eq!(keys.action(&nine, Focus::default()), Some(Action::GoTab(9)));
     }
 
     #[test]
@@ -373,26 +449,38 @@ mod tests {
             shifted,
             code::RIGHT_BRACKET,
         );
-        assert_eq!(keys.action(&typed), Some(Action::NextTab));
+        assert_eq!(keys.action(&typed, Focus::default()), Some(Action::NextTab));
         let cyrillic = press(Key::char('\u{44a}'), shifted, code::RIGHT_BRACKET);
-        assert_eq!(keys.action(&cyrillic), Some(Action::NextTab));
+        assert_eq!(
+            keys.action(&cyrillic, Focus::default()),
+            Some(Action::NextTab)
+        );
         let previous = press(Key::char('['), shifted, code::LEFT_BRACKET);
-        assert_eq!(keys.action(&previous), Some(Action::PreviousTab));
+        assert_eq!(
+            keys.action(&previous, Focus::default()),
+            Some(Action::PreviousTab)
+        );
     }
 
     #[test]
     fn plain_typing_releases_and_other_chords_are_not_shortcuts() {
         let keys = Keys::defaults();
         assert_eq!(
-            keys.action(&press(Key::char('w'), Modifiers::NONE, code::W)),
+            keys.action(
+                &press(Key::char('w'), Modifiers::NONE, code::W),
+                Focus::default()
+            ),
             None
         );
         let up = KeyEvent::new(KeyState::Up, Key::char('w'))
             .with_modifiers(cmd())
             .with_code(code::W);
-        assert_eq!(keys.action(&up), None);
+        assert_eq!(keys.action(&up, Focus::default()), None);
         assert_eq!(
-            keys.action(&press(Key::char('9'), Modifiers::ALT, code::DIGIT_9)),
+            keys.action(
+                &press(Key::char('9'), Modifiers::ALT, code::DIGIT_9),
+                Focus::default()
+            ),
             None
         );
     }
@@ -407,9 +495,9 @@ mod tests {
             .expect("valid");
         let keys = Keys::new(map);
         let old = press(Key::char('w'), cmd(), code::W);
-        assert_eq!(keys.action(&old), None);
+        assert_eq!(keys.action(&old, Focus::default()), None);
         let new = press(Key::char('w'), cmd() | Modifiers::SHIFT, code::W);
-        assert_eq!(keys.action(&new), Some(Action::CloseTab));
+        assert_eq!(keys.action(&new, Focus::default()), Some(Action::CloseTab));
         let menus = keys.menus();
         let Some(MenuItem::Item { shortcut, .. }) = menus[0]
             .items
@@ -421,6 +509,25 @@ mod tests {
         let shortcut = shortcut.expect("a key equivalent");
         assert_eq!(shortcut.key, 'w');
         assert!(shortcut.modifiers.contains(Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn every_catalog_command_has_an_action() {
+        use crate::shortcuts::catalog::CATALOG;
+        // the composer's commands act inside the message box, not here
+        for entry in CATALOG
+            .iter()
+            .filter(|e| e.scope != crate::shortcuts::catalog::Scope::Composer)
+        {
+            assert!(
+                COMMANDS.iter().any(|(id, _)| *id == entry.id),
+                "{} has no action",
+                entry.id
+            );
+        }
+        for (id, _) in COMMANDS {
+            assert!(crate::shortcuts::catalog::find(id).is_some(), "{id}");
+        }
     }
 
     #[test]
