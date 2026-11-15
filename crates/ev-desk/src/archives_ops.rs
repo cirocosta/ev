@@ -35,6 +35,11 @@ pub enum Answer {
     Deleted(DeleteReport),
 }
 
+/// What quitting says while a deletion runs: ending now would lose its
+/// report, and deletes go on against the server either way.
+pub const QUIT_DELETING: &str =
+    "A deletion is running. Wait for it to finish, then quit: its report says what was deleted.";
+
 /// What the old viewer says when another client controls the session.
 pub const CONTROL: &str =
     "Another client has control. Click the archive button again to take control and archive.";

@@ -139,3 +139,22 @@ fn text_typed_in_a_target_after_confirming_keeps_its_tab_and_is_told() {
     let notice = rig.desk().notice().expect("a notice").to_owned();
     assert!(notice.contains("unsent message"), "{notice}");
 }
+
+#[test]
+fn quitting_during_a_deletion_is_refused_and_says_why() {
+    let (mut rig, world) = world();
+    start_held_deletion(&mut rig, &world);
+    rig.send(ev_host::Event::CloseRequested);
+    rig.pump();
+    assert!(!rig.script.host().quit_called, "the window stayed");
+    assert_eq!(
+        rig.desk().notice(),
+        Some(ev_desk::archives_words::QUIT_DELETING)
+    );
+    // once the report is in, the window may end
+    world.hold_requests(false);
+    rig.settle("the report", |desk| desk.archive_banner().is_some());
+    rig.send(ev_host::Event::CloseRequested);
+    rig.pump();
+    assert!(rig.script.host().quit_called);
+}

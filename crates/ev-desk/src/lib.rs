@@ -72,7 +72,7 @@ pub mod start_words {
 }
 /// The words of archiving a session.
 pub mod archives_words {
-    pub use crate::archives_ops::CONTROL;
+    pub use crate::archives_ops::{CONTROL, QUIT_DELETING};
 }
 pub mod staged;
 pub mod tabs;

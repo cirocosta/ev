@@ -548,6 +548,11 @@ impl Desk {
     /// the first such file and says why. A quit and the window's close
     /// button ask the same question.
     pub(crate) fn quit_blocked(&mut self) -> bool {
+        // a deletion that runs would end without its report
+        if self.deleting.is_some() {
+            self.notify(crate::archives_ops::QUIT_DELETING.to_owned());
+            return true;
+        }
         if let Some(serial) = self.views.first_blocking_file() {
             self.show_file(serial);
             self.notify(QUIT_BLOCKED.to_owned());
