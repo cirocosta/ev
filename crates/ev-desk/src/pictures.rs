@@ -279,9 +279,12 @@ impl Pictures {
         per_unit: f32,
         at: (u32, u32, u32, u32),
     ) {
-        let pictures = Arc::clone(self);
+        // weak: the store keeps this loader for reloads, and the pictures
+        // own the store, so a strong capture would keep both alive forever
+        let pictures = Arc::downgrade(self);
         let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
         self.store.register(key, Some((at.2, at.3)), move |_| {
+            let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
             let themed = pictures.themed(layout, dark)?;
             pixels_of(themed.tile(per_unit, col, row)?)
         });
@@ -381,6 +384,20 @@ mod tests {
         assert_eq!(thumb_size(0, 0), (80.0, 80.0));
         // a very narrow one is not thinner than 24 points
         assert_eq!(thumb_size(5, 200).0, 24.0);
+    }
+
+    #[test]
+    fn a_registered_tile_does_not_keep_the_pictures_alive() {
+        // a private store, and a tile that no frame ever asks for: the
+        // store keeps the tile's loader, and the loader must not own the
+        // pictures that own the store
+        let pictures = Arc::new(Pictures::none());
+        let layout = ImageKey::of(b"layout");
+        let key = Pictures::tile_key(layout, false, 1.0, (0, 0));
+        pictures.register_tile(layout, key, false, 1.0, (0, 0, 64, 64));
+        let weak = Arc::downgrade(&pictures);
+        drop(pictures);
+        assert!(weak.upgrade().is_none(), "the loader kept the pictures");
     }
 
     #[test]
