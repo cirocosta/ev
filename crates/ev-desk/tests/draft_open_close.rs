@@ -95,7 +95,7 @@ fn ctrl_g_opens_the_composers_text_in_the_editor_and_takes_the_keyboard() {
     assert!(!rig.desk().keyboard_in_composer());
     assert!(rig.center_of("Save and Close").is_some(), "the header");
     assert!(rig.center_of("Cancel").is_some());
-    assert_eq!(bus.sent(), [], "opening sends nothing");
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -129,7 +129,7 @@ fn w_writes_the_text_back_to_the_composer_and_keeps_the_editor_open() {
             .unwrap()
             .blocks()
     );
-    assert_eq!(bus.sent(), [], ":w sends nothing");
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn wq_saves_and_closes_and_the_keyboard_goes_back_to_the_composer() {
     assert_eq!(composer_text(&mut rig), "Xabc");
     rig.pump();
     assert!(rig.desk().keyboard_in_composer(), "focus is restored");
-    assert_eq!(bus.sent(), [], ":wq does not send the message");
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -157,17 +157,18 @@ fn cmd_enter_saves_and_closes_without_sending() {
     assert_eq!(composer_text(&mut rig), "Xabc");
     rig.pump();
     assert!(rig.desk().keyboard_in_composer());
-    assert_eq!(
-        bus.sent(),
-        [],
-        "Cmd-Enter in the editor is not the composer's send or queue"
-    );
-    // the same key in the composer queues the message, so the bus would
-    // have shown a send above
+    // the same key in the composer queues the message. The bus records
+    // off the UI thread but in order, so when that one command is the
+    // first to arrive, the editor's Cmd-Enter sent nothing before it.
     rig.key(Key::Enter, Modifiers::META, code::RETURN);
     rig.settle("the composer's own Cmd-Enter sends", |_| {
         !bus.sent().is_empty()
     });
+    let sent = bus.sent();
+    assert!(
+        matches!(&sent[..], [ev_live::Command::Submit { text, .. }] if text == "Xabc"),
+        "only the composer's own send: {sent:?}"
+    );
 }
 
 #[test]
@@ -179,7 +180,7 @@ fn the_save_and_close_button_does_the_same() {
     consumed(&mut rig, before);
     assert!(!open(&mut rig));
     assert_eq!(composer_text(&mut rig), "Xabc");
-    assert_eq!(bus.sent(), []);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -212,7 +213,7 @@ fn q_on_a_dirty_buffer_is_refused_with_the_old_words_and_q_bang_discards() {
     );
     rig.pump();
     assert!(rig.desk().keyboard_in_composer());
-    assert_eq!(bus.sent(), []);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -253,7 +254,7 @@ fn the_close_control_asks_and_keep_editing_discard_and_save_do_what_they_say() {
     rig.click_label("Discard Changes");
     assert!(!open(&mut rig));
     assert_eq!(composer_text(&mut rig), "abc");
-    assert_eq!(bus.sent(), []);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]
@@ -283,7 +284,7 @@ fn the_palette_row_opens_the_editor_with_the_keyboard_in_it() {
     rig.pump();
     assert_eq!(draft_text(&mut rig).as_deref(), Some("from the palette"));
     assert!(rig.desk().keyboard_in_draft());
-    assert_eq!(bus.sent(), []);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 fn compose(rig: &mut Rig, text: &str) {

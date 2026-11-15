@@ -131,7 +131,7 @@ fn a_composer_that_changed_keeps_both_texts_and_offers_to_copy() {
     assert_eq!(notice, ev_desk::draft_doc::CONFLICT);
     rig.click_label("Copy draft");
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("Xabc"));
-    assert_eq!(bus.sent(), []);
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }
 
 #[test]

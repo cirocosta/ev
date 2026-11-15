@@ -202,5 +202,5 @@ fn editing_through_the_split_ends_in_the_composer_with_exactly_the_text() {
         "two THREE\nseven five nine\nfour ive sixtwoPASTED\n"
     );
     assert!(rig.desk().keyboard_in_composer());
-    assert_eq!(bus.sent(), [], "nothing was sent");
+    common::barrier::nothing_was_sent(&mut rig, &bus);
 }

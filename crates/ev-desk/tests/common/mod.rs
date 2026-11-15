@@ -4,6 +4,8 @@
 // each test file uses a different part of this module
 #![allow(dead_code)]
 
+pub mod barrier;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
