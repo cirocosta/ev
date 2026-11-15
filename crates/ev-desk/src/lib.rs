@@ -34,6 +34,7 @@ pub mod sessions;
 pub mod shortcuts;
 pub mod showcase;
 pub mod sidebar;
+pub mod staged;
 pub mod tabs;
 pub mod text;
 pub mod theme;

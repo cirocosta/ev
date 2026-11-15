@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use ev_host::Time;
 use ev_live::RowBody;
 use ev_live::row::model::BlockKind;
-use ev_live::{Firehose, Params, SessionKey, Status};
+use ev_live::{Firehose, Params, SessionKey, Source, Status};
 use ev_ui::Ui;
 use ev_ui::surface::Anchor;
 
@@ -48,6 +48,23 @@ struct World {
     paused: bool,
     approval_every: u32,
     question_every: u32,
+    /// A hand-made world instead of the firehose's sessions.
+    staged: Staging,
+}
+
+/// A hand-made world, for the screenshots that need a known state.
+#[derive(Copy, Clone, PartialEq)]
+enum Staging {
+    /// The firehose's sessions.
+    No,
+    /// One session with a long prompt and a tall older answer.
+    Messages,
+    /// The sidebar's marks.
+    Roster,
+    /// An approval for a long shell command.
+    AskCommand,
+    /// An approval for an edit of a file with a long path.
+    AskEdit,
 }
 
 impl World {
@@ -67,13 +84,31 @@ impl World {
 
     /// The firehose and the sessions to open, with live events paused
     /// before any follow can start when the world asks.
-    fn build(&self) -> (Arc<Firehose>, Vec<SessionKey>) {
+    fn build(&self) -> (Arc<dyn Source>, Arc<Firehose>, Vec<SessionKey>) {
+        if self.staged != Staging::No {
+            // the firehose is not in use: a world of no sessions
+            let idle = Arc::new(Firehose::new(Params {
+                sessions: 0,
+                ..self.params()
+            }));
+            return match self.staged {
+                Staging::Messages => {
+                    let (source, key) = crate::staged::messages();
+                    (Arc::new(source), idle, vec![key])
+                }
+                Staging::AskCommand | Staging::AskEdit => {
+                    let (source, key) = crate::staged::approval(self.staged == Staging::AskEdit);
+                    (Arc::new(source), idle, vec![key])
+                }
+                _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
+            };
+        }
         let firehose = Arc::new(Firehose::new(self.params()));
         if self.paused {
             firehose.pause_live();
         }
         let keys = showcase::follows(&firehose, self.follows);
-        (firehose, keys)
+        (firehose.clone(), firehose, keys)
     }
 }
 
@@ -87,6 +122,7 @@ const STILL: World = World {
     paused: true,
     approval_every: 0,
     question_every: 0,
+    staged: Staging::No,
 };
 /// Traffic everywhere: the directory churns and four follows stream.
 const BUSY: World = World {
@@ -116,21 +152,37 @@ const FIREHOSE: World = World {
     paused: false,
     ..STILL
 };
+/// One session of three turns: a tall older answer, a long last prompt.
+const MESSAGES: World = World {
+    sessions: 2,
+    follows: 1,
+    replay: 0,
+    staged: Staging::Messages,
+    ..STILL
+};
+/// A session that waits for an approval of a long command.
+const ASK_COMMAND: World = World {
+    staged: Staging::AskCommand,
+    ..MESSAGES
+};
+/// A session that waits for an approval of an edit of a long path.
+const ASK_EDIT: World = World {
+    staged: Staging::AskEdit,
+    ..MESSAGES
+};
+/// The sidebar with a mark of every kind.
+const ROSTER: World = World {
+    sessions: 9,
+    follows: 0,
+    replay: 0,
+    staged: Staging::Roster,
+    ..STILL
+};
 /// A small world that is calm enough to look at.
 const CALM: World = World {
     sessions: 300,
     follows: 4,
     replay: 400,
-    ..STILL
-};
-/// A session that asks for approvals.
-const ASKING: World = World {
-    sessions: 60,
-    follows: 1,
-    events: 60.0,
-    replay: 60,
-    paused: false,
-    approval_every: 2,
     ..STILL
 };
 /// A session that asks questions.
@@ -264,6 +316,17 @@ enum Pose {
     NoSidebar,
     /// The Settings page.
     Settings,
+    /// The long last prompt opened.
+    PromptOpen,
+    /// From the top: the turn header's Prompt control, an older answer
+    /// that is cut.
+    Top,
+    /// The first turn folded to its line.
+    TurnFolded,
+    /// A search for `deploy`, the first match shown.
+    Search,
+    /// Compact on, over the tool group.
+    Compact,
 }
 
 struct Shot {
@@ -282,7 +345,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 17] = [
+const SHOTS: [Shot; 30] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -291,8 +354,18 @@ const SHOTS: [Shot; 17] = [
     shot("06-tool-group-dark", CALM, true, Pose::Group),
     shot("07-diff-light", CALM, false, Pose::Diff),
     shot("08-diff-dark", CALM, true, Pose::Diff),
-    shot("09-approval-light", ASKING, false, Pose::Approval),
-    shot("10-approval-dark", ASKING, true, Pose::Approval),
+    shot(
+        "09-approval-command-light",
+        ASK_COMMAND,
+        false,
+        Pose::Approval,
+    ),
+    shot(
+        "10-approval-command-dark",
+        ASK_COMMAND,
+        true,
+        Pose::Approval,
+    ),
     shot("11-question-light", QUESTIONING, false, Pose::Question),
     shot("12-question-dark", QUESTIONING, true, Pose::Question),
     shot("13-scrolled-up-dark", CALM, true, Pose::ScrolledUp),
@@ -300,6 +373,24 @@ const SHOTS: [Shot; 17] = [
     shot("15-settings-light", CALM, false, Pose::Settings),
     shot("16-twelve-tabs-dark", TABS, true, Pose::Plain),
     shot("17-scrolled-up-light", CALM, false, Pose::ScrolledUp),
+    shot("18-long-prompt-folded-light", MESSAGES, false, Pose::Plain),
+    shot("19-long-prompt-folded-dark", MESSAGES, true, Pose::Plain),
+    shot("20-long-prompt-open-dark", MESSAGES, true, Pose::PromptOpen),
+    shot(
+        "21-older-answer-view-more-light",
+        MESSAGES,
+        false,
+        Pose::Top,
+    ),
+    shot("22-older-answer-view-more-dark", MESSAGES, true, Pose::Top),
+    shot("23-turn-folded-light", MESSAGES, false, Pose::TurnFolded),
+    shot("24-search-matches-dark", MESSAGES, true, Pose::Search),
+    shot("25-search-matches-light", MESSAGES, false, Pose::Search),
+    shot("26-compact-on-dark", CALM, true, Pose::Compact),
+    shot("27-sidebar-marks-dark", ROSTER, true, Pose::Plain),
+    shot("28-sidebar-marks-light", ROSTER, false, Pose::Plain),
+    shot("29-approval-edit-light", ASK_EDIT, false, Pose::Approval),
+    shot("30-approval-edit-dark", ASK_EDIT, true, Pose::Approval),
 ];
 
 #[derive(Default)]
@@ -333,7 +424,8 @@ enum Stage {
     Shot {
         n: usize,
         ready: u32,
-        posed: u32,
+        /// Frames since the pose was applied; `None` before.
+        posed: Option<u32>,
     },
     /// Start the world of phase `n`.
     PhaseWorld(usize),
@@ -390,8 +482,14 @@ impl Auto {
 
     /// Replaces the window's world.
     fn start(desk: &mut Desk, world: &World) {
-        let (firehose, keys) = world.build();
-        desk.restart(firehose.clone(), firehose, &keys);
+        let (source, firehose, keys) = world.build();
+        desk.restart(source, firehose, &keys);
+        if world.staged == Staging::Roster {
+            // the record of what was seen began before the sessions did
+            if let Ok(since) = chrono::DateTime::parse_from_rfc3339("2023-01-01T00:00:00Z") {
+                desk.set_seen_record(crate::record::Seen::new(since));
+            }
+        }
     }
 
     /// The feed and the sidebar have their rows prepared, and the active
@@ -660,6 +758,64 @@ impl Auto {
             }
             Pose::NoSidebar => desk.set_sidebar_open(false),
             Pose::Settings => desk.set_settings_open(true),
+            Pose::PromptOpen => {
+                // the cut row of the last prompt opens
+                if let Some(feed) = desk.feed() {
+                    let rows = feed.snapshot().rows.clone();
+                    let cut = (0..rows.len()).rev().find(|&at| {
+                        rows.get(at).is_some_and(|r| feed.clip_of(r.id.0).is_some())
+                            && feed.cut_row(at) == Some(at)
+                    });
+                    if let Some(at) = cut {
+                        feed.toggle(at);
+                    }
+                }
+            }
+            Pose::Top => {
+                if let Some(feed) = desk.feed() {
+                    feed.view().surface_mut().scroll_to_top();
+                }
+            }
+            Pose::TurnFolded => {
+                if let Some(feed) = desk.feed() {
+                    let first = feed
+                        .snapshot()
+                        .rows
+                        .iter()
+                        .position(|r| matches!(&*r.body, RowBody::Turn(_)));
+                    if let Some(at) = first {
+                        feed.toggle(at);
+                    }
+                    feed.view().surface_mut().scroll_to_top();
+                }
+            }
+            Pose::Search => {
+                desk.start_search();
+                if let Some(feed) = desk.feed() {
+                    if let Some(search) = feed.search() {
+                        search.field.set_text("deploy");
+                    }
+                    feed.search_changed();
+                    feed.view().surface_mut().scroll_to_top();
+                }
+            }
+            Pose::Compact => {
+                desk.set_compact(true);
+                // the view goes to a group without opening it
+                if let Some(feed) = desk.feed() {
+                    let group = feed
+                        .snapshot()
+                        .rows
+                        .iter()
+                        .find(|r| matches!(&*r.body, RowBody::Group(_)))
+                        .map(|r| r.id.0);
+                    if let Some(id) = group {
+                        feed.view()
+                            .surface_mut()
+                            .scroll_to(Anchor::Row { id, offset: 80.0 });
+                    }
+                }
+            }
         }
     }
 
@@ -747,7 +903,7 @@ impl Script for Auto {
                 self.stage = Stage::Shot {
                     n,
                     ready: 0,
-                    posed: 0,
+                    posed: None,
                 };
             }
             Stage::Shot { n, ready, posed } => {
@@ -756,15 +912,22 @@ impl Script for Auto {
                 desk.set_dark(ui, shot.dark);
                 let ok = Self::ready(desk, Some(shot.pose));
                 let ready = if ok { ready + 1 } else { 0 };
-                if ready == 20 && posed == 0 {
-                    Self::pose(desk, shot.pose);
-                }
-                let posed = if ready >= 20 { posed + 1 } else { 0 };
+                // the pose is applied once, when the world is ready: a
+                // pose that moves the view must not be applied again
+                // because the view needed a few frames to settle after it
+                let posed = match posed {
+                    None if ready >= 20 => {
+                        Self::pose(desk, shot.pose);
+                        Some(0)
+                    }
+                    None => None,
+                    Some(frames) => Some(frames + 1),
+                };
                 // the pose needs a few frames to be prepared and drawn
-                if posed == 12 {
+                if posed == Some(12) {
                     ui.capture(n as u64);
                     self.stage = Stage::ShotWorld(n + 1);
-                } else if ft.now.since(self.started) > SETTLE && ready == 0 {
+                } else if ft.now.since(self.started) > SETTLE && posed.is_none() {
                     self.failures.push(format!("{} never settled", shot.name));
                     self.stage = Stage::ShotWorld(n + 1);
                 } else {

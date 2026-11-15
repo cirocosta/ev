@@ -314,6 +314,14 @@ impl Desk {
         desk
     }
 
+    /// Replaces the record of what the reader has seen: the scripted
+    /// screenshots start it at a date before their sessions.
+    pub fn set_seen_record(&mut self, seen: crate::record::Seen) {
+        self.restored.seen = seen;
+        self.seen_at = None;
+        self.apply_seen();
+    }
+
     /// Gives the sidebar what the records say the reader has seen.
     fn apply_seen(&mut self) {
         let index = std::sync::Arc::new(crate::sidebar::SeenIndex::new(&self.restored.seen));
@@ -494,7 +502,7 @@ impl Desk {
         let generation = self.wiring.directory().generation();
         // while the pointer is over the sidebar the order holds still: the
         // frame after it leaves takes the newest directory
-        if generation != self.sidebar.seen() && !self.sidebar_held {
+        if generation != self.sidebar.seen() && !self.holds_order() {
             let next = self.wiring.directory().load();
             self.texts.update(&next);
             self.sidebar.apply(next, generation, self.wiring.hub());
@@ -548,6 +556,12 @@ impl Desk {
         };
         // the sidebar button, the padding and the gaps
         (ui.input().size.w - side - 52.0).max(120.0)
+    }
+
+    /// The order of the sidebar's rows holds still: the pointer is over it
+    /// or it has the keyboard. An empty sidebar has no order to hold.
+    fn holds_order(&self) -> bool {
+        self.sidebar_held && !self.sidebar.is_empty()
     }
 
     /// Marks the session on screen as seen, at most every two seconds: its
@@ -733,7 +747,7 @@ impl Desk {
 
     fn directory_wants_frame(&mut self) -> bool {
         let generation = self.wiring.directory().generation();
-        if generation == self.sidebar.seen() || generation == self.dir_checked || self.sidebar_held
+        if generation == self.sidebar.seen() || generation == self.dir_checked || self.holds_order()
         {
             return false;
         }

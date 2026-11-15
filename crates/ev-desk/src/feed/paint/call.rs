@@ -158,7 +158,12 @@ impl Call {
     /// `run COMMAND in DIRECTORY` and of an edit `edit PATH`. A hint that
     /// was cut with an ellipsis counts by its start.
     pub fn is_in(&self, effect: &str) -> bool {
-        let text = self.text.trim_end_matches('\u{2026}').trim();
+        // a path relative to the directory is in the effect's absolute one
+        let text = self
+            .text
+            .trim_end_matches('\u{2026}')
+            .trim()
+            .trim_start_matches("./");
         !text.is_empty() && effect.contains(text)
     }
 }

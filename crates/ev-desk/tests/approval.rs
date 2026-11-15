@@ -142,3 +142,21 @@ fn an_edit_shows_the_path_it_would_change() {
         .expect("the call");
     assert_eq!(&*call.text, path, "and the rows name it too");
 }
+
+#[test]
+fn a_call_the_effect_names_is_not_shown_twice() {
+    use ev_desk::feed::paint::call::Call;
+    let relative = Call {
+        tool: "edit_file".into(),
+        text: "./services/gateway/retry.go".into(),
+        command: false,
+    };
+    assert!(relative.is_in("edit /Users/dev/platform/services/gateway/retry.go"));
+    let cut = Call {
+        tool: "shell".into(),
+        text: "cargo test -p ev-desk --al\u{2026}".into(),
+        command: true,
+    };
+    assert!(cut.is_in("run cargo test -p ev-desk --all-features in /w"));
+    assert!(!cut.is_in("runs a command in the workspace"));
+}
