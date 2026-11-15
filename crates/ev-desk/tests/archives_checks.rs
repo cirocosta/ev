@@ -131,3 +131,68 @@ fn an_archive_whose_answer_was_lost_is_not_told_as_failed() {
     assert!(!notice.contains("Could not archive"), "{notice}");
     assert!(notice.contains("live"), "{notice}");
 }
+
+#[test]
+fn a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete() {
+    let (mut rig, world) = three();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let a = ev_live::SessionKey::new("alpha", "a");
+    rig.desk().open_session(&a);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk().open_archives();
+    rig.settle("the records", |desk| desk.archive_records() == Some(3));
+    rig.pump();
+    click_box(&mut rig, 0);
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    assert!(
+        rig.rect_of("Unsaved file drafts in these sessions will also be discarded.")
+            .is_none()
+    );
+    // the reader's draft lands while the dialog is open
+    rig.desk()
+        .feed()
+        .expect("a tab")
+        .composer
+        .field
+        .set_text("half a thought");
+    rig.click_label("Delete permanently");
+    rig.pump();
+    assert_eq!(
+        world.calls(),
+        Vec::<String>::new(),
+        "asked again, not deleted"
+    );
+    assert_eq!(rig.desk().archive_dialog(), Some("asking"));
+    assert!(
+        rig.rect_of("Unsaved file drafts in these sessions will also be discarded.")
+            .is_some()
+    );
+}
+
+#[test]
+fn archiving_a_session_keeps_the_tab_that_holds_an_unsent_message() {
+    let (mut rig, _world) = three();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    let live = ev_live::SessionKey::new("alpha", "live");
+    rig.desk().open_session(&live);
+    rig.settle("the tab", |desk| !desk.tabs().is_empty());
+    rig.desk()
+        .feed()
+        .expect("a tab")
+        .composer
+        .field
+        .set_text("half a thought");
+    rig.desk().archive(&live);
+    rig.settle("the archive", |desk| {
+        desk.notice().is_some_and(|n| n.starts_with("Archived"))
+    });
+    assert_eq!(rig.desk().tabs().len(), 1, "the tab stays");
+    assert_eq!(
+        rig.desk().feed().expect("a tab").composer.field.text(),
+        "half a thought"
+    );
+    let notice = rig.desk().notice().expect("a notice").to_owned();
+    assert!(notice.contains("unsent message"), "{notice}");
+}

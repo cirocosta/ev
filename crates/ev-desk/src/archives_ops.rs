@@ -464,6 +464,36 @@ impl Desk {
     }
 
     fn confirm_delete(&mut self) {
+        // what the dialog asked is not what the window holds now when the
+        // reader typed meanwhile: look again before anything is sent
+        let asked = match self.archives.as_ref().and_then(|a| a.deletion.as_ref()) {
+            Some(Deletion {
+                stage: Stage::Asking { plan, drafts, .. },
+                ..
+            }) => Some((std::sync::Arc::clone(plan), *drafts)),
+            _ => None,
+        };
+        if let Some((plan, drafts)) = asked {
+            if self.saves_in(&plan) {
+                self.notify(
+                    "Wait for file saves to finish, then click Delete permanently again."
+                        .to_owned(),
+                );
+                return;
+            }
+            if !drafts && self.drafts_in(&plan) {
+                // ask again, now with the words that say what goes
+                if let Some(Deletion {
+                    stage: Stage::Asking { drafts, .. },
+                    ..
+                }) = self.archives.as_mut().and_then(|a| a.deletion.as_mut())
+                {
+                    *drafts = true;
+                }
+                self.again = true;
+                return;
+            }
+        }
         let Some(page) = self.archives.as_mut() else {
             return;
         };
@@ -499,6 +529,14 @@ impl Desk {
         }
     }
 
+    /// Whether a file of one of `plan`'s sessions is being saved: its
+    /// text would be written to a session that is about to go.
+    fn saves_in(&self, plan: &DeletePlan) -> bool {
+        self.file_tabs
+            .iter()
+            .any(|tab| tab.host.saving() && plan.targets.contains(&tab.session))
+    }
+
     /// Whether a file tab or an unsent message of one of `plan`'s
     /// sessions holds text that deleting would discard.
     fn drafts_in(&self, plan: &DeletePlan) -> bool {
@@ -506,10 +544,11 @@ impl Desk {
         self.file_tabs()
             .iter()
             .any(|tab| tab.dirty() && planned(&tab.session))
-            || self
-                .tabs
-                .iter()
-                .any(|tab| planned(&tab.key) && !tab.data.composer.field.text().is_empty())
+            || self.tabs.iter().any(|tab| {
+                planned(&tab.key)
+                    && (!tab.data.composer.field.text().is_empty()
+                        || !tab.data.composer.attach.is_empty())
+            })
     }
 
     /// An answer of the data plane to the page's request.
@@ -642,15 +681,29 @@ impl Desk {
     pub(crate) fn archived(&mut self, key: &SessionKey, report: &ArchiveReport) {
         self.again = true;
         let page = self.archives.take();
+        let mut held = 0;
         for done in &report.archived {
             let at = self.tabs.iter().position(|t| t.key == *done);
             if let Some(at) = at {
-                self.close_tab(at);
+                // a tab that holds an unsent message or images stays: closing
+                // it would discard what the reader wrote
+                let unsent = self.tabs.get(at).is_some_and(|t| {
+                    !t.data.composer.field.text().is_empty() || !t.data.composer.attach.is_empty()
+                });
+                if unsent {
+                    held += 1;
+                } else {
+                    self.close_tab(at);
+                }
             }
         }
         self.archives = page;
         let Some((stopped, error)) = &report.stopped else {
-            self.notify(format!("Archived {}", crate::archives::short(&key.id)));
+            let mut note = format!("Archived {}", crate::archives::short(&key.id));
+            if held > 0 {
+                note.push_str(": its tab stays open, it holds an unsent message");
+            }
+            self.notify(note);
             return;
         };
         match error {
