@@ -278,6 +278,34 @@ pub struct ScriptHost {
 }
 
 impl ScriptHost {
+    /// The command of the menu item whose key equivalent `event` is: a
+    /// press with the Command key down that matches an item's key and
+    /// modifiers exactly. The bar's own application menu is not modeled.
+    fn claimed_by_menu(&self, event: &Event) -> Option<u32> {
+        let Event::Key(key) = event else {
+            return None;
+        };
+        if key.state != crate::KeyState::Down || !key.modifiers.meta() {
+            return None;
+        }
+        let base = key.key.base_char()?.to_lowercase().next()?;
+        self.menus
+            .iter()
+            .flat_map(|menu| &menu.items)
+            .find_map(|item| match item {
+                crate::MenuItem::Item {
+                    command,
+                    shortcut: Some(shortcut),
+                    ..
+                } if shortcut.key.to_lowercase().next() == Some(base)
+                    && shortcut.modifiers == key.modifiers =>
+                {
+                    Some(*command)
+                }
+                _ => None,
+            })
+    }
+
     fn new() -> Self {
         let wake_pending = Arc::new(AtomicBool::new(false));
         // the script polls the flag, so the signal has nothing to do.
@@ -554,6 +582,13 @@ impl<H: Handler> Script<H> {
             Event::Visibility(visible) => w.visible = *visible,
             Event::Appearance(appearance) => self.host.appearance = *appearance,
             _ => {}
+        }
+        // a menu item that holds the key equivalent runs before the window
+        // sees the key, as `AppKit` does (`mac/input.rs` `key_equivalent`)
+        if let Some(command) = self.host.claimed_by_menu(&event) {
+            self.handler.command(&mut self.host, Command::Menu(command));
+            self.drain();
+            return;
         }
         self.handler.event(&mut self.host, window, event);
         self.drain();

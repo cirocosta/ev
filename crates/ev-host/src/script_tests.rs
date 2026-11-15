@@ -4,6 +4,7 @@ use super::*;
 use crate::event::{Pointer, PointerKind};
 use crate::keys::Modifiers;
 use crate::types::Rect;
+use crate::{Key, KeyEvent, KeyState};
 
 type Hook = fn(&mut Rec, &mut dyn Host, WindowId, &Event);
 
@@ -500,6 +501,45 @@ fn urls_menus_and_quit_are_recorded() {
     assert_eq!(script.host().opened_urls, ["https://example.com"]);
     assert_eq!(script.host().menus.len(), 1);
     assert!(script.host().quit_called);
+}
+
+#[test]
+fn a_menu_key_equivalent_runs_its_command_and_not_the_window() {
+    let mut script = Script::new(Rec::default());
+    let id = first(&script);
+    script.host_mut().set_menus(&[Menu {
+        title: "File".into(),
+        items: vec![crate::MenuItem::Item {
+            title: "Close".into(),
+            command: 7,
+            shortcut: Some(crate::Shortcut {
+                key: 'w',
+                modifiers: Modifiers::META,
+            }),
+        }],
+    }]);
+    let press = |key: Key, modifiers| {
+        let mut event = KeyEvent::new(KeyState::Down, key);
+        event.modifiers = modifiers;
+        Event::Key(event)
+    };
+    script.send(id, press(Key::char('w'), Modifiers::META));
+    // a chord the menu does not hold, and the key with no Command
+    script.send(
+        id,
+        press(Key::char('w'), Modifiers::META | Modifiers::SHIFT),
+    );
+    script.send(id, press(Key::char('w'), Modifiers::NONE));
+    let log = &script.handler().log;
+    assert_eq!(
+        log.iter().filter(|l| l.contains("command Menu(7)")).count(),
+        1
+    );
+    assert_eq!(
+        log.iter().filter(|l| l.ends_with(" other")).count(),
+        2,
+        "{log:?}"
+    );
 }
 
 #[test]
