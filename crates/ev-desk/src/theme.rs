@@ -269,8 +269,6 @@ pub const CODE_LINE: f32 = 18.0;
 pub mod scale {
     /// The old `SMALL`: meta text beside the transcript.
     pub const SMALL: f32 = 13.0;
-    /// The old `ACTIVITY_TEXT`: activity labels below prose.
-    pub const ACTIVITY: f32 = 12.0;
     /// The old `READING_MEASURE`: the conversation's and the composer's
     /// column.
     pub const READING_MEASURE: f32 = 720.0;

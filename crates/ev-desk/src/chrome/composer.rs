@@ -352,11 +352,6 @@ impl Composer {
         self.notice = Some(text.into());
     }
 
-    /// Whether a command that waits for the server is on its way.
-    pub fn slash_waiting(&self) -> bool {
-        self.slash_sent.is_some()
-    }
-
     /// Replaces the text of the box (a command's text, a prefill).
     pub fn set_box(&mut self, text: &str) {
         self.field.set_text(text);

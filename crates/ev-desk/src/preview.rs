@@ -27,7 +27,7 @@ use ev_ui::{Align, Anchor, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::feed::paint::fmt;
-use crate::pictures::{Variant, thumb_size};
+use crate::pictures::Variant;
 use crate::theme::slots;
 
 /// The picture the preview shows.
@@ -252,11 +252,6 @@ impl Desk {
             slot,
         );
     }
-}
-
-/// The size a thumbnail of `preview` shows at: for tests.
-pub fn thumb_of(preview: &Preview) -> (f32, f32) {
-    thumb_size(preview.width, preview.height)
 }
 
 #[cfg(test)]
