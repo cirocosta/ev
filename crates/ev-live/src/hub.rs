@@ -515,7 +515,10 @@ impl Hub {
         let inner = Arc::clone(&self.inner);
         let key = key.clone();
         self.inner.handle.spawn(async move {
-            let tree = crate::archive_ops::archive_tree(&inner.directory.load(), &key);
+            let tree = crate::archive_ops::archive_tree(
+                &crate::archive_ops::View::of(&inner.directory.load()),
+                &key,
+            );
             let mut report = crate::ArchiveReport {
                 archived: Vec::new(),
                 stopped: None,
@@ -561,7 +564,13 @@ impl Hub {
         let inner = Arc::clone(&self.inner);
         self.inner.handle.spawn(async move {
             let dir = inner.directory.load();
-            done(crate::archive_ops::plan_delete(&dir, &shown, &selection));
+            let peers = inner.source.peers();
+            done(crate::archive_ops::plan_delete(
+                &dir,
+                peers.as_deref(),
+                &shown,
+                &selection,
+            ));
         });
     }
 
@@ -582,20 +591,63 @@ impl Hub {
                 kept: 0,
                 refused: None,
             };
-            // the directory the plan was checked against decides who is
-            // whose parent while the deletions run
+            // the plan is frozen: every machine is listed again, and the
+            // listings must still say what the reader confirmed. Nothing
+            // is sent when a machine does not answer, the machines are
+            // not the same, or a target changed.
             let dir = inner.directory.load();
-            if let Err(why) = crate::archive_ops::recheck(&dir, &plan) {
+            let fresh = match inner.source.relist().await {
+                Err(why) => {
+                    report.refused = Some(
+                        format!("Could not refresh every machine; no sessions deleted: {why}")
+                            .as_str()
+                            .into(),
+                    );
+                    done(report);
+                    return;
+                }
+                Ok(Some(listings)) => {
+                    let names = crate::archive_ops::machine_names(
+                        listings.iter().map(|(name, _)| Arc::clone(name)),
+                    );
+                    (crate::archive_ops::View::listed(&listings), names)
+                }
+                Ok(None) => {
+                    if dir
+                        .machines
+                        .iter()
+                        .any(|m| matches!(m.status, crate::MachineStatus::Lost(_)))
+                    {
+                        report.refused =
+                            Some(crate::PlanRefusal::PeerOffline.to_string().as_str().into());
+                        done(report);
+                        return;
+                    }
+                    (
+                        crate::archive_ops::View::of(&dir),
+                        crate::archive_ops::machine_names(
+                            dir.machines.iter().map(|m| Arc::clone(&m.name)),
+                        ),
+                    )
+                }
+            };
+            if let Err(why) = crate::archive_ops::recheck(&fresh.0, &fresh.1, &plan) {
                 report.refused = Some(why);
                 done(report);
                 return;
             }
+            // the view decides who is whose parent while the deletions run
+            let dir = fresh.0;
             let mut kept: rustc_hash::FxHashSet<SessionKey> = rustc_hash::FxHashSet::default();
             for key in plan.targets.iter() {
                 // a parent whose child stays cannot go
                 let blocked = kept.iter().any(|child| {
-                    dir.session(child)
-                        .is_some_and(|s| s.parent.as_ref() == Some(key))
+                    dir.session(child).is_some_and(|s| {
+                        s.parent
+                            .as_ref()
+                            .and_then(|p| dir.session(p))
+                            .is_some_and(|p| p.key == *key)
+                    })
                 });
                 if blocked {
                     kept.insert(key.clone());
@@ -1992,6 +2044,7 @@ async fn directory_task(
                     DirectoryUpdate::Machine { machine, status } => {
                         directory.machine(&machine, status);
                     }
+                    DirectoryUpdate::Forget(machine) => directory.forget_machine(&machine),
                 }
                 dirty = true;
                 let now = Instant::now();

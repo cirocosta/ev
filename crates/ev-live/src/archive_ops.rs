@@ -31,6 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::archives::ArchiveSnap;
 use crate::directory::{DirectorySnap, MachineStatus, SessionKey, SessionStatus, Summary};
+
 use crate::request::RequestError;
 
 /// What one step of an archive asks of a session's server.
@@ -140,13 +141,73 @@ pub struct ArchiveMode {
     pub discard: Option<SessionKey>,
 }
 
+/// The sessions a check reads: the directory's, or the listings a
+/// refresh just fetched. A parent link names its machine as the server
+/// wrote it (lowercase, `local` or empty for the owner), the desk names
+/// machines as discovery did, so a lookup falls back to the name
+/// compared without case.
+pub(crate) struct View {
+    rows: Vec<Arc<Summary>>,
+    by_key: FxHashMap<SessionKey, usize>,
+    by_lower: FxHashMap<(String, Arc<str>), usize>,
+}
+
+impl View {
+    fn new(rows: Vec<Arc<Summary>>) -> Self {
+        let mut by_key = FxHashMap::default();
+        let mut by_lower = FxHashMap::default();
+        for (at, row) in rows.iter().enumerate() {
+            by_key.insert(row.key.clone(), at);
+            by_lower.insert(
+                (
+                    row.key.machine.to_ascii_lowercase(),
+                    Arc::clone(&row.key.id),
+                ),
+                at,
+            );
+        }
+        Self {
+            rows,
+            by_key,
+            by_lower,
+        }
+    }
+
+    /// The directory's sessions.
+    pub(crate) fn of(dir: &DirectorySnap) -> Self {
+        Self::new(dir.rows.iter().map(Arc::clone).collect())
+    }
+
+    /// The sessions of fresh listings, one per machine.
+    pub(crate) fn listed(listings: &[(Arc<str>, Vec<Summary>)]) -> Self {
+        Self::new(
+            listings
+                .iter()
+                .flat_map(|(_, sessions)| sessions.iter().cloned().map(Arc::new))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn session(&self, key: &SessionKey) -> Option<&Arc<Summary>> {
+        let at = self.by_key.get(key).or_else(|| {
+            self.by_lower
+                .get(&(key.machine.to_ascii_lowercase(), Arc::clone(&key.id)))
+        })?;
+        self.rows.get(*at)
+    }
+}
+
 /// The children of each session, by key, for a walk of subagent trees.
-fn children_of(dir: &DirectorySnap) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
+fn children_of(dir: &View) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
     let mut children: FxHashMap<SessionKey, Vec<Arc<Summary>>> = FxHashMap::default();
     for summary in &dir.rows {
         if let Some(parent) = &summary.parent {
+            // under the parent's key as the view names it
+            let parent = dir
+                .session(parent)
+                .map_or_else(|| parent.clone(), |p| p.key.clone());
             children
-                .entry(parent.clone())
+                .entry(parent)
                 .or_default()
                 .push(Arc::clone(summary));
         }
@@ -158,7 +219,7 @@ fn children_of(dir: &DirectorySnap) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> 
 /// the subagents that are not archived, on any machine. An archived
 /// session is retried alone, since its cleanup must leave active
 /// dependents and their control alone.
-pub(crate) fn archive_tree(dir: &DirectorySnap, key: &SessionKey) -> Option<Vec<SessionKey>> {
+pub(crate) fn archive_tree(dir: &View, key: &SessionKey) -> Option<Vec<SessionKey>> {
     let root = dir.session(key)?;
     if root.status == SessionStatus::Closed {
         return Some(vec![key.clone()]);
@@ -185,6 +246,10 @@ pub(crate) fn archive_tree(dir: &DirectorySnap, key: &SessionKey) -> Option<Vec<
 pub enum PlanRefusal {
     /// A machine does not answer: it could hide a subagent.
     PeerOffline,
+    /// A machine was found but has not listed its sessions yet, or
+    /// discovery has not found them all: it could hide a subagent or a
+    /// live parent.
+    PeerNotListed,
     /// The selection holds nothing the directory still lists.
     NothingListed,
 }
@@ -193,6 +258,9 @@ impl std::fmt::Display for PlanRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::PeerOffline => "Refresh all machines before deleting; a peer is offline",
+            Self::PeerNotListed => {
+                "Refresh all machines before deleting; a machine has not listed its sessions yet"
+            }
             Self::NothingListed => "Session is no longer listed",
         })
     }
@@ -217,6 +285,37 @@ pub struct DeletePlan {
     /// The selected trees that cannot be deleted safely, each as
     /// `title: reason`.
     pub skipped: Vec<Arc<str>>,
+    /// The machines the plan was made against, sorted: a refresh that
+    /// finds another set refuses the plan.
+    pub machines: Arc<[Arc<str>]>,
+    /// What each target was when the reader confirmed: the plan is
+    /// frozen, and a target that changed is not deleted.
+    pub frozen: Arc<[Frozen]>,
+}
+
+/// What identifies a target to the reader: where it runs, what it is
+/// under and where it lives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frozen {
+    pub key: SessionKey,
+    pub cwd: Arc<str>,
+    pub parent: Option<SessionKey>,
+    pub repo: Arc<str>,
+}
+
+impl Frozen {
+    fn of(summary: &Summary) -> Self {
+        Self {
+            key: summary.key.clone(),
+            cwd: Arc::clone(&summary.cwd),
+            parent: summary.parent.clone(),
+            repo: summary
+                .extra
+                .as_ref()
+                .and_then(|e| e.archive.as_ref())
+                .map_or_else(|| "".into(), |a| Arc::clone(&a.repo)),
+        }
+    }
 }
 
 /// How a deletion went.
@@ -297,7 +396,7 @@ fn damaged(summary: &Summary) -> bool {
 /// damaged journal and an active session refuse the whole tree.
 fn visit(
     key: &SessionKey,
-    dir: &DirectorySnap,
+    dir: &View,
     children: &FxHashMap<SessionKey, Vec<Arc<Summary>>>,
     active: &mut FxHashSet<SessionKey>,
     done: &mut FxHashSet<SessionKey>,
@@ -326,7 +425,7 @@ fn visit(
 }
 
 /// Whether a listed session that is not archived started `summary`.
-fn live_parent(dir: &DirectorySnap, summary: &Summary) -> bool {
+fn live_parent(dir: &View, summary: &Summary) -> bool {
     summary
         .parent
         .as_ref()
@@ -338,12 +437,32 @@ fn live_parent(dir: &DirectorySnap, summary: &Summary) -> bool {
 /// apart, so a refusal never leaks part of it into the plan.
 pub(crate) fn plan_delete(
     dir: &DirectorySnap,
+    peers: Option<&[Arc<str>]>,
     shown: &ArchiveSnap,
     selection: &Selection,
 ) -> Result<DeletePlan, PlanRefusal> {
+    // every machine the source knows must have listed: one that has not
+    // could hold a live parent or a child of a target
+    let Some(peers) = peers else {
+        return Err(PlanRefusal::PeerNotListed);
+    };
     if peers_offline(dir) {
         return Err(PlanRefusal::PeerOffline);
     }
+    if peers
+        .iter()
+        .any(|name| !dir.machines.iter().any(|m| m.name == *name))
+    {
+        return Err(PlanRefusal::PeerNotListed);
+    }
+    let machines = machine_names(
+        dir.machines
+            .iter()
+            .map(|m| Arc::clone(&m.name))
+            .chain(peers.iter().cloned()),
+    );
+    let view = View::of(dir);
+    let dir = &view;
     let roots: Vec<SessionKey> = match selection {
         Selection::Keys(keys) => keys.clone(),
         Selection::Shown { except } => {
@@ -405,10 +524,20 @@ pub(crate) fn plan_delete(
         .filter(|t| t.parent.as_ref().is_some_and(|p| taken.contains(p)))
         .count();
     Ok(DeletePlan {
+        frozen: targets.iter().map(|t| Frozen::of(t)).collect(),
         targets: targets.into_iter().map(|t| t.key.clone()).collect(),
         subagents,
         skipped,
+        machines,
     })
+}
+
+/// The names of machines, sorted and once each.
+pub(crate) fn machine_names(names: impl Iterator<Item = Arc<str>>) -> Arc<[Arc<str>]> {
+    let mut names: Vec<Arc<str>> = names.collect();
+    names.sort();
+    names.dedup();
+    names.into()
 }
 
 /// The first eight characters of an id.
@@ -416,22 +545,32 @@ fn short(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
-/// Whether the directory still says what the plan assumed: nothing is
-/// resumed, no subagent appeared under a target, no live parent holds
-/// one.
-pub(crate) fn recheck(dir: &DirectorySnap, plan: &DeletePlan) -> Result<(), Arc<str>> {
-    if peers_offline(dir) {
-        return Err(PlanRefusal::PeerOffline.to_string().as_str().into());
+/// Whether what a refresh found still says what the reader confirmed:
+/// the same machines, each target as it was (where it runs, what it is
+/// under, its repository), nothing resumed, no subagent that appeared
+/// under a target, no live parent that holds one. It never widens the
+/// plan: a change that would alter the targets refuses it, and the
+/// reader asks again.
+pub(crate) fn recheck(
+    dir: &View,
+    machines: &[Arc<str>],
+    plan: &DeletePlan,
+) -> Result<(), Arc<str>> {
+    if *machines != *plan.machines {
+        return Err("The machines changed; no sessions deleted. Refresh and confirm again".into());
     }
     let planned: FxHashSet<&SessionKey> = plan.targets.iter().collect();
     // what happened to the targets first: a parent that was resumed is
     // the reason its archived children now have a live parent
-    for key in plan.targets.iter() {
-        let Some(summary) = dir.session(key) else {
+    for frozen in plan.frozen.iter() {
+        let Some(summary) = dir.session(&frozen.key) else {
             return Err("Session tree changed; refresh and confirm again".into());
         };
         if summary.status != SessionStatus::Closed {
             return Err("An archived session was resumed; refresh and confirm again".into());
+        }
+        if Frozen::of(summary) != *frozen {
+            return Err("Session tree changed; refresh and confirm again".into());
         }
     }
     for key in plan.targets.iter() {
@@ -440,7 +579,11 @@ pub(crate) fn recheck(dir: &DirectorySnap, plan: &DeletePlan) -> Result<(), Arc<
         }
     }
     for summary in &dir.rows {
-        let child_of_target = summary.parent.as_ref().is_some_and(|p| planned.contains(p));
+        let child_of_target = summary
+            .parent
+            .as_ref()
+            .and_then(|p| dir.session(p))
+            .is_some_and(|p| planned.contains(&p.key));
         if child_of_target && !planned.contains(&summary.key) {
             return Err(
                 "A new subagent appeared; no sessions deleted. Refresh and confirm again".into(),

@@ -62,7 +62,7 @@ pub use request::{
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
-pub use source::{Batch, BoxFuture, Signal, Source};
+pub use source::{Batch, BoxFuture, Relisted, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{

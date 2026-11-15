@@ -512,6 +512,11 @@ pub enum DirectoryUpdate {
         machine: Arc<str>,
         status: MachineStatus,
     },
+    /// A machine is gone for good: it leaves the machines the directory
+    /// lists, as an empty listing left its sessions. Without it a machine
+    /// forgotten after it was lost would stay lost for ever, and every
+    /// plan to delete would be refused for a peer that is offline.
+    Forget(Arc<str>),
 }
 
 /// A published directory.
@@ -760,6 +765,14 @@ impl Directory {
             index: self.index.tree.clone(),
             full,
         })
+    }
+
+    /// Drops `machine` from the machines listed, once its sessions are
+    /// gone.
+    pub fn forget_machine(&mut self, machine: &Arc<str>) {
+        if self.machines.remove(machine).is_some() {
+            self.machines_snap = None;
+        }
     }
 
     /// Records whether `machine` answers.

@@ -81,6 +81,11 @@ impl From<ev_client::Signal> for Signal {
     }
 }
 
+/// What a refresh of every machine answers: each machine with its
+/// sessions, or `None` for a source with no other view than the
+/// directory.
+pub type Relisted = Result<Option<Vec<(Arc<str>, Vec<crate::directory::Summary>)>>, RequestError>;
+
 /// A source of sessions and of the directory.
 pub trait Source: Send + Sync + 'static {
     /// Streams one session from `after`: batches of signals, each stamped
@@ -375,6 +380,21 @@ pub trait Source: Send + Sync + 'static {
                 "this source deletes nothing",
             )))
         })
+    }
+
+    /// The machines this source lists, or `None` while it has not found
+    /// them all: a deletion is planned only when every one has listed.
+    /// A source with a single directory keeps this default.
+    fn peers(&self) -> Option<Vec<Arc<str>>> {
+        Some(Vec::new())
+    }
+
+    /// A fresh full listing of every machine, one by one, for a check
+    /// that must not trust the directory's last answer; `Ok(None)` for a
+    /// source that has no other view than the directory. Any machine
+    /// that does not answer fails the whole call.
+    fn relist(&self) -> BoxFuture<'static, Relisted> {
+        Box::pin(async { Ok(None) })
     }
 
     /// Streams directory changes: full listings and/or deltas, until

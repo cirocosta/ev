@@ -356,6 +356,16 @@ impl Source for ClientSource {
         Box::pin(requests::archive(Arc::clone(&self.inner), session, step))
     }
 
+    fn peers(&self) -> Option<Vec<Arc<str>>> {
+        // no machine found yet: nothing to say they have listed
+        let names = self.inner.registry.names();
+        (!names.is_empty()).then_some(names)
+    }
+
+    fn relist(&self) -> BoxFuture<'static, crate::source::Relisted> {
+        Box::pin(directory::relist(Arc::clone(&self.inner)))
+    }
+
     fn delete_session(
         &self,
         session: SessionKey,

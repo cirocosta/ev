@@ -72,6 +72,32 @@ impl Inner {
     }
 }
 
+/// A fresh full listing of every machine, for a check that must see what
+/// the machines say now: no entity tag, so no `304`, and any machine
+/// that fails fails the call.
+pub(super) async fn relist(inner: Arc<Inner>) -> crate::source::Relisted {
+    let mut all = Vec::new();
+    for name in inner.registry.names() {
+        let Some(target) = inner.registry.target(&name) else {
+            continue;
+        };
+        if target.missing_since.is_some() {
+            return Err(crate::request::RequestError::new(&format!(
+                "{name}: {GONE}"
+            )));
+        }
+        let mut fresh = Listed::default();
+        let infos = target
+            .transport
+            .list_again(&mut fresh)
+            .await
+            .map_err(|error| crate::request::RequestError::new(&format!("{name}: {error}")))?;
+        let sessions = convert(&name, &infos, &mut Interner::default()).await;
+        all.push((name, sessions));
+    }
+    Ok(Some(all))
+}
+
 async fn send(
     out: &Sender<DirectoryUpdate>,
     cancel: &CancellationToken,
@@ -277,8 +303,8 @@ async fn machine(
 }
 
 /// Drops a machine's sessions from the directory: an empty listing, then
-/// the machine lost again, since a listing says it is reachable. Whether
-/// both went.
+/// the machine itself, which the listing would otherwise leave as
+/// reachable. Whether both went.
 async fn drop_for_good(
     name: &Arc<str>,
     cancel: &CancellationToken,
@@ -288,11 +314,8 @@ async fn drop_for_good(
         machine: Arc::clone(name),
         sessions: Vec::new(),
     };
-    let lost = DirectoryUpdate::Machine {
-        machine: Arc::clone(name),
-        status: MachineStatus::Lost(GONE.into()),
-    };
-    send(out, cancel, empty).await && send(out, cancel, lost).await
+    let gone = DirectoryUpdate::Forget(Arc::clone(name));
+    send(out, cancel, empty).await && send(out, cancel, gone).await
 }
 
 /// The summaries of a listing; the interner is swept once for it.

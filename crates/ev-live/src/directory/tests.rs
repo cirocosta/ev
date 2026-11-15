@@ -573,3 +573,18 @@ fn free_text_is_not_interned() {
 
 #[path = "tests/sidebar_tests.rs"]
 mod sidebar_tests;
+
+#[test]
+fn a_forgotten_machine_leaves_the_machines_the_snapshot_lists() {
+    // a machine that stays lost after it is forgotten would refuse every
+    // plan to delete for a peer that is gone
+    let mut directory = Directory::default();
+    let beta: Arc<str> = "beta".into();
+    directory.relist(&beta, &[]);
+    directory.machine(&beta, MachineStatus::Lost("gone".into()));
+    let before = directory.snapshot();
+    assert!(before.machines.iter().any(|m| m.name == beta));
+    directory.forget_machine(&beta);
+    let after = directory.snapshot();
+    assert!(after.machines.iter().all(|m| m.name != beta));
+}
