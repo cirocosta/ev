@@ -333,10 +333,10 @@ states! {
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     the_prompt_page_allocates_nothing => prompt_page();
+    the_second_question_allocates_nothing => second_question();
 }
 
 known! {
     the_palette_with_an_empty_query_allocates_nothing => palette(""), "the palette's view formats and clones per frame";
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle"), "the palette's view formats, clones and lowercases per frame";
-    the_second_question_allocates_nothing => second_question(), "to be found";
 }
