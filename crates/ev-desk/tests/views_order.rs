@@ -1,0 +1,77 @@
+//! Where the views sit in the strip, and what closing their conversation
+//! does to them.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{Rig, calm, key_of};
+use ev_desk::showcase;
+use ev_desk::views::{Entry, strip};
+use ev_live::SyntheticTerminals;
+use ev_live::terminal::Status;
+
+fn rig() -> (Rig, Arc<SyntheticTerminals>) {
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    let source = SyntheticTerminals::new();
+    setup.terminals = Some(source.clone());
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.ready();
+    (rig, source)
+}
+
+fn order(rig: &mut Rig) -> Vec<Entry> {
+    let desk = rig.desk();
+    strip(desk.tabs(), desk.views()).collect()
+}
+
+fn live(rig: &mut Rig) {
+    rig.settle("the shell is live", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|tab| tab.snapshot().status == Status::Live)
+    });
+}
+
+#[test]
+fn a_view_sits_after_its_conversation_and_a_live_shell_blocks_its_close() {
+    let (mut rig, _source) = rig();
+    let (one, two) = (key_of(&rig, 0), key_of(&rig, 1));
+    rig.desk().open_session(&one);
+    rig.desk().new_terminal();
+    live(&mut rig);
+    let first = rig.desk().terms().shown.expect("a terminal");
+    rig.desk().open_session(&two);
+    rig.desk().new_terminal();
+    live(&mut rig);
+    let second = rig.desk().terms().shown.expect("a terminal");
+    // the terminal of the first conversation was opened first, and still
+    // sits under it, not at the end
+    rig.desk().open_session(&one);
+    rig.desk().new_terminal();
+    live(&mut rig);
+    let third = rig.desk().terms().shown.expect("a terminal");
+    assert_eq!(
+        order(&mut rig),
+        [
+            Entry::Tab(0),
+            Entry::View(first),
+            Entry::View(third),
+            Entry::Tab(1),
+            Entry::View(second),
+        ]
+    );
+
+    // a live shell refuses the close of its conversation, shows itself
+    // and says why
+    rig.desk().close_tab(0);
+    rig.pump();
+    assert_eq!(rig.desk().tabs().len(), 2, "the conversation stays");
+    assert_eq!(
+        rig.desk().terms().shown,
+        Some(first),
+        "the oldest live shell"
+    );
+    assert_eq!(rig.desk().notice(), Some(ev_desk::ops::CLOSE_BLOCKED));
+}

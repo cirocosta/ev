@@ -138,13 +138,13 @@ impl<T> Tabs<T> {
 
     /// Like [`Tabs::open`], and a tab that `busy` names is never the one
     /// closed to make room: the old viewer's `trim_tabs` skipped a tab
-    /// with local work. When every candidate is busy the limit gives way
-    /// and nothing is closed.
+    /// with local work, and a live terminal holds a shell. When every
+    /// candidate is busy the limit gives way and nothing is closed.
     pub fn open_keeping(
         &mut self,
         key: &SessionKey,
         make: impl FnOnce(u64) -> T,
-        busy: impl Fn(&T) -> bool,
+        busy: impl Fn(&Tab<T>) -> bool,
     ) -> Opened<T> {
         if let Some(index) = self.find(key) {
             self.activate(index);
@@ -242,14 +242,14 @@ impl<T> Tabs<T> {
     }
 
     /// The tab used longest ago, not counting the active one.
-    fn least_recent(&self, busy: &impl Fn(&T) -> bool) -> Option<usize> {
+    fn least_recent(&self, busy: &impl Fn(&Tab<T>) -> bool) -> Option<usize> {
         self.tabs
             .iter()
             .enumerate()
-            .filter(|(at, tab)| Some(*at) != self.active && !busy(&tab.data))
+            .filter(|(at, tab)| Some(*at) != self.active && !busy(tab))
             .min_by_key(|(_, tab)| tab.stamp)
             .map(|(at, _)| at)
-            .or_else(|| (self.tabs.len() == 1 && !busy(&self.tabs[0].data)).then_some(0))
+            .or_else(|| (self.tabs.len() == 1 && !busy(&self.tabs[0])).then_some(0))
     }
 
     fn remove(&mut self, index: usize) -> Tab<T> {
@@ -313,6 +313,19 @@ mod tests {
         assert!(tabs.find(&key(4)).is_none());
         assert_eq!(tabs.active_tab().map(|tab| tab.key.clone()), Some(key(99)));
         assert_eq!(tabs.reopen(), Some(key(4)));
+    }
+
+    #[test]
+    fn a_pinned_tab_is_never_the_one_the_limit_closes() {
+        let mut tabs = opened(MAX_TABS);
+        // tab 0 is the least recently used, and pinned: tab 1 goes
+        let result = tabs.open_keeping(&key(99), |_| 99, |tab| tab.key == key(0));
+        assert_eq!(result.evicted.map(|tab| tab.key), Some(key(1)));
+        assert!(tabs.find(&key(0)).is_some());
+        // with every other tab pinned the list grows past the limit
+        let mut tabs = opened(MAX_TABS);
+        tabs.open_keeping(&key(99), |_| 99, |_| true);
+        assert_eq!(tabs.len(), MAX_TABS + 1);
     }
 
     #[test]

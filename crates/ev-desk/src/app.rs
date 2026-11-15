@@ -655,7 +655,12 @@ impl Desk {
         self.dark
     }
 
-    /// The terminal tabs.
+    /// The open views.
+    pub fn views(&self) -> &crate::views::Views {
+        &self.views
+    }
+
+    /// The terminal views.
     pub fn terms(&self) -> crate::views::Terms<'_> {
         crate::views::Terms::new(&self.views)
     }

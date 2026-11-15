@@ -150,6 +150,32 @@ impl Views {
         self.term_mut(serial)
     }
 
+    /// The first terminal of `owner` that closing its conversation would
+    /// leave running or end under the reader: one still connecting or
+    /// live. A shell that ended or was lost has nothing to protect.
+    pub fn live_terminal_of(&self, owner: &SessionKey) -> Option<u64> {
+        self.of(owner)
+            .filter_map(|view| match &view.body {
+                Body::Terminal(tab) => Some((view.serial, tab)),
+                Body::File(_) => None,
+            })
+            .find(|(_, tab)| {
+                matches!(
+                    tab.snapshot().status,
+                    ev_live::terminal::Status::Connecting | ev_live::terminal::Status::Live
+                )
+            })
+            .map(|(serial, _)| serial)
+    }
+
+    /// The serials of the terminals of `owner`.
+    pub fn terms_of(&self, owner: &SessionKey) -> Vec<u64> {
+        self.of(owner)
+            .filter(|view| matches!(view.body, Body::Terminal(_)))
+            .map(|view| view.serial)
+            .collect()
+    }
+
     /// Whether a file is on screen.
     pub fn file_shown(&self) -> bool {
         self.shown_file().is_some()
@@ -159,6 +185,36 @@ impl Views {
     pub fn term_shown(&self) -> bool {
         self.shown_term().is_some()
     }
+}
+
+/// One place of the strip.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The conversation at this index of the tabs.
+    Tab(usize),
+    /// The view with this serial.
+    View(u64),
+}
+
+/// The strip, left to right: each conversation followed by the views it
+/// opened, in the order they were opened; then the views whose
+/// conversation is no longer open (workspace resources outlive it).
+pub fn strip<'a, T>(
+    tabs: &'a crate::tabs::Tabs<T>,
+    views: &'a Views,
+) -> impl Iterator<Item = Entry> + 'a {
+    tabs.iter()
+        .enumerate()
+        .flat_map(move |(at, tab)| {
+            std::iter::once(Entry::Tab(at))
+                .chain(views.of(&tab.key).map(|view| Entry::View(view.serial)))
+        })
+        .chain(
+            views
+                .iter()
+                .filter(move |view| tabs.find(&view.owner).is_none())
+                .map(|view| Entry::View(view.serial)),
+        )
 }
 
 /// The file views, read as the file tabs were.

@@ -22,7 +22,7 @@ use crate::feed::FeedTab;
 use crate::icons::{Icon, Mark};
 use crate::tabs::Tabs;
 use crate::theme::{Styles, size, slots};
-use crate::views::{Body, Views};
+use crate::views::{Body, Entry, Views, strip};
 
 /// What the user did in the strip.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -49,8 +49,7 @@ pub fn shows_strip(tabs: usize) -> bool {
     tabs > 1
 }
 
-/// Declares the strip: the session tabs, then the file tabs, then the
-/// terminal tabs.
+/// Declares the strip: each session tab followed by its views.
 pub fn tab_bar(
     ui: &mut Ui,
     styles: &Styles,
@@ -74,56 +73,59 @@ pub fn tab_bar(
         .align(Align::Start, Align::Center);
     // a view on screen is the selected tab, not the session under it
     let active = tabs.active().filter(|_| views.shown.is_none());
-    // files first, then terminals: the order the strip lists them in
-    let ordered = || {
-        views
-            .iter()
-            .filter(|v| matches!(v.body, Body::File(_)))
-            .chain(views.iter().filter(|v| matches!(v.body, Body::Terminal(_))))
-    };
-    let selected = active.or_else(|| {
-        let at = ordered().position(|v| Some(v.serial) == views.shown)?;
-        Some(tabs.len() + at)
+    let selected = strip(tabs, views).position(|entry| match entry {
+        Entry::Tab(at) => active == Some(at),
+        Entry::View(serial) => views.shown == Some(serial),
     });
     let count = tabs.len() + views.len();
     ui.container(Id::new("tabs-bar"), &bar, |ui| {
         reveal(ui, selected, count);
         ui.scroll(Id::new("tabs"), &row, |ui| {
-            for (index, tab) in tabs.iter().enumerate() {
-                let one = One {
-                    id: Id::new("tab").with(tab.serial),
-                    label: tab.data.label(),
-                    dot: tab.data.dot(),
-                    selected: active == Some(index),
-                    activate: TabAction::Activate(index),
-                    close: TabAction::Close(index),
-                };
-                one_tab(ui, styles, marks, out, &one);
-            }
-            for view in ordered() {
-                let one = match &view.body {
-                    Body::File(tab) => One {
-                        id: Id::new("file-tab").with(view.serial),
-                        label: &tab.label,
-                        dot: if tab.dirty() {
-                            slots::WAITING
-                        } else {
-                            slots::IDLE
-                        },
-                        selected: views.shown == Some(view.serial),
-                        activate: TabAction::ActivateFile(view.serial),
-                        close: TabAction::CloseFile(view.serial),
-                    },
-                    Body::Terminal(tab) => One {
-                        id: Id::new("term-tab").with(view.serial),
-                        label: tab.label(),
-                        dot: slots::IDLE,
-                        selected: views.shown == Some(view.serial),
-                        activate: TabAction::ActivateTerm(view.serial),
-                        close: TabAction::CloseTerm(view.serial),
-                    },
-                };
-                one_tab(ui, styles, marks, out, &one);
+            for entry in strip(tabs, views) {
+                match entry {
+                    Entry::Tab(index) => {
+                        let Some(tab) = tabs.get(index) else {
+                            continue;
+                        };
+                        let one = One {
+                            id: Id::new("tab").with(tab.serial),
+                            label: tab.data.label(),
+                            dot: tab.data.dot(),
+                            selected: active == Some(index),
+                            activate: TabAction::Activate(index),
+                            close: TabAction::Close(index),
+                        };
+                        one_tab(ui, styles, marks, out, &one);
+                    }
+                    Entry::View(serial) => {
+                        let Some(view) = views.get(serial) else {
+                            continue;
+                        };
+                        let one = match &view.body {
+                            Body::File(tab) => One {
+                                id: Id::new("file-tab").with(serial),
+                                label: &tab.label,
+                                dot: if tab.dirty() {
+                                    slots::WAITING
+                                } else {
+                                    slots::IDLE
+                                },
+                                selected: views.shown == Some(serial),
+                                activate: TabAction::ActivateFile(serial),
+                                close: TabAction::CloseFile(serial),
+                            },
+                            Body::Terminal(tab) => One {
+                                id: Id::new("term-tab").with(serial),
+                                label: tab.label(),
+                                dot: slots::IDLE,
+                                selected: views.shown == Some(serial),
+                                activate: TabAction::ActivateTerm(serial),
+                                close: TabAction::CloseTerm(serial),
+                            },
+                        };
+                        one_tab(ui, styles, marks, out, &one);
+                    }
+                }
             }
         });
     });

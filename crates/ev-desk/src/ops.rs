@@ -48,6 +48,9 @@ pub(crate) fn find(snap: &DirectorySnap, wants: &[(String, bool)]) -> Vec<Sessio
     found.into_iter().flatten().collect()
 }
 
+/// What the window says when a live terminal stops a conversation from
+/// closing.
+pub const CLOSE_BLOCKED: &str = "A terminal of this conversation is still running: close it first";
 /// What the window says when unsaved file edits stop a quit; the old
 /// viewer's words.
 pub const QUIT_BLOCKED: &str = "Save or explicitly discard all file drafts before quitting";
@@ -62,10 +65,13 @@ impl Desk {
         let restore: Restore = self.restored.session(key);
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
         let (compact, pictures) = (self.compact.on(), &self.pictures);
+        // one rule for "this conversation may not be evicted": local work
+        // or a live shell
+        let views = &self.views;
         let opened = self.tabs.open_keeping(
             key,
             |_| FeedTab::open(hub, cx, styles, pictures, key, &restore, compact),
-            |tab| tab.composer.has_local_work(),
+            |tab| tab.data.composer.has_local_work() || views.live_terminal_of(&tab.key).is_some(),
         );
         if let Some(mut evicted) = opened.evicted {
             self.drop_chips(&mut evicted.data);
@@ -224,6 +230,20 @@ impl Desk {
             self.notify(crate::draft_editor::CLOSE_BLOCKED.to_owned());
             return;
         }
+        let Some(key) = self.tabs.get(index).map(|tab| tab.key.clone()) else {
+            return;
+        };
+        // a live shell is the reader's: it stays, shown, until closed by
+        // its own tab; the ones that ended close with the conversation
+        if let Some(serial) = self.views.live_terminal_of(&key) {
+            self.show_terminal(serial);
+            self.notify(CLOSE_BLOCKED.to_owned());
+            return;
+        }
+        for serial in self.views.terms_of(&key) {
+            let _ = self.views.close_term(serial);
+        }
+        self.terminals_changed();
         if let Some(mut tab) = self.tabs.close(index) {
             self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
