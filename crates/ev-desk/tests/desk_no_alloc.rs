@@ -678,6 +678,24 @@ fn settings_providers_with_a_key() -> Rig {
     rig
 }
 
+/// The Archives page over the records of a world of 600 sessions (about
+/// one in thirty is archived), one of them selected.
+fn archives_page() -> Rig {
+    let params = ev_live::Params {
+        sessions: 600,
+        ..calm()
+    };
+    let mut rig = Rig::new(params, 0);
+    rig.firehose.pause_live();
+    rig.ready();
+    rig.desk().open_archives();
+    rig.settle("the records", |desk| {
+        desk.archive_records().is_some_and(|n| n > 5) && desk.archive_ready()
+    });
+    rig.pump();
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -724,6 +742,7 @@ states! {
     the_settings_providers_tab_with_a_connection_allocates_nothing => settings_providers_with_a_connection();
     the_settings_defaults_tab_allocates_nothing => settings("Defaults");
     the_settings_providers_tab_with_a_typed_key_allocates_nothing => settings_providers_with_a_key();
+    the_archives_page_allocates_nothing => archives_page();
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail
