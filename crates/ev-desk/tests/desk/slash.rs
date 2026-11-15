@@ -347,15 +347,15 @@ fn a_command_that_cannot_run_yet_says_so_and_a_click_takes_a_chip() {
         Some("Starting a session in this directory is not built yet")
     );
     // Send takes the highlighted chip as Enter does
-    typed(&mut rig, "/plan");
+    typed(&mut rig, "/compact");
     rig.click_label("Send");
     assert_eq!(
         composer(&mut rig).notice(),
-        Some("Plan mode is not built yet")
+        Some("Compacting a conversation is not built yet")
     );
     assert_eq!(
         text(&mut rig),
-        "/plan",
+        "/compact",
         "a request's command keeps its text"
     );
     // none of it reached the source

@@ -255,6 +255,8 @@ struct SlashSent {
     text: String,
     /// What the command does, as a verb phrase for its failure.
     what: &'static str,
+    /// What the box says once the server accepts it.
+    done: Option<&'static str>,
 }
 
 /// One session's composer.
@@ -754,7 +756,22 @@ impl Composer {
             request,
             text: self.field.text().trim_end().to_owned(),
             what,
+            done: None,
         });
+    }
+
+    /// As [`Composer::slash_request`], and `done` is said when the
+    /// server accepts it.
+    pub fn slash_request_saying(
+        &mut self,
+        request: RequestId,
+        what: &'static str,
+        done: &'static str,
+    ) {
+        self.slash_request(request, what);
+        if let Some(sent) = &mut self.slash_sent {
+            sent.done = Some(done);
+        }
     }
 
     /// Applies what the reader picked: staged, nothing is sent.
@@ -1030,6 +1047,19 @@ impl Composer {
                 if left != self.field.text() {
                     self.field.set_text(&left);
                 }
+                self.slash_sent = None;
+                hub.acknowledge(session, sent.request);
+                if let Some(done) = sent.done {
+                    self.say(done);
+                }
+            }
+            // the request left and the server may have acted: not a refusal
+            Fate::Failed(error) if error.is_uncertain() => {
+                self.error = Some(format!(
+                    "Could not confirm the request to {}: {error}. Your text is still in \
+                     the box; check the session before sending it again.",
+                    sent.what
+                ));
                 self.slash_sent = None;
                 hub.acknowledge(session, sent.request);
             }
