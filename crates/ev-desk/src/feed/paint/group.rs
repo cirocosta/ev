@@ -13,7 +13,7 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::GroupHead;
 use ev_ui::slot;
 
-use super::tool::{margins, right_side};
+use super::tool::right_side;
 use super::{Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::icons::Icon;
@@ -25,7 +25,7 @@ use crate::theme::slots;
 pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    let (top, bottom) = margins(c.row);
+    let (top, bottom) = (0.0, 0.0);
     let text = top + (LINE - LABEL) / 2.0;
     let chevron = if c.row.open() {
         Icon::ChevronDown
@@ -85,6 +85,9 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         let shown = c.fit(words, style, room);
         c.label(&shown, style, at, text);
     }
-    c.hit(Rect::new(x - 4.0, top, c.w + 8.0, LINE), Hit::Fold);
+    c.hit(
+        Rect::new(x - 4.0, top - 2.0, c.w + 8.0, LINE + 4.0),
+        Hit::Fold,
+    );
     top + LINE + bottom
 }

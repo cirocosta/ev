@@ -41,7 +41,7 @@ const PAD: f32 = 12.0;
 /// The panel's header: the label and the switch.
 const HEADER: f32 = 24.0;
 /// The panel's top margin in the row.
-const TOP: f32 = 4.0;
+const TOP: f32 = 0.0;
 /// What a diagram's panel guesses before its layout is known.
 const GUESS: f32 = 150.0;
 /// The smallest a wide diagram is drawn at.
@@ -58,19 +58,18 @@ pub fn is_svg(lang: &str) -> bool {
 pub fn estimate_mermaid(pictures: &Pictures, b: &TextBlock, width: f32) -> f32 {
     match pictures.laid_out_size(&b.text) {
         Some((w, h)) => {
-            let fit = ((width - 2.0 * PAD) / w).clamp(LEAST_FIT, 1.0);
-            TOP + HEADER + h * fit + PAD + 8.0
+            let fit = ((width - PAD) / w).clamp(LEAST_FIT, 1.0);
+            TOP + HEADER + h * fit + PAD
         }
-        None => TOP + GUESS + 8.0,
+        None => TOP + GUESS,
     }
 }
 
 /// The height of an SVG block, from its root tag.
 pub fn estimate_svg(b: &TextBlock, width: f32) -> f32 {
-    let drawn = svg::size_hint(&b.text).map_or(GUESS, |logical| {
-        svg::display_size(logical, width - 2.0 * PAD).1
-    });
-    TOP + HEADER + drawn + PAD + 8.0
+    let drawn =
+        svg::size_hint(&b.text).map_or(GUESS, |logical| svg::display_size(logical, width - PAD).1);
+    TOP + HEADER + drawn + PAD
 }
 
 /// The panel, its label and its switch. Returns the switch's rectangle
@@ -143,12 +142,15 @@ fn source_view(
 
 /// A Mermaid block.
 pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
+    // the panel is a box that holds text: it reaches one bleed left of
+    // the column's edge, so its label lands on it
+    let (x, w) = (x - PAD, w + PAD);
     let top = y + TOP;
     let row = c.row.row_id();
     if c.row.source() {
         let h = source_view(c, b, (x, top, w), None);
         chrome(c, Rect::new(x, top, w, h), "mermaid", Some("Diagram"));
-        return TOP + h + 8.0;
+        return TOP + h;
     }
     let (layout_key, layout) = c.pictures.layout(&b.text);
     match layout {
@@ -157,12 +159,12 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             // the layout lands
             c.pictures.note(layout_key, c.session, row);
             chrome(c, Rect::new(x, top, w, GUESS), "mermaid", None);
-            TOP + GUESS + 8.0
+            TOP + GUESS
         }
         Layout::Failed(reason) => {
             let h = source_view(c, b, (x, top, w), Some(&format!("mermaid: {reason}")));
             chrome(c, Rect::new(x, top, w, h), "mermaid", None);
-            TOP + h + 8.0
+            TOP + h
         }
         Layout::Ready(diagram) => {
             let (dw, dh) = diagram.size();
@@ -187,7 +189,7 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
                 (Rect::new(x + PAD, top + HEADER, inner, dh * fit), fit, pan),
                 row,
             );
-            TOP + height + 8.0
+            TOP + height
         }
     }
 }
@@ -274,18 +276,19 @@ fn tiles(
 
 /// An SVG fence that is one row.
 pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32 {
+    let (x, w) = (x - PAD, w + PAD);
     let top = y + TOP;
     let row = c.row.row_id();
     let inner = w - 2.0 * PAD;
     if c.row.source() {
         let h = source_view(c, b, (x, top, w), None);
         chrome(c, Rect::new(x, top, w, h), "svg", Some("Diagram"));
-        return TOP + h + 8.0;
+        return TOP + h;
     }
     let Some(logical) = svg::size_hint(&b.text) else {
         let h = source_view(c, b, (x, top, w), Some("svg: The SVG has no size"));
         chrome(c, Rect::new(x, top, w, h), "svg", None);
-        return TOP + h + 8.0;
+        return TOP + h;
     };
     let display = svg::display_size(logical, inner);
     // the raster for this display size and scale, from the ladder
@@ -305,12 +308,12 @@ pub fn svg_picture(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) ->
     if let Placed::Failed(reason) = placed {
         let h = source_view(c, b, (x, top, w), Some(&format!("svg: {reason}")));
         chrome(c, Rect::new(x, top, w, h), "svg", None);
-        return TOP + h + 8.0;
+        return TOP + h;
     }
     if matches!(placed, Placed::Pending { .. }) {
         c.pictures.note(key, c.session, row);
     }
     let height = HEADER + display.1 + PAD;
     chrome(c, Rect::new(x, top, w, height), "svg", Some("Source"));
-    TOP + height + 8.0
+    TOP + height
 }

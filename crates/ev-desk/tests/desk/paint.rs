@@ -354,6 +354,11 @@ fn painted_rows(list: &FeedList, bench: &Bench, width: f32) -> Vec<(FeedRow, Pai
         .collect()
 }
 
+/// A painted row's height below its gap.
+fn content(row: &FeedRow, painted: &Painted) -> f32 {
+    painted.height - ev_desk::feed::paint::gap_above(row)
+}
+
 fn block_of(row: &FeedRow) -> &ev_live::row::model::TextBlock {
     let RowBody::Text(block) = row.body() else {
         panic!("a text row");
@@ -574,9 +579,9 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
             .collect::<Vec<_>>()
     };
     let (head, middle, tail) = (bubble(&rows[0].1), bubble(&rows[1].1), bubble(&rows[2].1));
-    // the first starts below the top (a margin) and reaches the row's
-    // bottom edge; the middle fills the row; the last stops above the
-    // bottom (a margin)
+    // the first starts below the top (the 16 above the message) and
+    // reaches the row's bottom edge; the middle fills the row; the last
+    // ends at the row's bottom: a gap is above a row, never below
     let (y, h, _) = head[0];
     assert!(
         y > 1.0 && (y + h - rows[0].1.height).abs() < 0.5,
@@ -589,10 +594,13 @@ fn a_user_bubble_spans_its_rows_and_rounds_only_its_ends() {
     );
     assert!(middle[0].2 == 0.0, "no rounding in the middle");
     let (y, h, _) = tail[0];
-    assert!(y.abs() < 0.5 && y + h < rows[2].1.height - 1.0, "{tail:?}");
+    assert!(
+        y.abs() < 0.5 && (y + h - rows[2].1.height).abs() < 0.5,
+        "{tail:?}"
+    );
     // rounded corners are drawn on the ends: a rounded quad exists there
     assert!(head.iter().any(|q| q.2 > 0.0) && tail.iter().any(|q| q.2 > 0.0));
-    // and a single-block message is one rounded bubble with margins
+    // and a single-block message is one rounded bubble below its gap
     let one = markdown("just one", Role::User);
     let single = painted_rows(&one, &bench, 780.0);
     // which hugs its one line instead of taking 0.9 of the column, with
@@ -673,12 +681,12 @@ fn code_chunks_join_and_fit_their_text_with_no_language_label() {
 }
 
 #[test]
-fn a_call_is_a_24_point_line_with_icons_in_the_gutter_of_its_level() {
+fn a_call_is_an_18_point_line_with_icons_in_the_gutter_of_its_level() {
     let bench = Bench::new();
     let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
     let painted = bench.paint(&nested, 780.0, 1.0);
-    // the old `call_line` is 24 points, with no space around it in a group
-    assert!((painted.height - 24.0).abs() < 0.01, "{}", painted.height);
+    // one label line, with the 4 of a group's rows above it
+    assert!((content(&nested, &painted) - 18.0).abs() < 0.01);
     // a chevron and a mark are vector icons of 10 and 12 points that hang
     // in the 24 point gutter of the call's level, one level (24) in from
     // the column's edge (48) for a call in a group
@@ -703,8 +711,9 @@ fn a_call_is_a_24_point_line_with_icons_in_the_gutter_of_its_level() {
         painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
     );
     let top = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 1 && !r.open());
-    // a lone call has the old gaps to the prose around it: 13 above, 19 below
-    assert!((bench.paint(&top, 780.0, 1.0).height - (13.0 + 24.0 + 19.0)).abs() < 0.01);
+    // a lone call is one line too: the gaps around it are the rows'
+    let lone = bench.paint(&top, 780.0, 1.0);
+    assert!((content(&top, &lone) - 18.0).abs() < 0.01);
 }
 
 #[test]
@@ -889,9 +898,10 @@ fn a_long_diff_shows_ten_lines_and_says_how_many_it_hides() {
     assert!(!full.has_text("more lines"), "{:?}", full.texts());
     let line = 20.0;
     let cut = f32::from(u16::try_from(chunk.lines.len() - 10).expect("a chunk"));
-    // the closed block trades the lines it hides for the 24 point control
+    // the closed block trades the lines it hides for the control: 4 and
+    // an 18 point line
     assert!(
-        (full.height - closed.height - (cut * line - 24.0)).abs() < 0.5,
+        (full.height - closed.height - (cut * line - 22.0)).abs() < 0.5,
         "{} vs {}",
         full.height,
         closed.height
@@ -1140,12 +1150,12 @@ fn a_turn_header_has_a_dim_prompt_control_that_opens_the_prompt_and_does_not_fol
 }
 
 #[test]
-fn a_turn_header_is_the_old_24_point_row_with_a_plain_prompt_text_and_an_svg_chevron() {
+fn a_turn_header_is_one_18_point_row_with_a_plain_prompt_text_and_an_svg_chevron() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::Turn(_)) && r.open());
     let painted = bench.paint(&row, 780.0, 1.0);
-    // 14 above a 24 point row
-    assert!((painted.height - 38.0).abs() < 0.01, "{}", painted.height);
+    // one label line below the 16 a first row has (24 after a turn)
+    assert!((content(&row, &painted) - 18.0).abs() < 0.01);
     // no box around "Prompt": the only quad is the rule
     assert!(
         painted.back.iter().all(|q| q.rect().h <= 6.0),
@@ -1295,9 +1305,13 @@ fn a_waiting_approval_is_a_line_the_effect_and_two_buttons_approve_first() {
     );
     assert!(approve.x < deny.x && (approve.y - deny.y).abs() < 0.5);
     assert!(painted.can_hit(Hit::Decide(true)) && painted.can_hit(Hit::Decide(false)));
-    // 24 for the line, 17 for the effect, 4, and a 28-point button row
-    // (the control height every button has)
-    assert!((painted.height - 73.0).abs() < 0.5, "{}", painted.height);
+    // 18 for the line, 4 and 17 for the effect, 8, and a 28-point button
+    // row (the control height every button has)
+    assert!(
+        (content(&row, &painted) - 75.0).abs() < 0.5,
+        "{}",
+        content(&row, &painted)
+    );
     assert!(painted.height <= bench.estimate(&row, 780.0) + 20.0);
 }
 
@@ -1350,7 +1364,7 @@ fn a_note_under_the_buttons_says_what_answering_asks() {
 }
 
 #[test]
-fn a_decided_approval_is_one_24_point_line() {
+fn a_decided_approval_is_one_18_point_line() {
     use ev_live::row::model::Decision;
     let bench = Bench::new();
     for (decision, word) in [
@@ -1359,7 +1373,7 @@ fn a_decided_approval_is_one_24_point_line() {
     ] {
         let row = approval_row("run ls in /w\nand more", "ls", decision);
         let painted = bench.paint(&row, 780.0, 1.0);
-        assert!((painted.height - 24.0).abs() < 0.5);
+        assert!((content(&row, &painted) - 18.0).abs() < 0.5);
         assert!(painted.has_text(word));
         assert!(
             painted.has_text("shell \u{b7} run ls in /w ..."),
@@ -1923,43 +1937,82 @@ fn a_prompt_sets_its_backtick_spans_as_code_and_drops_the_backticks() {
 }
 
 #[test]
-fn the_gap_above_an_answer_block_follows_the_kind_of_the_row_before() {
+fn the_gap_above_a_row_is_a_step_of_the_scale_from_the_kind_of_the_row_before() {
     use ev_desk::feed::Before;
     let bench = Bench::new();
     let list = markdown("A paragraph.\n\n- one\n- two\n", Role::Answer);
     let paragraph = list.get(0).expect("paragraph");
     let item = list.get(1).expect("item");
-    // heights fall on device pixels: a half point at the scale of 2
-    let height = |row: &FeedRow, before: Before| {
-        bench
-            .paint(&row.clone().with_before(before), 780.0, 2.0)
-            .height
-    };
-    // the old `row_spacing`: 24 after an activity, 16 after a prompt, and
-    // the Markdown column's 10 between blocks and 6 between items; a row
-    // keeps 5 (an item 3.5) above, the rows before keep their own part
-    let gap = |row: &FeedRow, before: Before, kept: f32| {
-        let own = if matches!(block_of(row).kind, BlockKind::ListItem { .. }) {
-            3.5
-        } else {
-            5.0
+    // the gap is the row's height below its content: the height after a
+    // row of a kind, less the height as the first row (which has the
+    // page's 16)
+    let gap = |row: &FeedRow, before: Before| {
+        let height = |before| {
+            bench
+                .paint(&row.clone().with_before(before), 780.0, 2.0)
+                .height
         };
-        height(row, before) - height(row, Before::Other) + own + kept
+        height(before) - height(Before::Other) + 16.0
     };
-    assert!((gap(&paragraph, Before::Activity, 0.0) - 24.0).abs() < 0.01);
-    assert!((gap(&paragraph, Before::Closed, 19.0) - 24.0).abs() < 0.01);
-    assert!((gap(&paragraph, Before::User, 5.0) - 16.0).abs() < 0.01);
-    assert!((gap(&paragraph, Before::Block, 5.0) - 10.0).abs() < 0.01);
-    assert!(
-        (gap(&paragraph, Before::Item, 3.5) - 10.0).abs() < 0.01,
-        "{}",
-        gap(&paragraph, Before::Item, 3.5)
-    );
-    assert!((gap(&item, Before::Block, 5.0) - 10.0).abs() < 0.01);
-    assert!((gap(&item, Before::Item, 3.5) - 6.0).abs() < 0.01);
+    // between different blocks of a turn: 16; inside one message: 12
+    for before in [
+        Before::Call,
+        Before::Detail,
+        Before::User,
+        Before::Card,
+        Before::Other,
+    ] {
+        assert!((gap(&paragraph, before) - 16.0).abs() < 0.01, "{before:?}");
+    }
+    for before in [Before::Block, Before::Item, Before::Table] {
+        assert!((gap(&paragraph, before) - 12.0).abs() < 0.01, "{before:?}");
+    }
+    // the items of a list: 4 between them, 12 from a paragraph
+    assert!((gap(&item, Before::Block) - 12.0).abs() < 0.01);
+    assert!((gap(&item, Before::Item) - 4.0).abs() < 0.01);
     // the list's own rows know their neighbors: item after item
     assert_eq!(item.before(), Before::Block);
     assert_eq!(list.get(2).expect("item").before(), Before::Item);
+}
+
+#[test]
+fn the_gaps_of_a_turn_are_4_8_12_16_and_24() {
+    use ev_desk::feed::Before;
+    use ev_desk::feed::paint::gap_above;
+    let bench = Bench::new();
+    // the gap above a row is one step of the scale, and the painted
+    // height moves with it, to the point
+    let check = |row: &FeedRow, before: Before, want: f32, what: &str| {
+        let with = row.clone().with_before(before);
+        let first = row.clone().with_before(Before::Other);
+        assert!((gap_above(&with) - want).abs() < 0.001, "{what}");
+        let moved = bench.paint(&with, 780.0, 2.0).height - bench.paint(&first, 780.0, 2.0).height;
+        assert!(
+            (moved - (gap_above(&with) - gap_above(&first))).abs() < 0.001,
+            "{what}: the height follows the gap"
+        );
+    };
+    let turn = find(|r| matches!(r.body(), RowBody::Turn(_)));
+    check(&turn, Before::Block, 24.0, "above a turn's header");
+    let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
+    check(&nested, Before::Call, 4.0, "between the rows of a group");
+    check(
+        &nested,
+        Before::Detail,
+        4.0,
+        "after a row's output in a group",
+    );
+    check(&nested, Before::Block, 16.0, "a group after prose");
+    let top = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 1);
+    check(&top, Before::Call, 16.0, "a lone call after a call");
+    let output = find(|r| matches!(r.body(), RowBody::Output(o) if !o.more));
+    check(&output, Before::Call, 8.0, "output under its call");
+    let diff = find(|r| matches!(r.body(), RowBody::Diff(d) if !d.more));
+    check(&diff, Before::Call, 8.0, "a diff under its call");
+    let end = find(|r| matches!(r.body(), RowBody::TurnEnd(_)));
+    check(&end, Before::Block, 8.0, "the meta line after the answer");
+    let approval = find(|r| matches!(r.body(), RowBody::Approval(_)));
+    check(&approval, Before::Block, 16.0, "a card after prose");
 }
 
 /// What the surface of a feed tab shows `list` as: the folds mirrored
@@ -2034,7 +2087,7 @@ fn the_row_above_is_the_call_when_its_result_is_folded_away() {
             if !after_result {
                 continue;
             }
-            let closed = Shown::new(&list).row(&list, i).before() == Before::Closed;
+            let closed = Shown::new(&list).row(&list, i).before() == Before::Call;
             // open every fold above: the result shows, and is the row above
             let mut folds = (**list.folds()).clone();
             for k in 0..i {
@@ -2051,7 +2104,7 @@ fn the_row_above_is_the_call_when_its_result_is_folded_away() {
             if closed {
                 assert_eq!(
                     Shown::new(&opened).row(&opened, i).before(),
-                    Before::Activity,
+                    Before::Detail,
                     "{name}"
                 );
                 checked += 1;

@@ -23,21 +23,13 @@ use crate::feed::hit::Hit;
 use crate::icons::Icon;
 use crate::theme::slots;
 
-/// A turn header's height: the old viewer's 24 point row under 14 points
-/// of space, which the first row of a feed has and a later one has as
-/// the 8 below the end of the turn before it.
-pub const ESTIMATE_TURN: f32 = 38.0;
-/// The old header's row.
-const ROW: f32 = 24.0;
-const TOP: f32 = 14.0;
-/// The space above a folded header: the old viewer puts 6 points between
-/// folded headers, and 14 above the first row and 22 above a header that
-/// follows a turn's end (8 below that end and the 14 here).
-const TOP_FOLDED: f32 = 6.0;
-/// The end of a turn: its text sits 6 points under the row's top (the old
-/// viewer's 10 point gap, less the half-leading the answer's line has).
-const END_TOP: f32 = 6.0;
-const END_LINE: f32 = END_TOP + LABEL + 8.0;
+/// A turn header's height: one line; the 24 above it is the gap above.
+pub const ESTIMATE_TURN: f32 = ROW;
+/// The header's row: one line.
+const ROW: f32 = LABEL;
+/// The end of a turn is one line (a connection without a key adds a
+/// button's height).
+const END_LINE: f32 = LABEL;
 /// The old viewer's gap between two parts of the header.
 const GAP: f32 = 12.0;
 
@@ -46,9 +38,8 @@ const GAP: f32 = 12.0;
 pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     let st = c.st;
     let x = c.left;
-    let top = if c.row.open() { TOP } else { TOP_FOLDED };
-    // text sits in an 18 point line centered in the row
-    let text = top + (ROW - LABEL) / 2.0;
+    let top = 0.0;
+    let text = top;
     let chevron = if c.row.open() {
         Icon::ChevronDown
     } else {
@@ -109,7 +100,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
 /// The end of a turn.
 pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let st = c.st;
-    let top = END_TOP;
+    let top = 0.0;
     let (x, right) = (c.left, c.right());
     // the old viewer sets the whole line in faint ink
     let label_style = st.faint;
@@ -138,15 +129,26 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         // the action: a pill that opens the connection's settings
         let text = "Open connection settings";
         let width = c.width(text, st.small) + 20.0;
-        let rect = Rect::new((right - width).max(x), 4.0, width, 24.0);
+        let rect = Rect::new(
+            (right - width).max(x),
+            0.0,
+            width,
+            crate::theme::height::CONTROL,
+        );
         c.framed(rect, slot::SURFACE, slot::BORDER, 6.0);
-        c.label(text, tint(st.small, slots::LINK), rect.x + 10.0, 7.0);
+        c.label(
+            text,
+            tint(st.small, slots::LINK),
+            rect.x + 10.0,
+            (rect.h - LABEL) / 2.0,
+        );
         c.hit(rect, Hit::OpenSettings);
+        height = rect.h;
     }
     if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
         let style = st.error;
-        let used = c.put(error, style, Point::new(x, top + LABEL + 2.0), Some(c.w));
-        height += used + 2.0;
+        let used = c.put(error, style, Point::new(x, height + 4.0), Some(c.w));
+        height += 4.0 + used;
     }
     height
 }
@@ -156,6 +158,6 @@ pub fn estimate_end(end: &TurnEndRow, width: f32) -> f32 {
     let error = end
         .error
         .as_deref()
-        .map_or(0.0, |e| lines_guess(e, width, 6.4) * 16.0 + 2.0);
+        .map_or(0.0, |e| lines_guess(e, width, 6.4) * 16.0 + 4.0);
     END_LINE + error
 }

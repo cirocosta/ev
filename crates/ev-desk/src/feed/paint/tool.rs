@@ -13,30 +13,16 @@ use ev_draw::geom::{Point, Rect};
 use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
 
-use super::{
-    ACTIVITY_BOTTOM, ACTIVITY_TOP, Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt,
-    tint,
-};
+use super::{Canvas, GUTTER_CHEVRON, GUTTER_ICON, LABEL, LEVEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::icons::Icon;
 use crate::theme::slots;
 
-/// The space above a call's line and below it: an activity that does not
-/// sit in a group has the old viewer's gaps to the prose around it, and
-/// an open one has the rows of its detail below it instead.
-pub fn margins(row: &FeedRow) -> (f32, f32) {
-    if row.nesting() > 1 {
-        (0.0, 0.0)
-    } else {
-        (ACTIVITY_TOP, if row.open() { 0.0 } else { ACTIVITY_BOTTOM })
-    }
-}
-
-/// A call's or a group's row height with the space around it.
-pub fn height(row: &FeedRow) -> f32 {
-    let (top, bottom) = margins(row);
-    top + LINE + bottom
+/// A call's or a group's row height: one line; the gap above it is
+/// [`super::gap_above`]'s.
+pub fn height(_row: &FeedRow) -> f32 {
+    LINE
 }
 
 /// Between the groups at the right of a line (`ml_3`).
@@ -107,7 +93,7 @@ pub fn right_side(
 pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    let (top, bottom) = margins(c.row);
+    let (top, bottom) = (0.0, 0.0);
     let text = top + (LINE - LABEL) / 2.0;
     if c.row.foldable() {
         let chevron = if c.row.open() {
@@ -201,7 +187,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let hint = c.fit(&named, hint_style, (edge - hint_at - GAP).max(20.0));
     c.label(&hint, hint_style, hint_at, text);
     if c.row.foldable() {
-        let rect = Rect::new(x - 6.0, top, c.w + 12.0, LINE);
+        let rect = Rect::new(x - 6.0, top - 2.0, c.w + 12.0, LINE + 4.0);
         c.hit(rect, Hit::Fold);
     }
     top + LINE + bottom
@@ -212,7 +198,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
 pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    let (top, bottom) = margins(c.row);
+    let (top, bottom) = (0.0, 0.0);
     let y = top + (LINE - LABEL) / 2.0;
     let (glyph, color) = match &*child.status {
         "running" => (Icon::Loader, slot::TEXT_DIM),

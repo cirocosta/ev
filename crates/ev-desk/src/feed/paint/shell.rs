@@ -13,25 +13,19 @@ use ev_draw::geom::Rect;
 use ev_live::row::OriginalsHead;
 use ev_ui::slot;
 
-use super::{Canvas, chevron, tint};
+use super::{Canvas, LABEL, LEVEL, tint};
 use crate::feed::hit::Hit;
-use crate::theme::slots;
 
-/// The head's height.
-pub const HEIGHT: f32 = 28.0;
-const TOP: f32 = 5.0;
+/// The head's height: one line.
+pub const HEIGHT: f32 = LABEL;
+const TOP: f32 = 0.0;
 
 /// "Original observations", with how many calls it holds.
 pub fn originals(c: &mut Canvas, head: &OriginalsHead) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
-    c.label(
-        chevron(c.row.open()),
-        tint(st.mono_dim, slots::FAINT),
-        x,
-        TOP,
-    );
-    let mut at = x + 16.0;
+    c.gutter_chevron(c.row.open(), x, (TOP, LABEL));
+    let mut at = x + LEVEL;
     at += c.label(
         "Original observations",
         tint(st.muted, slot::TEXT_DIM),
@@ -43,6 +37,6 @@ pub fn originals(c: &mut Canvas, head: &OriginalsHead) -> f32 {
         let _ = write!(meta, " \u{b7} {} older not shown", head.hidden);
     }
     c.label(&meta, st.faint, at, TOP);
-    c.hit(Rect::new(x - 4.0, 0.0, w + 8.0, HEIGHT), Hit::Fold);
+    c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEIGHT + 4.0), Hit::Fold);
     HEIGHT
 }

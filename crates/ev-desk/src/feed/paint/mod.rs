@@ -52,12 +52,13 @@ use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect, Size};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Align, Lines, ShapeCache, Shaped, StyleRun, TextStyle};
+use ev_live::row::model::BlockKind;
 use ev_live::{RowBody, SessionKey};
 use ev_ui::slot;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
 use super::hit::Hit;
-use super::model::FeedRow;
+use super::model::{Before, FeedRow};
 use super::search::Found;
 use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
@@ -73,16 +74,74 @@ pub const LEVEL: f32 = 24.0;
 pub const GUTTER_CHEVRON: f32 = 10.0;
 pub const GUTTER_ICON: f32 = 12.0;
 /// The height of the one-line rows of an activity (a tool call, a group
-/// header): the old viewer's `call_line`.
-pub const LINE: f32 = 24.0;
-/// The old gap above an activity that follows prose is 18; the prose
-/// above keeps 5 of it, so the first activity row adds 13.
-pub const ACTIVITY_TOP: f32 = 13.0;
-/// The old gap below an activity that is followed by prose is 24; the
-/// prose below keeps 5 of it.
-pub const ACTIVITY_BOTTOM: f32 = 19.0;
+/// header): one label line.
+pub const LINE: f32 = LABEL;
 /// The line height of single-line labels, so mixed sizes share a baseline.
 pub const LABEL: f32 = 18.0;
+
+/// The gap above a row, from the scale and the kinds of the row and of the
+/// row above it: 4 between the rows of a group and between the items of a
+/// list, 8 between a row and what is nested under it and before the meta
+/// line of a message, 12 between the paragraphs of one message, 16
+/// between different blocks of a turn, 24 above a turn's header. A row
+/// paints below this gap, which is part of its height.
+pub fn gap_above(row: &FeedRow) -> f32 {
+    use crate::theme::space::{S4, S8, S12, S16, S24};
+    let before = row.before();
+    let one_message = matches!(before, Before::Block | Before::Item | Before::Table);
+    match row.body() {
+        RowBody::Turn(_) => {
+            if before == Before::Other {
+                S16
+            } else {
+                S24
+            }
+        }
+        RowBody::TurnEnd(_) => match before {
+            Before::Other => 0.0,
+            Before::User | Before::Block | Before::Item | Before::Table => S8,
+            _ => S16,
+        },
+        RowBody::Text(b) if b.role == ev_live::row::model::Role::User => {
+            if before == Before::User {
+                0.0
+            } else {
+                S16
+            }
+        }
+        RowBody::Text(b) if b.role == ev_live::row::model::Role::Answer => match b.kind {
+            BlockKind::ListItem { .. } if before == Before::Item => S4,
+            // later chunks of a code block and later rows of a table
+            // continue their box
+            BlockKind::Code { first_line, .. } if first_line > 1 => 0.0,
+            BlockKind::TableRow { .. } if before == Before::Table => 0.0,
+            _ if one_message => S12,
+            _ => S16,
+        },
+        // the text of a thought: under its head, then between paragraphs
+        RowBody::Text(_) => match before {
+            Before::Call => S8,
+            Before::Detail => S12,
+            _ => S16,
+        },
+        RowBody::Tool(_)
+        | RowBody::Child(_)
+        | RowBody::Group(_)
+        | RowBody::Thinking(_)
+        | RowBody::Memory(_) => {
+            if row.nesting() > 1 && matches!(before, Before::Call | Before::Detail) {
+                S4
+            } else {
+                S16
+            }
+        }
+        RowBody::Output(o) if o.more => 0.0,
+        RowBody::Diff(d) if d.more => 0.0,
+        RowBody::Output(_) | RowBody::Diff(_) | RowBody::Tests(_) => S8,
+        RowBody::TestFile(_) | RowBody::TestCase(_) => S4,
+        _ => S16,
+    }
+}
 
 /// Where a row's text goes: the column's left edge and width.
 pub fn column(width: f32) -> (f32, f32) {
@@ -502,6 +561,7 @@ fn hangs_icons(body: &RowBody) -> bool {
             | RowBody::Thinking(_)
             | RowBody::Memory(_)
             | RowBody::Plan(_)
+            | RowBody::Originals(_)
     )
 }
 
@@ -543,6 +603,22 @@ impl Prepare for FeedPrepare {
     type Row = FeedRow;
 
     fn estimate(&self, row: &FeedRow, width: f32) -> f32 {
+        gap_above(row) + self.estimate_content(row, width)
+    }
+
+    fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
+        let gap = gap_above(row);
+        // the row paints below its gap
+        cx.builder.shift(gap);
+        let mut c = Canvas::new(self, cx, row);
+        let height = Self::paint(&mut c, row);
+        c.finish(gap + height)
+    }
+}
+
+impl FeedPrepare {
+    /// The height of the row's content, without the gap above it.
+    fn estimate_content(&self, row: &FeedRow, width: f32) -> f32 {
         let (_, col_w) = column(width);
         let w = (col_w - indent_of(row)).max(80.0);
         let st = &self.styles;
@@ -569,30 +645,30 @@ impl Prepare for FeedPrepare {
         }
     }
 
-    fn prepare(&self, row: &FeedRow, cx: &mut PrepareCx<'_>) -> Prepared {
-        let mut c = Canvas::new(self, cx, row);
-        let height = match row.body() {
-            RowBody::Turn(head) => turn::turn(&mut c, head),
-            RowBody::TurnEnd(end) => turn::end(&mut c, end),
-            RowBody::Text(block) => text::block(&mut c, block),
-            RowBody::Tool(line) => tool::tool(&mut c, line),
-            RowBody::Child(child) => tool::child(&mut c, child),
-            RowBody::Output(chunk) => detail::output(&mut c, chunk),
-            RowBody::Diff(chunk) => detail::diff(&mut c, chunk),
-            RowBody::Tests(head) => detail::tests(&mut c, head),
-            RowBody::TestFile(file) => detail::test_file(&mut c, file),
-            RowBody::TestCase(case) => detail::test_case(&mut c, case),
-            RowBody::Group(head) => group::group(&mut c, head),
-            RowBody::Approval(approval) => ask::approval(&mut c, approval),
-            RowBody::Question(question) => ask::question(&mut c, question),
-            RowBody::Plan(plan) => ask::plan(&mut c, plan),
-            RowBody::Memory(memory) => note::memory(&mut c, memory),
-            RowBody::Note(n) => note::note(&mut c, n),
-            RowBody::Setup(setup) => note::setup(&mut c, setup),
-            RowBody::Originals(head) => shell::originals(&mut c, head),
-            RowBody::Attachments(items) => attach::attachments(&mut c, items),
-            RowBody::Thinking(head) => note::thinking(&mut c, head),
-        };
-        c.finish(height)
+    /// Paints the row's content from its top, which is below the gap
+    /// above it; returns the content's height.
+    fn paint(c: &mut Canvas<'_, '_>, row: &FeedRow) -> f32 {
+        match row.body() {
+            RowBody::Turn(head) => turn::turn(c, head),
+            RowBody::TurnEnd(end) => turn::end(c, end),
+            RowBody::Text(block) => text::block(c, block),
+            RowBody::Tool(line) => tool::tool(c, line),
+            RowBody::Child(child) => tool::child(c, child),
+            RowBody::Output(chunk) => detail::output(c, chunk),
+            RowBody::Diff(chunk) => detail::diff(c, chunk),
+            RowBody::Tests(head) => detail::tests(c, head),
+            RowBody::TestFile(file) => detail::test_file(c, file),
+            RowBody::TestCase(case) => detail::test_case(c, case),
+            RowBody::Group(head) => group::group(c, head),
+            RowBody::Approval(approval) => ask::approval(c, approval),
+            RowBody::Question(question) => ask::question(c, question),
+            RowBody::Plan(plan) => ask::plan(c, plan),
+            RowBody::Memory(memory) => note::memory(c, memory),
+            RowBody::Note(n) => note::note(c, n),
+            RowBody::Setup(setup) => note::setup(c, setup),
+            RowBody::Originals(head) => shell::originals(c, head),
+            RowBody::Attachments(items) => attach::attachments(c, items),
+            RowBody::Thinking(head) => note::thinking(c, head),
+        }
     }
 }

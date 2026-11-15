@@ -207,13 +207,12 @@ fn fetching_the_rows_in_view_costs_the_same_after_a_block_of_any_size() {
                 "{fold:?}: {small} reads for 100 rows, {big} for 100,000"
             ));
         }
-        // and the gap above the answer is still the one the old viewer
-        // sets: 24 points after a closed call, and none kept after an
-        // open one's last result
+        // and the row above the answer is the call while it is closed and
+        // its last result while it is open
         let want = if fold == Fold::Closed {
-            Before::Closed
+            Before::Call
         } else {
-            Before::Activity
+            Before::Detail
         };
         assert_eq!(small_before, want, "{fold:?}");
         assert_eq!(big_before, want, "{fold:?}");
@@ -266,7 +265,7 @@ fn a_fold_that_toggles_prepares_the_row_after_it_again_in_the_same_frame() {
         offset: 0.0,
     });
     rig.settle();
-    assert_eq!(rig.before(after), Before::Activity);
+    assert_eq!(rig.before(after), Before::Detail);
     // close the call: the answer after its result now follows the call
     let closed = list.folds().with(CALL, Fold::Open, false).expect("changes");
     let list = list.with_folds(closed);
@@ -279,7 +278,7 @@ fn a_fold_that_toggles_prepares_the_row_after_it_again_in_the_same_frame() {
     );
     rig.surface.set_folded(CALL, true);
     rig.frame();
-    assert_eq!(rig.before(after), Before::Closed);
+    assert_eq!(rig.before(after), Before::Call);
     rig.settle();
     // and open again
     let opened = list.folds().with(CALL, Fold::Open, true).expect("changes");
@@ -293,7 +292,7 @@ fn a_fold_that_toggles_prepares_the_row_after_it_again_in_the_same_frame() {
     );
     rig.surface.set_folded(CALL, false);
     rig.frame();
-    assert_eq!(rig.before(after), Before::Activity);
+    assert_eq!(rig.before(after), Before::Detail);
     // the row is the same row: only what is above it changed
     assert_eq!(
         list.get(list_index(&list, after)).expect("row").row_id(),

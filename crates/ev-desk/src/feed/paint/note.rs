@@ -14,17 +14,17 @@ use crate::feed::hit::Hit;
 use crate::theme::slots;
 
 /// The workspace line's height.
-pub const ESTIMATE_SETUP: f32 = 32.0;
+pub const ESTIMATE_SETUP: f32 = LABEL;
 /// The height of a head line (a thinking segment, a memory recall).
-pub const HEAD: f32 = 28.0;
+pub const HEAD: f32 = LABEL;
 
 pub fn estimate_note(n: &NoteRow, width: f32) -> f32 {
     let detail = if n.detail.is_empty() {
         0.0
     } else {
-        lines_guess(&n.detail, width - 16.0, 6.4) * 16.0 + 2.0
+        lines_guess(&n.detail, width - LEVEL, 6.4) * 16.0 + 4.0
     };
-    12.0 + lines_guess(&n.text, width - 16.0, 6.4) * 16.0 + detail
+    lines_guess(&n.text, width - LEVEL, 6.4) * 16.0 + detail
 }
 
 pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
@@ -36,7 +36,6 @@ pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
         .iter()
         .map(|f| lines_guess(&f.text, width - 60.0, 6.4) * 16.0 + 4.0)
         .sum::<f32>()
-        + 6.0
 }
 
 /// A note: what the system did, in small ink, with its detail under it.
@@ -59,7 +58,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         NoteKind::Voice => ("\u{25CF}", st.small),
         NoteKind::Mode | NoteKind::Diagram | NoteKind::FileEdit => ("\u{2022}", st.small),
     };
-    let top = 6.0;
+    let top = 0.0;
     // a file edit's counts sit at the right as a tool call's do
     let counts = n.lines != (0, 0);
     let w = if counts { w - 90.0 } else { w };
@@ -80,7 +79,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
         super::tool::right_side(c, ("", 0), "", n.lines, (c.right(), top));
     }
     if !n.detail.is_empty() {
-        y += 2.0;
+        y += 4.0;
         y += c.put(
             &n.detail,
             st.faint,
@@ -88,7 +87,7 @@ pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
             Some(w - LEVEL),
         );
     }
-    y + 6.0
+    y
 }
 
 /// The old viewer's `rule_note`: quiet text set into a hairline across
@@ -99,14 +98,13 @@ fn rule_note(c: &mut Canvas, text: &str) -> f32 {
     const AIR: f32 = 8.0;
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    // the old gap above the row is 16, which the row before does not keep
-    let top = 17.0;
+    let top = 0.0;
     let middle = (top + LABEL / 2.0 - 0.5).floor();
     c.rule(x, middle, STUB);
     let words = c.label(text, st.faint, x + STUB + AIR, top);
     let after = x + STUB + AIR + words + AIR;
     c.rule(after, middle, right - after);
-    top + LABEL + 6.0
+    top + LABEL
 }
 
 /// A recall of memories: the label, and the facts when open.
@@ -116,11 +114,11 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
     let foldable = c.row.foldable();
     let open = !foldable || c.row.open();
     if foldable {
-        c.gutter_chevron(c.row.open(), x, (5.0, LABEL));
+        c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
-    c.label(&m.label, tint(st.title, slot::TEXT_DIM), x + LEVEL, 5.0);
+    c.label(&m.label, tint(st.title, slot::TEXT_DIM), x + LEVEL, 0.0);
     if foldable {
-        c.hit(Rect::new(x - 4.0, 0.0, w + 8.0, HEAD), Hit::Fold);
+        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
     }
     let mut y = HEAD;
     if !open {
@@ -138,9 +136,9 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
     }
     if m.more > 0 {
         c.label(&format!("+{} more", m.more), st.faint, x + LEVEL, y);
-        y += 20.0;
+        y += LABEL;
     }
-    y + 6.0
+    y
 }
 
 /// The workspace line before the first turn.
@@ -165,7 +163,7 @@ pub fn setup(c: &mut Canvas, s: &SetupLine) -> f32 {
         }
     };
     let shown = c.fit(&text, style, w);
-    c.label(&shown, style, x, 8.0);
+    c.label(&shown, style, x, 0.0);
     ESTIMATE_SETUP
 }
 
@@ -175,19 +173,19 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
     if foldable {
-        c.gutter_chevron(c.row.open(), x, (5.0, LABEL));
+        c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
     let mut at = x + LEVEL;
     if t.state == ThinkingState::Live {
-        c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 5.0);
+        c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 0.0);
         at += 15.0;
     }
-    at += c.label(&t.label, tint(st.muted, slot::TEXT_DIM), at, 5.0) + 8.0;
+    at += c.label(&t.label, tint(st.muted, slot::TEXT_DIM), at, 0.0) + 8.0;
     if t.truncated {
-        c.label("(capture limit reached)", st.faint, at, 5.0);
+        c.label("(capture limit reached)", st.faint, at, 0.0);
     }
     if foldable {
-        c.hit(Rect::new(x - 4.0, 0.0, w + 8.0, HEAD), Hit::Fold);
+        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
     }
     HEAD
 }

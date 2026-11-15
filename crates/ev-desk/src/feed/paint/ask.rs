@@ -27,19 +27,20 @@ use crate::feed::hit::Hit;
 use crate::feed::model::FeedRow;
 use crate::theme::{MONO_LINE, slots};
 
-const PAD: f32 = 14.0;
-const SETTLED: f32 = 30.0;
-/// The height of an approval's line, settled or waiting.
-const LINE: f32 = 24.0;
+const PAD: f32 = crate::theme::space::S12;
+/// The height of an approval's line, settled or waiting: one label line.
+const LINE: f32 = LABEL;
+/// The space between the lines of a card.
+const STEP: f32 = crate::theme::space::S4;
 /// How far the effect and the buttons sit in from the row's edge: one
 /// level.
 pub const INDENT: f32 = LEVEL;
 /// The lines of the effect that show before "Show all".
 const EFFECT_LINES: usize = 4;
 /// The height of the "Show all" link's line.
-const LINK_LINE: f32 = 20.0;
+const LINK_LINE: f32 = LABEL;
 /// The space above the buttons.
-const BUTTONS_GAP: f32 = 4.0;
+const BUTTONS_GAP: f32 = crate::theme::space::S8;
 /// The height of a button: the control height, as every button has.
 pub const BUTTON: f32 = crate::theme::height::CONTROL;
 /// The space between the two buttons.
@@ -54,39 +55,38 @@ pub fn estimate_approval(row: &FeedRow, a: &ApprovalRow, width: f32) -> f32 {
     let (text, hidden) = asked(a, row.open());
     let lines = lines_guess(&text, width - INDENT - 8.0, 7.2);
     let link = if hidden > 0 || row.open() {
-        LINK_LINE
+        STEP + LINK_LINE
     } else {
         0.0
     };
-    LINE + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON
+    LINE + STEP + lines * MONO_LINE + link + BUTTONS_GAP + BUTTON
 }
 
 pub fn estimate_question(q: &QuestionRow, width: f32) -> f32 {
     let w = width - 2.0 * PAD;
     match q.state {
-        QuestionState::Pending => LINE,
+        QuestionState::Pending | QuestionState::Withdrawn => LINE,
         QuestionState::Answered => {
-            SETTLED
-                + q.queries
-                    .iter()
-                    .map(|query| lines_guess(&query.question, w, 7.0) * 20.0 + 22.0)
-                    .sum::<f32>()
+            LINE + q
+                .queries
+                .iter()
+                .map(|query| {
+                    crate::theme::space::S8 + lines_guess(&query.question, w, 7.0) * 20.0 + 22.0
+                })
+                .sum::<f32>()
         }
-        QuestionState::Withdrawn => SETTLED + 6.0,
     }
 }
 
 pub fn estimate_plan(plan: &PlanRow, width: f32, open: bool) -> f32 {
-    let head = 34.0;
     if !open {
-        return head;
+        return LINE;
     }
-    head + plan
+    LINE + plan
         .steps
         .iter()
-        .map(|s| lines_guess(&s.text, width - 40.0, 7.0) * 20.0 + 4.0)
+        .map(|s| STEP + lines_guess(&s.text, width - 40.0, 7.0) * 20.0)
         .sum::<f32>()
-        + 8.0
 }
 
 /// What a waiting approval asks to allow: the effect the server wrote,
@@ -154,6 +154,7 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let (text, hidden) = asked(a, open);
     if !text.is_empty() {
         let style = super::lined(tint(st.mono, slot::TEXT_DIM), MONO_LINE);
+        y += STEP;
         y += c.put(&text, style, Point::new(first, y), Some(w - INDENT - 8.0));
     }
     if hidden > 0 || open {
@@ -162,8 +163,12 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
         } else {
             format!("Show all ({hidden} more lines)")
         };
-        let width = c.label(&words, tint(st.small, slots::LINK), first, y + 2.0);
-        c.hit(Rect::new(first - 4.0, y, width + 8.0, LINK_LINE), Hit::Fold);
+        y += STEP;
+        let width = c.label(&words, tint(st.small, slots::LINK), first, y);
+        c.hit(
+            Rect::new(first - 4.0, y - 2.0, width + 8.0, LINK_LINE + 4.0),
+            Hit::Fold,
+        );
         y += LINK_LINE;
     }
     y += BUTTONS_GAP;
@@ -206,19 +211,20 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
 
 fn answer_line(c: &mut Canvas, query: &QueryRow, x: f32, mut y: f32, w: f32) -> f32 {
     let st = c.st;
+    y += crate::theme::space::S8;
     y += c.put(&query.question, st.body, Point::new(x, y), Some(w));
     if query.answer.is_empty() {
-        c.label("(no answer)", st.faint, x, y + 1.0);
+        c.label("(no answer)", st.faint, x, y);
+        y += LABEL;
     } else {
-        let used = c.put(
+        y += c.put(
             &format!("\u{2192} {}", query.answer),
             tint(st.body, slots::RUNNING),
-            Point::new(x, y + 1.0),
+            Point::new(x, y),
             Some(w),
         );
-        y += used - 18.0;
     }
-    y + 24.0
+    y
 }
 
 /// A question.
@@ -227,24 +233,24 @@ pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
     let (x, w) = (c.left, c.w);
     match q.state {
         QuestionState::Withdrawn => {
-            c.label("Question withdrawn", tint(st.title, slot::TEXT_DIM), x, 8.0);
+            c.label("Question withdrawn", tint(st.title, slot::TEXT_DIM), x, 0.0);
             let reason = q.reason.trim();
             if !reason.is_empty() {
                 let room = w - 160.0;
                 let shown = c.fit(reason, st.faint, room);
-                c.label(&shown, st.faint, x + 150.0, 8.0);
+                c.label(&shown, st.faint, x + 150.0, 0.0);
             }
-            SETTLED
+            LINE
         }
         QuestionState::Answered => {
             let text = match q.queries.len() {
                 1 => "Asked 1 question".to_owned(),
                 n => format!("Asked {n} questions"),
             };
-            c.label(&text, tint(st.title, slot::TEXT_DIM), x, 8.0);
-            let mut y = SETTLED;
+            c.label(&text, tint(st.title, slot::TEXT_DIM), x, 0.0);
+            let mut y = LINE;
             for query in &q.queries {
-                y = answer_line(c, query, x + LEVEL, y - 4.0, w - LEVEL);
+                y = answer_line(c, query, x + LEVEL, y, w - LEVEL);
             }
             y
         }
@@ -266,7 +272,7 @@ pub fn question(c: &mut Canvas, q: &QuestionRow) -> f32 {
                 top,
             );
             c.hit(
-                Rect::new(x, 0.0, used + state + INDENT + 16.0, LINE),
+                Rect::new(x, -2.0, used + state + INDENT + 16.0, LINE + 4.0),
                 Hit::Composer,
             );
             LINE
@@ -280,7 +286,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let (x, w) = (c.left, c.w);
     let foldable = c.row.foldable();
     let open = !foldable || c.row.open();
-    let top = 8.0;
+    let top = 0.0;
     if foldable {
         c.gutter_chevron(c.row.open(), x, (top, LABEL));
     }
@@ -294,19 +300,20 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
     let done = format!("{}/{}", plan.done, plan.steps.len());
     c.label(&done, st.faint, at, top);
     if foldable {
-        c.hit(Rect::new(x - 4.0, 0.0, w + 8.0, 34.0), Hit::Fold);
+        c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, LINE + 4.0), Hit::Fold);
     }
-    let mut y = 34.0;
+    let mut y = LINE;
     if !open {
         return y;
     }
     if !plan.goal.is_empty() {
+        y += STEP;
         y += c.put(
             &plan.goal,
             st.faint,
-            Point::new(x + LEVEL, y - 4.0),
+            Point::new(x + LEVEL, y),
             Some(w - LEVEL),
-        ) + 2.0;
+        );
     }
     for step in &plan.steps {
         let (glyph, color) = match step.status {
@@ -315,6 +322,7 @@ pub fn plan(c: &mut Canvas, plan: &PlanRow) -> f32 {
             StepStatus::Pending => ("\u{25CB}", slots::FAINT),
         };
         let line = crate::feed::paint::lined(tint(st.body, color), st.body.line_height);
+        y += STEP;
         c.put(glyph, line, Point::new(x + LEVEL, y), None);
         let style = if step.status == StepStatus::Done {
             st.muted

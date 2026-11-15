@@ -43,7 +43,7 @@ pub const MEASURE: f32 = 860.0;
 /// The space between two columns, half on each side.
 const GAP: f32 = 16.0;
 /// The padding above and below a cell's line.
-const ROW_PAD: f32 = 5.0;
+const ROW_PAD: f32 = crate::theme::space::S4;
 /// The size of a cell's text and of the header's.
 const CELL_TEXT: f32 = 12.5;
 const HEAD_TEXT: f32 = 12.0;
@@ -55,10 +55,11 @@ pub fn estimate(cells: &[Range<u32>], w: f32, per: f32, line: f32) -> f32 {
         .iter()
         .map(|r| (r.end - r.start) as f32)
         .fold(0.0, f32::max);
-    10.0 + ((widest * per) / (w / cols - 16.0).max(20.0))
-        .ceil()
-        .max(1.0)
-        * line
+    2.0 * ROW_PAD
+        + ((widest * per) / (w / cols - 16.0).max(20.0))
+            .ceil()
+            .max(1.0)
+            * line
 }
 
 /// What a column needs: its widest text on one line and its longest word,

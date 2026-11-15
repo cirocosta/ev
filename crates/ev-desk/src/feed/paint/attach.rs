@@ -24,11 +24,11 @@ use crate::pictures::{Variant, thumb_size};
 use crate::theme::slots;
 
 /// The gap between items, and between lines of them.
-const GAP: f32 = 6.0;
+const GAP: f32 = crate::theme::space::S8;
 /// A chip's height.
 const CHIP: f32 = 28.0;
 /// Space above the first line and below the last.
-const MARGIN: (f32, f32) = (4.0, 8.0);
+const MARGIN: (f32, f32) = (0.0, 0.0);
 /// The widest a chip's name shows, in points.
 const NAME_WIDTH: f32 = 220.0;
 

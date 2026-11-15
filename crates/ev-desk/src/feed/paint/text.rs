@@ -26,15 +26,15 @@ use ev_live::row::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
 use super::message::lines_end;
-use super::{ACTIVITY_BOTTOM, Canvas, LABEL, Placed, lined, lines_guess, tint};
+use super::{Canvas, LABEL, Placed, lined, lines_guess, tint};
 use super::{table, visual};
 use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
+use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
-use crate::feed::model::{Before, FeedRow};
 use crate::feed::search::Found;
 use crate::text::run;
-use crate::theme::{BUBBLE_LINE, CODE_LINE, Styles, slots};
+use crate::theme::{CODE_LINE, Styles, slots, space};
 
 /// Space inside a user's bubble, left and right: the reading bleed, so
 /// the text lands on the column's edge and the box reaches past it.
@@ -42,22 +42,18 @@ const BUBBLE_PAD: f32 = crate::theme::bleed::READING;
 /// How much of the column a prompt's bubble may take: the old viewer's
 /// `max_w(relative(0.9))`.
 const BUBBLE_REACH: f32 = 0.9;
-/// The space above a bubble (the old row gap) and below it: the gap that
-/// follows a prompt is usually a tool call's 18, which the row after
-/// completes.
-const BUBBLE_TOP: f32 = 16.0;
-const BUBBLE_BOTTOM: f32 = 5.0;
+/// The space inside a bubble above its first line and below its last,
+/// and between two blocks of one message: the 12 between paragraphs, as
+/// 8 below the first block and 4 above the second.
+const BUBBLE_PAD_Y: f32 = space::S12;
+const JOIN_BELOW: f32 = space::S8;
+const JOIN_ABOVE: f32 = space::S4;
 /// A bubble's corner radius, as the old viewer's `rounded_lg`.
 const BUBBLE_RADIUS: f32 = 8.0;
 /// Indentation of a nested list item: one level.
 const LIST_INDENT: f32 = super::LEVEL;
 /// The width of a list marker's column: the marker hangs in the gutter.
 const MARKER: f32 = super::LEVEL;
-/// Half the old viewer's 10 points between two blocks of an answer: a
-/// block is a row here, and each row keeps half of the gap on each side.
-const GAP: f32 = 5.0;
-/// Half the 6 points between two items of a list (see [`list_item`]).
-const ITEM_GAP: f32 = 3.5;
 /// The width of a quote's bar, and of the space after it.
 const QUOTE_BAR: f32 = 2.0;
 const QUOTE_PAD: f32 = 12.0;
@@ -365,17 +361,13 @@ pub fn estimate(
     let control = if control(row).is_some() { CONTROL } else { 0.0 };
     let h = match &b.kind {
         BlockKind::Paragraph => {
-            (if user { 0.0 } else { 2.0 * GAP })
-                + lines_guess(
-                    &b.text[..shown_end(row, b)],
-                    w - f32::from(b.indent) * LIST_INDENT,
-                    per,
-                ) * line
+            lines_guess(
+                &b.text[..shown_end(row, b)],
+                w - f32::from(b.indent) * LIST_INDENT,
+                per,
+            ) * line
         }
-        BlockKind::Heading(level) => {
-            let (_, line, extra) = heading_metrics(body.line_height, *level);
-            2.0 * GAP + extra + line
-        }
+        BlockKind::Heading(level) => heading_metrics(body.size, body.line_height, *level).1,
         BlockKind::Code { lang, first_line }
             if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
         {
@@ -389,81 +381,43 @@ pub fn estimate(
             let lines = lines_guess(&b.text, w - CODE_PAD_X, 7.2);
             lines * CODE_LINE
                 + if *first_line == 1 {
-                    2.0 * (GAP + CODE_PAD_Y)
+                    2.0 * CODE_PAD_Y
                 } else {
                     0.0
                 }
         }
         BlockKind::ListItem { level, .. } => {
             let room = w - f32::from(*level) * LIST_INDENT - MARKER;
-            2.0 * ITEM_GAP + lines_guess(&b.text, room, per) * line
+            lines_guess(&b.text, room, per) * line
         }
-        BlockKind::Quote { .. } => {
-            2.0 * GAP + lines_guess(&b.text, w - QUOTE_BAR - QUOTE_PAD, per) * line
-        }
+        BlockKind::Quote { .. } => lines_guess(&b.text, w - QUOTE_BAR - QUOTE_PAD, per) * line,
         BlockKind::TableRow { cells, .. } => table::estimate(cells, w, per, line),
-        BlockKind::Rule => 2.0 * GAP + 1.0,
-        BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line + 8.0,
+        BlockKind::Rule => 1.0,
+        BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line,
         BlockKind::Diagram { .. } if row.source() => {
             let lines = b.text.lines().count().min(visual::SOURCE_LINES) as f32;
             36.0 + lines * CODE_LINE
         }
         BlockKind::Diagram { .. } => visual::estimate_mermaid(pictures, b, w),
     };
-    // a user's bubble: margins and padding at its two ends, a little
-    // between its rows
+    // a user's bubble: padding at its two ends, half of the gap between
+    // its rows
     let ends = if user {
         let top = if row.prev_user() {
-            3.0
+            JOIN_ABOVE
         } else {
-            BUBBLE_TOP + 10.0
+            BUBBLE_PAD_Y
         };
         let bottom = if row.next() == Next::User {
-            BUBBLE_LINE / 2.0
+            JOIN_BELOW
         } else {
-            BUBBLE_BOTTOM + 10.0
+            BUBBLE_PAD_Y
         };
         top + bottom
     } else {
         0.0
     };
-    h + tail + ends + control + lead(row, b)
-}
-
-/// What the row adds to its top so the gap above it is the old viewer's:
-/// `row_spacing` makes 16 after a prompt, 24 after an activity, and the
-/// Markdown column 10 between blocks and 6 between list items. The rows
-/// above keep their own margins (a bubble 5, a block 5, an item 3.5, a
-/// closed call 19), and this row keeps 5 or 3.5, so the rest is here.
-fn lead(row: &FeedRow, b: &TextBlock) -> f32 {
-    // the rest keep what they had: 16 after a prompt, as for a block
-    let after_prompt = if row.before() == Before::User {
-        6.0
-    } else {
-        0.0
-    };
-    if b.role != Role::Answer {
-        return after_prompt;
-    }
-    let (own, item) = match b.kind {
-        BlockKind::ListItem { .. } => (ITEM_GAP, true),
-        BlockKind::Paragraph
-        | BlockKind::Heading(_)
-        | BlockKind::Quote { .. }
-        | BlockKind::Rule => (GAP, false),
-        // a later chunk of a code block continues its box
-        BlockKind::Code { first_line, .. } if first_line <= 1 => (GAP, false),
-        _ => return after_prompt,
-    };
-    let (gap, kept) = match row.before() {
-        Before::Other => return 0.0,
-        Before::User => (16.0, BUBBLE_BOTTOM),
-        Before::Block => (10.0, GAP),
-        Before::Item => (if item { 6.0 } else { 10.0 }, ITEM_GAP),
-        Before::Activity => (24.0, 0.0),
-        Before::Closed => (24.0, ACTIVITY_BOTTOM),
-    };
-    gap - kept - own
+    h + tail + ends + control
 }
 
 /// The bytes of the block that a closed cut row shows: a prompt's first
@@ -504,30 +458,24 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let mark = c.mark();
     let bubble = b.role == Role::User;
     let (first, last) = (!c.row.prev_user(), c.row.next() != Next::User);
-    let (margin_top, margin_bottom) = if bubble {
-        (
-            if first { BUBBLE_TOP } else { 0.0 },
-            if last { BUBBLE_BOTTOM } else { 0.0 },
-        )
-    } else {
-        (0.0, 0.0)
-    };
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
     let reach = if bubble { c.w * BUBBLE_REACH } else { c.w };
     // the text is on the column's edge and the bubble reaches one bleed
     // beyond it; the box ends where its reach does
     let (x, w) = (c.left, reach - inset);
     let base = base_style(&st, b.role);
-    let top_edge = margin_top;
+    let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
     // which the two rows share between them
-    let pad_in = |edge: bool| if edge { 10.0 } else { BUBBLE_LINE / 2.0 };
     let (top_pad, bottom_pad) = if bubble {
-        (pad_in(first), pad_in(last))
+        (
+            if first { BUBBLE_PAD_Y } else { JOIN_ABOVE },
+            if last { BUBBLE_PAD_Y } else { JOIN_BELOW },
+        )
     } else {
         (0.0, 0.0)
     };
-    let y = top_edge + top_pad + if bubble { 0.0 } else { lead(c.row, b) };
+    let y = top_edge + top_pad;
     let mut body = Body {
         x,
         w,
@@ -582,7 +530,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let mut bottom = y + used + bottom_pad;
     if bubble {
         // the bubble ends where the row does, on a device pixel
-        bottom = c.snap(bottom + margin_bottom) - margin_bottom;
+        bottom = c.snap(bottom);
     }
     if b.interrupted {
         c.label(
@@ -604,7 +552,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
         c.block_bg_under(mark, rect, slots::BUBBLE, BUBBLE_RADIUS, (first, last));
     }
     c.flush();
-    bottom + margin_bottom
+    bottom
 }
 
 /// Where a block goes: its left edge and width, its top, and whether it
@@ -622,9 +570,8 @@ struct Body {
 }
 
 fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) -> f32 {
-    let (top, bottom) = if body.bubble { (0.0, 0.0) } else { (GAP, GAP) };
     let indent = f32::from(b.indent) * LIST_INDENT;
-    let at = Point::new(body.x + indent, body.y + top);
+    let at = Point::new(body.x + indent, body.y);
     let place = (at, body.w - indent, TextAlign::Start);
     let ticks = if body.bubble {
         Ticks::new(&b.text[..body.end])
@@ -642,32 +589,28 @@ fn paragraph(c: &mut Canvas, b: &TextBlock, base: TextStyle, body: &mut Body) ->
         inline_in(c, b, base, 0..body.end, place, None)
     };
     body.fit = Some((natural, lines));
-    top + h + bottom
+    h
 }
 
-/// A heading's size, its line, and the margin the old viewer adds above
-/// it to the gap between blocks: h1 15 pt with 8, h2 14 pt with 4, the
-/// rest the size of the text; a line is 1.5 of the size.
-fn heading_metrics(base_line: f32, level: u8) -> (f32, f32, f32) {
+/// A heading's size and line: the title role (15/20) for h1 and h2, the
+/// prose line at its weight for the rest.
+fn heading_metrics(base_size: f32, base_line: f32, level: u8) -> (f32, f32) {
     match level {
-        0 | 1 => (15.0, 22.5, 8.0),
-        2 => (14.0, 21.0, 4.0),
-        _ => (base_line / 1.5, base_line, 0.0),
+        0..=2 => (15.0, 20.0),
+        _ => (base_size, base_line),
     }
 }
 
 fn heading(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut Body) -> f32 {
-    let (size, line, extra) = heading_metrics(base.line_height, level);
+    let (size, line) = heading_metrics(base.size, base.line_height, level);
     let style = TextStyle {
         font: c.st.fonts.bold,
         size,
         line_height: line,
         ..base
     };
-    let top = GAP + extra;
-    let at = Point::new(body.x, body.y + top);
-    let h = inline(c, b, style, 0..b.text.len(), at, body.w, TextAlign::Start);
-    top + h + GAP
+    let at = Point::new(body.x, body.y);
+    inline(c, b, style, 0..b.text.len(), at, body.w, TextAlign::Start)
 }
 
 fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut Body) -> f32 {
@@ -678,7 +621,7 @@ fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut 
     let tinted = !body.bubble;
     // the old viewer's box has 8 points above and below the text and none
     // for a language: it does not show one in a feed
-    let top_margin = if first && tinted { GAP } else { 0.0 };
+    let top_margin = 0.0;
     let header = if first { CODE_PAD_Y } else { 0.0 };
     let text = b.text.trim_end_matches('\n');
     let origin = Point::new(body.x, body.y + top_margin + header);
@@ -697,7 +640,7 @@ fn code(c: &mut Canvas, b: &TextBlock, _lang: &str, first_line: u32, body: &mut 
         let rect = Rect::new(body.x - CODE_PAD_X, body.y + top_margin, w, box_h);
         c.block_bg_under(mark, rect, slots::CODE_BG, 8.0, (first, last));
     }
-    top_margin + box_h + if last && tinted { GAP } else { 0.0 }
+    top_margin + box_h
 }
 
 fn list_item(
@@ -709,8 +652,7 @@ fn list_item(
 ) -> f32 {
     let st = c.st;
     let item_x = body.x + f32::from(level) * LIST_INDENT;
-    let top = ITEM_GAP;
-    let marker_y = body.y + top;
+    let marker_y = body.y;
     let marker_style = tint(base, slots::FAINT);
     if let Some(done) = task {
         let rect = Rect::new(item_x + 1.0, marker_y + 4.0, 13.0, 13.0);
@@ -739,8 +681,7 @@ fn list_item(
     }
     let at = Point::new(item_x + MARKER, marker_y);
     let room = body.w - f32::from(level) * LIST_INDENT - MARKER;
-    let h = inline(c, b, base, 0..b.text.len(), at, room, TextAlign::Start);
-    top + h + ITEM_GAP
+    inline(c, b, base, 0..b.text.len(), at, room, TextAlign::Start)
 }
 
 fn quote(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut Body) -> f32 {
@@ -749,7 +690,7 @@ fn quote(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut B
     // 12 after the 2 point bar
     let depth = f32::from(level.max(1));
     let step = QUOTE_BAR + QUOTE_PAD;
-    let at = Point::new(body.x + (depth - 1.0) * step + step, body.y + GAP);
+    let at = Point::new(body.x + (depth - 1.0) * step + step, body.y);
     let h = inline(
         c,
         b,
@@ -762,15 +703,15 @@ fn quote(c: &mut Canvas, b: &TextBlock, base: TextStyle, level: u8, body: &mut B
     // a bar for each level, beside the text only: the old bar spans a
     // quote's blocks, but a row does not know whether another follows
     for n in 0..level.max(1) {
-        let rect = Rect::new(body.x + f32::from(n) * step, body.y + GAP, QUOTE_BAR, h);
+        let rect = Rect::new(body.x + f32::from(n) * step, body.y, QUOTE_BAR, h);
         c.quad(rect, slot::BORDER, 0.0);
     }
-    GAP + h + GAP
+    h
 }
 
 fn rule(c: &mut Canvas, body: &Body) -> f32 {
-    c.rule(body.x, body.y + GAP, body.w);
-    2.0 * GAP + 1.0
+    c.rule(body.x, body.y, body.w);
+    1.0
 }
 
 /// An image in an answer shows its alt text: the product draws the

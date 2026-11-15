@@ -28,20 +28,17 @@ const FULL_PREVIEW: u32 = 15;
 /// How far a diff's tint reaches left of its text edge: the reading
 /// bleed.
 const BLEED: f32 = crate::theme::bleed::READING;
-/// The height of a block's footer line ("Show full output").
-const FOOTER: f32 = 24.0;
+/// The height of a block's footer line ("Show full output"), and the
+/// space above it.
+const FOOTER: f32 = LABEL;
+const FOOTER_GAP: f32 = crate::theme::space::S4;
 /// The height of a test row.
-const TEST_LINE: f32 = 26.0;
+pub const TEST_LINE: f32 = LABEL;
 /// A diff's line, and the old viewer's lines before its cut.
 const DIFF_LINE: f32 = 20.0;
 const DIFF_SHOWN: usize = 10;
 /// A diff's width of a character of code, for its number columns.
 const CHAR_WIDTH: f32 = 7.2;
-/// Space above a block's first row and below its last (`my_1`, and a
-/// diff's `mt_1` and `mb_2`).
-const OUTPUT_MARGIN: f32 = 4.0;
-const DIFF_TOP: f32 = 4.0;
-const DIFF_BOTTOM: f32 = 8.0;
 
 /// The footer of a terminal surface's preview: how much the preview
 /// leaves out. A surface that is no longer than its preview has none.
@@ -64,19 +61,19 @@ pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
     };
     let footer =
         if chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk) || chunk.more {
-            FOOTER
+            FOOTER_GAP + FOOTER
         } else {
             0.0
         };
-    lines * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0) + footer
+    lines * CODE_LINE + footer
 }
 
 /// A diff chunk's height, `shown` when its fold is open (or it has none).
 pub fn estimate_diff(chunk: &DiffChunk, shown: bool) -> f32 {
     if chunk.hidden > 0 && !shown {
-        return DIFF_TOP + DIFF_SHOWN as f32 * DIFF_LINE + FOOTER + DIFF_BOTTOM;
+        return DIFF_SHOWN as f32 * DIFF_LINE + FOOTER_GAP + FOOTER;
     }
-    DIFF_TOP + chunk.lines.len() as f32 * DIFF_LINE + DIFF_BOTTOM
+    chunk.lines.len() as f32 * DIFF_LINE
 }
 
 /// A test case's height from its message.
@@ -95,7 +92,6 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
     let open = c.row.open();
-    let first = !chunk.more;
     let has_more = chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk);
     // chunks join below while the next one is shown
     let joined = c.row.next() == Next::OutputMore && (open || !chunk.preview);
@@ -111,10 +107,8 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     } else {
         None
     };
-    let top_margin = if first { OUTPUT_MARGIN } else { 0.0 };
-    let top_pad = if first { 4.0 } else { 0.0 };
     let style = super::lined(tint(st.mono, slot::TEXT_DIM), CODE_LINE);
-    let origin = Point::new(x, top_margin + top_pad);
+    let origin = Point::new(x, 0.0);
     let room = w.max(40.0);
     let text_h = if chunk.kind == OutputKind::Omitted {
         c.put(
@@ -138,18 +132,17 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
             None => c.put(text, style, origin, Some(room)),
         }
     };
-    let bottom_pad = if joined { 0.0 } else { 4.0 };
-    let footer_h = if footer.is_some() { FOOTER } else { 0.0 };
-    let block_h = top_pad + text_h + footer_h + bottom_pad;
+    let mut height = text_h;
     if let Some(text) = footer {
-        let y = top_margin + top_pad + text_h;
+        let y = text_h + FOOTER_GAP;
         let (width, _) = footer_line(c, &text, (x, y), slot::TEXT_DIM);
         c.hit(
-            Rect::new(x - LEVEL, y, LEVEL + width, FOOTER),
+            Rect::new(x - LEVEL, y - 2.0, LEVEL + width, FOOTER + 4.0),
             Hit::ShowMore,
         );
+        height = y + FOOTER;
     }
-    top_margin + block_h + if joined { 0.0 } else { OUTPUT_MARGIN }
+    height
 }
 
 /// Faint monospace for the notes of a result.
@@ -168,7 +161,7 @@ fn footer_line(c: &mut Canvas, text: &str, (x, y): (f32, f32), ink: u8) -> (f32,
         ink,
     );
     let style = tint(c.st.faint, ink);
-    let width = c.label(text, style, x, y + (FOOTER - LABEL) / 2.0);
+    let width = c.label(text, style, x, y);
     (width, FOOTER)
 }
 
@@ -232,7 +225,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
     } else {
         None
     };
-    let top = if first { DIFF_TOP } else { 0.0 };
+    let top = 0.0;
     let digits = digits(chunk);
     // both numbers are one text on a line, two spaces apart, so the line
     // starts on the text edge whichever of them it has
@@ -386,7 +379,8 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
             "\u{2026} {} left out",
             fmt::count(chunk.omitted, "line", "lines")
         );
-        c.label(&text, tint(st.faint, slots::FAINT), text_x, y + 3.0);
+        y += FOOTER_GAP;
+        c.label(&text, tint(st.faint, slots::FAINT), text_x, y);
         y += FOOTER;
     }
     if let Some(words) = footer {
@@ -397,25 +391,21 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
         } else {
             words.to_owned()
         };
+        y += FOOTER_GAP;
         c.icon(
             Icon::ChevronDown,
             Point::new(x - LEVEL, y + (FOOTER - GUTTER_CHEVRON) / 2.0),
             GUTTER_CHEVRON,
             slot::TEXT_DIM,
         );
-        let width = c.label(
-            &words,
-            tint(st.thought, slot::TEXT_DIM),
-            x,
-            y + (FOOTER - LABEL) / 2.0,
-        );
+        let width = c.label(&words, tint(st.thought, slot::TEXT_DIM), x, y);
         c.hit(
-            Rect::new(x - LEVEL, y, LEVEL + width + 24.0, FOOTER),
+            Rect::new(x - LEVEL, y - 2.0, LEVEL + width + 24.0, FOOTER + 4.0),
             Hit::ShowMore,
         );
         y += FOOTER;
     }
-    y + if joined { 0.0 } else { DIFF_BOTTOM }
+    y
 }
 
 /// "Ran 12 tests, 1 failed": the head of a test run.
@@ -424,7 +414,7 @@ pub fn tests(c: &mut Canvas, head: &TestsHead) -> f32 {
     let x = c.left;
     let foldable = c.row.foldable();
     if foldable {
-        c.gutter_chevron(c.row.open(), x - LEVEL, (4.0, LABEL));
+        c.gutter_chevron(c.row.open(), x - LEVEL, (0.0, LABEL));
     }
     let color = if head.failed > 0 {
         slots::FAILED
@@ -432,10 +422,10 @@ pub fn tests(c: &mut Canvas, head: &TestsHead) -> f32 {
         slot::TEXT_DIM
     };
     let at = x;
-    let used = c.label(&head.label, tint(st.small, color), at, 4.0);
+    let used = c.label(&head.label, tint(st.small, color), at, 0.0);
     if !head.runner.is_empty() {
         let runner = format!("({})", head.runner);
-        c.label(&runner, st.faint, at + used + 8.0, 4.0);
+        c.label(&runner, st.faint, at + used + 8.0, 0.0);
     }
     if foldable {
         c.hit(
@@ -452,18 +442,18 @@ pub fn test_file(c: &mut Canvas, file: &TestFileRow) -> f32 {
     let (x, right) = (c.left, c.right());
     let foldable = c.row.foldable();
     if foldable {
-        c.gutter_chevron(c.row.open(), x - LEVEL, (4.0, LABEL));
+        c.gutter_chevron(c.row.open(), x - LEVEL, (0.0, LABEL));
     }
     let color = if file.failed {
         slots::FAILED
     } else {
         slots::FAINT
     };
-    let summary_w = c.label_right(&file.summary, tint(st.small, color), right, 4.0);
+    let summary_w = c.label_right(&file.summary, tint(st.small, color), right, 0.0);
     let name_style = if file.is_path { st.mono_dim } else { st.faint };
     let room = right - x - summary_w - 16.0;
     let name = c.fit(&file.name, name_style, room);
-    c.label(&name, name_style, x, 4.0);
+    c.label(&name, name_style, x, 0.0);
     if foldable {
         c.hit(
             Rect::new(x - LEVEL - 4.0, 0.0, c.w + LEVEL + 8.0, TEST_LINE),
@@ -483,10 +473,10 @@ pub fn test_case(c: &mut Canvas, case: &TestCaseRow) -> f32 {
         CaseStatus::Fail => ("\u{2715}", slots::FAILED),
         CaseStatus::Skip => ("\u{2013}", slots::FAINT),
     };
-    c.label(glyph, tint(st.small, color), x - LEVEL, 4.0);
+    c.label(glyph, tint(st.small, color), x - LEVEL, 0.0);
     let mut edge = right;
     if let Some(ms) = case.duration_ms {
-        edge -= c.label_right(&fmt::duration(ms), st.faint, edge, 4.0) + 12.0;
+        edge -= c.label_right(&fmt::duration(ms), st.faint, edge, 0.0) + 12.0;
     }
     let name_style = if case.status == CaseStatus::Fail {
         tint(st.mono, slot::TEXT)
@@ -494,16 +484,16 @@ pub fn test_case(c: &mut Canvas, case: &TestCaseRow) -> f32 {
         st.mono_dim
     };
     let name = c.fit(&case.name, name_style, edge - x);
-    c.label(&name, name_style, x, 4.0);
+    c.label(&name, name_style, x, 0.0);
     let mut height = TEST_LINE;
     if !case.message.is_empty() {
-        let at = Point::new(x, TEST_LINE - 4.0);
+        let at = Point::new(x, TEST_LINE);
         let used = c.put(&case.message, st.error, at, Some(c.w));
-        height += used + 2.0;
+        height += used;
     }
     if !case.location.is_empty() && case.status == CaseStatus::Fail {
         let width = c.width(&case.location, st.mono_dim);
-        c.label(&case.location, st.mono_dim, right - width, 4.0);
+        c.label(&case.location, st.mono_dim, right - width, 0.0);
     }
     height
 }
@@ -532,7 +522,7 @@ mod tests {
         let w: f32 = 600.0;
         let read = lines_guess(text, w, 7.2);
         assert_eq!(read, 5.0);
-        let from_text = read * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0);
+        let from_text = read * CODE_LINE;
         assert_eq!(estimate_output(&c, w), from_text);
     }
 
@@ -544,9 +534,6 @@ mod tests {
         let per_line = (w / 7.2).max(8.0);
         let rows = (2_000.0 / per_line).ceil();
         assert!(rows > 1.0);
-        assert_eq!(
-            estimate_output(&c, w),
-            rows * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0)
-        );
+        assert_eq!(estimate_output(&c, w), rows * CODE_LINE);
     }
 }

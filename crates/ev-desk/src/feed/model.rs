@@ -123,54 +123,54 @@ impl Next {
 }
 
 /// What the row before a row is, as far as the gap above the row cares:
-/// the old viewer's `row_spacing` reads whether the neighbor is an
-/// activity, and the Markdown gaps read whether it is a list item. The
-/// rows keep part of every gap as their own margins, so the kinds that
-/// differ in what they keep are apart (see `paint::text::lead`).
+/// the gaps of the feed read the kind of both neighbors (see
+/// `paint::gap_above`). At most eight kinds: three bits of the row's
+/// revision.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Before {
-    /// The row is the first, or its neighbor keeps margins this rule does
-    /// not know: the gap is whatever the margins make.
+    /// The row is the first of the list.
     #[default]
     Other,
     /// A block of a user message.
     User,
-    /// A block of an answer that is not a list item.
+    /// A block of an answer that is not a list item or a table row.
     Block,
     /// An item of a list in an answer.
     Item,
-    /// A tool call, a group or one of their results, that keeps nothing
-    /// of the gap below it (it is open, or inside a group).
-    Activity,
-    /// A call or a group that is closed: it keeps the old 24 point gap
-    /// below it in its own margin.
-    Closed,
+    /// A row of a table in an answer.
+    Table,
+    /// A tool call, a group, a thinking head, a recall.
+    Call,
+    /// What is nested under a call: its output, a diff, a test run, the
+    /// text of a thought.
+    Detail,
+    /// A card: an approval, a question, a plan, a note, a turn's header
+    /// or end, the workspace line.
+    Card,
 }
 
 impl Before {
-    /// What a row is to the row that follows it; `open` says whether the
-    /// row shows what it folds.
-    fn of(row: &LiveRow, open: bool) -> Self {
+    /// What a row is to the row that follows it.
+    fn of(row: &LiveRow) -> Self {
         match &*row.body {
             RowBody::Text(t) if t.role == Role::User => Self::User,
             RowBody::Text(t) if t.role == Role::Answer => match t.kind {
                 BlockKind::ListItem { .. } => Self::Item,
-                BlockKind::Paragraph
-                | BlockKind::Heading(_)
-                | BlockKind::Quote { .. }
-                | BlockKind::Rule
-                | BlockKind::Code { .. } => Self::Block,
-                _ => Self::Other,
+                BlockKind::TableRow { .. } => Self::Table,
+                _ => Self::Block,
             },
-            RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) => {
-                if row.depth > 1 || open {
-                    Self::Activity
-                } else {
-                    Self::Closed
-                }
-            }
-            RowBody::Output(_) | RowBody::Diff(_) => Self::Activity,
-            _ => Self::Other,
+            RowBody::Text(_)
+            | RowBody::Output(_)
+            | RowBody::Diff(_)
+            | RowBody::Tests(_)
+            | RowBody::TestFile(_)
+            | RowBody::TestCase(_) => Self::Detail,
+            RowBody::Tool(_)
+            | RowBody::Child(_)
+            | RowBody::Group(_)
+            | RowBody::Thinking(_)
+            | RowBody::Memory(_) => Self::Call,
+            _ => Self::Card,
         }
     }
 }
@@ -850,19 +850,7 @@ impl FeedList {
     /// What the row at `shown`, shown above another row, is to it: two
     /// reads, whatever lies between the two rows in the list.
     fn before_of(&self, shown: usize) -> Before {
-        let Some(row) = self.read(shown) else {
-            return Before::Other;
-        };
-        let (_, open) = self.fold_of(shown, row);
-        Before::of(row, open)
-    }
-
-    /// The default fold of `row`, at `at`, and whether it is open, as
-    /// `feed_row` finds them for a row that is not cut.
-    fn fold_of(&self, at: usize, row: &LiveRow) -> (Fold, bool) {
-        let next = self.read(at + 1).map_or(Next::Other, |r| Next::of(&r.body));
-        let default = default_fold(row, next, self.compact, self.clips.get(row.id.0));
-        (default, self.folds.is_open(row.id.0, default))
+        self.read(shown).map_or(Before::Other, Before::of)
     }
 
     /// The rows a click on the row at `index` changes: the row, and for
