@@ -255,16 +255,25 @@ fn the_late_answer_of_a_removed_chip_changes_nothing() {
     // another image takes the place; the removed one's answer is still coming
     paste(&mut rig, png(48, 48));
     entered(&mut rig, &bus, 2);
-    let consumed = rig.desk().attachments_consumed();
     bus.hold_uploads(false);
-    // both uploads answer: the progress and the end of each is mail
-    rig.settle("the answers were consumed", |desk| {
-        desk.attachments_consumed() >= consumed + 2
+    // every mail of both images is consumed before anything is asserted:
+    // the removed image has its preparation, its half of the bytes and its
+    // failure (3), the other its preparation, two progress steps and its
+    // end (4)
+    rig.settle("the mail of both images was consumed", |desk| {
+        desk.attachments_consumed() >= 7
     });
-    settle_chips(&mut rig, "the new image is ready", all_ready);
     let now = chips(&mut rig);
     assert_eq!(now.len(), 1);
     assert_eq!(now[0].0, "Screenshot 2");
+    // the chip holds what the source recorded for its own upload, and the
+    // removed image's failure touched neither the chip nor the box
+    let State::Ready(attachment) = &now[0].1 else {
+        panic!("ready, not {:?}", now[0].1);
+    };
+    assert_eq!(attachment.reference, "blob-1");
+    assert_eq!(bus.uploads().len(), 1);
+    assert_eq!(bus.uploads()[0].0, "Screenshot 2");
     assert_eq!(notice(&mut rig), None);
 }
 
@@ -508,4 +517,37 @@ fn the_answer_form_says_the_images_are_kept() {
     // no text, one image: the form still says the message is kept
     assert!(rig.center_of("Message draft preserved").is_some());
     assert_eq!(chips(&mut rig).len(), 1);
+}
+
+#[test]
+fn a_retry_with_another_image_is_a_new_message_with_its_own_input_id() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    bus.refuse("the server is down");
+    send(&mut rig, "same words");
+    rig.settle("the send failed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
+    });
+    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    // the same text, with one more image: not a retry of what failed
+    paste(&mut rig, png(32, 32));
+    settle_chips(&mut rig, "both images are ready", |c| {
+        c.len() == 2 && all_ready(c)
+    });
+    rig.enter(false);
+    rig.settle("the second send went", |_| bus.sent().len() == 2);
+    let Command::Submit {
+        id: second,
+        attachments,
+        ..
+    } = bus.sent().remove(1)
+    else {
+        panic!("a submit");
+    };
+    assert_eq!(attachments.len(), 2);
+    assert_ne!(second, failed, "another message has its own input id");
 }
