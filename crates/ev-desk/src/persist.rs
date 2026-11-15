@@ -27,6 +27,7 @@ use ev_live::SessionKey;
 use rustc_hash::FxHashMap;
 
 use crate::feed::{Folds, Restore};
+use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::workbench::{
     self, Anchor, Column, Draft, Loaded, SessionState, Tab, WorkbenchFile,
@@ -48,7 +49,7 @@ fn live_key(key: &workbench::SessionKey) -> SessionKey {
 }
 
 /// What the records said at launch.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Restored {
     /// The sidebar's width.
     pub sidebar_width: f32,
@@ -60,6 +61,8 @@ pub struct Restored {
     pub active: Option<usize>,
     /// Whether activity groups start collapsed in every session.
     pub compact: Compact,
+    /// When the reader last saw each session.
+    pub seen: Seen,
     sessions: FxHashMap<SessionKey, Restore>,
 }
 
@@ -70,8 +73,11 @@ impl Restored {
         Self {
             sidebar_width: layout.sidebar,
             sidebar_open: layout.sidebar_open,
+            tabs: Vec::new(),
+            active: None,
             compact: layout.compact,
-            ..Self::default()
+            seen: Seen::new(chrono::Utc::now().fixed_offset()),
+            sessions: FxHashMap::default(),
         }
     }
 
@@ -93,8 +99,12 @@ struct PerSession {
     draft: Option<String>,
 }
 
+// independent switches of the model, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 struct Model {
     layout: Layout,
+    seen: Seen,
+    seen_dirty: bool,
     file: WorkbenchFile,
     /// The workbench file could not be read as ours: move it aside before
     /// the first write.
@@ -141,9 +151,14 @@ impl Persist {
                 (WorkbenchFile::default(), true)
             }
         };
-        let restored = restored(&layout, &file);
+        let mut seen = Seen::load(&records.seen());
+        seen.prune(chrono::Utc::now().fixed_offset());
+        let mut restored = restored(&layout, &file);
+        restored.seen = seen.clone();
         let model = Model {
             layout,
+            seen,
+            seen_dirty: false,
             file,
             set_aside,
             tabs: restored.tabs.clone(),
@@ -195,6 +210,15 @@ impl Persist {
         if (model.layout.sidebar - width).abs() > 0.5 || model.layout.sidebar_open != open {
             model.layout.sidebar = width;
             model.layout.sidebar_open = open;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers that the reader saw the session as of `at`.
+    pub fn see(&self, key: &SessionKey, at: chrono::DateTime<chrono::FixedOffset>) {
+        let mut model = lock(&self.shared.model);
+        if model.seen.mark(&key.machine, &key.id, at) {
+            model.seen_dirty = true;
             self.touch(model);
         }
     }
@@ -329,7 +353,7 @@ fn writer(shared: &Shared, recorder: &Recorder, records: &Records) {
 /// Builds the bytes of the changed files under the lock and hands them to
 /// the recorder after it.
 fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
-    let (layout, workbench, set_aside) = {
+    let (layout, workbench, set_aside, seen) = {
         let mut model = lock(&shared.model);
         if !model.dirty {
             return;
@@ -346,7 +370,10 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
             }
         };
         let aside = std::mem::take(&mut model.set_aside);
-        (layout, bytes, aside)
+        let seen = std::mem::take(&mut model.seen_dirty)
+            .then(|| serde_json::to_vec(&model.seen).ok())
+            .flatten();
+        (layout, bytes, aside, seen)
     };
     if set_aside {
         let _ = workbench::set_aside(&records.workbench());
@@ -356,6 +383,9 @@ fn write_now(shared: &Shared, recorder: &Recorder, records: &Records) {
     }
     if let Some(bytes) = workbench {
         let _ = recorder.put(&records.workbench(), bytes);
+    }
+    if let Some(bytes) = seen {
+        let _ = recorder.put(&records.seen(), bytes);
     }
 }
 
@@ -484,6 +514,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         tabs,
         active,
         compact: layout.compact,
+        seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,
     }
 }
@@ -499,6 +530,23 @@ mod tests {
 
     fn key(n: usize) -> SessionKey {
         SessionKey::new("alpha", &format!("s{n}"))
+    }
+
+    #[test]
+    fn what_the_reader_saw_is_kept_in_view_seen_json_and_comes_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T09:30:00+01:00").expect("date");
+        {
+            let (persist, restored) = Persist::open(records.clone()).expect("open");
+            assert!(restored.seen.is_empty());
+            persist.see(&key(1), at);
+            persist.flush().expect("flush");
+        }
+        let text = std::fs::read_to_string(records.seen()).expect("the old viewer's file");
+        assert!(text.contains("alpha/s1"), "{text}");
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.seen.last("alpha", "s1"), Some(at));
     }
 
     #[test]

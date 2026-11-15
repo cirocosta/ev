@@ -40,6 +40,11 @@ use crate::wiring::{Inbox, Mail, Wiring};
 /// The clock ages are measured by, in milliseconds since the epoch.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// The least time between two marks of the session on screen as seen.
+const SEEN_EVERY_MS: i64 = 2_000;
+/// How far ahead of the clock a mark as seen reaches.
+const SEEN_AHEAD_MS: i64 = 5_000;
+
 /// How often the ages in the sidebar are looked at.
 const RETIME_EVERY: Duration = Duration::from_secs(30);
 
@@ -186,6 +191,11 @@ pub struct Desk {
     /// A second launch or a reopen asked to bring the window forward and
     /// the host has not been reached yet (see `Desk::reach_host`).
     pub(crate) activate: bool,
+    /// The pointer is over the sidebar or it has the keyboard: the order
+    /// of its rows holds still.
+    pub(crate) sidebar_held: bool,
+    /// The session last marked as seen, and when.
+    pub(crate) seen_at: Option<(SessionKey, i64)>,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
     /// What opens a link: the system's opener, or a test's recorder.
@@ -293,12 +303,21 @@ impl Desk {
             sink: None,
             quit_requested: false,
             activate: false,
+            sidebar_held: false,
+            seen_at: None,
             again: false,
             opener: Box::new(open_url),
             focus_feed: false,
         };
+        desk.apply_seen();
         desk.restore(launch, &open);
         desk
+    }
+
+    /// Gives the sidebar what the records say the reader has seen.
+    fn apply_seen(&mut self) {
+        let index = std::sync::Arc::new(crate::sidebar::SeenIndex::new(&self.restored.seen));
+        self.sidebar.set_seen(index);
     }
 
     /// Restores the tabs, opens what the command line named.
@@ -453,6 +472,7 @@ impl Desk {
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
         self.showcase = Some(firehose);
         self.sidebar = Sidebar::new(&self.cx, self.styles, (self.clock)());
+        self.apply_seen();
         self.texts = Texts::default();
         self.requests = Arc::new(Requests::default());
         (self.requests_seen, self.requests_checked, self.dir_checked) = (0, 0, 0);
@@ -472,7 +492,9 @@ impl Desk {
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
         let generation = self.wiring.directory().generation();
-        if generation != self.sidebar.seen() {
+        // while the pointer is over the sidebar the order holds still: the
+        // frame after it leaves takes the newest directory
+        if generation != self.sidebar.seen() && !self.sidebar_held {
             let next = self.wiring.directory().load();
             self.texts.update(&next);
             self.sidebar.apply(next, generation, self.wiring.hub());
@@ -511,6 +533,7 @@ impl Desk {
                 self.header.update(&tab.key, tab.data.snapshot());
             }
         }
+        self.see_active();
         self.keep_time(ui);
         self.remember(ui);
         self.remember_draft();
@@ -525,6 +548,37 @@ impl Desk {
         };
         // the sidebar button, the padding and the gaps
         (ui.input().size.w - side - 52.0).max(120.0)
+    }
+
+    /// Marks the session on screen as seen, at most every two seconds: its
+    /// row in the sidebar loses a new result. The mark is a few seconds
+    /// ahead of the clock, so what the session does while the reader
+    /// watches is not a new result when it ends.
+    fn see_active(&mut self) {
+        let Some(key) = self
+            .shown_tab()
+            .and_then(|at| self.tabs.get(at))
+            .map(|t| t.key.clone())
+        else {
+            return;
+        };
+        let now = (self.clock)();
+        if self
+            .seen_at
+            .as_ref()
+            .is_some_and(|(seen, at)| *seen == key && now - at < SEEN_EVERY_MS)
+        {
+            return;
+        }
+        self.seen_at = Some((key.clone(), now));
+        let at = now + SEEN_AHEAD_MS;
+        let index = self.sidebar.seen_index().with(&key, at);
+        self.sidebar.set_seen(index);
+        if let (Some(persist), Some(time)) =
+            (&self.persist, chrono::DateTime::from_timestamp_millis(at))
+        {
+            persist.see(&key, time.fixed_offset());
+        }
     }
 
     /// Moves the sidebar's clock when it is due, and asks for the frame
@@ -679,7 +733,8 @@ impl Desk {
 
     fn directory_wants_frame(&mut self) -> bool {
         let generation = self.wiring.directory().generation();
-        if generation == self.sidebar.seen() || generation == self.dir_checked {
+        if generation == self.sidebar.seen() || generation == self.dir_checked || self.sidebar_held
+        {
             return false;
         }
         self.dir_checked = generation;

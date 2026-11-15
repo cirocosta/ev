@@ -62,6 +62,8 @@ impl Desk {
             .size(Sizing::Fixed(self.sidebar_width), Sizing::GROW)
             .fill(surface);
         let mut clicked = None;
+        let mut keys = SideKeys::default();
+        let mut focused = false;
         ui.container(Id::new("side"), &style, |ui| {
             let head = Style::column()
                 .size(Sizing::GROW, Sizing::Fixed(size::SIDEBAR_HEADER))
@@ -76,9 +78,34 @@ impl Desk {
                     false,
                 );
             });
+            // the keyboard moves a cursor over the rows before the surface
+            // takes the arrow keys to scroll
+            let list = ui.scoped(Id::new("sidebar-list"));
+            if self.sidebar.take_focus() {
+                ui.focus(Id::new("sidebar-list"));
+            }
+            keys = sidebar_keys(ui, list);
             let response = self.sidebar.view().declare(ui);
+            // Enter on the focused list is a click the toolkit made, with no
+            // pointer: it opens the row the cursor is on
+            if response.response.clicked() && response.click.is_none() {
+                keys.open = true;
+            }
             clicked = response.click.map(|click| click.hit.index);
+            focused = response.response.focused();
         });
+        // the order of the rows holds still while the pointer is on the
+        // sidebar or it has the keyboard
+        let over = ui
+            .rect(Id::new("side"))
+            .zip(ui.input().pointer)
+            .is_some_and(|(rect, at)| rect.contains(at));
+        if (over || focused) != self.sidebar_held {
+            self.sidebar_held = over || focused;
+            // the frame that lets go takes the directory that came meanwhile
+            self.again = true;
+        }
+        self.sidebar_keys(keys, focused, ui);
         let grip = Style::row()
             .size(Sizing::Fixed(size::GRIP), Sizing::GROW)
             .fill(surface)
@@ -270,6 +297,7 @@ impl Desk {
         if self.sidebar_open {
             self.sidebar.view().paint(cx);
             self.paint_selection(cx);
+            self.paint_cursor(cx);
         }
         if !self.settings_open
             && let Some(tab) = self.tabs.active_tab_mut()
@@ -307,6 +335,35 @@ impl Desk {
         let bar = ev_draw::geom::Rect::new(row.x, row.y + 6.0, 3.0, row.h - 12.0);
         cx.frame().mid(
             Instance::quad(bar, Paint::indexed(ev_ui::slot::ACCENT)).radius(1.5),
+            slot,
+        );
+    }
+
+    /// Marks the row the keyboard is on with a ring, as a transient
+    /// instance over the row's chunk.
+    fn paint_cursor(&mut self, cx: &mut PaintCx) {
+        let Some(at) = self.sidebar.cursor() else {
+            return;
+        };
+        let Some(id) = self.sidebar.row(at).map(|r| ev_ui::surface::Row::id(&r)) else {
+            return;
+        };
+        let Some(list) = self.sidebar.view().rect(cx) else {
+            return;
+        };
+        let Some(row) = self.sidebar.view().surface().row_rect(id) else {
+            return;
+        };
+        let clip = row.intersect(list);
+        if clip.w <= 0.0 || clip.h <= 0.0 {
+            return;
+        }
+        let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
+        let ring = ev_draw::geom::Rect::new(row.x + 4.0, row.y + 1.0, row.w - 8.0, row.h - 2.0);
+        cx.frame().mid(
+            Instance::quad(ring, Paint::Literal(ev_draw::color::Rgba::TRANSPARENT))
+                .radius(6.0)
+                .border(1.5, Paint::indexed(ev_ui::slot::FOCUS)),
             slot,
         );
     }
@@ -384,6 +441,44 @@ fn feed_input(ui: &Ui, feed: Id) -> FeedKeys {
             }
             _ => {}
         }
+    }
+    keys
+}
+
+/// What the reader pressed while the sidebar's list had the keyboard.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SideKeys {
+    /// Up (`-1`) or Down (`1`), the net of the frame's presses.
+    pub(crate) step: isize,
+    /// Enter.
+    pub(crate) open: bool,
+    /// Escape.
+    pub(crate) leave: bool,
+}
+
+/// The keys of the list: Up and Down move, Enter opens, Esc leaves. They
+/// are marked used, so the surface does not scroll by them.
+fn sidebar_keys(ui: &Ui, list: Id) -> SideKeys {
+    use ev_host::{Event, Key, KeyState};
+    let mut keys = SideKeys::default();
+    for e in ui
+        .events()
+        .filter(|e| e.target == Some(list) && !e.consumed())
+    {
+        let Event::Key(k) = &e.event else {
+            continue;
+        };
+        if k.state != KeyState::Down {
+            continue;
+        }
+        match k.key {
+            Key::Up => keys.step -= 1,
+            Key::Down => keys.step += 1,
+            Key::Enter => keys.open = true,
+            Key::Escape => keys.leave = true,
+            _ => continue,
+        }
+        e.consume();
     }
     keys
 }

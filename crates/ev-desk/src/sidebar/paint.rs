@@ -20,7 +20,7 @@ use ev_live::SessionStatus;
 use ev_ui::LINK;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
-use super::model::{SidebarRow, age};
+use super::model::{Mark, SidebarRow, age};
 use crate::text::{ELLIPSIS, ellipsize, first_line, put, run};
 use crate::theme::{Styles, size, slots};
 
@@ -41,6 +41,19 @@ pub fn dot_slot(status: SessionStatus) -> u8 {
         SessionStatus::Question => slots::QUESTION,
         SessionStatus::Closed => slots::FAILED,
     }
+}
+
+/// The word of a row's mark and the palette slot it reads in: what
+/// waits, working, offline in faint ink, a new result in the accent.
+pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
+    Some(match mark {
+        Mark::Approval => ("Approval", slots::WAITING),
+        Mark::Question => ("Question", slots::QUESTION),
+        Mark::Working => ("Working", slots::RUNNING),
+        Mark::Offline => ("Offline", slots::FAINT),
+        Mark::NewResult => ("New result", ev_ui::slot::ACCENT),
+        Mark::Quiet => return None,
+    })
 }
 
 /// The word of a status, the second line's lead.
@@ -78,9 +91,19 @@ impl SidebarPrepare {
         cx.builder.back(dot);
     }
 
-    /// The title, cut to `room`.
+    /// The title, cut to `room`: heavier while the row has a new result,
+    /// faint while its machine is out of reach.
     fn title(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, at: Point, room: f32) {
-        let style = self.styles.title;
+        let style = if row.mark() == Mark::Offline {
+            TextStyle {
+                paint: Paint::indexed(slots::FAINT),
+                ..self.styles.row_title
+            }
+        } else if row.unread {
+            self.styles.title
+        } else {
+            self.styles.row_title
+        };
         let title = if row.summary.title.is_empty() {
             "Untitled"
         } else {
@@ -108,30 +131,47 @@ impl SidebarPrepare {
             Point::new(right - when_w, y),
             None,
         );
-        let word = status_word(row.summary.status);
+        // a session that waits or runs says so; one that is idle says
+        // nothing unless it has a new result, or its machine is gone
+        let mark = row.mark();
+        let (word, color) = mark_word(mark).unwrap_or((
+            if row.summary.status == SessionStatus::Idle {
+                ""
+            } else {
+                status_word(row.summary.status)
+            },
+            dot_slot(row.summary.status),
+        ));
         let word_style = TextStyle {
-            paint: Paint::indexed(dot_slot(row.summary.status)),
+            paint: Paint::indexed(color),
             ..small
         };
-        let word_w = self
-            .shapes
-            .shape(cx.shaper, word, &[run(word, word_style)])
-            .width();
-        put(
-            cx,
-            &self.shapes,
-            (word, &[run(word, word_style)]),
-            Point::new(x, y),
-            None,
-        );
+        let word_w = if word.is_empty() {
+            0.0
+        } else {
+            let width = self
+                .shapes
+                .shape(cx.shaper, word, &[run(word, word_style)])
+                .width();
+            put(
+                cx,
+                &self.shapes,
+                (word, &[run(word, word_style)]),
+                Point::new(x, y),
+                None,
+            );
+            width
+        };
+        // the activity and the machine follow the word, set off by space
+        let lead = if word.is_empty() { "" } else { "  " };
         let mut rest = String::with_capacity(48);
         let activity = first_line(&row.summary.activity);
         if !activity.is_empty() {
-            rest.push_str("  ");
+            rest.push_str(lead);
             rest.push_str(activity);
         }
         if row.multi {
-            rest.push_str(if rest.is_empty() { "  " } else { "  \u{b7}  " });
+            rest.push_str(if rest.is_empty() { lead } else { "  \u{b7}  " });
             rest.push_str(&row.summary.key.machine);
         }
         if rest.is_empty() {
