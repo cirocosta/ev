@@ -107,6 +107,59 @@ impl Next {
     }
 }
 
+/// What the row before a row is, as far as the gap above the row cares:
+/// the old viewer's `row_spacing` reads whether the neighbor is an
+/// activity, and the Markdown gaps read whether it is a list item. The
+/// rows keep part of every gap as their own margins, so the kinds that
+/// differ in what they keep are apart (see `paint::text::lead`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Before {
+    /// The row is the first, or its neighbor keeps margins this rule does
+    /// not know: the gap is whatever the margins make.
+    #[default]
+    Other,
+    /// A block of a user message.
+    User,
+    /// A block of an answer that is not a list item.
+    Block,
+    /// An item of a list in an answer.
+    Item,
+    /// A tool call, a group or one of their results, that keeps nothing
+    /// of the gap below it (it is open, or inside a group).
+    Activity,
+    /// A call or a group that is closed: it keeps the old 24 point gap
+    /// below it in its own margin.
+    Closed,
+}
+
+impl Before {
+    /// What a row is to the row that follows it; `open` says whether the
+    /// row shows what it folds.
+    fn of(row: &LiveRow, open: bool) -> Self {
+        match &*row.body {
+            RowBody::Text(t) if t.role == Role::User => Self::User,
+            RowBody::Text(t) if t.role == Role::Answer => match t.kind {
+                BlockKind::ListItem { .. } => Self::Item,
+                BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::Quote { .. }
+                | BlockKind::Rule
+                | BlockKind::Code { .. } => Self::Block,
+                _ => Self::Other,
+            },
+            RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) => {
+                if row.depth > 1 || open {
+                    Self::Activity
+                } else {
+                    Self::Closed
+                }
+            }
+            RowBody::Output(_) | RowBody::Diff(_) => Self::Activity,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// A row as the surface and its painter see it. The painter reads the
 /// row and these facts about its neighbors, so rows that join (the
 /// blocks of a user's bubble, the chunks of a code block) draw their
@@ -118,7 +171,7 @@ pub struct FeedRow {
     row: LiveRow,
     open: bool,
     default: Fold,
-    prev_user: bool,
+    before: Before,
     next: Next,
     clip: Option<Clip>,
     found: Option<Found>,
@@ -170,7 +223,19 @@ impl FeedRow {
 
     /// The row before this one is a block of a user message.
     pub fn prev_user(&self) -> bool {
-        self.prev_user
+        self.before == Before::User
+    }
+
+    /// What the row before this one is.
+    pub fn before(&self) -> Before {
+        self.before
+    }
+
+    /// The same row after a row of another kind, for painters' tests.
+    #[must_use]
+    pub fn with_before(mut self, before: Before) -> Self {
+        self.before = before;
+        self
     }
 
     /// What follows the row.
@@ -222,7 +287,11 @@ impl FeedRow {
             row,
             open,
             default,
-            prev_user,
+            before: if prev_user {
+                Before::User
+            } else {
+                Before::Other
+            },
             next,
             clip: None,
             found: None,
@@ -346,10 +415,10 @@ impl Row for FeedRow {
         // the data plane raises `rev` whenever a body changes; the fold
         // state, the chunks ahead and the cut are more bits of what the
         // painter draws
-        let rev = self.row.rev.wrapping_mul(32)
+        let rev = self.row.rev.wrapping_mul(128)
             | u32::from(self.open)
-            | (u32::from(self.prev_user) << 1)
-            | ((self.next as u32) << 2);
+            | ((self.before as u32) << 1)
+            | ((self.next as u32) << 4);
         let rev = match &self.call {
             Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
             None => rev,
@@ -594,11 +663,7 @@ impl FeedList {
             .rows
             .range(index.saturating_sub(1)..index.saturating_add(2));
         let first = around.next()?;
-        let (prev, row) = if index == 0 {
-            (None, first)
-        } else {
-            (Some(first), around.next()?)
-        };
+        let row = if index == 0 { first } else { around.next()? };
         let mut next = around.next().map_or(Next::Other, |r| Next::of(&r.body));
         let clip = self.clips.get(row.id.0).copied();
         let mut default = default_fold(row, next, self.compact, clip.as_ref());
@@ -628,7 +693,7 @@ impl FeedList {
         Some(FeedRow {
             open,
             default,
-            prev_user: prev.is_some_and(|p| Next::of(&p.body) == Next::User),
+            before: self.before_at(index, row.depth),
             next,
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
@@ -639,6 +704,48 @@ impl FeedList {
             pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),
             row: row.clone(),
         })
+    }
+
+    /// What the row shown above the row at `index` is to it. That is
+    /// not always the row before it in the list: the surface hides the
+    /// rows under a closed fold, so after a closed call the row above is
+    /// the call, not its result.
+    fn before_at(&self, index: usize, depth: u8) -> Before {
+        let Some(mut at) = index.checked_sub(1) else {
+            return Before::Other;
+        };
+        let mut shown = at;
+        let mut level = self.rows.get(at).map_or(0, |r| r.depth);
+        while level > depth && at > 0 {
+            at -= 1;
+            let Some(up) = self.rows.get(at) else { break };
+            if up.depth >= level {
+                continue;
+            }
+            level = up.depth;
+            let (default, open) = self.fold_of(at);
+            if default != Fold::None && !open {
+                shown = at;
+            }
+        }
+        let (_, open) = self.fold_of(shown);
+        self.rows
+            .get(shown)
+            .map_or(Before::Other, |r| Before::of(r, open))
+    }
+
+    /// The default fold of the row at `at` and whether it is open, as
+    /// `feed_row` finds them for a row that is not cut.
+    fn fold_of(&self, at: usize) -> (Fold, bool) {
+        let Some(row) = self.rows.get(at) else {
+            return (Fold::None, false);
+        };
+        let next = self
+            .rows
+            .get(at + 1)
+            .map_or(Next::Other, |r| Next::of(&r.body));
+        let default = default_fold(row, next, self.compact, self.clips.get(row.id.0));
+        (default, self.folds.is_open(row.id.0, default))
     }
 
     /// The rows a click on the row at `index` changes: the row, and for
