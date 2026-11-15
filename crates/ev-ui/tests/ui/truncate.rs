@@ -308,7 +308,7 @@ fn a_marked_label_is_cut_where_the_plain_one_is() {
             .collect()
     };
     // the cut falls inside a mark and across the end of one
-    for marks in [&[3..9][..], &[0..2, 4..5, 8..10]] {
+    for marks in [&[3..5, 6..9][..], &[0..2, 4..5, 8..10]] {
         let (plain, marked) = (rig(40.0, &[]), rig(40.0, marks));
         assert_eq!(xs(&marked), xs(&plain), "{marks:?}");
         assert_eq!(xs(&marked), run(0.0, 6), "abcde and the ellipsis");
