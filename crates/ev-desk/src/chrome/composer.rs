@@ -825,8 +825,15 @@ pub fn show(
             paint: Paint::indexed(slots::FAINT),
             ..caption
         };
+        // left in the reading column, 12 above and below, on the feed's
+        // ground: no bar
+        let column = Style::column()
+            .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
+            .padding(Edges::xy(0.0, metrics::TOP));
         ui.container(Id::new("composer"), &outer, |ui| {
-            ui.label(Id::new("closed"), CLOSED, &faint, false);
+            ui.container(Id::new("closed-column"), &column, |ui| {
+                ui.label(Id::new("closed"), CLOSED, &faint, false);
+            });
         });
         return out;
     }

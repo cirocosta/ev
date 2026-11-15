@@ -79,6 +79,8 @@ enum Staging {
     Refs,
     /// A running session with inputs that wait to run.
     Waiting,
+    /// A session that was closed.
+    Closed,
 }
 
 impl World {
@@ -121,6 +123,7 @@ impl World {
                 Staging::Controlled => one(crate::staged::running("terminal-1"), idle),
                 Staging::Refs => one(crate::staged::refs(), idle),
                 Staging::Waiting => one(crate::staged::waiting(), idle),
+                Staging::Closed => one(crate::staged::closed(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -227,6 +230,11 @@ const CONTROLLED: World = World {
 /// A turn that runs, with inputs that wait.
 const WAITING: World = World {
     staged: Staging::Waiting,
+    ..MESSAGES
+};
+/// A closed session.
+const CLOSED: World = World {
+    staged: Staging::Closed,
     ..MESSAGES
 };
 /// An answer with marked links.
@@ -434,7 +442,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 55] = [
+const SHOTS: [Shot; 57] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -520,6 +528,8 @@ const SHOTS: [Shot; 55] = [
     shot("53-effort-menu-dark", RUNNING, true, Pose::EffortMenu),
     shot("54-composer-typed-idle-light", MESSAGES, false, Pose::Typed),
     shot("55-composer-typed-idle-dark", MESSAGES, true, Pose::Typed),
+    shot("56-closed-session-light", CLOSED, false, Pose::Plain),
+    shot("57-closed-session-dark", CLOSED, true, Pose::Plain),
 ];
 
 #[derive(Default)]

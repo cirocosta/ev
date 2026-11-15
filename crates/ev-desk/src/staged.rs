@@ -659,6 +659,26 @@ fn running_with(controller: &str, queued: &[(&str, &str, &str)]) -> (Staged, Ses
     (staged.controlled_by(controller), key)
 }
 
+/// A session that finished its turn and was closed.
+pub fn closed() -> (Staged, SessionKey) {
+    let lines = vec![
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
+        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
+        json!({"seq":5,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"The rollback path restores the previous image."}}),
+        json!({"seq":6,"time":"2026-10-18T10:00:09Z","type":"turn.end","turn_end":{"id":"t0","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}),
+        json!({"seq":7,"time":"2026-10-18T10:05:00Z","type":"close"}),
+    ];
+    single(
+        (RUNNING_ID.to_owned(), lines_to_events(lines)),
+        "Check the rollback path",
+        SessionStatus::Idle,
+    )
+}
+
 /// An answer whose links the server marked: a shell run far above it, a
 /// file, a session, and a reference it could not resolve.
 pub fn refs() -> (Staged, SessionKey) {
