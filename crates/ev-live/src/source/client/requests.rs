@@ -34,16 +34,7 @@ pub(super) async fn run(
     session: SessionKey,
     command: Command,
 ) -> Result<(), RequestError> {
-    let known = inner.registry.transport(&session.machine);
-    let transport = if let Some(transport) = known {
-        transport
-    } else {
-        // a machine the first discovery has not named yet.
-        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
-        inner.registry.transport(&session.machine).ok_or_else(|| {
-            RequestError::new(&format!("machine {} is not known", session.machine))
-        })?
-    };
+    let transport = transport_of(&inner, &session.machine).await?;
     let result = send(&transport, &session.id, &command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
@@ -201,17 +192,8 @@ pub(super) async fn models(
     inner: Arc<Inner>,
     machine: Arc<str>,
 ) -> Result<ev_client::Models, RequestError> {
-    let known = inner.registry.transport(&machine);
-    let transport = if let Some(transport) = known {
-        transport
-    } else {
-        let _ = tokio::time::timeout(KNOWN_WITHIN, inner.discover(Duration::from_secs(2))).await;
-        inner
-            .registry
-            .transport(&machine)
-            .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))?
-    };
-    transport
+    transport_of(&inner, &machine)
+        .await?
         .models()
         .await
         .map_err(|error| RequestError::new(&message(&error)))
