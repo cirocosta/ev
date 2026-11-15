@@ -57,6 +57,11 @@ pub const CASES: &[Case] = &[
     Case::new("desk.palette_steady", 1500, palette_steady).zero_alloc(),
     Case::new("desk.palette_keystroke", 2000, palette_keystroke),
     Case::new("desk.terminal_busy", 1000, terminal_busy),
+    // the editor's own budgets (`edit.type`, `edit.scroll`): measured with the
+    // window around it, p95 was 54 us and 35 us (load 21), so the window adds
+    // nothing to promise away
+    Case::new("desk.draft_type_10k", 100, draft_type_10k),
+    Case::new("desk.draft_scroll_10k", 60, draft_scroll_10k).zero_alloc(),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -128,6 +133,8 @@ trait Bench {
     fn frame(&mut self) -> bool;
     /// Asks for a frame without changing anything.
     fn nudge(&mut self);
+    /// Sends one event to the window.
+    fn send(&mut self, event: Event);
     /// Types text into whatever has the keyboard.
     fn text(&mut self, text: &str);
     /// A live resize step, sampled.
@@ -295,6 +302,10 @@ impl<P: Present> Bench for World<P> {
 
     fn nudge(&mut self) {
         self.script.send(self.window, Event::Visibility(true));
+    }
+
+    fn send(&mut self, event: Event) {
+        self.script.send(self.window, event);
     }
 
     fn text(&mut self, text: &str) {
@@ -1016,6 +1027,112 @@ fn palette_keystroke(run: &mut Run) {
             });
             let allocs = ev_gauge::alloc::thread_counts().0 - before;
             sums.add(&bench.stats(), allocs);
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// Lines of the large draft the editor cases open.
+const DRAFT_LINES: usize = 10_000;
+
+fn draft_lines() -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(DRAFT_LINES * 50);
+    for i in 0..DRAFT_LINES {
+        let _ = writeln!(text, "fn f{i}(a: u32) -> u32 {{ a + {i} }} // line {i}");
+    }
+    text
+}
+
+/// A window whose box holds a draft of 10,000 lines and whose draft editor
+/// is open on it, loaded, with the keyboard in it.
+fn draft_world(bench: &mut dyn Bench) {
+    bench.settle(&mut |d| quiet(d));
+    if let Some(feed) = bench.desk().feed() {
+        feed.composer.field.set_text(&draft_lines());
+    }
+    bench.desk().open_draft();
+    bench.settle(&mut |d| {
+        d.keyboard_in_draft()
+            && d.feed()
+                .and_then(|f| f.composer.draft.as_ref())
+                .is_some_and(|x| *x.host.phase() == crate::document::Phase::Ready)
+    });
+}
+
+fn draft_editor(bench: &mut dyn Bench) -> &mut ev_edit::editor::Editor {
+    bench
+        .desk()
+        .feed()
+        .and_then(|f| f.composer.draft.as_mut())
+        .expect("the draft editor is open")
+        .host
+        .editor_mut()
+}
+
+fn key_event(key: ev_host::Key) -> Event {
+    Event::Key(ev_host::KeyEvent::new(ev_host::KeyState::Down, key))
+}
+
+/// `desk.draft_type_10k`: one character typed in the middle of a draft of
+/// 10,000 lines in the draft editor, the frame of the whole window. The
+/// editor alone has `edit.type`; this one adds the feed, the box and the
+/// split. The backspace that keeps the draft the same size runs between
+/// samples.
+fn draft_type_10k(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        draft_world(bench);
+        draft_editor(bench).document_mut().goto_line(5000);
+        bench.send(Event::Key(
+            ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i')).with_text("i"),
+        ));
+        bench.settle(&mut |_| true);
+        for _ in 0..40 {
+            bench.text("x");
+            bench.frame();
+            bench.send(key_event(ev_host::Key::Backspace));
+            bench.frame();
+        }
+        let mut sums = Sums::default();
+        for _ in 0..SAMPLES {
+            bench.text("x");
+            bench.sample(run, &mut sums);
+            bench.send(key_event(ev_host::Key::Backspace));
+            bench.frame();
+        }
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.draft_scroll_10k`: a steady scroll over lines of the draft that
+/// are built, with the window around the editor: no frame allocates.
+fn draft_scroll_10k(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        draft_world(bench);
+        // build the region the samples cross, then come back
+        for _ in 0..SAMPLES + 20 {
+            draft_editor(bench).scroll_by(3.0);
+            bench.nudge();
+            bench.frame();
+        }
+        draft_editor(bench).scroll_by(-3.0 * (SAMPLES + 20) as f32);
+        bench.nudge();
+        bench.settle(&mut |_| true);
+        let mut sums = Sums::default();
+        for _ in 0..SAMPLES {
+            draft_editor(bench).scroll_by(3.0);
+            bench.nudge();
+            bench.sample(run, &mut sums);
         }
         finish(bench, run, &sums);
     });
