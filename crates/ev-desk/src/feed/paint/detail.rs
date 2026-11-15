@@ -291,16 +291,20 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
             style: sign_style,
         });
         if digits > 0 {
-            let cell = |n: u32| {
-                if n == 0 {
-                    " ".repeat(digits)
-                } else {
-                    format!("{n:>digits$}")
-                }
-            };
+            // each number is written padded straight into the retained
+            // text: no temporary string per number
             let (text, runs) = &mut gutter;
             let before = text.len();
-            let _ = write!(text, "{}  {}", cell(line.old), cell(line.new));
+            for (column, n) in [line.old, line.new].into_iter().enumerate() {
+                if column > 0 {
+                    text.push_str("  ");
+                }
+                if n == 0 {
+                    text.extend(std::iter::repeat_n(' ', digits));
+                } else {
+                    let _ = write!(text, "{n:>digits$}");
+                }
+            }
             if index + 1 < count {
                 text.push('\n');
             }
