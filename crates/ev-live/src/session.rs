@@ -369,6 +369,7 @@ pub struct Folder {
     generation: u64,
     /// How long each snapshot waits before it is built; only a test sets
     /// it, to stand for a slow derivation.
+    #[cfg(feature = "probe")]
     slow: Duration,
     /// Scratch for the regions `rows` recorded, and the empty list that
     /// snapshots without any share.
@@ -422,6 +423,7 @@ impl Folder {
             own: Vec::new(),
             removing: Vec::new(),
             generation: 0,
+            #[cfg(feature = "probe")]
             slow: Duration::ZERO,
             changed: Vec::new(),
             no_changes: Arc::from([]),
@@ -826,6 +828,7 @@ impl Folder {
 
     /// Makes every snapshot take at least `by` more, as a slow derivation
     /// would. For tests of what a slow snapshot shows in `lag`.
+    #[cfg(feature = "probe")]
     #[doc(hidden)]
     pub fn slow_snapshots(&mut self, by: Duration) {
         self.slow = by;
@@ -835,6 +838,7 @@ impl Folder {
     /// how long the oldest event in it waited, as the caller measured it:
     /// a publisher builds with zero and sets `lag` and `derive` after.
     pub fn snapshot(&mut self, lag: Duration) -> SessionSnap {
+        #[cfg(feature = "probe")]
         if !self.slow.is_zero() {
             std::thread::sleep(self.slow);
         }
