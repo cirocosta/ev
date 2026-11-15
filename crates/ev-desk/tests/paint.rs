@@ -419,7 +419,8 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
     });
     assert!(bullet.has_text("\u{2022}") && bullet.has_text("one"));
     let (_, nested) = by(&|k| matches!(k, BlockKind::ListItem { level: 1, .. }));
-    assert!(nested.has_text("\u{25E6}"));
+    // the old viewer sets the same bullet at every level
+    assert!(nested.has_text("\u{2022}") && !nested.has_text("\u{25E6}"));
     let (_, ordered) = by(&|k| {
         matches!(
             k,
@@ -456,8 +457,8 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
     assert!(!todo.has_text("\u{2713}"));
     let (_, quote) = by(&|k| matches!(k, BlockKind::Quote { .. }));
     assert!(
-        quote.back.iter().any(|q| (q.rect().w - 3.0).abs() < 0.01),
-        "the bar"
+        quote.back.iter().any(|q| (q.rect().w - 2.0).abs() < 0.01),
+        "the bar, 2 points wide as in the old viewer"
     );
     let (_, header) = by(&|k| matches!(k, BlockKind::TableRow { header: true, .. }));
     let (_, cells) = by(&|k| matches!(k, BlockKind::TableRow { header: false, .. }));
