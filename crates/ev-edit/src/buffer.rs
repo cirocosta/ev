@@ -534,6 +534,15 @@ impl Buffer {
         if at >= self.len() {
             return self.len();
         }
+        // two ASCII bytes always part, except CR LF: the common case
+        // without a cursor, which word motions over long words need
+        if let (Some(a), Some(b)) = (self.rope.get_byte(at), self.rope.get_byte(at + 1))
+            && a < 0x80
+            && b < 0x80
+            && a != b'\r'
+        {
+            return at + 1;
+        }
         let mut cursor = GraphemeCursor::new(at, self.len(), true);
         self.run(&mut cursor, GraphemeCursor::next_boundary)
             .flatten()
@@ -545,7 +554,16 @@ impl Buffer {
         if at == 0 {
             return 0;
         }
-        let mut cursor = GraphemeCursor::new(at.min(self.len()), self.len(), true);
+        let at = at.min(self.len());
+        if at >= 2
+            && let (Some(a), Some(b)) = (self.rope.get_byte(at - 2), self.rope.get_byte(at - 1))
+            && a < 0x80
+            && b < 0x80
+            && a != b'\r'
+        {
+            return at - 1;
+        }
+        let mut cursor = GraphemeCursor::new(at, self.len(), true);
         self.run(&mut cursor, GraphemeCursor::prev_boundary)
             .flatten()
             .unwrap_or(0)
@@ -899,6 +917,27 @@ mod tests {
         assert_eq!(b.floor_boundary(2), 0);
         assert_eq!(b.floor_boundary(9), 4);
         assert!(b.is_boundary(3) && !b.is_boundary(1));
+    }
+
+    #[test]
+    fn the_ascii_fast_path_agrees_with_the_cluster_rules() {
+        use unicode_segmentation::UnicodeSegmentation;
+        for text in [
+            "ab\r\ncd\r\r\n\n",
+            "a\u{301}bc\u{1f1fa}\u{1f1f8}d",
+            "plain ascii",
+        ] {
+            let b = Buffer::new(text);
+            let bounds: Vec<usize> = text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect();
+            for w in bounds.windows(2) {
+                assert_eq!(b.next_boundary(w[0]), w[1], "{text:?} next {}", w[0]);
+                assert_eq!(b.prev_boundary(w[1]), w[0], "{text:?} prev {}", w[1]);
+            }
+        }
     }
 
     #[test]

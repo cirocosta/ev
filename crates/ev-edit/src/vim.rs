@@ -373,7 +373,7 @@ impl Document {
         let mut at = start;
         while at < end {
             match self.buf.char_at(at) {
-                Some(c) if c.is_whitespace() => at += c.len_utf8(),
+                Some(c) if c.is_whitespace() => at = self.buf.next_boundary(at),
                 _ => break,
             }
         }
@@ -492,44 +492,45 @@ impl Document {
         }
     }
 
+    /// The class of the cluster that starts at `at`: its first scalar's, so
+    /// a mark or a joiner never starts a word of its own.
+    fn class_at(&self, at: usize) -> Option<u8> {
+        self.buf.char_at(at).map(char_class)
+    }
+
+    /// The start of the cluster before `at`.
+    fn cluster_before(&self, at: usize) -> Option<usize> {
+        (at > 0).then(|| self.buf.prev_boundary(at))
+    }
+
     /// The start of the next word: past the current run and the space after
-    /// it, line ends included; the end of the text at the last word.
+    /// it, line ends included; the end of the text at the last word. Every
+    /// step is a cluster, so the result is on a boundary.
     fn word_forward_from(&self, from: usize) -> usize {
         let len = self.buf.len();
         let mut at = from;
-        if let Some(c) = self.buf.char_at(at) {
-            let k = char_class(c);
-            if k != 0 {
-                while let Some(c) = self.buf.char_at(at) {
-                    if char_class(c) != k {
-                        break;
-                    }
-                    at += c.len_utf8();
-                }
+        if let Some(k) = self.class_at(at).filter(|k| *k != 0) {
+            while self.class_at(at) == Some(k) {
+                at = self.buf.next_boundary(at);
             }
         }
-        while at < len {
-            match self.buf.char_at(at) {
-                Some(c) if char_class(c) == 0 => at += c.len_utf8(),
-                _ => break,
-            }
+        while at < len && self.class_at(at) == Some(0) {
+            at = self.buf.next_boundary(at);
         }
         at
     }
 
     fn word_back_from(&self, from: usize) -> usize {
         let mut at = from;
-        while let Some((s, c)) = self.buf.prev_char(at) {
-            if char_class(c) == 0 {
-                at = s;
-            } else {
+        while let Some(s) = self.cluster_before(at) {
+            if self.class_at(s) != Some(0) {
                 break;
             }
+            at = s;
         }
-        if let Some((_, c)) = self.buf.prev_char(at) {
-            let k = char_class(c);
-            while let Some((s, c)) = self.buf.prev_char(at) {
-                if char_class(c) != k {
+        if let Some(k) = self.cluster_before(at).and_then(|s| self.class_at(s)) {
+            while let Some(s) = self.cluster_before(at) {
+                if self.class_at(s) != Some(k) {
                     break;
                 }
                 at = s;
@@ -538,30 +539,23 @@ impl Document {
         at
     }
 
-    /// The last character of the current or next word.
+    /// The last cluster of the current or next word.
     fn word_end_from(&self, from: usize, include_current: bool) -> usize {
         let len = self.buf.len();
         let mut at = from;
         if !include_current {
             at = self.buf.next_boundary(at);
         }
-        while at < len {
-            match self.buf.char_at(at) {
-                Some(c) if char_class(c) == 0 => at += c.len_utf8(),
-                _ => break,
-            }
+        while at < len && self.class_at(at) == Some(0) {
+            at = self.buf.next_boundary(at);
         }
-        let Some(c) = self.buf.char_at(at) else {
+        let Some(k) = self.class_at(at) else {
             return self.buf.prev_boundary(len).max(from);
         };
-        let k = char_class(c);
         let mut last = at;
-        while let Some(c) = self.buf.char_at(at) {
-            if char_class(c) != k {
-                break;
-            }
+        while self.class_at(at) == Some(k) {
             last = at;
-            at += c.len_utf8();
+            at = self.buf.next_boundary(at);
         }
         last
     }
@@ -799,11 +793,19 @@ impl Document {
         }
     }
 
-    /// The display columns the character at `at` covers.
+    /// The display columns the cluster at `at` covers.
     fn columns_at(&self, at: usize) -> Range<usize> {
         let col = self.display_col(at);
-        let width = self.buf.char_at(at).map_or(1, |c| char_cols(c, col).max(1));
-        col..col + width
+        let end = self.buf.next_boundary(at);
+        col..self.cluster_end_col(at, end, col).max(col + 1)
+    }
+
+    /// The column after the cluster `at..end` that starts at column `col`.
+    fn cluster_end_col(&self, at: usize, end: usize, col: usize) -> usize {
+        self.buf
+            .slice(at..end)
+            .chars()
+            .fold(col, |c, ch| c + char_cols(ch, c))
     }
 
     fn block_columns(&self, v: &Visual) -> Range<usize> {
@@ -818,15 +820,16 @@ impl Document {
         let mut range = end..end;
         let mut col = 0;
         let mut at = start;
+        // whole clusters: one that touches the columns is all in the block
         while at < end && col < right {
-            let Some(c) = self.buf.char_at(at) else { break };
-            let next = col + char_cols(c, col);
+            let next_at = self.buf.next_boundary(at).min(end);
+            let next = self.cluster_end_col(at, next_at, col);
             if next > left {
                 range.start = range.start.min(at);
-                range.end = at + c.len_utf8();
+                range.end = next_at;
             }
             col = next;
-            at += c.len_utf8();
+            at = next_at;
         }
         range
     }
