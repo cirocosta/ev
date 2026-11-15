@@ -576,3 +576,103 @@ fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
     settle_sent(&mut rig, &bus, 2);
     assert!(matches!(bus.sent()[1], Command::Interrupt { .. }));
 }
+
+/// Queues `n` stops behind whatever the source holds: the first 64 wait
+/// in the session's queue and the rest are refused at once.
+fn flood(rig: &mut Rig, n: usize) {
+    let key = SessionKey::new("alpha", "fixture");
+    for _ in 0..n {
+        rig.desk().hub().request(
+            &key,
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+}
+
+/// Waits, without running a frame, until the hub has settled every
+/// command of the session.
+fn hub_settles(rig: &mut Rig) {
+    let key = SessionKey::new("alpha", "fixture");
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&key) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_send_that_waits_in_the_source_survives_a_flood_of_later_commands() {
+    for accepted in [true, false] {
+        let (mut rig, bus) = Rig::with_bus(&calm_session());
+        bus.hold(true);
+        // the stops stay in the source after the send is released
+        bus.stall_stops(true);
+        if !accepted {
+            bus.refuse("the server is down");
+        }
+        type_and_send(&mut rig, "first");
+        await_sending_label(&mut rig);
+        // 64 more wait behind it and 6 are refused: past the hub's bound
+        flood(&mut rig, 70);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        bus.hold(false);
+        rig.settle("the send is decided", |desk| {
+            desk.feed().is_some_and(|f| !f.composer.sending())
+        });
+        let feed = rig.desk().feed().expect("feed");
+        if accepted {
+            assert!(feed.composer.field.is_empty(), "only the sent text left");
+            assert_eq!(feed.composer.error(), None);
+        } else {
+            assert_eq!(feed.composer.field.text(), "first");
+            assert_eq!(
+                feed.composer.error(),
+                Some("Could not send: the server is down. Your message is back in the box.")
+            );
+        }
+        bus.stall_stops(false);
+        hub_settles(&mut rig);
+        assert!(!rig.desk().feed().expect("feed").composer.sending());
+    }
+}
+
+#[test]
+fn a_send_whose_outcome_the_hub_dropped_unread_comes_back_as_unknown_and_retries_by_id() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    bus.refuse("the server is down");
+    type_and_send(&mut rig, "important");
+    await_sending_label(&mut rig);
+    flood(&mut rig, 64);
+    bus.hold(false);
+    // the send failed and 64 later commands finished before the window
+    // looked, so the hub no longer keeps the send's outcome
+    hub_settles(&mut rig);
+    rig.settle("the send is decided", |desk| {
+        desk.feed().is_some_and(|f| !f.composer.sending())
+    });
+    let feed = rig.desk().feed().expect("feed");
+    let error = feed.composer.error().expect("an error says so");
+    assert!(error.contains("unknown"), "{error}");
+    assert!(
+        !error.contains("sent."),
+        "nothing claims acceptance: {error}"
+    );
+    assert_eq!(feed.composer.field.text(), "important");
+    let Command::Submit { id: first, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(feed.composer.retry_id(), Some(first.as_str()));
+    // unchanged, the retry carries the same input id: the server
+    // records an input id once
+    let before = bus.sent().len();
+    rig.enter(false);
+    rig.settle("the retry arrives", |_| bus.sent().len() > before);
+    let Some(Command::Submit { id, text, .. }) = bus.sent().into_iter().last() else {
+        panic!("a submit");
+    };
+    assert_eq!((id, text.as_str()), (first, "important"));
+}

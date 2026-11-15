@@ -154,6 +154,10 @@ pub fn classify(error: &RequestError) -> Failure {
     }
 }
 
+/// What a send whose outcome the hub dropped unread says.
+const UNKNOWN: &str = "The result of sending your message is unknown. Your message is back in \
+                       the box; sending it again is safe.";
+
 /// The sentence the product shows for a failed send.
 fn failure_text(error: &RequestError) -> String {
     match classify(error) {
@@ -486,6 +490,20 @@ impl Composer {
                     self.sent = None;
                     hub.acknowledge(session, sent.request);
                 }
+                None if requests.evicted(session, sent.request) => {
+                    // the hub dropped the outcome before this read it:
+                    // it may have been accepted or have failed. Nothing
+                    // is assumed: the text goes back in the box and the
+                    // same input id stays for the retry, which the
+                    // server records once when the text is the same
+                    self.error = Some(UNKNOWN.to_owned());
+                    let merged = stack(&sent.text, self.field.text());
+                    if merged != self.field.text() {
+                        self.field.set_text(&merged);
+                    }
+                    self.retry = Some((sent.input, sent.text));
+                    self.sent = None;
+                }
                 Some(Answer::Pending) | None => {}
             }
         }
@@ -500,6 +518,13 @@ impl Composer {
                 Some(Answer::Accepted) => {
                     self.answering = Answering::default();
                     hub.acknowledge(session, request);
+                }
+                None if requests.evicted(session, request) => {
+                    self.error = Some(
+                        "The result of sending your answer is unknown. Answer again.".to_owned(),
+                    );
+                    self.answering.sent = None;
+                    self.answering.replies.clear();
                 }
                 Some(Answer::Pending) | None => {}
             }
