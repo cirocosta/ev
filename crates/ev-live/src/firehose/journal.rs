@@ -374,9 +374,7 @@ impl Journal {
                 self.resolution = Some(Resolution::Reply(answers));
                 self.emit_now(out);
             }
-            Command::Submit { text, id, mode, .. } => {
-                self.submit(id, text, mode, out);
-            }
+            Command::Submit { text, id, mode, .. } => self.submit(id, text, mode, out),
             Command::Configure {
                 provider,
                 model,
@@ -448,6 +446,9 @@ impl Journal {
                 out.push(Signal::Event(Box::new(event)));
             }
             Command::Goal(goal) => self.goal(goal, out)?,
+            plan @ (Command::Planning { .. } | Command::ImplementPlan { .. }) => {
+                self.planning(plan, client, out)?;
+            }
             Command::Claim => {
                 let mut frame = template(json!({"seq": 0, "time": "2026-10-18T12:00:00+02:00",
                     "type": "control", "control": {"client": client}}));
@@ -455,6 +456,40 @@ impl Journal {
                 out.push(Signal::Event(Box::new(frame)));
             }
         }
+        Ok(())
+    }
+
+    /// A switch of Plan mode, as the server records it (refused while a
+    /// turn is open or an input waits), or the handoff of a plan, which
+    /// reads as the input it is.
+    fn planning(
+        &mut self,
+        command: Command,
+        client: &str,
+        out: &mut Vec<Signal>,
+    ) -> Result<(), String> {
+        let enabled = match command {
+            Command::Planning { enabled } => enabled,
+            Command::ImplementPlan { id, .. } => {
+                let text = ev_protocol::IMPLEMENT_PLAN_TEXT.into();
+                self.submit(id, text, SubmitMode::Steer, out);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        if !matches!(self.step, Step::Session | Step::Input | Step::TurnStart)
+            || !self.queued.is_empty()
+        {
+            return Err(
+                "Plan mode requires an idle, open session; stop or finish pending work first"
+                    .into(),
+            );
+        }
+        let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+            "type": "planning", "planning": {"enabled": enabled, "client": client}}));
+        self.seq += 1;
+        self.stamp(&mut event);
+        out.push(Signal::Event(Box::new(event)));
         Ok(())
     }
 

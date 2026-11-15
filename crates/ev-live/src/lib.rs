@@ -11,6 +11,7 @@ pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
+pub mod plan;
 pub mod projects;
 pub mod providers;
 mod query;
@@ -39,6 +40,7 @@ pub use hub::{
     NotificationsWatch, Retired, UPLOADS,
 };
 pub use notifications::{Entry as NotificationEntry, Notifications};
+pub use plan::{PlanDraft, PlanState};
 pub use projects::{Project, Projects};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{

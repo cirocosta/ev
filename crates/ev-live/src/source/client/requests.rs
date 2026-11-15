@@ -36,6 +36,10 @@ pub(super) async fn run(
     command: Command,
 ) -> Result<(), RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
+    let switch = matches!(
+        command,
+        Command::Planning { .. } | Command::ImplementPlan { .. }
+    );
     let result = send(&transport, &session.id, command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
@@ -46,9 +50,28 @@ pub(super) async fn run(
                 controller: "".into(),
             }
         } else {
-            RequestError::new(&message(&error))
+            failure(&error, switch)
         }
     })
+}
+
+/// The typed failure of `error`. For a mode switch or a plan handoff,
+/// everything that can arise after the request left is uncertain, never
+/// a refusal: the connection, a 200 whose body could not be read, and
+/// the answers a proxy gives during a cut, which carry no code of the
+/// server's.
+fn failure(error: &Error, switch: bool) -> RequestError {
+    let text = message(error);
+    let after_send = match error {
+        Error::Io(_) | Error::Decode(_) => true,
+        Error::Refused { code, .. } => code.is_empty(),
+        Error::Invalid(_) => false,
+    };
+    if switch && after_send {
+        RequestError::Uncertain(format!("{text}; it may have been accepted").as_str().into())
+    } else {
+        RequestError::new(&text)
+    }
 }
 
 /// Sends `command`, moving its text and lists into the wire value: the
@@ -122,6 +145,28 @@ async fn send(transport: &Transport, session: &str, command: Command) -> Result<
             .command(session, &goal_command(goal))
             .await
             .map(drop),
+        Command::Planning { enabled } => transport
+            .command(session, &Wire::Planning(command::Planning { enabled }))
+            .await
+            .map(drop),
+        Command::ImplementPlan {
+            id,
+            version,
+            content,
+        } => {
+            let input = Input {
+                id,
+                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                mode: ev_protocol::STEER.into(),
+                implementation: Some(ev_protocol::PlanImplementation {
+                    goal: true,
+                    version,
+                    content: content.to_string(),
+                }),
+                ..Input::default()
+            };
+            transport.submit(session, &input).await
+        }
     }
 }
 

@@ -108,6 +108,23 @@ pub enum Command {
     /// Changes the session's goal; see [`GoalCommand`]. The goal shows in
     /// the snapshot's facts when the server's event arrives.
     Goal(GoalCommand),
+    /// Turns Plan mode on or off without sending input or creating the
+    /// draft (the server's `planning.set`). The server refuses it unless
+    /// the session is idle and open, and while a goal works. The mode
+    /// shows in the snapshot's `facts.planning` when the event arrives.
+    Planning { enabled: bool },
+    /// Accepts the presented plan for implementation as a goal: one
+    /// steer input with the fixed text and the exact `version` and
+    /// `content` of the plan the reader reviewed. The server answers
+    /// `saved plan changed; reload, review and present it again` when the
+    /// file moved on. Like a submit it carries an input `id`, so a repeat
+    /// starts no second run, and it shows as a pending input until the
+    /// server's event arrives or the request fails.
+    ImplementPlan {
+        id: String,
+        version: String,
+        content: Arc<str>,
+    },
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with
     /// [`RequestError::NotController`] is never claimed and sent again
@@ -299,12 +316,24 @@ pub enum RequestError {
     /// is that client's id as the session's snapshot last showed it,
     /// empty when the session had not said.
     NotController { controller: Arc<str> },
+    /// The request left and the failure can only arise after the server
+    /// may have acted (the connection was lost after the send, the
+    /// answer of a 200 could not be read, a proxy answered in the
+    /// server's place). The command may have been accepted: not a
+    /// refusal, and not to be shown as one. Sending a command that
+    /// carries an input id again is safe.
+    Uncertain(Arc<str>),
 }
 
 impl RequestError {
     /// A failure with `message`.
     pub fn new(message: &str) -> Self {
         Self::Failed(message.into())
+    }
+
+    /// Whether the command may have been accepted all the same.
+    pub fn is_uncertain(&self) -> bool {
+        matches!(self, Self::Uncertain(_))
     }
 
     /// Whether another client's control refused the command.
@@ -316,7 +345,7 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Failed(message) => f.write_str(message),
+            Self::Failed(message) | Self::Uncertain(message) => f.write_str(message),
             Self::NotController { controller } if controller.is_empty() => {
                 f.write_str("another client controls this session")
             }
@@ -639,7 +668,9 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
 /// the removal of a discard.
 pub(crate) fn undo(command: &Command) -> Option<Local> {
     match command {
-        Command::Submit { id, .. } => Some(Local::Unsent(id.clone())),
+        Command::Submit { id, .. } | Command::ImplementPlan { id, .. } => {
+            Some(Local::Unsent(id.clone()))
+        }
         Command::Discard { input } => Some(Local::Kept(input.clone())),
         _ => None,
     }
