@@ -874,7 +874,11 @@ impl Desk {
 
     /// What a click on a sidebar row does.
     pub(crate) fn click_row(&mut self, index: usize) {
-        if let Some(key) = self.sidebar.key_at(index) {
+        if let Some((parent, folded)) = self.sidebar.fold_at(index) {
+            // the fold control: the hub rebuilds the branch and publishes it
+            self.hub_rows.expand = Some(self.wiring.directory().generation());
+            self.wiring.hub().fold_children(&parent, folded);
+        } else if let Some(key) = self.sidebar.key_at(index) {
             self.open_session(&key);
         } else if let Some(more) = self.sidebar.more_at(index) {
             // the hub rebuilds the parent's branch and publishes it

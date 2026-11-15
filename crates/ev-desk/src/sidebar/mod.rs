@@ -21,8 +21,8 @@ use ev_live::{DirectorySnap, Hub, MachineStatus, SessionKey};
 use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
-pub use model::{Mark, More, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{MORE_HEIGHT, PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
+pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
+pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
 pub use seen::SeenIndex;
 
 use crate::theme::{Styles, size};
@@ -124,6 +124,17 @@ impl Sidebar {
         self.list.summary(index).map(|s| s.key.clone())
     }
 
+    /// What a click on the row at `index` folds or unfolds, when the
+    /// pointer is on the row's fold control: the session and whether it
+    /// folds. The control is the row's own hit region; any other click
+    /// opens the session.
+    pub fn fold_at(&self, index: usize) -> Option<(SessionKey, bool)> {
+        let hit = self.view.hover()?;
+        (hit.index == index && hit.present && hit.hit == Some(paint::FOLD))
+            .then(|| self.list.fold(index))
+            .flatten()
+    }
+
     /// What the "View more" row at `index` asks, for a click.
     pub fn more_at(&self, index: usize) -> Option<More> {
         self.list.more(index)
@@ -156,8 +167,11 @@ impl Sidebar {
             Arc::from(unreachable)
         };
         // ages move on their own clock (`retime`), not with snapshots
+        let searching = !next.filter.query.trim().is_empty()
+            || next.filter.project != ev_live::ProjectFilter::Any;
         let list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
-            .with_marks(offline, Arc::clone(self.list.seen()));
+            .with_marks(offline, Arc::clone(self.list.seen()))
+            .with_searching(searching);
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
         if !self.changes.is_empty() {
@@ -258,7 +272,8 @@ impl Sidebar {
             .with_marks(
                 Arc::clone(self.list.offline()),
                 Arc::clone(self.list.seen()),
-            );
+            )
+            .with_searching(self.list.searching());
         self.changes.clear();
         self.changes.push(Change {
             old: range.clone(),
