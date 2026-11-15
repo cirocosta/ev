@@ -336,10 +336,15 @@ impl Desk {
                         return;
                     }
                     save_close |= save_and_close_pressed(ui, draft.host.editor().node());
+                    ended = draft.host.show(ui) == Step::Close;
+                    // after the editor took this frame's keys and text: a
+                    // save asked before them would send the text as it was
                     if save_close {
                         draft.host.editor_mut().apply(Control::SaveAndClose);
+                        ended |= draft.host.pump() == Step::Close;
+                        // what it says (Saving..., a refusal) shows next frame
+                        ui.request_frame();
                     }
-                    ended = draft.host.show(ui) == Step::Close;
                 });
             });
         });

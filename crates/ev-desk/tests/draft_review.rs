@@ -224,3 +224,34 @@ fn d5_the_editor_is_not_opened_on_a_closed_session_or_over_the_answer_form() {
     rig.pump();
     assert!(draft_text(&mut rig).is_none(), "the form replaces the box");
 }
+
+#[test]
+fn d3_text_and_cmd_enter_in_one_frame_save_the_text_just_typed() {
+    for commit in [true, false] {
+        let (mut rig, bus) = session();
+        open_with(&mut rig, "");
+        press(&mut rig, 'i');
+        let before = rig.desk().documents_consumed();
+        if commit {
+            // an input method's commit, then the key, before any frame
+            rig.send(Event::Text(
+                ev_host::TextEvent::Commit("abc".into()),
+                ev_host::Time::default(),
+            ));
+        }
+        rig.send(Event::Key(
+            KeyEvent::new(KeyState::Down, Key::Enter)
+                .with_modifiers(Modifiers::META)
+                .with_code(code::RETURN),
+        ));
+        rig.settle("the save is consumed", |d| d.documents_consumed() > before);
+        rig.pump();
+        let want = if commit { "abc" } else { "" };
+        assert_eq!(composer_text(&mut rig), want);
+        assert!(
+            draft_text(&mut rig).is_none(),
+            "the editor closed: no newer edits remain"
+        );
+        drop(bus);
+    }
+}
