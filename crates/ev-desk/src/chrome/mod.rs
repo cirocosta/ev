@@ -16,6 +16,7 @@ pub mod metrics;
 pub mod pending;
 pub mod picker;
 pub mod prompt;
+pub mod rowmenu;
 pub mod search;
 pub mod sections;
 pub mod side;

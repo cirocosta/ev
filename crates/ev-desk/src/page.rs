@@ -166,6 +166,7 @@ impl Desk {
             .size(Sizing::Fixed(self.sidebar_width), Sizing::GROW)
             .fill(surface);
         let mut clicked = None;
+        let mut secondary = None;
         let mut keys = SideKeys::default();
         let mut focused = false;
         let mut acts = std::mem::take(&mut self.toolbar_acts);
@@ -202,6 +203,10 @@ impl Desk {
                     keys.open = true;
                 }
                 clicked = response.click.map(|click| click.hit.index);
+                let over = response.hover.as_ref().filter(|hit| hit.present);
+                secondary = over
+                    .filter(|_| response.response.secondary_clicked())
+                    .map(|hit| hit.index);
                 focused = response.response.focused();
                 archive_footer(ui, &self.styles);
             });
@@ -260,6 +265,7 @@ impl Desk {
         if let Some(index) = clicked {
             self.click_row(index);
         }
+        self.declare_row_menu(ui, secondary);
     }
 
     /// The right panel, beside a session.
