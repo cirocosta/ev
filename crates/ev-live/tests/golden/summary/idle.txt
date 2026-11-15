@@ -1,0 +1,6 @@
+time: model 13000ms, tools 27000ms
+bar: Model 0.100 Tools 0.650 Model 0.125 Tools 0.025 Model 0.100
+tool read_file 1
+tool shell 1
+file /w/a.go read
+read a.go x1 turn 2 lines None seq 15

@@ -1,0 +1,9 @@
+time: model 37050ms, tools 1609ms
+bar: Model 0.167 Tools 0.017 Model 0.250 Tools 0.008 Model 0.450 Tools 0.017 Model 0.092
+tool shell 5
+tool edit_file 3
+tool read_file 2
+file /tmp/ev-df-work/wordcount.go edited
+file /tmp/ev-df-work/wordcount_test.go edited
+read wordcount.go x1 turn 3 lines Some((1, 25)) seq 29
+read wordcount_test.go x1 turn 3 lines Some((1, 23)) seq 31

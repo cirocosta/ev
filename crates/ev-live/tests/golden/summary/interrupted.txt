@@ -1,0 +1,4 @@
+time: model 2628ms, tools 8287ms
+bar: Model 0.242 Tools 0.758
+tool subagent 1
+child xps/52949aae54283f2c12a12ff7b0677a9a failed

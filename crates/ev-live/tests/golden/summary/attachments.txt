@@ -1,0 +1,3 @@
+time: model 4000ms, tools 1000ms
+bar: Model 0.200 Tools 0.200 Model 0.600
+tool browser 1

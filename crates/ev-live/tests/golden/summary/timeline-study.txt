@@ -1,0 +1,11 @@
+time: model 46000ms, tools 27000ms
+bar: Model 0.108 Tools 0.167 Model 0.108 Tools 0.108 Model 0.167 Tools 0.025 Model 0.083 Tools 0.042 Model 0.083 Tools 0.025 Model 0.083
+tool shell 3
+tool edit_file 2
+tool read_file 2
+tool codemode 1
+tool grep_files 1
+file /synthetic/flame-study/src/timeline.rs edited
+file /synthetic/flame-study/src/flame.rs edited
+read src/flame.rs x1 turn 1 lines Some((1, 200)) seq 13
+read src/timeline.rs x1 turn 1 lines Some((1, 180)) seq 6

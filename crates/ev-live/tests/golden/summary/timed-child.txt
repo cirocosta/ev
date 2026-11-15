@@ -1,0 +1,3 @@
+time: model 4164ms, tools 11ms
+bar: Model 1.000
+tool shell 1

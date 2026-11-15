@@ -1,0 +1,5 @@
+time: model 5000ms, tools 4000ms
+bar: Model 0.225 Tools 0.442 Model 0.333
+tool shell 1
+tool subagent 1
+child xps/5d78c9487205 done

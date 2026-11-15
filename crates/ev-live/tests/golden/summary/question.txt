@@ -1,0 +1,3 @@
+time: model 7000ms, tools 6000ms
+bar: Model 0.150 Tools 0.233 Model 0.308 Tools 0.233 Model 0.075
+tool ask 2

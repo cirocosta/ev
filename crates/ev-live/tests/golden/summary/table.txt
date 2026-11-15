@@ -1,0 +1,2 @@
+time: model 2000ms, tools 0ms
+bar: Model 1.000

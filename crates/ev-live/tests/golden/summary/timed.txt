@@ -1,0 +1,5 @@
+time: model 11171ms, tools 6336ms
+bar: Model 0.292 Tools 0.117 Model 0.225 Tools 0.242 Model 0.125
+tool shell 3
+tool subagent 1
+child /3101c761a308c47148089703573fe786 done

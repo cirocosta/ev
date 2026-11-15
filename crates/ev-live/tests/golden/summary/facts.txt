@@ -1,0 +1,9 @@
+time: model 10223ms, tools 22ms
+bar: Model 1.000
+tool read_file 2
+tool edit_file 1
+tool grep_files 1
+tool shell 1
+tool write_file 1
+file /tmp/ev-tf-work/hello.txt written
+read hello.txt x2 turn 1 lines Some((1, 2)) seq 12

@@ -28,7 +28,7 @@ fn float(count: u64) -> f64 {
 
 /// A session that already holds `events` persisted events, and the
 /// generator that made them.
-fn history(events: u64, id: &str) -> (Folder, Journal) {
+pub(super) fn history(events: u64, id: &str) -> (Folder, Journal) {
     let mut journal = Journal::new(7, id, "/work");
     let mut folder = Folder::new(id.into());
     folder.apply(vec![Signal::Connected]);
