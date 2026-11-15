@@ -101,8 +101,10 @@ The UI registers the slots it shows; a publish to one of those sends one
 coalesced wake, and a publish to any other slot wakes nothing. A wake is
 a hint: the UI reads its slots at the start of each frame and again
 after each wake. The UI hands a replaced snapshot to `Hub::retire`, which
-queues it for the runtime to free; once 256 are queued, `retire` frees
-the snapshot on the caller's thread, the one case where the UI pays.
+queues it for the runtime to free. The queue holds `RETIRE_BACKLOG`
+(1,024) snapshots in a list allocated once, so `retire` never
+allocates, waits or frees. Only when the runtime has freed none of
+1,024 waiting snapshots does `retire` free on the caller's thread.
 
 **Watching and following are different jobs.** The viewer *watches*
 every session through the **directory**: one snapshot of the summaries

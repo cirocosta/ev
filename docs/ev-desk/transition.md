@@ -115,6 +115,7 @@ measured, on one Apple M4 Pro under load, with `make view-perf`:
 | A scroll frame of the application | 21 us p50, 25 us p95, 114 us p99 on the UI thread |
 | Frames that take in new data allocate | 36 per frame while an answer streams, 143 at 100,000 events per second |
 | Opening a 300,000-event session misses refreshes | 72 of 357 frames over 8 ms |
+| Retired snapshots are not freed on the UI thread | `live.hub.retire_burst` (run with `--features perf,probe`): 1,024 snapshots of 0.55 MB retired back to back, 42 ns p95 and 3.2 us worst per call, none freed on the UI thread. The old 256-item queue freed 377 of them there, up to 32 ms in one call. The queue is bounded by count (1,024), not bytes: a burst of snapshots that share nothing retained about 550 MB |
 | One hub case is over its budget | `live.directory.apply`: 76 us p95 against 50 us |
 | No recorded baseline | `perf/desk-baseline.json` holds no cases |
 
