@@ -301,5 +301,6 @@ the old viewer's numbers are in the baseline's note.
 ## Related
 
 - [Viewer overview](../ev-view/README.md): the viewer ev-desk replaces.
+- [Parity](parity.md): what must match the old viewer before it goes.
 - [Architecture](../architecture.md): the server side of the events.
 - [Contributing](../../CONTRIBUTING.md): the rules for a change.
