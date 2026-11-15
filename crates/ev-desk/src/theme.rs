@@ -32,8 +32,8 @@ pub mod slots {
     pub const RUNNING: u8 = 19;
     /// An approval waits.
     pub const WAITING: u8 = 20;
-    /// A question waits.
-    pub const QUESTION: u8 = 21;
+    /// A question waits: the accent, as an approval does.
+    pub const QUESTION: u8 = ev_ui::slot::ACCENT;
     /// A failure.
     pub const FAILED: u8 = 22;
     /// An idle session.
@@ -52,9 +52,9 @@ pub mod slots {
     pub const MATCH: u8 = 29;
     /// The search match the reader is on.
     pub const MATCH_CURRENT: u8 = 30;
-    /// The text on the attention blue (the notification count): white in
-    /// both palettes.
-    pub const ON_ATTENTION: u8 = 31;
+    /// The text on the notification count's accent badge: the label of an
+    /// accent fill.
+    pub const ON_ATTENTION: u8 = ON_ACCENT;
     /// The fill behind inline code: [`FILL_1`].
     pub const CODE_TINT: u8 = FILL_1;
     /// The ink of code in a block: the text ink.
@@ -146,7 +146,7 @@ pub mod role {
 }
 
 /// The colors of a palette: `(slot, 0xRRGGBBAA)`.
-fn colors(dark: bool) -> [(u8, u32); 16] {
+fn colors(dark: bool) -> [(u8, u32); 15] {
     use slot::{ACCENT, BACKGROUND, BORDER, FOCUS, HOVER, PRESS, RAISED, SURFACE, TEXT, TEXT_DIM};
     if dark {
         [
@@ -164,7 +164,6 @@ fn colors(dark: bool) -> [(u8, u32); 16] {
             (slots::FILL_1, 0xe8e6_e112),
             (slots::RUNNING, 0x86c7_9aff),
             (slots::WAITING, 0xdca5_5cff),
-            (slots::QUESTION, 0x4c8d_ffff),
             (slots::FAILED, 0xee8f_86ff),
         ]
     } else {
@@ -183,14 +182,13 @@ fn colors(dark: bool) -> [(u8, u32); 16] {
             (slots::FILL_1, 0x2a29_260f),
             (slots::RUNNING, 0x287a_45ff),
             (slots::WAITING, 0x9a62_18ff),
-            (slots::QUESTION, 0x2f6f_dfff),
             (slots::FAILED, 0xb843_3aff),
         ]
     }
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 14] {
+fn more(dark: bool) -> [(u8, u32); 13] {
     if dark {
         [
             (slots::IDLE, 0x7a76_6fff),
@@ -201,7 +199,6 @@ fn more(dark: bool) -> [(u8, u32); 14] {
             (slots::REMOVED, 0xee8f_8617),
             (slots::MATCH, 0xdca5_5c59),
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
-            (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::LINE_STRONG, 0x3d3b_37ff),
             (slots::ADDED_WORD, 0x86c7_9a40),
             (slots::REMOVED_WORD, 0xee8f_8640),
@@ -218,7 +215,6 @@ fn more(dark: bool) -> [(u8, u32); 14] {
             (slots::REMOVED, 0xb843_3a17),
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
-            (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::LINE_STRONG, 0xd6d2_c9ff),
             (slots::ADDED_WORD, 0x287a_4540),
             (slots::REMOVED_WORD, 0xb843_3a40),
@@ -799,6 +795,11 @@ mod tests {
             4.5,
         ));
         out.push((
+            "the bell's count on its accent badge".into(),
+            contrast(at(slots::ON_ATTENTION), at(role::ACCENT)),
+            4.5,
+        ));
+        out.push((
             "on_accent on the amber button".into(),
             contrast(at(role::ON_ACCENT), at(role::ACCENT)),
             4.5,
@@ -845,6 +846,17 @@ mod tests {
                 let f = fill(slot);
                 assert_eq!((f.r, f.g, f.b), (text.r, text.g, text.b), "{slot}");
                 assert!((lo..=hi).contains(&f.a), "{slot} alpha {}", f.a);
+            }
+        }
+    }
+
+    #[test]
+    fn a_waiting_approval_a_question_and_the_bell_share_the_accent() {
+        for dark in [false, true] {
+            let p = palette(dark);
+            let accent = p.get(PaletteIndex(role::ACCENT));
+            for slot in [slots::WAITING, slots::QUESTION] {
+                assert_eq!(p.get(PaletteIndex(slot)), accent, "{slot} dark={dark}");
             }
         }
     }
