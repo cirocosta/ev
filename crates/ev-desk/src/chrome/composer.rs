@@ -470,6 +470,19 @@ impl Composer {
         self.error.as_deref()
     }
 
+    /// Whether closing the tab would lose what the reader did here: a
+    /// draft editor with unsaved text, text in the box, chips, or a send
+    /// on its way (the old viewer's `has_local_work`,
+    /// `144c5067:crates/ev-view/src/session/composing.rs:68`).
+    pub fn has_local_work(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(crate::draft_editor::Draft::blocks)
+            || !self.field.text().trim().is_empty()
+            || !self.attach.is_empty()
+            || self.sending()
+    }
+
     /// A send waits for the hub's word.
     pub fn sending(&self) -> bool {
         self.sent.is_some() || self.form.sent.is_some()

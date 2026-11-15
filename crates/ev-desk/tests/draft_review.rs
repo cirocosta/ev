@@ -1,0 +1,126 @@
+//! Fixes after review of the draft editor: what the reader typed is not
+//! lost to the window's own housekeeping, and the keyboard goes where the
+//! reader expects it.
+
+mod common;
+
+use common::{Bus, Rig, calm, key_of};
+use ev_desk::document::Phase;
+use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+fn session() -> (Rig, Bus) {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    let journal = text.lines().take(10).collect::<Vec<_>>().join("\n");
+    Rig::with_bus(&journal)
+}
+
+fn composer_text(rig: &mut Rig) -> String {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .text()
+        .to_owned()
+}
+
+fn draft_text(rig: &mut Rig) -> Option<String> {
+    let draft = rig.desk().feed()?.composer.draft.as_ref()?;
+    Some(draft.host.editor().text())
+}
+
+fn ready(rig: &mut Rig) {
+    rig.settle("the draft is loaded", |desk| {
+        desk.feed()
+            .and_then(|f| f.composer.draft.as_ref())
+            .is_some_and(|d| *d.host.phase() == Phase::Ready)
+    });
+    rig.pump();
+}
+
+fn open_with(rig: &mut Rig, text: &str) {
+    rig.cmd('l', code::L);
+    rig.type_text(text);
+    rig.key(Key::char('g'), Modifiers::CTRL, code::G);
+    ready(rig);
+}
+
+fn press(rig: &mut Rig, c: char) {
+    let event = KeyEvent::new(KeyState::Down, Key::char(c)).with_text(&c.to_string());
+    rig.send(Event::Key(event));
+    rig.pump();
+}
+
+fn command(rig: &mut Rig, text: &str) {
+    press(rig, ':');
+    for c in text.chars() {
+        press(rig, c);
+    }
+    rig.enter(false);
+}
+
+fn type_in(rig: &mut Rig, typed: &str) {
+    press(rig, 'i');
+    rig.type_text(typed);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+}
+
+#[test]
+fn d1_a_tab_with_an_unsaved_draft_editor_is_not_evicted_by_the_twelve_tab_limit() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..14).map(|n| key_of(&rig, n)).collect();
+    rig.desk().open_session(&keys[0]);
+    rig.pump();
+    open_with(&mut rig, "keep me");
+    type_in(&mut rig, "X");
+    for key in &keys[1..12] {
+        rig.desk().open_session(key);
+    }
+    rig.desk().open_session(&keys[12]);
+    rig.pump();
+    assert_eq!(rig.desk().tabs().len(), 12, "the limit still holds");
+    let at = rig
+        .desk()
+        .tabs()
+        .find(&keys[0])
+        .expect("the dirty tab stayed");
+    let draft = rig
+        .desk()
+        .tabs()
+        .get(at)
+        .unwrap()
+        .data
+        .composer
+        .draft
+        .as_ref();
+    assert_eq!(
+        draft.map(|d| d.host.editor().text()).as_deref(),
+        Some("Xkeep me")
+    );
+}
+
+#[test]
+fn d1_a_tab_with_text_in_the_box_is_not_evicted_either_and_the_limit_gives_way_when_all_hold_work()
+{
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..14).map(|n| key_of(&rig, n)).collect();
+    for key in &keys[..12] {
+        rig.desk().open_session(key);
+        rig.pump();
+        rig.cmd('l', code::L);
+        rig.type_text("unsent");
+    }
+    rig.desk().open_session(&keys[12]);
+    rig.pump();
+    assert_eq!(
+        rig.desk().tabs().len(),
+        13,
+        "nothing was dropped to make room"
+    );
+    assert!(rig.desk().tabs().find(&keys[0]).is_some());
+    let _ = composer_text(&mut rig);
+}

@@ -133,6 +133,19 @@ impl<T> Tabs<T> {
     /// tab's serial) when there is none. A new tab goes at the end; when
     /// the limit is reached the least recently used tab is closed first.
     pub fn open(&mut self, key: &SessionKey, make: impl FnOnce(u64) -> T) -> Opened<T> {
+        self.open_keeping(key, make, |_| false)
+    }
+
+    /// Like [`Tabs::open`], and a tab that `busy` names is never the one
+    /// closed to make room: the old viewer's `trim_tabs` skipped a tab
+    /// with local work. When every candidate is busy the limit gives way
+    /// and nothing is closed.
+    pub fn open_keeping(
+        &mut self,
+        key: &SessionKey,
+        make: impl FnOnce(u64) -> T,
+        busy: impl Fn(&T) -> bool,
+    ) -> Opened<T> {
         if let Some(index) = self.find(key) {
             self.activate(index);
             return Opened {
@@ -142,7 +155,7 @@ impl<T> Tabs<T> {
             };
         }
         let evicted = if self.tabs.len() >= self.limit {
-            self.least_recent().map(|at| self.remove(at))
+            self.least_recent(&busy).map(|at| self.remove(at))
         } else {
             None
         };
@@ -229,14 +242,14 @@ impl<T> Tabs<T> {
     }
 
     /// The tab used longest ago, not counting the active one.
-    fn least_recent(&self) -> Option<usize> {
+    fn least_recent(&self, busy: &impl Fn(&T) -> bool) -> Option<usize> {
         self.tabs
             .iter()
             .enumerate()
-            .filter(|(at, _)| Some(*at) != self.active)
+            .filter(|(at, tab)| Some(*at) != self.active && !busy(&tab.data))
             .min_by_key(|(_, tab)| tab.stamp)
             .map(|(at, _)| at)
-            .or_else(|| (!self.tabs.is_empty()).then_some(0))
+            .or_else(|| (self.tabs.len() == 1 && !busy(&self.tabs[0].data)).then_some(0))
     }
 
     fn remove(&mut self, index: usize) -> Tab<T> {

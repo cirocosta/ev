@@ -62,10 +62,13 @@ impl Desk {
         let restore: Restore = self.restored.session(key);
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
         let (compact, pictures) = (self.compact.on(), &self.pictures);
-        let opened = self.tabs.open(key, |_| {
-            FeedTab::open(hub, cx, styles, pictures, key, &restore, compact)
-        });
-        if let Some(evicted) = opened.evicted {
+        let opened = self.tabs.open_keeping(
+            key,
+            |_| FeedTab::open(hub, cx, styles, pictures, key, &restore, compact),
+            |tab| tab.composer.has_local_work(),
+        );
+        if let Some(mut evicted) = opened.evicted {
+            self.drop_chips(&mut evicted.data);
             evicted.data.release(self.wiring.hub());
         }
     }
