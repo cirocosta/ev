@@ -1257,3 +1257,42 @@ fn the_async_session_calls_fail_with_the_blocking_calls_errors() {
     task.join().unwrap();
     assert_eq!(asynchronous.to_string(), blocking.to_string());
 }
+
+#[test]
+fn the_async_file_calls_ask_for_what_the_blocking_ones_ask_for() {
+    let listing = r#"{"path":"a b/c","entries":[{"name":"x.rs","directory":false,"git_status":"M"},
+        {"name":"d","directory":true}],"truncated":true,"git_deferred":true}"#;
+    let status = r#"{"path":"a b/c","entries":{"x.rs":"M","y":"?"}}"#;
+    let replies = vec![listing.into(), status.into()];
+    let (client, task) = server(replies.clone());
+    let dir = client.files("s/1", "a b/c").unwrap();
+    let git = client.file_status("s/1", "a b/c").unwrap();
+    let blocking = task.join().unwrap();
+
+    let (client, task) = server(replies);
+    let transport = client.transport().unwrap();
+    let (dir_async, git_async) = block_on(async {
+        (
+            transport.files("s/1", "a b/c").await.unwrap(),
+            transport.file_status("s/1", "a b/c").await.unwrap(),
+        )
+    });
+    let asynchronous = task.join().unwrap();
+
+    assert_eq!(asynchronous, blocking);
+    let heads: Vec<_> = asynchronous
+        .iter()
+        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "GET /v1/sessions/s%2F1/files?path=a%20b%2Fc",
+            "GET /v1/sessions/s%2F1/files/status?path=a%20b%2Fc",
+        ]
+    );
+    assert_eq!((&dir_async, &git_async), (&dir, &git));
+    assert!(dir_async.git_deferred && dir_async.truncated);
+    assert_eq!(dir_async.entries[0].git_status, "M");
+    assert_eq!(git_async.entries["y"], "?");
+}

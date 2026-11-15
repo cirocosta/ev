@@ -125,11 +125,7 @@ impl Client {
 
     /// Git status of the names in a directory listed with `git_deferred`.
     pub fn file_status(&self, session: &str, path: &str) -> Result<DirectoryStatus, Error> {
-        self.get_json(&format!(
-            "/v1/sessions/{}/files/status?path={}",
-            escape(session),
-            escape(path)
-        ))
+        self.get_json(&status_path(session, path))
     }
 
     /// Read existing server-accessible text; relative paths use the session cwd.
@@ -163,7 +159,15 @@ fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, 
     Ok(body)
 }
 
-fn files_path(session: &str, path: &str) -> String {
+pub(crate) fn status_path(session: &str, path: &str) -> String {
+    format!(
+        "/v1/sessions/{}/files/status?path={}",
+        escape(session),
+        escape(path)
+    )
+}
+
+pub(crate) fn files_path(session: &str, path: &str) -> String {
     format!(
         "/v1/sessions/{}/files?path={}",
         escape(session),
