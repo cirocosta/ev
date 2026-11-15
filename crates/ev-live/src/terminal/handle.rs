@@ -224,6 +224,12 @@ impl TerminalHandle {
         Ok(())
     }
 
+    /// Whether the task is over: nothing queued will be taken, so a close
+    /// that was queued and not counted by `close_acks` never will be.
+    pub fn is_over(&self) -> bool {
+        self.commands.is_closed()
+    }
+
     /// How many times [`TerminalHandle::close`] was queued. A close is
     /// settled when a snapshot has `close_acks` at least this and
     /// `closing` false.

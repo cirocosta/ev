@@ -236,6 +236,15 @@ impl TermTabs {
         self.list.iter().position(|tab| tab.serial == shown)
     }
 
+    /// How many closes the window asked of the terminals it holds.
+    pub fn closes_asked(&self) -> u64 {
+        self.list
+            .iter()
+            .chain(&self.closing)
+            .map(|t| t.handle.closes_asked())
+            .sum()
+    }
+
     /// Terminals whose close is in flight.
     pub fn closing(&self) -> usize {
         self.closing.len()
@@ -373,7 +382,12 @@ impl TermTabs {
             .map(|tab| tab.serial)
             .collect();
         for serial in ended {
-            let _ = self.close(serial);
+            // the data plane is closing it already (the shell returned a
+            // status, or the reader closed it): asking again could land
+            // after its task's last poll and never be answered
+            if let Some(at) = self.list.iter().position(|tab| tab.serial == serial) {
+                self.retire(at);
+            }
             changed.ids = true;
         }
         let mut at = 0;
@@ -381,8 +395,10 @@ impl TermTabs {
             self.closing[at].take();
             let tab = &self.closing[at];
             // a snapshot from before the task took the close says nothing
+            // (a close queued just as the task ended is never taken: an
+            // over task settles it)
             let settled = !tab.snap.closing
-                && tab.snap.close_acks >= tab.handle.closes_asked()
+                && (tab.snap.close_acks >= tab.handle.closes_asked() || tab.handle.is_over())
                 && matches!(tab.snap.status, Status::Closed | Status::CloseUncertain(_));
             if !settled {
                 at += 1;

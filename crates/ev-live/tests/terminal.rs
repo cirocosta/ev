@@ -252,6 +252,11 @@ fn closing_removes_the_tab_at_once_and_ends_the_shell_in_the_background() {
     wait_for("the close", || rig.source.stats().closes == 1);
     rig.settled();
     assert!(handle.key(KeyName::named("enter"), Mods::NONE).is_err());
+    // a close asked of a task that is over is refused, and the handle
+    // says nothing more will be taken
+    assert!(handle.is_over());
+    assert!(handle.close().is_err());
+    assert_eq!(handle.closes_asked(), 1, "the refused close is not counted");
 }
 
 #[test]

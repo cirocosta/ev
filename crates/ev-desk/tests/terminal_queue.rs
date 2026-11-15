@@ -87,3 +87,25 @@ fn a_close_refused_by_a_full_queue_keeps_the_tab_and_can_be_retried() {
     rig.settle("the close is answered", |desk| desk.terms().closing() == 0);
     assert!(source.stats().closes > closes);
 }
+
+#[test]
+fn a_shell_that_exits_with_a_status_is_not_asked_to_close_again() {
+    let (mut rig, source) = rig();
+    open_terminal(&mut rig);
+    // the server answers slowly: the close the data plane starts for the
+    // exited shell is in flight while the window sees the exit
+    source.hold_closes(true);
+    rig.type_text("exit");
+    rig.enter(false);
+    rig.settle("the tab left the strip", |desk| desk.terms().is_empty());
+    assert_eq!(rig.desk().terms().closing(), 1);
+    assert_eq!(
+        rig.desk().terms().closes_asked(),
+        0,
+        "a second close could land after the task's last poll and wait forever"
+    );
+    source.hold_closes(false);
+    rig.settle("the release was answered", |desk| {
+        desk.terms().closing() == 0
+    });
+}
