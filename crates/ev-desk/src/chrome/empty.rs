@@ -7,12 +7,13 @@
 //!   was asked to open is not there, or after the last tab closed. With no
 //!   session listed at all it says "Start your first session" instead.
 //!
-//! The new-session composer does not exist yet: the box is drawn with its
-//! placeholder, and the buttons are drawn and do nothing.
+//! The Home box takes the first message; sending it asks the server for a
+//! session (`start.rs`). "New directory session" opens the directory page;
+//! "Start without a project" starts a General session at once.
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, scale, size, slots};
@@ -58,8 +59,31 @@ fn sized(base: TextStyle, size: f32, weight_font: Option<ev_draw::text::FontId>)
     }
 }
 
-/// The new-session page, under a bar of `size::BAR` points.
-pub fn home(ui: &mut Ui, styles: &Styles, facts: &Facts) {
+/// What the reader did on the pages.
+// independent things a frame's clicks can say, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Out {
+    /// A message was sent from the Home box.
+    pub submitted: bool,
+    /// Escape in the Home box.
+    pub escaped: bool,
+    /// "New directory session".
+    pub directory: bool,
+    /// "Start without a project".
+    pub general: bool,
+}
+
+/// The new-session page, under a bar of `size::BAR` points. `focus`
+/// puts the keyboard in the box.
+pub fn home(
+    ui: &mut Ui,
+    styles: &Styles,
+    facts: &Facts,
+    message: &mut TextFieldState,
+    focus: &mut bool,
+) -> Out {
+    let mut out = Out::default();
     let t = ui.theme();
     let background = t.background;
     // the old page measures from the window's top, where the bar is
@@ -105,7 +129,7 @@ pub fn home(ui: &mut Ui, styles: &Styles, facts: &Facts) {
                     false,
                 );
             });
-            let message = Style::row()
+            let message_box = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(48.0))
                 .fill(background)
                 // the old box's ring while it has the keyboard: the muted
@@ -124,18 +148,29 @@ pub fn home(ui: &mut Ui, styles: &Styles, facts: &Facts) {
                 Id::new("message"),
                 Role::Group,
                 "New session message",
-                &message,
+                &message_box,
                 |ui| {
-                    let faint = TextStyle {
+                    if std::mem::take(focus) {
+                        ui.focus(Id::new("message-field"));
+                    }
+                    let mut field = TextFieldStyle::from_theme(ui.theme()).single_line();
+                    field.text = styles.body;
+                    field.placeholder = TextStyle {
                         paint: Paint::indexed(slots::FAINT),
                         ..styles.body
                     };
-                    ui.label(
-                        Id::new("placeholder"),
+                    field.padding = Edges::xy(0.0, 0.0);
+                    field.fill = None;
+                    field.border = None;
+                    field.radius = 0.0;
+                    let response = ui.text_field(
+                        Id::new("message-field"),
+                        message,
                         "Send a message. Type @ to add context",
-                        &faint,
-                        false,
+                        &field,
                     );
+                    out.submitted = response.submitted && !message.text().trim().is_empty();
+                    out.escaped = response.escaped;
                 },
             );
             if let Some(machine) = facts.machine {
@@ -144,10 +179,12 @@ pub fn home(ui: &mut Ui, styles: &Styles, facts: &Facts) {
             }
         });
     });
+    out
 }
 
 /// The card: "Ready when you are", or the first-session words.
-pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>) {
+pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>) -> Out {
+    let mut out = Out::default();
     let (title, body) = card_words(facts.any_sessions);
     let t = ui.theme();
     let background = t.background;
@@ -192,14 +229,14 @@ pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>)
             };
             ui.label(Id::new("body"), body, &words, true);
             ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(20.0));
-            actions(ui, styles, marks);
+            actions(ui, styles, marks, &mut out);
         });
     });
+    out
 }
 
-/// "New directory session" and "Start without a project": the pages they
-/// lead to do not exist yet, so both are drawn and inert.
-fn actions(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
+/// "New directory session" and "Start without a project".
+fn actions(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, out: &mut Out) {
     let primary = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(30.0))
         .padding(Edges::xy(14.0, 0.0))
@@ -210,39 +247,43 @@ fn actions(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
         paint: Paint::indexed(ev_ui::slot::BACKGROUND),
         ..sized(styles.body, 13.0, Some(styles.crumb_title.font))
     };
-    ui.group(
-        Id::new("new-directory"),
-        Role::Button,
-        "New directory session",
-        &primary,
-        |ui| ui.label(Id::new("l"), "New directory session", &on_ink, false),
-    );
+    out.directory = ui
+        .clickable(
+            Id::new("new-directory"),
+            Role::Button,
+            "New directory session",
+            &primary,
+            |ui, _| ui.label(Id::new("l"), "New directory session", &on_ink, false),
+        )
+        .clicked();
     let plain = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(30.0))
         .gap(6.0)
         .align(Align::Start, Align::Center);
-    ui.group(
-        Id::new("start-general"),
-        Role::Button,
-        "Start without a project",
-        &plain,
-        |ui| {
-            let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
-            marks.push(Mark {
-                id: ui.scoped(Id::new("plus")),
-                icon: Icon::Plus,
-                size: 12.0,
-                slot: slots::FAINT,
-            });
-            ui.container(Id::new("plus"), &glyph, |_| {});
-            let muted = sized(styles.body, 13.0, None);
-            let muted = TextStyle {
-                paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-                ..muted
-            };
-            ui.label(Id::new("l"), "Start without a project", &muted, false);
-        },
-    );
+    out.general = ui
+        .clickable(
+            Id::new("start-general"),
+            Role::Button,
+            "Start without a project",
+            &plain,
+            |ui, _| {
+                let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
+                marks.push(Mark {
+                    id: ui.scoped(Id::new("plus")),
+                    icon: Icon::Plus,
+                    size: 12.0,
+                    slot: slots::FAINT,
+                });
+                ui.container(Id::new("plus"), &glyph, |_| {});
+                let muted = sized(styles.body, 13.0, None);
+                let muted = TextStyle {
+                    paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
+                    ..muted
+                };
+                ui.label(Id::new("l"), "Start without a project", &muted, false);
+            },
+        )
+        .clicked();
 }
 
 #[cfg(test)]

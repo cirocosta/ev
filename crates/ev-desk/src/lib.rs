@@ -40,6 +40,11 @@ pub mod sessions;
 pub mod shortcuts;
 pub mod showcase;
 pub mod sidebar;
+mod start;
+/// The words of the pages that start a session.
+pub mod start_words {
+    pub use crate::start::BAD_PATH;
+}
 pub mod staged;
 pub mod tabs;
 pub mod text;

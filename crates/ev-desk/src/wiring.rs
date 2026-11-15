@@ -99,6 +99,9 @@ pub enum Mail {
         String,
         Result<Arc<ev_live::DirectoryListing>, String>,
     ),
+    /// The server's answer to a request to start a session: the request's
+    /// id, the session or why not.
+    Created(String, Result<SessionKey, String>),
     /// The git status of the names of a folder.
     Status(
         SessionKey,

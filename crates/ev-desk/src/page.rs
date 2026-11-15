@@ -108,7 +108,7 @@ macro_rules! facts {
             title: $s
                 .tabs
                 .active_tab()
-                .filter(|_| !$s.settings_open)
+                .filter(|_| !($s.settings_open || $s.start.is_some()))
                 .map(|_| $s.header.title()),
         }
     };
@@ -263,7 +263,7 @@ impl Desk {
 
     /// The right panel, beside a session.
     fn inspector_column(&mut self, ui: &mut Ui) {
-        if self.settings_open || self.tabs.active().is_none() {
+        if self.covered() || self.tabs.active().is_none() {
             return;
         }
         self.details_clip = None;
@@ -414,16 +414,27 @@ impl Desk {
                 notice(ui, "Settings is not built yet", "Press Escape to go back.");
                 return;
             }
+            if self.start.is_some() {
+                self.declare_start(ui);
+                return;
+            }
             if self.tabs.active().is_none() {
+                if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
+                    // a window with nothing to open starts on Home
+                    self.open_home();
+                    self.declare_start(ui);
+                    return;
+                }
                 let page = empty::Facts {
                     height: window.h,
                     any_sessions: self.sidebar.snapshot().total > 0,
                     machine: machine.as_deref(),
                 };
-                if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
-                    empty::home(ui, &self.styles, &page);
-                } else {
-                    empty::ready(ui, &self.styles, &page, &mut self.marks);
+                let out = empty::ready(ui, &self.styles, &page, &mut self.marks);
+                if out.directory {
+                    self.open_directory_page();
+                } else if out.general {
+                    self.start_general();
                 }
                 return;
             }
@@ -597,7 +608,7 @@ impl Desk {
             self.paint_cursor(cx);
         }
         self.paint_marks(cx);
-        if !self.settings_open
+        if !self.covered()
             && let Some(tab) = self.tabs.active_tab_mut()
         {
             tab.data.view().paint(cx);
@@ -687,7 +698,7 @@ impl Desk {
     /// Whether a surface on screen has rows waiting for the pool.
     pub(crate) fn surfaces_need_frame(&mut self) -> bool {
         let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
-        let feed = !self.settings_open
+        let feed = !self.covered()
             && self
                 .tabs
                 .active_tab_mut()

@@ -361,7 +361,7 @@ impl Desk {
     /// field of the one that runs.
     pub fn start_search(&mut self) {
         let waker = self.cx.waker.clone();
-        if self.settings_open {
+        if self.covered() {
             return;
         }
         if let Some(tab) = self.tabs.active_tab_mut() {
