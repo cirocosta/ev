@@ -178,8 +178,11 @@ impl Desk {
     // one declaration of the sidebar's bar, header, list and footer
     #[allow(clippy::too_many_lines)]
     fn sidebar_column(&mut self, ui: &mut Ui) {
-        let t = ui.theme();
-        let (surface, border) = (t.surface, t.border);
+        // the rows on a card set their second line in the ink that reads
+        // there
+        let carded = [self.active_row_id(), self.cursor_row_id()];
+        self.sidebar.set_lit(carded);
+        let surface = ui.theme().surface;
         let facts = facts!(self);
         let window = ui.input().size;
         let outer = Style::row()
@@ -237,13 +240,12 @@ impl Desk {
                     .filter(|_| response.response.secondary_clicked())
                     .map(|hit| hit.index);
                 focused = response.response.focused();
-                archive_footer(ui, &self.styles);
+                let under = self.sidebar.view().layout().is_some_and(|l| {
+                    ui.rect(Id::new("sidebar-list"))
+                        .is_some_and(|r| l.content_height - l.scroll > r.h + 0.5)
+                });
+                archive_footer(ui, &self.styles, under);
             });
-            // the edge: one hairline, the sidebar's right border
-            let edge = Style::row()
-                .size(Sizing::Fixed(1.0), Sizing::GROW)
-                .fill(border);
-            ui.container(Id::new("edge"), &edge, |_| {});
         });
         self.marks = marks;
         self.toolbar_acts = acts;
@@ -641,9 +643,9 @@ impl Desk {
         self.paint_card(cx, id, Paint::indexed(slot));
     }
 
-    /// A card of `paint` behind the row `id`, when it is in view: 12 points
-    /// in from the sidebar's edges and the row's own indent, with a
-    /// 6-point corner.
+    /// A card of `paint` behind the row `id`, when it is in view: one
+    /// chrome bleed outside the row's text on both sides, at the row's own
+    /// indent, with the control corner.
     fn paint_card(&mut self, cx: &mut PaintCx, id: u64, paint: Paint) {
         let Some(list) = self.sidebar.view().rect(cx) else {
             return;
@@ -664,8 +666,10 @@ impl Desk {
             row.h,
         );
         let slot = cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0));
-        cx.frame()
-            .mid(Instance::quad(card, paint).radius(6.0), slot);
+        cx.frame().mid(
+            Instance::quad(card, paint).radius(crate::theme::radius::CONTROL),
+            slot,
+        );
     }
 
     /// The depth of the row `id` among the rows in view.
@@ -697,49 +701,52 @@ impl Desk {
 
 /// What the list says besides its rows: a row for each machine that
 /// cannot be listed, with its name and the error, and why no row shows.
+/// Both start on the sidebar's text edge.
 fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sidebar::Sidebar) {
+    use crate::theme::{side, space};
     for (at, (name, why)) in sidebar.lost().iter().enumerate() {
         let row = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(16.0, 8.0))
-            .gap(2.0);
+            .size(Sizing::GROW, Sizing::Fixed(crate::sidebar::ROW))
+            .padding(Edges::xy(side::TEXT, space::S8));
         ui.container(Id::new("lost").with(at as u64), &row, |ui| {
-            ui.label_truncated(Id::new("name"), name, &styles.row_title);
+            ui.label_truncated(Id::new("name"), name, &styles.ui);
             ui.label_truncated(Id::new("why"), why, &styles.row_meta);
         });
     }
     if let Some(words) = sidebar.empty_words() {
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(16.0, 12.0));
+            .padding(Edges::xy(side::TEXT, space::S12));
         ui.container(Id::new("empty-words"), &row, |ui| {
-            ui.label(Id::new("words"), words, &styles.control_muted, false);
+            ui.label(Id::new("words"), words, &styles.label, false);
         });
     }
 }
 
-/// The "Archive" footer: a hairline above a 32-point row of muted text.
+/// The "Archive" footer: a control-tall row in the `label` role, its text
+/// on the sidebar's text edge. A hairline shows above it only while rows
+/// lie under it (`under`), as a scroll edge; at rest the tone is enough.
 /// The archive page does not exist yet, so the row is drawn and inert.
-fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles) {
-    let t = ui.theme();
-    let border = t.border;
+fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) {
+    use crate::theme::{height, radius, role, side, space};
     let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
     ui.container(Id::new("archive-footer"), &outer, |ui| {
-        let line = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(1.0))
-            .fill(border);
+        let mut line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
+        if under {
+            line = line.fill(Paint::indexed(role::LINE));
+        }
         ui.container(Id::new("line"), &line, |_| {});
         let pad = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(40.0))
-            .padding(Edges::xy(12.0, 4.0));
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(side::FILL, space::S4));
         ui.container(Id::new("pad"), &pad, |ui| {
             let row = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(32.0))
-                .padding(Edges::xy(8.0, 0.0))
-                .radius(6.0)
+                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(side::TEXT - side::FILL, 0.0))
+                .radius(radius::CONTROL)
                 .align(Align::Start, Align::Center);
             ui.group(Id::new("archive"), Role::Button, "Archive", &row, |ui| {
-                ui.label(Id::new("l"), "Archive", &styles.control_muted, false);
+                ui.label(Id::new("l"), "Archive", &styles.label, false);
             });
         });
     });

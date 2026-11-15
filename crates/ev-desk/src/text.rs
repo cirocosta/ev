@@ -43,6 +43,18 @@ pub fn put(
     height
 }
 
+/// How far below the top of a line of `line` a line of `other` starts so
+/// that the two share a baseline: mixed sizes in one row align on the
+/// baseline, not on the center. A line's baseline is its top, half the
+/// leading, and the ascent (`ev_draw::text::lines`).
+pub fn baseline_offset(shaper: &dyn Shaper, line: &TextStyle, other: &TextStyle) -> f32 {
+    let base = |style: &TextStyle| {
+        let m = shaper.metrics(style.font);
+        f32::midpoint(style.line_height, style.size * (m.ascent - m.descent))
+    };
+    base(line) - base(other)
+}
+
 /// The first line of `text`: titles and hints are one line.
 pub fn first_line(text: &str) -> &str {
     text.split(['\n', '\r']).next().unwrap_or("")

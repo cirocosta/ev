@@ -405,6 +405,23 @@ pub mod space {
 pub mod bleed {
     /// Reading columns: the feed, Details and pages.
     pub const READING: f32 = 12.0;
+    /// Chrome columns: the sidebar, trees, menus and the strip.
+    pub const CHROME: f32 = 8.0;
+}
+
+/// The sidebar's columns: one text edge, with every fill (a row's card,
+/// a ghost button, the search field) one chrome bleed outside it.
+pub mod side {
+    use super::{bleed, space};
+
+    /// Where the sidebar's text and icons start, and how far its text
+    /// ends from the right edge: the region inset of chrome.
+    pub const TEXT: f32 = space::S16;
+    /// Where its fills start and end: the text edge less the bleed.
+    pub const FILL: f32 = TEXT - bleed::CHROME;
+    /// How far each level of a branch moves a row in: the indent step of
+    /// chrome trees.
+    pub const STEP: f32 = space::S16;
 }
 
 /// Control and row heights, in points.
@@ -444,6 +461,8 @@ pub mod icon {
     pub const SMALL: f32 = 12.0;
     /// Row icons, kind icons and icon buttons beside 13-14 point text.
     pub const ROW: f32 = 16.0;
+    /// A status dot: a conversation's tab, a machine in the status bar.
+    pub const DOT: f32 = 6.0;
 }
 
 /// One of the eight type roles: IBM Plex, weights 400, 500 and 600, whole
@@ -576,15 +595,8 @@ pub mod size {
     pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 11.0);
     /// One tab's width (old `tabs.rs`).
     pub const TAB: f32 = 200.0;
-    /// The status bar's height.
-    pub const STATUS: f32 = 24.0;
     /// The grip on the sidebar's edge.
     pub const GRIP: f32 = 6.0;
-    /// The sidebar's padding beside its rows (old `SIDE_PAD`).
-    pub const SIDE_PAD: f32 = 12.0;
-    /// A session row's least height: 8 of padding and 2 lines of text
-    /// make 53 at the old type sizes.
-    pub const ROW: f32 = 53.0;
     /// The least width the session column keeps before the right panel
     /// gives way. The old window's column at its default size is about
     /// 720 points and keeps all three columns down to 820 points, where
@@ -628,27 +640,37 @@ pub struct Styles {
     /// A sidebar row's title: lighter than [`Styles::title`], which a
     /// session with a new result takes.
     pub row_title: TextStyle,
-    /// The sidebar's title and the crumbs' current title: 14 points.
-    pub side_title: TextStyle,
+    /// The `ui` role (13/18) in the text ink: sidebar titles, buttons,
+    /// menus, fields.
+    pub ui: TextStyle,
+    /// The `ui` role at 500: emphasis.
+    pub ui_medium: TextStyle,
+    /// The `ui` role at 600: a region's heading ("Sessions").
+    pub ui_strong: TextStyle,
+    /// The `label` role (12/16) in the second ink: hints, footers, notes.
+    pub label: TextStyle,
+    /// The `caption` role (11/14) in the faint ink: a sidebar row's second
+    /// line and age, key hints, section labels of menus.
+    pub caption: TextStyle,
     /// A breadcrumb: 14 points, muted.
     pub crumb: TextStyle,
     /// The current title in the toolbar: 14 points, medium.
     pub crumb_title: TextStyle,
     /// A sidebar row's title when it has a new result: medium.
     pub row_title_new: TextStyle,
-    /// A sidebar row's second line and its age: 11 points, faint.
+    /// A sidebar row's second line and its age: the `caption` role.
     pub row_meta: TextStyle,
     /// Controls of the sidebar and the tab strip: 12 points.
     pub control: TextStyle,
     /// Muted controls: 12 points.
     pub control_muted: TextStyle,
-    /// The "Home" button: 14 points, muted.
+    /// The "Home" button: the `ui` role, muted.
     pub nav: TextStyle,
     /// A turn header's title: 12 points, medium, muted.
     pub turn_title: TextStyle,
     /// The change totals: 12 points, monospace.
     pub mono_small: TextStyle,
-    /// The notification count: 9.5 points, semibold.
+    /// The notification count: the `caption` role at 600.
     pub badge: TextStyle,
     /// An answer's text: 13.5 on the old Markdown line.
     pub prose: TextStyle,
@@ -702,16 +724,20 @@ impl Styles {
             title: style(semibold, 13.0, 18.0, slot::TEXT),
             row_title: style(regular, 13.0, scale::line(13.0), slot::TEXT),
             row_title_new: style(medium, 13.0, scale::line(13.0), slot::TEXT),
-            side_title: style(semibold, 14.0, scale::line(14.0), slot::TEXT),
+            ui: Type::UI.style(shaper, slot::TEXT),
+            ui_medium: Type::UI.weight(500).style(shaper, slot::TEXT),
+            ui_strong: Type::UI.weight(600).style(shaper, slot::TEXT),
+            label: Type::LABEL.style(shaper, slot::TEXT_DIM),
+            caption: Type::CAPTION.style(shaper, slots::FAINT),
             crumb: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
             crumb_title: style(medium, 14.0, scale::line(14.0), slot::TEXT),
-            row_meta: style(regular, 11.0, scale::line(11.0), slots::FAINT),
+            row_meta: Type::CAPTION.style(shaper, slots::FAINT),
             control: style(regular, 12.0, scale::line(12.0), slot::TEXT),
             control_muted: style(regular, 12.0, scale::line(12.0), slot::TEXT_DIM),
-            nav: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
+            nav: Type::UI.style(shaper, slot::TEXT_DIM),
             turn_title: style(medium, 12.0, scale::line(12.0), slot::TEXT_DIM),
             mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
-            badge: style(semibold, 9.5, scale::line(9.5), slots::ON_ATTENTION),
+            badge: Type::CAPTION.weight(600).style(shaper, slots::ON_ATTENTION),
             prose: style(regular, PROSE_SIZE, PROSE_LINE, slot::TEXT),
             bubble: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT),
             thought: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT_DIM),

@@ -115,6 +115,7 @@ mod settings_shortcuts;
 mod shortcut_catalog;
 mod sidebar;
 mod sidebar_moved_row;
+mod sidebar_scale;
 mod slash;
 mod slash_chips;
 mod start;

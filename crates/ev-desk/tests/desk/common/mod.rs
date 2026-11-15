@@ -8,6 +8,7 @@ pub mod barrier;
 pub mod listed;
 pub mod plan;
 pub mod rest;
+pub mod side_rows;
 pub mod views;
 
 use std::sync::Arc;

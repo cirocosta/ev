@@ -1,23 +1,28 @@
-//! How a session's row in the sidebar looks, as the old viewer draws it.
-//! Runs on the prepare pool's threads (and on the UI thread within a
-//! budget), so it only reads its row and the shared text machinery.
+//! How a session's row in the sidebar looks. Runs on the prepare pool's
+//! threads (and on the UI thread within a budget), so it only reads its
+//! row and the shared text machinery.
 //!
 //! ```text
-//!   The nightly import job has started t   19h    <- title, age
-//!   Unassigned . local                  Question   <- project . machine, state
+//!   The nightly import job has started t   v 2   19h    <- title, fold, age
+//!   Unassigned . local                       Question   <- project . machine, state
 //! ```
 //!
-//! The row is 53 points tall: 6 of padding, a 21-point line, 2 of gap, an
-//! 18-point line, 6 of padding. The selected row's card and the hovered
-//! row's are drawn over the chunk (see `page`), so selecting a row
-//! prepares nothing again. Children sit one step (14 points) deeper than
-//! their parent, beside one faint guide a level.
+//! The row is 48 points tall ([`height::SESSION_ROW`]): 8 of padding, the
+//! title's 18-point `ui` line, the 14-point `caption` line, 8 of padding.
+//! Its text starts on the sidebar's text edge ([`side::TEXT`]) and ends as
+//! far from the right; the age sits in a column of fixed width at the
+//! right, and a branch's fold control in a fixed column left of it, so
+//! neither floats with the title. The selected row's card and the hovered
+//! row's are drawn over the chunk (see `page`), one chrome bleed outside
+//! the text; a selected row sets its second line in the second ink, which
+//! reads on the card where the faint one does not. Children sit one step
+//! (16 points) deeper than their parent, with no guide: the indent carries
+//! the branch.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use ev_draw::color::{Paint, PaletteIndex};
+use ev_draw::color::Paint;
 use ev_draw::geom::{Point, Rect, Size};
-use ev_draw::instance::Instance;
 use ev_draw::text::{ShapeCache, TextStyle};
 use ev_ui::LINK;
 
@@ -25,55 +30,55 @@ use crate::icons::Icon;
 use ev_ui::surface::{Prepare, PrepareCx, Prepared};
 
 use super::model::{Fold, Mark, SidebarRow, age};
-use crate::text::{clip, put, run};
-use crate::theme::{Styles, scale, size, slots};
+use crate::text::{baseline_offset, clip, put, run};
+use crate::theme::{Styles, Type, height, icon, role, side, space};
 
-/// How far a row's card is in from the sidebar's edges (old `SIDE_PAD`).
-pub const PAD: f32 = size::SIDE_PAD;
-/// How far each level of a branch moves a row in (old `STEP`).
-pub const STEP: f32 = 14.0;
-/// The padding inside the card.
-const INSET: f32 = 8.0;
-/// The space between a line's parts.
-const GAP: f32 = 8.0;
+/// How far a row's card is in from the sidebar's right edge.
+pub const PAD: f32 = side::FILL;
+/// How far each level of a branch moves a row in.
+pub const STEP: f32 = side::STEP;
+/// The padding inside the card, beside the text: the chrome bleed.
+const INSET: f32 = side::TEXT - side::FILL;
+/// The space between a line's parts, and between the title and the
+/// columns at its right.
+const GAP: f32 = space::S8;
 /// The padding above the first line.
-const TOP: f32 = 6.0;
-/// The height of the title's line.
-const TITLE_LINE: f32 = 21.0;
-/// The space between the two lines.
-const LINES: f32 = 2.0;
+const TOP: f32 = space::S8;
+/// The height of the title's line: the `ui` role.
+const TITLE_LINE: f32 = Type::UI.line;
 /// The deepest nesting that still indents.
 const MAX_DEPTH: u8 = 6;
-/// The height of a "View more" row (the old `ROW_HEIGHT`).
-pub const MORE_HEIGHT: f32 = 32.0;
+/// The height of a "View more" row: a list row.
+pub const MORE_HEIGHT: f32 = height::LIST;
+/// A session's row.
+pub const ROW: f32 = height::SESSION_ROW;
 /// The hit id of a row's fold control, apart from the row's own.
 pub const FOLD: u64 = LINK | 1;
 /// The side of the fold control's chevron.
-const CHEVRON: f32 = 11.0;
-/// The padding at each side of the fold control's content.
-const FOLD_PAD: f32 = 4.0;
-/// The space between the title and the fold control (old `ml_2`).
-const FOLD_GAP: f32 = 8.0;
+const CHEVRON: f32 = icon::SMALL;
+/// Between the chevron and the count.
+const FOLD_GAP: f32 = space::S4;
 /// What the row says of the project: the directory carries none yet.
 pub const PROJECT: &str = "Unassigned";
 
 /// How far in the row's card starts, for a row `depth` levels deep.
 pub fn card_left(depth: u8) -> f32 {
-    PAD + STEP * f32::from(depth.min(MAX_DEPTH))
+    side::FILL + STEP * f32::from(depth.min(MAX_DEPTH))
 }
 
-/// The state word of a row's mark and the palette slot it reads in, as
-/// the old viewer says it: an approval in the accent, a question in the
-/// attention blue, a new result in the accent, a failed turn in red, work in the muted ink, an
-/// unreachable machine faint, and nothing for a row at rest.
+/// The state word of a row's mark and the palette slot it reads in: what
+/// waits for the reader (an approval, a question, a new result) in the
+/// accent, a failed turn in the danger ink, work in the second ink
+/// (running has no hue), an unreachable machine faint, and nothing for a
+/// row at rest.
 pub fn mark_word(mark: Mark) -> Option<(&'static str, u8)> {
     Some(match mark {
-        Mark::Approval => ("Approval", ev_ui::slot::ACCENT),
-        Mark::Question => ("Question", slots::QUESTION),
-        Mark::Working => ("Working", ev_ui::slot::TEXT_DIM),
-        Mark::Offline => ("Offline", slots::FAINT),
-        Mark::NewResult => ("New result", ev_ui::slot::ACCENT),
-        Mark::Failed => ("Failed", slots::FAILED),
+        Mark::Approval => ("Approval", role::ACCENT),
+        Mark::Question => ("Question", role::ACCENT),
+        Mark::Working => ("Working", role::TEXT_2),
+        Mark::Offline => ("Offline", role::TEXT_3),
+        Mark::NewResult => ("New result", role::ACCENT),
+        Mark::Failed => ("Failed", role::DANGER),
         Mark::Quiet => return None,
     })
 }
@@ -96,9 +101,32 @@ pub struct SidebarPrepare {
     pub styles: Styles,
     /// Shaped text kept across rows.
     pub shapes: Arc<ShapeCache>,
+    /// The widths of the age's and the fold's columns, measured once.
+    columns: OnceLock<Columns>,
+}
+
+/// The fixed columns at the right of a row's first line, and where the
+/// caption sits so its baseline is the title's.
+#[derive(Copy, Clone)]
+struct Columns {
+    /// The widest age (`now`, `59m`, `12w`).
+    age: f32,
+    /// The fold control: the chevron, its gap and a two-digit count.
+    fold: f32,
+    /// The caption's top below the title's.
+    caption_top: f32,
 }
 
 impl SidebarPrepare {
+    /// A painter with `styles` that keeps shapes in `shapes`.
+    pub fn new(styles: Styles, shapes: Arc<ShapeCache>) -> Self {
+        Self {
+            styles,
+            shapes,
+            columns: OnceLock::new(),
+        }
+    }
+
     fn width_of(&self, cx: &PrepareCx<'_>, text: &str, style: TextStyle) -> f32 {
         self.shapes
             .shape(cx.shaper, text, &[run(text, style)])
@@ -109,65 +137,68 @@ impl SidebarPrepare {
         put(cx, &self.shapes, (text, &[run(text, style)]), at, None);
     }
 
-    /// The first line: the title, cut to what the age leaves, and the age
-    /// at the right edge.
-    /// The "View more (N)" row: faint 12-point text, 8 in from the card.
+    fn columns(&self, cx: &PrepareCx<'_>) -> Columns {
+        *self.columns.get_or_init(|| {
+            let meta = self.styles.row_meta;
+            let age = ["now", "00m", "00w"]
+                .iter()
+                .map(|t| self.width_of(cx, t, meta))
+                .fold(0.0, f32::max);
+            Columns {
+                age: age.ceil(),
+                fold: (CHEVRON + FOLD_GAP + self.width_of(cx, "00", meta)).ceil(),
+                caption_top: baseline_offset(cx.shaper, &self.styles.ui, &meta),
+            }
+        })
+    }
+
+    /// The "View more (N)" row: the `label` role, centered in the row.
     fn more_line(&self, cx: &mut PrepareCx<'_>, more: &super::model::More, x: f32) {
-        let style = TextStyle {
-            size: 12.0,
-            line_height: scale::line(12.0),
-            ..self.styles.row_meta
-        };
-        let top = (MORE_HEIGHT - scale::line(12.0)) / 2.0;
+        let style = self.styles.label;
+        let top = (MORE_HEIGHT - style.line_height) / 2.0;
         self.text(cx, &more.label(), style, Point::new(x, top));
     }
 
+    /// The first line: the title, cut at the fold's column (or the age's),
+    /// the fold control, and the age right-aligned in its column, both on
+    /// the title's baseline.
     fn title_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) {
         let styles = &self.styles;
+        let columns = self.columns(cx);
         let untitled = row.summary.title.is_empty();
         let offline = row.mark() == Mark::Offline;
         let style = if untitled {
             TextStyle {
-                paint: Paint::indexed(slots::FAINT),
-                ..styles.row_title
+                paint: Paint::indexed(role::TEXT_3),
+                ..styles.ui
             }
         } else if row.unread {
-            styles.row_title_new
+            styles.ui_medium
         } else {
-            styles.row_title
+            styles.ui
         };
         let title = if untitled {
             "No input yet"
         } else {
             &row.summary.title
         };
-        let (style, meta) = (dimmed(style, offline), dimmed(styles.row_meta, offline));
+        let (style, meta) = (dimmed(style, offline), dimmed(self.meta(row), offline));
+        let caption_top = TOP + columns.caption_top;
         let mut when = String::with_capacity(4);
         age(row.now_ms, row.summary.updated_ms, &mut when);
         let when_w = self.width_of(cx, &when, meta);
-        // the age's line is centered in the title's
-        let meta_top = TOP + (TITLE_LINE - scale::line(11.0)) / 2.0;
-        self.text(cx, &when, meta, Point::new(right - when_w, meta_top));
-        let mut room = right - when_w - GAP - x;
-        // the toggle keeps its width: the title is what a narrow row loses
-        let count_style = TextStyle {
-            size: 12.0,
-            line_height: scale::line(12.0),
-            ..styles.row_meta
-        };
-        let fold = (row.fold != Fold::None).then(|| {
-            let count = row.descendants.to_string();
-            let width = 2.0 * FOLD_PAD + CHEVRON + 2.0 + self.width_of(cx, &count, count_style);
-            room = (room - width - FOLD_GAP).max(0.0);
-            (count, width)
-        });
-        // the old rows clip a title without an ellipsis
-        let shown = clip(&self.shapes, cx.shaper, title, style, room);
-        self.text(cx, &shown, style, Point::new(x, TOP));
-        if let Some((count, width)) = fold {
-            let left = x + self.width_of(cx, &shown, style) + FOLD_GAP;
-            cx.builder
-                .hit(Rect::new(left, TOP, width, TITLE_LINE), FOLD);
+        self.text(cx, &when, meta, Point::new(right - when_w, caption_top));
+        let age_left = right - columns.age;
+        let mut room = age_left - GAP - x;
+        if row.fold != Fold::None {
+            let left = age_left - GAP - columns.fold;
+            room = (left - GAP - x).max(0.0);
+            // the control's hit area covers the row's height and a bleed
+            // beside it
+            cx.builder.hit(
+                Rect::new(left - INSET, 0.0, columns.fold + 2.0 * INSET, ROW),
+                FOLD,
+            );
             let chevron = if row.fold == Fold::Folded {
                 Icon::ChevronRight
             } else {
@@ -176,24 +207,42 @@ impl SidebarPrepare {
             crate::icons::put(
                 (&mut *cx.builder, cx.atlas, cx.scale),
                 chevron,
-                Point::new(left + FOLD_PAD, TOP + (TITLE_LINE - CHEVRON) / 2.0),
+                Point::new(left, TOP + (TITLE_LINE - CHEVRON) / 2.0),
                 CHEVRON,
-                slots::FAINT,
+                role::TEXT_3,
             );
-            let at = Point::new(
-                left + FOLD_PAD + CHEVRON + 2.0,
-                TOP + (TITLE_LINE - scale::line(12.0)) / 2.0,
+            let count = row.descendants.to_string();
+            self.text(
+                cx,
+                &count,
+                meta,
+                Point::new(left + CHEVRON + FOLD_GAP, caption_top),
             );
-            self.text(cx, &count, count_style, at);
+        }
+        // the old rows clip a title without an ellipsis
+        let shown = clip(&self.shapes, cx.shaper, title, style, room);
+        self.text(cx, &shown, style, Point::new(x, TOP));
+    }
+
+    /// The second line's ink: the faint one, and the second one on a row
+    /// that sits on a card.
+    fn meta(&self, row: &SidebarRow) -> TextStyle {
+        if row.lit {
+            TextStyle {
+                paint: Paint::indexed(role::TEXT_2),
+                ..self.styles.row_meta
+            }
+        } else {
+            self.styles.row_meta
         }
     }
 
     /// The second line: the project and the machine, and the state word
     /// at the right edge.
     fn detail_line(&self, cx: &mut PrepareCx<'_>, row: &SidebarRow, x: f32, right: f32) {
-        let y = TOP + TITLE_LINE + LINES;
+        let y = TOP + TITLE_LINE;
         let offline = row.mark() == Mark::Offline;
-        let meta = dimmed(self.styles.row_meta, offline);
+        let meta = dimmed(self.meta(row), offline);
         let word_w = mark_word(row.mark()).map_or(0.0, |(text, ink)| {
             let style = dimmed(
                 TextStyle {
@@ -220,18 +269,13 @@ impl Prepare for SidebarPrepare {
     type Row = SidebarRow;
 
     fn estimate(&self, row: &SidebarRow, _: f32) -> f32 {
-        if row.more.is_some() {
-            MORE_HEIGHT
-        } else {
-            size::ROW
-        }
+        if row.more.is_some() { MORE_HEIGHT } else { ROW }
     }
 
     fn prepare(&self, row: &SidebarRow, cx: &mut PrepareCx<'_>) -> Prepared {
         let depth = row.depth.min(MAX_DEPTH);
-        let left = card_left(depth);
-        let x = left + INSET;
-        let right = (cx.width - PAD - INSET).max(x + 20.0);
+        let x = card_left(depth) + INSET;
+        let right = (cx.width - PAD - INSET).max(x);
         if let Some(more) = &row.more {
             cx.builder
                 .hit(Rect::new(0.0, 0.0, cx.width, MORE_HEIGHT), LINK);
@@ -245,24 +289,10 @@ impl Prepare for SidebarPrepare {
             };
         }
         // a hit region over the whole row gives the pointing hand
-        cx.builder
-            .hit(Rect::new(0.0, 0.0, cx.width, size::ROW), LINK);
-        // one faint guide a level, beside the branch's rows
-        let guide = Paint::Indexed {
-            index: PaletteIndex(slots::FAINT),
-            alpha: 89,
-        };
-        for level in 0..depth {
-            let at = PAD + (f32::from(level) + 0.5) * STEP;
-            cx.builder
-                .back(Instance::quad(Rect::new(at, 0.0, 1.0, size::ROW), guide));
-        }
+        cx.builder.hit(Rect::new(0.0, 0.0, cx.width, ROW), LINK);
         self.title_line(cx, row, x, right);
         self.detail_line(cx, row, x, right);
-        let chunk = cx.builder.finish(Size::new(cx.width, size::ROW), cx.arena);
-        Prepared {
-            height: size::ROW,
-            chunk,
-        }
+        let chunk = cx.builder.finish(Size::new(cx.width, ROW), cx.arena);
+        Prepared { height: ROW, chunk }
     }
 }

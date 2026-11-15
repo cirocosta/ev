@@ -1,14 +1,13 @@
-//! The small controls the toolbar, the sidebar and the tab strip share:
-//! a quiet icon button as the old viewer draws it (29 by 21 points, an
-//! icon of 13, a 6-point corner, a fill while it is on), and a text button
-//! of the same look.
+//! The controls the window shares: a quiet icon button ([`IconButton`],
+//! a fill while it is on), a text button of the same look, and the
+//! button component every action is drawn with ([`button`]).
 
 use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, Type, height, icon, radius, role, slots, space};
+use crate::theme::{Styles, Type, bleed, height, icon, radius, role, slots, space};
 
 /// How an icon button looks.
 #[derive(Copy, Clone, Debug)]
@@ -27,11 +26,22 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    /// The old panel toggle: 29 by 21, a 13-point icon.
-    pub const PANEL: IconButton = IconButton {
-        size: (29.0, 21.0),
-        icon: 13.0,
-        radius: 6.0,
+    /// The icon button of the design system: [`height::CONTROL`] square,
+    /// an icon of [`icon::ROW`], [`radius::CONTROL`] corners.
+    pub const CONTROL: IconButton = IconButton {
+        size: (height::CONTROL, height::CONTROL),
+        icon: icon::ROW,
+        radius: radius::CONTROL,
+        on: false,
+        enabled: true,
+    };
+
+    /// The inline button of a field or a chip (clear, remove):
+    /// [`height::INLINE`] square, an icon of [`icon::SMALL`].
+    pub const INLINE: IconButton = IconButton {
+        size: (height::INLINE, height::INLINE),
+        icon: icon::SMALL,
+        radius: radius::CONTROL,
         on: false,
         enabled: true,
     };
@@ -233,6 +243,8 @@ pub fn look(kind: Kind, state: State) -> Look {
 
 /// A button: its kind, its words, and an icon.
 #[derive(Copy, Clone, Debug)]
+// independent options of how one button looks, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub struct Button<'a> {
     /// What it is for.
     pub kind: Kind,
@@ -252,6 +264,17 @@ pub struct Button<'a> {
     /// margin, so the box cannot bleed past the edge; a hover fill hugs the
     /// label on that side.
     pub flush: bool,
+    /// The padding beside the label: [`space::S12`] in reading columns,
+    /// the chrome bleed ([`bleed::CHROME`]) in the sidebar and menus.
+    pub pad: f32,
+    /// What it opens is open (a menu button's menu): a ghost shows the
+    /// fill of its pressed state.
+    pub on: bool,
+    /// A menu button: a 12-point chevron after the label.
+    pub chevron: bool,
+    /// The label may be cut with an ellipsis when the row is short of
+    /// room, instead of pushing out of it.
+    pub truncate: bool,
 }
 
 impl<'a> Button<'a> {
@@ -265,6 +288,44 @@ impl<'a> Button<'a> {
             enabled: true,
             name: None,
             flush: false,
+            pad: space::S12,
+            on: false,
+            chevron: false,
+            truncate: false,
+        }
+    }
+
+    /// The same with the chrome's padding: its fill hangs one chrome
+    /// bleed beside the label.
+    #[must_use]
+    pub fn chrome(self) -> Self {
+        Self {
+            pad: bleed::CHROME,
+            ..self
+        }
+    }
+
+    /// The same, with what it opens open or not.
+    #[must_use]
+    pub fn on(self, on: bool) -> Self {
+        Self { on, ..self }
+    }
+
+    /// The same as a menu button: a chevron after the label.
+    #[must_use]
+    pub fn menu(self) -> Self {
+        Self {
+            chevron: true,
+            ..self
+        }
+    }
+
+    /// The same, its label cut to the room it gets.
+    #[must_use]
+    pub fn truncate(self) -> Self {
+        Self {
+            truncate: true,
+            ..self
         }
     }
 
@@ -382,17 +443,28 @@ pub fn button_styled(
     } else {
         State::Rest
     };
+    // an open menu's button looks pressed while the pointer is elsewhere
+    let state = if spec.on && matches!(state, State::Rest | State::Hover) {
+        State::Pressed
+    } else {
+        state
+    };
     let look = look(spec.kind, state);
     let name = spec.name.unwrap_or(spec.label);
     let mut style = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
         .padding(Edges {
-            left: if spec.flush { 0.0 } else { space::S12 },
-            right: space::S12,
+            left: if spec.flush { 0.0 } else { spec.pad },
+            right: spec.pad,
             top: 0.0,
             bottom: 0.0,
         })
-        .gap(space::S8)
+        // a 16-point icon takes 8 to the label; a lone chevron of 12, 4
+        .gap(if spec.icon.is_some() {
+            space::S8
+        } else {
+            space::S4
+        })
         .radius(radius::CONTROL)
         .align(Align::Center, Align::Center);
     if let Some(fill) = look.fill {
@@ -419,9 +491,23 @@ pub fn button_styled(
         if !spec.icon_after {
             mark(ui);
         }
-        ui.label(Id::new("l"), spec.label, &text, false);
+        if spec.truncate {
+            ui.label_truncated(Id::new("l"), spec.label, &text);
+        } else {
+            ui.label(Id::new("l"), spec.label, &text, false);
+        }
         if spec.icon_after {
             mark(ui);
+        }
+        if let (true, Some(marks)) = (spec.chevron, marks.as_deref_mut()) {
+            marks.push(Mark {
+                id: ui.scoped(Id::new("chevron")),
+                icon: Icon::ChevronDown,
+                size: icon::SMALL,
+                slot: chevron_ink(state),
+            });
+            let chevron = Style::row().size(Sizing::Fixed(icon::SMALL), Sizing::Fixed(icon::SMALL));
+            ui.container(Id::new("chevron"), &chevron, |_| {});
         }
     };
     if spec.enabled && shown.is_none() {
@@ -430,6 +516,16 @@ pub fn button_styled(
     } else {
         ui.group(id, Role::None, name, &style, |ui| body(ui));
         false
+    }
+}
+
+/// A menu button's chevron: the second ink, the faint one when the
+/// button does nothing.
+fn chevron_ink(state: State) -> u8 {
+    if state == State::Disabled {
+        role::TEXT_3
+    } else {
+        role::TEXT_2
     }
 }
 

@@ -169,7 +169,8 @@ fn the_fold_control_hides_the_children_and_the_parent_carries_their_mark() {
 #[test]
 fn a_click_beside_the_control_opens_the_session() {
     let (mut rig, _later) = rig();
-    rig.click(30.0, 190.0); // the row's second line
+    let y = common::side_rows::row_line_y(&rig, 0, 1);
+    rig.click(30.0, y); // the row's second line
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     assert_eq!(&*rig.desk().active_key().expect("a tab").id, "p");
 }

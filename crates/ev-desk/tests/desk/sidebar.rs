@@ -530,7 +530,8 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     });
     let (mut rig, _later) = rig(vec![listing("alpha", vec![with_cwd, finished])]);
     // the first row ("mine", newer) has a new result
-    right_click(&mut rig, 120.0, 190.0);
+    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    right_click(&mut rig, 120.0, y);
     for label in [
         "Open",
         "Copy Session ID",
@@ -548,26 +549,31 @@ fn a_right_click_opens_the_rows_menu_with_copy_and_read_items() {
     );
     // marking it read clears the mark
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
-    right_click(&mut rig, 120.0, 190.0);
+    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    right_click(&mut rig, 120.0, y);
     rig.click_label("Mark as Read");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::Quiet);
     // and as unread brings it back
-    right_click(&mut rig, 120.0, 190.0);
+    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    right_click(&mut rig, 120.0, y);
     assert!(rig.center_of("Mark as Read").is_none());
     rig.click_label("Mark as Unread");
     assert_eq!(mark_of(&mut rig, "mine"), Mark::NewResult);
     // a session with no directory dims that item; Open opens the session
-    right_click(&mut rig, 120.0, 245.0);
+    let y = common::side_rows::row_line_y(&rig, 1, 0);
+    right_click(&mut rig, 120.0, y);
     rig.click_label("Copy Session ID");
     assert_eq!(rig.script.host().clipboard.as_deref(), Some("old"));
-    right_click(&mut rig, 120.0, 245.0);
+    let y = common::side_rows::row_line_y(&rig, 1, 0);
+    right_click(&mut rig, 120.0, y);
     rig.click_label("Open");
     assert_eq!(
         rig.desk().active_key(),
         Some(&SessionKey::new("alpha", "old"))
     );
     // Escape closes a menu without a pick
-    right_click(&mut rig, 120.0, 190.0);
+    let y = common::side_rows::row_line_y(&rig, 0, 0);
+    right_click(&mut rig, 120.0, y);
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(rig.center_of("Open").is_none());
 }

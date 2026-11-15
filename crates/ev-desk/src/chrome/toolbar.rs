@@ -16,9 +16,9 @@
 use ev_draw::color::Paint;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::controls::{IconButton, icon_button, text_button};
+use super::controls::{IconButton, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, height, size, slots};
+use crate::theme::{Styles, Type, bleed, height, radius, role, side, size, space};
 
 /// What the reader did in the toolbar.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -63,75 +63,56 @@ pub fn inline_navigation(sidebar_width: f32) -> bool {
     sidebar_width >= size::INLINE_NAVIGATION
 }
 
-fn arrow(
+/// Back, forward and Home: two icon buttons and a text one, each a
+/// control tall, 4 apart.
+fn navigation(
     ui: &mut Ui,
     styles: &Styles,
-    id: Id,
-    (label, glyph): (&str, &str),
-    enabled: bool,
-) -> bool {
-    let ink = if enabled {
-        ev_ui::slot::TEXT_DIM
-    } else {
-        slots::FAINT
-    };
-    let text = ev_draw::text::TextStyle {
-        paint: Paint::indexed(ink),
-        size: 16.0,
-        line_height: crate::theme::scale::line(16.0),
-        ..styles.nav
-    };
-    let style = Style::row()
-        .size(Sizing::Fixed(28.0), Sizing::Fixed(28.0))
-        .radius(6.0)
-        .align(Align::Center, Align::Center);
-    let draw = |ui: &mut Ui| ui.label(Id::new("l"), glyph, &text, false);
-    if enabled {
-        ui.clickable(id, Role::Button, label, &style, |ui, _| draw(ui))
-            .clicked()
-    } else {
-        ui.group(id, Role::Button, label, &style, draw);
-        false
-    }
-}
-
-/// Back, forward and Home.
-fn navigation(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Vec<Act>) {
-    let row = Style::row().gap(4.0).align(Align::Start, Align::Center);
+    facts: &Facts,
+    marks: &mut Vec<Mark>,
+    out: &mut Vec<Act>,
+) {
+    let row = Style::row()
+        .gap(space::S4)
+        .align(Align::Start, Align::Center);
     ui.container(Id::new("navigation"), &row, |ui| {
-        if arrow(
+        let back = IconButton::CONTROL.enabled(facts.can_back);
+        if icon_button(
             ui,
-            styles,
+            marks,
             Id::new("back"),
-            ("Back (Cmd-[)", "\u{2190}"),
-            facts.can_back,
+            "Back (Cmd-[)",
+            Icon::ArrowLeft,
+            back,
         ) {
             out.push(Act::Back);
         }
-        if arrow(
+        let forward = IconButton::CONTROL.enabled(facts.can_forward);
+        if icon_button(
             ui,
-            styles,
+            marks,
             Id::new("forward"),
-            ("Forward (Cmd-])", "\u{2192}"),
-            facts.can_forward,
+            "Forward (Cmd-])",
+            Icon::ArrowRight,
+            forward,
         ) {
             out.push(Act::Forward);
         }
-        // the new-session page does not exist yet: Home is drawn, inert
-        text_button(
-            ui,
-            Id::new("home"),
-            "Home",
-            &styles.nav,
-            Edges::xy(8.0, 4.0),
-            false,
-        );
+        // the new-session page is not reached from here yet: Home is
+        // drawn, inert, in the second ink
+        let home = Style::row()
+            .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+            .padding(Edges::xy(bleed::CHROME, 0.0))
+            .radius(radius::CONTROL)
+            .align(Align::Center, Align::Center);
+        ui.group(Id::new("home"), Role::Button, "Home", &home, |ui| {
+            ui.label(Id::new("l"), "Home", &styles.nav, false);
+        });
     });
 }
 
-/// The notification bell: 28 points square, an icon of 15, a small blue
-/// count at its corner when something is unread, and the panel under it
-/// while it is open.
+/// The notification bell: an icon button, an accent count at its corner
+/// when something is unread, and the panel under it while it is open.
 fn bell(
     ui: &mut Ui,
     styles: &Styles,
@@ -141,30 +122,26 @@ fn bell(
     out: &mut Vec<Act>,
     panel: &mut crate::inbox::Out,
 ) {
-    let look = IconButton {
-        size: (28.0, 28.0),
-        icon: 15.0,
-        radius: 7.0,
-        on: facts.inbox.is_some(),
-        enabled: true,
-    };
+    let look = IconButton::CONTROL.on(facts.inbox.is_some());
     let id = Id::new("bell");
     panel.bell = Some(ui.scoped(id));
     if icon_button(ui, marks, id, "Notification center", Icon::Bell, look) {
         out.push(Act::ToggleInbox);
     }
     if !facts.badge.is_empty() {
+        // a pill a caption line tall over the bell's top right corner
+        let tall = Type::CAPTION.line;
         let pill = Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(13.0))
-            .padding(Edges::xy(3.5, 0.0))
-            .fill(Paint::indexed(slots::QUESTION))
-            .radius(6.5)
+            .size(Sizing::fit(tall, f32::INFINITY), Sizing::Fixed(tall))
+            .padding(Edges::xy(space::S4, 0.0))
+            .fill(Paint::indexed(role::ACCENT))
+            .radius(tall / 2.0)
             .align(Align::Center, Align::Center);
         let at = Anchor::Inside {
             id,
             x: Align::End,
             y: Align::Start,
-            offset: ev_draw::geom::Point::new(-1.0, 2.0),
+            offset: ev_draw::geom::Point::new(0.0, 0.0),
         };
         ui.floating(Id::new("bell-count"), at, &pill, |ui| {
             ui.label(Id::new("l"), facts.badge, &styles.badge, false);
@@ -191,15 +168,16 @@ pub fn sidebar_bar(
         .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
         .padding(Edges {
             left: if inline { LIGHTS } else { 0.0 },
-            // 10 from the sidebar's edge, which has a hairline of its own
-            right: 9.0,
+            // the bell's box ends where the rows' cards do
+            right: side::FILL,
             top: 0.0,
             bottom: 0.0,
         })
+        .gap(space::S4)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("side-bar"), &bar, |ui| {
         if inline {
-            navigation(ui, styles, facts, out);
+            navigation(ui, styles, facts, marks, out);
         }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if icon_button(
@@ -208,20 +186,20 @@ pub fn sidebar_bar(
             Id::new("sidebar-toggle"),
             "Toggle Sidebar",
             Icon::PanelLeft,
-            IconButton::PANEL.on(true),
+            IconButton::CONTROL,
         ) {
             out.push(Act::ToggleSidebar);
         }
-        ui.spacer(Sizing::Fixed(5.0), Sizing::Fixed(1.0));
         bell(ui, styles, facts, (window.w, window.h), marks, out, panel);
     });
     if !inline {
-        // too narrow for the traffic lights and the controls on one row
+        // too narrow for the traffic lights and the controls on one row:
+        // the buttons' boxes on the sidebar's fill edge
         let row = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(16.0, 8.0));
+            .padding(Edges::xy(side::FILL, space::S4));
         ui.container(Id::new("side-nav"), &row, |ui| {
-            navigation(ui, styles, facts, out);
+            navigation(ui, styles, facts, marks, out);
         });
     }
 }

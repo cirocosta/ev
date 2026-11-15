@@ -22,12 +22,12 @@ use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
 pub use model::{Fold, Mark, More, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
+pub use paint::{FOLD, MORE_HEIGHT, PAD, PROJECT, ROW, STEP, SidebarPrepare, card_left, mark_word};
 pub use seen::SeenIndex;
 #[doc(hidden)]
 pub use seen::copied as seen_copies;
 
-use crate::theme::{Styles, size};
+use crate::theme::Styles;
 
 /// How many rows around the view get a fresh age when the minute turns.
 const RETIME_MARGIN: usize = 60;
@@ -68,10 +68,7 @@ pub fn empty_words(snap: &DirectorySnap) -> Option<&'static str> {
 impl Sidebar {
     /// An empty sidebar whose ages are measured to `now_ms`.
     pub fn new(cx: &Context, styles: Styles, now_ms: i64) -> Self {
-        let prepare = Arc::new(SidebarPrepare {
-            styles,
-            shapes: Arc::clone(&cx.shapes),
-        });
+        let prepare = Arc::new(SidebarPrepare::new(styles, Arc::clone(&cx.shapes)));
         let snap = Arc::new(DirectorySnap::empty());
         let list = SidebarList::new(snap.shown.clone(), now_ms, false);
         let mut surface = Surface::new(prepare, &cx.pool);
@@ -83,7 +80,7 @@ impl Sidebar {
             }],
         );
         let mut view = SurfaceView::new(Id::new("sidebar-list"), surface);
-        view.set_line_height(size::ROW);
+        view.set_line_height(ROW);
         view.set_describe(describe);
         Self {
             view,
@@ -174,7 +171,8 @@ impl Sidebar {
             || next.filter.project != ev_live::ProjectFilter::Any;
         let list = SidebarList::new(next.shown.clone(), self.list.now_ms(), multi)
             .with_marks(offline, Arc::clone(self.list.seen()))
-            .with_searching(searching);
+            .with_searching(searching)
+            .with_lit(self.list.lit());
         diff(&self.list, &list, &mut self.changes);
         let pinned = self.view.layout().is_none_or(|l| l.scroll <= 0.5);
         if !self.changes.is_empty() {
@@ -208,6 +206,40 @@ impl Sidebar {
         self.view
             .surface_mut()
             .set_rows(list.clone(), &self.changes);
+        self.list = list;
+    }
+
+    /// Puts the rows of `ids` on a card (the session on screen and the
+    /// row the keyboard is on): those rows near the view paint again, the
+    /// second line in the ink that reads on a card. Nothing happens while
+    /// they are the same rows.
+    pub fn set_lit(&mut self, ids: [Option<u64>; 2]) {
+        let was = self.list.lit();
+        if was == ids {
+            return;
+        }
+        let list = self.list.with_lit(ids);
+        self.changes.clear();
+        for index in self.near_view() {
+            let Some(row) = self.list.rows().get(index) else {
+                continue;
+            };
+            let id = match &row.body {
+                SidebarBody::Session { summary, .. } => model::row_id(&summary.key),
+                SidebarBody::More { .. } => continue,
+            };
+            if was.contains(&Some(id)) != ids.contains(&Some(id)) {
+                self.changes.push(Change {
+                    old: index..index + 1,
+                    new: index..index + 1,
+                });
+            }
+        }
+        if !self.changes.is_empty() {
+            self.view
+                .surface_mut()
+                .set_rows(list.clone(), &self.changes);
+        }
         self.list = list;
     }
 
@@ -276,7 +308,8 @@ impl Sidebar {
                 Arc::clone(self.list.offline()),
                 Arc::clone(self.list.seen()),
             )
-            .with_searching(self.list.searching());
+            .with_searching(self.list.searching())
+            .with_lit(self.list.lit());
         self.changes.clear();
         self.changes.push(Change {
             old: range.clone(),

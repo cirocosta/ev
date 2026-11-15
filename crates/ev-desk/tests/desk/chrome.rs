@@ -62,14 +62,17 @@ fn the_sidebar_half_of_the_toolbar_has_the_old_metrics() {
     assert!(near(forward.x, 80.0 + 28.0 + 4.0), "{forward:?}");
     let home = node(&rig, "Home").expect("home");
     assert!(near(home.x, 144.0), "{home:?}");
-    // the toggle is 29 by 21, 72 points from the sidebar's right edge
+    // the toggle and the bell are 28 square, 4 apart, the bell's box
+    // ending 8 from the sidebar's edge, where the rows' cards end
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
-    assert!(near(toggle.x, 272.0 - 72.0), "{toggle:?}");
-    assert!(near(toggle.w, 29.0) && near(toggle.h, 21.0), "{toggle:?}");
-    // the bell is 28 square, 10 points from the edge
+    assert!(
+        near(toggle.x, 272.0 - 8.0 - 28.0 - 4.0 - 28.0),
+        "{toggle:?}"
+    );
+    assert!(near(toggle.w, 28.0) && near(toggle.h, 28.0), "{toggle:?}");
     let bell = node(&rig, "Notification center").expect("bell");
     assert!(
-        near(bell.x, 272.0 - 10.0 - 28.0) && near(bell.w, 28.0),
+        near(bell.x, 272.0 - 8.0 - 28.0) && near(bell.w, 28.0),
         "{bell:?}"
     );
 }
@@ -82,10 +85,11 @@ fn a_narrow_sidebar_moves_the_navigation_below_the_bar() {
     rig.nudge();
     let back = node(&rig, "Back (Cmd-[)").expect("back");
     assert!(back.y >= 36.0, "below the 36-point row: {back:?}");
-    assert!(near(back.x, 16.0), "{back:?}");
-    // the toggle stays 72 points from the edge
+    // its box on the fill edge, 8 in, so its arrow sits on the text edge
+    assert!(near(back.x, 8.0), "{back:?}");
+    // the toggle stays as far from the edge
     let toggle = node(&rig, "Toggle Sidebar").expect("toggle");
-    assert!(near(toggle.x, 240.0 - 72.0), "{toggle:?}");
+    assert!(near(toggle.x, 240.0 - 68.0), "{toggle:?}");
 }
 
 #[test]
@@ -147,8 +151,9 @@ fn the_tab_strip_shows_for_one_tab_too() {
 #[test]
 fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
     let rig = rig_with_session();
-    // the card is a transient instance: 12 points in on both sides of the
-    // 271-point list, 53 tall, a corner of 6, in the selected fill
+    // the card is a transient instance: 8 points in on both sides of the
+    // 272-point list (one chrome bleed outside the text at 16), 48 tall, a
+    // corner of 6, in the selected fill
     let card = rig
         .script
         .handler()
@@ -159,12 +164,12 @@ fn the_selected_row_is_a_rounded_card_in_from_both_edges() {
         .find(|i| {
             i.fill_paint() == Paint::indexed(ev_desk::theme::slots::SELECTED)
                 && near(i.corner_radius(), 6.0)
-                && near(i.rect().h, 53.0)
+                && near(i.rect().h, 48.0)
         })
         .expect("the selected card");
     let r = card.rect();
     assert!(
-        near(r.x, 12.0) && near(r.w, 247.0) && near(r.h, 53.0),
+        near(r.x, 8.0) && near(r.w, 256.0) && near(r.h, 48.0),
         "{r:?}"
     );
 }
@@ -182,12 +187,12 @@ fn the_search_field_and_the_machine_menu_filter_the_list() {
     rig.settle("the filter answers", |d| d.sidebar().is_empty());
     // clearing the field brings the list back
     let clear = node(&rig, "Clear search").expect("the clear button");
-    assert!(near(clear.w, 18.0), "{clear:?}");
+    assert!(near(clear.w, 20.0), "{clear:?}");
     rig.click(clear.x + clear.w / 2.0, clear.y + clear.h / 2.0);
     rig.settle("the list is back", |d| d.sidebar().len() == all);
     // the machine menu opens as a float and a choice filters
     let trigger = node(&rig, "All machines").expect("the trigger");
-    assert!(near(trigger.h, 24.0), "{trigger:?}");
+    assert!(near(trigger.h, 28.0), "{trigger:?}");
     rig.click(trigger.x + 10.0, trigger.y + 10.0);
     // the menu lists "All machines" and each machine, 27 points tall
     let beta = node(&rig, "beta").expect("the menu lists the machines");

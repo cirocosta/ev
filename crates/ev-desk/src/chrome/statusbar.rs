@@ -10,7 +10,7 @@ use ev_draw::color::Paint;
 use ev_live::{MachineSnap, MachineStatus};
 use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
-use crate::theme::{size, slots};
+use crate::theme::{height, icon::DOT, role, side, space};
 
 /// The text of the bar besides the machines.
 pub struct StatusText<'a> {
@@ -22,40 +22,40 @@ pub struct StatusText<'a> {
     pub notice: Option<&'a str>,
 }
 
-/// Declares the bar.
+/// Declares the bar: the `label` role on the sidebar's text edge, the
+/// entries a group's gap apart, a dot 8 from its name. A notice is the
+/// second ink: it informs, nothing waits on the reader.
 pub fn status_bar(ui: &mut Ui, machines: &[MachineSnap], text: &StatusText) {
     let t = ui.theme();
     let (surface, caption) = (t.surface, t.caption);
     let style = Style::row()
         .layer()
-        .size(Sizing::GROW, Sizing::Fixed(size::STATUS))
+        .size(Sizing::GROW, Sizing::Fixed(height::STATUS))
         .fill(surface)
-        .padding(Edges::xy(12.0, 0.0))
-        .gap(14.0)
+        .padding(Edges::xy(side::TEXT, 0.0))
+        .gap(space::S16)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("status"), &style, |ui| {
         for (at, machine) in machines.iter().enumerate() {
             let slot = match machine.status {
-                MachineStatus::Connected => slots::RUNNING,
-                MachineStatus::Lost(_) => slots::FAILED,
+                MachineStatus::Connected => role::SUCCESS,
+                MachineStatus::Lost(_) => role::DANGER,
             };
-            let entry = Style::row().gap(6.0).align(Align::Start, Align::Center);
+            let entry = Style::row()
+                .gap(space::S8)
+                .align(Align::Start, Align::Center);
             ui.container(Id::new("machine").with(at as u64), &entry, |ui| {
                 let dot = Style::row()
-                    .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
+                    .size(Sizing::Fixed(DOT), Sizing::Fixed(DOT))
                     .fill(Paint::indexed(slot))
-                    .radius(3.5);
+                    .radius(DOT / 2.0);
                 ui.container(Id::new("dot"), &dot, |_| {});
                 ui.label(Id::new("name"), &machine.name, &caption, false);
             });
         }
         ui.label(Id::new("total"), text.total, &caption, false);
         if let Some(notice) = text.notice {
-            let waiting = ev_draw::text::TextStyle {
-                paint: Paint::indexed(slots::WAITING),
-                ..caption
-            };
-            ui.label(Id::new("notice"), notice, &waiting, false);
+            ui.label(Id::new("notice"), notice, &caption, false);
         }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if let Some(trace) = text.trace {

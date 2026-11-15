@@ -122,6 +122,8 @@ impl More {
 
 /// One row as the surface and its painter see it.
 #[derive(Clone)]
+// independent facts of one row, not a state machine
+#[allow(clippy::struct_excessive_bools)]
 pub struct SidebarRow {
     /// The session's summary. For a "View more" row it is a stand-in
     /// that carries the parent's key and nothing else.
@@ -146,6 +148,9 @@ pub struct SidebarRow {
     pub descendants: u32,
     /// What the row's fold control shows.
     pub fold: Fold,
+    /// The row sits on a card: it is the session on screen or the row the
+    /// keyboard is on.
+    pub lit: bool,
     id: u64,
     rev: u32,
 }
@@ -183,15 +188,21 @@ impl SidebarRow {
         (summary, depth, more): (Arc<Summary>, u8, Option<More>),
         now_ms: i64,
         multi: bool,
-        marks: (bool, bool),
+        marks: (bool, bool, &[Option<u64>; 2]),
         branch: (Hidden, u32, Fold),
     ) -> Self {
         let (hidden, descendants, fold) = branch;
-        let (offline, unread) = marks;
+        let (offline, unread, lit) = marks;
+        let id = match &more {
+            // a "View more" row is not its parent's row
+            Some(more) => row_id(&more.parent) ^ 0x9e37_79b9_7f4a_7c15,
+            None => row_id(&summary.key),
+        };
+        let lit = lit.contains(&Some(id));
         let mut hasher = FxHasher::default();
         (depth, &more).hash(&mut hasher);
         summary.key.hash(&mut hasher);
-        (offline, unread).hash(&mut hasher);
+        (offline, unread, lit).hash(&mut hasher);
         summary.status.hash(&mut hasher);
         summary.updated_ms.hash(&mut hasher);
         summary.title.hash(&mut hasher);
@@ -202,11 +213,6 @@ impl SidebarRow {
         // the revision only has to differ when the content does: any
         // 32 bits of the hash do
         let rev = u32::try_from(hasher.finish() & u64::from(u32::MAX)).unwrap_or(0);
-        let id = match &more {
-            // a "View more" row is not its parent's row
-            Some(more) => row_id(&more.parent) ^ 0x9e37_79b9_7f4a_7c15,
-            None => row_id(&summary.key),
-        };
         Self {
             summary,
             depth,
@@ -218,6 +224,7 @@ impl SidebarRow {
             hidden,
             descendants,
             fold,
+            lit,
             id,
             rev,
         }
@@ -250,6 +257,9 @@ pub struct SidebarList {
     seen: Arc<SeenIndex>,
     /// A search or a project filter is open: it opens every branch.
     searching: bool,
+    /// The ids of the rows that sit on a card: the session on screen and
+    /// the row the keyboard is on.
+    lit: [Option<u64>; 2],
 }
 
 impl SidebarList {
@@ -262,7 +272,22 @@ impl SidebarList {
             offline: Arc::from([]),
             seen: Arc::default(),
             searching: false,
+            lit: [None; 2],
         }
+    }
+
+    /// The same rows, with the rows of ids `lit` on a card.
+    #[must_use]
+    pub fn with_lit(&self, lit: [Option<u64>; 2]) -> Self {
+        Self {
+            lit,
+            ..self.clone()
+        }
+    }
+
+    /// The ids of the rows on a card.
+    pub fn lit(&self) -> [Option<u64>; 2] {
+        self.lit
     }
 
     /// The same rows, for a search that opens every branch (`searching`)
@@ -392,7 +417,7 @@ impl RowList for SidebarList {
             (summary, shown.depth, more),
             self.now_ms,
             self.multi,
-            (offline, unread),
+            (offline, unread, &self.lit),
             (shown.hidden, shown.descendants, self.fold_of(shown)),
         ))
     }
@@ -425,6 +450,7 @@ pub fn diff(old: &SidebarList, new: &SidebarList, out: &mut Vec<Change>) {
         || old.now_ms / MINUTE_MS != new.now_ms / MINUTE_MS
         || old.offline != new.offline
         || old.searching != new.searching
+        || old.lit != new.lit
     {
         // every row's content depends on these: one change covers the lot
         out.push(Change {

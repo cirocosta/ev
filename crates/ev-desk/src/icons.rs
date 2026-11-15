@@ -92,9 +92,13 @@ pub enum Icon {
     Info,
     /// A view of a turn's prompt.
     MessageSquareText,
+    /// Back in the tab history.
+    ArrowLeft,
+    /// Forward in the tab history.
+    ArrowRight,
 }
 
-const SOURCES: [(Icon, &str); 35] = [
+const SOURCES: [(Icon, &str); 37] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -168,6 +172,14 @@ const SOURCES: [(Icon, &str); 35] = [
     (
         Icon::MessageSquareText,
         include_str!("../assets/icons/message-square-text.svg"),
+    ),
+    (
+        Icon::ArrowLeft,
+        include_str!("../assets/icons/arrow-left.svg"),
+    ),
+    (
+        Icon::ArrowRight,
+        include_str!("../assets/icons/arrow-right.svg"),
     ),
 ];
 

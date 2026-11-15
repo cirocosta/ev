@@ -1,14 +1,16 @@
-//! The sidebar's header, as the old viewer draws it: the "Sessions" title
-//! with "+ New" and "More", the search field, and the machine and project
-//! filters.
+//! The sidebar's header: the "Sessions" title with "+ New" and "More",
+//! the search field, and the machine and project filters.
 //!
 //! ```text
-//!  Sessions                 + New  More      <- 24 points tall
-//!  [ (o) Search sessions            ]       <- 28 points, a border
-//!  All machines v    All projects v         <- 24 points each
+//!  Sessions                 + New  More      <- 28 points tall
+//!  [ (o) Search sessions            ]       <- 28 points, the field edge
+//!  All machines v  All projects v           <- ghost menu buttons, 28
 //! ```
 //!
-//! The block has 8 points of padding and 8 between its rows. The filters
+//! Every text starts on the sidebar's text edge ([`side::TEXT`], 16) and
+//! every fill (a button's hover, the field's box) one chrome bleed outside
+//! it, so the block is padded by [`side::FILL`] and each box pads its own
+//! text by the bleed. Its rows are 4 apart and 8 above the list. The filters
 //! open menus as floating layers under their trigger (232 wide at most,
 //! 288 tall at most); choosing an item closes the menu and changes the
 //! filter. "+ New" opens Home; the pages "More" leads to that do not exist
@@ -17,13 +19,14 @@
 //! page).
 
 use ev_draw::color::Paint;
+use ev_draw::text::TextStyle;
 use ev_ui::{
     Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
 };
 
-use super::controls::{IconButton, icon_button};
+use super::controls::{Button, IconButton, Kind, button, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, height, icon, radius, role, side, slots, space};
 
 /// The menus the header opens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -141,16 +144,19 @@ pub fn header(
     window: (f32, f32),
 ) -> Out {
     let mut out = Out::default();
-    let surface = ui.theme().surface;
     let block = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .fill(surface)
-        .padding(Edges::all(8.0))
-        .gap(8.0);
+        .padding(Edges {
+            left: side::FILL,
+            right: side::FILL,
+            top: 0.0,
+            bottom: space::S8,
+        })
+        .gap(space::S4);
     ui.container(Id::new("filters"), &block, |ui| {
         title_row(ui, styles, filters, choices, &mut out, window, marks);
         search(ui, styles, filters, marks, &mut out);
-        let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+        let chips = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S4);
         ui.container(Id::new("chips"), &chips, |ui| {
             let machine = label_of(choices.machines, filters.machine.as_ref(), "All machines");
             trigger(ui, styles, &mut filters.menu, Menu::Machine, machine, marks);
@@ -187,7 +193,8 @@ fn trigger_id(menu: Menu) -> Id {
     }
 }
 
-/// "Sessions", "+ New" and "More".
+/// "Sessions", "+ New" and "More": a heading on the text edge and two
+/// ghost buttons whose labels end on the right text edge.
 fn title_row(
     ui: &mut Ui,
     styles: &Styles,
@@ -198,38 +205,23 @@ fn title_row(
     marks: &mut Vec<Mark>,
 ) {
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(24.0))
-        .gap(6.0)
+        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
         .align(Align::Start, Align::Center);
     ui.container(Id::new("title-row"), &row, |ui| {
         let title = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges {
+                left: side::TEXT - side::FILL,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
             .align(Align::Start, Align::Center);
         ui.container(Id::new("title-box"), &title, |ui| {
-            ui.label_truncated(Id::new("title"), "Sessions", &styles.side_title);
+            ui.label_truncated(Id::new("title"), "Sessions", &styles.ui_strong);
         });
-        let new = Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(24.0))
-            .padding(Edges::xy(8.0, 0.0))
-            .gap(4.0)
-            .radius(5.0)
-            .align(Align::Center, Align::Center);
-        let accent = ev_draw::text::TextStyle {
-            paint: Paint::indexed(ev_ui::slot::ACCENT),
-            ..styles.control
-        };
-        let pressed = ui.clickable(Id::new("new"), Role::Button, "New", &new, |ui, _| {
-            let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
-            marks.push(Mark {
-                id: ui.scoped(Id::new("plus")),
-                icon: Icon::Plus,
-                size: 12.0,
-                slot: ev_ui::slot::ACCENT,
-            });
-            ui.container(Id::new("plus"), &glyph, |_| {});
-            ui.label(Id::new("l"), "New", &accent, false);
-        });
-        out.new = pressed.clicked();
+        let new = Button::new(Kind::Ghost, "New").icon(Icon::Plus).chrome();
+        out.new = button(ui, styles, Some(marks), Id::new("new"), new);
         more_trigger(ui, styles, filters, out, choices, window);
     });
 }
@@ -243,30 +235,17 @@ fn more_trigger(
     window: (f32, f32),
 ) {
     let open = filters.menu == Some(Menu::More);
-    let mut style = Style::row()
-        .size(Sizing::Fixed(38.0), Sizing::Fixed(24.0))
-        .padding(Edges::xy(6.0, 0.0))
-        .radius(5.0)
-        .align(Align::Start, Align::Center);
-    if open {
-        style = style.fill(Paint::indexed(slots::SELECTED));
-    }
-    let r = ui.clickable(
-        trigger_id(Menu::More),
-        Role::Button,
-        "More",
-        &style,
-        |ui, _| {
-            ui.label(Id::new("l"), "More", &styles.control, false);
-        },
-    );
-    if r.clicked() {
+    let more = Button::new(Kind::Ghost, "More").chrome().on(open);
+    if button(ui, styles, None, trigger_id(Menu::More), more) {
         filters.menu = if open { None } else { Some(Menu::More) };
     }
     menu(ui, styles, filters, choices, out, window, Menu::More);
 }
 
-/// The search field, with its magnifier and a button that clears it.
+/// The search field, with its magnifier and a button that clears it: a
+/// control-tall box on the window's tone, the field's resting edge
+/// stepping to its focused edge while it has the keyboard, the magnifier
+/// on the text edge.
 fn search(
     ui: &mut Ui,
     styles: &Styles,
@@ -274,39 +253,51 @@ fn search(
     marks: &mut Vec<Mark>,
     out: &mut Out,
 ) {
-    let t = ui.theme();
-    let (background, border) = (t.background, t.border);
+    let background = ui.theme().background;
+    let field_id = Id::within(ui.scoped(Id::new("search")), Id::new("search-field"));
+    let focused = ui.focused() == Some(field_id);
+    let (width, edge) = if focused {
+        (1.5, role::TEXT_2)
+    } else {
+        (1.0, role::LINE_STRONG)
+    };
     let box_style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(28.0))
+        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
         .fill(background)
-        .border(1.0, border)
-        .padding(Edges::xy(8.0, 0.0))
-        .gap(6.0)
-        .radius(5.0)
+        .border(width, Paint::indexed(edge))
+        // the clear button is a 20-point square, 4 from the box's edges
+        .padding(Edges {
+            left: side::TEXT - side::FILL,
+            right: (height::CONTROL - height::INLINE) / 2.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .gap(space::S8)
+        .radius(radius::CONTROL)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("search"), &box_style, |ui| {
-        let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
+        let glyph = Style::row().size(Sizing::Fixed(icon::ROW), Sizing::Fixed(icon::ROW));
         marks.push(Mark {
             id: ui.scoped(Id::new("magnifier")),
             icon: Icon::Search,
-            size: 12.0,
-            slot: slots::FAINT,
+            size: icon::ROW,
+            slot: role::TEXT_3,
         });
         ui.container(Id::new("magnifier"), &glyph, |_| {});
         if std::mem::take(&mut filters.focus) {
             ui.focus(Id::new("search-field"));
         }
         let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
-        style.text = styles.control;
-        style.placeholder = ev_draw::text::TextStyle {
-            paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-            ..styles.control
+        style.text = styles.ui;
+        // the placeholder says what the field is for: the second ink
+        style.placeholder = TextStyle {
+            paint: Paint::indexed(role::TEXT_2),
+            ..styles.ui
         };
-        // the focus ring is drawn outside the field: the text keeps room
-        // from it, as the other fields' text does
-        style.padding = Edges::xy(4.0, 0.0);
+        style.padding = Edges::all(0.0);
         style.fill = None;
         style.border = None;
+        style.focus_border = None;
         style.radius = 0.0;
         let field = ui.text_field(
             Id::new("search-field"),
@@ -321,24 +312,25 @@ fn search(
             filters.field.clear();
             out.changed = true;
         }
-        if !filters.field.is_empty() {
-            let clear = IconButton {
-                size: (18.0, 18.0),
-                icon: 11.0,
-                radius: 5.0,
-                on: false,
-                enabled: true,
-            };
-            if icon_button(ui, marks, Id::new("clear"), "Clear search", Icon::X, clear) {
-                filters.field.clear();
-                filters.focus = true;
-                out.changed = true;
-            }
+        if !filters.field.is_empty()
+            && icon_button(
+                ui,
+                marks,
+                Id::new("clear"),
+                "Clear search",
+                Icon::X,
+                IconButton::INLINE,
+            )
+        {
+            filters.field.clear();
+            filters.focus = true;
+            out.changed = true;
         }
     });
 }
 
-/// A filter's trigger: the chosen label and a chevron.
+/// A filter's trigger: a ghost menu button, the chosen label cut to the
+/// room the row leaves and a 12-point chevron.
 fn trigger(
     ui: &mut Ui,
     styles: &Styles,
@@ -348,32 +340,12 @@ fn trigger(
     marks: &mut Vec<Mark>,
 ) {
     let open = *state == Some(kind);
-    let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(24.0))
-        .padding(Edges::xy(6.0, 0.0))
-        .gap(4.0)
-        .radius(5.0)
-        .align(Align::Start, Align::Center);
-    if open {
-        style = style.fill(Paint::indexed(slots::SELECTED));
-    }
-    let r = ui.clickable(trigger_id(kind), Role::Button, label, &style, |ui, _| {
-        let text = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("text"), &text, |ui| {
-            ui.label_truncated(Id::new("l"), label, &styles.control);
-        });
-        let chevron = Style::row().size(Sizing::Fixed(10.0), Sizing::Fixed(10.0));
-        marks.push(Mark {
-            id: ui.scoped(Id::new("chevron")),
-            icon: Icon::ChevronDown,
-            size: 10.0,
-            slot: slots::FAINT,
-        });
-        ui.container(Id::new("chevron"), &chevron, |_| {});
-    });
-    if r.clicked() {
+    let spec = Button::new(Kind::Ghost, label)
+        .chrome()
+        .menu()
+        .truncate()
+        .on(open);
+    if button(ui, styles, Some(marks), trigger_id(kind), spec) {
         *state = if open { None } else { Some(kind) };
     }
 }
