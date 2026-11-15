@@ -299,3 +299,29 @@ fn showing_a_terminal_of_the_session_on_screen_is_saved_as_the_focus() {
         "the terminal had the focus"
     );
 }
+
+#[test]
+fn a_launch_into_settings_is_not_covered_by_the_restored_terminal() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    {
+        let (mut rig, _) = window(&records, &source, 1);
+        open_terminal(&mut rig);
+        rig.desk().shutdown();
+    }
+    let (persist, restored) = Persist::open(records.clone()).expect("records");
+    assert_eq!(restored.terminal_active, Some(0), "it had the focus");
+    let (mut setup, firehose) = showcase::setup(calm(), 0);
+    setup.persist = Some(persist);
+    setup.restored = restored;
+    setup.terminals = Some(source.clone());
+    setup.launch = ev_desk::cli::Launch::Settings;
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("the directory is listed", |desk| !desk.sidebar().is_empty());
+    assert!(rig.desk().settings_open(), "the launch asked for Settings");
+    // the terminal is back, in the background
+    assert_eq!(rig.desk().terms().len(), 1);
+    assert!(rig.desk().terms().shown.is_none());
+}

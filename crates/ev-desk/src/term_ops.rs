@@ -138,7 +138,9 @@ impl Desk {
             );
         }
         let shown = self.restored.terminal_active.and_then(|at| serials.get(at));
-        if let Some(&serial) = shown {
+        // a launch into Settings (or onto a page) is not undone by the
+        // terminal that had the focus: it comes back in the background
+        if let Some(&serial) = shown.filter(|_| !self.covered()) {
             self.show_terminal(serial);
         }
         if !kept.is_empty() {
