@@ -154,8 +154,10 @@ fn a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete() {
     rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
     rig.pump();
     assert!(
-        rig.rect_of("Unsaved file drafts in these sessions will also be discarded.")
-            .is_none()
+        rig.rect_of(
+            "Unsaved changes and unsent messages in these sessions will also be discarded."
+        )
+        .is_none()
     );
     // the reader's draft lands while the dialog is open
     rig.desk()
@@ -173,8 +175,10 @@ fn a_message_typed_after_the_dialog_opened_is_asked_about_before_the_delete() {
     );
     assert_eq!(rig.desk().archive_dialog(), Some("asking"));
     assert!(
-        rig.rect_of("Unsaved file drafts in these sessions will also be discarded.")
-            .is_some()
+        rig.rect_of(
+            "Unsaved changes and unsent messages in these sessions will also be discarded."
+        )
+        .is_some()
     );
 }
 
@@ -314,4 +318,36 @@ fn a_click_on_a_checkbox_checks_that_record_when_a_newer_one_sorted_in_under_it(
         !rig.desk().archive_is_checked("n"),
         "not what sits at row 0 now"
     );
+}
+
+#[test]
+fn nothing_can_be_unchecked_under_a_deletion_that_is_planning() {
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    click_box(&mut rig, 0);
+    world.hold_plans(true);
+    rig.click_label("Delete");
+    rig.settle("planning", |desk| desk.archive_dialog() == Some("planning"));
+    rig.pump();
+    assert!(
+        rig.rect_of("Checking what would be deleted...").is_some(),
+        "the dialog is up from the first moment"
+    );
+    // a click on the list is a click outside the dialog: it cancels, and
+    // it unchecks nothing
+    click_box(&mut rig, 0);
+    assert_eq!(rig.desk().archive_checked(), 1, "the check is still there");
+    assert_eq!(rig.desk().archive_dialog(), None);
+    world.hold_plans(false);
+    // the answer of the plan arrives for a deletion nobody wants now
+    rig.settle("the answer", |desk| {
+        desk.archive_dialog() != Some("planning")
+    });
+    rig.pump();
+    assert_eq!(
+        rig.desk().archive_dialog(),
+        None,
+        "no dialog from a dropped plan"
+    );
+    assert_eq!(world.calls(), Vec::<String>::new());
 }

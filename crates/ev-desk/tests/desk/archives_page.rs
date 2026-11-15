@@ -401,8 +401,10 @@ fn the_dialog_warns_when_a_session_to_delete_has_an_unsent_message() {
     rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
     rig.pump();
     assert!(
-        rig.rect_of("Unsaved file drafts in these sessions will also be discarded.")
-            .is_some()
+        rig.rect_of(
+            "Unsaved changes and unsent messages in these sessions will also be discarded."
+        )
+        .is_some()
     );
     rig.click_label("Delete permanently");
     rig.settle("the report", |desk| desk.archive_banner().is_some());

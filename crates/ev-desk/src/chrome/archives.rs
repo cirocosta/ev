@@ -501,10 +501,12 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     let Some(deletion) = &lib.deletion else {
         return;
     };
+    // the dialog is up from the first moment: while the plan is worked
+    // out nothing under it can be checked or unchecked
     let (plan, running) = match &deletion.stage {
-        Stage::Planning => return,
-        Stage::Asking { plan, .. } => (plan, false),
-        Stage::Running(plan) => (plan, true),
+        Stage::Planning => (None, false),
+        Stage::Asking { plan, .. } => (Some(plan), false),
+        Stage::Running(plan) => (Some(plan), true),
     };
     let name = deletion.name.as_str();
     let drafts = matches!(&deletion.stage, Stage::Asking { drafts: true, .. });
@@ -513,10 +515,10 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     let window = ui.input().size;
     let root = Style::column().size(Sizing::Fixed(window.w), Sizing::Fixed(window.h));
     let covering = root.align(Align::Center, Align::Center);
-    let title = if plan.targets.len() == 1 {
-        "Delete this archived session?".to_owned()
-    } else {
-        format!("Delete {} sessions?", plan.targets.len())
+    let title = match plan {
+        None => "Checking...".to_owned(),
+        Some(plan) if plan.targets.len() == 1 => "Delete this archived session?".to_owned(),
+        Some(plan) => format!("Delete {} sessions?", plan.targets.len()),
     };
     let modal = Id::new("archive-delete-dialog");
     ui.modal(
@@ -550,11 +552,20 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                             if !name.is_empty() {
                                 ui.label(Id::new("name"), name, &styles.control, true);
                             }
-                            ui.label(Id::new("what"), &describe(plan), &styles.small, true);
+                            if let Some(plan) = plan {
+                                ui.label(Id::new("what"), &describe(plan), &styles.small, true);
+                            } else {
+                                ui.label(
+                                    Id::new("what"),
+                                    "Checking what would be deleted...",
+                                    &styles.small,
+                                    true,
+                                );
+                            }
                             if drafts {
                                 ui.label(
                                     Id::new("drafts"),
-                                    "Unsaved file drafts in these sessions will also be discarded.",
+                                    "Unsaved changes and unsent messages in these sessions will also be discarded.",
                                     &styles.small,
                                     true,
                                 );
@@ -592,7 +603,7 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                 } else {
                                     deletion.progress.as_str()
                                 };
-                                let confirm = Button::new(Kind::Danger, label).enabled(!running);
+                                let confirm = Button::new(Kind::Danger, label).enabled(!running && plan.is_some());
                                 out.confirm |= button(
                                     ui,
                                     styles,
