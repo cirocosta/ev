@@ -153,7 +153,9 @@ fn the_tab_strip_shows_for_more_than_one_tab_only() {
     let tab = node(&rig, &one).expect("tab");
     assert!(near(tab.w, 200.0) && near(tab.h, 28.0), "{tab:?}");
     rig.desk().close_tab(1);
-    rig.pump();
+    // closing outside a frame asks for none (a click or a key would have):
+    // without the nudge the strip is gone only when a stray frame is due
+    rig.nudge();
     assert!(!in_strip(&rig, &one), "back to one: the strip goes");
 }
 
