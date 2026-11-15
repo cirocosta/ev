@@ -173,6 +173,9 @@ pub struct ChunkBuilder {
     /// Whether `marks` is kept: [`set_trace`] when the builder was made.
     trace: bool,
     epoch: Option<u64>,
+    /// How far down everything added from now on is placed: a row that
+    /// starts below its top (the gap above it) paints from its own top.
+    dy: f32,
 }
 
 impl Default for ChunkBuilder {
@@ -192,7 +195,14 @@ impl ChunkBuilder {
             marks: Vec::new(),
             trace: TRACE.load(std::sync::atomic::Ordering::Relaxed),
             epoch: None,
+            dy: 0.0,
         }
+    }
+
+    /// Places everything added from now on `dy` logical pixels lower than
+    /// the coordinates it is added at, until the chunk is finished.
+    pub fn shift(&mut self, dy: f32) {
+        self.dy = dy;
     }
 
     fn note(&mut self, instance: &Instance) {
@@ -208,7 +218,8 @@ impl ChunkBuilder {
     }
 
     /// Adds a background instance.
-    pub fn back(&mut self, instance: Instance) {
+    pub fn back(&mut self, mut instance: Instance) {
+        instance.rect[1] += self.dy;
         if self.trace {
             self.note(&instance);
         }
@@ -227,11 +238,19 @@ impl ChunkBuilder {
     /// only after its content is placed.
     pub fn back_at(&mut self, mark: usize, instances: impl IntoIterator<Item = Instance>) {
         let at = mark.min(self.back.len());
-        self.back.splice(at..at, instances);
+        let dy = self.dy;
+        self.back.splice(
+            at..at,
+            instances.into_iter().map(move |mut i| {
+                i.rect[1] += dy;
+                i
+            }),
+        );
     }
 
     /// Adds a foreground instance (a shape or icon).
-    pub fn fore(&mut self, instance: Instance) {
+    pub fn fore(&mut self, mut instance: Instance) {
+        instance.rect[1] += self.dy;
         if self.trace {
             self.note(&instance);
         }
@@ -240,7 +259,8 @@ impl ChunkBuilder {
 
     /// Adds an image draw. Images paint after the chunk's `back` and
     /// before its `fore`, in the order added.
-    pub fn image(&mut self, draw: ImageDraw) {
+    pub fn image(&mut self, mut draw: ImageDraw) {
+        draw.rect.y += self.dy;
         if self.trace {
             self.marks.push(Mark {
                 kind: MarkKind::Image,
@@ -261,6 +281,7 @@ impl ChunkBuilder {
 
     /// Adds a hit region; later regions sit above earlier ones.
     pub fn hit(&mut self, rect: Rect, id: u64) {
+        let rect = Rect::new(rect.x, rect.y + self.dy, rect.w, rect.h);
         self.hits.push(Hit { rect, id });
     }
 
@@ -294,6 +315,7 @@ impl ChunkBuilder {
         scale: Scale,
     ) {
         self.use_atlas(atlas);
+        let origin = Point::new(origin.x, origin.y + self.dy);
         let s = scale.0;
         let inverse = 1.0 / s;
         for line in &lines.lines {
@@ -431,6 +453,7 @@ impl ChunkBuilder {
         self.images.clear();
         let marks = Box::from(self.marks.as_slice());
         self.marks.clear();
+        self.dy = 0.0;
         Chunk {
             back,
             fore,
