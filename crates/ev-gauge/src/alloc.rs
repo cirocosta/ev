@@ -3,12 +3,15 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     // const init and no destructor: touching these never allocates.
     static ALLOCS: Cell<u64> = const { Cell::new(0) };
     static BYTES: Cell<u64> = const { Cell::new(0) };
+    // the trap: armed by a test around work that must not allocate
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static TRAPPED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// A `GlobalAlloc` that forwards to the system allocator and counts, per
@@ -21,6 +24,50 @@ fn count(bytes: usize) {
     // allocator must not panic.
     let _ = ALLOCS.try_with(|a| a.set(a.get() + 1));
     let _ = BYTES.try_with(|b| b.set(b.get() + bytes as u64));
+    if ARMED.try_with(Cell::get).unwrap_or(false) {
+        trap();
+    }
+}
+
+/// The first allocation of an armed thread keeps its backtrace. Disarm
+/// before capturing: the capture allocates.
+#[cold]
+#[inline(never)]
+fn trap() {
+    let _ = ARMED.try_with(|armed| armed.set(false));
+    // the capture's own allocations are not the measured work's
+    let (allocs, bytes) = thread_counts();
+    let trace = std::backtrace::Backtrace::force_capture().to_string();
+    let _ = ALLOCS.try_with(|a| a.set(allocs));
+    let _ = BYTES.try_with(|b| b.set(bytes));
+    let _ = TRAPPED.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(trace);
+        }
+    });
+}
+
+/// Arms the trap on the current thread: the next allocation records
+/// where it came from, for [`take_trap`]. An armed thread pays one flag
+/// read per allocation; an unarmed one pays the same read and nothing
+/// else.
+pub fn arm_trap() {
+    let _ = TRAPPED.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+    let _ = ARMED.try_with(|armed| armed.set(true));
+}
+
+/// Disarms the trap and takes the backtrace of the first allocation
+/// since [`arm_trap`], if there was one.
+pub fn take_trap() -> Option<String> {
+    let _ = ARMED.try_with(|armed| armed.set(false));
+    TRAPPED
+        .try_with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()))
+        .ok()
+        .flatten()
 }
 
 // SAFETY: every method forwards to `System` with the caller's arguments,
