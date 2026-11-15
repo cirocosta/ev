@@ -571,3 +571,15 @@ fn an_emoji_sequence_and_a_flag_are_one_cell() {
         assert_eq!(d.text(), format!("a\n{}", &"bcdefgh"[width..]));
     }
 }
+
+#[test]
+fn a_control_key_that_is_no_vim_command_is_left_to_the_application() {
+    // the viewer's Ctrl-` opens a terminal: the editor must not swallow it
+    let mut d = doc("abc");
+    assert!(!press(&mut d, Key::char('`'), Modifiers::CTRL));
+    assert!(!press(&mut d, Key::char(','), Modifiers::CTRL));
+    assert_eq!(d.text(), "abc");
+    // a control letter of the grammar is still its command
+    assert!(press(&mut d, Key::char('v'), Modifiers::CTRL));
+    assert_eq!(d.mode(), Mode::Visual(VisualKind::Block));
+}

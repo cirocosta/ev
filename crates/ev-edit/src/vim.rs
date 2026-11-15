@@ -78,7 +78,12 @@ impl Document {
             Key::Enter => "enter".to_owned(),
             Key::Space => " ".to_owned(),
             Key::Backspace if self.pending.starts_with(':') => "backspace".to_owned(),
-            Key::Char { base, .. } if m.ctrl() => format!("ctrl-{}", base.to_ascii_lowercase()),
+            Key::Char { base, .. } if m.ctrl() && base.is_ascii_alphabetic() => {
+                format!("ctrl-{}", base.to_ascii_lowercase())
+            }
+            // the grammar has no other control key: it is the
+            // application's (the viewer's Ctrl-` opens a terminal)
+            Key::Char { .. } if m.ctrl() => return false,
             Key::Char { typed, .. } => typed.to_string(),
             _ => return false,
         };
