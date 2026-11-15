@@ -114,9 +114,6 @@ make docs-check
 
 ## Acknowledgements
 
-The `ev-gui` framework and `ev-gui-macros` started from Zed's
-[gpui](https://github.com/zed-industries/zed) 0.2.2 and remain under the
-Apache-2.0 license; see [LICENSE-APACHE](crates/ev-gui/LICENSE-APACHE).
 `ev-mermaid` ports diagram layout and rendering from
 [Pele](https://github.com/obsidianmd/pele) under the MIT license; see its
 [NOTICE](crates/ev-mermaid/NOTICE).

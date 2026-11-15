@@ -21,7 +21,6 @@ ev-live = { path = "crates/ev-live" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
-ev-gui = { path = "crates/ev-gui", features = ["runtime_shaders"] }
 ev-ui = { path = "crates/ev-ui" }
 unicode-segmentation = "1"
 
