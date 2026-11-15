@@ -74,7 +74,7 @@ use self::blocks::{Buffer, Mapped};
 use self::frame_buffers::{
     Bounds, IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
 };
-pub use self::offscreen::{create_target, read_target};
+pub use self::offscreen::OffscreenTarget;
 use self::pipeline::Pipeline;
 use self::presented::Presented;
 use crate::arena::Arena;
@@ -83,6 +83,9 @@ use crate::color::{Palette, Rgba};
 use crate::frame::Frame;
 use crate::instance::Instance;
 use crate::render::RenderStats;
+
+/// A command buffer, the fence of the frame it carries.
+type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
 
 /// A Metal device.
 pub type Device = Retained<ProtocolObject<dyn MTLDevice>>;
@@ -113,7 +116,6 @@ impl std::fmt::Display for MetalError {
 impl std::error::Error for MetalError {}
 
 /// Where a frame goes.
-#[derive(Copy, Clone)]
 pub enum Target<'a> {
     /// A layer: `render_to` encodes everything it can first, asks the layer
     /// for its next drawable as late as it can (just before the render pass
@@ -122,8 +124,12 @@ pub enum Target<'a> {
     Layer(&'a CAMetalLayer),
     /// A drawable the caller already holds.
     Drawable(&'a ProtocolObject<dyn CAMetalDrawable>),
-    /// A `BGRA8Unorm` texture with render-target usage; nothing is presented.
-    Texture(&'a ProtocolObject<dyn MTLTexture>),
+    /// An offscreen target made by [`MetalRenderer::create_offscreen`];
+    /// nothing is presented. The renderer records the frame's command
+    /// buffer in the target, which `OffscreenTarget::read` waits for. The
+    /// exclusive borrow lasts for the call, so the frame cannot start
+    /// while a read is running.
+    Offscreen(&'a mut OffscreenTarget),
 }
 
 /// How a drawable is presented.
@@ -415,13 +421,22 @@ impl MetalRenderer {
         target: Target<'_>,
         present: Present,
     ) -> RenderStats {
-        autoreleasepool(|_| match self.encode(frame, palette, &target, present) {
-            Ok(stats) => stats,
-            Err(error) => {
-                self.error = Some(error);
-                RenderStats::default()
-            }
-        })
+        let mut target = target;
+        autoreleasepool(
+            |_| match self.encode(frame, palette, &mut target, present) {
+                Ok((stats, fence)) => {
+                    if let (Some(fence), Target::Offscreen(offscreen)) = (fence, &mut target) {
+                        // the target tracks its own latest submission
+                        offscreen.latest = Some(fence);
+                    }
+                    stats
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    RenderStats::default()
+                }
+            },
+        )
     }
 
     fn sync_blocks(&mut self) {
@@ -454,9 +469,9 @@ impl MetalRenderer {
         &mut self,
         frame: &Frame,
         palette: &Palette,
-        target: &Target<'_>,
+        target: &mut Target<'_>,
         present: Present,
-    ) -> Result<RenderStats, MetalError> {
+    ) -> Result<(RenderStats, Option<CommandBuffer>), MetalError> {
         let completed = self.completion.serial.load(Ordering::Acquire);
         self.arena.collect(completed);
         self.sync_blocks();
@@ -475,26 +490,26 @@ impl MetalRenderer {
         fill_transients(buffer, &layout, frame);
 
         // as late as possible: the drawable is held only from here on
-        let acquired = match target {
-            Target::Layer(layer) => match layer.nextDrawable() {
-                Some(drawable) => Some(drawable),
-                None => {
-                    return Ok(RenderStats {
-                        skipped: true,
-                        ..RenderStats::default()
-                    });
-                }
-            },
-            _ => None,
+        let acquired = if let Target::Layer(layer) = &*target {
+            let Some(drawable) = layer.nextDrawable() else {
+                let skipped = RenderStats {
+                    skipped: true,
+                    ..RenderStats::default()
+                };
+                return Ok((skipped, None));
+            };
+            Some(drawable)
+        } else {
+            None
         };
-        let drawable = match target {
+        let drawable = match &*target {
             Target::Drawable(drawable) => Some(*drawable),
             Target::Layer(_) => acquired.as_deref(),
-            Target::Texture(_) => None,
+            Target::Offscreen(_) => None,
         };
-        let texture = match (drawable, target) {
+        let texture = match (drawable, &*target) {
             (Some(drawable), _) => drawable.texture(),
-            (None, Target::Texture(texture)) => Retained::from(*texture),
+            (None, Target::Offscreen(offscreen)) => offscreen.texture.clone(),
             (None, _) => return Err(MetalError::new("a target without a texture")),
         };
         let scale = frame.scale().0;
@@ -561,7 +576,7 @@ impl MetalRenderer {
         self.lists.mark_current(self.serial);
         self.finish(&command_buffer, drawable, present);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        Ok(RenderStats {
+        let stats = RenderStats {
             draw_calls,
             instances: instances + count(transients),
             index_bytes: count(index_written + transients * 8),
@@ -569,7 +584,8 @@ impl MetalRenderer {
             atlas_bytes: count(self.updates.bytes.len()),
             index_list_reused: reused,
             skipped: false,
-        })
+        };
+        Ok((stats, Some(command_buffer)))
     }
 
     /// Draws every layer, bottom first: its back spans, mid transients,

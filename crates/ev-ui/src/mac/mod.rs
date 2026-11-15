@@ -16,7 +16,7 @@ use ev_draw::atlas::Atlas;
 use ev_draw::color::Palette;
 use ev_draw::frame::Frame;
 use ev_draw::metal::{
-    Device, MetalBlocks, MetalError, MetalRenderer, Present, Target, create_target, read_target,
+    Device, MetalBlocks, MetalError, MetalRenderer, OffscreenTarget, Present, Target,
 };
 use ev_draw::render::RenderStats;
 use ev_draw::text::{CoreTextShaper, DEFAULT_CACHE_BYTES, ShapeCache, Shaper};
@@ -24,9 +24,6 @@ use ev_host::mac::metal_layer;
 use ev_host::{
     Command, Event, FrameKind, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
 };
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLTexture;
 
 use crate::context::Context;
 use crate::present::{Capture, Presenter};
@@ -36,8 +33,6 @@ use crate::{App, Driver, Theme};
 /// How long `capture` waits for the GPU before it gives up.
 const CAPTURE_WAIT: Duration = Duration::from_secs(3);
 
-type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
-
 /// Draws frames with Metal.
 ///
 /// The first frame of a window configures its layer (device, pixel format)
@@ -46,22 +41,21 @@ type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 /// work. Presentation is tracked, so [`Presenter::presented_at`] works.
 pub struct MetalPresenter {
     renderer: MetalRenderer,
-    device: Device,
     /// The address of the layer that was configured.
     layer: Option<usize>,
     /// Draw here instead of into the window: perf cases.
-    offscreen: Option<Texture>,
-    /// The texture `capture` reads back, kept while the size holds.
-    scratch: Option<Texture>,
+    offscreen: Option<OffscreenTarget>,
+    /// The target `capture` reads back, kept while the size holds.
+    scratch: Option<OffscreenTarget>,
 }
 
 impl MetalPresenter {
-    /// A presenter that draws into window layers.
-    pub fn new(device: Device, mut renderer: MetalRenderer) -> Self {
+    /// A presenter that draws into window layers. The device is the
+    /// renderer's own; the parameter stays for the callers that pass it.
+    pub fn new(_device: Device, mut renderer: MetalRenderer) -> Self {
         renderer.track_presentation(true);
         Self {
             renderer,
-            device,
             layer: None,
             offscreen: None,
             scratch: None,
@@ -76,9 +70,9 @@ impl MetalPresenter {
         width: usize,
         height: usize,
     ) -> Result<Self, MetalError> {
-        let texture = create_target(&device, width, height)?;
+        let target = renderer.create_offscreen(width, height)?;
         let mut presenter = Self::new(device, renderer);
-        presenter.offscreen = Some(texture);
+        presenter.offscreen = Some(target);
         Ok(presenter)
     }
 
@@ -119,9 +113,9 @@ impl Presenter for MetalPresenter {
         } else {
             Present::Now
         };
-        let stats = if let Some(texture) = &self.offscreen {
+        let stats = if let Some(target) = &mut self.offscreen {
             self.renderer
-                .render_to(frame, palette, Target::Texture(texture), Present::Now)
+                .render_to(frame, palette, Target::Offscreen(target), Present::Now)
         } else {
             let Some(layer) = metal_layer(window) else {
                 return RenderStats::default();
@@ -164,21 +158,19 @@ impl Presenter for MetalPresenter {
             (size.w * scale).round().max(1.0) as usize,
             (size.h * scale).round().max(1.0) as usize,
         );
-        let fits = |t: &Texture| t.width() == w && t.height() == h;
+        let fits = |t: &OffscreenTarget| t.width() == w && t.height() == h;
         if !self.scratch.as_ref().is_some_and(fits) {
-            self.scratch = Some(create_target(&self.device, w, h).ok()?);
+            self.scratch = Some(self.renderer.create_offscreen(w, h).ok()?);
         }
-        let texture = self.scratch.as_ref()?;
+        let target = self.scratch.as_mut()?;
         self.renderer
-            .render_to(frame, palette, Target::Texture(texture), Present::Now);
-        if !self.wait_idle() {
-            return None;
-        }
-        let texture = self.scratch.as_ref()?;
+            .render_to(frame, palette, Target::Offscreen(target), Present::Now);
+        // the target waits for its own frame
+        let bgra = target.read().ok()?;
         Some(Capture {
             width: u32::try_from(w).ok()?,
             height: u32::try_from(h).ok()?,
-            bgra: read_target(texture),
+            bgra,
         })
     }
 }

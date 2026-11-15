@@ -45,20 +45,20 @@ fn a_changed_slot_id_alone_rewrites_the_index_list() {
 #[test]
 fn a_dropped_chunk_keeps_its_range_until_its_frame_completes() {
     let Some(mut env) = env(64, 256) else { return };
-    let texture = support::target(&env.device, 16, 16);
+    let mut texture = env.target(16, 16);
     let a = env.quads(&[(Rect::new(0.0, 0.0, 16.0, 16.0), RED)]);
     let a_range = a.back();
     env.begin(16.0, 16.0, 1.0, WHITE);
     let slot = env.slot(0.0, 0.0);
     env.frame.draw(&a, slot);
-    env.render_into(&texture, &Palette::default());
+    env.render_into(&mut texture, &Palette::default());
     // drop it while that frame may still be on the GPU, and write something else
     drop(a);
     let b = env.quads(&[(Rect::new(0.0, 0.0, 16.0, 16.0), BLUE)]);
     assert_ne!(b.back(), a_range, "pending ranges are not reused");
     env.wait();
     // the earlier frame's pixels are the chunk it drew, not the new one
-    let earlier = env.read(&texture, 16, 16);
+    let earlier = env.read(&mut texture);
     assert_eq!(rgba(earlier.at(8, 8)), rgba(RED));
     assert!(env.renderer.completed_serial() >= 1);
 
@@ -67,10 +67,10 @@ fn a_dropped_chunk_keeps_its_range_until_its_frame_completes() {
     env.begin(16.0, 16.0, 1.0, WHITE);
     let slot = env.slot(0.0, 0.0);
     env.frame.draw(&b, slot);
-    env.render_into(&texture, &Palette::default());
+    env.render_into(&mut texture, &Palette::default());
     env.wait();
     assert_eq!(env.arena.stats().pending, 1);
-    env.render_into(&texture, &Palette::default());
+    env.render_into(&mut texture, &Palette::default());
     env.wait();
     assert_eq!(env.arena.stats().pending, 0);
     let c = env.quads(&[(Rect::new(0.0, 0.0, 16.0, 16.0), GREEN)]);
