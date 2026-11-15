@@ -7,7 +7,10 @@
 //! transcript: the session's rows change only when the server's event
 //! arrives through the follow. What a command did is published in a
 //! [`Requests`] snapshot: how many commands of each session are waiting,
-//! and the last that failed, with its id.
+//! and the outcome of each command by its [`RequestId`] until the UI
+//! acknowledges it with `Hub::acknowledge`. The UI decides what became of
+//! a command from its own outcome and from nothing else: a session going
+//! idle, or the last error of the session, can belong to another command.
 //!
 //! A command that another client's control refuses fails as
 //! [`RequestError::NotController`], naming that client, and is neither
@@ -36,6 +39,9 @@ use crate::source::Source;
 
 /// Commands one session queues before the next is refused.
 pub(crate) const QUEUE: usize = 64;
+/// Outcomes one session keeps for the UI to read: the newest. Older ones
+/// are dropped, counted in [`SessionRequests::dropped`].
+pub const OUTCOMES: usize = 64;
 /// Sessions whose last error is kept once nothing of theirs waits.
 const KEPT_ERRORS: usize = 256;
 
@@ -146,14 +152,84 @@ pub struct RequestFailure {
     pub error: RequestError,
 }
 
+/// What became of one command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It waits in the session's queue or is being sent.
+    Pending,
+    /// The server accepted it. That is all `Accepted` says: what the
+    /// command did shows in the events of the follow.
+    Accepted,
+    /// It failed, or was refused, with this error.
+    Failed(RequestError),
+}
+
 /// What the commands of one session have come to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRequests {
     pub session: SessionKey,
-    /// Commands accepted and not finished.
+    /// Commands accepted into the queue and not finished.
     pub pending: u32,
-    /// The last one that failed, until another fails.
+    /// The last one that failed, until another fails. It is not the
+    /// outcome of any command in particular: two commands can fail before
+    /// the UI reads, and the later one then hides the earlier. Read
+    /// [`Requests::outcome`] of the command the UI sent.
     pub last_error: Option<RequestFailure>,
+    /// The outcomes the UI has not acknowledged, oldest first, at most
+    /// [`OUTCOMES`]. Shared between snapshots while they do not change.
+    pub outcomes: Arc<Vec<(RequestId, Outcome)>>,
+    /// Outcomes dropped for the bound, oldest first, unread.
+    pub dropped: u64,
+}
+
+impl SessionRequests {
+    fn new(session: SessionKey) -> Self {
+        Self {
+            session,
+            pending: 0,
+            last_error: None,
+            outcomes: Arc::default(),
+            dropped: 0,
+        }
+    }
+
+    /// The outcome of command `id`, when it is kept.
+    pub fn outcome(&self, id: RequestId) -> Option<&Outcome> {
+        let at = self
+            .outcomes
+            .binary_search_by_key(&id, |(id, _)| *id)
+            .ok()?;
+        Some(&self.outcomes[at].1)
+    }
+
+    /// Records the outcome of `id`. A command not recorded yet is added in
+    /// order; one that fell out of the bound is not brought back, unless
+    /// `add` says it was never queued (a refusal).
+    fn record(&mut self, id: RequestId, outcome: Outcome, add: bool) {
+        let at = self.outcomes.binary_search_by_key(&id, |(id, _)| *id);
+        match at {
+            Ok(at) => Arc::make_mut(&mut self.outcomes)[at].1 = outcome,
+            Err(at) if add => {
+                let outcomes = Arc::make_mut(&mut self.outcomes);
+                outcomes.insert(at, (id, outcome));
+                if outcomes.len() > OUTCOMES {
+                    outcomes.remove(0);
+                    self.dropped += 1;
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Drops the outcome of `id`, once the UI has acted on it. A command
+    /// that still waits is not dropped.
+    fn acknowledge(&mut self, id: RequestId) {
+        if let Ok(at) = self.outcomes.binary_search_by_key(&id, |(id, _)| *id)
+            && self.outcomes[at].1 != Outcome::Pending
+        {
+            Arc::make_mut(&mut self.outcomes).remove(at);
+        }
+    }
 }
 
 /// The outcomes of commands, per session, sorted by session.
@@ -177,9 +253,17 @@ impl Requests {
         self.session(session).map_or(0, |entry| entry.pending)
     }
 
-    /// The last command of `session` that failed.
+    /// The last command of `session` that failed. It does not say that
+    /// another command succeeded or failed: use [`Requests::outcome`].
     pub fn last_error(&self, session: &SessionKey) -> Option<&RequestFailure> {
         self.session(session)?.last_error.as_ref()
+    }
+
+    /// What became of command `id` of `session`: `None` when it is not
+    /// known (never sent to this session, acknowledged, or dropped for
+    /// the bound).
+    pub fn outcome(&self, session: &SessionKey, id: RequestId) -> Option<&Outcome> {
+        self.session(session)?.outcome(id)
     }
 
     /// Every session with something to show.
@@ -191,9 +275,11 @@ impl Requests {
 /// What happened to a command, on its way to the publisher.
 pub(crate) enum Note {
     /// A command was queued: it waits.
-    Queued(SessionKey),
+    Queued(SessionKey, RequestId),
     /// A queued command was sent and the source accepted it.
-    Done(SessionKey),
+    Done(SessionKey, RequestId),
+    /// The UI has acted on the outcome of a command.
+    Acknowledged(SessionKey, RequestId),
     /// A command failed. `counted` says it had been queued, so it no
     /// longer waits; a command refused before queueing was never counted.
     Failed {
@@ -236,30 +322,35 @@ pub(crate) async fn publish(
 }
 
 fn apply(state: &mut FxHashMap<SessionKey, SessionRequests>, note: Note) {
-    let (session, counted, error) = match note {
-        Note::Queued(session) => (session, 1i64, None),
-        Note::Done(session) => (session, -1, None),
-        Note::Failed {
-            session,
-            id,
-            error,
-            counted,
-        } => (
-            session,
-            -i64::from(counted),
-            Some(RequestFailure { id, error }),
-        ),
+    let session = match &note {
+        Note::Queued(session, _) | Note::Done(session, _) | Note::Acknowledged(session, _) => {
+            session
+        }
+        Note::Failed { session, .. } => session,
     };
     let entry = state
         .entry(session.clone())
-        .or_insert_with(|| SessionRequests {
-            session,
-            pending: 0,
-            last_error: None,
-        });
-    entry.pending = u32::try_from(i64::from(entry.pending) + counted).unwrap_or(0);
-    if error.is_some() {
-        entry.last_error = error;
+        .or_insert_with(|| SessionRequests::new(session.clone()));
+    let pending = |entry: &SessionRequests, by: i64| {
+        u32::try_from(i64::from(entry.pending) + by).unwrap_or(0)
+    };
+    match note {
+        Note::Queued(_, id) => {
+            entry.pending = pending(entry, 1);
+            entry.record(id, Outcome::Pending, true);
+        }
+        Note::Done(_, id) => {
+            entry.pending = pending(entry, -1);
+            entry.record(id, Outcome::Accepted, false);
+        }
+        Note::Failed {
+            id, error, counted, ..
+        } => {
+            entry.pending = pending(entry, -i64::from(counted));
+            entry.record(id, Outcome::Failed(error.clone()), !counted);
+            entry.last_error = Some(RequestFailure { id, error });
+        }
+        Note::Acknowledged(_, id) => entry.acknowledge(id),
     }
 }
 
@@ -276,7 +367,11 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
         .filter(|e| e.pending == 0)
         .map(|e| {
             (
-                e.last_error.as_ref().map_or(RequestId(0), |f| f.id),
+                e.outcomes
+                    .last()
+                    .map(|(id, _)| *id)
+                    .max(e.last_error.as_ref().map(|f| f.id))
+                    .unwrap_or(RequestId(0)),
                 e.session.clone(),
             )
         })
@@ -326,7 +421,7 @@ pub(crate) async fn worker(
             outcome = source.request(session.clone(), command) => outcome,
         };
         let note = match outcome {
-            Ok(()) => Note::Done(session.clone()),
+            Ok(()) => Note::Done(session.clone(), id),
             Err(error) => Note::Failed {
                 session: session.clone(),
                 id,

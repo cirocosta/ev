@@ -298,8 +298,10 @@ impl Hub {
         slot
     }
 
-    /// The outcomes of commands: how many of each session wait, and the
-    /// last that failed.
+    /// The outcomes of commands: how many of each session wait, and what
+    /// became of each command by its id until it is acknowledged. Decide
+    /// what became of a command from its own outcome, never from the last
+    /// error of its session.
     pub fn requests(&self) -> Slot<Requests> {
         self.inner.requests.clone()
     }
@@ -345,7 +347,7 @@ impl Hub {
             queue
         });
         // counted first, so the publisher never sees an outcome before it.
-        let _ = inner.notes.send(Note::Queued(session.clone()));
+        let _ = inner.notes.send(Note::Queued(session.clone(), id));
         let sent = queue.try_send(Queued { id, command });
         drop(follows);
         if let Err(error) = sent {
@@ -358,6 +360,16 @@ impl Hub {
             );
         }
         id
+    }
+
+    /// Drops the outcome of command `id` of `session` from
+    /// [`Hub::requests`], once the UI has acted on it. It never waits; a
+    /// command that still waits keeps its `Pending` outcome.
+    pub fn acknowledge(&self, session: &SessionKey, id: RequestId) {
+        let _ = self
+            .inner
+            .notes
+            .send(Note::Acknowledged(session.clone(), id));
     }
 
     /// Releases one open of `session`. When none is left the follow
