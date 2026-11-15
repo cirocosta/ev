@@ -98,12 +98,22 @@ pub fn lined(style: TextStyle, height: f32) -> TextStyle {
 /// background under each search match of `found`: a run is cut where a
 /// match begins or ends, and the match the reader is on is stronger.
 pub fn mark(runs: Vec<StyleRun>, start: usize, found: &Found) -> Vec<StyleRun> {
+    mark_ranges(runs, start, &found.ranges().collect::<Vec<_>>())
+}
+
+/// [`mark`] for matches given as byte ranges and whether each is the
+/// current one.
+pub fn mark_ranges(
+    runs: Vec<StyleRun>,
+    start: usize,
+    ranges: &[(std::ops::Range<u32>, bool)],
+) -> Vec<StyleRun> {
     let mut out = Vec::with_capacity(runs.len() + 2);
     let mut at = start;
     for run in runs {
         let end = at + run.len as usize;
         let mut from = at;
-        for (range, current) in found.ranges() {
+        for (range, current) in ranges.iter().cloned() {
             let (a, b) = (range.start as usize, range.end as usize);
             if b <= from || a >= end {
                 continue;
