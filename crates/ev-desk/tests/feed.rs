@@ -164,14 +164,13 @@ fn new_rows_and_streaming_text_leave_the_readers_place() {
 
 #[test]
 fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
-    let mut rig = Rig::new(
+    let mut rig = Rig::new_paused(
         Params {
             events_per_sec: 400.0,
             ..calm()
         },
         1,
     );
-    pause(&rig);
     rig.ready();
     assert!(
         rig.center_of("Jump to latest").is_none() || rig.desk().feed().expect("feed").end_below()
