@@ -36,8 +36,8 @@ fn conflicted() -> Rig {
     rig.desk().open_file("notes.txt", 0);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
     let before = rig.desk().documents_consumed();
-    let text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
-    bus.answer_read(0, Ok((&text, "v1")));
+    let text = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n";
+    bus.answer_read(0, Ok((text, "v1")));
     rig.settle("the file is shown", |desk| {
         desk.documents_consumed() > before
     });
