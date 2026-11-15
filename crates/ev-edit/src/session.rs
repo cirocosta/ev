@@ -186,6 +186,15 @@ impl FileState {
         }
     }
 
+    /// What a close or a reload says while an operation is out.
+    fn busy_words(&self) -> &'static str {
+        if self.draft_words {
+            "A save is in progress. Wait for it to finish before closing."
+        } else {
+            "File operation in progress. Wait for it to finish before closing or reloading."
+        }
+    }
+
     /// A load started.
     pub fn begin_load(&mut self) {
         self.operation = Operation::Load;
@@ -237,7 +246,12 @@ impl FileState {
         self.operation = Operation::Idle;
         self.version = version;
         self.recovery = Recovery::None;
-        self.notice = "File saved".into();
+        // the old viewer showed no "File saved" for a draft
+        self.notice = if self.draft_words {
+            String::new()
+        } else {
+            "File saved".into()
+        };
         if close && dirty_now {
             self.notice =
                 "Saved, but newer edits remain unsaved. Save again before closing.".into();
@@ -312,9 +326,7 @@ impl FileState {
     fn ask(&mut self, what: Discard, dirty: bool) -> Outcome {
         let cancel_load = what == Discard::Close && self.operation == Operation::Load;
         if self.operation != Operation::Idle && !cancel_load {
-            self.notice =
-                "File operation in progress. Wait for it to finish before closing or reloading."
-                    .into();
+            self.notice = self.busy_words().into();
             return Outcome::Refused;
         }
         if dirty {
@@ -344,9 +356,7 @@ impl FileState {
     /// `:q!` and Discard draft: closes without asking. The edits are gone.
     pub fn force_close(&mut self) -> Outcome {
         if self.operation != Operation::Idle && self.operation != Operation::Load {
-            self.notice =
-                "File operation in progress. Wait for it to finish before closing or reloading."
-                    .into();
+            self.notice = self.busy_words().into();
             return Outcome::Refused;
         }
         self.discard = None;
@@ -566,6 +576,22 @@ mod tests {
         assert_eq!(s.recovery_buttons().len(), 1, "there is no control to take");
         assert!(s.begin_save(true, false).is_none());
         assert_eq!(s.notice, "Finish text composition before saving the draft.");
+    }
+
+    #[test]
+    fn the_draft_editor_never_says_file() {
+        let mut s = FileState {
+            draft_words: true,
+            ..FileState::default()
+        };
+        let (_, generation) = s.begin_save(false, false).unwrap();
+        let _ = generation;
+        assert_eq!(s.close(false), Outcome::Refused);
+        assert!(!s.notice.contains("File"), "{}", s.notice);
+        assert_eq!(s.force_close(), Outcome::Refused);
+        assert!(!s.notice.contains("File"), "{}", s.notice);
+        s.saved(Some("v2".into()), false, false);
+        assert_eq!(s.notice, "", "a saved draft shows no `File saved`");
     }
 
     #[test]
