@@ -12,6 +12,9 @@ fn summary(id: &str, parent: Option<&str>, status: SessionStatus, updated_ms: i6
         depth: 0,
         cwd: "/w".into(),
         activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
     }
 }
 
@@ -567,3 +570,6 @@ fn free_text_is_not_interned() {
     // the id and the cwd are interned; the title and the activity are not.
     assert_eq!(strings.len(), 2);
 }
+
+#[path = "tests/sidebar_tests.rs"]
+mod sidebar_tests;

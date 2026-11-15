@@ -17,6 +17,7 @@ impl Directory {
     pub(super) fn reorder(&mut self) {
         self.reorders += 1;
         self.stale_order = false;
+        self.view_all = true;
         let target = self.sorted();
         sync(&mut self.rows, &target);
     }

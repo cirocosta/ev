@@ -633,3 +633,55 @@ fn edits_that_cancel_leave_no_region_and_touching_regions_merge() {
         ]
     );
 }
+
+#[test]
+fn partition_point_finds_the_boundary_in_any_shape() {
+    let mut rng = Rng(0x5eed);
+    for len in [0usize, 1, 31, 32, 33, 1000, 40_000] {
+        let mut model: Vec<u64> = (0..len as u64).map(|n| n * 4).collect();
+        let mut tree: Tree<u64> = model.iter().copied().collect();
+        // edits that keep the order and leave sparse leaves, which the
+        // search must read.
+        for _ in 0..50.min(len) {
+            let at = rng.below(model.len());
+            model.remove(at);
+            tree.splice(at..at + 1, std::iter::empty());
+            let value = (rng.next() % (len as u64 * 4 + 1)) | 1;
+            let at = model.partition_point(|x| *x < value);
+            model.insert(at, value);
+            tree.splice(at..at, [value]);
+        }
+        same_items(&tree, &model);
+        for _ in 0..200 {
+            let probe = rng.next() % (len as u64 * 4 + 8);
+            assert_eq!(
+                tree.partition_point(|x| *x < probe),
+                model.partition_point(|x| *x < probe),
+                "{len} {probe}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edit_inside_one_leaf_changes_only_that_leaf() {
+    let before: Tree<u64> = (0..1000).collect();
+    let mut tree = before.clone();
+    // one item out of a full leaf, one item into it.
+    tree.splice(40..41, std::iter::empty());
+    tree.splice(40..40, [7777]);
+    check_structure(&tree);
+    let mut model: Vec<u64> = (0..1000).collect();
+    model.remove(40);
+    model.insert(40, 7777);
+    same_items(&tree, &model);
+    assert_eq!(differing_leaves(&tree, &before), 1);
+}
+
+/// How many leaves of `a` are not shared with `b`, as a count of
+/// regions `diff` reports.
+fn differing_leaves(a: &Tree<u64>, b: &Tree<u64>) -> usize {
+    let mut regions = 0;
+    a.diff(b, |x, y| x == y, |_| regions += 1);
+    regions
+}

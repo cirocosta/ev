@@ -309,6 +309,16 @@ impl<T> Tree<T> {
         }
     }
 
+    /// The number of leading items for which `pred` holds, in
+    /// O(log n) probes, where `pred` holds for a prefix of the items and
+    /// fails after it (as [`slice::partition_point`]).
+    pub fn partition_point(&self, mut pred: impl FnMut(&T) -> bool) -> usize {
+        match self.root.as_deref() {
+            Some(root) => partition_node(root, &mut pred),
+            None => 0,
+        }
+    }
+
     /// The items in order. It allocates nothing.
     pub fn iter(&self) -> Iter<'_, T> {
         self.range(0..self.len)
@@ -429,6 +439,16 @@ impl<T: Clone> Tree<T> {
             }
             return;
         }
+        // an edit inside one leaf, which stays between 1 and 32 items,
+        // changes that leaf and the counts above it and nothing else.
+        if let Some(root) = &mut self.root
+            && fits_in_leaf(root, range.start, range.end, items.len())
+        {
+            let added = items.len();
+            splice_in_leaf(root, range.start, range.end, &mut items);
+            self.len = self.len - range.len() + added;
+            return;
+        }
         let new_len = self.len - range.len() + items.len();
         let mut out = Vec::new();
         if let Some(root) = self.root.take() {
@@ -461,6 +481,94 @@ impl<T: Clone> Tree<T> {
             self.root = build_root(leaves);
             #[cfg(test)]
             tests::REPACKS.with(|n| n.set(n.get() + 1));
+        }
+    }
+}
+
+/// The last item under `node`; a leaf is never empty.
+fn last_item<T>(mut node: &Node<T>) -> Option<&T> {
+    loop {
+        match node {
+            Node::Leaf(items) => return items.last(),
+            Node::Branch(b) => node = &b.kids.last()?.node,
+        }
+    }
+}
+
+/// [`Tree::partition_point`] under `node`.
+fn partition_node<T>(node: &Node<T>, pred: &mut impl FnMut(&T) -> bool) -> usize {
+    match node {
+        Node::Leaf(items) => items.partition_point(pred),
+        Node::Branch(b) => {
+            // the first kid whose last item fails.
+            let (mut low, mut high) = (0, b.kids.len());
+            while low < high {
+                let mid = low + (high - low) / 2;
+                if last_item(&b.kids[mid].node).is_some_and(&mut *pred) {
+                    low = mid + 1;
+                } else {
+                    high = mid;
+                }
+            }
+            let before: usize = b.kids[..low].iter().map(|kid| kid.len).sum();
+            match b.kids.get(low) {
+                Some(kid) => before + partition_node(&kid.node, pred),
+                None => before,
+            }
+        }
+    }
+}
+
+/// Whether `lo..hi` lies inside one leaf of `node` and that leaf, with
+/// `add` items in place of the range, keeps between 1 and [`MAX`] items.
+fn fits_in_leaf<T>(node: &Node<T>, lo: usize, hi: usize, add: usize) -> bool {
+    match node {
+        Node::Leaf(items) => {
+            let next = items.len() - (hi - lo) + add;
+            (1..=MAX).contains(&next)
+        }
+        Node::Branch(b) => {
+            // the kid the range starts in; an insertion at a boundary
+            // goes into the kid before it.
+            let mut start = 0;
+            for kid in &b.kids {
+                let end = start + kid.len;
+                let inside = if lo == hi { end >= lo } else { end > lo };
+                if inside {
+                    return hi <= end && fits_in_leaf(&kid.node, lo - start, hi - start, add);
+                }
+                start = end;
+            }
+            false
+        }
+    }
+}
+
+/// Makes the edit [`fits_in_leaf`] approved: the path to the leaf is
+/// copied where it is shared and edited in place where it is not.
+fn splice_in_leaf<T: Clone>(node: &mut Arc<Node<T>>, lo: usize, hi: usize, ins: &mut Vec<T>) {
+    match Arc::make_mut(node) {
+        Node::Leaf(items) => {
+            items.splice(lo..hi, ins.drain(..));
+        }
+        Node::Branch(b) => {
+            let mut start = 0;
+            let mut found = None;
+            for (at, kid) in b.kids.iter().enumerate() {
+                let end = start + kid.len;
+                let inside = if lo == hi { end >= lo } else { end > lo };
+                if inside {
+                    found = Some((at, start));
+                    break;
+                }
+                start = end;
+            }
+            let Some((at, start)) = found else { return };
+            let before = b.kids[at].node.len();
+            splice_in_leaf(&mut b.kids[at].node, lo - start, hi - start, ins);
+            let after = b.kids[at].node.len();
+            b.kids[at].len = after;
+            b.len = b.len - before + after;
         }
     }
 }

@@ -40,8 +40,11 @@ use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use crate::tree::{Change, Tree};
 
 mod order;
+mod sidebar;
 #[cfg(test)]
 mod tests;
+
+pub use sidebar::{FILTERED_EVERY, Filter, PREVIEW, ProjectFilter, SidebarBody, SidebarRow};
 
 /// A session on a machine. The strings are interned so the many keys of
 /// one machine share storage and compare by pointer first.
@@ -188,8 +191,68 @@ impl SessionStatus {
     }
 }
 
+/// How a session's last finished turn ended.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TurnEnd {
+    Done,
+    Interrupted,
+    /// The sidebar's `Failed` mark.
+    Failed,
+}
+
+/// The last turn a session finished: when, and how. A turn that ended
+/// after the reader last looked is the sidebar's `New result`, which the
+/// application decides from its own record of what it showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastTurn {
+    pub time_ms: i64,
+    pub end: TurnEnd,
+    /// The error that ended a failed turn.
+    pub error: Option<Arc<str>>,
+}
+
+/// The approval that waits, as a listing shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalLine {
+    pub tool: Arc<str>,
+    pub effect: Arc<str>,
+    /// The call's arguments in one line.
+    pub hint: Arc<str>,
+    pub required: bool,
+}
+
+/// What the label routine says of a session, as the sidebar shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelLine {
+    /// `working`, `waiting`, `done` or `blocked`.
+    pub state: Arc<str>,
+    /// What is left to do; empty when nothing is.
+    pub next: Arc<str>,
+}
+
+impl LabelLine {
+    /// The label says the work cannot go on: the sidebar's `blocked`.
+    pub fn blocked(&self) -> bool {
+        &*self.state == ev_client::LABEL_BLOCKED
+    }
+}
+
+/// The progress of a session's latest plan: the plan line of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanLine {
+    pub title: Arc<str>,
+    pub done: u32,
+    pub total: u32,
+}
+
 /// One session's row in the directory. `depth` is set by the directory
 /// from the parent chain; a source's value is ignored.
+///
+/// Besides what orders and names a session it holds the facts the sidebar
+/// marks need, so a row shows without a follow of its session: when the
+/// running turn started, how the last turn ended, the approval and the
+/// question that wait, the label and the plan line, and the project the
+/// listing files it under.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub key: SessionKey,
@@ -200,6 +263,29 @@ pub struct Summary {
     pub depth: u8,
     pub cwd: Arc<str>,
     pub activity: Arc<str>,
+    /// The last turn that finished.
+    pub last_turn: Option<LastTurn>,
+    /// The project the session is associated with, when it is; a
+    /// subagent files under its outermost listed parent's project, which
+    /// [`Filter`] resolves.
+    pub project: Option<Arc<str>>,
+    /// What only some sessions have, shared by the clones of a summary.
+    pub extra: Option<Arc<Extra>>,
+}
+
+/// The facts of a summary that a session has only at times: while a turn
+/// runs, an approval or a question waits, or the server's label routine
+/// and plan have something to say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extra {
+    /// When the running turn started.
+    pub started_ms: Option<i64>,
+    /// The approval that waits for the reader.
+    pub approval: Option<ApprovalLine>,
+    /// The first question that waits for the reader.
+    pub question: Option<Arc<str>>,
+    pub label: Option<LabelLine>,
+    pub plan: Option<PlanLine>,
 }
 
 impl Summary {
@@ -231,6 +317,21 @@ impl Summary {
             } else {
                 info.activity.as_str().into()
             },
+            last_turn: info.ended.as_ref().map(|ended| LastTurn {
+                time_ms: ended.time.timestamp_millis(),
+                end: match ended.status.as_str() {
+                    ev_protocol::TURN_INTERRUPTED => TurnEnd::Interrupted,
+                    status if ev_protocol::turn_failed(status) => TurnEnd::Failed,
+                    _ => TurnEnd::Done,
+                },
+                error: (!ended.error.is_empty()).then(|| ended.error.as_str().into()),
+            }),
+            project: info
+                .project_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| strings.intern(id)),
+            extra: Extra::of(info, strings),
         }
     }
 
@@ -244,6 +345,47 @@ impl Summary {
             && self.title == other.title
             && self.cwd == other.cwd
             && self.activity == other.activity
+            && self.last_turn == other.last_turn
+            && self.project == other.project
+            && self.extra == other.extra
+    }
+}
+
+impl Extra {
+    /// The facts of `info` that only some sessions have; `None` when it
+    /// has none.
+    fn of(info: &SessionInfo, strings: &mut Interner) -> Option<Arc<Self>> {
+        let extra = Self {
+            started_ms: info.started.map(|t| t.timestamp_millis()),
+            approval: info.approval.as_ref().map(|a| ApprovalLine {
+                tool: strings.intern(&a.tool),
+                effect: a.effect.as_str().into(),
+                hint: a.hint.as_str().into(),
+                required: a.required,
+            }),
+            question: info.question.as_ref().map(|q| {
+                q.questions
+                    .first()
+                    .map_or("", |q| q.question.as_str())
+                    .into()
+            }),
+            label: info.label.as_ref().map(|l| LabelLine {
+                state: strings.intern(&l.state),
+                next: l.next.as_str().into(),
+            }),
+            plan: info.plan.as_ref().map(|plan| PlanLine {
+                title: plan.title.as_str().into(),
+                done: u32::try_from(
+                    plan.steps
+                        .iter()
+                        .filter(|step| step.status == ev_protocol::STEP_DONE)
+                        .count(),
+                )
+                .unwrap_or(u32::MAX),
+                total: u32::try_from(plan.steps.len()).unwrap_or(u32::MAX),
+            }),
+        };
+        (extra != Self::default()).then(|| Arc::new(extra))
     }
 }
 
@@ -258,6 +400,7 @@ fn sibling_order(a: &Summary, b: &Summary) -> Ordering {
 
 /// One summary change from a push stream.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // a change is mostly an upsert
 pub enum SummaryChange {
     Upsert(Summary),
     Remove(SessionKey),
@@ -301,7 +444,22 @@ pub enum DirectoryUpdate {
 /// A published directory.
 #[derive(Clone, Debug)]
 pub struct DirectorySnap {
+    /// Every session, in path order, whatever the filter: the full list.
     pub rows: Tree<Arc<Summary>>,
+    /// The rows the sidebar shows: the sessions the filter keeps, nested,
+    /// each parent limited to its first three children with a "View
+    /// more" row. See [`SidebarRow`].
+    pub shown: Tree<SidebarRow>,
+    /// The regions that turn the `shown` of snapshot `prev_generation`
+    /// into these: as `changes` is for `rows`. Read it through
+    /// [`DirectorySnap::shown_changes_since`].
+    pub shown_changes: Arc<[Change]>,
+    /// The publisher has no list for `shown`: it was built whole.
+    pub shown_full: bool,
+    /// The filter `shown` follows.
+    pub filter: Arc<Filter>,
+    /// How many sessions the filter keeps; `total` when it keeps all.
+    pub matched: u32,
     pub running: u32,
     pub waiting: u32,
     pub total: u32,
@@ -327,6 +485,11 @@ impl DirectorySnap {
     pub fn empty() -> Self {
         Self {
             rows: Tree::new(),
+            shown: Tree::new(),
+            shown_changes: Arc::from([]),
+            shown_full: false,
+            filter: Arc::default(),
+            matched: 0,
             running: 0,
             waiting: 0,
             total: 0,
@@ -358,6 +521,25 @@ impl DirectorySnap {
         let recorded =
             (!self.full && seen_generation == self.prev_generation).then_some(&*self.changes);
         self.rows.changes_from(old_rows, recorded, Arc::ptr_eq, out);
+    }
+
+    /// [`DirectorySnap::changes_since`] for `shown`: the regions that
+    /// turn `old_shown`, the sidebar rows of the snapshot the reader last
+    /// applied, into these.
+    pub fn shown_changes_since(
+        &self,
+        seen_generation: u64,
+        old_shown: &Tree<SidebarRow>,
+        out: &mut Vec<Change>,
+    ) {
+        if seen_generation == self.generation {
+            out.clear();
+            return;
+        }
+        let recorded = (!self.shown_full && seen_generation == self.prev_generation)
+            .then_some(&*self.shown_changes);
+        self.shown
+            .changes_from(old_shown, recorded, SidebarRow::same, out);
     }
 }
 
@@ -396,6 +578,22 @@ pub struct Directory {
     no_changes: Arc<[Change]>,
     mark: u32,
     reorders: u32,
+    /// The sidebar's rows, kept beside `rows`; see `sidebar`.
+    view: Tree<SidebarRow>,
+    /// The trees in `view` by their top session, as `view` has them: the
+    /// summary each tree was built under, to find it again.
+    view_roots: FxHashMap<SessionKey, Arc<Summary>>,
+    /// Top sessions whose trees changed since `view` was brought up to
+    /// date.
+    dirty: FxHashSet<SessionKey>,
+    /// `view` must be built whole.
+    view_all: bool,
+    /// The parents whose children were all asked for.
+    expanded: FxHashSet<SessionKey>,
+    filter: Arc<Filter>,
+    /// Sessions the filter keeps.
+    kept: u32,
+    changed_view: Vec<Change>,
     /// A change left the rows out of step with the map; the batch ends
     /// with a full sort.
     stale_order: bool,
@@ -430,6 +628,7 @@ impl Directory {
 
     /// A snapshot of the current state.
     pub fn snapshot(&mut self) -> Arc<DirectorySnap> {
+        self.sync_view();
         let prev_generation = self.generation;
         self.generation += 1;
         let full = !self.rows.take_changes(&mut self.changed);
@@ -437,6 +636,12 @@ impl Directory {
             Arc::clone(&self.no_changes)
         } else {
             Arc::from(&self.changed[..])
+        };
+        let shown_full = !self.view.take_changes(&mut self.changed_view);
+        let shown_changes = if self.changed_view.is_empty() {
+            Arc::clone(&self.no_changes)
+        } else {
+            Arc::from(&self.changed_view[..])
         };
         let machines = Arc::clone(self.machines_snap.get_or_insert_with(|| {
             self.machines
@@ -450,6 +655,15 @@ impl Directory {
         }));
         Arc::new(DirectorySnap {
             rows: self.rows.clone(),
+            shown: self.view.clone(),
+            shown_changes,
+            shown_full,
+            filter: Arc::clone(&self.filter),
+            matched: if self.filtering() {
+                self.kept
+            } else {
+                u32::try_from(self.by_key.len()).unwrap_or(u32::MAX)
+            },
             running: self.running,
             waiting: self.waiting,
             total: u32::try_from(self.by_key.len()).unwrap_or(u32::MAX),
@@ -508,6 +722,7 @@ impl Directory {
             return;
         }
         if self.rows.is_empty() || (changed.len() + gone.len()) * 4 > self.by_key.len() {
+            self.view_all = true;
             for incoming in changed {
                 self.put(incoming.clone(), mark);
             }
@@ -657,15 +872,48 @@ impl Directory {
             self.child_of(summary.parent.as_ref(), &summary.key, true);
             self.machine_count(&summary.key.machine, true);
         }
+        // the tree the session leaves, the tree it joins, and the
+        // sessions that nest under it when it is new.
+        if let Some(old) = &old {
+            if old.depth != summary.depth || old.parent != summary.parent {
+                self.touch(old);
+            }
+        } else {
+            self.touch_children(&summary.key);
+        }
+        self.touch(&summary);
         summary
     }
 
     fn forget(&mut self, key: &SessionKey) -> Option<Arc<Summary>> {
+        self.touch_children(key);
         let entry = self.by_key.remove(key)?;
+        self.touch(&entry.summary);
         self.count(entry.summary.status, false);
         self.child_of(entry.summary.parent.as_ref(), key, false);
         self.machine_count(&key.machine, false);
         Some(entry.summary)
+    }
+
+    /// Notes that the tree `summary` belongs to must be built again.
+    fn touch(&mut self, summary: &Summary) {
+        if self.view_all {
+            return;
+        }
+        let root = self.ancestor(summary, usize::from(summary.depth));
+        let key = root.key.clone();
+        self.dirty.insert(key);
+    }
+
+    /// Notes that the trees of the sessions that name `key` as parent
+    /// change: they nest under it, or stand alone, as `key` comes or goes.
+    fn touch_children(&mut self, key: &SessionKey) {
+        if self.view_all {
+            return;
+        }
+        if let Some(kids) = self.children.get(key) {
+            self.dirty.extend(kids.iter().cloned());
+        }
     }
 
     /// Whether `key` is in a parent cycle, whose depths a full sort sets.
@@ -917,15 +1165,8 @@ impl Directory {
 
     /// The first row index that does not sort before `target`.
     fn lower_bound(&self, target: &Summary) -> usize {
-        let (mut low, mut high) = (0, self.rows.len());
-        while low < high {
-            let mid = low + (high - low) / 2;
-            match self.rows.get(mid) {
-                Some(row) if self.path_order(row, target) == Ordering::Less => low = mid + 1,
-                _ => high = mid,
-            }
-        }
-        low
+        self.rows
+            .partition_point(|row| self.path_order(row, target) == Ordering::Less)
     }
 
     /// Where `summary`, as the rows hold it, sits.

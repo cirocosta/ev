@@ -25,12 +25,14 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::Notify;
-use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
+use crate::directory::{
+    Directory, DirectorySnap, DirectoryUpdate, FILTERED_EVERY, Filter, SessionKey,
+};
 use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
@@ -131,6 +133,8 @@ struct Inner {
     wakes: Wakes,
     config: Config,
     directory: Slot<DirectorySnap>,
+    /// What the UI asks of the directory task.
+    directory_control: UnboundedSender<DirectoryControl>,
     requests: Slot<Requests>,
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
@@ -175,10 +179,12 @@ impl Hub {
             .unwrap_or_else(|e| panic!("ev-live: cannot start the runtime: {e}"));
         let empty = DirectorySnap::empty();
         let (notes, outcomes) = mpsc::unbounded_channel();
+        let (control_tx, control) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             handle: runtime.handle().clone(),
             source,
             directory: Slot::new(Arc::new(empty), &wakes),
+            directory_control: control_tx,
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
             notes,
             next_request: AtomicU64::new(0),
@@ -201,6 +207,7 @@ impl Hub {
         inner.tasks.spawn_on(
             directory_task(
                 rx,
+                control,
                 inner.directory.clone(),
                 inner.cancel.clone(),
                 inner.config.publish_interval,
@@ -241,6 +248,31 @@ impl Hub {
     /// The directory of every session.
     pub fn directory(&self) -> Slot<DirectorySnap> {
         self.inner.directory.clone()
+    }
+
+    /// Asks the directory for all the children of `parent` (`expanded`)
+    /// or for its first three again: the "View more" row of the sidebar.
+    /// The state lives in the directory task, which publishes the rows
+    /// again with the parent's tree rebuilt; nothing waits.
+    pub fn expand_children(&self, parent: &SessionKey, expanded: bool) {
+        let _ = self
+            .inner
+            .directory_control
+            .send(DirectoryControl::Expand(parent.clone(), expanded));
+    }
+
+    /// Makes `filter` the one the directory's `shown` rows follow, the
+    /// sidebar's search and its machine and project menus. The task
+    /// computes the rows on the runtime and publishes them: 50,000
+    /// sessions are never filtered on the UI thread. An empty filter
+    /// ([`Filter::default`]) shows every session. While a filter is set
+    /// the rows follow the directory's changes at most every
+    /// [`FILTERED_EVERY`].
+    pub fn set_directory_filter(&self, filter: Filter) {
+        let _ = self
+            .inner
+            .directory_control
+            .send(DirectoryControl::Filter(Box::new(filter)));
     }
 
     /// The wakes the slots signal.
@@ -703,10 +735,17 @@ async fn garbage_task(inner: Arc<Inner>) {
     }
 }
 
+/// What the UI asks of the directory task.
+enum DirectoryControl {
+    Expand(SessionKey, bool),
+    Filter(Box<Filter>),
+}
+
 /// Owns the directory: applies what the source reports and publishes at
 /// the paced rate.
 async fn directory_task(
     mut updates: Receiver<DirectoryUpdate>,
+    mut control: UnboundedReceiver<DirectoryControl>,
     slot: Slot<DirectorySnap>,
     cancel: CancellationToken,
     interval: Duration,
@@ -718,6 +757,18 @@ async fn directory_task(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
+            Some(ask) = control.recv() => {
+                match ask {
+                    DirectoryControl::Expand(parent, expanded) => {
+                        directory.expand_children(&parent, expanded);
+                    }
+                    DirectoryControl::Filter(filter) => directory.set_filter(*filter),
+                }
+                // the reader asked and waits for it.
+                slot.publish(directory.snapshot());
+                pace.published(Instant::now());
+                dirty = false;
+            }
             update = updates.recv() => {
                 let Some(update) = update else {
                     if dirty {
@@ -739,7 +790,14 @@ async fn directory_task(
                 }
                 dirty = true;
                 let now = Instant::now();
-                if pace.changed(now, interval, urgent) {
+                // a filtered view is built whole, so it follows at a
+                // slower rate.
+                let wait = if directory.filtering() {
+                    interval.max(FILTERED_EVERY)
+                } else {
+                    interval
+                };
+                if pace.changed(now, wait, urgent) {
                     slot.publish(directory.snapshot());
                     pace.published(now);
                     dirty = false;
