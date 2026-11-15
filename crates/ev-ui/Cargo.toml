@@ -28,6 +28,9 @@ ev-gauge.workspace = true
 png = "0.18"
 # the images demo decodes and rasterizes with it
 ev-raster = { path = "../ev-raster" }
+# generates the demo's JPEG screenshots
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+parking_lot = "0.12"
 
 [[example]]
 name = "gallery"

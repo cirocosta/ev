@@ -8,18 +8,26 @@
 //! on something the store did not know yet:
 //!
 //! - **The size was unknown** (`Placed::Pending { reprepare: true }`): the
-//!   row guessed a height. The store was asked to remember ([`watch`]);
-//!   when the size becomes known or the image fails, its key shows up in
-//!   [`ImageStore::drain_changed`].
-//! - **The image failed** (`Placed::Failed`): the caller draws its message.
+//!   row guessed a height, so it will be prepared again once the store
+//!   reports the key.
+//! - **The image fails or arrives at another size** (`Placed::Pending` with
+//!   `reprepare: false`, a size the application knew from metadata): the
+//!   store reports the key then, and not otherwise. `Placed::Failed` is
+//!   the failure seen at placement: the caller draws its message.
+//!
+//! The store is asked to remember every pending placement ([`watch`]).
 //!
 //! How a row learns it must be prepared again, with no row polling: the
-//! application keeps a map from key to the rows that placed it with
-//! `reprepare` (it writes the entry when `place_image` says so); the
+//! application keeps a map from key to the rows that placed it while it was
+//! `Pending` (it writes the entry when `place_image` says `Pending`); the
 //! store's waker wakes the UI thread; `App::wake` calls `drain_changed`
 //! (O(changed keys), nothing when nothing changed) and bumps the local
 //! revision of each mapped row; the surface prepares those rows again,
-//! keeping their old chunks on screen until the new ones are ready.
+//! keeping their old chunks on screen until the new ones are ready. A key
+//! shows up there when its load fails, when its size becomes known, or
+//! when the image arrives at a size other than the one placed; not when
+//! it arrives at the size the row already holds, so an arriving picture
+//! costs no prepare.
 //!
 //! [`watch`]: ImageStore::watch
 
@@ -49,8 +57,10 @@ pub struct ImageStyle {
     pub radius: f32,
     pub opacity: f32,
     pub fit: Fit,
-    /// The placeholder's paint, drawn under the image until it is ready
-    /// and in place of it when it failed.
+    /// The placeholder's paint, drawn under the image until it is ready.
+    /// The chunk keeps it after the image arrives, so an image with
+    /// transparent pixels or rounded corners shows it through: use a
+    /// transparent paint for those.
     pub placeholder: Paint,
     /// Drawn while the image is not ready: the last picture of the same
     /// thing, at another scale or in another theme.
@@ -82,10 +92,12 @@ pub enum Placed {
     Ready,
     /// A placeholder and the draw are in the chunk; the draw shows the
     /// image when it is ready. When `reprepare` is true the row guessed
-    /// the size and must be prepared again once the store reports the key.
+    /// the size and must be prepared again once the store reports the key;
+    /// when false the store reports the key only if the image fails or
+    /// arrives at another size. Either way, map the key to the row.
     Pending { reprepare: bool },
-    /// The image cannot be shown. A placeholder is in the chunk; the
-    /// caller draws the reason.
+    /// The image cannot be shown. Nothing is in the chunk; the caller
+    /// draws the reason.
     Failed(Arc<str>),
 }
 
@@ -177,16 +189,14 @@ pub fn place_image_with(
         ImageState::Pending { size } => {
             builder.back(placeholder());
             draw(size, builder);
-            let reprepare = size.is_none();
-            if reprepare {
-                store.watch(key);
+            store.watch(key);
+            Placed::Pending {
+                reprepare: size.is_none(),
             }
-            Placed::Pending { reprepare }
         }
-        ImageState::Failed(reason) => {
-            builder.back(placeholder());
-            Placed::Failed(reason)
-        }
+        // the caller draws the reason in the picture's place: a placeholder
+        // would peek out from under it
+        ImageState::Failed(reason) => Placed::Failed(reason),
     }
 }
 
