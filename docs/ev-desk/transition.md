@@ -117,7 +117,7 @@ measured, on one Apple M4 Pro under load, with `make view-perf`:
 | A scroll frame of the application | 21 us p50, 25 us p95, 114 us p99 on the UI thread |
 | Frames that take in new data allocate | 36 per frame while an answer streams, 143 at 100,000 events per second |
 | Opening a 300,000-event session misses refreshes | 72 of 357 frames over 8 ms |
-| Retired snapshots are freed on the runtime in real frames | `desk.firehose` and `desk.open_300k` peak at 5 and 1 snapshots waiting in a 256-slot list, none freed on the UI thread (3 runs each). `live.hub.retire_frames` (16 retires per frame, 0.55 MB snapshots): p95 1.2-2.2 us, p99 4.5-6.3 us. A tight loop of 1,024 (`live.hub.retire_burst`) still frees about 26% on the caller, 60 us p95: the list is a count bound (about 140 MB worst case), not a frame budget |
+| Retired snapshots are freed on the runtime in real frames | `desk.firehose` and `desk.open_300k` peak at 5 and 1 snapshots waiting in a 256-slot list, none freed on the UI thread (3 runs each). `live.hub.retire_frames` (16 retires per frame, 0.55 MB snapshots): p95 1.2-2.2 us, p99 4.5-6.3 us. A tight loop of 1,024 (`live.hub.retire_burst`) still releases about 26% of the handles on the caller, 60 us p95: the list bounds the queued handles (up to two batches are alive while the drainer works), not bytes and not a frame budget. The case's 250 us budget is what one caller-side free may cost |
 | One hub case is over its budget | `live.directory.apply`: 76 us p95 against 50 us |
 | No recorded baseline | `perf/desk-baseline.json` holds no cases |
 

@@ -102,10 +102,15 @@ coalesced wake, and a publish to any other slot wakes nothing. A wake is
 a hint: the UI reads its slots at the start of each frame and again
 after each wake. The UI hands a replaced snapshot to `Hub::retire`, which
 queues it for the runtime to free. The queue holds `RETIRE_BACKLOG`
-(256) snapshots in a list allocated once, so `retire` never allocates,
+(256) handles in a list allocated once, so `retire` never allocates,
 waits or frees while it has room. The heaviest workloads peak at 5
 waiting, so only a runtime that freed nothing for dozens of frames
-fills it; then `retire` frees on the caller's thread.
+fills it; then `retire` releases the handle on the caller's thread. The
+bound is on the queued batch: the drainer can hold a second batch it
+swapped out while the queue refills, so up to two batches are alive.
+The counters count released `Arc` handles, not destroyed snapshots (a
+snapshot shared with a live one is not destroyed), and the bound is not
+a limit on memory.
 
 **Watching and following are different jobs.** The viewer *watches*
 every session through the **directory**: one snapshot of the summaries

@@ -44,7 +44,10 @@ fn hub() -> Hub {
     Hub::new(source, Wakes::new(|| {}), Config::default())
 }
 
-/// Where the destructors ran and how deep the backlog got.
+/// Where the handles were released and how deep the queue got. The
+/// megabytes are what this fixture's unshared snapshots held at that
+/// depth, not a bound on memory: real snapshots share rows with the live
+/// one.
 #[cfg_attr(not(feature = "probe"), allow(unused_variables))]
 fn report(run: &mut Run, hub: &Hub, per_snapshot: u64) {
     #[cfg(feature = "probe")]
@@ -55,7 +58,7 @@ fn report(run: &mut Run, hub: &Hub, per_snapshot: u64) {
             run.note("freed_on_caller", stats.caller_frees as f64);
             run.note("peak_backlog", stats.peak_backlog as f64);
             run.note(
-                "peak_retained_mb",
+                "fixture_mb_at_peak",
                 (stats.peak_backlog as u64 * per_snapshot) as f64 / 1e6,
             );
         }
@@ -67,7 +70,8 @@ fn report(run: &mut Run, hub: &Hub, per_snapshot: u64) {
 /// on this thread. A loop that outruns the runtime for more than the
 /// bound is not a frame of the application (see `retire_frames`): the
 /// case reports what then happens in its notes. Past the bound the
-/// caller frees, and the budget is what one such free may cost.
+/// caller releases the handle, and the budget is what one such free may
+/// cost.
 pub(super) fn retire_burst(run: &mut Run) {
     let (mut snaps, per_snapshot) = snapshots();
     let hub = hub();

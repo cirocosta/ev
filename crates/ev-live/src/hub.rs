@@ -55,15 +55,21 @@ use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, FileConte
 /// snapshot once the slot moves on. Freeing one costs the thread that
 /// drops it, so the UI hands it back with [`Hub::retire`].
 ///
-/// The most snapshots that wait for the runtime to free them. The
+/// The most snapshots in the queue that waits for the runtime. The
 /// application's heaviest workloads (`desk.firehose`, `desk.open_300k`)
 /// peak at 5 waiting, so 256 is about 50 times the real peak. The list
 /// is allocated once, at this size: `retire` never allocates, never
 /// waits and never frees while the list has room. Only when 256 wait,
 /// which takes a runtime that freed nothing for dozens of frames, is the
-/// next one freed by the caller, and the probe counts it. The bound is a
-/// count: snapshots that share nothing with the live one hold about
-/// 0.5 MB each in the perf case, so the worst case is about 140 MB.
+/// next one freed by the caller, and the probe counts it.
+///
+/// This bounds the queued batch, not everything alive: the drainer
+/// swaps the batch out and frees it while the queue refills, so up to
+/// two batches (512 handles) can exist at once. The probe's counters
+/// count released `Arc` handles, not destroyed snapshots: a snapshot
+/// that shares its rows with a live one is not destroyed when its handle
+/// goes. The bound says nothing about bytes; what a handle keeps alive
+/// depends on how much it shares with the live snapshot.
 pub const RETIRE_BACKLOG: usize = 256;
 
 /// What a machine's server answered, and when.
@@ -195,7 +201,8 @@ impl From<Arc<DirectorySnap>> for Retired {
 }
 
 /// Retired snapshots waiting for the runtime to free them: a list of
-/// [`RETIRE_BACKLOG`] slots, allocated once, and a wake, so retiring allocates nothing.
+/// [`RETIRE_BACKLOG`] slots, allocated once, and a wake, so retiring
+/// allocates nothing.
 struct Garbage {
     items: Mutex<Vec<Retired>>,
     wake: Notify,
@@ -1216,9 +1223,9 @@ impl Hub {
 
     /// Hands a snapshot the UI is done with to the runtime, which frees
     /// it. This allocates nothing, does not wait, and wakes the runtime
-    /// at once. At most [`RETIRE_BACKLOG`] snapshots wait; when that many
-    /// do (the runtime has freed none of them), the caller frees this
-    /// one, the only case it pays.
+    /// at once. At most [`RETIRE_BACKLOG`] handles wait in the queue;
+    /// when that many do (the runtime has taken none of them), the
+    /// caller releases this one, the only case it pays.
     pub fn retire(&self, old: impl Into<Retired>) {
         let old = old.into();
         let rejected = {
