@@ -2,12 +2,13 @@
 //!
 //! Contract:
 //!
-//! - With no request the display link is paused and nothing runs. The
-//!   callback that delivers a frame pauses the link when the handler did
-//!   not ask for another, so there is no extra tick.
+//! - An idle window's display link is paused. After a frame, the first
+//!   tick with no request pauses the link without drawing. Keeping
+//!   it armed between input events coalesces a burst at the refresh rate;
+//!   there is at most one unrequested tick after a burst.
 //! - A request while the link is paused delivers an `Immediate` frame as
 //!   soon as the running callback and the events queued behind it are done,
-//!   and resumes the link only if the handler asks again.
+//!   and arms the link until the first unrequested tick.
 //! - A request while the link runs waits for its tick. With a frame lead
 //!   the tick arms a timer and the frame comes at `target - lead`.
 //! - A size change delivers a `Resize` frame at once, in the same turn,
@@ -256,8 +257,8 @@ impl WindowShared {
         true
     }
 
-    /// The frame callback returned: keep the link running if the handler
-    /// asked for more, else pause it at once.
+    /// Keep ordinary frames on the refresh clock through an input burst.
+    /// The first tick without a request pauses it without drawing.
     pub(super) fn end_frame(&self) {
         let clock = &self.clock;
         clock.in_frame.set(false);
@@ -265,10 +266,16 @@ impl WindowShared {
         if !clock.live_resize.get() {
             self.layer.setPresentsWithTransaction(false);
         }
-        match (clock.requested.get(), clock.running.get()) {
-            (true, false) => self.resume(),
-            (false, true) => self.pause(),
-            _ => {}
+        if clock.live_resize.get() {
+            match (clock.requested.get(), clock.running.get()) {
+                (true, false) => self.resume(),
+                (false, true) => self.pause(),
+                _ => {}
+            }
+        } else if !clock.running.get() {
+            // stopping here makes every queued input render immediately,
+            // so input faster than the display backs up on drawable waits.
+            self.resume();
         }
     }
 

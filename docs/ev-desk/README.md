@@ -246,8 +246,11 @@ Its scripted host runs the same handler with a virtual clock and no OS,
 on Linux too. The frame clock is a `CADisplayLink` from the view (macOS
 14, which ev-desk needs). The renderer acquires the drawable itself, as
 the last step before it encodes the pass. When the clock is idle, the
-first request draws at once. During a user's live resize each frame is
-presented inside the resize transaction; a program's own `set_size` gets
+first request draws at once. It stays armed between inputs so a burst
+coalesces at the refresh rate. The first tick without a request pauses it
+without drawing, bounding post-input clock activity to one callback.
+During a user's live resize each frame is presented inside the resize
+transaction; a program's own `set_size` gets
 ordinary frames, because transaction frames sent in one turn use up the
 layer's two drawables.
 
