@@ -680,6 +680,13 @@ impl Desk {
         self.documents_consumed
     }
 
+    /// Whether mail from other threads waits for the next frame: a flag
+    /// read. A test that must have an answer and keys meet in one frame
+    /// waits on it.
+    pub fn mail_waiting(&self) -> bool {
+        self.inbox.waiting()
+    }
+
     /// The file tabs.
     pub fn file_tabs(&self) -> &crate::file_tabs::FileTabs {
         &self.file_tabs

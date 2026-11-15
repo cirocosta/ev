@@ -225,6 +225,9 @@ pub struct Host<A: Adapter> {
     /// After a refusal for control: whether the save that was refused
     /// closes the tab, for the save a claim that held sends again.
     retry: Option<bool>,
+    /// A save's answer closed the document and the editor queued the same
+    /// close: the answer reported it, so the next `pump` skips that one.
+    save_closed: bool,
     /// The server's file after a conflict, for "Reload from disk".
     conflict: Option<Loaded>,
     line: usize,
@@ -243,6 +246,7 @@ impl<A: Adapter> Host<A> {
             saving: None,
             claiming: None,
             retry: None,
+            save_closed: false,
             conflict: None,
             line: 1,
         }
@@ -411,6 +415,7 @@ impl<A: Adapter> Host<A> {
         match result {
             Ok(version) => {
                 if self.editor.save_succeeded(request, version) {
+                    self.save_closed = true;
                     return Step::Close;
                 }
             }
@@ -451,6 +456,7 @@ impl<A: Adapter> Host<A> {
             match event {
                 EditorEvent::Changed => {}
                 EditorEvent::Save(request) => self.send(request),
+                EditorEvent::Close if std::mem::take(&mut self.save_closed) => {}
                 EditorEvent::Close => step = Step::Close,
                 EditorEvent::Reload if !self.adapter.actions().reload => {
                     self.editor.files.notice = "This document cannot be reloaded.".into();

@@ -83,8 +83,10 @@ pub struct FileTabs {
     serial: u64,
     /// The serial of the tab on screen, if a file is.
     pub shown: Option<u64>,
-    /// Tabs whose editors asked to close, applied after the frame.
-    closing: Vec<u64>,
+    /// Tabs whose editors asked to close, applied after the frame. The
+    /// flag marks a close a save's answer decided: the keys of the same
+    /// frame may have made the buffer dirty since, and then the tab stays.
+    closing: Vec<(u64, bool)>,
 }
 
 impl FileTabs {
@@ -259,7 +261,7 @@ impl Desk {
         let answered = tab.host.answer(ticket, answer);
         tab.describe();
         if answered == Answered::Applied(Step::Close) {
-            self.file_tabs.closing.push(serial);
+            self.file_tabs.closing.push((serial, true));
         }
         self.documents_consumed += 1;
         self.again = true;
@@ -273,13 +275,13 @@ impl Desk {
         };
         if *tab.host.phase() != Phase::Ready {
             // nothing of the reader's is in it
-            self.file_tabs.closing.push(serial);
+            self.file_tabs.closing.push((serial, false));
             self.again = true;
             return;
         }
         tab.host.editor_mut().request_close();
         if tab.host.pump() == Step::Close {
-            self.file_tabs.closing.push(serial);
+            self.file_tabs.closing.push((serial, false));
         } else {
             // the question is on the tab: show it
             self.file_tabs.shown = Some(serial);
@@ -311,7 +313,16 @@ impl Desk {
 
     /// Removes the tabs that closed this frame.
     pub(crate) fn apply_file_closes(&mut self) {
-        for serial in std::mem::take(&mut self.file_tabs.closing) {
+        for (serial, saved) in std::mem::take(&mut self.file_tabs.closing) {
+            if saved
+                && let Some(tab) = self.file_tabs.get_mut(serial)
+                && tab.dirty()
+            {
+                // typed after the save was answered: not part of it
+                tab.host.editor_mut().files.notice =
+                    "Saved, but newer edits remain unsaved. Save again before closing.".into();
+                continue;
+            }
             self.file_tabs.list.retain(|tab| tab.serial != serial);
             if self.file_tabs.shown == Some(serial) {
                 self.file_tabs.shown = None;
@@ -382,7 +393,7 @@ impl Desk {
             self.again = true;
         }
         if closed {
-            self.file_tabs.closing.push(serial);
+            self.file_tabs.closing.push((serial, false));
             self.again = true;
         }
     }
