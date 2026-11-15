@@ -9,7 +9,7 @@ use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
 
 use crate::app::Desk;
 use crate::chrome::inspector::Out;
-use crate::wiring::Mail;
+use crate::wiring::{Asked, Mail};
 
 impl Desk {
     /// Applies what the reader did in the Files tab of the session `key`.
@@ -34,7 +34,14 @@ impl Desk {
     /// Asks for one folder's listing.
     pub(crate) fn list_folder(&mut self, key: &SessionKey, path: &str) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-        let (reply, at) = (key.clone(), path.to_owned());
+        let ticket = self.files.entry(key.clone()).or_default().ask(path);
+        let (reply, at) = (
+            Asked {
+                key: key.clone(),
+                ticket,
+            },
+            path.to_owned(),
+        );
         self.wiring.hub().list_dir(key, path, move |answer| {
             let answer = answer.map_err(|e| e.to_string());
             inbox.push(Mail::Listing(reply, at, answer), &waker);
@@ -44,17 +51,21 @@ impl Desk {
     /// A folder's listing came back.
     pub(crate) fn listing(
         &mut self,
-        key: &SessionKey,
+        asked: &Asked,
         path: &str,
         answer: Result<Arc<DirectoryListing>, String>,
     ) {
+        let key = &asked.key;
         let Some(tree) = self.files.get_mut(key) else {
             return;
         };
-        tree.set_listing(path, answer);
+        // a newer request of the folder is on its way: its answer counts
+        if !tree.listed(path, asked.ticket, answer) {
+            return;
+        }
         if tree.wants_status(path) {
             let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-            let (reply, at) = (key.clone(), path.to_owned());
+            let (reply, at) = (asked.clone(), path.to_owned());
             self.wiring.hub().file_status(key, path, move |answer| {
                 let answer = answer.map_err(|e| e.to_string());
                 inbox.push(Mail::Status(reply, at, answer), &waker);
@@ -67,12 +78,12 @@ impl Desk {
     /// the names without badges.
     pub(crate) fn git_status(
         &mut self,
-        key: &SessionKey,
+        asked: &Asked,
         path: &str,
         answer: &Result<Arc<DirectoryStatus>, String>,
     ) {
-        if let (Some(tree), Ok(status)) = (self.files.get_mut(key), answer) {
-            tree.set_status(path, status);
+        if let (Some(tree), Ok(status)) = (self.files.get_mut(&asked.key), answer) {
+            tree.statused(path, asked.ticket, status);
             self.again = true;
         }
     }

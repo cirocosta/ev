@@ -78,6 +78,16 @@ pub struct Remember {
     pub sent: String,
 }
 
+/// Whose request an answer is, so that a stale one is told from the
+/// current: the session and the number the session's tree gave the
+/// request ([`Tree::ask`](crate::chrome::files::Tree::ask)). A folder
+/// listed twice can be answered out of order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    pub key: SessionKey,
+    pub ticket: u64,
+}
+
 /// What waits for the UI thread besides slots.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
@@ -105,7 +115,7 @@ pub enum Mail {
     /// The listing of a folder of a session's workspace, or why there
     /// is none.
     Listing(
-        SessionKey,
+        Asked,
         String,
         Result<Arc<ev_live::DirectoryListing>, String>,
     ),
@@ -113,11 +123,7 @@ pub enum Mail {
     /// id, the session or why not.
     Created(String, Result<SessionKey, String>),
     /// The git status of the names of a folder.
-    Status(
-        SessionKey,
-        String,
-        Result<Arc<ev_live::DirectoryStatus>, String>,
-    ),
+    Status(Asked, String, Result<Arc<ev_live::DirectoryStatus>, String>),
 }
 
 /// Mail for the UI thread, from any thread.

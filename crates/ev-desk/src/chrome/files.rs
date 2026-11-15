@@ -68,6 +68,12 @@ pub struct Tree {
     dirty: bool,
     started: bool,
     was_running: bool,
+    /// The last ticket given to a request, and the last given for each
+    /// folder: an answer for an older one is not the folder's.
+    tickets: u64,
+    asked: FxHashMap<String, u64>,
+    /// The ticket of the listing each folder shows.
+    listed_from: FxHashMap<String, u64>,
 }
 
 /// What the reader did in the tab.
@@ -102,6 +108,41 @@ fn join(parent: &str, name: &str) -> String {
 }
 
 impl Tree {
+    /// Numbers a request to list `path`. Only the answer to the latest
+    /// request of a folder counts: two requests can be answered out of
+    /// order, and the older answer must not replace the newer.
+    pub fn ask(&mut self, path: &str) -> u64 {
+        self.tickets += 1;
+        self.asked.insert(path.to_owned(), self.tickets);
+        self.tickets
+    }
+
+    /// The answer to request `ticket` for the listing of `path`; `false`
+    /// when a newer request of the folder was made, which leaves the tree
+    /// as it is.
+    pub fn listed(
+        &mut self,
+        path: &str,
+        ticket: u64,
+        answer: Result<Arc<DirectoryListing>, String>,
+    ) -> bool {
+        if self.asked.get(path).is_some_and(|latest| ticket < *latest) {
+            return false;
+        }
+        self.listed_from.insert(path.to_owned(), ticket);
+        self.set_listing(path, answer);
+        true
+    }
+
+    /// The git status that followed the listing `ticket` of `path`: it is
+    /// kept only while that listing is the one shown, since a newer
+    /// listing asks for its own status.
+    pub fn statused(&mut self, path: &str, ticket: u64, status: &ev_live::DirectoryStatus) {
+        if self.listed_from.get(path) == Some(&ticket) {
+            self.set_status(path, status);
+        }
+    }
+
     /// The listing `path` came back with, or why it did not.
     pub fn set_listing(&mut self, path: &str, answer: Result<Arc<DirectoryListing>, String>) {
         let dir = match answer {
@@ -518,6 +559,45 @@ mod tests {
         tree.set_status("", &status);
         tree.build();
         assert_eq!(tree.rows[0].git, "D");
+    }
+
+    #[test]
+    fn an_older_answer_does_not_replace_a_newer_one() {
+        let mut tree = Tree::default();
+        let (first, second) = (tree.ask(""), tree.ask(""));
+        assert!(tree.listed("", second, Ok(listing(&[("new", false, "")], false))));
+        // the first request is answered late, with a failure and then
+        // with an older listing
+        assert!(!tree.listed("", first, Err("timed out".into())));
+        assert!(!tree.listed("", first, Ok(listing(&[("old", false, "")], false))));
+        tree.build();
+        assert_eq!(names(&tree), ["new"]);
+        // another folder's tickets are its own
+        let other = tree.ask("src");
+        assert!(tree.listed("src", other, Ok(listing(&[], false))));
+    }
+
+    #[test]
+    fn a_status_is_kept_only_for_the_listing_it_followed() {
+        let mut tree = Tree::default();
+        let mut l = (*listing(&[("a", false, "")], false)).clone();
+        l.git_deferred = true;
+        let l = Arc::new(l);
+        let first = tree.ask("");
+        assert!(tree.listed("", first, Ok(Arc::clone(&l))));
+        let second = tree.ask("");
+        assert!(tree.listed("", second, Ok(l)));
+        let status = |letter: &str| ev_live::DirectoryStatus {
+            path: String::new(),
+            entries: [("a".to_owned(), letter.to_owned())].into_iter().collect(),
+        };
+        // the older listing's status comes after the newer listing
+        tree.statused("", first, &status("D"));
+        tree.build();
+        assert_eq!(tree.rows[0].git, "");
+        tree.statused("", second, &status("M"));
+        tree.build();
+        assert_eq!(tree.rows[0].git, "M");
     }
 
     #[test]
