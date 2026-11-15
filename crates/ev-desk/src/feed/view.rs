@@ -16,12 +16,11 @@
 use std::sync::Arc;
 
 use ev_draw::text::TextStyle;
-use ev_live::{Hub, SessionKey, SessionSnap, Slot, Status};
+use ev_live::{Fold, Hub, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
 use ev_ui::{Context, Id, SurfaceView};
-use rustc_hash::FxHashSet;
 
-use super::model::{FeedList, diff, one};
+use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
 use crate::chrome::snapshot_dot;
 use crate::text::ellipsize;
@@ -33,8 +32,12 @@ pub struct Restore {
     /// Where the feed was scrolled to: a row and the row's offset. `None`
     /// follows the tail.
     pub anchor: Option<(u64, f32)>,
-    /// The rows the reader had opened.
-    pub open: Vec<u64>,
+    /// The rows the reader opened although they default to closed.
+    pub expanded: Vec<u64>,
+    /// The rows the reader closed although they default to open.
+    pub collapsed: Vec<u64>,
+    /// The unsent message.
+    pub draft: String,
 }
 
 /// One session open in a tab.
@@ -46,6 +49,7 @@ pub struct FeedTab {
     list: FeedList,
     view: SurfaceView<FeedList, FeedPrepare>,
     changes: Vec<Change>,
+    live: Vec<ev_live::Change>,
     /// A recorded anchor whose row has not arrived yet.
     restore: Option<Anchor>,
     /// Whether the slot wakes the UI.
@@ -58,6 +62,7 @@ pub struct FeedTab {
     label: String,
     label_of: Option<Arc<str>>,
     label_width: f32,
+    draft: String,
 }
 
 impl FeedTab {
@@ -73,8 +78,11 @@ impl FeedTab {
         let slot = hub.open(key.clone());
         let generation = slot.generation();
         let snap = slot.load();
-        let open: FxHashSet<u64> = restore.open.iter().copied().collect();
-        let list = FeedList::new(snap.rows.clone(), Arc::new(open));
+        let folds = Folds {
+            expanded: restore.expanded.iter().copied().collect(),
+            collapsed: restore.collapsed.iter().copied().collect(),
+        };
+        let list = FeedList::new(snap.rows.clone(), Arc::new(folds));
         let prepare = Arc::new(FeedPrepare {
             styles,
             shapes: Arc::clone(&cx.shapes),
@@ -87,8 +95,7 @@ impl FeedTab {
                 new: 0..list.rows().len(),
             }],
         );
-        let mut view = SurfaceView::new(Id::new("feed"), surface);
-        view.set_line_height(40.0);
+        let view = SurfaceView::new(Id::new("feed"), surface);
         let mut tab = Self {
             key: key.clone(),
             slot,
@@ -101,6 +108,7 @@ impl FeedTab {
             list,
             view,
             changes: Vec::with_capacity(16),
+            live: Vec::with_capacity(16),
             restore: restore
                 .anchor
                 .map(|(id, offset)| Anchor::Row { id, offset }),
@@ -108,9 +116,35 @@ impl FeedTab {
             label: String::new(),
             label_of: None,
             label_width: 0.0,
+            draft: restore.draft.clone(),
         };
+        tab.view.set_line_height(40.0);
+        let all = [Change {
+            old: 0..0,
+            new: 0..tab.list.rows().len(),
+        }];
+        tab.mirror(&all);
         tab.settle_restore();
         tab
+    }
+
+    /// Hands the surface the default fold of each row in `changes`, as
+    /// the reader's folds modify it: the surface hides the rows under a
+    /// folded one, so this is what makes a closed tool call show one line.
+    fn mirror(&mut self, changes: &[Change]) {
+        for change in changes {
+            // a diff's first chunk depends on the row after it
+            for index in change.new.start.saturating_sub(1)..change.new.end {
+                let Some((id, default)) = self.list.default_at(index) else {
+                    continue;
+                };
+                let folded = default != Fold::None && !self.list.is_open(id, default);
+                let surface = self.view.surface_mut();
+                if surface.is_folded(id) != folded {
+                    surface.set_folded(id, folded);
+                }
+            }
+        }
     }
 
     /// The session.
@@ -187,14 +221,18 @@ impl FeedTab {
         if Arc::ptr_eq(&next, &self.snap) {
             return false;
         }
-        diff(&self.snap.rows, &next.rows, &mut self.changes);
+        next.changes_since(self.snap.generation, &self.snap.rows, &mut self.live);
+        convert(&self.live, &mut self.changes);
         let list = self.list.with_rows(next.rows.clone());
+        self.list = list;
         if !self.changes.is_empty() {
             self.view
                 .surface_mut()
-                .set_rows(list.clone(), &self.changes);
+                .set_rows(self.list.clone(), &self.changes);
+            let changes = std::mem::take(&mut self.changes);
+            self.mirror(&changes);
+            self.changes = changes;
         }
-        self.list = list;
         self.glance_title = Arc::clone(&next.title);
         self.glance_dot = snapshot_dot(&next);
         self.glance_settled = settled(&next);
@@ -253,21 +291,27 @@ impl FeedTab {
         self.view.surface_mut().scroll_to(Anchor::Tail);
     }
 
-    /// The ids of the rows the reader opened.
-    pub fn open_ids(&self) -> Arc<FxHashSet<u64>> {
-        Arc::clone(self.list.open_ids())
+    /// What the reader chose to open or close.
+    pub fn folds(&self) -> Arc<Folds> {
+        Arc::clone(self.list.folds())
+    }
+
+    /// The reader's draft, as the records had it.
+    pub fn restored_draft(&self) -> &str {
+        &self.draft
     }
 
     /// Toggles the fold of the row at `index` when it can fold; returns
     /// the row's id and whether it is open now.
     pub fn toggle(&mut self, index: usize) -> Option<(u64, bool)> {
-        let id = self.list.foldable_at(index)?;
-        let open = !self.list.open_ids().contains(&id);
-        let list = self.list.with_open(id, open)?;
-        self.view
-            .surface_mut()
-            .set_rows(list.clone(), &[one(index)]);
-        self.list = list;
+        let (id, default) = self.list.foldable_at(index)?;
+        let open = !self.list.is_open(id, default);
+        let folds = self.list.folds().with(id, default, open)?;
+        self.list = self.list.with_folds(folds);
+        let surface = self.view.surface_mut();
+        // the row draws again (its chevron), the rows under it come or go
+        surface.set_rows(self.list.clone(), &[one(index)]);
+        surface.set_folded(id, !open);
         Some((id, open))
     }
 

@@ -57,6 +57,7 @@ impl World {
             approval_every: self.approval_every,
             question_every: 0,
             client: "firehose".into(),
+            rich: true,
         }
     }
 

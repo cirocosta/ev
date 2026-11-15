@@ -12,7 +12,12 @@ use ev_desk::record::Records;
 use ev_desk::showcase;
 use ev_desk::wiring::Mail;
 use ev_host::{Appearance, Command, Host, Key, Modifiers, code};
-use ev_live::{RowBody, SessionKey};
+use ev_live::{Fold, Row, RowBody, SessionKey};
+
+/// A tool call that starts closed: one the reader can open.
+fn is_closed_tool(row: &Row) -> bool {
+    matches!(&*row.body, RowBody::Tool(_)) && row.fold == Fold::Closed
+}
 
 fn pause(rig: &Rig) {
     rig.firehose.pause_live();
@@ -113,21 +118,41 @@ fn a_tool_output_folds_and_unfolds_and_its_row_grows() {
             .rows
             .iter()
             .enumerate()
-            .find(
-                |(_, r)| matches!(&*r.body, RowBody::Tool { output: Some(o), .. } if !o.is_empty()),
-            )
+            .find(|(_, r)| is_closed_tool(r))
             .map(|(at, r)| (at, r.id.0))
-            .expect("a tool with output")
+            .expect("a tool that folds")
     };
     let closed = rig.desk().feed().expect("feed").toggle(index);
     assert_eq!(closed, Some((id, true)), "the first toggle opens it");
-    assert!(rig.desk().feed().expect("feed").open_ids().contains(&id));
+    assert!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .folds()
+            .expanded
+            .contains(&id)
+    );
     rig.pump();
     let reopened = rig.desk().feed().expect("feed").toggle(index);
     assert_eq!(reopened, Some((id, false)));
-    assert!(!rig.desk().feed().expect("feed").open_ids().contains(&id));
+    assert!(
+        !rig.desk()
+            .feed()
+            .expect("feed")
+            .folds()
+            .expanded
+            .contains(&id)
+    );
     // a row that cannot fold ignores the toggle
-    assert_eq!(rig.desk().feed().expect("feed").toggle(0), None);
+    let plain = {
+        let feed = rig.desk().feed().expect("feed");
+        feed.snapshot()
+            .rows
+            .iter()
+            .position(|r| r.fold == Fold::None)
+            .expect("a plain row")
+    };
+    assert_eq!(rig.desk().feed().expect("feed").toggle(plain), None);
 }
 
 #[test]
@@ -196,10 +221,8 @@ fn state_saved_is_restored_into_a_new_window() {
             feed.snapshot()
                 .rows
                 .iter()
-                .position(
-                    |r| matches!(&*r.body, RowBody::Tool { output: Some(o), .. } if !o.is_empty()),
-                )
-                .expect("a tool with output")
+                .position(is_closed_tool)
+                .expect("a tool that folds")
         };
         open_id = rig.desk().toggle_fold(index).expect("opened").0;
         let feed = rig.desk().feed().expect("feed");
@@ -225,7 +248,10 @@ fn state_saved_is_restored_into_a_new_window() {
     assert!(!rig.desk().sidebar_open());
     assert!((rig.desk().sidebar_width() - 333.0).abs() < 1.0);
     let feed = rig.desk().feed().expect("feed");
-    assert!(feed.open_ids().contains(&open_id), "the fold came back");
+    assert!(
+        feed.folds().expanded.contains(&open_id),
+        "the fold came back"
+    );
     assert_eq!(feed.anchor(), anchor, "and so did the place");
 }
 

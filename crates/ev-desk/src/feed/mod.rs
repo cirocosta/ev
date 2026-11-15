@@ -10,6 +10,6 @@ pub mod model;
 pub mod paint;
 pub mod view;
 
-pub use model::{FeedList, FeedRow};
+pub use model::{FeedList, FeedRow, Folds};
 pub use paint::FeedPrepare;
 pub use view::{FeedTab, Restore, short};

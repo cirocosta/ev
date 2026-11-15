@@ -1,30 +1,84 @@
 //! The feed's rows: a session snapshot's tree of rows as a `RowList` for a
-//! surface, and the changes between two snapshots as the surface's
-//! `Change`s.
+//! surface, and the regions that changed as the surface's `Change`s.
 //!
-//! Folds are the reader's local state, so they live here and not in the
-//! snapshot: the list carries the set of row ids the reader opened, and a
-//! row's revision for the surface includes whether it is open. Toggling a
-//! fold hands the surface one changed row; the surface prepares it again
-//! while the old chunk stays on screen, in the same frame, with no round
-//! trip to the data plane.
+//! **Folds.** The data plane gives every row a default (`Row::fold`); the
+//! reader's own choices are [`Folds`]: the rows they opened although they
+//! default to closed, and the rows they closed although they default to
+//! open. That is the shape the records keep, and it stays right when a
+//! default changes. The surface does the hiding: [`FeedTab`] mirrors the
+//! outcome into `Surface::set_folded`, keyed by row id.
 //!
-//! Whether a row can fold depends on the shape of `RowBody`; that is
-//! decided in [`super::paint::foldable`], the one place that reads it.
+//! **Hidden until asked.** A long tool result arrives as a preview chunk
+//! and `more` chunks, and a long diff as chunks. The `more` chunks report
+//! one level deeper to the surface than they are, and their first chunk
+//! defaults to folded, so the surface hides them with no code of its own;
+//! "Show full output" opens that first chunk's fold. A chunk that is the
+//! first of its result and is full (15 lines of output) is the only one
+//! that can have more after it, so a painter knows whether to offer the
+//! affordance from its own row; a diff's first chunk is told by looking
+//! one row ahead ([`FeedRow::more_after`]).
+//!
+//! [`FeedTab`]: super::view::FeedTab
 
 use std::sync::Arc;
 
-use ev_live::{Row as LiveRow, RowBody, Tree};
+use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
 use rustc_hash::FxHashSet;
 
-use super::paint::foldable;
+/// Lines of an output chunk that can be followed by another: the
+/// preview's size (`ev_live::row::detail::PREVIEW_LINES`).
+const FULL_PREVIEW: u32 = 15;
+
+/// What the reader chose differently from the defaults, by row id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folds {
+    /// Rows open although they default to closed.
+    pub expanded: FxHashSet<u64>,
+    /// Rows closed although they default to open.
+    pub collapsed: FxHashSet<u64>,
+}
+
+impl Folds {
+    /// Whether the row is open given its default.
+    pub fn is_open(&self, id: u64, default: Fold) -> bool {
+        match default {
+            Fold::None => false,
+            Fold::Open => !self.collapsed.contains(&id),
+            Fold::Closed => self.expanded.contains(&id),
+        }
+    }
+
+    /// These folds with `id` opened or closed, or `None` when it already
+    /// is.
+    #[must_use]
+    pub fn with(&self, id: u64, default: Fold, open: bool) -> Option<Self> {
+        if default == Fold::None || self.is_open(id, default) == open {
+            return None;
+        }
+        let mut next = self.clone();
+        // an override is only what differs from the default
+        let (set, other) = if default == Fold::Open {
+            (&mut next.collapsed, &mut next.expanded)
+        } else {
+            (&mut next.expanded, &mut next.collapsed)
+        };
+        other.remove(&id);
+        if open == (default == Fold::Open) {
+            set.remove(&id);
+        } else {
+            set.insert(id);
+        }
+        Some(next)
+    }
+}
 
 /// A row as the surface and its painter see it.
 #[derive(Clone)]
 pub struct FeedRow {
     row: LiveRow,
     open: bool,
+    more_after: bool,
 }
 
 impl FeedRow {
@@ -38,9 +92,51 @@ impl FeedRow {
         self.row.id.0
     }
 
-    /// The reader opened the row.
+    /// The row's nesting in the transcript, which indents it.
+    pub fn nesting(&self) -> u8 {
+        self.row.depth
+    }
+
+    /// The row is open: its default, unless the reader chose.
     pub fn open(&self) -> bool {
         self.open
+    }
+
+    /// Chunks of the same result follow this one (a diff's first chunk).
+    pub fn more_after(&self) -> bool {
+        self.more_after
+    }
+
+    /// A row built outside a list, for painters' tests.
+    pub fn standalone(row: LiveRow, open: bool, more_after: bool) -> Self {
+        Self {
+            row,
+            open,
+            more_after,
+        }
+    }
+}
+
+/// The fold a row defaults to, with the data plane's word for it first.
+/// The first chunk of a result that goes on defaults to closed: closed
+/// hides the chunks after it.
+pub fn default_fold(body: &RowBody, fold: Fold, more_after: bool) -> Fold {
+    if fold != Fold::None {
+        return fold;
+    }
+    match body {
+        RowBody::Output(o) if o.preview && o.lines >= FULL_PREVIEW => Fold::Closed,
+        RowBody::Diff(d) if !d.more && more_after => Fold::Closed,
+        _ => Fold::None,
+    }
+}
+
+/// Later chunks of a result sit one level deeper for the surface.
+fn hidden_chunk(body: &RowBody) -> bool {
+    match body {
+        RowBody::Output(o) => o.more,
+        RowBody::Diff(d) => d.more,
+        _ => false,
     }
 }
 
@@ -51,12 +147,15 @@ impl Row for FeedRow {
 
     fn rev(&self) -> u32 {
         // the data plane raises `rev` whenever a body changes; the fold
-        // state is one more bit of what the painter draws
-        self.row.rev.wrapping_mul(2) | u32::from(self.open)
+        // state and the chunks ahead are more bits of what the painter
+        // draws
+        self.row.rev.wrapping_mul(4) | u32::from(self.open) | (u32::from(self.more_after) << 1)
     }
 
     fn depth(&self) -> u8 {
-        self.row.depth
+        self.row
+            .depth
+            .saturating_add(u8::from(hidden_chunk(&self.row.body)))
     }
 }
 
@@ -64,13 +163,13 @@ impl Row for FeedRow {
 #[derive(Clone)]
 pub struct FeedList {
     rows: Tree<LiveRow>,
-    open: Arc<FxHashSet<u64>>,
+    folds: Arc<Folds>,
 }
 
 impl FeedList {
-    /// A list over `rows` with these rows open.
-    pub fn new(rows: Tree<LiveRow>, open: Arc<FxHashSet<u64>>) -> Self {
-        Self { rows, open }
+    /// A list over `rows` with the reader's `folds`.
+    pub fn new(rows: Tree<LiveRow>, folds: Arc<Folds>) -> Self {
+        Self { rows, folds }
     }
 
     /// The same folds over newer rows.
@@ -78,7 +177,7 @@ impl FeedList {
     pub fn with_rows(&self, rows: Tree<LiveRow>) -> Self {
         Self {
             rows,
-            open: Arc::clone(&self.open),
+            folds: Arc::clone(&self.folds),
         }
     }
 
@@ -87,34 +186,46 @@ impl FeedList {
         &self.rows
     }
 
-    /// The ids of the rows the reader opened.
-    pub fn open_ids(&self) -> &Arc<FxHashSet<u64>> {
-        &self.open
+    /// What the reader chose.
+    pub fn folds(&self) -> &Arc<Folds> {
+        &self.folds
     }
 
-    /// The list with the fold of `id` set to `open`, or `None` when it
-    /// already is.
+    /// The same rows under other folds.
     #[must_use]
-    pub fn with_open(&self, id: u64, open: bool) -> Option<Self> {
-        if self.open.contains(&id) == open {
-            return None;
-        }
-        let mut set = (*self.open).clone();
-        if open {
-            set.insert(id);
-        } else {
-            set.remove(&id);
-        }
-        Some(Self {
+    pub fn with_folds(&self, folds: Folds) -> Self {
+        Self {
             rows: self.rows.clone(),
-            open: Arc::new(set),
-        })
+            folds: Arc::new(folds),
+        }
     }
 
-    /// Whether the row at `index` can fold, and its id.
-    pub fn foldable_at(&self, index: usize) -> Option<u64> {
+    /// Whether the row after `index` is a later chunk of the diff at
+    /// `index`.
+    fn chunks_follow(&self, index: usize, body: &RowBody) -> bool {
+        matches!(body, RowBody::Diff(d) if !d.more)
+            && self
+                .rows
+                .get(index + 1)
+                .is_some_and(|next| matches!(&*next.body, RowBody::Diff(d) if d.more))
+    }
+
+    /// The default fold of the row at `index`.
+    pub fn default_at(&self, index: usize) -> Option<(u64, Fold)> {
         let row = self.rows.get(index)?;
-        foldable(&row.body).then_some(row.id.0)
+        let after = self.chunks_follow(index, &row.body);
+        Some((row.id.0, default_fold(&row.body, row.fold, after)))
+    }
+
+    /// Whether the row is open under the reader's folds.
+    pub fn is_open(&self, id: u64, default: Fold) -> bool {
+        self.folds.is_open(id, default)
+    }
+
+    /// The row at `index` when it can fold: its id and default.
+    pub fn foldable_at(&self, index: usize) -> Option<(u64, Fold)> {
+        self.default_at(index)
+            .filter(|&(_, fold)| fold != Fold::None)
     }
 }
 
@@ -127,24 +238,26 @@ impl RowList for FeedList {
 
     fn get(&self, index: usize) -> Option<FeedRow> {
         let row = self.rows.get(index)?;
+        let more_after = self.chunks_follow(index, &row.body);
+        let default = default_fold(&row.body, row.fold, more_after);
         Some(FeedRow {
-            open: self.open.contains(&row.id.0),
+            open: self.folds.is_open(row.id.0, default),
+            more_after,
             row: row.clone(),
         })
     }
 }
 
-/// What differs between two row trees, as changes for `Surface::set_rows`,
-/// pushed onto `out`. `Tree::diff` skips every subtree the snapshots
-/// share, so the cost is what changed, not the length of the session.
-pub fn diff(old: &Tree<LiveRow>, new: &Tree<LiveRow>, out: &mut Vec<Change>) {
+/// The regions of `live` as changes for `Surface::set_rows`, in `out`.
+/// The regions come from `SessionSnap::changes_since`: the publisher's
+/// own list when the reader saw the generation before, else a diff, so
+/// this thread walks no tree for what the publisher knows.
+pub fn convert(live: &[LiveChange], out: &mut Vec<Change>) {
     out.clear();
-    new.diff(old, LiveRow::same, |change| {
-        out.push(Change {
-            old: change.old,
-            new: change.new,
-        });
-    });
+    out.extend(live.iter().map(|c| Change {
+        old: c.old.clone(),
+        new: c.new.clone(),
+    }));
 }
 
 /// The change that says one row, at `index`, differs: a fold toggled.
@@ -152,5 +265,28 @@ pub fn one(index: usize) -> Change {
     Change {
         old: index..index + 1,
         new: index..index + 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folds_keep_only_what_differs_from_the_default() {
+        let none = Folds::default();
+        assert!(none.is_open(1, Fold::Open));
+        assert!(!none.is_open(1, Fold::Closed));
+        assert!(!none.is_open(1, Fold::None));
+        let closed = none.with(1, Fold::Open, false).expect("changes");
+        assert!(closed.collapsed.contains(&1) && closed.expanded.is_empty());
+        assert!(!closed.is_open(1, Fold::Open));
+        // back to the default: nothing is recorded
+        assert_eq!(closed.with(1, Fold::Open, true), Some(Folds::default()));
+        let opened = none.with(2, Fold::Closed, true).expect("changes");
+        assert!(opened.expanded.contains(&2));
+        assert_eq!(opened.with(2, Fold::Closed, true), None);
+        // a row that cannot fold ignores the request
+        assert_eq!(none.with(3, Fold::None, true), None);
     }
 }
