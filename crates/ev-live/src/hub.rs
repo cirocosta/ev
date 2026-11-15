@@ -37,7 +37,7 @@ use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
     self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
-    RequestError, RequestId, Requests, Submission, UploadError,
+    RequestError, RequestId, Requests, UploadError,
 };
 use crate::row::{Row, RowId};
 use crate::session::{self, Folder, Local, SessionSnap};
@@ -888,7 +888,7 @@ impl Hub {
     /// thread. `progress` learns how many bytes went out, from a runtime
     /// thread too. It returns at once. It is not a command: it needs no
     /// control and has no request id. The attachment goes with
-    /// [`Command::SubmitAttached`]. At most [`UPLOADS`] images upload at
+    /// [`Command::Submit`]. At most [`UPLOADS`] images upload at
     /// once; the rest wait.
     pub fn upload(
         &self,
@@ -902,47 +902,6 @@ impl Hub {
         let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
         self.inner.handle.spawn(async move {
             done(upload_in(&inner, session, image, progress).await);
-        });
-    }
-
-    /// Uploads the images of `submission` in order, then sends its input
-    /// with them as [`Command::SubmitAttached`], and calls `done` from a
-    /// runtime thread with the sent command's [`RequestId`], whose
-    /// outcome comes back in [`Hub::requests`] as any command's does. If
-    /// an image does not upload, `done` gets that image's typed
-    /// [`UploadError`], the remaining images are not uploaded, and no
-    /// input is sent: the session sees nothing, and the draft, with its
-    /// input id, can be sent again. A session that is not open fails the
-    /// command as [`Hub::request`] does, after the uploads.
-    pub fn submit_images(
-        &self,
-        session: &SessionKey,
-        submission: Submission,
-        done: impl FnOnce(Result<RequestId, UploadError>) + Send + 'static,
-    ) {
-        let inner = Arc::clone(&self.inner);
-        let session = session.clone();
-        self.inner.handle.spawn(async move {
-            let Submission {
-                text,
-                id,
-                mode,
-                images,
-            } = submission;
-            let mut attachments = Vec::with_capacity(images.len());
-            for image in images {
-                match upload_in(&inner, session.clone(), image, Arc::new(|_| {})).await {
-                    Ok(attachment) => attachments.push(attachment),
-                    Err(error) => return done(Err(error)),
-                }
-            }
-            let command = Command::SubmitAttached {
-                text,
-                id,
-                mode,
-                attachments,
-            };
-            done(Ok(request_in(&inner, &session, command)));
         });
     }
 
@@ -1509,22 +1468,21 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
     let slot = entry.slot.clone();
     let locals = entry.locals.clone();
     match &command {
-        Command::Submit { id, text, mode } => {
-            let _ = locals.send(Local::Sent {
-                id: id.clone(),
-                text: text.clone(),
-                mode: *mode,
-            });
-        }
-        Command::SubmitAttached {
+        Command::Submit {
             id,
             text,
             mode,
             attachments,
         } => {
+            // an input of images only shows their count
+            let text = if attachments.is_empty() {
+                text.clone()
+            } else {
+                shown_text(text, attachments.len())
+            };
             let _ = locals.send(Local::Sent {
                 id: id.clone(),
-                text: shown_text(text, attachments.len()),
+                text,
                 mode: *mode,
             });
         }

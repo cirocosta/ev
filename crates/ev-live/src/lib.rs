@@ -40,8 +40,8 @@ pub use projects::{Project, Projects};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, GoalCommand, Image, MemoryAnswer, MemoryEvent, MemoryRequest, OUTCOMES, Outcome,
-    Refreshed, RequestError, RequestFailure, RequestId, Requests, SessionRequests, Submission,
-    SubmitMode, UploadError,
+    Refreshed, RequestError, RequestFailure, RequestId, Requests, SessionRequests, SubmitMode,
+    UploadError,
 };
 pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};

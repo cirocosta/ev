@@ -307,6 +307,7 @@ mod commands {
             text: "hello from the viewer".into(),
             id: "in-1".into(),
             mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
         })
         .await
         .expect("accepted");
@@ -350,6 +351,7 @@ mod commands {
             text: "steer now".into(),
             id: "in-steer".into(),
             mode: ev_live::SubmitMode::Steer,
+            attachments: Vec::new(),
         })
         .await
         .expect("accepted");
@@ -357,6 +359,7 @@ mod commands {
             text: "after the turn".into(),
             id: "in-queued".into(),
             mode: ev_live::SubmitMode::Queue,
+            attachments: Vec::new(),
         })
         .await
         .expect("accepted");
@@ -413,6 +416,7 @@ mod commands {
                 text: format!("text of {id}"),
                 id: id.into(),
                 mode: ev_live::SubmitMode::Queue,
+                attachments: Vec::new(),
             })
             .await
             .expect("accepted");

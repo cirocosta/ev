@@ -139,6 +139,7 @@ fn submit(text: &str) -> Command {
         text: text.into(),
         id: format!("id-{text}"),
         mode: ev_live::SubmitMode::Queue,
+        attachments: Vec::new(),
     }
 }
 
@@ -198,6 +199,7 @@ fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
                 text: text.into(),
                 id: format!("id-{text}"),
                 mode,
+                attachments: Vec::new(),
             },
         );
     }

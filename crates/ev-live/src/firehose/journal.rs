@@ -374,7 +374,7 @@ impl Journal {
                 self.resolution = Some(Resolution::Reply(answers));
                 self.emit_now(out);
             }
-            Command::Submit { text, id, mode } | Command::SubmitAttached { text, id, mode, .. } => {
+            Command::Submit { text, id, mode, .. } => {
                 self.submit(id, text, mode, out);
             }
             Command::Configure {
@@ -1155,6 +1155,7 @@ mod tests {
                     text: "do the thing".into(),
                     id: "in-7".into(),
                     mode: SubmitMode::Queue,
+                    attachments: Vec::new(),
                 },
                 "me",
                 &mut out,
