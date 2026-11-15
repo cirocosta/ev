@@ -83,7 +83,6 @@ pub struct NullRenderer {
     slots: Vec<Slot>,
     store: Option<ImageStore>,
     images: FrameImages,
-    serial: u64,
 }
 
 /// One draw of a frame, in the order it paints.
@@ -124,7 +123,6 @@ impl NullRenderer {
             slots: Vec::new(),
             store: None,
             images: FrameImages::new(),
-            serial: 0,
         }
     }
 
@@ -299,7 +297,6 @@ impl Renderer for NullRenderer {
         let serial = self.arena.begin_frame();
         // a frame is complete once the next one begins: nothing is queued
         self.arena.collect(Completed::new(serial - 1));
-        self.serial = serial;
         self.images.collect(serial - 1);
         self.atlas.take_updates(&mut self.updates);
 

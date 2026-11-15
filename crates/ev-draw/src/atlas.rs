@@ -263,14 +263,6 @@ impl UploadBatch {
         self.new_pages.is_empty() && self.rects.is_empty() && self.entries.is_empty() && !self.reset
     }
 
-    /// Bytes of page pixels the regions cover (what an upload copies).
-    pub fn pixel_bytes(&self) -> usize {
-        self.rects
-            .iter()
-            .map(|r| usize::from(r.w) * usize::from(r.h) * bytes_per_pixel(r.kind))
-            .sum()
-    }
-
     fn clear(&mut self) {
         self.new_pages.clear();
         self.rects.clear();
