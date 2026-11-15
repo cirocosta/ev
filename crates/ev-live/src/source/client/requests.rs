@@ -397,17 +397,24 @@ pub(super) async fn archive(
             .session(&session.id)
             .await
             .map_err(|error| ArchiveError::Failed(RequestError::new(&message(&error))))?;
-        Some(info.review.unwrap_or_else(|| {
-            let summary = info.label.as_ref().map_or("", |l| l.summary.as_str());
-            let mut end = summary.len().min(SUMMARY_BYTES);
-            while !summary.is_char_boundary(end) {
-                end -= 1;
-            }
-            ev_client::ArchiveReview {
-                summary: summary[..end].to_owned(),
-                ..ev_client::ArchiveReview::default()
-            }
-        }))
+        // a closed session is archived already: its retry only cleans up,
+        // and a review sent now would be written for good, over a summary
+        // nobody approved
+        if info.status == "closed" {
+            None
+        } else {
+            Some(info.review.unwrap_or_else(|| {
+                let summary = info.label.as_ref().map_or("", |l| l.summary.as_str());
+                let mut end = summary.len().min(SUMMARY_BYTES);
+                while !summary.is_char_boundary(end) {
+                    end -= 1;
+                }
+                ev_client::ArchiveReview {
+                    summary: summary[..end].to_owned(),
+                    ..ev_client::ArchiveReview::default()
+                }
+            }))
+        }
     } else {
         None
     };
