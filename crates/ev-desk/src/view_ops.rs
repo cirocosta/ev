@@ -83,6 +83,25 @@ impl Desk {
         self.show_view(serial);
     }
 
+    /// Opens the Prompt view of `session` on `page`, replacing the turn
+    /// it showed, and shows it.
+    pub(crate) fn open_prompt_view(
+        &mut self,
+        session: &SessionKey,
+        page: crate::chrome::prompt::Page,
+    ) {
+        let serial = match self.views.find_prompt(session) {
+            Some(serial) => {
+                if let Some(old) = self.views.prompt_of_mut(session) {
+                    *old = page;
+                }
+                serial
+            }
+            None => self.push_view(session, Body::Prompt(Box::new(page))),
+        };
+        self.show_view(serial);
+    }
+
     /// Puts the view `serial` on screen, over its owner's conversation.
     pub fn show_view(&mut self, serial: u64) {
         let Some((owner, kind)) = self

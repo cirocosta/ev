@@ -13,7 +13,6 @@ pub mod empty;
 pub mod files;
 pub mod header;
 pub mod inbox;
-pub mod inspector;
 pub mod message;
 pub mod metrics;
 pub mod pending;

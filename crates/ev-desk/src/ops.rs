@@ -527,71 +527,14 @@ impl Desk {
         self.remember_layout();
     }
 
-    /// Shows or hides the right panel, keeping its width.
-    pub fn toggle_inspector(&mut self) {
-        use crate::chrome::inspector::Mode;
-        self.again = true;
-        match self.panel_mode() {
-            // too narrow to dock: look at it over the session, or put it away
-            Mode::Overlay => self.inspector_overlay = false,
-            Mode::Collapsed if !self.panel_fits() => self.inspector_overlay = true,
-            Mode::Docked | Mode::Collapsed => {
-                self.inspector_open = !self.inspector_open;
-                self.remember_layout();
-            }
-        }
-    }
-
-    /// Where the right panel sits now.
-    pub fn panel_mode(&self) -> crate::chrome::inspector::Mode {
-        crate::chrome::inspector::mode(
-            self.panel_fits(),
-            self.inspector_open,
-            self.inspector_overlay,
-        )
-    }
-
-    /// Whether the panel could dock at its width and leave the session its
-    /// minimum.
-    pub(crate) fn panel_fits(&self) -> bool {
-        let sidebar = if self.sidebar_open {
-            self.sidebar_width
-        } else {
-            0.0
-        };
-        crate::chrome::inspector::fits(self.window_w, sidebar, self.inspector_width)
-    }
-
-    /// The width the session column has now.
+    /// The width the content column has now.
     pub(crate) fn main_width(&self) -> f32 {
         let sidebar = if self.sidebar_open {
             self.sidebar_width
         } else {
             0.0
         };
-        let panel = if self.panel_mode() == crate::chrome::inspector::Mode::Docked {
-            self.inspector_width
-        } else {
-            0.0
-        };
-        (self.window_w - sidebar - panel).max(0.0)
-    }
-
-    /// One step of a drag of the right panel's edge, which is `width` wide
-    /// now where the pointer is: past the fold point the panel hides and
-    /// keeps the width the drag started with, and dragging back out shows
-    /// it again, within what the page leaves it (old `Panes::drag_to`).
-    pub fn drag_inspector_to(&mut self, width: f32, room: f32, from: f32) {
-        let (low, high) = crate::record::layout::INSPECTOR_RANGE;
-        self.again = true;
-        if width < crate::record::layout::INSPECTOR_FOLD {
-            self.inspector_open = false;
-            self.inspector_width = from;
-            return;
-        }
-        self.inspector_open = true;
-        let widest = high.min(room - crate::record::layout::TRANSCRIPT).max(low);
-        self.inspector_width = width.clamp(low, widest);
+        (self.window_w - sidebar).max(0.0)
     }
 
     /// One step of a drag of the sidebar's edge, which is `width` wide now
@@ -619,7 +562,6 @@ impl Desk {
     pub(crate) fn remember_layout(&self) {
         if let Some(persist) = &self.persist {
             persist.layout(self.sidebar_width, self.sidebar_open);
-            persist.inspector(self.inspector_width, self.inspector_open);
         }
     }
 
@@ -747,8 +689,7 @@ impl Desk {
                     self.files_consumed.1 += 1;
                 }
                 Mail::Prompt(key, turn, answer) => {
-                    if let Some(page) = &mut self.prompt
-                        && page.session == key
+                    if let Some(page) = self.views.prompt_of_mut(&key)
                         && page.turn == turn
                     {
                         match &answer {

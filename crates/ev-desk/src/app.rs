@@ -90,10 +90,6 @@ pub struct Setup {
     pub launch: Launch,
     /// Sessions to open at start, besides the restored tabs.
     pub open: Vec<SessionKey>,
-    /// Hidden pose for the paired captures (`EV_DESK_POSE=pane-open`): the
-    /// right panel is open over the session in a window too narrow to dock
-    /// it.
-    pub pane_open: bool,
     /// The image store the window draws from. `None` is the process's
     /// store, which the window's renderer is attached to; a test gives its
     /// own and attaches its own renderer.
@@ -122,7 +118,6 @@ impl Setup {
             firehose: None,
             launch: Launch::Activate,
             open: Vec::new(),
-            pane_open: false,
             images: None,
             terminals: None,
             files: crate::settings::Files::default(),
@@ -187,16 +182,8 @@ pub struct Desk {
     pub(crate) sidebar: Sidebar,
     pub(crate) sidebar_open: bool,
     pub(crate) sidebar_width: f32,
-    /// Whether the right panel shows beside a session, and how wide it is.
-    pub(crate) inspector_open: bool,
-    pub(crate) inspector_width: f32,
     /// The window's width, as of the last frame.
     pub(crate) window_w: f32,
-    /// The reader looks at the panel over the session, in a window too
-    /// narrow to dock it. Not saved.
-    pub(crate) inspector_overlay: bool,
-    /// The right panel's tab.
-    pub(crate) inspector_tab: crate::chrome::inspector::Tab,
     /// The Details tab's state of each session: folds and the editor, in
     /// memory only.
     pub(crate) details: rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
@@ -227,11 +214,6 @@ pub struct Desk {
     /// Where the Details tab's marks start and what clips them.
     /// Ranges of `marks` and the node each is clipped to.
     pub(crate) mark_clips: Vec<(usize, usize, Id)>,
-    /// The prompt of a turn, which the panel's Prompt tab shows.
-    pub(crate) prompt: Option<crate::chrome::prompt::Page>,
-    /// A drag of the panel's edge: the width it started with and the
-    /// width the pointer has now.
-    pub(crate) inspector_drag: Option<(f32, f32)>,
     /// The same for the sidebar's edge.
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     /// The search, machine and project filters of the sidebar.
@@ -461,7 +443,6 @@ impl Desk {
             firehose,
             launch,
             open,
-            pane_open,
             images,
             terminals,
             files,
@@ -488,11 +469,7 @@ impl Desk {
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
             sidebar_width: restored.sidebar_width,
-            inspector_open: restored.inspector_open,
-            inspector_width: restored.inspector_width,
             window_w: 0.0,
-            inspector_overlay: pane_open,
-            inspector_tab: crate::chrome::inspector::Tab::default(),
             details: rustc_hash::FxHashMap::default(),
             mark_clips: Vec::with_capacity(4),
             details_saves: Vec::new(),
@@ -505,8 +482,6 @@ impl Desk {
             draft_frames: 0,
             attach_worker: None,
             attach_consumed: 0,
-            prompt: None,
-            inspector_drag: None,
             sidebar_drag: None,
             filters: Filters::default(),
             filter_dirty: false,
@@ -715,22 +690,6 @@ impl Desk {
         self.sidebar_open
     }
 
-    /// Whether the right panel shows beside a session.
-    pub fn inspector_open(&self) -> bool {
-        self.inspector_open
-    }
-
-    /// The right panel's width.
-    pub fn inspector_tab(&self) -> crate::chrome::inspector::Tab {
-        self.inspector_tab
-    }
-
-    /// Shows `tab` in the right panel.
-    pub fn set_inspector_tab(&mut self, tab: crate::chrome::inspector::Tab) {
-        self.inspector_tab = tab;
-        self.again = true;
-    }
-
     /// How many folder listings the Files tab has consumed, whether it
     /// applied them or refused them as older than a newer request.
     pub fn listings_consumed(&self) -> u64 {
@@ -759,11 +718,6 @@ impl Desk {
     /// The file tabs.
     pub fn file_tabs(&self) -> crate::views::Files<'_> {
         crate::views::Files::new(&self.views)
-    }
-
-    /// The right panel's width.
-    pub fn inspector_width(&self) -> f32 {
-        self.inspector_width
     }
 
     /// The sidebar's filters.
@@ -1317,7 +1271,6 @@ impl Desk {
                 Act::Home => self.open_home(),
                 Act::ToggleSidebar => self.toggle_sidebar(),
                 Act::ToggleCompact => self.set_compact(!self.compact.on()),
-                Act::ToggleInspector => self.toggle_inspector(),
                 Act::ToggleInbox => {
                     self.notices.open = !self.notices.open;
                     self.again = true;
@@ -1518,12 +1471,6 @@ impl App for Desk {
                     && self.filters.menu.is_some()
                 {
                     self.filters.menu = None;
-                    cx.request_frame();
-                } else if key.state == ev_host::KeyState::Down
-                    && key.key == ev_host::Key::Escape
-                    && self.panel_mode() == crate::chrome::inspector::Mode::Overlay
-                {
-                    self.inspector_overlay = false;
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape

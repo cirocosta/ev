@@ -54,10 +54,6 @@ pub struct Restored {
     pub sidebar_width: f32,
     /// Whether the sidebar shows.
     pub sidebar_open: bool,
-    /// The right panel's width.
-    pub inspector_width: f32,
-    /// Whether the right panel shows.
-    pub inspector_open: bool,
     /// The open tabs, left to right.
     pub tabs: Vec<SessionKey>,
     /// The index of the active tab.
@@ -83,8 +79,6 @@ impl Restored {
         Self {
             sidebar_width: layout.sidebar,
             sidebar_open: layout.sidebar_open,
-            inspector_width: layout.inspector,
-            inspector_open: layout.inspector_open,
             tabs: Vec::new(),
             active: None,
             files: Vec::new(),
@@ -243,16 +237,6 @@ impl Persist {
         if (model.layout.sidebar - width).abs() > 0.5 || model.layout.sidebar_open != open {
             model.layout.sidebar = width;
             model.layout.sidebar_open = open;
-            self.touch(model);
-        }
-    }
-
-    /// Remembers the right panel's width and visibility.
-    pub fn inspector(&self, width: f32, open: bool) {
-        let mut model = lock(&self.shared.model);
-        if (model.layout.inspector - width).abs() > 0.5 || model.layout.inspector_open != open {
-            model.layout.inspector = width;
-            model.layout.inspector_open = open;
             self.touch(model);
         }
     }
@@ -635,8 +619,6 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
     Restored {
         sidebar_width: layout.sidebar,
         sidebar_open: layout.sidebar_open,
-        inspector_width: layout.inspector,
-        inspector_open: layout.inspector_open,
         tabs,
         active,
         files: state.files.clone(),
@@ -680,6 +662,30 @@ mod tests {
         assert!(text.contains("alpha/s1"), "{text}");
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert_eq!(restored.seen.last("alpha", "s1"), Some(at));
+    }
+
+    #[test]
+    fn a_sidebar_toggle_writes_the_inspector_fields_back_unchanged() {
+        // the window has no right panel any more: what an older viewer or
+        // a later one keeps of it is not ours to rewrite
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        std::fs::write(
+            records.layout(),
+            r#"{"sidebar":300.0,"sidebar_open":true,"inspector":333.0,"inspector_open":false,"compact":false,"later":{"a":1}}"#,
+        )
+        .expect("write");
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("open");
+            persist.layout(300.0, false);
+            persist.flush().expect("flush");
+        }
+        let text = std::fs::read_to_string(records.layout()).expect("the layout");
+        let layout: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(layout["sidebar_open"], false, "{text}");
+        assert_eq!(layout["inspector"], 333.0, "{text}");
+        assert_eq!(layout["inspector_open"], false, "{text}");
+        assert_eq!(layout["later"]["a"], 1, "{text}");
     }
 
     #[test]

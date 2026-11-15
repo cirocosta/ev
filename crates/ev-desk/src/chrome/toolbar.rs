@@ -39,8 +39,6 @@ pub enum Act {
     ToggleSidebar,
     /// Compact mode's toggle.
     ToggleCompact,
-    /// The right panel's toggle.
-    ToggleInspector,
     /// The bell: opens or closes the notification panel.
     ToggleInbox,
 }
@@ -60,8 +58,6 @@ pub struct Facts<'a> {
     pub sidebar_width: f32,
     /// Compact mode is on.
     pub compact: bool,
-    /// The right panel is not on screen: its toggle is in this bar.
-    pub panel_toggle: bool,
     /// The width the session's bar has, for what it may show.
     pub main_width: f32,
     /// The session's title, when one is open.
@@ -322,13 +318,7 @@ pub fn shows_project(facts: &Facts) -> bool {
         size::CHROME + 24.0
     };
     // compact, timeline, the panel's toggle when it is here, and the gaps
-    let buttons = 16.0
-        + 29.0
-        + 4.0
-        + changes_width(facts)
-        + 4.0
-        + 29.0
-        + if facts.panel_toggle { 4.0 + 29.0 } else { 0.0 };
+    let buttons = 16.0 + 29.0 + 4.0 + changes_width(facts) + 4.0 + 29.0;
     facts.main_width - left - 24.0 - buttons >= size::CRUMB_ROOM
 }
 
@@ -488,19 +478,6 @@ fn session_buttons(
         Icon::ChartGantt,
         IconButton::PANEL.enabled(false),
     );
-    if facts.panel_toggle {
-        ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
-        if icon_button(
-            ui,
-            marks,
-            Id::new("panel"),
-            "Toggle files and session details",
-            Icon::PanelRight,
-            IconButton::PANEL,
-        ) {
-            out.push(Act::ToggleInspector);
-        }
-    }
 }
 
 #[cfg(test)]

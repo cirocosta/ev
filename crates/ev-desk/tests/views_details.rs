@@ -61,3 +61,25 @@ fn closing_the_shown_view_shows_its_conversation() {
     assert!(rig.desk().conversation_shown());
     assert!(rig.desk().views().is_empty());
 }
+
+#[test]
+fn a_hidden_details_view_declares_nothing() {
+    let mut rig = rig();
+    rig.desk().show_details();
+    rig.nudge();
+    let geometry = |rig: &Rig, label: &str| {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .any(|n| n.label() == label)
+    };
+    assert!(geometry(&rig, "Memory"), "shown: its sections are declared");
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    rig.pump();
+    assert!(
+        !geometry(&rig, "Memory"),
+        "hidden: nothing of it is declared"
+    );
+    assert!(!rig.desk().views().is_empty(), "the view is still open");
+}

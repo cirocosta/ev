@@ -228,27 +228,6 @@ fn the_search_field_and_the_machine_menu_filter_the_list() {
 }
 
 #[test]
-fn dragging_the_panel_edge_clamps_folds_and_unfolds() {
-    let mut rig = rig_with_session();
-    let d = rig.desk();
-    d.drag_inspector_to(400.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 400.0));
-    // never wider than 640, nor than what leaves the transcript 420
-    d.drag_inspector_to(900.0, 1200.0, 280.0);
-    assert_eq!(d.inspector_width(), 640.0);
-    d.drag_inspector_to(900.0, 900.0, 280.0);
-    assert_eq!(d.inspector_width(), 900.0 - 420.0);
-    // narrower than 220 holds at 220; under 150 it folds and keeps the
-    // width the drag began with
-    d.drag_inspector_to(180.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 220.0));
-    d.drag_inspector_to(100.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (false, 280.0));
-    d.drag_inspector_to(300.0, 1200.0, 280.0);
-    assert_eq!((d.inspector_open(), d.inspector_width()), (true, 300.0));
-}
-
-#[test]
 fn the_project_crumb_goes_before_the_title_loses_width() {
     let mut rig = rig_with_session();
     rig.script.resize(rig.window, (1400.0, 900.0), 2.0);

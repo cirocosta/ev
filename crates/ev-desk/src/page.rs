@@ -31,7 +31,7 @@ use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::tab_bar;
-use crate::chrome::{empty, inspector, side, toolbar};
+use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
 use crate::theme::{size, slots};
@@ -101,8 +101,6 @@ macro_rules! facts {
             sidebar_open: $s.sidebar_open,
             sidebar_width: $s.sidebar_width,
             compact: $s.compact.on(),
-            // under the overlay too, which covers it: the bar keeps its width
-            panel_toggle: $s.panel_mode() != inspector::Mode::Docked,
             main_width: $s.main_width(),
             title: $s
                 .tabs
@@ -136,7 +134,6 @@ impl Desk {
                     self.sidebar_column(ui);
                 }
                 self.main_column(ui);
-                self.inspector_column(ui);
             });
             // the old window has no status bar: only a trace or a notice
             // (what a click could not do) shows one
@@ -293,90 +290,6 @@ impl Desk {
             self.click_row(index);
         }
         self.declare_row_menu(ui, secondary);
-    }
-
-    /// The right panel, beside a session.
-    fn inspector_column(&mut self, ui: &mut Ui) {
-        if self.covered() || self.tabs.active().is_none() {
-            return;
-        }
-        let mode = self.panel_mode();
-        let overlay = mode == inspector::Mode::Overlay;
-        if mode == inspector::Mode::Collapsed {
-            return;
-        }
-        let mut out = inspector::Out::default();
-        // the Prompt tab belongs to the session it was opened for
-        let active = self.tabs.active_tab().map(|t| t.key.clone());
-        let prompt = self
-            .prompt
-            .as_mut()
-            .filter(|p| Some(&p.session) == active.as_ref());
-        // nothing to show without a prompt: the panel is not declared
-        if prompt.is_none() {
-            return;
-        }
-        let pages = inspector::Pages { prompt };
-        if overlay {
-            // over the right of the session, which keeps its width
-            let height = ui.input().size.h;
-            let at = Float::Window {
-                x: Align::End,
-                y: Align::Start,
-                offset: Point::default(),
-            };
-            let style =
-                Style::row().size(Sizing::Fixed(self.inspector_width), Sizing::Fixed(height));
-            ui.floating(Id::new("inspector-overlay"), at, &style, |ui| {
-                out = inspector::panel(
-                    ui,
-                    &self.styles,
-                    self.inspector_tab,
-                    self.inspector_width,
-                    true,
-                    &mut self.marks,
-                    pages,
-                );
-            });
-        } else {
-            out = inspector::panel(
-                ui,
-                &self.styles,
-                self.inspector_tab,
-                self.inspector_width,
-                false,
-                &mut self.marks,
-                pages,
-            );
-        }
-        self.panel_acts(ui, &out);
-    }
-
-    /// What the reader did in the panel's chrome: its tab, its toggle and
-    /// the drag of its edge.
-    fn panel_acts(&mut self, ui: &Ui, out: &inspector::Out) {
-        if let Some(tab) = out.tab {
-            self.inspector_tab = tab;
-            self.again = true;
-        }
-        if out.toggle {
-            self.toggle_inspector();
-        }
-        if let Some((delta, ended)) = out.drag {
-            // the width the pointer asks for, from where the drag began;
-            // the panel is on the right, so dragging left widens it
-            let (from, wanted) = self
-                .inspector_drag
-                .unwrap_or((self.inspector_width, self.inspector_width));
-            let wanted = wanted - delta;
-            let room =
-                ui.input().size.w - self.sidebar_width * f32::from(u8::from(self.sidebar_open));
-            self.drag_inspector_to(wanted, room, from);
-            self.inspector_drag = (!ended).then_some((from, wanted));
-            if ended {
-                self.remember_layout();
-            }
-        }
     }
 
     fn main_column(&mut self, ui: &mut Ui) {

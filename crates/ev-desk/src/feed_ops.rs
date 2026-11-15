@@ -344,25 +344,16 @@ impl Desk {
 
     /// Whether the Prompt page has its blocks.
     pub fn prompt_loaded(&self) -> bool {
-        self.prompt
-            .as_ref()
+        self.views
+            .prompt()
             .is_some_and(|page| matches!(page.load, crate::chrome::prompt::Load::Ready { .. }))
     }
 
-    /// Opens the right panel's Prompt tab on the turn whose head row is
+    /// Opens the Prompt view of `key` on the turn whose head row is
     /// `turn`, and asks the data plane for its whole prompt.
     pub fn open_prompt(&mut self, key: &SessionKey, turn: u64) {
         use std::sync::Arc;
-        self.prompt = Some(crate::chrome::prompt::Page::loading(key.clone(), turn));
-        self.inspector_tab = crate::chrome::inspector::Tab::Prompt;
-        // show the panel: docked when it fits, over the session otherwise
-        if self.panel_mode() == crate::chrome::inspector::Mode::Collapsed {
-            if self.panel_fits() {
-                self.inspector_open = true;
-            } else {
-                self.inspector_overlay = true;
-            }
-        }
+        self.open_prompt_view(key, crate::chrome::prompt::Page::loading(key.clone(), turn));
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let reply = key.clone();
         self.wiring
