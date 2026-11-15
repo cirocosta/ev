@@ -120,6 +120,8 @@ mod window_test {
         sweep: u32,
         log_mark: usize,
         quit_requests: u32,
+        /// Retries of the current polling step.
+        polls: u32,
     }
 
     impl Test {
@@ -190,6 +192,18 @@ mod window_test {
 
         fn window_of<'a>(&self, host: &'a mut dyn Host) -> Option<&'a mut dyn ev_host::Window> {
             self.window.and_then(|id| host.window(id))
+        }
+
+        /// Runs the current step again in 50 ms, up to 100 times (the OS
+        /// answers when it answers); false once the tries are used up.
+        fn poll(&mut self, host: &mut dyn Host) -> bool {
+            if self.polls >= 100 {
+                return false;
+            }
+            self.polls += 1;
+            self.step -= 1;
+            host.set_timer(host.now() + Duration::from_millis(50), 100);
+            true
         }
 
         /// Runs `probe` from the main queue, outside any callback, then
@@ -455,7 +469,34 @@ mod window_test {
                     self.text_input(host, "hello", (0, 0));
                     Self::probe(host, probes::cancel_and_insert_end_input);
                 }
-                22 => Self::probe(host, probes::terminate_later),
+                // a second launch asks the running app to come forward
+                22 => {
+                    if let Some(w) = self.window_of(host) {
+                        w.minimize();
+                    }
+                    self.polls = 0;
+                    after(host, 50);
+                }
+                23 => {
+                    let hidden = self.window_of(host).is_some_and(|w| !w.is_visible());
+                    if !hidden && self.poll(host) {
+                        return;
+                    }
+                    check(hidden, || "the window did not minimize".into());
+                    host.activate();
+                    self.polls = 0;
+                    after(host, 50);
+                }
+                24 => {
+                    let up = self
+                        .window_of(host)
+                        .is_some_and(|w| w.is_visible() && w.is_focused());
+                    if !up && self.poll(host) {
+                        return;
+                    }
+                    check(up, || "activate left the window hidden or not key".into());
+                    Self::probe(host, probes::terminate_later);
+                }
                 _ => {
                     check(self.quit_requests == 1, || {
                         format!("{} QuitRequested commands, wanted 1", self.quit_requests)
@@ -652,6 +693,7 @@ mod window_test {
             sweep: 0,
             log_mark: 0,
             quit_requests: 0,
+            polls: 0,
         });
         let failures = FAILS.with(|f| f.borrow().clone());
         if failures.is_empty() {

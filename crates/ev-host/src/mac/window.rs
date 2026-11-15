@@ -286,6 +286,14 @@ impl MacWindow {
         self.window.close();
     }
 
+    /// Un-minimizes the window if needed and makes it key and front.
+    pub(super) fn bring_forward(&self) {
+        if self.window.isMiniaturized() {
+            self.window.deminiaturize(None);
+        }
+        self.window.makeKeyAndOrderFront(None);
+    }
+
     pub(super) fn shared(&self) -> &Rc<WindowShared> {
         &self.shared
     }

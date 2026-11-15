@@ -240,6 +240,7 @@ pub struct ScriptHost {
     pub opened_urls: Vec<String>,
     /// Whether the handler called `quit`.
     pub quit_called: bool,
+    activations: u32,
 }
 
 impl ScriptHost {
@@ -262,6 +263,7 @@ impl ScriptHost {
             menus: Vec::new(),
             opened_urls: Vec::new(),
             quit_called: false,
+            activations: 0,
         }
     }
 
@@ -270,6 +272,11 @@ impl ScriptHost {
         let mut all: Vec<&Timer> = self.timers.iter().collect();
         all.sort_by_key(|t| (t.at, t.seq));
         all.into_iter().map(|t| (t.at, t.token)).collect()
+    }
+
+    /// How many times the handler called `activate`.
+    pub fn activations(&self) -> u32 {
+        self.activations
     }
 
     /// The fake window with this id, for reading its state.
@@ -376,6 +383,36 @@ impl Host for ScriptHost {
 
     fn open_url(&mut self, url: &str) {
         self.opened_urls.push(url.to_owned());
+    }
+
+    fn activate(&mut self) {
+        self.activations += 1;
+        // the key window comes forward, else the newest one
+        let target = self
+            .windows
+            .iter()
+            .find(|(_, w)| w.focused)
+            .or_else(|| self.windows.iter().next_back())
+            .map(|(id, _)| *id);
+        let Some(target) = target else {
+            return;
+        };
+        for (id, w) in &mut self.windows {
+            if *id != target && w.focused {
+                w.focused = false;
+                self.queue.push_back((*id, Event::Focus(false)));
+            }
+        }
+        if let Some(w) = self.windows.get_mut(&target) {
+            if w.minimized {
+                w.minimized = false;
+                self.queue.push_back((target, Event::Visibility(true)));
+            }
+            if !w.focused {
+                w.focused = true;
+                self.queue.push_back((target, Event::Focus(true)));
+            }
+        }
     }
 
     fn appearance(&self) -> Appearance {
