@@ -625,8 +625,9 @@ impl TextCache {
         let glyphs = e.shaped.glyphs();
         let total = c.points.last().map_or(0.0, |cut| cut.x);
         let end = glyphs.len() as u32;
-        // (first glyph, glyph after the last) of each piece in order
-        let mut pieces: Vec<(u32, u32)> = Vec::with_capacity(3);
+        // (first glyph, glyph after the last) of each piece in order: at
+        // most three, kept on the stack beside the lines that are kept
+        let mut pieces = Pieces::default();
         match width {
             None => pieces.push((0, c.text_glyphs)),
             Some(width) => {
@@ -682,9 +683,9 @@ impl TextCache {
                 .sum()
         };
         let at = |glyph: u32| glyphs.get(glyph as usize).map_or(u32::MAX, |g| g.cluster);
-        let mut lines = Vec::with_capacity(pieces.len());
+        let mut lines = Vec::with_capacity(pieces.len);
         let mut left = 0.0f32;
-        for &(from, to) in &pieces {
+        for &(from, to) in pieces.as_slice() {
             let w = advance((from, to));
             let bytes_end = at(to).min(e.shown.len() as u32);
             lines.push(Line {
@@ -873,6 +874,25 @@ impl Shaper for NoShaper {
     fn shape(&self, _text: &str, _runs: &[StyleRun], _out: &mut Vec<ev_draw::text::ShapedGlyph>) {}
 
     fn rasterize(&self, _key: ev_draw::atlas::GlyphKey, _out: &mut ev_draw::atlas::Bitmap) {}
+}
+
+/// The pieces of a cut label, in order: at most a head, the ellipsis and
+/// a tail.
+#[derive(Default)]
+struct Pieces {
+    at: [(u32, u32); 3],
+    len: usize,
+}
+
+impl Pieces {
+    fn push(&mut self, piece: (u32, u32)) {
+        self.at[self.len] = piece;
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[(u32, u32)] {
+        &self.at[..self.len]
+    }
 }
 
 #[cfg(test)]
