@@ -316,6 +316,11 @@ impl Attachments {
         match answer {
             Ok(prepared) => {
                 chip.icon = true;
+                // what was read is no longer needed: a retry uploads
+                // `prepared`. A file's path is kept for the record.
+                if !matches!(chip.source, Source::Path(_)) {
+                    chip.source = Source::Lost;
+                }
                 reply.icon = Some((chip.id, prepared.icon.clone()));
                 chip.prepared = Some(Arc::clone(&prepared));
                 reply.work = Some(chip.upload(prepared));
@@ -353,6 +358,8 @@ impl Attachments {
                 attachment.name.clone_from(&chip.name);
                 chip.detail = fmt::bytes(attachment.size);
                 chip.state = State::Ready(attachment);
+                // the server holds it now
+                chip.prepared = None;
             }
             Err(error) => {
                 // the old viewer's words (`attaching.rs:640`)
@@ -453,7 +460,7 @@ impl Attachments {
 impl Chip {
     /// Whether trying again has anything to read from.
     pub fn can_retry(&self) -> bool {
-        !matches!(self.source, Source::Lost)
+        self.prepared.is_some() || !matches!(self.source, Source::Lost)
     }
 
     fn upload(&mut self, prepared: Arc<Prepared>) -> Work {
@@ -529,6 +536,40 @@ mod tests {
         assert_eq!(chips.chips()[0].state, State::Uploading(0));
         chips.uploaded(ticket_of(&retried), Ok(attachment(10)));
         assert!(matches!(chips.chips()[0].state, State::Ready(_)));
+    }
+
+    /// An image source that says when it is dropped.
+    struct Watched(Arc<AtomicBool>);
+
+    impl ev_host::ImageSource for Watched {
+        fn to_vec(&self) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_ready_chip_holds_neither_the_source_nor_the_prepared_bytes() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let mut chips = Attachments::default();
+        let work = chips.paste(ev_host::ClipboardImage::new(Watched(Arc::clone(&dropped))));
+        let reply = chips.prepared(ticket_of(&work), Ok(prepared()));
+        drop(work);
+        let upload = reply.work.expect("an upload");
+        let Work::Upload { prepared, .. } = &upload else {
+            panic!("an upload");
+        };
+        let weak = Arc::downgrade(prepared);
+        chips.uploaded(ticket_of(&upload), Ok(attachment(10)));
+        drop(upload);
+        assert!(matches!(chips.chips()[0].state, State::Ready(_)));
+        assert!(dropped.load(Ordering::Relaxed), "the raw image is gone");
+        assert!(weak.upgrade().is_none(), "the prepared bytes are gone");
     }
 
     #[test]
