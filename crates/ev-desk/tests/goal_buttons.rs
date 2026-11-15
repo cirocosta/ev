@@ -15,11 +15,13 @@ fn the_goal_actions_are_28_tall_ghost_buttons() {
     rig.nudge();
     for label in ["Pause", "Edit", "Clear"] {
         let geometry = rig.script.handler().geometry();
-        let rect = (0..geometry.len())
+        let mut found = (0..geometry.len())
             .filter_map(|i| geometry.node(i))
-            .find(|n| n.label() == label && n.rect().x >= 900.0)
-            .map(|n| n.rect())
-            .unwrap_or_else(|| panic!("the {label} button"));
+            .filter(|n| n.label() == label && n.rect().x >= 900.0)
+            .map(|n| n.rect());
+        let Some(rect) = found.next() else {
+            panic!("the {label} button");
+        };
         assert!((rect.h - 28.0).abs() < 0.6, "{label}: {rect:?}");
         // no fill at rest: a ghost button
         let filled = rig
