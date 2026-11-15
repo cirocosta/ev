@@ -160,16 +160,25 @@ fn tab_width(room: Option<f32>, count: usize) -> f32 {
 /// tabs are `width` wide with a gap of 4, so where a tab lies is known
 /// before layout.
 fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
-    let seen = *ui.state::<(Option<usize>, usize)>(Id::new("revealed"));
-    if seen == (selected, count) {
+    type Seen = (Option<usize>, usize, u32, u32);
+    // the width of the viewport comes from the frame before: wait for one
+    let view = ui.rect(Id::new("tabs"));
+    // a narrower window or a different tab width moves the tab as much as
+    // a different selection does
+    let now: Seen = (
+        selected,
+        count,
+        width.to_bits(),
+        view.map_or(0, |v| v.w.to_bits()),
+    );
+    if *ui.state::<Seen>(Id::new("revealed")) == now {
         return;
     }
     let Some(at) = selected else {
-        *ui.state::<(Option<usize>, usize)>(Id::new("revealed")) = (selected, count);
+        *ui.state::<Seen>(Id::new("revealed")) = now;
         return;
     };
-    // the width of the viewport comes from the frame before: wait for one
-    let Some(view) = ui.rect(Id::new("tabs")) else {
+    let Some(view) = view else {
         ui.request_frame();
         return;
     };
@@ -185,7 +194,7 @@ fn reveal(ui: &mut Ui, selected: Option<usize>, count: usize, width: f32) {
         offset
     };
     ui.set_scroll_offset(Id::new("tabs"), target);
-    *ui.state::<(Option<usize>, usize)>(Id::new("revealed")) = (selected, count);
+    *ui.state::<Seen>(Id::new("revealed")) = now;
 }
 
 /// What leads a tab's title: nothing, the status dot of a conversation or
