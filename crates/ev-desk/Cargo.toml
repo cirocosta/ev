@@ -16,6 +16,8 @@ perf = ["ev-draw/perf", "ev-host/perf", "ev-live/perf", "ev-ui/perf"]
 chrono.workspace = true
 ev-client.workspace = true
 ev-draw.workspace = true
+# IBM Plex, the old viewer's faces, registered with the text backend.
+ev-fonts = { path = "../ev-fonts" }
 # the counting allocator reports allocations per frame in `showcase --auto`
 # and in the perf cases.
 ev-gauge.workspace = true
