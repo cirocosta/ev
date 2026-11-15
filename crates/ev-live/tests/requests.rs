@@ -261,8 +261,14 @@ fn an_accepted_submit_is_not_held_by_unrelated_pending_commands() {
     let other = hub.request(&key("b"), submit("hang elsewhere"));
     let sent = hub.request(&key("a"), submit("fine"));
     let behind = hub.request(&key("a"), submit("hang behind it"));
-    wait_for("the submit is accepted", || {
-        requests.load().outcome(&key("a"), sent) == Some(&Outcome::Accepted)
+    // the others' pending notes are published on their own schedule: wait
+    // for the whole state, not only the submit.
+    wait_for("the submit accepted and the others pending", || {
+        let seen = requests.load();
+        seen.outcome(&key("a"), sent) == Some(&Outcome::Accepted)
+            && seen.outcome(&key("b"), other) == Some(&Outcome::Pending)
+            && seen.outcome(&key("a"), behind) == Some(&Outcome::Pending)
+            && started(&log, "a").len() == 2
     });
     let seen = requests.load();
     // the others still wait, and say so by their own ids.
@@ -313,7 +319,12 @@ fn the_outcomes_kept_are_bounded_and_the_loss_is_counted() {
     }
     wait_for("every command settles", || {
         let seen = requests.load();
-        seen.pending(&key("a")) == 0 && seen.session(&key("a")).is_some_and(|s| s.dropped > 0)
+        // the complete state: a wait that holds midway sees notes that are
+        // all settled while later commands are not published yet.
+        seen.pending(&key("a")) == 0
+            && seen
+                .session(&key("a"))
+                .is_some_and(|s| s.outcomes.len() as u64 + s.dropped == 1_000)
     });
     let seen = requests.load();
     let session = seen.session(&key("a")).expect("the session");
@@ -455,10 +466,15 @@ fn the_outcomes_are_a_slot_the_ui_can_watch() {
 fn a_command_that_waits_keeps_its_outcome_past_the_bound() {
     let source = Scripted::default();
     let gate = Arc::clone(&source.gate);
-    let (hub, _log, _) = hub(source);
+    let (hub, log, _) = hub(source);
     let _slot = hub.open(key("a"));
     let requests = hub.requests();
     let held = hub.request(&key("a"), submit("gated-a"));
+    // the worker takes the held command off the queue before the others
+    // come: otherwise it can free a slot late and the last one is queued.
+    wait_for("the source to start the held command", || {
+        started(&log, "a").iter().any(|text| text == "gated-a")
+    });
     // the queue holds 64 behind it; the rest are refused at once, and
     // their outcomes push the list past the bound
     let later: Vec<_> = (0..72)
