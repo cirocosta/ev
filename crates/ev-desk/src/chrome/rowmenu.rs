@@ -36,6 +36,8 @@ pub struct RowMenu {
     pub cwd: Arc<str>,
     pub updated_ms: i64,
     pub toggle: Option<Toggle>,
+    /// The words of the archive item, when the session offers one.
+    pub archive: Option<&'static str>,
     /// Where the pointer was.
     pub at: Point,
 }
@@ -61,8 +63,28 @@ impl RowMenu {
             cwd: Arc::clone(&summary.cwd),
             updated_ms: summary.updated_ms,
             toggle,
+            archive: archive_label(summary),
             at,
         })
+    }
+}
+
+/// What the archive item says: "Archive" for a session that is not
+/// archived, "Retry archive cleanup" for an archived one whose
+/// workspace is still to be cleaned up, and nothing for one that is
+/// done (`144c5067:crates/ev-view/src/root/card.rs:984`). Archiving a
+/// closed session would write a review it never had.
+pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
+    let closed = summary.status == ev_live::SessionStatus::Closed;
+    let pending = summary
+        .extra
+        .as_ref()
+        .and_then(|e| e.archive.as_ref())
+        .is_some_and(|a| a.cleanup_pending);
+    match (closed, pending) {
+        (false, _) => Some("Archive"),
+        (true, true) => Some("Retry archive cleanup"),
+        (true, false) => None,
     }
 }
 
@@ -173,9 +195,51 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
         {
             out.pick = Some(Pick::Toggle(toggle));
         }
-        if item(ui, styles, 4, "Archive", true) {
+        if let Some(label) = state.archive
+            && item(ui, styles, 4, label, true)
+        {
             out.pick = Some(Pick::Archive);
         }
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_live::{ArchiveLine, Extra, SessionKey, SessionStatus, Summary};
+
+    fn summary(status: SessionStatus, pending: bool) -> Summary {
+        Summary {
+            key: SessionKey::new("alpha", "s"),
+            title: "".into(),
+            status,
+            updated_ms: 0,
+            parent: None,
+            depth: 0,
+            cwd: "".into(),
+            activity: "".into(),
+            last_turn: None,
+            project: None,
+            extra: pending.then(|| {
+                Arc::new(ev_live::Extra {
+                    archive: Some(Arc::new(ArchiveLine {
+                        cleanup_pending: true,
+                        ..ArchiveLine::default()
+                    })),
+                    ..Extra::default()
+                })
+            }),
+        }
+    }
+
+    #[test]
+    fn archive_is_offered_to_a_session_that_is_not_archived_or_has_cleanup_left() {
+        let open = summary(SessionStatus::Idle, false);
+        assert_eq!(archive_label(&open), Some("Archive"));
+        let pending = summary(SessionStatus::Closed, true);
+        assert_eq!(archive_label(&pending), Some("Retry archive cleanup"));
+        let done = summary(SessionStatus::Closed, false);
+        assert_eq!(archive_label(&done), None);
+    }
 }
