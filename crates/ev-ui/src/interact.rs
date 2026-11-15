@@ -28,8 +28,8 @@
 //! node is remembered per modal) and comes back when that modal closes,
 //! if the node still exists; with stacked modals only the topmost counts.
 //!
-//! Limits: one pressed node (the primary button); the secondary button
-//! only clicks.
+//! Limits: one pressed node (the primary button); the secondary and the
+//! middle button (`Button::Other(2)`) only click.
 
 use ev_draw::geom::{Point, Rect};
 use ev_host::{Button, Key, KeyEvent, KeyState, Pointer, PointerKind, Scroll, ScrollUnit};
@@ -46,6 +46,7 @@ enum Edge {
     Click,
     Double,
     Secondary,
+    Middle,
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -89,6 +90,7 @@ pub(crate) struct Interaction {
     /// The modal float that Escape asked to close, until the frame's end.
     pub dismissed: Option<Id>,
     secondary: Option<Id>,
+    middle: Option<Id>,
     press_clicks: u8,
     drag: Option<DragState>,
     /// The node under the pointer while a drag with a payload runs.
@@ -132,6 +134,7 @@ impl Interaction {
             pending_focus: None,
             dismissed: None,
             secondary: None,
+            middle: None,
             press_clicks: 0,
             drag: None,
             drop_hover: None,
@@ -213,6 +216,10 @@ impl Interaction {
                         self.secondary = Self::target(table, at);
                         self.retarget(table, at);
                     }
+                    Some(Button::Other(2)) => {
+                        self.middle = Self::target(table, at);
+                        self.retarget(table, at);
+                    }
                     Some(Button::Other(_)) => self.retarget(table, at),
                 }
             }
@@ -224,6 +231,13 @@ impl Interaction {
                         let under = Self::target(table, at);
                         if let Some(id) = self.secondary.take().filter(|&s| Some(s) == under) {
                             self.edges.push((id, Edge::Secondary));
+                        }
+                        self.retarget(table, at);
+                    }
+                    Some(Button::Other(2)) => {
+                        let under = Self::target(table, at);
+                        if let Some(id) = self.middle.take().filter(|&m| Some(m) == under) {
+                            self.edges.push((id, Edge::Middle));
                         }
                         self.retarget(table, at);
                     }
@@ -534,6 +548,7 @@ impl Interaction {
         let before = self.snapshot();
         self.pressed = None;
         self.secondary = None;
+        self.middle = None;
         self.drag = None;
         self.drop_hover = None;
         before != self.snapshot()
@@ -572,6 +587,7 @@ impl Interaction {
             clicked: clicks > 0,
             double_clicked: count(Edge::Double) > 0,
             secondary_clicked: count(Edge::Secondary) > 0,
+            middle_clicked: count(Edge::Middle) > 0,
             focused: self.focus == Some(id),
             drag: self.drag.filter(|d| d.id == id && d.started).map(|d| Drag {
                 start: d.start,

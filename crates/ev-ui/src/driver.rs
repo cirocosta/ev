@@ -16,7 +16,9 @@
 //! for a frame only when something can change pixels:
 //!
 //! - an input event changed interaction state (hover, press, focus, a
-//!   drag, a click, a scroll offset) or is queued for the application;
+//!   drag, a click, a scroll offset) or is queued for the application
+//!   (a primary press or release on nothing is queued without asking, so
+//!   an idle window stays idle; the next frame lists it);
 //! - `App::wake` returned true, or `App::command` ran;
 //! - the last frame called `Ui::request_frame` or `PaintCx::request_frame`;
 //! - a time asked for with `request_frame_at` arrived: the driver keeps
@@ -84,10 +86,14 @@ pub trait App {
     /// An event nobody consumed during the build (keys with no widget
     /// that wants them, scroll over a reserved node, files dropped, text
     /// from the input method, appearance changes), with the id of the node
-    /// under the pointer or holding focus. Pointer events are not
-    /// delivered: their meaning is in the responses. It runs after the
-    /// frame is on its way, so what it changes shows in the next frame,
-    /// which delivering an event requests.
+    /// under the pointer or holding focus. Of the pointer events only
+    /// button downs and ups come here (a middle click, a secondary click
+    /// on a surface, a press on nothing), unless the toolkit used them: a
+    /// primary press or release on an interactive node, or anything a
+    /// modal float swallowed; moves never do. It runs after the frame is
+    /// on its way, so what it changes shows in the next frame, which
+    /// delivering an event requests, except for a pointer event, which
+    /// the frame already showed: call `cx.request_frame()` for those.
     fn event(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
     /// Another thread woke the UI: check published state and return true
@@ -419,12 +425,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         &mut self,
         host: &mut dyn Host,
         window: WindowId,
+        request: bool,
         call: impl FnOnce(&mut A, &mut EventCx),
     ) -> bool {
         let mut cx = EventCx {
             host,
             window,
-            request: true,
+            request,
             request_at: None,
             handled: false,
             theme: None,
@@ -458,7 +465,12 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let Some(window) = self.window else {
             return false;
         };
-        self.with_cx(host, window, |app, cx| app.event(cx, target, event))
+        // a pointer event was built into a frame already: the application
+        // asks for another one if it changes something
+        let request = !matches!(event, Event::Pointer(_));
+        self.with_cx(host, window, request, |app, cx| {
+            app.event(cx, target, event);
+        })
     }
 
     /// Calls `App::start` once, as soon as the window exists. Whoever
@@ -472,14 +484,16 @@ impl<A: App, P: Presenter> Driver<A, P> {
             return;
         };
         self.started = true;
-        self.with_cx(host, window, A::start);
+        self.with_cx(host, window, true, A::start);
     }
 
     /// Hands the application what nobody consumed, and empties the queue.
     fn deliver_events(&mut self, host: &mut dyn Host) {
         let mut events = std::mem::take(&mut self.core.events);
         for e in &events {
-            if !e.consumed() && !matches!(e.event, Event::Pointer(_)) {
+            let moved = matches!(&e.event, Event::Pointer(p)
+                if !matches!(p.kind, ev_host::PointerKind::Down | ev_host::PointerKind::Up));
+            if !e.consumed() && !moved {
                 self.deliver(host, e.target, &e.event);
             }
         }
@@ -539,6 +553,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         match event {
             Event::Pointer(p) => {
                 let hover = core.inter.hover;
+                let pressed_before = core.inter.pressed;
                 let threshold = core.theme.drag_threshold;
                 let changed = core
                     .inter
@@ -556,10 +571,35 @@ impl<A: App, P: Presenter> Driver<A, P> {
                         .hit(at)
                         .is_some_and(|i| core.prev.has(i, crate::node::flag::WHEEL))
                 });
-                if changed || outside || tracked {
+                // every button down and up is listed, whoever uses it: a
+                // middle click or a press on nothing is the application's
+                let edge = matches!(
+                    p.kind,
+                    ev_host::PointerKind::Down | ev_host::PointerKind::Up
+                );
+                let primary = matches!(p.button, Some(ev_host::Button::Left) | None);
+                // the primary press or release an interactive node took
+                // is in its response already
+                // a modal float swallows what lands outside it
+                let blocked = core.prev.modal_root().is_some()
+                    && at.is_some_and(|at| core.prev.hit(at).is_none());
+                let used = edge
+                    && (blocked
+                        || primary
+                            && if p.kind == ev_host::PointerKind::Down {
+                                core.inter.pressed.is_some()
+                            } else {
+                                pressed_before.is_some()
+                            });
+                // a primary press or release on nothing is queued for the
+                // next frame without asking for one (an idle window stays
+                // idle); the other buttons have no response to wait for
+                // on every node, so they ask
+                let urgent = changed || outside || tracked || (edge && !primary);
+                if edge || urgent {
                     // moves that change nothing are not worth queueing
-                    self.queue(event, target, false);
-                    wanted = true;
+                    self.queue(event, target, used);
+                    wanted |= urgent;
                 }
                 if hover_changed {
                     let cursor = self.cursor_for(self.core.inter.hover);
@@ -905,7 +945,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             self.timer = None;
             self.want(host);
         } else if let Some(window) = self.window {
-            self.with_cx(host, window, |app, cx| app.command(cx, command));
+            self.with_cx(host, window, true, |app, cx| app.command(cx, command));
         }
     }
 }

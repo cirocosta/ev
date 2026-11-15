@@ -176,8 +176,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
         let response = ui.reserve(self.id, Role::List, width, height);
         let view_height = response.rect().map_or(0.0, |r| r.h);
         let mut click_at = None;
-        for e in ui.events().filter(|e| !e.consumed()) {
+        for e in ui.events() {
             if e.target != Some(self.full) {
+                continue;
+            }
+            // the toolkit marks the primary release of an interactive node
+            // consumed (the surface is one), and a click is that release
+            if e.consumed() && !matches!(&e.event, Event::Pointer(_)) {
                 continue;
             }
             match &e.event {
