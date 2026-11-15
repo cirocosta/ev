@@ -92,15 +92,36 @@ impl Desk {
         self.again = true;
     }
 
-    /// The Providers tab posed with an API key typed in its field: the
-    /// screenshot must show bullets only.
+    /// The Providers tab posed for a key field state: opens the page and
+    /// types a fake key. The state that the server's answers would wipe
+    /// follows in [`Self::pose_settings_key_late`].
     #[cfg(target_os = "macos")]
-    pub(crate) fn pose_settings_key(&mut self) {
+    pub(crate) fn pose_settings_key(&mut self, shot: crate::auto::KeyShot) {
+        use crate::auto::KeyShot;
         self.pose_settings(Tab::Providers, false);
-        self.settings
-            .providers
-            .key
-            .set_text("sk-live-4f9a7c21-posed-key");
+        let state = &mut self.settings.providers;
+        if shot != KeyShot::Saved {
+            state.key.set_text(POSED_KEY);
+        }
+        state.focus_key = shot == KeyShot::Focused;
+        state.reveal = shot == KeyShot::Revealed;
+    }
+
+    /// The second step, once the page was read: what the key field says.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pose_settings_key_late(&mut self, shot: crate::auto::KeyShot) {
+        use crate::auto::KeyShot;
+        let state = &mut self.settings.providers;
+        match shot {
+            KeyShot::Pending => state.busy = true,
+            KeyShot::Saved => crate::settings::providers::KEY_SAVED.clone_into(&mut state.status),
+            KeyShot::Failed => {
+                "The server refused the key: it is not valid for this connection."
+                    .clone_into(&mut state.status);
+            }
+            _ => {}
+        }
+        self.again = true;
     }
 
     /// Whether what the posed page shows has been read: the files, and the
@@ -831,6 +852,10 @@ impl Desk {
         self.again = true;
     }
 }
+
+/// The key the key poses type: a fake, never a secret.
+#[cfg(target_os = "macos")]
+const POSED_KEY: &str = "fake-key-0000-not-a-secret";
 
 /// What the parts of a frame of the page share: the state they read and
 /// what the reader did in each.

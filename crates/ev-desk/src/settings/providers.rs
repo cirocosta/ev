@@ -134,6 +134,8 @@ pub struct Providers {
     /// The revision of the field when Set key sent it: the answer clears
     /// the field only if no edit came since.
     pub key_sent: Option<u64>,
+    /// The next frame puts the keyboard in the key field.
+    pub focus_key: bool,
     /// Each role's fields: model, effort, budget, voice.
     pub roles: [[TextFieldState; 4]; 5],
     /// The selected connection.

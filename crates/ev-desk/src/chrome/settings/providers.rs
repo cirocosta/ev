@@ -119,6 +119,9 @@ fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> 
             &dim(sized(styles.body, 12.5, None)),
             false,
         );
+        if std::mem::take(&mut s.focus_key) {
+            ui.focus(Id::new("input"));
+        }
         let style = super::super::start::field_style(ui, styles);
         let response = ui.text_field(Id::new("input"), &mut s.key, "Paste a key", &style);
         out.changed |= response.changed;

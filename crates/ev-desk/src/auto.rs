@@ -483,8 +483,9 @@ enum Pose {
     SettingsTab(crate::settings::Tab, bool),
     /// Every button kind and state, side by side.
     Buttons,
-    /// Settings > Providers with an API key typed in the masked field.
-    SettingsKey,
+    /// Settings > Providers on a chat connection, with the API key field
+    /// in one of its states (a fake key only).
+    SettingsKey(KeyShot),
     /// The long last prompt opened.
     PromptOpen,
     /// From the top: the turn header's Prompt control, an older answer
@@ -593,6 +594,23 @@ enum Pose {
     Collapsed,
 }
 
+/// The states of the API key field the poses show.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum KeyShot {
+    /// A key typed, the field not focused: bullets.
+    Resting,
+    /// The same with the keyboard in the field.
+    Focused,
+    /// The key shown, with Hide in place of Reveal.
+    Revealed,
+    /// Set key is out: the page waits for the server.
+    Pending,
+    /// The server has the key: the field is empty and the page says so.
+    Saved,
+    /// The server refused: the typed key stays, masked, with the reason.
+    Failed,
+}
+
 /// What a terminal pose shows.
 #[derive(Copy, Clone)]
 enum Scene {
@@ -669,7 +687,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 141] = [
+const SHOTS: [Shot; 152] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1039,7 +1057,78 @@ const SHOTS: [Shot; 141] = [
     ),
     sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
     // Home leaves its page open: it comes last, with the poses after it none
-    shot("190-settings-key-light", CALM, false, Pose::SettingsKey),
+    shot(
+        "190-settings-key-resting-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Resting),
+    ),
+    shot(
+        "190-settings-key-resting-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Resting),
+    ),
+    shot(
+        "191-settings-key-focused-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Focused),
+    ),
+    shot(
+        "191-settings-key-focused-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Focused),
+    ),
+    shot(
+        "192-settings-key-revealed-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Revealed),
+    ),
+    shot(
+        "192-settings-key-revealed-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Revealed),
+    ),
+    shot(
+        "193-settings-key-pending-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Pending),
+    ),
+    shot(
+        "193-settings-key-pending-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Pending),
+    ),
+    shot(
+        "194-settings-key-failed-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Failed),
+    ),
+    shot(
+        "194-settings-key-failed-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Failed),
+    ),
+    shot(
+        "194-settings-key-saved-light",
+        CALM,
+        false,
+        Pose::SettingsKey(KeyShot::Saved),
+    ),
+    shot(
+        "194-settings-key-saved-dark",
+        CALM,
+        true,
+        Pose::SettingsKey(KeyShot::Saved),
+    ),
 ];
 
 /// The windows of the strip's poses: the showcase's default, and narrow.
@@ -1119,6 +1208,8 @@ struct Auto {
     switches: u32,
     /// A terminal pose told its shell what to run.
     typed: bool,
+    /// The frame of a key pose's second step, once taken.
+    late: Option<u32>,
     report: Vec<String>,
     failures: Vec<String>,
     display: u64,
@@ -1148,6 +1239,7 @@ impl Auto {
             lag_max: Duration::ZERO,
             switches: 0,
             typed: false,
+            late: None,
             report: Vec::new(),
             failures: Vec::new(),
             display: 0,
@@ -1631,7 +1723,7 @@ impl Auto {
             Pose::Settings => desk.set_settings_open(true),
             Pose::SettingsTab(tab, recording) => desk.pose_settings(tab, recording),
             Pose::Buttons => desk.set_buttons_gallery(true),
-            Pose::SettingsKey => desk.pose_settings_key(),
+            Pose::SettingsKey(shot) => desk.pose_settings_key(shot),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {
@@ -2077,8 +2169,23 @@ impl Script for Auto {
                     }
                     _ => true,
                 };
-                let read = !matches!(shot.pose, Pose::SettingsTab(..) | Pose::SettingsKey)
-                    || desk.settings_ready();
+                // the key poses change the page after it was read: the
+                // read is done when their second step is
+                let key_pose = match shot.pose {
+                    Pose::SettingsKey(key) => Some(key),
+                    _ => None,
+                };
+                if let (Some(key), Some(frames), true, None) =
+                    (key_pose, posed, desk.settings_ready(), self.late)
+                {
+                    desk.pose_settings_key_late(key);
+                    self.late = Some(frames);
+                }
+                let read = match shot.pose {
+                    Pose::SettingsKey(_) => self.late.is_some_and(|at| posed >= Some(at + 8)),
+                    Pose::SettingsTab(..) => desk.settings_ready(),
+                    _ => true,
+                };
                 let settled = posed >= Some(12)
                     && terminal
                     && lists
@@ -2095,9 +2202,11 @@ impl Script for Auto {
                     if self.shots.is_some() {
                         ui.capture(n as u64);
                     }
+                    self.late = None;
                     self.stage = Stage::ShotWorld(n + 1);
                 } else if ft.now.since(self.started) > SETTLE && posed.is_none() {
                     self.failures.push(format!("{} never settled", shot.name));
+                    self.late = None;
                     self.stage = Stage::ShotWorld(n + 1);
                 } else {
                     self.stage = Stage::Shot { n, ready, posed };
