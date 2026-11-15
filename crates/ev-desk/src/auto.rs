@@ -37,6 +37,7 @@ use crate::chrome::attach::State;
 use crate::chrome::composer::Outcome;
 use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
+use crate::settings::Tab;
 use crate::showcase;
 use crate::window::write_png;
 
@@ -459,6 +460,9 @@ enum Pose {
     InboxBell,
     /// The Settings page.
     Settings,
+    /// The Settings page on a tab (and, for Shortcuts, a key being
+    /// recorded that another command holds).
+    SettingsTab(crate::settings::Tab, bool),
     /// The long last prompt opened.
     PromptOpen,
     /// From the top: the turn header's Prompt control, an older answer
@@ -602,7 +606,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 103] = [
+const SHOTS: [Shot; 109] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -806,6 +810,42 @@ const SHOTS: [Shot; 103] = [
     shot("111-draft-open-dark", CALM, true, Pose::DraftOpen),
     shot("112-draft-insert-dirty-dark", CALM, true, Pose::DraftInsert),
     shot("113-draft-conflict-dark", CALM, true, Pose::DraftConflict),
+    shot(
+        "100-settings-general-light",
+        CALM,
+        false,
+        Pose::SettingsTab(Tab::General, false),
+    ),
+    shot(
+        "101-settings-general-dark",
+        CALM,
+        true,
+        Pose::SettingsTab(Tab::General, false),
+    ),
+    shot(
+        "102-settings-providers-light",
+        CALM,
+        false,
+        Pose::SettingsTab(Tab::Providers, false),
+    ),
+    shot(
+        "103-settings-defaults-light",
+        CALM,
+        false,
+        Pose::SettingsTab(Tab::Defaults, false),
+    ),
+    shot(
+        "104-settings-shortcuts-light",
+        CALM,
+        false,
+        Pose::SettingsTab(Tab::Shortcuts, false),
+    ),
+    shot(
+        "105-settings-recording-light",
+        CALM,
+        false,
+        Pose::SettingsTab(Tab::Shortcuts, true),
+    ),
 ];
 
 /// The message the draft poses edit.
@@ -1337,6 +1377,7 @@ impl Auto {
             }
             Pose::NoSidebar => desk.set_sidebar_open(false),
             Pose::Settings => desk.set_settings_open(true),
+            Pose::SettingsTab(tab, recording) => desk.pose_settings(tab, recording),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {
@@ -1769,9 +1810,11 @@ impl Script for Auto {
                     }
                     _ => true,
                 };
+                let read = !matches!(shot.pose, Pose::SettingsTab(..)) || desk.settings_ready();
                 let settled = posed >= Some(12)
                     && terminal
                     && lists
+                    && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
                     if let Some(dir) = &self.layout {
@@ -1860,6 +1903,26 @@ impl Script for Auto {
     }
 }
 
+/// Scratch settings for the Settings poses: a settings file with every
+/// preference set and a worker, and no shortcuts file.
+fn scratch_files(dir: &std::path::Path) -> crate::settings::Files {
+    let settings = dir.join("home").join("settings.json");
+    let seeded = std::fs::create_dir_all(dir.join("home")).and_then(|()| {
+        std::fs::write(
+            &settings,
+            br#"{"dictation": true, "notification_sounds": false, "future": {"kept": true},
+"ssh_workers": [{"name": "mini", "host": "lima-mini", "socket": "/home/ev/.local/state/ev/ev.sock"}]}"#,
+        )
+    });
+    if let Err(error) = seeded {
+        eprintln!("ev-view: cannot seed {}: {error}", settings.display());
+    }
+    crate::settings::Files {
+        settings: Some(settings),
+        shortcuts: Some(dir.join("state").join("view-shortcuts.json")),
+    }
+}
+
 /// `showcase --auto`: the scripted phases and their report. Does not
 /// return: the process exits when the run is over.
 pub fn run(args: &Showcase) -> u8 {
@@ -1876,7 +1939,12 @@ pub fn run(args: &Showcase) -> u8 {
         eprintln!("ev-view: cannot create {}: {error}", dir.to_string_lossy());
         return 2;
     }
-    let (setup, _) = showcase::setup(STILL.params(), STILL.follows);
+    let (mut setup, _) = showcase::setup(STILL.params(), STILL.follows);
+    // the Settings poses read and show files: scratch ones, in the
+    // screenshots' directory, never the account's
+    if let Some(dir) = &shots {
+        setup.files = scratch_files(&dir.join(".settings-scratch"));
+    }
     let sink = shots.clone().map(|dir| -> crate::meter::Sink {
         Box::new(move |tag, capture| {
             let name = usize::try_from(tag)

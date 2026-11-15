@@ -54,6 +54,44 @@ impl Desk {
         self.settings.general.dirty
     }
 
+    /// The page, posed for a screenshot: open on `tab`, the workers
+    /// section unfolded, the second connection selected, a key being
+    /// recorded that another command holds.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pose_settings(&mut self, tab: Tab, recording: bool) {
+        self.settings_open = true;
+        self.settings.tab = tab;
+        self.settings.general.workers_open = true;
+        self.settings.providers.connection = Some(1);
+        if recording {
+            let chord = Chord::parse("cmd-q").ok();
+            let error = chord
+                .and_then(|c| self.keys.keymap().with("app.settings", Some(c)).err())
+                .map(|e| e.to_string());
+            self.settings.shortcuts.recording = Some(Recording {
+                id: "app.settings",
+                candidate: chord,
+                shown: "Cmd-Q".into(),
+                error,
+            });
+        }
+        self.again = true;
+    }
+
+    /// Whether what the posed page shows has been read: the files, and the
+    /// machine's providers on the tabs that show them.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn settings_ready(&self) -> bool {
+        let state = &self.settings;
+        let files = !state.busy
+            && (state.snapshot.is_some() || !state.status.is_empty())
+            && !state.shortcuts.busy
+            && state.shortcuts.snap.is_some();
+        let providers = !matches!(state.tab, Tab::Providers | Tab::Defaults)
+            || (!state.providers.busy && state.providers.reply.is_some());
+        files && providers
+    }
+
     /// The machine the Providers and Defaults tabs show.
     pub fn providers_machine(&self) -> Option<&str> {
         self.settings.providers.machine.as_deref()

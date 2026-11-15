@@ -166,9 +166,12 @@ impl Providers {
                 self.status = "Save or discard changes before switching machines.".into();
                 return None;
             }
+            // the first machine keeps a connection chosen before it was read
+            if self.machine.is_some() {
+                self.connection = None;
+            }
             self.machine = Some(machine.to_owned());
             self.reply = None;
-            self.connection = None;
             self.cards.clear();
         }
         self.busy = true;
@@ -307,7 +310,14 @@ impl Providers {
                     configured: meta.is_some_and(|p| p.auth_configured),
                     detail: meta.map_or_else(
                         || c.adapter.clone(),
-                        |p| format!("{} \u{b7} {}", p.capabilities.join(", "), p.auth_source),
+                        |p| {
+                            let caps = p.capabilities.join(", ");
+                            if p.auth_source.is_empty() {
+                                caps
+                            } else {
+                                format!("{caps} \u{b7} {}", p.auth_source)
+                            }
+                        },
                     ),
                     problem: meta.map(|p| p.problem.clone()).unwrap_or_default(),
                 }

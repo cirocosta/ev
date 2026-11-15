@@ -80,7 +80,7 @@ fn a_remote_machine_takes_defaults_and_refuses_connections_and_logins() {
     let revision = read.snapshot.revision.clone();
 
     let refused = call(|done| {
-        hub.put_provider_settings("beta", &revision, read.snapshot.config.clone(), done)
+        hub.put_provider_settings("beta", &revision, read.snapshot.config.clone(), done);
     })
     .expect_err("connections are the owner's");
     assert!(!refused.conflict);
@@ -92,7 +92,7 @@ fn a_remote_machine_takes_defaults_and_refuses_connections_and_logins() {
             AuthSource::Key,
             "secret".into(),
             done,
-        )
+        );
     })
     .expect_err("logins are the owner's");
     assert!(!refused.conflict);
@@ -117,7 +117,7 @@ fn a_login_is_set_without_the_key_coming_back() {
             AuthSource::Key,
             "sk-not-for-logs".into(),
             done,
-        )
+        );
     })
     .expect("login");
     let router = saved
@@ -204,8 +204,15 @@ fn on_the_wire_a_conflict_is_told_from_other_refusals() {
         409,
         json!({"error": "configuration changed", "code": "conflict"}),
     );
-    let error = call(|done| hub.put_provider_defaults("local", "r1", Default::default(), done))
-        .expect_err("conflict");
+    let error = call(|done| {
+        hub.put_provider_defaults(
+            "local",
+            "r1",
+            ev_protocol::providers::Defaults::default(),
+            done,
+        );
+    })
+    .expect_err("conflict");
     assert!(error.conflict);
     assert_eq!(&*error.message, "configuration changed");
 
@@ -215,8 +222,15 @@ fn on_the_wire_a_conflict_is_told_from_other_refusals() {
         403,
         json!({"error": "not allowed", "code": "forbidden"}),
     );
-    let error = call(|done| hub.put_provider_defaults("local", "r1", Default::default(), done))
-        .expect_err("refused");
+    let error = call(|done| {
+        hub.put_provider_defaults(
+            "local",
+            "r1",
+            ev_protocol::providers::Defaults::default(),
+            done,
+        );
+    })
+    .expect_err("refused");
     assert!(!error.conflict);
     assert_eq!(&*error.message, "not allowed");
 
