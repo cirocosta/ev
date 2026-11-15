@@ -1886,16 +1886,19 @@ name = "ev-live"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "async-channel",
  "chrono",
  "ev-client",
  "ev-gauge",
  "ev-protocol",
+ "futures-util",
  "parking_lot",
  "pulldown-cmark",
  "rustc-hash",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
 ]
 

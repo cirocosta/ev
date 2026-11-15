@@ -14,6 +14,7 @@ pub mod session;
 pub mod slot;
 pub mod source;
 mod supervise;
+pub mod terminal;
 pub mod tree;
 
 pub use directory::{
@@ -30,3 +31,8 @@ pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use source::{ClientConfig, ClientSource};
+
+pub use terminal::{
+    ClientTerminals, InputRefused, KeyName, Mods, SyntheticTerminals, TerminalError,
+    TerminalHandle, TerminalOptions, TerminalSnap, TerminalSource,
+};
