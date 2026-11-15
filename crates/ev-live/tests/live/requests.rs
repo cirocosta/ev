@@ -37,6 +37,7 @@ struct Scripted {
 fn text_of(command: &Command) -> String {
     match command {
         Command::Submit { text, .. } => text.clone(),
+        Command::ImplementPlan { id, .. } => id.clone(),
         other => format!("{other:?}"),
     }
 }
@@ -573,5 +574,54 @@ fn fate_folds_outcome_and_eviction_into_four_answers() {
     assert_eq!(seen.fate(&key("a"), accepted), Fate::Unknown, "evicted");
     assert_eq!(seen.fate(&key("a"), last), Fate::Accepted);
     assert_eq!(seen.fate(&key("b"), held), Fate::Waiting, "still kept");
+    hub.shutdown();
+}
+
+#[test]
+fn a_handoff_cut_off_in_flight_is_uncertain_and_one_that_never_left_is_not() {
+    let source = Scripted::default();
+    let log = Arc::clone(&source.log);
+    let hub = Hub::new(
+        Arc::new(source),
+        Wakes::new(|| {}),
+        Config {
+            workers: 2,
+            retain_closed: 0,
+            ..Config::default()
+        },
+    );
+    let requests = hub.requests();
+    let _slot = hub.open(key("a"));
+    let handoff = |id: &str| Command::ImplementPlan {
+        id: id.into(),
+        version: "v1".into(),
+        content: "# Plan".into(),
+    };
+    let sent = hub.request(&key("a"), handoff("hang-1"));
+    wait_for("the handoff to be in flight", || {
+        started(&log, "a") == ["hang-1"]
+    });
+    let queued = hub.request(&key("a"), handoff("hang-2"));
+    // the follow is cancelled for good
+    hub.close(&key("a"));
+    wait_for("both to end", || {
+        let seen = requests.load();
+        [sent, queued].iter().all(|id| {
+            seen.outcome(&key("a"), *id)
+                .is_some_and(|o| *o != Outcome::Pending)
+        })
+    });
+    let seen = requests.load();
+    let Some(Outcome::Failed(error)) = seen.outcome(&key("a"), sent) else {
+        panic!("{:?}", seen.outcome(&key("a"), sent));
+    };
+    assert!(
+        error.is_uncertain(),
+        "it left, so it may have been accepted: {error}"
+    );
+    let Some(Outcome::Failed(error)) = seen.outcome(&key("a"), queued) else {
+        panic!("{:?}", seen.outcome(&key("a"), queued));
+    };
+    assert!(!error.is_uncertain(), "it never left: {error}");
     hub.shutdown();
 }

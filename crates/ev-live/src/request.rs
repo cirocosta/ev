@@ -133,6 +133,22 @@ pub enum Command {
     Claim,
 }
 
+impl Command {
+    /// Whether a failure that can only arise after the request left
+    /// (a cut connection, a body that could not be read, a proxy's
+    /// answer) leaves the outcome open: the server may have acted.
+    pub(crate) fn may_act_unseen(&self) -> bool {
+        matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+    }
+
+    /// Whether the server's own `unavailable` also leaves it open. The
+    /// plan handoff answers so while it cannot tell whether it recorded
+    /// the input: "retry the exact input after storage settles".
+    pub(crate) fn unavailable_is_open(&self) -> bool {
+        matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+    }
+}
+
 /// A question or a change for a machine's memory store: the facts that
 /// sessions, projects and the machine keep, and the proposals of its
 /// consolidation. It is not about one session, so it goes to a machine,
@@ -701,6 +717,8 @@ pub(crate) async fn worker(
     locals: UnboundedSender<Local>,
 ) {
     let closed = || RequestError::new("the session was closed");
+    let cut =
+        || RequestError::Uncertain("the session was closed; it may have been accepted".into());
     loop {
         let queued = tokio::select! {
             biased;
@@ -711,8 +729,11 @@ pub(crate) async fn worker(
             break;
         };
         let undo = undo(&command);
+        // the cancelled follow ends a request that may have left: for a
+        // command that acts without being seen, that is not a refusal
+        let open = command.may_act_unseen();
         let outcome = tokio::select! {
-            () = cancel.cancelled() => Err(closed()),
+            () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = source.request(session.clone(), command) => outcome,
         };
         if outcome.is_err() {

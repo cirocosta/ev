@@ -36,10 +36,7 @@ pub(super) async fn run(
     command: Command,
 ) -> Result<(), RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
-    let switch = matches!(
-        command,
-        Command::Planning { .. } | Command::ImplementPlan { .. }
-    );
+    let (switch, unavailable) = (command.may_act_unseen(), command.unavailable_is_open());
     let result = send(&transport, &session.id, command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
@@ -50,7 +47,7 @@ pub(super) async fn run(
                 controller: "".into(),
             }
         } else {
-            failure(&error, switch)
+            failure(&error, switch, unavailable)
         }
     })
 }
@@ -59,12 +56,15 @@ pub(super) async fn run(
 /// everything that can arise after the request left is uncertain, never
 /// a refusal: the connection, a 200 whose body could not be read, and
 /// the answers a proxy gives during a cut, which carry no code of the
-/// server's.
-fn failure(error: &Error, switch: bool) -> RequestError {
+/// server's. `unavailable` is the server's own word for "I cannot tell
+/// whether I recorded it" for the plan handoff, which asks to retry the
+/// exact input; the old viewer kept the attempt for any code but
+/// `conflict`, `invalid` and `not_controller`.
+fn failure(error: &Error, switch: bool, unavailable: bool) -> RequestError {
     let text = message(error);
     let after_send = match error {
         Error::Io(_) | Error::Decode(_) => true,
-        Error::Refused { code, .. } => code.is_empty(),
+        Error::Refused { code, .. } => code.is_empty() || (unavailable && code == "unavailable"),
         Error::Invalid(_) => false,
     };
     if switch && after_send {

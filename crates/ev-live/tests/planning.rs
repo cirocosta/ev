@@ -116,6 +116,26 @@ fn a_refusal_with_a_code_is_a_failure_and_never_uncertain() {
 }
 
 #[test]
+fn the_servers_unresolved_outcome_is_uncertain_not_a_refusal() {
+    // `implement_plan` answers 503 `unavailable` when it cannot tell
+    // whether the input was recorded: "retry the exact input"
+    let (server, hub, key) = rig();
+    // a submit is sent up to three times through a 503, as a proxy's
+    for (command, tries) in [
+        (Command::Planning { enabled: true }, 1),
+        (implement("in-4"), 3),
+    ] {
+        server.fault((0..tries).map(|_| Fault::Refuse(503, "unavailable")));
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("failed");
+        };
+        assert!(error.is_uncertain(), "{error}");
+    }
+    hub.shutdown();
+}
+
+#[test]
 fn a_cut_connection_after_a_mode_switch_is_uncertain() {
     let (server, hub, key) = rig();
     server.fault([Fault::Drop]);
