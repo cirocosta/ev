@@ -48,6 +48,7 @@ mod file_conflict_notice;
 mod file_control;
 mod file_final_newline;
 mod file_open_line;
+mod file_owner;
 mod file_races;
 mod file_restore;
 mod file_save;

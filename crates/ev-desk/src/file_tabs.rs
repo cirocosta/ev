@@ -292,13 +292,16 @@ impl Desk {
 
     /// Puts the file's tab on screen.
     pub fn show_file(&mut self, serial: u64) {
-        let Some(session) = self.views.file(serial).map(|t| t.session.clone()) else {
+        // the conversation the tab sits under, which is not always the one
+        // whose server answers its reads and saves (`FileTab::session`):
+        // opened again from another session, the tab moves and the page
+        // goes with it
+        let Some(owner) = self.views.get(serial).map(|view| view.owner.clone()) else {
             return;
         };
         self.settings_open = false;
         self.start = None;
-        // the panel and the header follow the session the file belongs to
-        if let Some(at) = self.tabs.find(&session) {
+        if let Some(at) = self.tabs.find(&owner) {
             self.tabs.activate(at);
         }
         self.tabs_changed();
