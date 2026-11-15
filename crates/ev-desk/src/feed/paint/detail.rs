@@ -252,6 +252,9 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
     let count = lines.len();
     let mut code = String::with_capacity(chunk.text.len() + count);
     let mut code_runs: Vec<StyleRun> = Vec::with_capacity(count);
+    // where each line starts in `code`, and how many of its bytes are
+    // text rather than the ellipsis that ends a cut line
+    let mut at: Vec<(usize, usize)> = Vec::with_capacity(count);
     let mut marks = String::with_capacity(count * 2);
     let mut mark_runs: Vec<StyleRun> = Vec::with_capacity(count);
     // the old and the new numbers, a text each
@@ -259,6 +262,11 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
     for (index, line) in lines.iter().enumerate() {
         let before = code.len();
         clip(chunk.line_text(line), max, &mut code);
+        let cut_line = chunk.line_text(line).chars().nth(max).is_some();
+        at.push((
+            before,
+            code.len() - before - if cut_line { '\u{2026}'.len_utf8() } else { 0 },
+        ));
         if index + 1 < count {
             code.push('\n');
         }
@@ -313,6 +321,21 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
             DiffKind::Context => continue,
         };
         c.quad(Rect::new(x, y, w, DIFF_LINE), tint_slot, 0.0);
+        // the words that changed, on a stronger tint of the same color
+        if let (Some(range), Some(&(start, len))) = (chunk.mark_of(index), at.get(index)) {
+            let (from, to) = (range.start as usize, (range.end as usize).min(len));
+            if from < to {
+                let line_text = &code[start..start + len];
+                let before = c.width(&line_text[..from], mono);
+                let words = c.width(&line_text[from..to], mono);
+                let ink = if line.kind == DiffKind::Added {
+                    slots::ADDED_WORD
+                } else {
+                    slots::REMOVED_WORD
+                };
+                c.quad(Rect::new(text_x + before, y, words, DIFF_LINE), ink, 0.0);
+            }
+        }
         match (line.kind, bar) {
             (DiffKind::Added, Some(ink)) => c.quad(Rect::new(x, y, 3.0, DIFF_LINE), ink, 0.0),
             (DiffKind::Removed, Some(ink)) => {

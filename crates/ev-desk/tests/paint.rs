@@ -801,6 +801,69 @@ fn a_diff_has_20_point_tinted_lines_with_bars_and_no_path_header() {
 }
 
 #[test]
+fn the_changed_words_of_a_line_pair_sit_on_a_stronger_tint() {
+    use ev_live::row::model::{DiffChunk, DiffLine, DiffMark};
+    let bench = Bench::new();
+    let texts = ["let a = 1;", "let a = 22;", "same"];
+    let kinds = [DiffKind::Removed, DiffKind::Added, DiffKind::Context];
+    let mut text = String::new();
+    let mut lines = Vec::new();
+    for (t, kind) in texts.iter().zip(kinds) {
+        let start = u32::try_from(text.len()).expect("small");
+        text.push_str(t);
+        lines.push(DiffLine {
+            kind,
+            old: 1,
+            new: 1,
+            range: start..u32::try_from(text.len()).expect("small"),
+        });
+    }
+    let chunk = DiffChunk {
+        path: "a.rs".into(),
+        text: text.into(),
+        lines: lines.into(),
+        marks: vec![
+            DiffMark {
+                line: 0,
+                range: 8..9,
+            },
+            DiffMark {
+                line: 1,
+                range: 8..10,
+            },
+        ]
+        .into(),
+        ..DiffChunk::default()
+    };
+    let row = FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(1),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Diff(chunk)),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    );
+    let painted = bench.paint(&row, 780.0, 1.0);
+    let words: Vec<_> = painted
+        .back
+        .iter()
+        .filter(|q| (q.rect().h - 20.0).abs() < 0.1 && (5.0..100.0).contains(&q.rect().w))
+        .map(Instance::rect)
+        .collect();
+    // one rectangle per marked line, as wide as the words: 1 and 2 columns
+    // of 7.2 points, starting 8 columns into the code
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!((words[0].w * 2.0 - words[1].w).abs() < 0.5, "{words:?}");
+    assert!((words[0].x - words[1].x).abs() < 0.01);
+    // each lies on the tint of its own line
+    assert!(words[1].y > words[0].y);
+}
+
+#[test]
 fn a_long_diff_shows_ten_lines_and_says_how_many_it_hides() {
     let bench = Bench::new();
     let row = find(|r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.hidden > 0));
@@ -825,10 +888,10 @@ fn a_long_diff_shows_ten_lines_and_says_how_many_it_hides() {
     let full = bench.paint(&list.get(at).expect("the row"), 780.0, 1.0);
     assert!(!full.has_text("more lines"), "{:?}", full.texts());
     let line = 20.0;
-    let cut = chunk.lines.len() - 10;
+    let cut = f32::from(u16::try_from(chunk.lines.len() - 10).expect("a chunk"));
     // the closed block trades the lines it hides for the 24 point control
     assert!(
-        (full.height - closed.height - (cut as f32 * line - 24.0)).abs() < 0.5,
+        (full.height - closed.height - (cut * line - 24.0)).abs() < 0.5,
         "{} vs {}",
         full.height,
         closed.height

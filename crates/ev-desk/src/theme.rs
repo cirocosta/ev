@@ -55,6 +55,11 @@ pub mod slots {
     /// The hairline of the jump-to-latest button: the muted ink at 18
     /// percent.
     pub const JUMP_EDGE: u8 = 35;
+    /// The words that changed in an added line: the added ink at 25
+    /// percent, over the line's own tint.
+    pub const ADDED_WORD: u8 = 36;
+    /// The words that changed in a removed line, likewise.
+    pub const REMOVED_WORD: u8 = 37;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -106,7 +111,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 13] {
+fn more(dark: bool) -> [(u8, u32); 15] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -122,6 +127,8 @@ fn more(dark: bool) -> [(u8, u32); 13] {
             (slots::CODE_TEXT, 0xe2dd_d0ff),
             (slots::HUNK, 0x9d99_900a),
             (slots::JUMP_EDGE, 0x9d99_902e),
+            (slots::ADDED_WORD, 0x86c7_9a40),
+            (slots::REMOVED_WORD, 0xee8f_8640),
         ]
     } else {
         [
@@ -138,6 +145,8 @@ fn more(dark: bool) -> [(u8, u32); 13] {
             (slots::CODE_TEXT, 0x3634_30ff),
             (slots::HUNK, 0x726f_680a),
             (slots::JUMP_EDGE, 0x726f_682e),
+            (slots::ADDED_WORD, 0x2d8a_4e40),
+            (slots::REMOVED_WORD, 0xc04a_3e40),
         ]
     }
 }
