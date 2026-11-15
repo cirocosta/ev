@@ -11,6 +11,8 @@ script with `python3 -I scripts/desk-layout.py <command>`:
                          every spacing value that is not on the scale
   diff <a> <b>           nodes that moved or resized between two dumps
   all <dir> [--scale ...]  the audit: scale and edges over every dump
+  gaps, edges, scale and all take --within X,Y,W,H: only the nodes whose
+                         center lies in that window rectangle (a screen's region)
   selftest               checks on the dumps in scripts/fixtures
 
 Three kinds of spacing are measured: `padding` (each non-zero side of a
@@ -58,6 +60,16 @@ class Dump:
             if self.children[i]:
                 self.end[i] = self.end[self.children[i][-1]]
         self._names = {}
+        self.within = None
+
+    def keep(self, i):
+        """Whether node `i` is in the region asked for with --within."""
+        if self.within is None:
+            return True
+        x, y, w, h = self.within
+        r = self.nodes[i]["rect"]
+        cx, cy = r[0] + r[2] / 2, r[1] + r[3] / 2
+        return x <= cx < x + w and y <= cy < y + h
 
     def is_text(self, i):
         return self.nodes[i]["kind"] == "text"
@@ -98,9 +110,14 @@ class Dump:
         return [c for c in self.children[i] if not self.floating(c)]
 
 
-def load(path):
+def load(path, within=None):
     with open(path, encoding="utf-8") as f:
-        return Dump(json.load(f), path)
+        d = Dump(json.load(f), path)
+    if within:
+        d.within = [float(v) for v in within.split(",")]
+        if len(d.within) != 4:
+            raise SystemExit("--within takes X,Y,W,H")
+    return d
 
 
 def spacings(d):
@@ -108,7 +125,7 @@ def spacings(d):
     out = []
     for node in d.nodes:
         i = node["i"]
-        if d.is_text(i):
+        if d.is_text(i) or not d.keep(i):
             continue
         r = node["rect"]
         if r[2] <= 0 or r[3] <= 0:
@@ -155,7 +172,7 @@ def edge_table(d):
     for node in d.nodes:
         i = node["i"]
         x, _, w, h = node["rect"]
-        if w <= 0 or h <= 0:
+        if w <= 0 or h <= 0 or not d.keep(i):
             continue
         subject = "text" if d.is_text(i) else "box"
         for side, v in (("left", x), ("right", x + w)):
@@ -184,7 +201,7 @@ def baseline_misses(d):
     """Text nodes in one visual row whose baselines differ by 3 or less:
     [(a, b, difference)]."""
     texts = [
-        n["i"] for n in d.nodes if d.is_text(n["i"]) and "baseline" in n and n["rect"][2] > 0
+        n["i"] for n in d.nodes if d.is_text(n["i"]) and "baseline" in n and n["rect"][2] > 0 and d.keep(n["i"])
     ]
     texts.sort(key=lambda i: d.rect(i)[1])
     found = []
@@ -310,7 +327,7 @@ def cmd_all(directory, args):
     worst_values = defaultdict(list)
     worst_edges = []
     for f in files:
-        d = load(os.path.join(directory, f))
+        d = load(os.path.join(directory, f), args.within)
         a = audit(d, scale)
         row = [a["nodes"], a["distinct"], len(a["authored"]), len(a["dist"]), len(a["edges"]), len(a["baselines"])]
         totals = [t + r for t, r in zip(totals, row)]
@@ -361,6 +378,11 @@ def selftest():
     # values 4, 5, 6 and 8; two declared gaps of 5 and two distances of 5
     assert audit_a["distinct"] == 4, audit_a
     assert len(audit_a["authored"]) == 2 and len(audit_a["dist"]) == 2, audit_a
+    # --within keeps the nodes centered in the region: only the card's row
+    a.within = [0.0, 0.0, 200.0, 20.0]
+    assert {v for v, k, i, _ in spacings(a) if k == "gap"} == {5}, spacings(a)
+    a.within = [150.0, 50.0, 50.0, 50.0]
+    assert spacings(a) == [], spacings(a)
     print("selftest ok")
     return 0
 
@@ -368,11 +390,11 @@ def selftest():
 def main(argv):
     p = argparse.ArgumentParser(prog="desk-layout.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("gaps", "edges"):
-        sub.add_parser(name).add_argument("dump")
-    for name in ("scale", "all"):
+    for name in ("gaps", "edges", "scale", "all"):
         s = sub.add_parser(name)
-        s.add_argument("dump" if name == "scale" else "dir")
+        s.add_argument("dir" if name == "all" else "dump")
+        s.add_argument("--within", help="X,Y,W,H: only nodes centered in this window rectangle")
+    for s in (sub.choices["scale"], sub.choices["all"]):
         s.add_argument("--scale", default=",".join(str(v) for v in DEFAULT_SCALE if v))
     s = sub.add_parser("diff")
     s.add_argument("a")
@@ -385,7 +407,8 @@ def main(argv):
         return cmd_all(args.dir, args)
     if args.cmd == "diff":
         return cmd_diff(load(args.a), load(args.b), args)
-    return {"gaps": cmd_gaps, "edges": cmd_edges, "scale": cmd_scale}[args.cmd](load(args.dump), args)
+    d = load(args.dump, args.within)
+    return {"gaps": cmd_gaps, "edges": cmd_edges, "scale": cmd_scale}[args.cmd](d, args)
 
 
 if __name__ == "__main__":
