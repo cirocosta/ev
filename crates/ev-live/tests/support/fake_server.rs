@@ -86,6 +86,10 @@ struct State {
     name: String,
     machines: Vec<Value>,
     models: Value,
+    /// Where the server says it keeps its journals.
+    sessions_directory: String,
+    /// What a label refresh answers, by session.
+    labels: HashMap<String, Value>,
     listing: Vec<u8>,
     etag: u64,
     down: bool,
@@ -144,6 +148,8 @@ impl FakeServer {
                 name: name.into(),
                 machines: Vec::new(),
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
+                sessions_directory: "/srv/ev/sessions".into(),
+                labels: HashMap::new(),
                 listing: b"[]".to_vec(),
                 etag: 1,
                 down: false,
@@ -217,6 +223,18 @@ impl FakeServer {
     }
 
     /// The body `/v1/models` answers.
+    /// What the server reports as its sessions directory (empty: none).
+    pub fn set_sessions_directory(&self, directory: &str) {
+        self.with(|s| s.sessions_directory = directory.into());
+    }
+
+    /// What a label refresh of `id` answers.
+    pub fn set_label(&self, id: &str, label: Value) {
+        self.with(|s| {
+            s.labels.insert(id.into(), label);
+        });
+    }
+
     pub fn set_models(&self, models: Value) {
         self.with(|s| s.models = models);
     }
@@ -561,7 +579,8 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
         ("GET", "/v1/info") => {
             let body = {
                 let state = shared.state.lock();
-                json!({"api": state.api, "name": state.name, "build": "fake"})
+                json!({"api": state.api, "name": state.name, "build": "fake",
+                    "sessions_directory": state.sessions_directory})
             };
             respond(stream, 200, &json_type, body.to_string().as_bytes()).await
         }
@@ -604,6 +623,22 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                     events(shared, stream, id, after).await
                 }
                 ("POST", "commands") => command(shared, stream, id, request).await,
+                ("POST", "label") => {
+                    let label = {
+                        let state = shared.state.lock();
+                        state.sessions.contains_key(id).then(|| {
+                            state.labels.get(id).cloned().unwrap_or_else(
+                                || json!({"title": "Generated", "summary": "S", "state": "working"}),
+                            )
+                        })
+                    };
+                    match label {
+                        Some(label) => {
+                            respond(stream, 200, &json_type, label.to_string().as_bytes()).await
+                        }
+                        None => refuse(stream, 404, "not_found", "no such session").await,
+                    }
+                }
                 ("GET", blob) if blob.starts_with("blobs/") => {
                     let held = shared
                         .state

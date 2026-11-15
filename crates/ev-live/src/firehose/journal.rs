@@ -17,7 +17,7 @@ use std::fmt::Write as _;
 use ev_protocol::{Event, Reply, Time};
 use serde_json::{Value, json};
 
-use crate::request::{Command, SubmitMode};
+use crate::request::{Command, GoalCommand, SubmitMode};
 use crate::source::Signal;
 
 /// xorshift64*, seeded: the same seed gives the same journal.
@@ -198,6 +198,8 @@ pub(crate) struct Journal {
     queued: std::collections::VecDeque<(String, String)>,
     /// The provider, model and effort a client configured.
     settings: (String, String, String),
+    /// The id of the goal a client set.
+    goal: Option<String>,
     /// The text of the turn's prompt.
     prompt: String,
     /// The last call's approval was denied: its result says so.
@@ -236,6 +238,7 @@ impl Journal {
             next_input: None,
             queued: std::collections::VecDeque::new(),
             settings: (String::new(), "synthetic".into(), String::new()),
+            goal: None,
             prompt: String::new(),
             denied: false,
             streamed: String::new(),
@@ -427,6 +430,22 @@ impl Journal {
                 self.resolution = None;
                 self.streamed.clear();
             }
+            Command::SetMeta {
+                title, description, ..
+            } => {
+                let mut meta = json!({"client": client});
+                for (key, text) in [("title", title), ("description", description)] {
+                    if let Some(text) = text {
+                        meta[key] = text.into();
+                    }
+                }
+                let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "meta", "meta": meta}));
+                self.seq += 1;
+                self.stamp(&mut event);
+                out.push(Signal::Event(Box::new(event)));
+            }
+            Command::Goal(goal) => self.goal(goal, out)?,
             Command::Claim => {
                 let mut frame = template(json!({"seq": 0, "time": "2026-10-18T12:00:00+02:00",
                     "type": "control", "control": {"client": client}}));
@@ -434,6 +453,38 @@ impl Journal {
                 out.push(Signal::Event(Box::new(frame)));
             }
         }
+        Ok(())
+    }
+
+    /// A change of the goal, as the server records it.
+    fn goal(&mut self, goal: GoalCommand, out: &mut Vec<Signal>) -> Result<(), String> {
+        let change = match goal {
+            GoalCommand::Set {
+                id,
+                objective,
+                budget,
+            } => {
+                self.goal = Some(id.clone());
+                json!({"id": id, "action": "set", "objective": objective, "budget": budget})
+            }
+            other => {
+                let id = self.goal.clone().ok_or("no goal is set")?;
+                match other {
+                    GoalCommand::Edit { objective, budget } => {
+                        json!({"id": id, "action": "edit", "objective": objective,
+                            "budget": budget})
+                    }
+                    GoalCommand::Pause => json!({"id": id, "action": "pause"}),
+                    GoalCommand::Resume => json!({"id": id, "action": "resume"}),
+                    _ => json!({"id": id, "action": "clear"}),
+                }
+            }
+        };
+        let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+            "type": "goal", "goal": change}));
+        self.seq += 1;
+        self.stamp(&mut event);
+        out.push(Signal::Event(Box::new(event)));
         Ok(())
     }
 

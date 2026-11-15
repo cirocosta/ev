@@ -43,7 +43,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Batch, BoxFuture, Source};
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, RequestError};
+use crate::request::{Command, Refreshed, RequestError};
 
 mod directory;
 mod follow;
@@ -194,6 +194,25 @@ impl Source for ClientSource {
 
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {
         Box::pin(requests::models(Arc::clone(&self.inner), machine))
+    }
+
+    fn refresh_label(
+        &self,
+        session: SessionKey,
+        replace_title: Option<ev_protocol::Edited>,
+    ) -> BoxFuture<'static, Result<Refreshed, RequestError>> {
+        Box::pin(requests::refresh_label(
+            Arc::clone(&self.inner),
+            session,
+            replace_title,
+        ))
+    }
+
+    fn journal_path(
+        &self,
+        session: SessionKey,
+    ) -> BoxFuture<'static, Result<String, RequestError>> {
+        Box::pin(requests::journal_path(Arc::clone(&self.inner), session))
     }
 
     fn watch(

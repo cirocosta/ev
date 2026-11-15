@@ -35,7 +35,7 @@ use crate::directory::{
 };
 use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
-use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
+use crate::request::{self, Command, Note, Queued, Refreshed, RequestError, RequestId, Requests};
 use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
@@ -489,6 +489,43 @@ impl Hub {
             }
             done(answer);
         });
+    }
+
+    /// Regenerates the AI title and summary of `session` and calls `done`
+    /// with the label the server wrote, from a runtime thread. It returns
+    /// at once, and it is not a command: it is not queued behind the
+    /// session's commands (a model's call takes minutes), needs no
+    /// control, and has no request id. With `replace_title`, the custom
+    /// title the caller saw (`SessionFacts::meta_title` and its
+    /// `Edited` record are in the transcript's state), a successful
+    /// refresh also clears it unless a newer one replaced it meanwhile;
+    /// see [`Refreshed::title_reset`]. The new label shows in the
+    /// snapshot's facts when the server's event arrives.
+    pub fn refresh_label(
+        &self,
+        session: &SessionKey,
+        replace_title: Option<ev_protocol::Edited>,
+        done: impl FnOnce(Result<Refreshed, RequestError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .refresh_label(session.clone(), replace_title);
+        self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// The path of the file that holds `session`'s journal on its
+    /// machine, for the details panel's "Started" line. `done` runs on a
+    /// runtime thread. A session that runs in a pod has its journal on
+    /// the server all the same; the old viewer shows a notice instead,
+    /// which the application decides from `SessionFacts::pod_workspace`.
+    pub fn journal_path(
+        &self,
+        session: &SessionKey,
+        done: impl FnOnce(Result<String, RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.journal_path(session.clone());
+        self.inner.handle.spawn(async move { done(future.await) });
     }
 
     /// The instructions and the prompt `session` gave the model in the
