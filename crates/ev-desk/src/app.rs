@@ -946,6 +946,29 @@ impl Desk {
         self.remember_draft();
     }
 
+    /// Notes the latency marks of a painted frame (`ev_live::trace`): the
+    /// snapshot the shown tab presents, and that its rows are in view.
+    #[cfg(feature = "probe")]
+    fn trace_paint(&mut self) {
+        use ev_live::trace::{Hop, mark, on, session};
+        if !on() {
+            return;
+        }
+        let Some(tab) = self.shown_tab().and_then(|at| self.tabs.get_mut(at)) else {
+            return;
+        };
+        let (key, now) = (session(&tab.key.id), std::time::Instant::now());
+        mark(Hop::Presented, key, tab.data.snapshot().generation, 0, now);
+        if tab
+            .data
+            .view()
+            .layout()
+            .is_some_and(|l| !l.rows_in_view.is_empty())
+        {
+            mark(Hop::OpenContent, key, 0, 0, now);
+        }
+    }
+
     /// The order of the sidebar's rows holds still: the pointer is over it
     /// or it has the keyboard. An empty sidebar has no order to hold.
     /// The generation of the directory the window last examined while
@@ -1423,6 +1446,8 @@ impl App for Desk {
 
     fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_surfaces(cx);
+        #[cfg(feature = "probe")]
+        self.trace_paint();
     }
 
     fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {

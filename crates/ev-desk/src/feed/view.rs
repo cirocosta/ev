@@ -432,9 +432,27 @@ impl FeedTab {
         self.search_stale();
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
+        #[cfg(feature = "probe")]
+        self.trace_taken();
         self.settle_restore(cx);
         self.place(cx);
         true
+    }
+
+    /// Notes that the window took the snapshot shown (`ev_live::trace`).
+    #[cfg(feature = "probe")]
+    pub(super) fn trace_taken(&self) {
+        if ev_live::trace::on() {
+            let session = ev_live::trace::session(&self.key.id);
+            let now = std::time::Instant::now();
+            ev_live::trace::mark(
+                ev_live::trace::Hop::Taken,
+                session,
+                self.snap.generation,
+                0,
+                now,
+            );
+        }
     }
 
     /// Takes the title and the dot from the newest snapshot without

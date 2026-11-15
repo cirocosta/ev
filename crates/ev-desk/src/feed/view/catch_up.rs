@@ -237,6 +237,8 @@ impl FeedTab {
         // they were of goes back to the hub as every replaced one does
         let _ = catch.garbage.send(Box::new((caught.surface, old)));
         hub.retire(shown);
+        #[cfg(feature = "probe")]
+        self.trace_taken();
         self.settle_restore(cx);
         self.place(cx);
         // what the session published while the worker ran woke a window

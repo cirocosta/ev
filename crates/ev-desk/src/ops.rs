@@ -68,6 +68,17 @@ pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
 /// What the window says when a live terminal stops a conversation from
 /// closing.
 pub const CLOSE_BLOCKED: &str = "A terminal of this conversation is still running: close it first";
+
+/// Notes a latency mark of the open path for the session `id`
+/// (`ev_live::trace`).
+#[cfg(feature = "probe")]
+pub(crate) fn mark(hop: ev_live::trace::Hop, id: &str) {
+    if ev_live::trace::on() {
+        let session = ev_live::trace::session(id);
+        ev_live::trace::mark(hop, session, 0, 0, std::time::Instant::now());
+    }
+}
+
 /// What the window says when unsaved file edits stop a quit; the old
 /// viewer's words.
 pub const QUIT_BLOCKED: &str = "Save or explicitly discard all file drafts before quitting";
@@ -100,6 +111,8 @@ impl Desk {
     pub fn open_session(&mut self, key: &SessionKey) {
         self.reveal(key);
         self.open_tab(key);
+        #[cfg(feature = "probe")]
+        mark(ev_live::trace::Hop::OpenTab, &key.id);
         self.settings_open = false;
         self.drop_start();
         self.tabs_changed();
@@ -670,6 +683,8 @@ impl Desk {
                         !keys.iter().any(|key| names(&want, key))
                     });
                     for key in keys {
+                        #[cfg(feature = "probe")]
+                        mark(ev_live::trace::Hop::OpenMatched, &key.id);
                         self.open_session(&key);
                     }
                 }

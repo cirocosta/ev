@@ -459,11 +459,17 @@ fn answer(
         stop,
     };
     let reply = match wire::read_line(bounded()).map(|line| wire::parse_request(&line)) {
-        Ok(Ok(request)) => match queue.try_send(request) {
-            Ok(()) => wire::Reply::ok(),
-            Err(TrySendError::Full(_)) => wire::Reply::error("the viewer is busy"),
-            Err(TrySendError::Disconnected(_)) => wire::Reply::error("the viewer is closing"),
-        },
+        Ok(Ok(request)) => {
+            #[cfg(feature = "probe")]
+            if let Request::Open { session } | Request::OpenLocal { session } = &request {
+                crate::ops::mark(ev_live::trace::Hop::OpenReceived, session);
+            }
+            match queue.try_send(request) {
+                Ok(()) => wire::Reply::ok(),
+                Err(TrySendError::Full(_)) => wire::Reply::error("the viewer is busy"),
+                Err(TrySendError::Disconnected(_)) => wire::Reply::error("the viewer is closing"),
+            }
+        }
         Ok(Err(why)) => wire::Reply::error(why),
         Err(error) => wire::Reply::error(format!("bad request: {error}")),
     };
