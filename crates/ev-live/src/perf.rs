@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ev_gauge::{Case, Run};
 
-use crate::directory::{Directory, SessionStatus, Summary, SummaryChange};
+use crate::directory::{Directory, Filter, SessionStatus, Summary, SummaryChange};
 use crate::firehose::{Firehose, Params};
 use crate::row::{Fold, NoteKind, NoteRow, Row, RowBody, RowId};
 use crate::session::SessionSnap;
@@ -37,6 +37,7 @@ pub const CASES: &[Case] = &[
     Case::new("live.replay.long_turn", 2_000_000, stream::replay_long_turn),
     Case::new("live.directory.relist_50k", 20_000, directory_relist),
     Case::new("live.directory.apply", 50, directory_apply),
+    Case::new("live.directory.filter_50k", 20_000, directory_filter_50k),
     Case::new(
         "live.directory.remove_parents",
         5000,
@@ -273,6 +274,39 @@ fn directory_apply(run: &mut Run) {
             .collect();
         published = run.sample(|| {
             directory.apply(&changes);
+            directory.snapshot()
+        });
+    }
+    black_box(published);
+}
+
+/// A new filter over 50,000 sessions, to the snapshot that publishes its
+/// rows: a text query that keeps about one session in ten, a query that
+/// keeps few, and a machine filter, in turn.
+fn directory_filter_50k(run: &mut Run) {
+    let listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    let mut published = directory.snapshot();
+    let filters = [
+        Filter {
+            query: "SESSION 1".into(),
+            ..Filter::default()
+        },
+        Filter {
+            query: "session 4 ab".into(),
+            ..Filter::default()
+        },
+        Filter {
+            machine: Some(machine()),
+            ..Filter::default()
+        },
+        Filter::default(),
+    ];
+    for round in 0..40 {
+        let filter = filters[round % filters.len()].clone();
+        published = run.sample(|| {
+            directory.set_filter(filter);
             directory.snapshot()
         });
     }

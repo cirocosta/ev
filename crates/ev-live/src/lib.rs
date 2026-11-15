@@ -19,8 +19,9 @@ pub mod terminal;
 pub mod tree;
 
 pub use directory::{
-    Directory, DirectorySnap, DirectoryUpdate, Interner, MachineSnap, MachineStatus, SessionKey,
-    SessionStatus, Summary, SummaryChange,
+    ApprovalLine, Directory, DirectorySnap, DirectoryUpdate, Extra, FILTERED_EVERY, Filter,
+    Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine, ProjectFilter,
+    SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
 pub use firehose::{Firehose, Params};
 pub use hub::{Blobs, Config, Hub, Retired};

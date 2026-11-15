@@ -180,6 +180,9 @@ impl Firehose {
                     depth: 0,
                     cwd: Arc::clone(&cwds[rng.below(PROJECTS)]),
                     activity: Arc::clone(&none),
+                    last_turn: None,
+                    project: None,
+                    extra: None,
                 }
             })
             .collect()
