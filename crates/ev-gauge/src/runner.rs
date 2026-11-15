@@ -13,6 +13,8 @@ pub struct Case {
     pub budget: Duration,
     pub run: fn(&mut Run),
     pub zero_alloc: bool,
+    /// The notes are the result: nothing is checked.
+    pub report_only: bool,
 }
 
 impl Case {
@@ -23,6 +25,7 @@ impl Case {
             budget: Duration::from_micros(budget_micros),
             run,
             zero_alloc: false,
+            report_only: false,
         }
     }
 
@@ -31,6 +34,16 @@ impl Case {
     #[must_use]
     pub const fn zero_alloc(mut self) -> Self {
         self.zero_alloc = true;
+        self
+    }
+
+    /// Declares that the case only reports: its samples and notes are
+    /// printed and stored, but the budget, the tail, the baseline and
+    /// `zero_alloc` are not checked, and the result column says `report`.
+    /// The budget given to `new` is then only a placeholder.
+    #[must_use]
+    pub const fn report_only(mut self) -> Self {
+        self.report_only = true;
         self
     }
 }
@@ -203,6 +216,17 @@ mod tests {
         assert!(!plain.zero_alloc);
         let measured = run_case(&Case::new("c", 100, some), 2).unwrap();
         assert_eq!(measured.allocating, 4);
+        assert_eq!(measured.stats.allocs_max, 3);
+    }
+
+    #[test]
+    fn report_only_is_declared_and_still_measures() {
+        const CASE: Case = Case::new("c", 1, some).report_only();
+        let case = std::hint::black_box(CASE);
+        assert!(case.report_only);
+        assert!(!Case::new("c", 1, some).report_only);
+        let measured = run_case(&case, 2).unwrap();
+        assert_eq!(measured.stats.samples, 4);
         assert_eq!(measured.stats.allocs_max, 3);
     }
 

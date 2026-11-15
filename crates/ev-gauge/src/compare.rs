@@ -78,6 +78,8 @@ pub(crate) struct Outcome {
     pub failures: Vec<Finding>,
     pub warnings: Vec<Finding>,
     pub new: bool,
+    /// The case only reports; no rule was applied.
+    pub reported: bool,
     /// Extra text for the report, such as how many samples allocated.
     pub detail: Option<String>,
 }
@@ -90,6 +92,8 @@ pub(crate) struct Declared {
     pub allocating: u64,
     /// ... out of this many timed samples.
     pub timed: u64,
+    /// Nothing is checked: see `Case::report_only`.
+    pub report_only: bool,
 }
 
 impl Outcome {
@@ -105,6 +109,7 @@ impl Outcome {
             self.warnings.iter().map(|f| f.warning_word()).collect()
         };
         match (words.is_empty(), self.new) {
+            _ if self.reported => "report".into(),
             (false, _) => words.join(","),
             (true, true) => "new".into(),
             (true, false) => "ok".into(),
@@ -122,8 +127,12 @@ pub(crate) fn compare(
 ) -> Outcome {
     let mut out = Outcome {
         new: base.is_none(),
+        reported: declared.report_only,
         ..Outcome::default()
     };
+    if declared.report_only {
+        return out;
+    }
     // timing findings degrade to warnings under load.
     let timing = if env.loaded {
         &mut out.warnings
@@ -228,6 +237,33 @@ mod tests {
         let mut now = stats();
         edit(&mut now);
         compare(&now, Some(&base), BUDGET, Declared::default(), env)
+    }
+
+    #[test]
+    fn report_only_skips_every_threshold() {
+        let base = stats();
+        let mut now = stats();
+        now.p95_ns = BUDGET * 10;
+        now.p99_ns = BUDGET * 10;
+        now.max_ns = BUDGET * 20;
+        now.allocs = 1000;
+        now.allocs_max = 2000;
+        now.instructions = 9_000_000;
+        let declared = Declared {
+            report_only: true,
+            zero_alloc: true,
+            allocating: 1,
+            timed: 1,
+        };
+        for base in [Some(&base), None] {
+            let out = compare(&now, base, BUDGET, declared, CALM);
+            assert!(!out.failed());
+            assert_eq!(out.warnings.len(), 0);
+            assert_eq!(out.word(), "report");
+        }
+        // the same numbers fail when the case is not report-only.
+        let out = compare(&now, Some(&base), BUDGET, Declared::default(), CALM);
+        assert!(out.failed());
     }
 
     #[test]
@@ -362,6 +398,7 @@ mod tests {
             zero_alloc: true,
             allocating: 1,
             timed: 300,
+            ..Declared::default()
         };
         let base = quiet_base();
         let out = against(&base, |s| s.allocs_max = 1, declared);

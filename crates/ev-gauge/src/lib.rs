@@ -147,6 +147,7 @@ fn run_all(selected: &[&Case], baseline: &Baseline, opts: &args::Options, env: E
             }) => {
                 let declared = compare::Declared {
                     zero_alloc: case.zero_alloc,
+                    report_only: case.report_only,
                     allocating,
                     timed,
                 };
