@@ -62,7 +62,7 @@ impl Target {
             Self::Session(key) => (0u8, &*key.machine, &*key.id).hash(&mut hasher),
             Self::Command(name) => (1u8, name).hash(&mut hasher),
             Self::File(path) => (2u8, path).hash(&mut hasher),
-            Self::Action(action) => (3u8, format!("{action:?}")).hash(&mut hasher),
+            Self::Action(action) => (3u8, action).hash(&mut hasher),
             Self::Machine(name) => (4u8, name).hash(&mut hasher),
         }
         hasher.finish()
@@ -276,6 +276,18 @@ impl Scope {
         Self::Files,
     ];
 
+    /// The name on the bar of the scope that is on: with its mark.
+    pub fn marked(self) -> &'static str {
+        match self {
+            Self::All => "\u{2022} All",
+            Self::Sessions => "\u{2022} Sessions",
+            Self::Commands => "\u{2022} Commands",
+            Self::Actions => "\u{2022} Actions",
+            Self::Machines => "\u{2022} Machines",
+            Self::Files => "\u{2022} Files",
+        }
+    }
+
     /// The name on the bar.
     pub fn name(self) -> &'static str {
         match self {
@@ -363,6 +375,10 @@ pub struct Palette {
     enter_queued: bool,
     /// How recently each session was used.
     recent: Arc<FxHashMap<SessionKey, usize>>,
+    /// The count line, for the selection and the count it was made for.
+    count: (Option<(Option<usize>, usize)>, String),
+    /// The footer's line, for the list and the row it was made for.
+    footer: (Option<(usize, usize)>, String),
     /// The query field.
     pub query: TextFieldState,
     /// The session the palette was opened over: the palette closes when
@@ -466,6 +482,8 @@ impl Palette {
             fresh: false,
             enter_queued: false,
             recent: Arc::default(),
+            count: (None, String::new()),
+            footer: (None, String::new()),
             query: TextFieldState::new(),
             context: None,
             files: Files::NotRequested,
@@ -905,6 +923,39 @@ impl Palette {
         self.scope = scope;
         self.query.set_text("");
         self.filter("");
+    }
+
+    /// The count line over the list, made again when the selection or the
+    /// count moves.
+    pub(crate) fn count_line(&mut self) -> &str {
+        let key = (self.selected, self.len());
+        if self.count.0 != Some(key) {
+            let tail =
+                "\u{b7} Ctrl+1\u{2013}6 scope \u{b7} \u{2191}\u{2193} select \u{b7} Esc close";
+            self.count.1 = match key.0 {
+                Some(at) => format!("{} of {} results {tail}", at + 1, key.1),
+                None => format!("{} results {tail}", key.1),
+            };
+            self.count.0 = Some(key);
+        }
+        &self.count.1
+    }
+
+    /// The footer's line for the selected row: why it matched and what
+    /// Enter does, made again when the list or the selection moves.
+    pub(crate) fn footer_line(&mut self) -> &str {
+        let Some(at) = self.selected else {
+            return "";
+        };
+        let key = (Arc::as_ptr(&self.ranked) as usize, at);
+        if self.footer.0 != Some(key) {
+            let line = self
+                .row(at)
+                .map(|item| format!("{} \u{b7} {}", self.reason(item), item.hint()))
+                .unwrap_or_default();
+            self.footer = (Some(key), line);
+        }
+        &self.footer.1
     }
 
     /// What the list says when it has no row to show.

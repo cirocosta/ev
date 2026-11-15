@@ -15,7 +15,7 @@ use crate::shortcuts::chord::{Key as ChordKey, Modifiers as ChordModifiers, Name
 use crate::shortcuts::{Chord, Focus, KeyEvent as ChordEvent, Keymap};
 
 /// What the application does for a key or a menu item.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     /// Quit the application.
     Quit,
