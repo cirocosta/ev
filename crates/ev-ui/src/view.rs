@@ -35,6 +35,13 @@
 //!   the reader saw. `SurfaceHit::present` is false when the snapshot
 //!   removed that row: the application ignores such a hit.
 //!
+//! - Programmatic scrolling: [`Surface`] never requests a frame, whatever
+//!   moves its anchor. The view's own `scroll_to`, `scroll_by`, `reveal`,
+//!   `scroll_to_top` and `jump_to_latest` do: each takes the [`Ui`],
+//!   [`EventCx`](crate::EventCx) or [`PaintCx`] the caller has, and asks
+//!   for a frame through it. Moving the anchor through `surface_mut()`
+//!   leaves that to the caller.
+//!
 //! Limits: selection of text across rows is not here; one click is
 //! reported per frame (the last one).
 
@@ -63,6 +70,31 @@ pub const DEFAULT_BUDGET: Duration = Duration::from_millis(2);
 pub const DEFAULT_MARGIN: Duration = Duration::from_millis(1);
 /// The default height of a line, for notched wheels and arrow keys.
 pub const DEFAULT_LINE: f32 = 40.0;
+
+/// What can ask for a frame: the context a caller has when it moves a
+/// view from code.
+pub trait FrameRequest {
+    /// Asks for a frame, like the context's own `request_frame`.
+    fn request_frame(&mut self);
+}
+
+impl FrameRequest for Ui<'_> {
+    fn request_frame(&mut self) {
+        Ui::request_frame(self);
+    }
+}
+
+impl FrameRequest for crate::EventCx<'_> {
+    fn request_frame(&mut self) {
+        crate::EventCx::request_frame(self);
+    }
+}
+
+impl FrameRequest for PaintCx<'_> {
+    fn request_frame(&mut self) {
+        PaintCx::request_frame(self);
+    }
+}
 
 /// A click on a row.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,6 +259,37 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             hover: self.hover.clone(),
             click,
         }
+    }
+
+    /// Moves the surface's anchor and asks for a frame through `cx`.
+    pub fn scroll_to(&mut self, cx: &mut impl FrameRequest, anchor: Anchor) {
+        self.surface.scroll_to(anchor);
+        cx.request_frame();
+    }
+
+    /// Scrolls by `dy` logical pixels and asks for a frame through `cx`.
+    pub fn scroll_by(&mut self, cx: &mut impl FrameRequest, dy: f32) {
+        self.surface.scroll_by(dy);
+        cx.request_frame();
+    }
+
+    /// Scrolls the minimum needed to show row `id`, unfolding its
+    /// ancestors, and asks for a frame through `cx`.
+    pub fn reveal(&mut self, cx: &mut impl FrameRequest, id: u64) {
+        self.surface.reveal(id);
+        cx.request_frame();
+    }
+
+    /// Goes to the first row and asks for a frame through `cx`.
+    pub fn scroll_to_top(&mut self, cx: &mut impl FrameRequest) {
+        self.surface.scroll_to_top();
+        cx.request_frame();
+    }
+
+    /// Goes to the tail (the latest row, which the view then follows) and
+    /// asks for a frame through `cx`.
+    pub fn jump_to_latest(&mut self, cx: &mut impl FrameRequest) {
+        self.scroll_to(cx, Anchor::Tail);
     }
 
     /// Applies a wheel or trackpad event, as it is.
