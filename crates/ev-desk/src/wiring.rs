@@ -90,6 +90,8 @@ pub enum Mail {
     Journal(Result<String, String>),
     /// The memory store's answer to a fact added from the details panel.
     Remembered(SessionKey, Result<(), String>),
+    /// The server's answer to a refresh of the AI title and summary.
+    Refreshed(SessionKey, Result<(), String>),
 }
 
 /// Mail for the UI thread, from any thread.

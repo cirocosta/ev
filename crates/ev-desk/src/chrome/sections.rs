@@ -35,10 +35,17 @@ pub struct State {
     pub closed: FxHashSet<&'static str>,
     /// All the memory is listed, not the first 40.
     all_memory: bool,
+    /// A refresh of the label runs.
+    pub refreshing: bool,
     rows: Rows,
 }
 
 impl State {
+    /// All the memory is listed.
+    pub fn all_memory(&self) -> bool {
+        self.all_memory
+    }
+
     /// Opens the section titled `title`.
     pub fn unfold(&mut self, title: &str) {
         self.closed.retain(|t| *t != title);
@@ -50,6 +57,7 @@ impl Default for State {
         Self {
             closed: FOLDED.into_iter().collect(),
             all_memory: false,
+            refreshing: false,
             rows: Rows::default(),
         }
     }
@@ -345,7 +353,12 @@ pub(super) fn show(
         closed,
         all_memory,
         rows,
+        refreshing,
     } = state;
+    let mut refresh = Refresh {
+        pending: *refreshing,
+        clicked: false,
+    };
     let facts = &*snap.facts;
     let explicit = facts
         .goal
@@ -359,27 +372,42 @@ pub(super) fn show(
         .as_ref()
         .filter(|l| !l.summary.is_empty() || !l.next.is_empty())
     {
-        section(ui, look, marks, closed, "Summary", "", |ui, _| {
-            if !label.summary.is_empty() {
-                ui.label(Id::new("summary"), &label.summary, &look.text, true);
-            }
-            if !rows.next.is_empty() {
-                ui.label(Id::new("next"), &rows.next, &look.note, true);
-            }
-            let fresh = label.through > 0 && facts.source_seq > label.through;
-            let text = if fresh {
-                "Auto-generated \u{b7} New activity since summary"
-            } else {
-                "Auto-generated"
-            };
-            ui.label(Id::new("origin"), text, &look.note, true);
-        });
+        section_with(
+            ui,
+            look,
+            marks,
+            closed,
+            ("Summary", ""),
+            Some(&mut refresh),
+            |ui, _| {
+                if !label.summary.is_empty() {
+                    ui.label(Id::new("summary"), &label.summary, &look.text, true);
+                }
+                if !rows.next.is_empty() {
+                    ui.label(Id::new("next"), &rows.next, &look.note, true);
+                }
+                let fresh = label.through > 0 && facts.source_seq > label.through;
+                let text = if fresh {
+                    "Auto-generated \u{b7} New activity since summary"
+                } else {
+                    "Auto-generated"
+                };
+                ui.label(Id::new("origin"), text, &look.note, true);
+            },
+        );
     }
     if let Some(plan) = &snap.plan {
-        section(ui, look, marks, closed, "Plan", "", |ui, marks| {
-            plan_body(ui, look, marks, rows, plan);
-        });
+        section_with(
+            ui,
+            look,
+            marks,
+            closed,
+            ("Plan", ""),
+            Some(&mut refresh),
+            |ui, marks| plan_body(ui, look, marks, rows, plan),
+        );
     }
+    out.refresh |= refresh.clicked;
     section(
         ui,
         look,
@@ -484,6 +512,13 @@ fn later(
     }
 }
 
+/// The refresh control of a section's header: whether a refresh runs,
+/// and whether it was chosen.
+pub struct Refresh {
+    pending: bool,
+    clicked: bool,
+}
+
 /// A section: its header, and its body while it is open.
 fn section(
     ui: &mut Ui,
@@ -492,6 +527,20 @@ fn section(
     closed: &mut FxHashSet<&'static str>,
     title: &'static str,
     count: &str,
+    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
+) {
+    section_with(ui, look, marks, closed, (title, count), None, body);
+}
+
+/// A section with the refresh control Summary and Plan have: it shows
+/// while the pointer is over the header or a refresh runs.
+fn section_with(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    closed: &mut FxHashSet<&'static str>,
+    (title, count): (&'static str, &str),
+    mut refresh: Option<&mut Refresh>,
     body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
 ) {
     let open = !closed.contains(title);
@@ -504,7 +553,7 @@ fn section(
             .radius(6.0)
             .align(Align::Start, Align::Center);
         toggled = ui
-            .clickable(Id::new("header"), Role::Button, title, &header, |ui, _| {
+            .clickable(Id::new("header"), Role::Button, title, &header, |ui, r| {
                 let head = ink(&look.head, slot::TEXT_DIM);
                 ui.label(Id::new("title"), title, &head, false);
                 if !count.is_empty() {
@@ -512,6 +561,11 @@ fn section(
                     ui.label(Id::new("count"), count, &look.note, false);
                 }
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                if let Some(refresh) = refresh.as_mut()
+                    && (r.hovered || refresh.pending)
+                {
+                    refresh_button(ui, marks, refresh);
+                }
                 let chevron = if open {
                     Icon::ChevronDown
                 } else {
@@ -539,6 +593,29 @@ fn section(
         } else {
             closed.remove(title);
         }
+    }
+}
+
+/// The refresh control: a 20-point button with the cycle icon, faint
+/// while a refresh runs.
+fn refresh_button(ui: &mut Ui, marks: &mut Vec<Mark>, refresh: &mut Refresh) {
+    let style = Style::row()
+        .size(Sizing::Fixed(20.0), Sizing::Fixed(20.0))
+        .radius(5.0)
+        .align(Align::Center, Align::Center);
+    let label = "Refresh the AI title and summary";
+    let ink = if refresh.pending {
+        slots::FAINT
+    } else {
+        slot::TEXT_DIM
+    };
+    let clicked = ui
+        .clickable(Id::new("refresh"), Role::Button, label, &style, |ui, _| {
+            glyph(ui, marks, Id::new("i"), Icon::RefreshCw, 12.0, ink);
+        })
+        .clicked();
+    if clicked && !refresh.pending {
+        refresh.clicked = true;
     }
 }
 

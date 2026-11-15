@@ -80,9 +80,11 @@ pub enum Icon {
     ArrowUp,
     /// A plan step not started.
     Circle,
+    /// Refreshes the AI summary.
+    RefreshCw,
 }
 
-const SOURCES: [(Icon, &str); 29] = [
+const SOURCES: [(Icon, &str); 30] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -139,6 +141,10 @@ const SOURCES: [(Icon, &str); 29] = [
     (Icon::Pencil, include_str!("../assets/icons/pencil.svg")),
     (Icon::ArrowUp, include_str!("../assets/icons/arrow-up.svg")),
     (Icon::Circle, include_str!("../assets/icons/circle.svg")),
+    (
+        Icon::RefreshCw,
+        include_str!("../assets/icons/refresh-cw.svg"),
+    ),
 ];
 
 /// The pseudo font the atlas keys icons by: no text uses it.
