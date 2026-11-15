@@ -310,7 +310,7 @@ fn splicing_into_a_covered_chunk_keeps_the_cover() {
     index.splice(300..300, new, &mut Vec::new());
     assert_eq!(index.cover(250), 1);
     assert_eq!(index.cover(301), 0, "the caller sets the inserted covers");
-    index.rewrite_covers(300..303, |_, _, _| 1);
+    index.rewrite_covers(300..303, |_, _, _, _| 1);
     assert_eq!(index.visible_len(), 0);
     assert_eq!(index.find(1002), Some(302));
 }

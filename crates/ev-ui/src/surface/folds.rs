@@ -60,7 +60,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Fetches the row at `index` again with the row shown above it, and
     /// takes its revision, which says what the row reads of that row. The
     /// retained chunk stays until the row prepares again.
-    fn refresh_row(&mut self, index: usize) {
+    pub(super) fn refresh_row(&mut self, index: usize) {
         let Some(rows) = self.rows.as_ref().filter(|_| L::READS_ABOVE) else {
             return;
         };
@@ -129,10 +129,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Rewrites the covers of `inserted` rows at `start` and of the rows
     /// after them that the change can affect. `min_depth` is the shallowest
     /// row that came or went.
-    pub(super) fn recompute_covers(&mut self, start: usize, inserted: usize, min_depth: u8) {
+    /// Returns where the rewrite ended: the first row after the rows it
+    /// rewrote, whose row above the change may have moved.
+    pub(super) fn recompute_covers(
+        &mut self,
+        start: usize,
+        inserted: usize,
+        min_depth: u8,
+    ) -> usize {
         let len = self.index.len();
         if len == 0 || start >= len {
-            return;
+            return len;
         }
         let mut end = start + inserted;
         if min_depth < u8::MAX && end < len {
@@ -146,7 +153,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             };
         }
         if end <= start {
-            return;
+            return end.max(start);
         }
         // the open ancestors of the first row: its predecessor and that
         // row's parents, root first, with the covers their children inherit
@@ -164,14 +171,29 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             open.reverse();
         }
         let folded = &self.folded;
-        self.index.rewrite_covers(start..end, |_, id, depth| {
+        // a row after the new rows follows a closed fold's end now, or did
+        // before the change, when the row before it was hidden by a fold
+        // that does not hide it: its row above may have moved. The
+        // rewrite visits each of these rows anyway, so this finds them
+        let first = start + inserted;
+        let mut bounds = std::mem::take(&mut self.bounds);
+        let live = L::READS_ABOVE;
+        // the depth and the old and new covers of the row before
+        let mut before = (0u8, 0u16, 0u16);
+        self.index.rewrite_covers(start..end, |at, id, depth, was| {
             while open.last().is_some_and(|&(d, _)| d >= depth) {
                 open.pop();
             }
             let cover = open.last().map_or(0, |&(_, c)| c);
             open.push((depth, cover + u16::from(folded.contains(&id))));
+            if live && at > first && before.0 >= depth && (before.1 > was || before.2 > cover) {
+                bounds.push(id);
+            }
+            before = (depth, was, cover);
             cover
         });
+        self.bounds = bounds;
         self.open = open;
+        end
     }
 }

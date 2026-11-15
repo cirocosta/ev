@@ -564,11 +564,12 @@ impl<T> HeightIndex<T> {
     }
 
     /// Sets the cover count of every row in `range` to what `cover` says,
-    /// called in index order with the row's index, id and depth.
+    /// called in index order with the row's index, id, depth and the
+    /// count it had.
     pub fn rewrite_covers(
         &mut self,
         range: Range<usize>,
-        mut cover: impl FnMut(usize, u64, u8) -> u16,
+        mut cover: impl FnMut(usize, u64, u8, u16) -> u16,
     ) {
         if range.is_empty() {
             return;
@@ -586,7 +587,7 @@ impl<T> HeightIndex<T> {
                 chunk.core.len()
             };
             for (k, r) in chunk.core.iter_mut().enumerate().take(hi).skip(lo) {
-                r.cover = cover(start + k, r.id, r.depth);
+                r.cover = cover(start + k, r.id, r.depth, r.cover);
             }
             start += chunk.core.len();
             chunk.refresh();
