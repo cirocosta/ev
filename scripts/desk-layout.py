@@ -310,10 +310,23 @@ def cmd_rhythm(d, args):
 def cmd_lefts(d, args):
     """The x at which text or icons start in a region."""
     table = defaultdict(list)
-    for n in d.nodes:
-        i = n["i"]
-        if n["kind"] in ("text", "icon", "image") and d.keep(i) and n["rect"][2] > 0:
-            table[num(n["rect"][0])].append(i)
+    items = [
+        n["i"]
+        for n in d.nodes
+        if n["kind"] in ("text", "icon", "image") and d.keep(n["i"]) and n["rect"][2] > 0
+    ]
+    if args.starts:
+        # only the leftmost item of each visual line of a row: where a line
+        # starts, not where its later runs do
+        first = {}
+        for i in items:
+            r = d.rect(i)
+            key = (d.nodes[i]["parent"], num(r[1] + r[3] / 2) // 8 if d.nodes[i]["parent"] >= 0 else i)
+            if key not in first or r[0] < d.rect(first[key])[0]:
+                first[key] = i
+        items = sorted(first.values())
+    for i in items:
+        table[num(d.rect(i)[0])].append(i)
     if not table:
         print("nothing starts in this region")
         return 1
@@ -489,6 +502,7 @@ def main(argv):
         s = sub.add_parser(name)
         s.add_argument("dir" if name == "all" else "dump")
         s.add_argument("--within", help="X,Y,W,H: only nodes centered in this window rectangle")
+    sub.choices["lefts"].add_argument("--starts", action="store_true", help="only the leftmost item of each line of a row")
     sub.choices["lefts"].add_argument("--origin", help="x of the column's text edge; default: the leftmost")
     for s in (sub.choices["scale"], sub.choices["all"]):
         s.add_argument("--scale", default=",".join(str(v) for v in DEFAULT_SCALE if v))
