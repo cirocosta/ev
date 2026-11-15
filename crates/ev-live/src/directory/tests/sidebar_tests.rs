@@ -105,6 +105,20 @@ fn patched(old: &[String], changes: &[Change], new: &[String]) -> Vec<String> {
 
 #[test]
 fn the_sidebar_rows_follow_random_changes_like_a_fresh_build() {
+    follow_random_changes(&Filter::default());
+}
+
+/// Hiding closed sessions follows the incremental path: its rows and
+/// its counts agree, event by event, with the whole build.
+#[test]
+fn hiding_closed_sessions_follows_random_changes_like_a_fresh_build() {
+    follow_random_changes(&Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+}
+
+fn follow_random_changes(filter: &Filter) {
     let mut seed = 0x0bad_cafe_f00d_1234u64;
     let mut next = |n: u64| {
         seed ^= seed << 13;
@@ -114,6 +128,7 @@ fn the_sidebar_rows_follow_random_changes_like_a_fresh_build() {
     };
     let statuses = [Idle, Running, Approval, Question, SessionStatus::Closed];
     let mut directory = Directory::new();
+    directory.set_filter(filter.clone());
     let mut model: FxHashMap<String, Summary> = FxHashMap::default();
     let mut expanded: Vec<String> = Vec::new();
     let mut last = directory.snapshot();
@@ -165,18 +180,69 @@ fn the_sidebar_rows_follow_random_changes_like_a_fresh_build() {
             assert_eq!(patched(&old, &read, &new), new, "step {step}: read");
             last = snap;
             let mut fresh = Directory::new();
+            fresh.set_filter(filter.clone());
             let listing: Vec<Summary> = model.values().cloned().collect();
             fresh.relist(&m(), &listing);
             for parent in &expanded {
                 fresh.expand_children(&SessionKey::new("m", parent), true);
             }
-            assert_eq!(
-                shape(&fresh.snapshot().shown),
-                shape(&last.shown),
-                "step {step}"
-            );
+            let whole = fresh.snapshot();
+            assert_eq!(shape(&whole.shown), shape(&last.shown), "step {step}");
+            assert_eq!(whole.matched, last.matched, "step {step}: matched");
+            // the filtered build, which reads every session, is the oracle
+            // for the incremental one.
+            let open: FxHashSet<SessionKey> = expanded
+                .iter()
+                .map(|parent| SessionKey::new("m", parent))
+                .collect();
+            let (oracle, kept) =
+                super::super::sidebar::filtered(last.rows.iter().cloned(), filter, &open);
+            let oracle: Tree<SidebarRow> = oracle.into_iter().collect();
+            assert_eq!(shape(&oracle), shape(&last.shown), "step {step}: oracle");
+            assert_eq!(kept, last.matched, "step {step}: oracle matched");
         }
     }
+}
+
+#[test]
+fn closing_a_session_changes_few_rows_while_closed_ones_are_hidden() {
+    let mut listing = big(50_000);
+    let mut directory = Directory::new();
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    directory.relist(&m(), &listing);
+    let before = directory.snapshot();
+    assert_eq!(before.matched, before.total);
+    let mut changes = Vec::new();
+    for n in 0..20 {
+        let s = &mut listing[(n * 2477 + 11) % 50_000];
+        s.status = if n % 2 == 0 {
+            SessionStatus::Closed
+        } else {
+            Running
+        };
+        s.updated_ms += 3_000_000;
+        changes.push(SummaryChange::Upsert(s.clone()));
+    }
+    directory.apply(&changes);
+    let after = directory.snapshot();
+    assert!(!after.shown_full, "an update is not a rebuild");
+    let mut read = Vec::new();
+    after.shown_changes_since(before.generation, &before.shown, &mut read);
+    let rows: usize = read.iter().map(|c| c.old.len() + c.new.len()).sum();
+    assert!(rows <= 20 * 40, "{rows} sidebar rows changed");
+    assert!(after.matched < after.total, "closed sessions are not shown");
+    assert_eq!(directory.reorders(), 1, "never sorted everything again");
+    // reopening brings them back.
+    for change in &mut changes {
+        if let SummaryChange::Upsert(s) = change {
+            s.status = Idle;
+        }
+    }
+    directory.apply(&changes);
+    assert_eq!(directory.snapshot().matched, after.total);
 }
 
 #[test]

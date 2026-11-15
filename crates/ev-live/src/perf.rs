@@ -45,6 +45,12 @@ pub const CASES: &[Case] = &[
         directory_remove_parents,
     ),
     Case::new("live.directory.cycle", 5000, directory_cycle),
+    Case::new("live.directory.hide_closed_50k", 50, directory_hide_closed),
+    Case::new(
+        "live.directory.close_reopen_50k",
+        5000,
+        directory_close_reopen,
+    ),
     Case::new("live.child.update", 60, child::child_update),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     Case::new("live.hub.replay_lag", 5000, stream::replay_lag),
@@ -347,6 +353,69 @@ fn directory_remove_parents(run: &mut Run) {
         });
         directory.apply(&restores);
     }
+    black_box(published);
+}
+
+/// One summary change among 50,000 sessions with the application's own
+/// filter (`hide_closed` alone), to the snapshot that publishes it. It
+/// must cost like an unfiltered change, not like a rebuild of the rows.
+fn directory_hide_closed(run: &mut Run) {
+    let mut listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let mut published = directory.snapshot();
+    for round in 0..300 {
+        let changes: Vec<SummaryChange> = touch(&mut listing, round, 1)
+            .into_iter()
+            .map(SummaryChange::Upsert)
+            .collect();
+        published = run.sample(|| {
+            directory.apply(&changes);
+            directory.snapshot()
+        });
+    }
+    run.note("shown", f64::from(published.matched));
+    black_box(published);
+}
+
+/// A session that has children closes and reopens under `hide_closed`
+/// among 50,000: each sample is one of the two, with its snapshot. A
+/// closed session takes its children out of the sidebar with it.
+fn directory_close_reopen(run: &mut Run) {
+    let listing = directory_listing(50_000);
+    let mut directory = Directory::new();
+    directory.relist(&machine(), &listing);
+    directory.set_filter(Filter {
+        hide_closed: true,
+        ..Filter::default()
+    });
+    let named: rustc_hash::FxHashSet<&crate::directory::SessionKey> =
+        listing.iter().filter_map(|s| s.parent.as_ref()).collect();
+    let parents: Vec<&Summary> = listing
+        .iter()
+        .filter(|s| s.parent.is_none() && named.contains(&s.key))
+        .step_by(11)
+        .take(100)
+        .collect();
+    assert!(!parents.is_empty(), "parents to close");
+    let mut published = directory.snapshot();
+    for round in 0..200 {
+        let open = (*parents[round / 2 % parents.len()]).clone();
+        let mut change = open.clone();
+        if round % 2 == 0 {
+            change.status = SessionStatus::Closed;
+        }
+        let changes = [SummaryChange::Upsert(change)];
+        published = run.sample(|| {
+            directory.apply(&changes);
+            directory.snapshot()
+        });
+    }
+    run.note("shown", f64::from(published.matched));
     black_box(published);
 }
 

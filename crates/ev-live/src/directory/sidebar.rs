@@ -26,6 +26,12 @@
 //! preview limit. A filtered view is built whole, on the runtime, when
 //! the filter changes and again after the directory changes, at most
 //! every [`FILTERED_EVERY`].
+//!
+//! Hiding closed sessions is not a filtered view: the application always
+//! asks for it, so it takes the incremental path of the unfiltered
+//! view. A closed session and its descendants are left out of the tree
+//! that is rebuilt for a change, a closed top session has no tree, and
+//! the count of sessions shown is kept per tree.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -175,6 +181,13 @@ impl Filter {
             && !self.hide_closed
     }
 
+    /// Whether the rows follow the sessions incrementally under this
+    /// filter: it keeps every session but may hide the closed ones, which
+    /// leaves nesting as the full list has it.
+    pub(super) fn incremental(&self) -> bool {
+        self.query.trim().is_empty() && self.machine.is_none() && self.project == ProjectFilter::Any
+    }
+
     /// A text or a project filter shows every matching branch whole, as
     /// the sidebar does; a machine filter alone keeps the preview limit.
     pub(super) fn opens_branches(&self) -> bool {
@@ -251,6 +264,25 @@ fn leaf(summary: &Arc<Summary>) -> SidebarRow {
             children: 0,
         },
     )
+}
+
+/// Finds the closed sessions in rows of path order, and what they
+/// started, which the sidebar does not list.
+#[derive(Default)]
+struct Hider {
+    /// Rows deeper than this belong to a closed session.
+    below: Option<u8>,
+}
+
+impl Hider {
+    /// Whether the sidebar leaves out `summary`, the next row.
+    fn hides(&mut self, summary: &Summary) -> bool {
+        if self.below.is_some_and(|depth| summary.depth > depth) {
+            return true;
+        }
+        self.below = (summary.status == SessionStatus::Closed).then_some(summary.depth);
+        self.below.is_some()
+    }
 }
 
 /// One open parent while a tree is built.
@@ -439,10 +471,10 @@ impl super::Directory {
         self.view_all = true;
     }
 
-    /// Whether the rows follow a filter, which makes each rebuild cost
-    /// every session.
+    /// Whether the rows follow a filter that makes each rebuild cost
+    /// every session. Hiding closed sessions alone does not.
     pub fn filtering(&self) -> bool {
-        !self.filter.is_empty()
+        !self.filter.incremental()
     }
 
     /// Brings the sidebar's rows up to date with the sessions.
@@ -462,6 +494,7 @@ impl super::Directory {
         if self.dirty.is_empty() {
             return;
         }
+        let hide = self.filter.hide_closed;
         let dirty: Vec<SessionKey> = self.dirty.drain().collect();
         // leave every tree that changed, then join the new ones, so a
         // search never meets a tree it has no up-to-date order for. A
@@ -482,19 +515,30 @@ impl super::Directory {
             else {
                 continue;
             };
+            if hide && root.status == SessionStatus::Closed {
+                // a closed top session has no tree.
+                continue;
+            }
             let mut out = Vec::new();
+            let mut shown = 1;
             if self.children.contains_key(&key) {
                 let Some(at) = self.find(&root) else {
                     // the rows and the map disagree: start over.
                     self.view_all = true;
                     return self.rebuild_view();
                 };
+                shown = 0;
                 let mut builder = Builder::new(&mut out, true, &self.expanded);
+                let mut hider = Hider::default();
                 for (index, summary) in self.rows.range(at..self.rows.len()).enumerate() {
                     if index > 0 && summary.depth == 0 {
                         break;
                     }
+                    if hide && hider.hides(summary) {
+                        continue;
+                    }
                     builder.push(summary, summary.depth);
+                    shown += 1;
                 }
                 builder.finish();
             } else {
@@ -502,7 +546,11 @@ impl super::Directory {
             }
             let to = self.view_lower_bound(&root);
             self.view.splice(to..to, out);
-            self.view_roots.insert(key, root);
+            self.view_roots.insert(key.clone(), root);
+            if hide {
+                self.kept += shown;
+                self.kept_by_root.insert(key, shown);
+            }
         }
     }
 
@@ -513,6 +561,11 @@ impl super::Directory {
         let Some(old) = self.view_roots.remove(key) else {
             return false;
         };
+        let hide = self.filter.hide_closed;
+        let shown = self.kept_by_root.remove(key);
+        if let Some(shown) = shown {
+            self.kept = self.kept.saturating_sub(shown);
+        }
         let at = self.view_lower_bound(&old);
         // the tree's rows and the rows on its two sides.
         let from = at.saturating_sub(1);
@@ -528,6 +581,7 @@ impl super::Directory {
                     .get(key)
                     .map(|entry| Arc::clone(&entry.summary))
                     .filter(|new| new.depth == 0)
+                    .filter(|new| !(hide && new.status == SessionStatus::Closed))
                     .filter(|new| {
                         prev.is_none_or(|row| row.order_against(new).is_lt())
                             && next.is_none_or(|row| row.order_against(new).is_gt())
@@ -537,6 +591,10 @@ impl super::Directory {
         if let Some(new) = replace {
             self.view.set(at, leaf(&new));
             self.view_roots.insert(key.clone(), new);
+            if hide {
+                self.kept += 1;
+                self.kept_by_root.insert(key.clone(), 1);
+            }
             return true;
         }
         let len = if alone {
@@ -557,17 +615,36 @@ impl super::Directory {
             .partition_point(|row| row.order_against(target).is_lt())
     }
 
-    /// Builds the unfiltered rows whole.
+    /// Builds the unfiltered rows whole, without the closed sessions
+    /// when the filter hides them.
     fn rebuild_view(&mut self) {
         self.view_all = false;
         self.dirty.clear();
         self.view_roots.clear();
+        self.kept_by_root.clear();
+        let hide = self.filter.hide_closed;
         let mut out = Vec::with_capacity(self.rows.len());
-        let mut builder = Builder::new(&mut out, true, &self.expanded);
-        for summary in &self.rows {
-            builder.push(summary, summary.depth);
+        // each tree's top session with how many sessions it shows.
+        let mut trees: Vec<(SessionKey, u32)> = Vec::new();
+        {
+            let mut builder = Builder::new(&mut out, true, &self.expanded);
+            let mut hider = Hider::default();
+            for summary in &self.rows {
+                if hide {
+                    if hider.hides(summary) {
+                        continue;
+                    }
+                    if summary.depth == 0 {
+                        trees.push((summary.key.clone(), 0));
+                    }
+                    if let Some(tree) = trees.last_mut() {
+                        tree.1 += 1;
+                    }
+                }
+                builder.push(summary, summary.depth);
+            }
+            builder.finish();
         }
-        builder.finish();
         for row in &out {
             if row.depth == 0
                 && let SidebarBody::Session { summary, .. } = &row.body
@@ -576,13 +653,19 @@ impl super::Directory {
                     .insert(summary.key.clone(), Arc::clone(summary));
             }
         }
-        self.kept = u32::try_from(self.by_key.len()).unwrap_or(u32::MAX);
+        self.kept = if hide {
+            trees.iter().map(|(_, shown)| shown).sum()
+        } else {
+            u32::try_from(self.by_key.len()).unwrap_or(u32::MAX)
+        };
+        self.kept_by_root.extend(trees);
         self.view = out.into_iter().collect();
     }
 
     /// Builds the rows of what the filter keeps, whole.
     fn rebuild_filtered(&mut self) {
         self.view_roots.clear();
+        self.kept_by_root.clear();
         let (out, kept) = filtered(self.rows.iter().cloned(), &self.filter, &self.expanded);
         self.kept = kept;
         self.view = out.into_iter().collect();

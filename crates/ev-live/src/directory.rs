@@ -583,6 +583,10 @@ pub struct Directory {
     /// The trees in `view` by their top session, as `view` has them: the
     /// summary each tree was built under, to find it again.
     view_roots: FxHashMap<SessionKey, Arc<Summary>>,
+    /// How many sessions each tree in `view` shows, kept only while the
+    /// filter hides closed sessions: a tree's count is not its rows,
+    /// which leave out the children past the preview.
+    kept_by_root: FxHashMap<SessionKey, u32>,
     /// Top sessions whose trees changed since `view` was brought up to
     /// date.
     dirty: FxHashSet<SessionKey>,
@@ -591,7 +595,7 @@ pub struct Directory {
     /// The parents whose children were all asked for.
     expanded: FxHashSet<SessionKey>,
     filter: Arc<Filter>,
-    /// Sessions the filter keeps.
+    /// Sessions the filter keeps (not kept up while it keeps all).
     kept: u32,
     changed_view: Vec<Change>,
     /// A change left the rows out of step with the map; the batch ends
@@ -659,10 +663,10 @@ impl Directory {
             shown_changes,
             shown_full,
             filter: Arc::clone(&self.filter),
-            matched: if self.filtering() {
-                self.kept
-            } else {
+            matched: if self.filter.is_empty() {
                 u32::try_from(self.by_key.len()).unwrap_or(u32::MAX)
+            } else {
+                self.kept
             },
             running: self.running,
             waiting: self.waiting,
