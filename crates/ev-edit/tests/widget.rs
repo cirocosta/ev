@@ -478,3 +478,22 @@ fn a_selected_wrapped_line_emits_only_the_rows_in_view() {
         "{counts:?}"
     );
 }
+
+#[test]
+fn ranges_below_the_first_line_in_view_get_their_own_rows() {
+    let text = "abcdefghij\n".repeat(200);
+    let mut rig = Rig::new("a.txt", &text, 800.0, 400.0);
+    rig.nudge();
+    // line 7, columns 2..5, and a range on a line that is out of view
+    for (at, rows) in [(7 * 11 + 2, 1), (150 * 11 + 2, 0)] {
+        rig.editor_mut().document_mut().select(at, at + 3);
+        rig.nudge();
+        let mut rects = Vec::new();
+        rig.editor().selection_rects(&mut |r| rects.push(r));
+        assert_eq!(rects.len(), rows, "{at}");
+        if let Some(r) = rects.first() {
+            assert!((r.y - 7.0 * 20.0).abs() < 0.01, "{r:?}");
+            assert!((r.w - 3.0 * 7.8).abs() < 0.01, "{r:?}");
+        }
+    }
+}
