@@ -609,8 +609,11 @@ impl Desk {
             machine: machine.map(str::to_owned),
             until: Time::default(),
         });
-        // armed at the next frame, which knows the time
+        // armed at the next frame, which knows the time; a new request
+        // is looked up at once, and only the repeats of a lookup that
+        // found nothing wait for the pace of `SCAN_EVERY`
         self.scan_gen = u64::MAX;
+        self.scan_after = Time::default();
     }
 
     pub(crate) fn handle_mail(&mut self, ui: &mut Ui) {

@@ -74,6 +74,7 @@ mod list_focus;
 mod menu_focus;
 mod messages;
 mod mode_separators;
+mod open_lookup;
 mod paint;
 mod palette;
 mod palette_first_row;
