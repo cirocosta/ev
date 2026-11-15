@@ -490,11 +490,13 @@ impl Desk {
             running: snap.running,
             closed: snap.closed,
             pending: requests.pending(&tab.key),
+            waiting: &snap.pending,
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
+        let marks = &mut self.marks;
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
-            out = show(ui, composer, &view);
+            out = show(ui, composer, &view, marks);
         });
         if out != Outcome::default() {
             self.composer_outcome(&out);

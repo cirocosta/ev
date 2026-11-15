@@ -77,6 +77,8 @@ enum Staging {
     Controlled,
     /// An answer whose links the server marked.
     Refs,
+    /// A running session with inputs that wait to run.
+    Waiting,
 }
 
 impl World {
@@ -118,6 +120,7 @@ impl World {
                 Staging::Running => one(crate::staged::running(""), idle),
                 Staging::Controlled => one(crate::staged::running("terminal-1"), idle),
                 Staging::Refs => one(crate::staged::refs(), idle),
+                Staging::Waiting => one(crate::staged::waiting(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -219,6 +222,11 @@ const RUNNING: World = World {
 /// A turn that runs under another client's control.
 const CONTROLLED: World = World {
     staged: Staging::Controlled,
+    ..MESSAGES
+};
+/// A turn that runs, with inputs that wait.
+const WAITING: World = World {
+    staged: Staging::Waiting,
     ..MESSAGES
 };
 /// An answer with marked links.
@@ -402,6 +410,8 @@ enum Pose {
     Takeover,
     /// The links of the answer followed: the shell run it cites, a file.
     Links,
+    /// As it opens, once the inputs that wait have lines.
+    Waiting,
 }
 
 struct Shot {
@@ -420,7 +430,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 49] = [
+const SHOTS: [Shot; 51] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -500,6 +510,8 @@ const SHOTS: [Shot; 49] = [
         false,
         Pose::Takeover,
     ),
+    shot("50-pending-inputs-light", WAITING, false, Pose::Waiting),
+    shot("51-pending-inputs-dark", WAITING, true, Pose::Waiting),
 ];
 
 #[derive(Default)]
@@ -619,6 +631,7 @@ impl Auto {
         let asked = match pose {
             Some(Pose::Approval) => snap.approval.is_some(),
             Some(Pose::Question) => snap.question.is_some(),
+            Some(Pose::Waiting) => !snap.pending.is_empty(),
             // the control frame reached the composer
             Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
             _ => true,
@@ -809,7 +822,7 @@ impl Auto {
     /// Poses the window for a screenshot.
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
-            Pose::Plain => {}
+            Pose::Plain | Pose::Waiting => {}
             Pose::Approval | Pose::Question => Self::show(desk, |rows| {
                 // the request that waits, a few rows below the top
                 (0..rows.len())
@@ -1149,6 +1162,20 @@ impl Auto {
     }
 }
 
+/// `EV_DESK_SHOTS=a,b`: take only the screenshots whose names contain one
+/// of the fragments, and skip the measured phases. For looking at one
+/// pose without the several minutes of the whole run.
+fn only_shots() -> Option<Vec<String>> {
+    let list = std::env::var("EV_DESK_SHOTS").ok()?;
+    let list: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!list.is_empty()).then_some(list)
+}
+
 fn percentile(v: &mut [u64], p: usize) -> u64 {
     if v.is_empty() {
         return 0;
@@ -1182,8 +1209,20 @@ impl Script for Auto {
         }
         match self.stage {
             Stage::ShotWorld(n) => {
+                let only = only_shots();
+                if only.is_some() && n >= SHOTS.len() {
+                    // a filtered run takes pictures and measures nothing
+                    self.finish();
+                }
                 if self.shots.is_none() || n >= SHOTS.len() {
                     self.stage = Stage::PhaseWorld(0);
+                    return self.frame(desk, ui, None);
+                }
+                if only
+                    .as_deref()
+                    .is_some_and(|only| !only.iter().any(|f| SHOTS[n].name.contains(f.as_str())))
+                {
+                    self.stage = Stage::ShotWorld(n + 1);
                     return self.frame(desk, ui, None);
                 }
                 Self::start(desk, &SHOTS[n].world);

@@ -579,7 +579,31 @@ pub const RUNNING_ID: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 /// A session whose turn runs, controlled by `controller` (empty: nobody).
 pub fn running(controller: &str) -> (Staged, SessionKey) {
-    let lines = vec![
+    running_with(controller, &[])
+}
+
+/// A running session with two inputs the server recorded that no turn has
+/// read yet: one steers, one queues.
+pub fn waiting() -> (Staged, SessionKey) {
+    running_with(
+        "",
+        &[
+            (
+                "w1",
+                "steer",
+                "Also check that the previous image is still tagged",
+            ),
+            (
+                "w2",
+                "queue",
+                "After that, update the runbook with what you found\nand list the open questions",
+            ),
+        ],
+    )
+}
+
+fn running_with(controller: &str, queued: &[(&str, &str, &str)]) -> (Staged, SessionKey) {
+    let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
@@ -588,6 +612,12 @@ pub fn running(controller: &str) -> (Staged, SessionKey) {
         json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
         json!({"seq":5,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"I am reading the deploy script and the rollback function now."}}),
     ];
+    for (at, (id, mode, text)) in queued.iter().enumerate() {
+        lines.push(
+            json!({"seq": 6 + at, "time": "2026-10-18T10:00:09Z", "type": "input",
+            "input": {"id": id, "text": text, "mode": mode}}),
+        );
+    }
     let (staged, key) = single(
         (RUNNING_ID.to_owned(), lines_to_events(lines)),
         "Check the rollback path",

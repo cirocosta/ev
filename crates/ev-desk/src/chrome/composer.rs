@@ -53,10 +53,14 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_live::Outcome as Answer;
-use ev_live::{Command, Hub, RequestError, RequestId, Requests, SessionKey, SubmitMode};
+use ev_live::{
+    Command, Hub, PendingInput, RequestError, RequestId, Requests, SessionKey, SubmitMode,
+};
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
+use crate::chrome::pending;
+use crate::icons::Mark;
 use crate::theme::{size, slots};
 
 /// The most lines the field grows to before it scrolls.
@@ -218,6 +222,8 @@ pub struct Composer {
     loose: Vec<RequestId>,
     /// Pending inputs whose removal waits for the server.
     discarding: HashSet<String>,
+    /// The discard requests that are on their way, with their inputs.
+    discards: Vec<(RequestId, String)>,
     /// The decision of an approval that is on its way. It shows as
     /// "Sending" on the approval's row, and is acknowledged when it
     /// finishes.
@@ -245,6 +251,8 @@ pub struct View<'a> {
     pub closed: bool,
     /// Commands sent for the session and not finished.
     pub pending: u32,
+    /// The inputs that have not run yet.
+    pub waiting: &'a [PendingInput],
 }
 
 impl Composer {
@@ -380,12 +388,11 @@ impl Composer {
         });
     }
 
-    /// Asks to discard a pending input, the way the list of pending
-    /// inputs will: the data plane has no request for it yet, so a
-    /// `Dispatch` is the call the window will make when it has. `recorded`
-    /// holds the ids the server recorded and has not run. Never takes
-    /// control, and never deletes anything here: the entry goes when the
-    /// server's discard event arrives ([`Composer::discard_done`]).
+    /// Asks to discard a pending input. `recorded` holds the ids the
+    /// server recorded and has not run. Never takes control, and never
+    /// deletes anything here: the line goes when the server's discard
+    /// event arrives. A `Dispatch` is for [`Composer::discard_sent`] to
+    /// follow.
     pub fn discard(&mut self, input: &str, recorded: &[&str], closed: bool) -> Discard {
         if self.other.is_some() || closed || !recorded.contains(&input) {
             return Discard::Refused;
@@ -394,6 +401,12 @@ impl Composer {
             return Discard::Duplicate;
         }
         Discard::Dispatch
+    }
+
+    /// Follows the request that discards `input`: the removal is
+    /// acknowledged when the request finishes, and a failure says so.
+    pub fn discard_sent(&mut self, id: RequestId, input: &str) {
+        self.discards.push((id, input.to_owned()));
     }
 
     /// The server answered a discard (its event arrived, or the request
@@ -448,6 +461,7 @@ impl Composer {
                 // acknowledged or dropped for the bound
                 None => false,
             });
+        self.observe_discards(hub, requests, session);
         if let Some(id) = self.deciding {
             match requests.outcome(session, id) {
                 Some(Answer::Failed(error)) => {
@@ -541,6 +555,28 @@ impl Composer {
         }
     }
 
+    /// Follows the discards that wait: a failure says so, and a removal
+    /// that finished is no longer being removed.
+    fn observe_discards(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        let mut waiting = std::mem::take(&mut self.discards);
+        waiting.retain(|(id, input)| match requests.outcome(session, *id) {
+            Some(Answer::Pending) => true,
+            Some(outcome) => {
+                if let Answer::Failed(error) = outcome {
+                    self.error = Some(format!("Could not remove pending input: {error}"));
+                }
+                self.discarding.remove(input);
+                hub.acknowledge(session, *id);
+                false
+            }
+            None => {
+                self.discarding.remove(input);
+                false
+            }
+        });
+        self.discards = waiting;
+    }
+
     /// Whether the hub's next word changes what this composer shows.
     pub fn awaits(&self) -> bool {
         self.sending() || self.deciding.is_some()
@@ -619,6 +655,8 @@ pub struct Outcome {
     pub send_picked: bool,
     /// Back, in a question, was clicked.
     pub back: bool,
+    /// The remove button of a pending input was clicked.
+    pub discard: Option<String>,
     /// Escape was pressed in the field.
     pub escape: bool,
 }
@@ -629,7 +667,7 @@ pub const CLOSED: &str = "This session is closed";
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
-pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
+pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View, marks: &mut Vec<Mark>) -> Outcome {
     composer.track(view.question);
     let t = ui.theme();
     let (surface, caption) = (t.surface, t.caption);
@@ -672,6 +710,7 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
                 let prompt = composer.takeover_prompt();
                 ui.label(Id::new("confirm"), &prompt, &waiting, true);
             }
+            out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
             if let Some(question) = view.question {
                 question_panel(ui, composer, question, &mut out);
             }

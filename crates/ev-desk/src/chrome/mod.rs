@@ -9,6 +9,7 @@ pub mod empty;
 pub mod header;
 pub mod inspector;
 pub mod message;
+pub mod pending;
 pub mod search;
 pub mod side;
 pub mod statusbar;
