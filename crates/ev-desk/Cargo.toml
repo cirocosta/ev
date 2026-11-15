@@ -27,11 +27,11 @@ png = "0.18"
 rustc-hash = "2.1"
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-# the fixture source of the feed tests implements `ev_live::Source`.
+# the staged worlds of the screenshots implement `ev_live::Source`.
 tokio = { version = "1", features = ["sync", "time"] }
 tokio-util = "0.7"
+
+[dev-dependencies]
 # private temp directories that clean up after a failed test.
 tempfile = "3"
 # the terminal demo and its tests join the data plane to the toolkit.

@@ -635,7 +635,10 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
                             out.refresh = true;
                         }
                     }
-                    let row = Style::row().gap(10.0).align(Align::Start, Align::Center);
+                    let row = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .gap(10.0)
+                        .align(Align::Start, Align::Center);
                     ui.container(Id::new("buttons"), &row, |ui| {
                         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                         let deny = ui.button(Id::new("deny"), "Deny");
