@@ -59,8 +59,8 @@ pub struct TermTab {
     snap: Arc<TerminalSnap>,
     seen: u64,
     view: GridView,
-    /// The size in cells the server was last told by this tab.
-    told: Option<(u16, u16)>,
+    /// The size in cells the data plane last took from this tab.
+    told: Told,
     /// What the status line says besides the detail, built when the
     /// snapshot changes.
     note: Option<Arc<str>>,
@@ -287,7 +287,7 @@ impl TermTabs {
             snap,
             seen,
             view: GridView::from_context(Id::new("grid"), cx, style()),
-            told: None,
+            told: Told::default(),
             refused: None,
             focus: false,
             focused: false,
@@ -519,21 +519,38 @@ impl TermTab {
             self.refused = sent.err().map(|why| why.to_string().into());
         }
         let size = (response.cols, response.rows);
-        if size.0 > 0 && self.told != Some(size) {
+        if size.0 > 0 {
             let (cell_width, cell_height) = self.view.metrics().map_or((0, 0), |m| {
                 (device(m.cell_w, m.scale), device(m.line_h, m.scale))
             });
-            // told only when the data plane took it: a refused size is
-            // offered again by the next frame
-            let sent = self.handle.resize(Size {
-                cols: size.0,
-                rows: size.1,
-                cell_width,
-                cell_height,
+            let handle = &self.handle;
+            self.told.offer(size, || {
+                handle.resize(Size {
+                    cols: size.0,
+                    rows: size.1,
+                    cell_width,
+                    cell_height,
+                })
             });
-            if sent.is_ok() {
-                self.told = Some(size);
-            }
+        }
+    }
+}
+
+/// The grid size the data plane last took from a tab. A size counts as
+/// told only once it was taken: a refused one is offered again by the
+/// next frame, or the shell would keep its old size.
+#[derive(Default)]
+struct Told(Option<(u16, u16)>);
+
+impl Told {
+    /// Offers `size` through `send` unless it was already taken.
+    fn offer(
+        &mut self,
+        size: (u16, u16),
+        send: impl FnOnce() -> Result<(), ev_live::terminal::InputRefused>,
+    ) {
+        if self.0 != Some(size) && send().is_ok() {
+            self.0 = Some(size);
         }
     }
 }
@@ -592,4 +609,34 @@ fn status_line(ui: &mut Ui, styles: &Styles, tab: &TermTab) -> bool {
         }
     });
     reconnect
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_live::terminal::InputRefused;
+
+    use super::Told;
+
+    /// Offers `size` and says how many times the data plane was asked.
+    fn offer(told: &mut Told, size: (u16, u16), answer: Result<(), InputRefused>) -> u32 {
+        let mut asked = 0;
+        told.offer(size, || {
+            asked += 1;
+            answer
+        });
+        asked
+    }
+
+    #[test]
+    fn a_refused_size_is_offered_again_and_a_taken_one_is_not() {
+        let mut told = Told::default();
+        // the first offer is refused (the queue is full)
+        assert_eq!(offer(&mut told, (90, 30), Err(InputRefused::Full)), 1);
+        // so the next frame offers the same size again; it is taken
+        assert_eq!(offer(&mut told, (90, 30), Ok(())), 1);
+        // and a taken size is not offered a third time
+        assert_eq!(offer(&mut told, (90, 30), Ok(())), 0);
+        // a new size is offered
+        assert_eq!(offer(&mut told, (91, 30), Ok(())), 1);
+    }
 }

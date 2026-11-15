@@ -121,6 +121,11 @@ fn a_resize_the_queue_refused_is_sent_again_when_there_is_room() {
             cols > 80 && (size.cols, size.rows) == (cols, rows)
         })
     });
+    // The whole path, end to end. Whether the queue is still full when
+    // the frame offers the new size is a race with the runtime, so this
+    // test alone cannot prove the refusal: `Told` in term_tabs.rs has the
+    // deterministic state test (a refused size is offered again).
+    //
     // fill the queue with work that takes the shell a while (pastes of
     // 16 KiB), so that it is still full when the next frame wants to
     // tell the size
