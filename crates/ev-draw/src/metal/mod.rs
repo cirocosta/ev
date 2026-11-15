@@ -75,6 +75,7 @@ use self::blocks::{Buffer, Mapped};
 use self::frame_buffers::{
     Bounds, IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
 };
+pub use self::images::Drawn;
 use self::images::{MetalTexture, MetalTextures, Params};
 pub use self::offscreen::OffscreenTarget;
 use self::pipeline::{Pipeline, Pipelines};

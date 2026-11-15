@@ -39,6 +39,31 @@ use super::{Image, ImageKey, ImageState, Live, Pixels};
 pub trait TextureFactory: Send + Sync {
     /// Creates a texture holding `pixels`. Called on worker threads.
     fn create(&self, pixels: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String>;
+
+    /// Takes a texture that something else drew, when the renderer can
+    /// draw it as an image: returns its size in pixels and the texture as
+    /// `create` would have. The default takes none.
+    fn adopt(&self, _drawn: Box<dyn Any + Send + Sync>) -> Result<Adopted, String> {
+        Err("this renderer takes no drawn textures".to_string())
+    }
+}
+
+/// A texture a [`TextureFactory`] adopted: its size, and the texture.
+pub type Adopted = ((u32, u32), Box<dyn Any + Send + Sync>);
+
+/// What a loader made: pixels, or a finished texture from
+/// [`LoadCtx::adopt`].
+pub struct Loaded(Made);
+
+enum Made {
+    Pixels(Pixels),
+    Texture(Adopted),
+}
+
+impl From<Pixels> for Loaded {
+    fn from(pixels: Pixels) -> Self {
+        Self(Made::Pixels(pixels))
+    }
 }
 
 /// What the loader of a key can tell the store while it works.
@@ -50,6 +75,28 @@ pub struct LoadCtx<'a> {
 impl LoadCtx<'_> {
     pub fn key(&self) -> ImageKey {
         self.key
+    }
+
+    /// Whether a renderer makes this store's textures: without one, a
+    /// loader has only pixels to return.
+    pub fn has_textures(&self) -> bool {
+        self.shared.factory.read().is_some()
+    }
+
+    /// Makes an image of a texture that something else drew on the GPU,
+    /// such as a renderer of vector tiles: no pixels cross the CPU, and
+    /// the store keeps no copy, so after an eviction the loader runs
+    /// again. The texture must be complete (its command buffer done) and
+    /// never written again. Fails when the store's renderer cannot draw
+    /// it; return pixels then.
+    pub fn adopt(&self, drawn: Box<dyn Any + Send + Sync>) -> Result<Loaded, String> {
+        let factory = self.shared.factory.read().clone();
+        let factory = factory.ok_or("the store has no renderer to draw a texture")?;
+        let (size, texture) = factory.adopt(drawn)?;
+        if size.0 == 0 || size.1 == 0 || size.0 > super::MAX_SIDE || size.1 > super::MAX_SIDE {
+            return Err(format!("a {}x{} texture cannot be drawn", size.0, size.1));
+        }
+        Ok(Loaded(Made::Texture((size, texture))))
     }
 
     /// Tells the size of the final image as soon as it is known (after
@@ -74,10 +121,11 @@ impl LoadCtx<'_> {
     }
 }
 
-/// Runs off the UI thread and returns premultiplied pixels, or the reason
-/// the image cannot be shown. It may run again after an eviction, so it
-/// should hold a blob reference rather than megabytes of bytes.
-pub type Loader = Arc<dyn Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync>;
+/// Runs off the UI thread and returns premultiplied pixels (or a texture,
+/// see [`LoadCtx::adopt`]), or the reason the image cannot be shown. It
+/// may run again after an eviction, so it should hold a blob reference
+/// rather than megabytes of bytes.
+pub type Loader = Arc<dyn Fn(&LoadCtx<'_>) -> Result<Loaded, String> + Send + Sync>;
 
 /// How many bytes of images the store holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -438,26 +486,31 @@ impl Shared {
             }
         };
         let started = Instant::now();
+        // what to install: the image, the pixels to keep for another
+        // upload, and whether this was such an upload
         let made = match (kept, loader) {
-            (Some(pixels), _) => Ok((pixels, true)),
+            (Some(pixels), _) => self.upload(key, pixels, true),
             (None, Some(loader)) => {
                 let ctx = LoadCtx { shared: self, key };
                 match std::panic::catch_unwind(AssertUnwindSafe(|| loader(&ctx))) {
-                    Ok(result) => result.map(|p| (Arc::new(p), false)),
+                    Ok(Ok(Loaded(Made::Pixels(pixels)))) => {
+                        self.upload(key, Arc::new(pixels), false)
+                    }
+                    Ok(Ok(Loaded(Made::Texture((size, texture))))) => {
+                        let image = Image::new(key, size, None, Some(texture), &self.live);
+                        Ok((image, None, false))
+                    }
+                    Ok(Err(reason)) => Err(reason),
                     Err(_) => Err("the image loader panicked".to_string()),
                 }
             }
             (None, None) => Err("the image cannot be loaded again".to_string()),
         };
-        let made = made.and_then(|(pixels, again)| {
-            let gpu = self.texture(&pixels)?;
-            Ok((pixels, gpu, again))
-        });
         let ready = made.is_ok();
         {
             let mut table = self.table.write();
             match made {
-                Ok((pixels, gpu, again)) => self.install(&mut table, key, &pixels, gpu, again),
+                Ok((image, keep, again)) => self.install(&mut table, key, image, keep, again),
                 Err(reason) => {
                     if let Some(entry) = table.map.get_mut(&key)
                         && entry.kind == Kind::Loading
@@ -479,24 +532,35 @@ impl Shared {
         self.notify();
     }
 
+    /// The image of `pixels`, and the pixels to keep when they were just
+    /// loaded (`again` is an upload of kept ones).
+    fn upload(
+        &self,
+        key: ImageKey,
+        pixels: Arc<Pixels>,
+        again: bool,
+    ) -> Result<Installing, String> {
+        let gpu = self.texture(&pixels)?;
+        let image = self.make_image(key, &pixels, gpu);
+        Ok((image, (!again).then_some(pixels), again))
+    }
+
     fn install(
         &self,
         table: &mut Table,
         key: ImageKey,
-        pixels: &Arc<Pixels>,
-        gpu: Option<Box<dyn Any + Send + Sync>>,
+        image: Image,
+        keep: Option<Arc<Pixels>>,
         again: bool,
     ) {
         if !table.map.get(&key).is_some_and(|e| e.kind == Kind::Loading) {
             // removed while loading
             return;
         }
-        let image = self.make_image(key, pixels, gpu);
         let now = self.now();
         table.rearm();
         table.texture_bytes += image.bytes();
-        let keep = !again;
-        if keep {
+        if let Some(pixels) = &keep {
             table.decoded_bytes += pixels.bytes();
         }
         let Some(entry) = table.map.get_mut(&key) else {
@@ -508,8 +572,8 @@ impl Shared {
         let moved = entry.size != Some(image.size());
         entry.size = Some(image.size());
         entry.image = Some(image);
-        if keep {
-            entry.decoded = Some(Arc::clone(pixels));
+        if keep.is_some() {
+            entry.decoded = keep;
         }
         entry.used.store(now, Ordering::Relaxed);
         if moved {
@@ -522,6 +586,10 @@ impl Shared {
         }
     }
 }
+
+/// A loaded image on its way into the table: the image, the pixels to
+/// keep with it, and whether it is an upload of kept pixels.
+type Installing = (Image, Option<Arc<Pixels>>, bool);
 
 struct Handle {
     shared: Arc<Shared>,
@@ -669,7 +737,12 @@ impl ImageStore {
         key: ImageKey,
         loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
     ) {
-        self.begin(key, None, Arc::new(loader), true);
+        self.begin(
+            key,
+            None,
+            Arc::new(move |ctx| loader(ctx).map(Into::into)),
+            true,
+        );
     }
 
     /// Declares `key`, with its size when the application knows it, but
@@ -680,6 +753,17 @@ impl ImageStore {
         key: ImageKey,
         size: Option<(u32, u32)>,
         loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
+    ) {
+        self.register_loaded(key, size, move |ctx| loader(ctx).map(Into::into));
+    }
+
+    /// [`ImageStore::register`] for a loader that may return a texture
+    /// ([`LoadCtx::adopt`]) where it would return pixels.
+    pub fn register_loaded(
+        &self,
+        key: ImageKey,
+        size: Option<(u32, u32)>,
+        loader: impl Fn(&LoadCtx<'_>) -> Result<Loaded, String> + Send + Sync + 'static,
     ) {
         self.begin(key, size, Arc::new(loader), false);
     }
@@ -1084,5 +1168,44 @@ mod tests {
         let stats = store.stats();
         assert_eq!((stats.ready, stats.texture_bytes), (2, 2 * IMG));
         assert!(store.resolve(key(5)).is_some());
+    }
+
+    /// A renderer that takes any drawn texture as 16x16.
+    struct Adopts;
+
+    impl TextureFactory for Adopts {
+        fn create(&self, _: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String> {
+            Ok(Box::new(()))
+        }
+
+        fn adopt(&self, drawn: Box<dyn Any + Send + Sync>) -> Result<Adopted, String> {
+            Ok(((16, 16), drawn))
+        }
+    }
+
+    #[test]
+    fn a_loader_hands_over_a_texture_it_drew() {
+        let store = ImageStore::with_threads(Budgets::default(), 1);
+        let drawn = |ctx: &LoadCtx<'_>| ctx.adopt(Box::new(7u8));
+        // without a renderer there is nothing to draw a texture with
+        store.register_loaded(key(1), None, move |ctx| {
+            assert!(!ctx.has_textures());
+            drawn(ctx)
+        });
+        store.demand(key(1));
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        assert!(matches!(store.peek(key(1)), ImageState::Failed(_)));
+
+        store.attach_textures(Arc::new(Adopts));
+        store.register_loaded(key(2), None, drawn);
+        store.demand(key(2));
+        assert!(store.wait_idle(Duration::from_secs(10)));
+        let ImageState::Ready(image) = store.peek(key(2)) else {
+            panic!("not ready");
+        };
+        // the size is the texture's, and no pixels are kept beside it
+        assert_eq!((image.size(), image.gpu::<u8>()), ((16, 16), Some(&7)));
+        let stats = store.stats();
+        assert_eq!((stats.texture_bytes, stats.decoded_bytes), (IMG, 0));
     }
 }

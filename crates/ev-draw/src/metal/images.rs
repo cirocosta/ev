@@ -23,13 +23,13 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLRenderCommandEncoder, MTLResourceOptions,
-    MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLDevice, MTLOrigin, MTLPixelFormat, MTLRegion, MTLRenderCommandEncoder, MTLResource,
+    MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 use super::Device;
 use crate::frame::Slot;
-use crate::image::{ImageDraw, MAX_SIDE, Pixels, TextureFactory};
+use crate::image::{Adopted, ImageDraw, MAX_SIDE, Pixels, TextureFactory};
 
 /// The fragment binding of an image's texture, after the atlas's 32.
 const TEXTURE: usize = 32;
@@ -107,6 +107,43 @@ impl TextureFactory for MetalTextures {
             );
         }
         Ok(Box::new(MetalTexture(texture)))
+    }
+
+    fn adopt(&self, drawn: Box<dyn Any + Send + Sync>) -> Result<Adopted, String> {
+        let drawn = drawn
+            .downcast::<Drawn>()
+            .map_err(|_| "not a Metal texture".to_string())?;
+        let size = self.check(&drawn.0)?;
+        Ok((size, Box::new(MetalTexture(drawn.0))))
+    }
+}
+
+/// A texture another renderer drew, for a loader to hand to
+/// `LoadCtx::adopt`: `RGBA8Unorm` with premultiplied sRGB values, readable
+/// by shaders, made on the device this crate's renderer draws with,
+/// complete and never written again.
+pub struct Drawn(pub Retained<ProtocolObject<dyn MTLTexture>>);
+
+// SAFETY: Metal textures may be used from any thread, and the contract
+// above says nothing writes this one any more.
+unsafe impl Send for Drawn {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for Drawn {}
+
+impl MetalTextures {
+    /// Checks what `Drawn` promises as far as Metal can tell.
+    fn check(&self, texture: &ProtocolObject<dyn MTLTexture>) -> Result<(u32, u32), String> {
+        if texture.device().registryID() != self.0.registryID() {
+            return Err("the texture belongs to another device".to_string());
+        }
+        if texture.pixelFormat() != MTLPixelFormat::RGBA8Unorm {
+            return Err("the texture is not RGBA8Unorm".to_string());
+        }
+        if !texture.usage().contains(MTLTextureUsage::ShaderRead) {
+            return Err("shaders cannot read the texture".to_string());
+        }
+        let side = |n: usize| u32::try_from(n).map_err(|_| "the texture is too big".to_string());
+        Ok((side(texture.width())?, side(texture.height())?))
     }
 }
 
@@ -217,5 +254,34 @@ mod tests {
         assert!((pa.rect[2] - pb.rect[0]).abs() < f32::EPSILON);
         // the slot moves by whole device pixels
         assert!((pa.rect[0] - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_drawn_texture_is_adopted_only_when_it_can_be_drawn() {
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let textures = MetalTextures::new(device.clone());
+        let texture = |format, usage| {
+            // SAFETY: plain values.
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    format, 6, 3, false,
+                )
+            };
+            descriptor.setUsage(usage);
+            let texture = device.newTextureWithDescriptor(&descriptor).unwrap();
+            textures
+                .adopt(Box::new(Drawn(texture)))
+                .map(|(size, _)| size)
+        };
+        let (rgba, read) = (MTLPixelFormat::RGBA8Unorm, MTLTextureUsage::ShaderRead);
+        assert_eq!(
+            texture(rgba, read | MTLTextureUsage::RenderTarget),
+            Ok((6, 3))
+        );
+        assert!(texture(MTLPixelFormat::BGRA8Unorm, read).is_err());
+        assert!(texture(rgba, MTLTextureUsage::RenderTarget).is_err());
+        assert!(textures.adopt(Box::new(())).is_err());
     }
 }
