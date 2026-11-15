@@ -48,6 +48,7 @@
 mod atlas_pages;
 mod blocks;
 mod frame_buffers;
+mod images;
 mod offscreen;
 mod pipeline;
 mod presented;
@@ -74,13 +75,15 @@ use self::blocks::{Buffer, Mapped};
 use self::frame_buffers::{
     Bounds, IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
 };
+use self::images::{MetalTexture, MetalTextures, Params};
 pub use self::offscreen::OffscreenTarget;
-use self::pipeline::Pipeline;
+use self::pipeline::{Pipeline, Pipelines};
 use self::presented::Presented;
 use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
 use crate::frame::Frame;
+use crate::image::{FrameImages, ImageStore};
 use crate::instance::Instance;
 use crate::render::RenderStats;
 
@@ -184,6 +187,9 @@ pub struct MetalRenderer {
     device: Device,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Pipeline,
+    image_pipeline: Pipeline,
+    store: Option<ImageStore>,
+    images: FrameImages,
     pass: Retained<MTLRenderPassDescriptor>,
     attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
     arena: Arena,
@@ -226,12 +232,27 @@ enum Source {
 /// Encoder state that survives between draws.
 struct Draws<'a> {
     encoder: &'a ProtocolObject<dyn MTLRenderCommandEncoder>,
+    quads: &'a Pipeline,
+    images: &'a Pipeline,
+    /// Whether the image pipeline is the bound one.
+    imaging: bool,
     instances: Option<Source>,
     index: Option<Source>,
     calls: u32,
+    images_drawn: u32,
 }
 
 impl Draws<'_> {
+    /// Binds the pipeline a draw needs, when it is not the bound one.
+    fn select(&mut self, images: bool) {
+        if self.imaging == images {
+            return;
+        }
+        self.imaging = images;
+        self.encoder
+            .setRenderPipelineState(if images { self.images } else { self.quads });
+    }
+
     fn bind(&mut self, slot: usize, source: Source, buffer: &Buffer, offset: usize) {
         let bound = if slot == 0 {
             &mut self.instances
@@ -254,6 +275,7 @@ impl Draws<'_> {
         if count == 0 {
             return;
         }
+        self.select(false);
         self.calls += 1;
         // SAFETY: buffers 0..=5 and the pipeline are bound; every index
         // entry in `first..first + count` was written for this frame and
@@ -301,7 +323,10 @@ impl MetalRenderer {
         let queue = device
             .newCommandQueue()
             .ok_or_else(|| MetalError::new("creating a command queue"))?;
-        let pipeline = pipeline::build(&device)?;
+        let Pipelines {
+            quad: pipeline,
+            image: image_pipeline,
+        } = pipeline::build(&device)?;
         let pass = MTLRenderPassDescriptor::new();
         // SAFETY: attachment 0 always exists on a pass descriptor.
         let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
@@ -310,6 +335,9 @@ impl MetalRenderer {
         Ok(Self {
             queue,
             pipeline,
+            image_pipeline,
+            store: None,
+            images: FrameImages::new(),
             pass,
             attachment,
             arena,
@@ -330,6 +358,14 @@ impl MetalRenderer {
             error: None,
             device,
         })
+    }
+
+    /// Draws images from `store`, and makes its textures on this
+    /// renderer's device, on the store's worker threads. Call it before
+    /// the first load.
+    pub fn set_images(&mut self, store: &ImageStore) {
+        store.attach_textures(Arc::new(MetalTextures::new(self.device.clone())));
+        self.store = Some(store.clone());
     }
 
     /// The system's default device, or `None` without a Metal GPU.
@@ -540,6 +576,7 @@ impl MetalRenderer {
         self.arena.collect(Completed::new(completed));
         self.sync_blocks();
 
+        self.images.collect(completed);
         let uploaded_bytes = self.upload_atlas(frame)?;
         let (reused, index_written) = self.update_lists(frame, completed)?;
 
@@ -551,6 +588,8 @@ impl MetalRenderer {
         buffer.write(PALETTE_OFFSET, &palette.colors);
         buffer.write(SLOTS_OFFSET, frame.slots());
         fill_transients(buffer, &layout, frame);
+
+        self.images.resolve(self.store.as_ref(), frame);
 
         // as late as possible: the drawable is held only from here on
         let acquired = if let Target::Layer(layer) = &*target {
@@ -604,9 +643,13 @@ impl MetalRenderer {
 
         let mut draws = Draws {
             encoder: &encoder,
+            quads: &self.pipeline,
+            images: &self.image_pipeline,
+            imaging: false,
             instances: None,
             index: None,
             calls: 0,
+            images_drawn: 0,
         };
         let list = self.lists.current();
         let list_buffer = list.map(|l| &l.buffer);
@@ -616,20 +659,24 @@ impl MetalRenderer {
             frame,
             list_buffer,
             (&frame_buffer, &layout),
+            #[allow(clippy::cast_precision_loss)] // target sizes are far below 2^24
+            (texture.width() as f32, texture.height() as f32),
             &mut instances,
         );
         encoder.endEncoding();
-        let draw_calls = draws.calls;
+        let (draw_calls, images_drawn) = (draws.calls, draws.images_drawn);
 
         // the frame is certain now: only a submitted frame gets a serial,
         // and with it the buffers it reads. A skipped or failed one took
         // none, so it leaves nothing that waits for a completion that
         // never comes (`submitted_serial` stays at the last real frame).
         self.serial = self.arena.begin_frame();
+        self.images.retain(self.serial);
         self.ring.mark_taken(self.serial);
         self.lists.mark_current(self.serial);
         self.finish(&command_buffer, drawable, present);
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let (_, missing) = self.images.counts();
         let stats = RenderStats {
             draw_calls,
             instances: instances + count(transients),
@@ -637,6 +684,9 @@ impl MetalRenderer {
             slot_bytes: count(size_of_val(frame.slots())),
             atlas_bytes: count(uploaded_bytes),
             index_list_reused: reused,
+            images: images_drawn,
+            images_missing: missing,
+            image_nanos: self.images.nanos(),
             skipped: false,
         };
         Ok((stats, Some(command_buffer)))
@@ -651,18 +701,34 @@ impl MetalRenderer {
         frame: &Frame,
         list: Option<&Buffer>,
         (buffer, layout): (&Buffer, &Layout),
+        viewport: (f32, f32),
         instances: &mut u32,
     ) {
         let mut next = 0;
-        for (layer, runs) in frame.layers().zip(&self.lists.layers) {
+        for (n, (layer, runs)) in frame.layers().zip(&self.lists.layers).enumerate() {
             let back = &self.lists.runs[runs.back.clone()];
             self.draw_spans(draws, list, back, instances);
+            self.draw_images(draws, n, frame.scale().0, viewport);
             let mid = Transients::new(&mut next, layer.mid.len());
             draw_transients(draws, buffer, layout, &mid);
             let fore = &self.lists.runs[runs.fore.clone()];
             self.draw_spans(draws, list, fore, instances);
             let over = Transients::new(&mut next, layer.over.len());
             draw_transients(draws, buffer, layout, &over);
+        }
+    }
+
+    /// Draws the resolved images of layer `n`, in order, one draw each.
+    fn draw_images(&self, draws: &mut Draws<'_>, n: usize, scale: f32, viewport: (f32, f32)) {
+        for resolved in self.images.layer(n) {
+            let Some(texture) = resolved.image.gpu::<MetalTexture>() else {
+                continue;
+            };
+            draws.select(true);
+            let params = Params::new(&resolved.draw, &resolved.slot, scale, viewport);
+            images::encode(draws.encoder, texture, &params);
+            draws.calls += 1;
+            draws.images_drawn += 1;
         }
     }
 

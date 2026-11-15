@@ -12,6 +12,7 @@ use ev_draw::chunk::{Chunk, ChunkBuilder};
 use ev_draw::color::{Paint, Palette, Rgba};
 use ev_draw::frame::{Frame, Slot, SlotId};
 use ev_draw::geom::{Point, Rect, Scale, Size};
+use ev_draw::image::{ImageDraw, ImageKey, ImageStore};
 use ev_draw::instance::Instance;
 use ev_draw::render::{NullRenderer, Renderer};
 use ev_draw::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
@@ -103,6 +104,55 @@ fn a_scrolling_frame_allocates_nothing() {
         }
     });
     assert_eq!(count, 0, "visible set shifts by 3 chunks per frame");
+}
+
+#[test]
+fn a_steady_frame_that_draws_images_allocates_nothing() {
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 12);
+    let store = ImageStore::new();
+    let mut renderer =
+        NullRenderer::new(arena.clone(), heap, Atlas::default()).with_images(store.clone());
+    // 20 pictures in view, a shared key among them, and a missing one
+    let keys: Vec<ImageKey> = (0..10u8).map(|n| ImageKey::of(&[n])).collect();
+    for key in &keys {
+        store
+            .insert_rgba(*key, 16, 16, vec![200; 16 * 16 * 4])
+            .unwrap();
+    }
+    let mut builder = ChunkBuilder::new();
+    let chunks: Vec<Chunk> = (0..20usize)
+        .map(|n| {
+            builder.back(Instance::quad(
+                Rect::new(0.0, 0.0, 100.0, 20.0),
+                Paint::indexed(1),
+            ));
+            builder
+                .image(ImageDraw::new(Rect::new(2.0, 2.0, 16.0, 16.0), keys[n % 10]).radius(4.0));
+            builder.finish(Size::new(100.0, 20.0), &arena)
+        })
+        .collect();
+    let mut frame = Frame::new();
+    let mut run = |tick: usize, frame: &mut Frame| {
+        frame.begin(Size::new(1280.0, 800.0), Scale(2.0), Rgba::hex(0xffff_ffff));
+        let clip = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        for (n, chunk) in chunks.iter().enumerate() {
+            let y = (n * 30 + 30) as f32 - (tick % 20) as f32;
+            let slot = frame.slot(Slot::new(Point::new(0.0, y), clip, 1.0));
+            frame.draw(chunk, slot);
+        }
+        renderer.render(frame, &Palette::default())
+    };
+    for tick in 0..4 {
+        run(tick, &mut frame); // warm-up: the in-flight lists reach their size
+    }
+    let (count, ()) = allocations(|| {
+        for tick in 4..60 {
+            let stats = run(tick, &mut frame);
+            assert_eq!(stats.images, 20);
+        }
+    });
+    assert_eq!(count, 0, "twenty images in view, steady");
 }
 
 fn sample_text() -> (Arc<Shaped>, String) {

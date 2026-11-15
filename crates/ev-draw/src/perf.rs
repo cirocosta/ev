@@ -51,6 +51,8 @@ pub const CASES: &[Case] = &[
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.full", 400, crate::perf_metal::full).zero_alloc(),
     #[cfg(target_os = "macos")]
+    Case::new("draw.image.steady", 150, crate::perf_metal::images).zero_alloc(),
+    #[cfg(target_os = "macos")]
     Case::new("draw.metal.upload", 300, crate::perf_metal::upload),
     #[cfg(target_os = "macos")]
     Case::new("draw.coretext.shape", 1500, coretext::shape).zero_alloc(),

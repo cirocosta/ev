@@ -1,0 +1,835 @@
+//! The image store: loads on worker threads, keeps what it loaded within
+//! two byte budgets, and answers the UI thread without waiting.
+//!
+//! Threads and locks. Workers run the application's loader (decode,
+//! rasterize) and the texture upload with no lock held; they take the table
+//! lock only to read what to do and to install the result. The UI thread
+//! takes the table's read lock to look a key up (`get` on a ready image,
+//! `resolve`) and the write lock only to start a load or to evict, both
+//! short. Nothing on the UI thread decodes, copies pixels, or waits for a
+//! worker.
+//!
+//! Budgets. `textures` bounds the bytes of images the store holds (four a
+//! pixel, whether they are GPU textures or pixels of the headless
+//! renderer); `decoded` bounds the CPU copies it keeps to upload an evicted
+//! texture again without decoding. When either is over, the entries drawn
+//! longest ago lose that part first. An entry drawn in the last two frames
+//! of a renderer that advances the clock is never evicted, so what the
+//! current frame draws stays even over budget. An entry with neither part
+//! is `Evicted`: asking for it again runs its loader again, off-thread.
+//! Images from [`ImageStore::insert_rgba`] have no loader and are never
+//! evicted; [`ImageStore::remove`] drops them.
+//!
+//! Handles outside the store (a renderer's frames in flight) keep their
+//! texture alive past an eviction, so bytes alive can exceed the budget
+//! for a frame or two; [`ImageStats::live_bytes`] counts them.
+
+use std::any::Any;
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::{Condvar, Mutex, RwLock};
+use rustc_hash::FxHashMap;
+
+use super::{Image, ImageKey, ImageState, Live, Pixels};
+
+/// Makes the GPU texture of an image; a renderer attaches one.
+pub trait TextureFactory: Send + Sync {
+    /// Creates a texture holding `pixels`. Called on worker threads.
+    fn create(&self, pixels: &Pixels) -> Result<Box<dyn Any + Send + Sync>, String>;
+}
+
+/// What the loader of a key can tell the store while it works.
+pub struct LoadCtx<'a> {
+    shared: &'a Shared,
+    key: ImageKey,
+}
+
+impl LoadCtx<'_> {
+    pub fn key(&self) -> ImageKey {
+        self.key
+    }
+
+    /// Tells the size of the final image as soon as it is known (after
+    /// reading a header), so rows can reserve their space before the
+    /// pixels exist. The store wakes the application.
+    pub fn set_size(&self, width: u32, height: u32) {
+        let changed = {
+            let mut table = self.shared.table.write();
+            let changed = table.map.get_mut(&self.key).is_some_and(|entry| {
+                let changed = entry.size != Some((width, height));
+                entry.size = Some((width, height));
+                if changed {
+                    entry.generation += 1;
+                }
+                changed
+            });
+            if changed {
+                table.changed_watched(self.key);
+            }
+            changed
+        };
+        if changed {
+            self.shared.notify();
+        }
+    }
+}
+
+/// Runs off the UI thread and returns premultiplied pixels, or the reason
+/// the image cannot be shown. It may run again after an eviction, so it
+/// should hold a blob reference rather than megabytes of bytes.
+pub type Loader = Arc<dyn Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync>;
+
+/// How many bytes of images the store holds.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Budgets {
+    /// CPU copies of decoded images, kept to upload again.
+    pub decoded: usize,
+    /// Textures (and the pixels of the headless renderer).
+    pub textures: usize,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            decoded: 256 << 20,
+            textures: 256 << 20,
+        }
+    }
+}
+
+/// What the store holds and did, see [`ImageStore::stats`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageStats {
+    pub entries: usize,
+    pub ready: usize,
+    pub pending: usize,
+    pub failed: usize,
+    /// Bytes of images the store holds.
+    pub texture_bytes: usize,
+    pub decoded_bytes: usize,
+    /// Textures alive anywhere: the store's and frames in flight.
+    pub live_images: u64,
+    pub live_bytes: u64,
+    /// Loaders that returned pixels.
+    pub loads: u64,
+    pub load_failures: u64,
+    /// Time the loaders took, all workers together.
+    pub load_time: Duration,
+    /// Textures made from kept pixels, without a loader run.
+    pub uploads: u64,
+    /// Entries that lost a texture or their pixels.
+    pub evictions: u64,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Kind {
+    /// Registered; no load started.
+    Idle,
+    Loading,
+    Ready,
+    Failed,
+    /// Nothing resident: the loader runs again, or the kept pixels upload.
+    Evicted,
+}
+
+struct Entry {
+    kind: Kind,
+    size: Option<(u32, u32)>,
+    loader: Option<Loader>,
+    image: Option<Image>,
+    decoded: Option<Arc<Pixels>>,
+    failed: Option<Arc<str>>,
+    /// The clock when it was last drawn or asked for.
+    used: AtomicU64,
+    generation: u64,
+    watched: bool,
+    pinned: bool,
+}
+
+impl Entry {
+    fn new(kind: Kind, loader: Option<Loader>, used: u64) -> Self {
+        Self {
+            kind,
+            size: None,
+            loader,
+            image: None,
+            decoded: None,
+            failed: None,
+            used: AtomicU64::new(used),
+            generation: 0,
+            watched: false,
+            pinned: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Table {
+    map: FxHashMap<ImageKey, Entry>,
+    texture_bytes: usize,
+    decoded_bytes: usize,
+    changed: Vec<ImageKey>,
+}
+
+impl Table {
+    /// Records `key` for the application when a row asked to be told.
+    fn changed_watched(&mut self, key: ImageKey) {
+        if let Some(entry) = self.map.get_mut(&key)
+            && std::mem::take(&mut entry.watched)
+        {
+            self.changed.push(key);
+        }
+    }
+
+    fn drop_image(&mut self, key: ImageKey) {
+        if let Some(entry) = self.map.get_mut(&key)
+            && let Some(image) = entry.image.take()
+        {
+            self.texture_bytes -= image.bytes();
+        }
+    }
+
+    fn drop_decoded(&mut self, key: ImageKey) {
+        if let Some(entry) = self.map.get_mut(&key)
+            && let Some(pixels) = entry.decoded.take()
+        {
+            self.decoded_bytes -= pixels.bytes();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: Vec<ImageKey>,
+    running: usize,
+    shutdown: bool,
+}
+
+struct Shared {
+    table: RwLock<Table>,
+    queue: Mutex<Queue>,
+    work: Condvar,
+    idle: Condvar,
+    /// Counts frames of the renderer that draws from this store.
+    clock: AtomicU64,
+    generation: AtomicU64,
+    decoded_budget: AtomicUsize,
+    texture_budget: AtomicUsize,
+    factory: RwLock<Option<Arc<dyn TextureFactory>>>,
+    waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    live: Arc<Live>,
+    threads: usize,
+    started: AtomicBool,
+    loads: AtomicU64,
+    load_failures: AtomicU64,
+    load_nanos: AtomicU64,
+    uploads: AtomicU64,
+    evictions: AtomicU64,
+}
+
+impl Shared {
+    /// Something a row or a frame can show changed: tell the application.
+    fn notify(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
+        let waker = self.waker.lock().clone();
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    /// Whether a frame near now drew or asked for the entry.
+    fn protected(&self, entry: &Entry) -> bool {
+        let now = self.now();
+        now > 0 && entry.used.load(Ordering::Relaxed) + 1 >= now
+    }
+
+    fn make_image(
+        &self,
+        key: ImageKey,
+        pixels: &Arc<Pixels>,
+        gpu: Option<Box<dyn Any + Send + Sync>>,
+    ) -> Image {
+        let kept = gpu.is_none().then(|| Arc::clone(pixels));
+        Image::new(
+            key,
+            (pixels.width(), pixels.height()),
+            kept,
+            gpu,
+            &self.live,
+        )
+    }
+
+    fn texture(&self, pixels: &Pixels) -> Result<Option<Box<dyn Any + Send + Sync>>, String> {
+        let factory = self.factory.read().clone();
+        factory.map(|f| f.create(pixels)).transpose()
+    }
+
+    /// Drops what the budgets do not allow, the least recently drawn
+    /// first, never what a recent frame drew. Returns whether it did.
+    fn evict(&self, table: &mut Table) -> bool {
+        let textures = self.texture_budget.load(Ordering::Relaxed);
+        let decoded = self.decoded_budget.load(Ordering::Relaxed);
+        let mut any = false;
+        if table.texture_bytes > textures {
+            let mut order: Vec<(u64, ImageKey)> = table
+                .map
+                .iter()
+                .filter(|(_, e)| e.image.is_some() && !e.pinned && !self.protected(e))
+                .map(|(k, e)| (e.used.load(Ordering::Relaxed), *k))
+                .collect();
+            order.sort_unstable();
+            for (_, key) in order {
+                if table.texture_bytes <= textures {
+                    break;
+                }
+                table.drop_image(key);
+                self.after_eviction(table, key);
+                any = true;
+            }
+        }
+        if table.decoded_bytes > decoded {
+            let mut order: Vec<(u64, ImageKey)> = table
+                .map
+                .iter()
+                .filter(|(_, e)| e.decoded.is_some() && !e.pinned && !self.protected(e))
+                .map(|(k, e)| (e.used.load(Ordering::Relaxed), *k))
+                .collect();
+            order.sort_unstable();
+            for (_, key) in order {
+                if table.decoded_bytes <= decoded {
+                    break;
+                }
+                table.drop_decoded(key);
+                self.after_eviction(table, key);
+                any = true;
+            }
+        }
+        any
+    }
+
+    fn after_eviction(&self, table: &mut Table, key: ImageKey) {
+        self.evictions.fetch_add(1, Ordering::Relaxed);
+        if let Some(entry) = table.map.get_mut(&key)
+            && entry.image.is_none()
+            && entry.kind == Kind::Ready
+        {
+            entry.kind = Kind::Evicted;
+        }
+    }
+
+    /// Starts the load of an `Idle` or `Evicted` entry. The table lock is
+    /// held by the caller.
+    fn start(self: &Arc<Self>, entry: &mut Entry, key: ImageKey) {
+        entry.kind = Kind::Loading;
+        self.queue.lock().jobs.push(key);
+        self.ensure_threads();
+        self.work.notify_one();
+    }
+
+    fn ensure_threads(self: &Arc<Self>) {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        for n in 0..self.threads {
+            let shared = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name(format!("ev-image-{n}"))
+                .spawn(move || shared.work_loop());
+            if spawned.is_err() {
+                break;
+            }
+        }
+    }
+
+    fn work_loop(self: &Arc<Self>) {
+        loop {
+            let key = {
+                let mut queue = self.queue.lock();
+                loop {
+                    if queue.shutdown {
+                        return;
+                    }
+                    // the newest request first: it is what the view wants now
+                    if let Some(key) = queue.jobs.pop() {
+                        queue.running += 1;
+                        break key;
+                    }
+                    self.work.wait(&mut queue);
+                }
+            };
+            self.run(key);
+            let mut queue = self.queue.lock();
+            queue.running -= 1;
+            if queue.running == 0 && queue.jobs.is_empty() {
+                self.idle.notify_all();
+            }
+        }
+    }
+
+    /// One load: kept pixels upload again, else the loader runs; then the
+    /// result is installed.
+    fn run(self: &Arc<Self>, key: ImageKey) {
+        let (loader, kept) = {
+            let table = self.table.read();
+            match table.map.get(&key) {
+                Some(e) if e.kind == Kind::Loading => (e.loader.clone(), e.decoded.clone()),
+                _ => return,
+            }
+        };
+        let started = Instant::now();
+        let made = match (kept, loader) {
+            (Some(pixels), _) => Ok((pixels, true)),
+            (None, Some(loader)) => {
+                let ctx = LoadCtx { shared: self, key };
+                match std::panic::catch_unwind(AssertUnwindSafe(|| loader(&ctx))) {
+                    Ok(result) => result.map(|p| (Arc::new(p), false)),
+                    Err(_) => Err("the image loader panicked".to_string()),
+                }
+            }
+            (None, None) => Err("the image cannot be loaded again".to_string()),
+        };
+        let made = made.and_then(|(pixels, again)| {
+            let gpu = self.texture(&pixels)?;
+            Ok((pixels, gpu, again))
+        });
+        let ready = made.is_ok();
+        {
+            let mut table = self.table.write();
+            match made {
+                Ok((pixels, gpu, again)) => self.install(&mut table, key, &pixels, gpu, again),
+                Err(reason) => {
+                    if let Some(entry) = table.map.get_mut(&key)
+                        && entry.kind == Kind::Loading
+                    {
+                        entry.kind = Kind::Failed;
+                        entry.failed = Some(reason.into());
+                        entry.loader = None;
+                        entry.generation += 1;
+                        table.changed_watched(key);
+                    }
+                    self.load_failures.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            self.evict(&mut table);
+        }
+        if ready {
+            let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.load_nanos.fetch_add(nanos, Ordering::Relaxed);
+        }
+        self.notify();
+    }
+
+    fn install(
+        &self,
+        table: &mut Table,
+        key: ImageKey,
+        pixels: &Arc<Pixels>,
+        gpu: Option<Box<dyn Any + Send + Sync>>,
+        again: bool,
+    ) {
+        if !table.map.get(&key).is_some_and(|e| e.kind == Kind::Loading) {
+            // removed while loading
+            return;
+        }
+        let image = self.make_image(key, pixels, gpu);
+        let now = self.now();
+        table.texture_bytes += image.bytes();
+        let keep = !again;
+        if keep {
+            table.decoded_bytes += pixels.bytes();
+        }
+        let Some(entry) = table.map.get_mut(&key) else {
+            return;
+        };
+        entry.kind = Kind::Ready;
+        entry.size = Some(image.size());
+        entry.image = Some(image);
+        if keep {
+            entry.decoded = Some(Arc::clone(pixels));
+        }
+        entry.used.store(now, Ordering::Relaxed);
+        entry.generation += 1;
+        table.changed_watched(key);
+        if again {
+            self.uploads.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.loads.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+struct Handle {
+    shared: Arc<Shared>,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.shared.queue.lock().shutdown = true;
+        self.shared.work.notify_all();
+    }
+}
+
+/// Loads, keeps, and evicts images; see the module documentation. Cloning
+/// is cheap and shares the store.
+#[derive(Clone)]
+pub struct ImageStore {
+    handle: Arc<Handle>,
+}
+
+impl Default for ImageStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ImageStore {
+    /// A store with the default budgets (256 MiB each) and two workers.
+    pub fn new() -> Self {
+        Self::with_threads(Budgets::default(), 2)
+    }
+
+    pub fn with_budgets(budgets: Budgets) -> Self {
+        Self::with_threads(budgets, 2)
+    }
+
+    /// Workers start with the first load, not here.
+    pub fn with_threads(budgets: Budgets, threads: usize) -> Self {
+        let shared = Arc::new(Shared {
+            table: RwLock::new(Table::default()),
+            queue: Mutex::new(Queue::default()),
+            work: Condvar::new(),
+            idle: Condvar::new(),
+            clock: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
+            decoded_budget: AtomicUsize::new(budgets.decoded),
+            texture_budget: AtomicUsize::new(budgets.textures),
+            factory: RwLock::new(None),
+            waker: Mutex::new(None),
+            live: Arc::new(Live::default()),
+            threads: threads.max(1),
+            started: AtomicBool::new(false),
+            loads: AtomicU64::new(0),
+            load_failures: AtomicU64::new(0),
+            load_nanos: AtomicU64::new(0),
+            uploads: AtomicU64::new(0),
+            evictions: AtomicU64::new(0),
+        });
+        Self {
+            handle: Arc::new(Handle { shared }),
+        }
+    }
+
+    fn shared(&self) -> &Arc<Shared> {
+        &self.handle.shared
+    }
+
+    /// Sets what the store calls, from a worker thread, when an image
+    /// becomes ready or fails or its size becomes known. Give it the
+    /// host's waker; the host coalesces wakes.
+    pub fn set_waker(&self, waker: Arc<dyn Fn() + Send + Sync>) {
+        *self.shared().waker.lock() = Some(waker);
+    }
+
+    /// Makes textures with `factory` from now on. A renderer calls this
+    /// when it takes the store; attach before the first load.
+    pub fn attach_textures(&self, factory: Arc<dyn TextureFactory>) {
+        *self.shared().factory.write() = Some(factory);
+    }
+
+    pub fn budgets(&self) -> Budgets {
+        let s = self.shared();
+        Budgets {
+            decoded: s.decoded_budget.load(Ordering::Relaxed),
+            textures: s.texture_budget.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Changes the budgets; evicts at once what no longer fits.
+    pub fn set_budgets(&self, budgets: Budgets) {
+        let s = self.shared();
+        s.decoded_budget.store(budgets.decoded, Ordering::Relaxed);
+        s.texture_budget.store(budgets.textures, Ordering::Relaxed);
+        s.evict(&mut s.table.write());
+    }
+
+    /// Adds an image the application already has, with straight alpha.
+    /// It is never evicted; [`ImageStore::remove`] drops it. The texture
+    /// is made on the calling thread, so keep these small.
+    pub fn insert_rgba(
+        &self,
+        key: ImageKey,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<Image, String> {
+        let s = self.shared();
+        let pixels = Arc::new(Pixels::from_straight(width, height, rgba)?);
+        let gpu = s.texture(&pixels)?;
+        let image = s.make_image(key, &pixels, gpu);
+        {
+            let mut table = s.table.write();
+            table.drop_image(key);
+            table.drop_decoded(key);
+            table.texture_bytes += image.bytes();
+            let mut entry = Entry::new(Kind::Ready, None, s.now());
+            entry.size = Some(image.size());
+            entry.image = Some(image.clone());
+            entry.pinned = true;
+            table.map.insert(key, entry);
+            table.changed_watched(key);
+            s.evict(&mut table);
+        }
+        s.notify();
+        Ok(image)
+    }
+
+    /// Declares `key` and starts loading it on a worker. Does nothing for
+    /// a key already known (same content, same image), whatever its state.
+    pub fn request(
+        &self,
+        key: ImageKey,
+        loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
+    ) {
+        self.begin(key, None, Arc::new(loader), true);
+    }
+
+    /// Declares `key`, with its size when the application knows it, but
+    /// loads it only when a frame draws it or comes near drawing it, or
+    /// [`ImageStore::demand`] asks: the tiles of a big diagram.
+    pub fn register(
+        &self,
+        key: ImageKey,
+        size: Option<(u32, u32)>,
+        loader: impl Fn(&LoadCtx<'_>) -> Result<Pixels, String> + Send + Sync + 'static,
+    ) {
+        self.begin(key, size, Arc::new(loader), false);
+    }
+
+    fn begin(&self, key: ImageKey, size: Option<(u32, u32)>, loader: Loader, now: bool) {
+        let s = self.shared();
+        let mut table = s.table.write();
+        let used = s.now();
+        if let Some(entry) = table.map.get_mut(&key) {
+            if entry.size.is_none() {
+                entry.size = size;
+            }
+            if now && entry.kind == Kind::Idle {
+                s.start(entry, key);
+            }
+        } else {
+            let mut entry = Entry::new(Kind::Idle, Some(loader), used);
+            entry.size = size;
+            if now {
+                s.start(&mut entry, key);
+            }
+            table.map.insert(key, entry);
+        }
+    }
+
+    /// Where `key` stands. A key evicted or registered but not started
+    /// starts loading here; the answer is `Pending` until it is ready.
+    pub fn get(&self, key: ImageKey) -> ImageState {
+        let s = self.shared();
+        {
+            let table = s.table.read();
+            if let Some(entry) = table.map.get(&key) {
+                entry.used.store(s.now(), Ordering::Relaxed);
+                match (&entry.kind, &entry.image) {
+                    (Kind::Ready, Some(image)) => return ImageState::Ready(image.clone()),
+                    (Kind::Loading, _) => return ImageState::Pending { size: entry.size },
+                    (Kind::Failed, _) => {
+                        return ImageState::Failed(
+                            entry.failed.clone().unwrap_or_else(|| "".into()),
+                        );
+                    }
+                    _ => {}
+                }
+            } else {
+                return ImageState::Failed("the image was not requested".into());
+            }
+        }
+        let mut table = s.table.write();
+        let Some(entry) = table.map.get_mut(&key) else {
+            return ImageState::Failed("the image was not requested".into());
+        };
+        if matches!(entry.kind, Kind::Idle | Kind::Evicted) {
+            s.start(entry, key);
+        }
+        match (&entry.kind, &entry.image) {
+            (Kind::Ready, Some(image)) => ImageState::Ready(image.clone()),
+            (Kind::Failed, _) => {
+                ImageState::Failed(entry.failed.clone().unwrap_or_else(|| "".into()))
+            }
+            _ => ImageState::Pending { size: entry.size },
+        }
+    }
+
+    /// The size of `key` in pixels when known, without starting anything.
+    pub fn size(&self, key: ImageKey) -> Option<(u32, u32)> {
+        self.shared()
+            .table
+            .read()
+            .map
+            .get(&key)
+            .and_then(|e| e.size)
+    }
+
+    /// The ready image of `key`, marked as drawn now; starts nothing.
+    /// Renderers resolve a frame's draws through this.
+    pub fn resolve(&self, key: ImageKey) -> Option<Image> {
+        let s = self.shared();
+        let table = s.table.read();
+        let entry = table.map.get(&key)?;
+        entry.used.store(s.now(), Ordering::Relaxed);
+        entry.image.clone()
+    }
+
+    /// Starts loading `key` when it is registered or evicted and not
+    /// loading; marks it as wanted. Cheap when there is nothing to start.
+    pub fn demand(&self, key: ImageKey) {
+        let s = self.shared();
+        {
+            let table = s.table.read();
+            match table.map.get(&key) {
+                None => return,
+                Some(entry) => {
+                    entry.used.store(s.now(), Ordering::Relaxed);
+                    if !matches!(entry.kind, Kind::Idle | Kind::Evicted) {
+                        return;
+                    }
+                }
+            }
+        }
+        let mut table = s.table.write();
+        if let Some(entry) = table.map.get_mut(&key)
+            && matches!(entry.kind, Kind::Idle | Kind::Evicted)
+        {
+            s.start(entry, key);
+        }
+    }
+
+    /// Forgets `key`, freeing what it holds (frames in flight keep their
+    /// handles). A key that failed can be requested again after this.
+    pub fn remove(&self, key: ImageKey) {
+        let mut table = self.shared().table.write();
+        table.drop_image(key);
+        table.drop_decoded(key);
+        table.map.remove(&key);
+    }
+
+    /// Rises each time any image becomes ready, fails, or learns its
+    /// size. An application that does not track keys compares it with the
+    /// value it last saw in `App::wake`.
+    pub fn generation(&self) -> u64 {
+        self.shared().generation.load(Ordering::Acquire)
+    }
+
+    /// Rises each time `key` becomes ready, fails, or learns its size.
+    pub fn generation_of(&self, key: ImageKey) -> u64 {
+        self.shared()
+            .table
+            .read()
+            .map
+            .get(&key)
+            .map_or(0, |e| e.generation)
+    }
+
+    /// Asks to be told when `key` next changes state: it will appear once
+    /// in [`ImageStore::drain_changed`]. [`place_image`](super::place_image)
+    /// does it for a row that must be prepared again.
+    pub fn watch(&self, key: ImageKey) {
+        if let Some(entry) = self.shared().table.write().map.get_mut(&key) {
+            entry.watched = true;
+        }
+    }
+
+    /// Moves the watched keys that changed since the last call into `out`
+    /// (appending), and returns how many. The application maps keys to the
+    /// rows that placed them and bumps those rows' revisions.
+    pub fn drain_changed(&self, out: &mut Vec<ImageKey>) -> usize {
+        let mut table = self.shared().table.write();
+        let n = table.changed.len();
+        out.append(&mut table.changed);
+        n
+    }
+
+    /// Starts a frame of the renderer that draws from this store: images
+    /// resolved from now on count as drawn in it, and the budgets are
+    /// enforced. Returns the frame number, from 1.
+    pub fn advance_frame(&self) -> u64 {
+        let s = self.shared();
+        let now = s.clock.fetch_add(1, Ordering::AcqRel) + 1;
+        let (textures, decoded) = (
+            s.texture_budget.load(Ordering::Relaxed),
+            s.decoded_budget.load(Ordering::Relaxed),
+        );
+        // a steady frame only reads: it is under budget
+        let over = {
+            let table = s.table.read();
+            table.texture_bytes > textures || table.decoded_bytes > decoded
+        };
+        if over {
+            s.evict(&mut s.table.write());
+        }
+        now
+    }
+
+    /// Counts and bytes, for reports and tests.
+    pub fn stats(&self) -> ImageStats {
+        let s = self.shared();
+        let table = s.table.read();
+        let mut stats = ImageStats {
+            entries: table.map.len(),
+            texture_bytes: table.texture_bytes,
+            decoded_bytes: table.decoded_bytes,
+            live_images: s.live.images(),
+            live_bytes: s.live.bytes(),
+            loads: s.loads.load(Ordering::Relaxed),
+            load_failures: s.load_failures.load(Ordering::Relaxed),
+            load_time: Duration::from_nanos(s.load_nanos.load(Ordering::Relaxed)),
+            uploads: s.uploads.load(Ordering::Relaxed),
+            evictions: s.evictions.load(Ordering::Relaxed),
+            ..ImageStats::default()
+        };
+        for entry in table.map.values() {
+            match entry.kind {
+                Kind::Ready => stats.ready += 1,
+                Kind::Failed => stats.failed += 1,
+                Kind::Loading => stats.pending += 1,
+                Kind::Idle | Kind::Evicted => {}
+            }
+        }
+        stats
+    }
+
+    /// Whether the key is known to the store in any state.
+    pub fn contains(&self, key: ImageKey) -> bool {
+        self.shared().table.read().map.contains_key(&key)
+    }
+
+    /// Blocks until no load is queued or running, or `limit` passes;
+    /// returns whether the store went idle. For tests, reports, and
+    /// capture runs, never for the UI thread.
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        let s = self.shared();
+        let deadline = Instant::now() + limit;
+        let mut queue = s.queue.lock();
+        while !(queue.jobs.is_empty() && queue.running == 0) {
+            if s.idle.wait_until(&mut queue, deadline).timed_out() {
+                return queue.jobs.is_empty() && queue.running == 0;
+            }
+        }
+        true
+    }
+}

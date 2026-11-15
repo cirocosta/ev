@@ -24,6 +24,7 @@ use crate::chunk::{Chunk, ChunkBuilder};
 use crate::color::{Paint, Palette, PaletteIndex, Rgba};
 use crate::frame::{Frame, Slot, SlotId};
 use crate::geom::{Point, Rect, Scale, Size};
+use crate::image::{ImageDraw, ImageKey, ImageStore};
 use crate::instance::Instance;
 use crate::metal::{MetalBlocks, MetalRenderer, OffscreenTarget, Present, Target};
 use crate::perf_workers::Workers;
@@ -39,6 +40,7 @@ const FULL_IN_VIEW: usize = 750;
 const SLOTS: usize = 50;
 const FULL_SLOTS: usize = 196;
 const SAMPLES: usize = 300;
+const PICTURES: usize = 20;
 /// Glyph bitmaps in the atlas: 12x20 device pixels, 1:1 at scale 2.
 const GLYPHS: u32 = 128;
 
@@ -49,6 +51,9 @@ struct World {
     target: RefCell<OffscreenTarget>,
     glyphs: Vec<GlyphSlot>,
     chunks: Vec<Chunk>,
+    /// Twenty rows that each draw a picture, for `draw.image.steady`.
+    pictures: Vec<Chunk>,
+    _store: ImageStore,
 }
 
 thread_local! {
@@ -78,13 +83,34 @@ fn build_world() -> Option<World> {
             })
         })
         .collect();
-    let renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas.clone()).ok()?;
+    let mut renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas.clone()).ok()?;
+    let store = ImageStore::new();
+    renderer.set_images(&store);
     let target = renderer.create_offscreen(WIDTH, HEIGHT).ok()?;
     let mut builder = ChunkBuilder::new();
     let chunks = (0..CHUNKS)
         .map(|c| row(&mut builder, &glyphs, c, &arena))
         .collect();
+    // twenty screenshots of 256x160, four of them distinct
+    let pictures = (0..20u8)
+        .map(|n| {
+            let key = ImageKey::of(&[n % 4, 42]);
+            let shade = (n % 4) * 60;
+            let rgba: Vec<u8> = (0..256 * 160u32)
+                .flat_map(|i| [shade, (i % 256) as u8, (i / 256) as u8, 255])
+                .collect();
+            store.insert_rgba(key, 256, 160, rgba).ok()?;
+            builder.back(Instance::quad(
+                Rect::new(0.0, 0.0, 130.0, 70.0),
+                Paint::indexed(1),
+            ));
+            builder.image(ImageDraw::new(Rect::new(4.0, 4.0, 122.0, 62.0), key).radius(6.0));
+            Some(builder.finish(Size::new(130.0, 70.0), &arena))
+        })
+        .collect::<Option<Vec<_>>>()?;
     Some(World {
+        pictures,
+        _store: store,
         arena,
         atlas,
         renderer: RefCell::new(renderer),
@@ -125,6 +151,8 @@ struct Scene {
     step: usize,
     /// Layers the chunks are split over, evenly.
     layers: usize,
+    /// Draw the picture rows instead of the text rows.
+    pictures: bool,
 }
 
 fn fill(frame: &mut Frame, chunks: &[Chunk], scene: &Scene, first: usize, tick: usize) {
@@ -174,7 +202,12 @@ fn render_one(
     (first, tick): (usize, usize),
     run: Option<&mut Run>,
 ) -> RenderStats {
-    fill(frame, &world.chunks, scene, first, tick);
+    let chunks = if scene.pictures {
+        &world.pictures
+    } else {
+        &world.chunks
+    };
+    fill(frame, chunks, scene, first, tick);
     let mut renderer = world.renderer.borrow_mut();
     let mut offscreen = world.target.borrow_mut();
     let mut draw = || {
@@ -226,6 +259,9 @@ fn render_case(run: &mut Run, scene: &Scene) {
 }
 
 fn frame_instances(scene: &Scene) -> f64 {
+    if scene.pictures {
+        return (scene.in_view * 2 + 2) as f64;
+    }
     (scene.in_view * 80 + 2) as f64
 }
 
@@ -238,6 +274,7 @@ pub fn steady(run: &mut Run) {
             slots: SLOTS,
             step: 0,
             layers: 1,
+            pictures: false,
         },
     );
 }
@@ -252,6 +289,7 @@ pub fn layers(run: &mut Run) {
             slots: SLOTS,
             step: 0,
             layers: 4,
+            pictures: false,
         },
     );
 }
@@ -265,6 +303,22 @@ pub fn scroll(run: &mut Run) {
             slots: SLOTS,
             step: 3,
             layers: 1,
+            pictures: false,
+        },
+    );
+}
+
+/// Twenty rows in view that each draw a rounded picture of a texture: the
+/// frame of a feed full of screenshots. One draw call per picture.
+pub fn images(run: &mut Run) {
+    render_case(
+        run,
+        &Scene {
+            in_view: PICTURES,
+            slots: PICTURES,
+            step: 0,
+            layers: 1,
+            pictures: true,
         },
     );
 }
@@ -278,6 +332,7 @@ pub fn full(run: &mut Run) {
             slots: FULL_SLOTS,
             step: 0,
             layers: 1,
+            pictures: false,
         },
     );
 }
@@ -340,6 +395,7 @@ pub fn atlas_contention(run: &mut Run) {
         slots: SLOTS,
         step: 3,
         layers: 1,
+        pictures: false,
     };
     let palette = palette();
     let mut frame = Frame::new();

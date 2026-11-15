@@ -18,6 +18,7 @@ use crate::arena::{Arena, Completed, HeapBlocks, Range};
 use crate::atlas::{Atlas, AtlasUpdates};
 use crate::color::Palette;
 use crate::frame::{Frame, Slot, Span};
+use crate::image::{FrameImages, ImageDraw, ImageKey, ImageStore};
 use crate::instance::Instance;
 
 const TRANSIENT: u32 = 1 << 31;
@@ -40,6 +41,14 @@ pub struct RenderStats {
     /// Atlas pixels uploaded this frame.
     pub atlas_bytes: u32,
     pub index_list_reused: bool,
+    /// Image draws that found their image (or its fallback) this frame.
+    pub images: u32,
+    /// Visible image draws with nothing to draw yet: they asked the store
+    /// to load, and draw nothing this frame.
+    pub images_missing: u32,
+    /// What resolving and encoding the frame's images cost the render
+    /// thread, in nanoseconds.
+    pub image_nanos: u64,
     /// Nothing was drawn: the target could not supply a drawable.
     pub skipped: bool,
 }
@@ -72,6 +81,18 @@ pub struct NullRenderer {
     layer_spans: Vec<[u32; 2]>,
     transient: Vec<Instance>,
     slots: Vec<Slot>,
+    store: Option<ImageStore>,
+    images: FrameImages,
+    serial: u64,
+}
+
+/// One draw of a frame, in the order it paints.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Drawn {
+    Instance(Instance, Slot),
+    /// An image draw, and the key it resolved to (the draw's fallback when
+    /// the primary was not ready).
+    Image(ImageDraw, Slot, ImageKey),
 }
 
 /// A run of entries of a list and the draws it takes.
@@ -101,7 +122,60 @@ impl NullRenderer {
             layer_spans: Vec::new(),
             transient: Vec::new(),
             slots: Vec::new(),
+            store: None,
+            images: FrameImages::new(),
+            serial: 0,
         }
+    }
+
+    /// Resolves image draws through `store`.
+    #[must_use]
+    pub fn with_images(mut self, store: ImageStore) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Frames whose images are still held, as a GPU would hold them.
+    pub fn images_in_flight(&self) -> usize {
+        self.images.in_flight()
+    }
+
+    /// The last frame's draws in paint order: per layer, its `back`
+    /// instances, its images, its `mid` instances, its `fore` instances,
+    /// its `over` instances. Images that did not resolve are absent.
+    pub fn resolved_all(&self) -> Vec<Drawn> {
+        let mut out = Vec::new();
+        let capacity = self.arena.block_capacity();
+        let read = |list: &[(u32, u32)], seg: Segment, out: &mut Vec<Drawn>| {
+            for &(index, slot) in &list[seg.start as usize..(seg.start + seg.len) as usize] {
+                let instance = if index & TRANSIENT == 0 {
+                    let block = u16::try_from(index / capacity).unwrap_or(u16::MAX);
+                    self.blocks.get(block, index % capacity)
+                } else {
+                    self.transient.get((index & !TRANSIENT) as usize).copied()
+                };
+                let slot = self.slots.get(slot as usize).copied().unwrap_or_default();
+                out.push(Drawn::Instance(instance.unwrap_or_default(), slot));
+            }
+        };
+        for layer in 0..self.segments.len() / 2 {
+            read(&self.list, self.segments[layer * 2], &mut out);
+            for r in self.images.layer(layer) {
+                out.push(Drawn::Image(r.draw, r.slot, r.image.key()));
+            }
+            read(
+                &self.transients,
+                self.transient_segments[layer * 2],
+                &mut out,
+            );
+            read(&self.list, self.segments[layer * 2 + 1], &mut out);
+            read(
+                &self.transients,
+                self.transient_segments[layer * 2 + 1],
+                &mut out,
+            );
+        }
+        out
     }
 
     /// The last frame's draw list in draw order, each instance with its
@@ -155,6 +229,15 @@ impl NullRenderer {
                 span.slot.0,
                 frame.slots().len()
             );
+        }
+        for (draw, slot) in frame.image_draws() {
+            assert!(
+                (slot.0 as usize) < frame.slots().len(),
+                "image uses slot {} but the frame has {}",
+                slot.0,
+                frame.slots().len()
+            );
+            assert!(draw.is_valid(), "invalid image draw {draw:?}");
         }
         for (_, slot) in frame.mid_instances().iter().chain(frame.over_instances()) {
             assert!(
@@ -216,6 +299,8 @@ impl Renderer for NullRenderer {
         let serial = self.arena.begin_frame();
         // a frame is complete once the next one begins: nothing is queued
         self.arena.collect(Completed::new(serial - 1));
+        self.serial = serial;
+        self.images.collect(serial - 1);
         self.atlas.take_updates(&mut self.updates);
 
         self.slots.clear();
@@ -267,6 +352,9 @@ impl Renderer for NullRenderer {
             self.transient_segments.extend([mid, over]);
         }
 
+        self.images.resolve(self.store.as_ref(), frame);
+        self.images.retain(serial);
+        let (drawn, missing) = self.images.counts();
         let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let instances = count(self.list.len() + self.transients.len());
         let written = if reused {
@@ -280,12 +368,16 @@ impl Renderer for NullRenderer {
                 .iter()
                 .chain(&self.transient_segments)
                 .map(|segment| segment.draws)
-                .sum(),
+                .sum::<u32>()
+                + drawn,
             instances,
             index_bytes: count(written * size_of::<(u32, u32)>()),
             slot_bytes: count(self.slots.len() * size_of::<Slot>()),
             atlas_bytes: count(self.updates.bytes.len()),
             index_list_reused: reused,
+            images: drawn,
+            images_missing: missing,
+            image_nanos: self.images.nanos(),
             skipped: false,
         }
     }

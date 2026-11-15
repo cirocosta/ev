@@ -26,6 +26,7 @@ pub mod chunk;
 pub mod color;
 pub mod frame;
 pub mod geom;
+pub mod image;
 pub mod instance;
 #[cfg(target_os = "macos")]
 pub mod metal;
