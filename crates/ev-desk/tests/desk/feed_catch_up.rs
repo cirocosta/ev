@@ -5,9 +5,15 @@
 
 use crate::common;
 
+use std::sync::Arc;
+
+use common::listed::{Listed, summary};
 use common::{Rig, calm, journal, more_turns};
+use ev_desk::app::Setup;
 use ev_desk::feed::model::rows_read_here;
+use ev_host::code;
 use ev_live::Status;
+use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, Source};
 use ev_ui::surface::Anchor;
 
 /// Whether the shown tab shows the newest snapshot with its rows in view
@@ -401,4 +407,131 @@ fn a_warm_open_shows_the_sessions_facts_while_its_rows_are_built() {
     gate.release();
     rig.settle("the tab caught up", caught_up);
     assert_eq!(picked(&mut rig), before);
+}
+
+/// Two sessions, `a` and `b`, each over a journal of its own that only
+/// its own bus appends to.
+struct Pair {
+    a: Listed,
+    b: Listed,
+}
+
+impl Pair {
+    fn of(&self, session: &SessionKey) -> &Listed {
+        if &*session.id == "a" {
+            &self.a
+        } else {
+            &self.b
+        }
+    }
+}
+
+impl Source for Pair {
+    fn follow(
+        &self,
+        session: SessionKey,
+        after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        self.of(&session).follow(session, after, cancel, out)
+    }
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: ev_live::Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
+        self.of(&session).request(session, command)
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        self.a.watch(cancel, out)
+    }
+}
+
+#[test]
+fn a_following_feed_still_follows_after_a_worker_built_the_rows_it_missed() {
+    let (a, b) = ("a", "b");
+    let sessions = vec![summary(a, None, 2), summary(b, None, 1)];
+    let first = turns(0..12);
+    let pair = Pair {
+        a: Listed::new(sessions, &journal(&refs(&first))),
+        b: Listed::new(Vec::new(), &journal(&[("hi", "hello")])),
+    };
+    let bus = pair.a.bus();
+    let mut setup = Setup::new(Arc::new(pair));
+    setup.open = vec![SessionKey::new("alpha", a), SessionKey::new("alpha", b)];
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.desk().activate_tab(0);
+    rig.nudge();
+    rig.settle("tab a drawn", caught_up);
+    // the reader scrolls up, then sends: the feed follows the end
+    rig.desk()
+        .feed()
+        .expect("a tab")
+        .view()
+        .surface_mut()
+        .scroll_by(-3000.0);
+    rig.nudge();
+    rig.cmd('l', code::L);
+    rig.type_text("hello there");
+    rig.enter(false);
+    rig.settle("the message went out", |_| !bus.sent().is_empty());
+    rig.pump();
+    let feed = rig.desk().feed().expect("a tab");
+    assert!(feed.following() && !feed.end_below(), "following the end");
+    let shown = feed.snapshot().rows.len();
+    // the reader goes to tab b; tab a gains more rows than a frame takes
+    rig.desk().activate_tab(1);
+    rig.nudge();
+    rig.settle("tab b drawn", caught_up);
+    bus.append(&more_turns(12, &refs(&turns(12..120))));
+    rig.settle("the hidden session moved on", |desk| {
+        let rows = desk
+            .tabs()
+            .iter()
+            .find(|t| &*t.key.id == a)
+            .map_or(0, |t| t.data.slot().load().rows.len());
+        rows > shown + 2 * ev_desk::feed::view::CATCH_UP_ROWS
+    });
+    // back in tab a, a worker builds the rows; the build waits at the gate
+    rig.desk().activate_tab(0);
+    let gate = rig.desk().feed().expect("a tab").catch_gate();
+    gate.hold();
+    rig.nudge();
+    assert!(
+        rig.desk().feed().is_some_and(|f| f.catching()),
+        "the missed rows went to a worker"
+    );
+    gate.release();
+    rig.nudge();
+    rig.settle("tab a caught up", caught_up);
+    let feed = rig.desk().feed().expect("a tab");
+    assert!(
+        feed.following(),
+        "the feed still follows after the adoption"
+    );
+    assert!(!feed.end_below(), "the end is in view after the adoption");
+    // more rows keep the end in view
+    let before = feed.snapshot().rows.len();
+    bus.append(&more_turns(120, &refs(&turns(120..124))));
+    rig.settle("more rows arrived", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().rows.len() > before)
+    });
+    rig.settle("the new end is drawn", caught_up);
+    let feed = rig.desk().feed().expect("a tab");
+    assert!(
+        feed.following() && !feed.end_below(),
+        "the new end is in view"
+    );
 }
