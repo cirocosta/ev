@@ -1746,6 +1746,7 @@ dependencies = [
  "ev-live",
  "ev-protocol",
  "ev-raster",
+ "ev-server",
  "ev-ui",
  "png 0.18.1",
  "rustc-hash",

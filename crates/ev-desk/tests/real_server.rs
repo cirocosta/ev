@@ -1,0 +1,896 @@
+//! The follow path against the real server: `Transport::follow_batches`
+//! through `ClientSource` to the `Hub`, with the real router on a socket
+//! of a temp directory this test made, and no fake in between.
+//!
+//! The server runs in this process (`ev_server::run`) with its state in a
+//! scratch directory, and no test reaches a server outside it. Sessions
+//! are made and changed through the server's own HTTP API with the
+//! blocking client. No model runs, since a turn needs provider
+//! credentials: the persisted records are the ones the API writes
+//! without one (`session`, `meta`), and the frames are `control` and
+//! `live`. Streamed answer text (`text` frames) therefore never flows
+//! here; the fake server's tests and the firehose cover its replacement.
+//!
+//! What the process shares with other tests of this binary: the signal
+//! handlers `ev_server::run` installs, and the file-descriptor limit it
+//! raises. Each test has its own scratch directory and server.
+
+#![allow(clippy::too_many_lines)] // a scenario reads top to bottom
+
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use ev_client::{Client, Endpoint};
+use ev_live::row::{NoteKind, RowBody};
+use ev_live::{
+    Batch, ClientConfig, ClientSource, Config, Folder, Hub, SessionKey, SessionSnap, Signal,
+    Source, Status, Wakes,
+};
+use ev_protocol::command::Meta;
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+/// A short scratch root: the server's socket must fit `sun_path`.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new() -> Arc<Self> {
+        let real = std::fs::canonicalize("/tmp").expect("/tmp");
+        Arc::new(Self(
+            tempfile::Builder::new()
+                .prefix("evr")
+                .tempdir_in(real)
+                .expect("temp dir"),
+        ))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+}
+
+/// The real server, in this process, with state in the scratch directory.
+struct Server {
+    scratch: Arc<Scratch>,
+    socket: PathBuf,
+    task: Option<tokio::task::JoinHandle<Result<(), ev_server::ServerError>>>,
+    /// The URL and token of its network listener, when it has one.
+    tcp: Option<(String, String)>,
+}
+
+impl Server {
+    async fn start(scratch: &Arc<Scratch>, tcp: bool) -> Self {
+        let state = scratch.path("state");
+        let home = scratch.path("home");
+        let work = scratch.path("work");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&work).expect("work");
+        let mut config = ev_server::Config::new(state.clone(), home, work);
+        config.tailscale = Some(false);
+        let mut address = None;
+        if tcp {
+            // a port the OS has just given and no one holds.
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+            let local = probe.local_addr().expect("address");
+            drop(probe);
+            config.listen = Some(local);
+            config.token = Some("scratch-token".into());
+            address = Some((format!("http://{local}"), "scratch-token".to_owned()));
+        }
+        let task = tokio::spawn(ev_server::run(config));
+        let socket = state.join("ev.sock");
+        let started = Instant::now();
+        loop {
+            let probe = Client::new(Endpoint::Socket(socket.clone()), "probe");
+            if blocking(move || probe.info().is_ok()).await {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the server did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Self {
+            scratch: Arc::clone(scratch),
+            socket,
+            task: Some(task),
+            tcp: address,
+        }
+    }
+
+    fn client(&self, id: &str) -> Client {
+        Client::new(Endpoint::Socket(self.socket.clone()), id)
+    }
+
+    /// Stops the server through its API and waits for it to end; the
+    /// state stays, so a new server starts with every session unloaded.
+    async fn stop(&mut self) {
+        let Some(task) = self.task.take() else { return };
+        let client = self.client("stopper");
+        blocking(move || {
+            let _ = client.shutdown();
+        })
+        .await;
+        let ended = tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("the server did not stop")
+            .expect("the server task");
+        assert!(ended.is_ok(), "the server ended with an error: {ended:?}");
+    }
+
+    /// How many sessions the server holds loaded.
+    async fn loaded(&self) -> u32 {
+        let client = self.client("probe");
+        blocking(move || {
+            let host = client.info().expect("info").host.expect("a host");
+            host.sessions.running + host.sessions.approval + host.sessions.idle
+        })
+        .await
+    }
+
+    /// The session's subscriptions the server holds, with their fanout.
+    async fn subscribers(&self, id: &str) -> Vec<ev_protocol::timing::SubscriberTiming> {
+        let client = self.client("probe");
+        let id = id.to_owned();
+        blocking(move || {
+            let timing = client.timing().expect("timing");
+            timing
+                .sessions
+                .into_iter()
+                .find(|session| session.id == id)
+                .map(|session| session.subscribers)
+                .unwrap_or_default()
+        })
+        .await
+    }
+
+    async fn fanout(&self, id: &str) -> ev_protocol::timing::Fanout {
+        let client = self.client("probe");
+        let id = id.to_owned();
+        blocking(move || {
+            let timing = client.timing().expect("timing");
+            timing
+                .sessions
+                .into_iter()
+                .find(|session| session.id == id)
+                .map(|session| session.fanout)
+                .unwrap_or_default()
+        })
+        .await
+    }
+
+    fn work(&self) -> PathBuf {
+        self.scratch.path("work")
+    }
+}
+
+/// Runs a blocking call off the runtime's workers.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(f).await.expect("blocking call")
+}
+
+fn session_id(n: u64) -> String {
+    format!("{n:032x}")
+}
+
+/// Creates a session with no model run.
+fn create(client: &Client, work: &Path, n: u64) -> String {
+    let id = session_id(n);
+    client
+        .create(&ev_client::Create {
+            id: id.clone(),
+            cwd: work.display().to_string(),
+            provider: "codex".into(),
+            model: "gpt-5.5".into(),
+            permissions: "full-access".into(),
+            ..ev_client::Create::default()
+        })
+        .expect("a session");
+    id
+}
+
+/// Takes control as `client` and writes one `meta` record.
+fn retitle(client: &Client, id: &str, title: &str) {
+    client.claim(id).expect("claim");
+    client
+        .set_meta(
+            id,
+            &Meta {
+                title: Some(title.into()),
+                ..Meta::default()
+            },
+        )
+        .expect("a title");
+}
+
+/// Takes control and writes one `meta` record with a long description,
+/// which a title (at most 200 characters) cannot be.
+fn describe(client: &Client, id: &str, text: &str) {
+    client.claim(id).expect("claim");
+    client
+        .set_meta(
+            id,
+            &Meta {
+                description: Some(text.into()),
+                ..Meta::default()
+            },
+        )
+        .expect("a description");
+}
+
+/// The name the server gives its own machine.
+async fn machine(server: &Server) -> String {
+    let client = server.client("probe");
+    blocking(move || {
+        client
+            .machines()
+            .expect("machines")
+            .into_iter()
+            .find(|machine| machine.this)
+            .expect("this machine")
+            .name
+    })
+    .await
+}
+
+fn config_for(endpoint: Endpoint, id: &str) -> ClientConfig {
+    let mut config = ClientConfig::new(id);
+    config.local = endpoint;
+    config.list_interval = Duration::from_millis(100);
+    config.discover_interval = Duration::from_millis(300);
+    config
+}
+
+/// A follow of `key` from `after`, with its own source and a channel of
+/// `capacity` batches that the test reads (or does not).
+struct Follow {
+    rx: mpsc::Receiver<Batch>,
+    cancel: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+    signals: Vec<Signal>,
+}
+
+impl Follow {
+    fn start(config: ClientConfig, key: &SessionKey, after: u64, capacity: usize) -> Self {
+        let source = Arc::new(ClientSource::new(config));
+        let (tx, rx) = mpsc::channel(capacity);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(source.follow(key.clone(), after, cancel.clone(), tx));
+        Self {
+            rx,
+            cancel,
+            task,
+            signals: Vec::new(),
+        }
+    }
+
+    /// Reads batches until `done` says what was read is enough.
+    async fn read_until(&mut self, what: &str, mut done: impl FnMut(&[Signal]) -> bool) {
+        let started = Instant::now();
+        while !done(&self.signals) {
+            let left = Duration::from_secs(30).saturating_sub(started.elapsed());
+            let batch = tokio::time::timeout(left, self.rx.recv())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "timed out: {what}; read records {:?}, {} live frames, {} signals",
+                        persisted(&self.signals),
+                        lives(&self.signals),
+                        self.signals.len()
+                    )
+                })
+                .unwrap_or_else(|| panic!("the follow ended: {what}"));
+            self.signals.extend(batch.signals);
+        }
+    }
+
+    async fn stop(self) {
+        self.cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), self.task).await;
+    }
+}
+
+fn persisted(signals: &[Signal]) -> Vec<u64> {
+    signals
+        .iter()
+        .filter_map(|signal| match signal {
+            Signal::Event(event) if event.persisted() => Some(event.seq),
+            _ => None,
+        })
+        .collect()
+}
+
+fn lives(signals: &[Signal]) -> usize {
+    signals
+        .iter()
+        .filter(|signal| matches!(signal, Signal::Event(e) if e.kind == "live"))
+        .count()
+}
+
+fn count(signals: &[Signal], pick: fn(&Signal) -> bool) -> usize {
+    signals.iter().filter(|signal| pick(signal)).count()
+}
+
+/// The controller named by the last `live` frame.
+fn last_controller(signals: &[Signal]) -> Option<String> {
+    signals.iter().rev().find_map(|signal| match signal {
+        Signal::Event(e) if e.kind == "live" => e.live.as_ref().map(|l| l.controller.clone()),
+        _ => None,
+    })
+}
+
+/// Each seq once, from 1: no record twice, none missing.
+fn assert_each_record_once(seqs: &[u64]) {
+    let expected: Vec<u64> = (1..=seqs.len() as u64).collect();
+    assert_eq!(seqs, expected, "each durable record appears once, in order");
+}
+
+fn snapshot_of(key: &SessionKey, signals: Vec<Signal>) -> SessionSnap {
+    let mut folder = Folder::for_session(key, "viewer".into());
+    folder.apply(signals);
+    folder.snapshot(Duration::ZERO)
+}
+
+fn no_error_rows(snap: &SessionSnap) {
+    for row in &snap.rows {
+        if let RowBody::Note(note) = &*row.body {
+            assert_ne!(note.kind, NoteKind::Error, "an error row: {}", note.text);
+        }
+    }
+}
+
+/// Makes `n` control frames, from eight threads at once since each
+/// request takes the server a while. The last claim, made alone after the
+/// rest, is `writer`'s.
+fn control_storm(server: &Path, id: &str, n: usize) {
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            // a long name makes each `control` frame a few hundred bytes,
+            // so the frames outgrow the socket's buffers sooner.
+            let name = format!("{}-{}", ["writer", "rival"][thread % 2], "x".repeat(240));
+            let client = Client::new(Endpoint::Socket(server.to_path_buf()), name);
+            scope.spawn(move || {
+                for _ in 0..n / 8 {
+                    client.claim(id).expect("claim");
+                }
+            });
+        }
+    });
+    Client::new(Endpoint::Socket(server.to_path_buf()), "writer")
+        .claim(id)
+        .expect("claim");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_queue_is_caught_up_on_the_same_response() {
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
+    let writer = server.client("writer");
+    let work = server.work();
+    let id = {
+        let writer = writer.clone();
+        blocking(move || {
+            let id = create(&writer, &work, 1);
+            retitle(&writer, &id, "first");
+            retitle(&writer, &id, "second");
+            id
+        })
+        .await
+    };
+    let key = SessionKey::new(&machine(&server).await, &id);
+    let config = config_for(Endpoint::Socket(server.socket.clone()), "viewer");
+    // a channel of one batch: while the test does not read, the follow
+    // waits to send, reads no more, and the server's writes back up.
+    let mut follow = Follow::start(config.clone(), &key, 0, 1);
+    follow
+        .read_until("the first replay", |s| lives(s) >= 1)
+        .await;
+    let before = persisted(&follow.signals);
+    assert!(before.len() >= 3, "{before:?}");
+    assert_eq!(server.subscribers(&id).await.len(), 1);
+
+    // the viewer reads nothing while the session makes far more frames
+    // than a subscription's queue holds, then three records.
+    let (w, socket, id2) = (writer.clone(), server.socket.clone(), id.clone());
+    blocking(move || {
+        control_storm(&socket, &id2, 9600);
+        retitle(&w, &id2, "after the queue filled");
+        retitle(&w, &id2, "and once more");
+    })
+    .await;
+
+    // reading again: the queued frames, a ping that says why, and the
+    // replay from the cursor, on the response that never closed.
+    let last = before.len() as u64 + 2;
+    follow
+        .read_until("the catch-up", |s| {
+            persisted(s).last() == Some(&last) && lives(s) >= 2
+        })
+        .await;
+    let seqs = persisted(&follow.signals);
+    assert_each_record_once(&seqs);
+    assert_eq!(
+        count(&follow.signals, |s| matches!(s, Signal::Connected)),
+        1,
+        "one response, not a reconnect"
+    );
+    assert_eq!(
+        count(&follow.signals, |s| matches!(
+            s,
+            Signal::Lost(_) | Signal::Reset
+        )),
+        0
+    );
+    // the server says what it did: frames dropped, the subscription
+    // removed once, the stream attached again once.
+    let fanout = server.fanout(&id).await;
+    assert!(fanout.dropped >= 1, "{fanout:?}");
+    assert_eq!((fanout.removed, fanout.reattached), (1, 1), "{fanout:?}");
+
+    // controller and activity are those of the new `live` frame.
+    assert_eq!(last_controller(&follow.signals).as_deref(), Some("writer"));
+    let snap = snapshot_of(&key, follow.signals.clone());
+    assert_eq!(&*snap.controller.client, "writer");
+    assert!(!snap.controller.ours, "this viewer is not the controller");
+    assert_eq!((snap.seq, snap.events), (last, last));
+    assert_eq!(snap.status, Status::Live);
+    no_error_rows(&snap);
+
+    // a hub that was never behind shows the same session.
+    let hub = new_hub(Endpoint::Socket(server.socket.clone())).await;
+    let slot = hub.open(key.clone());
+    wait_for("the hub is live at the last record", || {
+        let seen = slot.load();
+        seen.status == Status::Live && seen.seq == last
+    })
+    .await;
+    let seen = slot.load();
+    assert_eq!(
+        (seen.events, seen.rows.len(), &*seen.controller.client),
+        (snap.events, snap.rows.len(), "writer")
+    );
+    blocking(move || hub.shutdown()).await;
+    follow.stop().await;
+    server.stop().await;
+}
+
+/// A hub over the production source. A hub owns a runtime of its own, so
+/// it is made and shut down off the test's runtime.
+async fn new_hub(endpoint: Endpoint) -> Hub {
+    blocking(move || {
+        Hub::new(
+            Arc::new(ClientSource::new(config_for(endpoint, "viewer"))),
+            Wakes::new(|| {}),
+            Config {
+                workers: 2,
+                client: "viewer".into(),
+                ..Config::default()
+            },
+        )
+    })
+    .await
+}
+
+async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !check() {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "timed out: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_follow_with_a_full_channel_releases_the_subscription() {
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
+    let writer = server.client("writer");
+    let work = server.work();
+    let id = {
+        let writer = writer.clone();
+        blocking(move || create(&writer, &work, 2)).await
+    };
+    let key = SessionKey::new(&machine(&server).await, &id);
+    let mut follow = Follow::start(
+        config_for(Endpoint::Socket(server.socket.clone()), "viewer"),
+        &key,
+        0,
+        1,
+    );
+    follow.read_until("the replay", |s| lives(s) >= 1).await;
+    assert_eq!(server.subscribers(&id).await.len(), 1);
+
+    // nobody reads: the channel of one fills and the follow waits on it
+    // while the server keeps making frames.
+    let (socket, id2) = (server.socket.clone(), id.clone());
+    blocking(move || control_storm(&socket, &id2, 9600)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !follow.task.is_finished(),
+        "the follow waits for room, it does not end"
+    );
+
+    // cancelling frees it though its channel is full.
+    follow.cancel.cancel();
+    let ended = tokio::time::timeout(Duration::from_secs(10), &mut follow.task).await;
+    assert!(ended.is_ok(), "the cancelled follow did not end");
+    let started = Instant::now();
+    while !server.subscribers(&id).await.is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the server still holds the subscription"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settled_session_is_followed_without_loading_it_and_across_loads() {
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
+    let work = server.work();
+    let id = {
+        let writer = server.client("writer");
+        blocking(move || {
+            let id = create(&writer, &work, 3);
+            retitle(&writer, &id, "first");
+            id
+        })
+        .await
+    };
+    // a restart leaves the session unloaded.
+    server.stop().await;
+    let mut server = Server::start(&scratch, false).await;
+    assert_eq!(server.loaded().await, 0, "dormant after the restart");
+
+    let key = SessionKey::new(&machine(&server).await, &id);
+    let hub = new_hub(Endpoint::Socket(server.socket.clone())).await;
+    let slot = hub.open(key.clone());
+    wait_for("the dormant session is live", || {
+        slot.load().status == Status::Live
+    })
+    .await;
+    let dormant = slot.load();
+    assert_eq!(dormant.events, dormant.seq);
+    assert_eq!(server.loaded().await, 0, "viewing does not load it");
+    no_error_rows(&dormant);
+
+    // a change loads it: the same follow goes on.
+    let writer = server.client("writer");
+    let id2 = id.clone();
+    blocking(move || retitle(&writer, &id2, "second")).await;
+    let loaded_seq = dormant.seq + 1;
+    wait_for("the follow shows the change", || {
+        let seen = slot.load();
+        seen.seq == loaded_seq && seen.status == Status::Live
+    })
+    .await;
+    assert_eq!(server.loaded().await, 1, "the change loaded it");
+    let loaded = slot.load();
+    assert_eq!(loaded.events, loaded.seq, "no record twice or missing");
+    assert!(loaded.rows.len() >= dormant.rows.len());
+    no_error_rows(&loaded);
+
+    // a restart unloads it again: the follow reconnects from its cursor.
+    server.stop().await;
+    let mut server = Server::start(&scratch, false).await;
+    assert_eq!(server.loaded().await, 0);
+    let writer = server.client("writer");
+    let id3 = id.clone();
+    wait_for("the follow is live again", || {
+        slot.load().status == Status::Live
+    })
+    .await;
+    let again = slot.load();
+    assert_eq!((again.events, again.seq), (loaded.events, loaded.seq));
+    assert_eq!(
+        server.loaded().await,
+        0,
+        "the reconnected follow loads nothing"
+    );
+    // and it still sees what comes next, once.
+    blocking(move || retitle(&writer, &id3, "third")).await;
+    wait_for("the third record", || slot.load().seq == loaded_seq + 1).await;
+    let last = slot.load();
+    assert_eq!(last.events, last.seq);
+    no_error_rows(&last);
+    blocking(move || hub.shutdown()).await;
+    server.stop().await;
+}
+
+/// A relay between the viewer and the server's socket that can cut one
+/// event stream after a given number of bytes, and keeps the bytes of
+/// the streams it relays.
+struct Proxy {
+    path: PathBuf,
+    cut: Arc<Mutex<Option<usize>>>,
+    streams: Arc<Mutex<Vec<Vec<u8>>>>,
+    cuts: Arc<AtomicUsize>,
+}
+
+impl Proxy {
+    fn start(path: PathBuf, upstream: PathBuf) -> Self {
+        let listener = UnixListener::bind(&path).expect("proxy socket");
+        let cut = Arc::new(Mutex::new(None::<usize>));
+        let streams = Arc::new(Mutex::new(Vec::new()));
+        let cuts = Arc::new(AtomicUsize::new(0));
+        let shared = (Arc::clone(&cut), Arc::clone(&streams), Arc::clone(&cuts));
+        tokio::spawn(async move {
+            loop {
+                let Ok((client, _)) = listener.accept().await else {
+                    return;
+                };
+                let (upstream, (cut, streams, cuts)) = (upstream.clone(), shared.clone());
+                tokio::spawn(async move {
+                    let _ = relay(client, &upstream, cut, streams, cuts).await;
+                });
+            }
+        });
+        Self {
+            path,
+            cut,
+            streams,
+            cuts,
+        }
+    }
+}
+
+async fn relay(
+    mut client: UnixStream,
+    upstream: &Path,
+    cut: Arc<Mutex<Option<usize>>>,
+    streams: Arc<Mutex<Vec<Vec<u8>>>>,
+    cuts: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    let mut server = UnixStream::connect(upstream).await?;
+    // the first request tells whether this connection is an event stream.
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if client.read(&mut byte).await? == 0 {
+            return Ok(());
+        }
+        head.push(byte[0]);
+    }
+    let events = head.starts_with(b"GET ") && head.windows(8).any(|w| w == b"/events?");
+    server.write_all(&head).await?;
+    let limit = if events {
+        cut.lock().expect("cut").take()
+    } else {
+        None
+    };
+    let (mut cr, mut cw) = client.into_split();
+    let (mut sr, mut sw) = server.into_split();
+    let up = tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut cr, &mut sw).await;
+    });
+    let mut kept = Vec::new();
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        let n = sr.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        let mut chunk = &buffer[..n];
+        if let Some(limit) = limit {
+            let room = limit.saturating_sub(kept.len());
+            if room < chunk.len() {
+                chunk = &chunk[..room];
+            }
+        }
+        kept.extend_from_slice(chunk);
+        cw.write_all(chunk).await?;
+        if limit.is_some_and(|limit| kept.len() >= limit) {
+            cuts.fetch_add(1, Ordering::SeqCst);
+            break;
+        }
+    }
+    if events {
+        streams.lock().expect("streams").push(kept);
+    }
+    up.abort();
+    Ok(())
+}
+
+/// The data bytes of a chunked response, each with its offset in `raw`.
+fn chunked(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let start = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a head")
+        + 4;
+    let (mut data, mut at, mut offsets) = (Vec::new(), start, Vec::new());
+    while at < raw.len() {
+        let Some(line) = raw[at..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size = usize::from_str_radix(
+            std::str::from_utf8(&raw[at..at + line]).expect("a size"),
+            16,
+        )
+        .expect("a chunk size");
+        at += line + 2;
+        if size == 0 {
+            break;
+        }
+        let end = (at + size).min(raw.len());
+        for (i, byte) in raw[at..end].iter().enumerate() {
+            data.push(*byte);
+            offsets.push(at + i);
+        }
+        at = end + 2;
+    }
+    (data, offsets)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_cut_inside_a_line_resumes_from_the_cursor() {
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, false).await;
+    let work = server.work();
+    let id = {
+        let writer = server.client("writer");
+        blocking(move || {
+            let id = create(&writer, &work, 4);
+            for n in 0..8 {
+                retitle(&writer, &id, &format!("title {n} {}", "x".repeat(150)));
+            }
+            id
+        })
+        .await
+    };
+    let key = SessionKey::new(&machine(&server).await, &id);
+    let proxy = Proxy::start(scratch.path("proxy.sock"), server.socket.clone());
+    let config = config_for(Endpoint::Socket(proxy.path.clone()), "viewer");
+
+    // a whole replay through the relay: the bytes the server sends.
+    let mut whole = Follow::start(config.clone(), &key, 0, 16);
+    whole
+        .read_until("the whole replay", |s| lives(s) >= 1)
+        .await;
+    let expected = persisted(&whole.signals);
+    assert_each_record_once(&expected);
+    whole.stop().await;
+    let raw = loop {
+        if let Some(raw) = proxy
+            .streams
+            .lock()
+            .expect("streams")
+            .iter()
+            .find(|s| s.len() > 1000)
+            .cloned()
+        {
+            break raw;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let (data, offsets) = chunked(&raw);
+    // the middle of the fifth line of the stream.
+    let mut starts = vec![0usize];
+    starts.extend(
+        data.iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(i, _)| i + 1),
+    );
+    let inside = usize::midpoint(starts[4], starts[5]);
+    assert!(data[..inside].last() != Some(&b'\n'), "inside a line");
+    *proxy.cut.lock().expect("cut") = Some(offsets[inside]);
+
+    // the cut replay: a viewer that read up to a split line asks again
+    // from the last whole record, and every record arrives once.
+    let mut cut = Follow::start(config, &key, 0, 16);
+    cut.read_until("the replay after the cut", |s| {
+        lives(s) >= 1 && persisted(s).len() >= expected.len()
+    })
+    .await;
+    assert_eq!(proxy.cuts.load(Ordering::SeqCst), 1, "the stream was cut");
+    assert!(
+        count(&cut.signals, |s| matches!(s, Signal::Connected)) >= 2,
+        "it connected again"
+    );
+    assert_each_record_once(&persisted(&cut.signals));
+    let snap = snapshot_of(&key, cut.signals.clone());
+    assert_eq!(
+        (snap.seq, snap.events),
+        (expected.len() as u64, expected.len() as u64)
+    );
+    no_error_rows(&snap);
+    cut.stop().await;
+    server.stop().await;
+}
+
+/// The head of the event stream `id` as a raw HTTP request over TCP says.
+fn raw_head(address: &str, token: &str, id: &str, accept: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(address.trim_start_matches("http://"))
+        .expect("the scratch server");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    write!(
+        stream,
+        "GET /v1/sessions/{id}/events?after=0 HTTP/1.1\r\nHost: scratch\r\nAuthorization: Bearer {token}\r\nX-Ev-Client: probe\r\n{accept}Connection: close\r\n\r\n"
+    )
+    .expect("a request");
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).expect("a head") == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    String::from_utf8_lossy(&head).to_ascii_lowercase()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replay_is_the_same_with_gzip_and_without() {
+    let scratch = Scratch::new();
+    let mut server = Server::start(&scratch, true).await;
+    let (url, token) = server.tcp.clone().expect("a network listener");
+    let work = server.work();
+    let id = {
+        let writer = server.client("writer");
+        blocking(move || {
+            let id = create(&writer, &work, 5);
+            // a replay well over what the server bothers to compress.
+            for n in 0..12 {
+                describe(&writer, &id, &format!("note {n} {}", "y".repeat(600)));
+            }
+            id
+        })
+        .await
+    };
+    // the server answers a caller that takes gzip with gzip, and one that
+    // does not with the plain bytes.
+    let (address, token2, id2) = (url.clone(), token.clone(), id.clone());
+    let (gzipped, plain) = blocking(move || {
+        (
+            raw_head(&address, &token2, &id2, "Accept-Encoding: gzip\r\n"),
+            raw_head(&address, &token2, &id2, ""),
+        )
+    })
+    .await;
+    assert!(gzipped.contains("content-encoding: gzip"), "{gzipped}");
+    assert!(!plain.contains("content-encoding"), "{plain}");
+
+    // the same follow over each: the local socket asks for no gzip and
+    // the network listener gets it.
+    let key = SessionKey::new(&machine(&server).await, &id);
+    let mut results = Vec::new();
+    for endpoint in [
+        Endpoint::Socket(server.socket.clone()),
+        Endpoint::Remote {
+            url: url.clone(),
+            token: token.clone(),
+        },
+    ] {
+        let mut follow = Follow::start(config_for(endpoint, "viewer"), &key, 0, 16);
+        follow.read_until("the replay", |s| lives(s) >= 1).await;
+        let seqs = persisted(&follow.signals);
+        assert_each_record_once(&seqs);
+        let titles: Vec<String> = follow
+            .signals
+            .iter()
+            .filter_map(|signal| match signal {
+                Signal::Event(e) if e.persisted() => Some(serde_json::to_string(e).expect("json")),
+                _ => None,
+            })
+            .collect();
+        results.push(titles);
+        follow.stop().await;
+    }
+    assert_eq!(results[0], results[1], "the same records either way");
+    assert!(results[0].len() >= 13);
+    server.stop().await;
+}
