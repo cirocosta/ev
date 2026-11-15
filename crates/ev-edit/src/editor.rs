@@ -114,10 +114,19 @@ pub struct EditorStyle {
 }
 
 impl EditorStyle {
-    /// The default: the system monospace font at 13 points, 20 high, wrapping.
+    /// The default: IBM Plex Mono when the host registered it, else the
+    /// system monospace font, at 13 points, 20 high, wrapping.
     pub fn new(shaper: &dyn Shaper) -> Self {
+        // a shaper answers a family it lacks with the system UI font, which
+        // is how to tell that the host did not register Plex
+        let plex = shaper.font("IBM Plex Mono", 400, false);
+        let font = if plex == shaper.font("system-ui", 400, false) {
+            shaper.font("ui-monospace", 400, false)
+        } else {
+            plex
+        };
         Self {
-            font: shaper.font("ui-monospace", 400, false),
+            font,
             size: 13.0,
             line_height: 20.0,
             wrap: true,
@@ -1240,6 +1249,33 @@ mod tests {
     use super::*;
     use crate::buffer::Buffer;
     use crate::highlight::Language;
+
+    /// A shaper whose families are named by id: Plex Mono answers only when
+    /// the host "registered" it, as a CoreText shaper does.
+    struct Families {
+        plex: bool,
+    }
+
+    impl Shaper for Families {
+        fn font(&self, family: &str, _: u16, _: bool) -> FontId {
+            match family {
+                "ui-monospace" => FontId(2),
+                "IBM Plex Mono" if self.plex => FontId(7),
+                _ => FontId(1),
+            }
+        }
+        fn metrics(&self, _: FontId) -> ev_draw::text::FontMetrics {
+            ev_draw::text::FixedShaper.metrics(FontId(0))
+        }
+        fn shape(&self, _: &str, _: &[StyleRun], _: &mut Vec<ev_draw::text::ShapedGlyph>) {}
+        fn rasterize(&self, _: ev_draw::atlas::GlyphKey, _: &mut ev_draw::atlas::Bitmap) {}
+    }
+
+    #[test]
+    fn the_editor_uses_plex_mono_only_when_it_is_registered() {
+        assert_eq!(EditorStyle::new(&Families { plex: true }).font, FontId(7));
+        assert_eq!(EditorStyle::new(&Families { plex: false }).font, FontId(2));
+    }
 
     #[test]
     fn an_answer_for_lines_out_of_view_does_not_ask_for_a_frame() {
