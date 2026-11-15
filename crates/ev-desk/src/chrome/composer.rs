@@ -352,6 +352,8 @@ pub struct View<'a> {
     pub keys: &'a Keys,
     /// Where the session's goal stands, for `/goal`.
     pub stand: Option<Stand>,
+    /// The Plan line, when the session has Plan state.
+    pub plan: Option<crate::chrome::plan::View<'a>>,
 }
 
 impl Composer {
@@ -1212,6 +1214,8 @@ pub struct Outcome {
     pub redraw: bool,
     /// An image was pasted into the box.
     pub pasted: Option<ev_host::ClipboardImage>,
+    /// What the reader did to the Plan line.
+    pub plan: Option<crate::chrome::plan::Act>,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }
@@ -1325,6 +1329,9 @@ pub fn show(
                     );
                     out.resume = r.clicked();
                 });
+            }
+            if let Some(plan) = &view.plan {
+                out.plan = crate::chrome::plan::show(ui, plan, marks);
             }
             // notices: 8 in from the box, 4 above it
             let notice = Edges {

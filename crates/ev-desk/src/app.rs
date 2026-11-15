@@ -222,6 +222,8 @@ pub struct Desk {
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
+    /// The Plan line of each session that has plan state.
+    pub(crate) plans: std::collections::HashMap<SessionKey, crate::plan_ops::PlanCheck>,
     /// Where the Details tab's marks start and what clips them.
     /// Ranges of `marks` and the node each is clipped to.
     pub(crate) mark_clips: Vec<(usize, usize, Id)>,
@@ -492,6 +494,7 @@ impl Desk {
             mark_clips: Vec::with_capacity(4),
             details_saves: Vec::new(),
             goal_sent: Vec::new(),
+            plans: std::collections::HashMap::new(),
             files: rustc_hash::FxHashMap::default(),
             files_consumed: (0, 0),
             views: crate::views::Views::default(),

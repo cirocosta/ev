@@ -1,0 +1,345 @@
+//! What the Plan line does to the window: reading the draft, opening it,
+//! and implementing a ready plan (`docs/ev-view/planning.md`, "Draft and
+//! review" and "Implement the plan"). The old viewer's version is
+//! `144c5067:crates/ev-view/src/session/planning.rs`.
+//!
+//! The snapshot says whether Plan mode is on, the draft's path and the
+//! version the model presented; whether the saved file still matches is
+//! a read of the file, made on the data plane's runtime when the
+//! session's plan state changes and when the reader asks. An answer is
+//! tied to the generation that asked, so a late one is dropped. A
+//! session without plan state has no entry here and costs nothing.
+//!
+//! Implementing is one request that carries the exact version and text
+//! the reader reviewed. It is followed through `Requests::fate`: an
+//! acceptance ends it, a definite refusal ends it and says why, and what
+//! may have been accepted all the same (an uncertain failure, or an
+//! outcome dropped unread) keeps the same request for "Retry
+//! implementation", which the server recognizes by its input id.
+
+use std::sync::Arc;
+
+use ev_live::{Command as Cmd, Fate, PlanDraft, PlanState, RequestId, SessionKey, SessionSnap};
+use ev_protocol::PlanningState;
+
+use crate::app::Desk;
+use crate::chrome::plan::{Act, View};
+use crate::slash::{Command, Stand};
+use crate::wiring::Mail;
+
+/// What `/plan implement` says when work of the reader's is pending.
+const PENDING: &str = "Finish pending sends/saves and resolve local drafts, attachments, \
+                       review comments, or uncertain file saves before implementing. \
+                       Your work is kept.";
+/// What it says when the plan is not ready.
+const REVIEW: &str =
+    "Review the saved plan and have the model present it again before implementing.";
+
+/// The request that hands a plan over, kept for a retry.
+pub(crate) struct Attempt {
+    /// The request in flight; `None` once it ended without a verdict.
+    request: Option<RequestId>,
+    id: String,
+    version: String,
+    content: Arc<str>,
+}
+
+/// The state of one session's Plan line.
+pub(crate) struct PlanCheck {
+    /// The plan state the draft was read for: a new one is a new draft.
+    seen: Option<Arc<PlanningState>>,
+    draft: PlanDraft,
+    generation: u64,
+    reading: bool,
+    /// A read was asked for while one ran.
+    wanted: bool,
+    attempt: Option<Attempt>,
+}
+
+impl PlanCheck {
+    fn new() -> Self {
+        Self {
+            seen: None,
+            draft: PlanDraft::Unchecked,
+            generation: 0,
+            reading: false,
+            wanted: false,
+            attempt: None,
+        }
+    }
+}
+
+/// The line of a session, borrowed from its snapshot; `None` where the
+/// session shows none (no plan state, or Plan mode is off while a goal
+/// runs: `144c5067:crates/ev-view/src/session/planning.rs:263`).
+pub(crate) fn line<'a>(snap: &'a SessionSnap, check: Option<&'a PlanCheck>) -> Option<View<'a>> {
+    let plan = snap.facts.planning.as_deref()?;
+    if !plan.enabled
+        && snap
+            .facts
+            .goal
+            .as_ref()
+            .is_some_and(|goal| Stand::of(goal, snap.running) != Stand::Cleared)
+    {
+        return None;
+    }
+    let unchecked = PlanDraft::Unchecked;
+    let draft = check.map_or(&unchecked, |c| &c.draft);
+    let state = draft.state(plan, snap.facts.planning_busy.is_none());
+    let attempt = check.and_then(|c| c.attempt.as_ref());
+    Some(View {
+        label: match state {
+            PlanState::Ready => "Plan ready",
+            PlanState::Mode => "Plan mode",
+            PlanState::Plan => "Plan",
+        },
+        lit: state != PlanState::Plan,
+        path: matches!(draft, PlanDraft::Available(_)).then_some(plan.path.as_str()),
+        note: match draft {
+            PlanDraft::Unchecked => "Plan draft not checked",
+            PlanDraft::Checking => "Checking Plan draft\u{2026}",
+            PlanDraft::Missing => "Plan draft not created yet",
+            PlanDraft::Failed => "Plan draft check failed",
+            PlanDraft::Available(_) => "",
+        },
+        changed: draft.changed(plan),
+        implement: match attempt {
+            Some(a) if a.request.is_some() => Some("Implementing\u{2026}"),
+            Some(_) => Some("Retry implementation"),
+            None if state == PlanState::Ready => Some("Implement until verified"),
+            None => None,
+        },
+    })
+}
+
+impl Desk {
+    /// Keeps the active session's draft read for its plan state. Called
+    /// every frame the composer shows: a session without plan state
+    /// returns at once, and one whose state did not change compares a
+    /// pointer.
+    pub(crate) fn plan_sync(&mut self) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let Some(plan) = tab.data.snapshot().facts.planning.clone() else {
+            return;
+        };
+        let key = tab.key.clone();
+        let check = self.plans.entry(key.clone()).or_insert_with(PlanCheck::new);
+        if check
+            .seen
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &plan))
+        {
+            return;
+        }
+        check.seen = Some(plan);
+        check.generation += 1;
+        check.draft = PlanDraft::Unchecked;
+        self.plan_read(&key);
+    }
+
+    /// Reads the draft again (the refresh icon, or a plan state that
+    /// changed). One read runs at a time: a request meanwhile makes the
+    /// next one start when the answer comes.
+    pub(crate) fn plan_read(&mut self, key: &SessionKey) {
+        let Some(check) = self.plans.get_mut(key) else {
+            return;
+        };
+        let Some(path) = check.seen.as_ref().map(|plan| plan.path.clone()) else {
+            return;
+        };
+        if check.reading {
+            check.wanted = true;
+            return;
+        }
+        check.reading = true;
+        check.draft = PlanDraft::Checking;
+        let generation = check.generation;
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let reply = key.clone();
+        self.wiring.hub().read_file(key, &path, move |answer| {
+            let draft = PlanDraft::of(answer);
+            inbox.push(Mail::Plan(reply, generation, draft), &waker);
+        });
+        self.again = true;
+    }
+
+    /// The answer of a read: it counts only for the generation that
+    /// asked, and a read that was asked for meanwhile starts now.
+    pub(crate) fn plan_answer(&mut self, key: &SessionKey, generation: u64, draft: PlanDraft) {
+        let Some(check) = self.plans.get_mut(key) else {
+            return;
+        };
+        check.reading = false;
+        if check.generation == generation {
+            check.draft = draft;
+        }
+        self.again = true;
+        if std::mem::take(&mut check.wanted) || check.generation != generation {
+            self.plan_read(key);
+        }
+    }
+
+    /// What the reader did to the Plan line.
+    pub(crate) fn plan_act(&mut self, act: Act) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let key = tab.key.clone();
+        match act {
+            Act::Open => {
+                let path = tab
+                    .data
+                    .snapshot()
+                    .facts
+                    .planning
+                    .as_ref()
+                    .map(|plan| plan.path.clone());
+                if let Some(path) = path {
+                    self.open_file(&path, 0);
+                }
+            }
+            // as `/plan implement`: it asks before taking control
+            Act::Implement => self.run_slash(Command::Plan, Some("implement".to_owned())),
+            Act::Recheck => self.plan_read(&key),
+        }
+        self.again = true;
+    }
+
+    /// Implements the plan the Plan line shows as ready, or sends the
+    /// request that may have been accepted again.
+    pub(crate) fn implement_plan(&mut self) {
+        let unsaved = self.file_tabs().first_blocking().is_some();
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let hub = self.wiring.hub();
+        let key = tab.key.clone();
+        let snap = Arc::clone(tab.data.snapshot());
+        let composer = &mut tab.data.composer;
+        let check = self.plans.entry(key.clone()).or_insert_with(PlanCheck::new);
+        if check.attempt.as_ref().is_some_and(|a| a.request.is_some()) {
+            return;
+        }
+        let typed = composer.field.text().trim();
+        let own = matches!(typed, "" | "/plan implement" | "/plan implement goal");
+        if !own
+            || !composer.attach.is_empty()
+            || composer.sending()
+            || unsaved
+        {
+            composer.say(PENDING);
+            return;
+        }
+        let attempt = if let Some(attempt) = check.attempt.take() {
+            attempt
+        } else {
+            if let Some(why) = &snap.facts.planning_busy {
+                composer.say(&**why);
+                return;
+            }
+            let handoff = snap
+                .facts
+                .planning
+                .as_deref()
+                .filter(|plan| plan.enabled)
+                .map(|plan| check.draft.handoff(plan, true));
+            let Some(Ok((version, content))) = handoff else {
+                composer.say(REVIEW);
+                self.plan_read(&key);
+                return;
+            };
+            Attempt {
+                request: None,
+                id: ev_client::new_input_id(),
+                version,
+                content,
+            }
+        };
+        composer.claim_if_needed(hub, &key);
+        let request = hub.request(
+            &key,
+            Cmd::ImplementPlan {
+                id: attempt.id.clone(),
+                version: attempt.version.clone(),
+                content: Arc::clone(&attempt.content),
+            },
+        );
+        composer.dismiss();
+        check.attempt = Some(Attempt {
+            request: Some(request),
+            ..attempt
+        });
+        self.again = true;
+    }
+
+    /// Follows the implementations that were sent.
+    pub(crate) fn settle_plans(&mut self) {
+        if !self
+            .plans
+            .values()
+            .any(|c| c.attempt.as_ref().is_some_and(|a| a.request.is_some()))
+        {
+            return;
+        }
+        let hub = self.wiring.hub();
+        let requests = Arc::clone(&self.requests);
+        let mut reread = Vec::new();
+        for (key, check) in &mut self.plans {
+            let Some(request) = check.attempt.as_ref().and_then(|a| a.request) else {
+                continue;
+            };
+            let fate = requests.fate(key, request);
+            let say = match fate {
+                Fate::Waiting => continue,
+                Fate::Accepted => {
+                    check.attempt = None;
+                    None
+                }
+                // it may have been accepted: the same request goes again
+                Fate::Failed(error) if error.is_uncertain() => {
+                    Some(format!("Could not confirm the plan was accepted: {error}. Retry implementation sends the same request again."))
+                }
+                Fate::Failed(error) => {
+                    check.attempt = None;
+                    reread.push(key.clone());
+                    Some(format!("Could not implement the plan: {error}"))
+                }
+                Fate::Unknown => Some(
+                    "The result of implementing the plan is unknown. Retry implementation sends the same request again."
+                        .to_owned(),
+                ),
+            };
+            if let Some(attempt) = check.attempt.as_mut() {
+                attempt.request = None;
+            }
+            if fate != Fate::Unknown {
+                hub.acknowledge(key, request);
+            }
+            let Some(tab) = self.tabs.iter_mut().find(|tab| tab.key == *key) else {
+                continue;
+            };
+            match say {
+                Some(text) => tab.data.composer.say(text),
+                None => {
+                    // `/plan implement` was the text that asked
+                    if tab
+                        .data
+                        .composer
+                        .field
+                        .text()
+                        .trim()
+                        .starts_with("/plan implement")
+                    {
+                        tab.data.composer.clear_box();
+                    }
+                }
+            }
+        }
+        for key in reread {
+            self.plan_read(&key);
+        }
+        self.again = true;
+    }
+}

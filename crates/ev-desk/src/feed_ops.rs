@@ -200,6 +200,9 @@ impl Desk {
 
     /// Carries out what the composer reported in a frame.
     pub fn composer_outcome(&mut self, out: &Outcome) {
+        if let Some(act) = out.plan {
+            self.plan_act(act);
+        }
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };

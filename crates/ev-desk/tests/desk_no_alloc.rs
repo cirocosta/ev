@@ -330,6 +330,41 @@ fn pending_inputs() -> Rig {
     rig
 }
 
+/// Plan mode with a presented plan whose file the server holds at
+/// `version`: the Plan line, ready or changed.
+fn plan_line(version: &str) -> Rig {
+    let lines = [
+        r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"planning","planning":{"enabled":true}}"#,
+        r#"{"seq":12,"time":"2026-10-18T11:00:01Z","type":"input","input":{"id":"p1","text":"plan it","mode":"queue"}}"#,
+        r#"{"seq":13,"time":"2026-10-18T11:00:02Z","type":"turn.start","turn_start":{"id":"t3"}}"#,
+        r#"{"seq":14,"time":"2026-10-18T11:00:03Z","type":"message","message":{"role":"user","text":"plan it","input":"p1"}}"#,
+        r#"{"seq":15,"time":"2026-10-18T11:00:04Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"pp","name":"present_plan","arguments":{}}]}}"#,
+        r#"{"seq":16,"time":"2026-10-18T11:00:05Z","type":"message","message":{"role":"tool","tool_call_id":"pp","facts":{"proposal":{"version":"v1"}}}}"#,
+        r#"{"seq":17,"time":"2026-10-18T11:00:06Z","type":"turn.end","turn_end":{"id":"t3","status":"done"}}"#,
+    ];
+    let journal = format!("{}\n{}", calm_session(), lines.join("\n"));
+    let (rig, bus) = Rig::with_bus_at(&journal, NOW_MS);
+    let mut rig = warmed(rig);
+    rig.settle("the draft is asked for", |_| !bus.file_calls().is_empty());
+    bus.answer_read(0, Ok(("# Plan\nDo it.", version)));
+    rig.settle("the line shows", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().facts.planning_busy.is_none())
+    });
+    let label = if version == "v1" {
+        "Implement until verified"
+    } else {
+        "Plan changed; review and present it again"
+    };
+    let started = std::time::Instant::now();
+    while rig.center_of(label).is_none() {
+        rig.pump();
+        assert!(started.elapsed().as_secs() < 20, "never showed {label}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig
+}
+
 fn details_open() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.desk().show_details();
@@ -615,6 +650,8 @@ states! {
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    a_ready_plan_line_allocates_nothing => plan_line("v1");
+    a_changed_plan_line_allocates_nothing => plan_line("v2");
     the_prompt_page_allocates_nothing => prompt_page();
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");

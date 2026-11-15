@@ -24,6 +24,7 @@ enum Then {
     Nothing,
     Run(Action),
     ShowFiles,
+    ImplementPlan,
 }
 
 /// The goal change a `/goal` choice means.
@@ -175,8 +176,12 @@ impl Desk {
                     let id = hub.request(&key, Cmd::Goal(goal_change(&value)));
                     composer.slash_request(id, "change the goal");
                 }
-                // `/plan implement` is the Plan line's "Implement until
-                // verified": built with the line
+                // the Plan line's "Implement until verified"
+                (Command::Plan, Some(value))
+                    if matches!(value.trim(), "implement" | "implement goal") =>
+                {
+                    then = Then::ImplementPlan;
+                }
                 (Command::Plan, value) => match value.as_deref().map(str::trim) {
                     None | Some("" | "on") => {
                         change_planning(composer, hub, &key, busy.as_deref(), true);
@@ -206,6 +211,7 @@ impl Desk {
             Then::Nothing => {}
             Then::Run(action) => self.run(action),
             Then::ShowFiles => self.open_files_panel(),
+            Then::ImplementPlan => self.implement_plan(),
         }
     }
 }

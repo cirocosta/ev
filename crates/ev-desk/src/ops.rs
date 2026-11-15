@@ -693,6 +693,7 @@ impl Desk {
                 Mail::Journal(answer) => self.journal_answer(answer),
                 Mail::Remembered(key, answer) => self.remembered(&key, answer),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
+                Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;

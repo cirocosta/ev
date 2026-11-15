@@ -64,6 +64,10 @@ pub mod slots {
     pub const MODEL: u8 = 38;
     /// The activity bar's tool stretches.
     pub const TOOL: u8 = 39;
+    /// Plan mode's violet (`144c5067:crates/ev-view-ui/src/theme.rs:226`).
+    pub const PLANNING: u8 = 56;
+    /// A goal's teal (`144c5067:crates/ev-view-ui/src/theme.rs:231`).
+    pub const GOAL: u8 = 57;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -218,10 +222,23 @@ fn more(dark: bool) -> [(u8, u32); 17] {
     }
 }
 
+/// The slots of the modes: planning and goal.
+fn modes(dark: bool) -> [(u8, u32); 2] {
+    if dark {
+        [(slots::PLANNING, 0xb39d_dbff), (slots::GOAL, 0x5ed6_c0ff)]
+    } else {
+        [(slots::PLANNING, 0x7050_a0ff), (slots::GOAL, 0x0f76_6eff)]
+    }
+}
+
 /// The palette of light or dark: the toolkit's slots and the window's.
 pub fn palette(dark: bool) -> Palette {
     let mut palette = Palette::default();
-    for (slot, rgba) in colors(dark).into_iter().chain(more(dark)) {
+    for (slot, rgba) in colors(dark)
+        .into_iter()
+        .chain(more(dark))
+        .chain(modes(dark))
+    {
         palette.set(PaletteIndex(slot), Rgba::hex(rgba));
     }
     palette.set(PaletteIndex(slots::PLACEHOLDER), Rgba::hex(0x8088_8f40));

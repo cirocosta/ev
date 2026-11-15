@@ -137,6 +137,9 @@ pub enum Mail {
     Draft(u64, u64, crate::document::Answer),
     /// A read or write of the Settings page finished.
     Settings(crate::settings::Answer),
+    /// What a read of a session's plan draft found: the session, the
+    /// generation that asked, and the draft.
+    Plan(SessionKey, u64, ev_live::PlanDraft),
 }
 
 /// Mail for the UI thread, from any thread.

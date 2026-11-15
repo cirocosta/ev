@@ -597,6 +597,11 @@ impl Desk {
             }
             return;
         }
+        self.plan_sync();
+        self.settle_plans();
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
         let snap = std::sync::Arc::clone(tab.data.snapshot());
         tab.data
             .composer
@@ -627,6 +632,7 @@ impl Desk {
                 .goal
                 .as_ref()
                 .map(|goal| crate::slash::Stand::of(goal, snap.running)),
+            plan: crate::plan_ops::line(&snap, self.plans.get(&tab.key)),
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
