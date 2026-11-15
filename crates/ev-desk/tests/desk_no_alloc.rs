@@ -382,6 +382,53 @@ fn file_tab_open() -> Rig {
     rig
 }
 
+/// The draft editor open (Ctrl-G) on a draft of 40 lines, loaded, idle,
+/// with the keyboard in it.
+fn draft_editor_open() -> Rig {
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .set_text(&"a line of the draft, long enough to matter\n".repeat(40));
+    rig.cmd('l', ev_host::code::L);
+    rig.key(
+        ev_host::Key::char('g'),
+        ev_host::Modifiers::CTRL,
+        ev_host::code::G,
+    );
+    rig.settle("the draft is loaded", |desk| {
+        desk.keyboard_in_draft()
+            && desk
+                .feed()
+                .and_then(|f| f.composer.draft.as_ref())
+                .is_some_and(|d| *d.host.phase() == ev_desk::document::Phase::Ready)
+    });
+    rig.pump();
+    rig
+}
+
+/// The draft editor opened and closed again: a closed one costs nothing.
+fn draft_editor_closed() -> Rig {
+    let mut rig = draft_editor_open();
+    for c in ":q".chars() {
+        let event = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char(c))
+            .with_text(&c.to_string());
+        rig.send(Event::Key(event));
+        rig.pump();
+    }
+    rig.enter(false);
+    assert!(
+        rig.desk()
+            .feed()
+            .is_some_and(|f| f.composer.draft.is_none()),
+        "the editor closed"
+    );
+    rig.pump();
+    rig
+}
+
 fn prompt_page() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     click_prompt(&mut rig);
@@ -498,6 +545,8 @@ states! {
     the_details_tab_with_sections_open_allocates_nothing => details_open();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
+    an_open_idle_draft_editor_allocates_nothing => draft_editor_open();
+    a_closed_draft_editor_allocates_nothing => draft_editor_closed();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     the_prompt_page_allocates_nothing => prompt_page();
