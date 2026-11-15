@@ -192,7 +192,10 @@ fn deleting_asks_first_and_only_a_confirmation_deletes() {
     });
     rig.pump();
     rig.click_label("Delete permanently");
-    rig.settle("the deletion", |desk| desk.archive_records() == Some(2));
+    // the report arrives by its own path: settle on what it sets
+    rig.settle("the report", |desk| desk.archive_banner().is_some());
+    // the listing without the record comes by its own path
+    rig.settle("the listing", |desk| desk.archive_records() == Some(2));
     assert_eq!(world.calls(), ["delete newer"]);
     rig.pump();
     assert_eq!(
@@ -217,7 +220,8 @@ fn select_all_checks_every_shown_record_and_the_dialog_counts_them() {
     assert!(rig.rect_of("Delete 2 sessions?").is_some());
     assert_eq!(world.calls(), Vec::<String>::new());
     rig.click_label("Delete permanently");
-    rig.settle("the deletion", |desk| desk.archive_records() == Some(1));
+    rig.settle("the report", |desk| desk.archive_banner().is_some());
+    rig.settle("the listing", |desk| desk.archive_records() == Some(1));
     let mut calls = world.calls();
     calls.sort();
     assert_eq!(
@@ -401,7 +405,7 @@ fn the_dialog_warns_when_a_session_to_delete_has_an_unsent_message() {
             .is_some()
     );
     rig.click_label("Delete permanently");
-    rig.settle("the deletion", |desk| desk.archive_records() == Some(2));
+    rig.settle("the report", |desk| desk.archive_banner().is_some());
     assert_eq!(world.calls(), ["delete newer"]);
     assert!(
         rig.desk().tabs().is_empty(),
