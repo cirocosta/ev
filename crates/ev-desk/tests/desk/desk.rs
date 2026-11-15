@@ -168,11 +168,24 @@ fn the_approve_button_sends_a_decide_request_and_the_approval_goes() {
         desk.feed().is_some_and(|f| f.snapshot().approval.is_some())
     });
     rig.pump();
+    let asked = rig
+        .desk()
+        .feed()
+        .and_then(|f| f.snapshot().approval.as_ref().map(|a| a.call_id.clone()))
+        .expect("the approval that waits");
     let _deny = rig.decide_point(false);
     rig.decide(true);
-    // the journal writes the decision, and the approval leaves the snapshot
+    // the journal writes the decision, and that approval leaves the
+    // snapshot. Every tool round asks again, so the next one can already
+    // wait when a frame looks: the barrier is that this call is gone, not
+    // that nothing waits.
     rig.settle("the approval was decided", |desk| {
-        desk.feed().is_some_and(|f| f.snapshot().approval.is_none())
+        desk.feed().is_some_and(|f| {
+            f.snapshot()
+                .approval
+                .as_ref()
+                .is_none_or(|a| a.call_id != asked)
+        })
     });
     assert!(rig.desk().requests().sessions().len() <= 1);
 }
