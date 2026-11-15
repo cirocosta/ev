@@ -52,6 +52,9 @@ impl Deriver<'_> {
                 &mut all,
             ));
         }
+        for i in 0..turn.items.len() {
+            self.note_report(at, i);
+        }
         let mut current: Option<u32> = None;
         for (i, built) in builts.iter().enumerate() {
             let mut group = NONE;
@@ -216,7 +219,7 @@ impl Deriver<'_> {
 
     /// Whether the question item `at` ends the run of its `ask` call,
     /// which changes how the call takes part.
-    fn question_changes(st: &TurnRows, turn: &Turn, at: usize) -> bool {
+    fn question_changes(cx: &Cx<'_>, st: &TurnRows, turn: &Turn, at: usize) -> bool {
         let Item::Question { question, .. } = &turn.items[at] else {
             return false;
         };
@@ -224,7 +227,7 @@ impl Deriver<'_> {
             .rev()
             .take(64)
             .find(|&j| matches!(&turn.items[j], Item::Tool(t) if t.call.id == question.call_id))
-            .is_some_and(|j| items::classify(turn, j) != st.items[j].class)
+            .is_some_and(|j| items::classify(cx, j) != st.items[j].class)
     }
 
     /// Whether the new item `at` is a later `plan` call: the plan row
@@ -254,9 +257,10 @@ impl Deriver<'_> {
             cwd: &transcript.state.session.cwd,
         };
         for i in range {
-            if Self::question_changes(st, turn, i) || Self::plan_changes(turn, i) {
+            if Self::question_changes(&cx, st, turn, i) || Self::plan_changes(turn, i) {
                 return true;
             }
+            self.note_report(entry, i);
             let mut cursor = st.call;
             let mut scratch = std::mem::take(&mut self.index.pieces);
             scratch.clear();

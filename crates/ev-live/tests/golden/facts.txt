@@ -11,8 +11,9 @@ v [turn] Turn 1  done  21:41:58  "Create hello.txt with two lines (hello, world)
         [out 1+2 preview] 1: hello ...
     > [tool] Searched hello in .  0.0s  1 lines
         [out 1+1 preview] hello.txt:1: hello
-    > [tool] Ran wc -l hello.txt  0.0s  1 lines
-        [out 1+1 preview]        2 hello.txt
+    > [tool] Ran wc -l hello.txt  0.0s  1 lines  [Completed]
+        [cmd 1+1 preview] wc -l hello.txt
+        [term 1+1 preview]        2 hello.txt
     [ans p] Created and edited `hello.txt`, then read it back:
     [ans code text:1] hello\nthere
     [ans p] Grep found `hello.txt:1: hello`. `wc -l hello.txt` confirmed 2 lines.

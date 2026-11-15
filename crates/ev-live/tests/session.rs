@@ -298,7 +298,7 @@ async fn a_reset_keeps_showing_the_rows_until_the_replay_arrives() {
     until("the replay again", || h.slot.load().status == Status::Live).await;
     let snap = h.slot.load();
     assert_eq!((snap.seq, snap.events), (10, 10));
-    assert_eq!(snap.rows.len(), 12, "the shell fixture's rows");
+    assert_eq!(snap.rows.len(), 13, "the shell fixture's rows");
     assert!(!snap.closed, "the new replay did not close it");
     h.stop().await;
 }

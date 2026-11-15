@@ -1,7 +1,8 @@
 v [turn] Turn 1  done  10:00:00  "first"
     [user p] first
-  > [tool] Ran make test  26s  1 lines
-      [out 1+1 preview] ok
+  > [tool] Ran make test  26s  4 lines  [Completed]
+      [cmd 1+1 preview] make test
+      [term 1+4 preview]  ...
     [approval] shell: runs make test  approved
     [ans p] Tests pass.
     [end] done  Worked for 32s  100 in / 10 out

@@ -262,6 +262,9 @@ fn body(body: &RowBody, out: &mut String) {
             if let Some((total, failed)) = t.tests {
                 let _ = write!(out, "  {}", super::tools::count_tests(total, failed));
             }
+            if let Some(process) = t.process {
+                let _ = write!(out, "  [{}]", process.label());
+            }
             match t.state {
                 ToolState::Running => out.push_str("  (running)"),
                 ToolState::Background => out.push_str("  (background)"),
@@ -280,11 +283,12 @@ fn body(body: &RowBody, out: &mut String) {
             OutputKind::Truncated => {
                 let _ = write!(out, "[out] {} characters remain", o.remaining);
             }
+            OutputKind::Omitted => out.push_str("[out] earlier output omitted"),
             kind => {
-                let tag = if kind == OutputKind::Command {
-                    "cmd"
-                } else {
-                    "out"
+                let tag = match kind {
+                    OutputKind::Command => "cmd",
+                    OutputKind::Terminal => "term",
+                    _ => "out",
                 };
                 let _ = write!(out, "[{tag} {}+{}", o.first_line, o.lines);
                 if o.preview {
@@ -292,6 +296,9 @@ fn body(body: &RowBody, out: &mut String) {
                 }
                 if o.more {
                     out.push_str(" more");
+                }
+                if o.remaining > 0 {
+                    let _ = write!(out, " {} bytes hidden", o.remaining);
                 }
                 let _ = write!(out, "] {}", first_line(o.text()));
             }
@@ -452,6 +459,12 @@ fn body(body: &RowBody, out: &mut String) {
                 let _ = write!(out, "@{}", c.machine);
             }
             let _ = write!(out, "  {}  {}", c.status, c.task);
+        }
+        RowBody::Originals(o) => {
+            let _ = write!(out, "[originals] {} observations", o.count);
+            if o.hidden > 0 {
+                let _ = write!(out, " ({} oldest not shown)", o.hidden);
+            }
         }
         RowBody::Attachments(a) => {
             out.push_str("[attachments]");

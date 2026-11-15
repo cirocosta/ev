@@ -1,15 +1,17 @@
 v [turn] Turn 1  done  22:58:35  "run the tests"
     [user p] run the tests
   v [group] 2 commands  3 tests, 1 failed  2 calls failed  2.3s
-    > [tool] Ran ls -a; cat package.json  0.0s  6 lines  (failed: exit 1)
-        [out 1+6 preview] . ...
-    v [tool] Ran go test -v ./...  0.6s  10 lines  3 tests, 1 failed  (failed: exit 1)
+    > [tool] Ran ls -a; cat package.json  0.0s  6 lines  [Failed · exit 1]  (failed: exit 1)
+        [cmd 1+1 preview] ls -a; cat package.json
+        [term 1+6 preview] . ...
+    v [tool] Ran go test -v ./...  0.6s  10 lines  3 tests, 1 failed  [Failed · exit 1]  (failed: exit 1)
       v [tests] Ran 3 tests, 1 failed  (go)
         v [test-file] example.com/calc  3 tests, 1 failed
             [test] pass TestAdd
             [test] pass TestSub
             [test] fail TestMul  calc_test.go:19  Mul(2, 3) = 5, want 6
-        [out 1+10 preview] === RUN   TestAdd ...
+        [cmd 1+1 preview] go test -v ./...
+        [term 1+10 preview] === RUN   TestAdd ...
     [ans p] Ran `go test -v ./...`.
     [ans li0 -] **PASS:** `TestAdd`
     [ans li0 -] **PASS:** `TestSub`

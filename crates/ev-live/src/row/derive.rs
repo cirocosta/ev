@@ -141,9 +141,46 @@ pub(super) struct Deriver<'a> {
     pub(super) transcript: &'a Transcript,
     pub(super) rows: &'a mut Tree<Row>,
     pub(super) index: &'a mut EntryIndex,
+    /// The calls that started processes this pass derived a report of:
+    /// the report changed the surface on the call, which may be in a
+    /// turn long past.
+    origins: Vec<(usize, usize)>,
 }
 
 impl Deriver<'_> {
+    /// Notes that item `item` of turn `entry` may report on a process
+    /// that another call started. Looking is two lookups, and only a
+    /// `shell` call can be a report.
+    pub(super) fn note_report(&mut self, entry: usize, item: usize) {
+        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
+            return;
+        };
+        if !matches!(turn.items.get(item), Some(Item::Tool(t)) if t.call.name == "shell") {
+            return;
+        }
+        if let Some(process) = self.transcript.shells.process((entry, item))
+            && process.origin != (entry, item)
+        {
+            self.origins.push(process.origin);
+        }
+    }
+
+    /// Derives the calls that started the processes the new reports
+    /// belong to, once each: their surface now shows the reports. A
+    /// call whose rows do not change keeps them, and a report is never
+    /// the reason to derive its turn again.
+    fn refresh_origins(&mut self) {
+        let mut origins = std::mem::take(&mut self.origins);
+        origins.sort_unstable();
+        origins.dedup();
+        for (entry, item) in origins {
+            self.rebuild_item(entry, item);
+        }
+        // reports met while deriving the origins are of the same
+        // processes: nothing more to do for them.
+        self.origins.clear();
+    }
+
     pub(super) fn detach(&mut self) {
         if self.index.attached {
             let end = self.index.rows_end();
@@ -335,6 +372,7 @@ impl Deriver<'_> {
                 Some(item) => {
                     self.sync_items(touch.entry);
                     self.rebuild_item(touch.entry, item);
+                    self.note_report(touch.entry, item);
                     // a plan call updates the plan row at the turn's first
                     // plan call, which also takes the row when this call
                     // is the one that records the plan.
@@ -431,10 +469,12 @@ pub(crate) fn derive(
         transcript,
         rows,
         index,
+        origins: Vec::new(),
     };
     deriver.truncate_entries();
     deriver.apply_pending();
     deriver.extend();
+    deriver.refresh_origins();
     deriver.finish_stream(streamed, stream_dirty);
     #[cfg(debug_assertions)]
     if rows.len() <= UNIQUE_CHECK {

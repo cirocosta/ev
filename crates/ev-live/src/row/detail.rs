@@ -16,6 +16,7 @@ use super::model::{
     AttachmentRef, AttachmentsRow, CaseStatus, DiffChunk, DiffKind, DiffLine, Fold, OutputChunk,
     OutputKind, RowBody, TestCaseRow, TestFileRow, TestsHead,
 };
+use super::process::{self, Surface};
 use super::tools::{count_tests, plural};
 
 /// The most bytes of a result's text that rows carry.
@@ -33,6 +34,11 @@ const TRUNCATED: u64 = 3 << 32;
 const DIFF: u64 = 4 << 32;
 const TESTS: u64 = 5 << 32;
 const ATTACHMENTS: u64 = 8 << 40;
+/// A process surface's kept output, and its note of omitted output.
+const TERMINAL: u64 = 9 << 40;
+const OMITTED: u64 = 1 << 30;
+/// The originals of a process: one key space for each observation.
+pub const ORIGINALS: u64 = 10 << 40;
 /// Attachments to a row.
 const PER_ROW: usize = 40;
 
@@ -84,6 +90,24 @@ fn nth_newline(bytes: &[u8], from: usize, mut n: usize) -> Option<usize> {
 /// count of characters left out past the cap. Returns the number of lines
 /// the rows carry.
 pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> u64 {
+    let base = if kind == OutputKind::Command {
+        COMMAND
+    } else {
+        OUTPUT
+    };
+    output_at(kind, text, depth, (base, TRUNCATED), out)
+}
+
+/// [`output`] with the key spaces of its rows: where the chunks count
+/// from, and the key of the row that says what remains. Two outputs of
+/// one item (the originals of a process) need their own.
+pub fn output_at(
+    kind: OutputKind,
+    text: &str,
+    depth: u8,
+    (base, truncated): (u64, u64),
+    out: &mut Vec<Piece>,
+) -> u64 {
     let text = text.strip_suffix('\n').unwrap_or(text);
     if text.is_empty() {
         return 0;
@@ -93,11 +117,6 @@ pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> 
         cut -= 1;
     }
     let source: Arc<str> = text[..cut].into();
-    let base = if kind == OutputKind::Command {
-        COMMAND
-    } else {
-        OUTPUT
-    };
     let mut from = 0usize;
     let mut line = 1u32;
     let mut index = 0u64;
@@ -142,7 +161,7 @@ pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> 
     if cut < text.len() {
         let remaining = text[cut..].chars().count() as u64;
         out.push(text_piece(
-            TRUNCATED,
+            truncated,
             depth,
             RowBody::Output(OutputChunk {
                 kind: OutputKind::Truncated,
@@ -157,6 +176,93 @@ pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> 
         ));
     }
     lines
+}
+
+/// The rows of a process surface: a note when earlier output is left
+/// out, then the kept output as a preview chunk (12 lines or 1,600 bytes)
+/// and the rest in chunks of at most 40 lines. Returns the lines of the
+/// kept output.
+pub fn terminal(surface: &Surface, depth: u8, out: &mut Vec<Piece>) -> u64 {
+    if surface.omitted {
+        out.push(text_piece(
+            TERMINAL + OMITTED,
+            depth,
+            RowBody::Output(OutputChunk {
+                kind: OutputKind::Omitted,
+                source: Arc::from(""),
+                range: 0..0,
+                first_line: 0,
+                lines: 0,
+                preview: false,
+                more: false,
+                remaining: 0,
+            }),
+        ));
+    }
+    let raw = surface.tail.as_str();
+    let body = raw.strip_suffix('\n').unwrap_or(raw);
+    if body.is_empty() {
+        return 0;
+    }
+    let source: Arc<str> = body.into();
+    let bytes = source.as_bytes();
+    let end = process::preview_end(raw).min(body.len());
+    let first = count_newlines(&bytes[..end]) + 1;
+    // the rest starts after the newline that ended the preview, or in
+    // the middle of the line a long one was cut in.
+    let mut from = end;
+    let mut line = first;
+    if bytes.get(from) == Some(&b'\n') {
+        from += 1;
+        line += 1;
+    }
+    let hidden = if from >= body.len() {
+        0
+    } else {
+        raw.len() - process::preview_end(raw)
+    };
+    out.push(text_piece(
+        TERMINAL,
+        depth,
+        RowBody::Output(OutputChunk {
+            kind: OutputKind::Terminal,
+            source: Arc::clone(&source),
+            range: 0..end as u32,
+            first_line: 1,
+            lines: first as u32,
+            preview: true,
+            more: false,
+            remaining: hidden as u64,
+        }),
+    ));
+    let mut index = 1u64;
+    while from < body.len() {
+        let (stop, last, lines) = match nth_newline(bytes, from, CHUNK_LINES) {
+            Some(at) => (at, false, CHUNK_LINES),
+            None => (body.len(), true, count_newlines(&bytes[from..]) + 1),
+        };
+        out.push(text_piece(
+            TERMINAL + index,
+            depth,
+            RowBody::Output(OutputChunk {
+                kind: OutputKind::Terminal,
+                source: Arc::clone(&source),
+                range: from as u32..stop as u32,
+                first_line: line as u32,
+                lines: lines as u32,
+                preview: false,
+                more: true,
+                remaining: 0,
+            }),
+        ));
+        line += lines;
+        index += 1;
+        if last {
+            break;
+        }
+        from = stop + 1;
+    }
+    count_newlines(bytes) as u64 + 1
 }
 
 /// The attachments of a message or a result as rows of at most 40 each.
