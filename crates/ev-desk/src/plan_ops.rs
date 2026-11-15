@@ -280,6 +280,10 @@ impl Desk {
         if !own
             || !composer.attach.is_empty()
             || composer.sending()
+            || composer
+                .draft
+                .as_ref()
+                .is_some_and(crate::draft_editor::Draft::blocks)
             || unsaved
         {
             composer.say(PENDING);
