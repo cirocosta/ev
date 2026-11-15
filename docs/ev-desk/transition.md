@@ -36,14 +36,13 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 747 rows: 250 implemented, 80 with data but no screen,
-46 in progress and 371 missing. One row is done by the matrix's own
+The matrix has 747 rows: 280 implemented, 79 with data but no screen,
+55 in progress and 333 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
-| Terminal tab | Not built. The data plane and a grid widget exist; no tab |
 | Changes tab, file preview | Not built. `ev-edit` has a source preview; the application does not use it |
 | File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Not built: Cmd-E, `/files`, Edit in Changes, a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
@@ -60,7 +59,8 @@ sessions, search and filters; tabs; the feed with every row kind, folds,
 search, approvals and questions; the composer with send, steer, queue,
 stop, control takeover, drafts, slash commands, and model and effort
 pickers; the command palette and shortcuts; the Details and Files tabs;
-the notification inbox; starting a session; the second-launch handoff.
+terminal tabs that survive a restart; the notification
+inbox; starting a session; the second-launch handoff.
 
 A key or command whose feature is missing says `<Name> is not built
 yet` in the status bar. It does not fail silently.
@@ -146,12 +146,11 @@ diagnostic run.
 Work continues in small changes, in this order of use:
 
 1. Composer inputs: mentions, the full composer on Home (attachments are in).
-2. The terminal tab.
-3. The Changes tab, file preview and the editor.
-4. Settings pages.
-5. Columns and panes, and the remaining sidebar and launch rows.
-6. Plan mode, goals in the feed, forks.
-7. Canvas, dictation, voice.
+2. The Changes tab, file preview and the editor.
+3. Settings pages.
+4. Columns and panes, and the remaining sidebar and launch rows.
+5. Plan mode, goals in the feed, forks.
+6. Canvas, dictation, voice.
 8. Frame tails: the large-session open, allocations in data frames,
    the hub case over budget, a recorded baseline, then pacing.
 
