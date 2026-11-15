@@ -36,6 +36,9 @@ pub const CASES: &[Case] = &[
     Case::new("draw.atlas.hit_mt", 400, atlas_hit_mt),
     Case::new("draw.text.cache_hit", 1, text_cache_hit).zero_alloc(),
     Case::new("draw.arena.churn", 5, arena_churn),
+    Case::new("draw.image.sweep.1k", 50, sweep_1k).zero_alloc(),
+    Case::new("draw.image.sweep.10k", 50, sweep_10k).zero_alloc(),
+    Case::new("draw.image.sweep.100k", 50, sweep_100k).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady).zero_alloc(),
     #[cfg(target_os = "macos")]
@@ -637,4 +640,70 @@ mod coretext {
         run.note("lines", lines.lines.len() as f64);
         run.note("glyphs", layout.glyphs().len() as f64);
     }
+}
+
+/// `advance_frame` over budget: a visible set that alone exceeds both
+/// budgets (so nothing is reclaimable), and `offscreen` registered keys
+/// that hold no bytes. The sample is one `advance_frame`, the call that
+/// holds the table's write lock while it sweeps; the visible images are
+/// touched between samples, as a renderer's resolves would.
+fn sweep(run: &mut Run, offscreen: u64) {
+    use crate::image::{Budgets, ImageKey, ImageStore, LoadCtx, Pixels};
+    const VISIBLE: u64 = 32;
+    let store = ImageStore::with_budgets(Budgets {
+        decoded: 64 << 10,
+        textures: 64 << 10,
+    });
+    let loader = |_: &LoadCtx<'_>| Pixels::from_straight(64, 64, vec![9; 64 * 64 * 4]);
+    // the clock must run before the loads, or nothing is protected
+    store.advance_frame();
+    let visible: Vec<ImageKey> = (0..VISIBLE)
+        .map(|n| ImageKey::of(format!("visible:{n}").as_bytes()))
+        .collect();
+    for key in &visible {
+        store.request(*key, loader);
+    }
+    assert!(store.wait_idle(std::time::Duration::from_secs(30)), "loads");
+    for n in 0..offscreen {
+        store.register(ImageKey::of(format!("off:{n}").as_bytes()), None, |_| {
+            Err("never loaded".into())
+        });
+    }
+    let touch = |store: &ImageStore| {
+        for key in &visible {
+            std::hint::black_box(store.resolve(*key));
+        }
+    };
+    // warm the sweep's buffers outside the samples
+    for _ in 0..3 {
+        store.advance_frame();
+        touch(&store);
+    }
+    for _ in 0..300 {
+        run.sample(|| store.advance_frame());
+        touch(&store);
+    }
+    let stats = store.stats();
+    assert_eq!(
+        stats.ready as u64, VISIBLE,
+        "the visible set stays resident"
+    );
+    assert!(
+        stats.texture_bytes > store.budgets().textures,
+        "over budget"
+    );
+    assert_eq!(stats.entries as u64, VISIBLE + offscreen);
+    run.note("registered", offscreen as f64);
+}
+
+fn sweep_1k(run: &mut Run) {
+    sweep(run, 1_000);
+}
+
+fn sweep_10k(run: &mut Run) {
+    sweep(run, 10_000);
+}
+
+fn sweep_100k(run: &mut Run) {
+    sweep(run, 100_000);
 }
