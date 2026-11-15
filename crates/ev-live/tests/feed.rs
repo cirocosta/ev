@@ -1280,3 +1280,36 @@ fn ids_are_stable_and_unique_across_every_journal() {
         assert!(!seen.is_empty(), "{name}");
     }
 }
+
+#[test]
+fn a_plan_call_with_no_recorded_plan_is_no_row_and_ends_no_run() {
+    let mut feed = Feed::new();
+    feed.shell("c1", "x");
+    feed.call("p1", "plan", json!({"title": "T"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "p1", "text": "ok"}),
+    );
+    feed.shell("c2", "y");
+    let snap = feed.snap();
+    // the plan call neither shows nor splits the two commands.
+    assert_eq!(shape(&snap), "T0 U1 R1 X2 o3 X2 o3", "{}", dump_of(&snap));
+    assert_eq!(group(&snap, 2).calls, 2);
+
+    // the recorded plan shows at the turn's first plan call, in place.
+    let plan =
+        json!({"plan": {"title": "T", "goal": "G", "steps": [{"text": "a", "status": "pending"}]}});
+    feed.call("p2", "plan", json!({"title": "T"}));
+    feed.push(
+        "message",
+        json!({"role": "tool", "tool_call_id": "p2", "text": "ok", "facts": plan}),
+    );
+    let snap = feed.snap();
+    // the row sits where the first plan call was, and ends the run there.
+    assert_eq!(shape(&snap), "T0 U1 X1 o2 L1 X1 o2", "{}", dump_of(&snap));
+    assert_eq!(rows(&snap)[4].fold, Fold::Open, "open while the turn runs");
+    feed.push("turn.end", json!({"id": "t1", "status": "done"}));
+    let ended = feed.snap();
+    assert_eq!(rows(&ended)[4].id, rows(&snap)[4].id);
+    assert_eq!(rows(&ended)[4].fold, Fold::Closed, "folds with the turn");
+}
