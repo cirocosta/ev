@@ -19,6 +19,7 @@ pub mod prompt;
 pub mod search;
 pub mod sections;
 pub mod side;
+pub mod start;
 pub mod statusbar;
 pub mod titlebar;
 pub mod toolbar;

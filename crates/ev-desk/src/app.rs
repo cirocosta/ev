@@ -226,6 +226,8 @@ pub struct Desk {
     /// The viewer-wide Compact setting.
     pub(crate) compact: Compact,
     pub(crate) settings_open: bool,
+    /// The page that starts a session, when one covers the conversation.
+    pub(crate) start: Option<crate::start::Start>,
     pub(crate) styles: Styles,
     pub(crate) palettes: Palettes,
     pub(crate) dark: bool,
@@ -440,6 +442,7 @@ impl Desk {
             ever_opened: false,
             compact: restored.compact,
             settings_open: false,
+            start: None,
             styles,
             palettes: Palettes::default(),
             dark,
@@ -808,7 +811,7 @@ impl Desk {
             persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
             self.tabs_dirty = false;
         }
-        if let Some(tab) = self.tabs.active_tab().filter(|_| !self.settings_open) {
+        if let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) {
             let anchor = match tab.data.anchor() {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),
@@ -973,7 +976,7 @@ impl Desk {
             return false;
         }
         self.requests_checked = generation;
-        let Some(tab) = self.tabs.active_tab().filter(|_| !self.settings_open) else {
+        let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) else {
             return false;
         };
         let next = self.wiring.requests().load();
@@ -1023,6 +1026,12 @@ impl Desk {
             self.settings_open = true;
             self.tabs_changed();
         }
+        if out.more == Some(side::More::Directory) {
+            self.open_directory_page();
+        }
+        if out.new {
+            self.open_home();
+        }
         if out.changed || out.more.is_some() || out.new {
             self.again = true;
         }
@@ -1040,8 +1049,7 @@ impl Desk {
             match act {
                 Act::Back => self.go_back(),
                 Act::Forward => self.go_forward(),
-                // Home needs the new-session page, which is not built
-                Act::Home => {}
+                Act::Home => self.open_home(),
                 Act::ToggleSidebar => self.toggle_sidebar(),
                 Act::ToggleCompact => self.set_compact(!self.compact.on()),
                 Act::ToggleInspector => self.toggle_inspector(),
@@ -1204,7 +1212,7 @@ impl App for Desk {
                 if key.state == ev_host::KeyState::Down
                     && key.modifiers.contains(ev_host::Modifiers::META)
                     && matches!(key.key, ev_host::Key::Char { base: 'l', .. })
-                    && !self.settings_open
+                    && !self.covered()
                 {
                     // Cmd-L: the message box
                     self.focus_composer();
@@ -1212,7 +1220,7 @@ impl App for Desk {
                 } else if key.state == ev_host::KeyState::Down
                     && key.modifiers.contains(ev_host::Modifiers::META)
                     && matches!(key.key, ev_host::Key::Char { base: 'f', .. })
-                    && !self.settings_open
+                    && !self.covered()
                 {
                     // Cmd-F: search this chat
                     self.start_search();
@@ -1239,6 +1247,13 @@ impl App for Desk {
                     && self.settings_open
                 {
                     self.settings_open = false;
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.start.is_some()
+                {
+                    // the page closes; the conversation used last shows
+                    self.close_start();
+                    cx.request_frame();
                 }
             }
             Event::Pointer(p) => Self::press_on_bar(cx, p),

@@ -70,6 +70,7 @@ impl Desk {
     pub fn open_session(&mut self, key: &SessionKey) {
         self.open_tab(key);
         self.settings_open = false;
+        self.start = None;
         self.tabs_changed();
     }
 
@@ -77,6 +78,7 @@ impl Desk {
     pub fn activate_tab(&mut self, index: usize) {
         self.tabs.activate(index);
         self.settings_open = false;
+        self.start = None;
         self.tabs_changed();
     }
 
@@ -144,6 +146,8 @@ impl Desk {
                 }
             }
             Action::Settings => self.settings_open = true,
+            Action::NewSession => self.open_home(),
+            Action::NewDirectory => self.open_directory_page(),
             Action::ToggleInspector => self.toggle_inspector(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
@@ -152,6 +156,7 @@ impl Desk {
 
     pub(crate) fn activate_current(&mut self) {
         self.settings_open = false;
+        self.start = None;
         self.tabs_changed();
     }
 
@@ -329,6 +334,7 @@ impl Desk {
                     self.want(&session, true);
                     self.bring_forward();
                 }
+                Mail::Created(id, answer) => self.created(&id, answer),
                 Mail::Models(machine, models) => {
                     for tab in self.tabs.iter_mut() {
                         if *tab.key.machine == *machine {

@@ -11,9 +11,10 @@
 //! The block has 8 points of padding and 8 between its rows. The filters
 //! open menus as floating layers under their trigger (232 wide at most,
 //! 288 tall at most); choosing an item closes the menu and changes the
-//! filter. "+ New" and the pages "More" leads to do not exist yet: they are
-//! drawn, and choosing them does nothing but close the menu (Settings
-//! opens the Settings page).
+//! filter. "+ New" opens Home; the pages "More" leads to that do not exist
+//! yet are drawn, and choosing them does nothing but close the menu
+//! (Settings opens the Settings page, "New in directory..." the directory
+//! page).
 
 use ev_draw::color::Paint;
 use ev_ui::{
@@ -38,7 +39,7 @@ pub enum Menu {
 /// What a "More" item leads to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum More {
-    /// "New in directory...": not built.
+    /// "New in directory...".
     Directory,
     /// "Manage projects...": not built.
     Projects,
@@ -204,7 +205,6 @@ fn title_row(
         ui.container(Id::new("title-box"), &title, |ui| {
             ui.label_truncated(Id::new("title"), "Sessions", &styles.side_title);
         });
-        // the new-session page does not exist yet: "+ New" is drawn, inert
         let new = Style::row()
             .size(Sizing::FIT, Sizing::Fixed(24.0))
             .padding(Edges::xy(8.0, 0.0))
@@ -215,7 +215,7 @@ fn title_row(
             paint: Paint::indexed(ev_ui::slot::ACCENT),
             ..styles.control
         };
-        ui.group(Id::new("new"), Role::Button, "New", &new, |ui| {
+        let pressed = ui.clickable(Id::new("new"), Role::Button, "New", &new, |ui, _| {
             let glyph = Style::row().size(Sizing::Fixed(12.0), Sizing::Fixed(12.0));
             marks.push(Mark {
                 id: ui.scoped(Id::new("plus")),
@@ -226,6 +226,7 @@ fn title_row(
             ui.container(Id::new("plus"), &glyph, |_| {});
             ui.label(Id::new("l"), "New", &accent, false);
         });
+        out.new = pressed.clicked();
         more_trigger(ui, styles, filters, out, choices, window);
     });
 }

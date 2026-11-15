@@ -35,6 +35,10 @@ pub enum Action {
     Settings,
     /// Show or hide the right panel.
     ToggleInspector,
+    /// Home: the page that starts a session from a message.
+    NewSession,
+    /// The page that starts a session in a directory.
+    NewDirectory,
     /// The tab visited before this one.
     Back,
     /// The tab Back came from.
@@ -42,7 +46,7 @@ pub enum Action {
 }
 
 /// Menu command numbers: the action's index in this list plus one.
-const MENU: [Action; 14] = [
+const MENU: [Action; 16] = [
     Action::Quit,
     Action::ToggleSidebar,
     Action::CloseTab,
@@ -57,6 +61,8 @@ const MENU: [Action; 14] = [
     Action::ToggleInspector,
     Action::Back,
     Action::Forward,
+    Action::NewSession,
+    Action::NewDirectory,
 ];
 
 impl Action {
@@ -81,6 +87,8 @@ impl Action {
             Action::ReopenTab => "app.reopen_tab",
             Action::Settings => "app.settings",
             Action::ToggleInspector => "app.inspector",
+            Action::NewSession => "app.new_session",
+            Action::NewDirectory => "app.new_directory",
             Action::NextTab
             | Action::PreviousTab
             | Action::GoTab(_)
@@ -149,6 +157,8 @@ impl Keys {
                 Action::ReopenTab,
                 Action::Settings,
                 Action::ToggleInspector,
+                Action::NewSession,
+                Action::NewDirectory,
             ]
             .into_iter()
             .find(|a| a.command() == Some(entry.id));
@@ -172,6 +182,9 @@ impl Keys {
             Menu {
                 title: "File".to_owned(),
                 items: vec![
+                    item("New Session", Action::NewSession),
+                    item("New Directory Session", Action::NewDirectory),
+                    MenuItem::Separator,
                     item("Close Tab", Action::CloseTab),
                     item("Reopen Closed Tab", Action::ReopenTab),
                     MenuItem::Separator,
@@ -398,7 +411,11 @@ mod tests {
         let new = press(Key::char('w'), cmd() | Modifiers::SHIFT, code::W);
         assert_eq!(keys.action(&new), Some(Action::CloseTab));
         let menus = keys.menus();
-        let MenuItem::Item { shortcut, .. } = &menus[0].items[0] else {
+        let Some(MenuItem::Item { shortcut, .. }) = menus[0]
+            .items
+            .iter()
+            .find(|i| matches!(i, MenuItem::Item { title, .. } if title == "Close Tab"))
+        else {
             panic!("an item");
         };
         let shortcut = shortcut.expect("a key equivalent");
