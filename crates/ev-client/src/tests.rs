@@ -1131,3 +1131,129 @@ fn submit_gives_up_on_a_proxy_status_after_its_attempts() {
     );
     assert_eq!(server.join().unwrap().len(), 3);
 }
+
+/// Runs an async transport call to its end on a runtime of its own.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+#[test]
+fn the_async_session_calls_put_on_the_wire_what_the_blocking_ones_do() {
+    let label = r#"{"title":"T","summary":"S","state":"working"}"#;
+    let replies = vec![r#"{"seq":4}"#.into(), r#"{"seq":5}"#.into(), label.into()];
+    let meta = command::Meta {
+        title: Some("Mine".into()),
+        description: Some(String::new()),
+        expect: Some(command::ExpectTitle {
+            title: ev_protocol::Edited {
+                text: "Old".into(),
+                client: "c".into(),
+                time: None,
+            },
+        }),
+    };
+    let goal = Command::GoalEdit(command::GoalEdit {
+        objective: "ship it".into(),
+        budget: 3,
+    });
+    let s = "a/b c";
+
+    let (client, task) = server(replies.clone());
+    client.set_meta(s, &meta).unwrap();
+    let accepted = client.command(s, &goal).unwrap();
+    let refreshed = client.refresh_label(s).unwrap();
+    let blocking = task.join().unwrap();
+
+    let (client, task) = server(replies);
+    let transport = client.transport().unwrap();
+    let (accepted_async, refreshed_async) = block_on(async {
+        transport.set_meta(s, &meta).await.unwrap();
+        let accepted = transport.command(s, &goal).await.unwrap();
+        (accepted, transport.refresh_label(s).await.unwrap())
+    });
+    let asynchronous = task.join().unwrap();
+
+    assert_eq!(asynchronous, blocking, "the same requests and bodies");
+    let paths: Vec<_> = asynchronous
+        .iter()
+        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "POST /v1/sessions/a%2Fb%20c/commands",
+            "POST /v1/sessions/a%2Fb%20c/commands",
+            "POST /v1/sessions/a%2Fb%20c/label",
+        ]
+    );
+    assert_eq!(
+        asynchronous[0].1,
+        serde_json::json!({"type":"meta.change","title":"Mine","description":"",
+            "expect":{"title":{"text":"Old","client":"c","time":null}}})
+    );
+    assert_eq!(
+        asynchronous[1].1,
+        serde_json::json!({"type":"goal.edit","objective":"ship it","budget":3})
+    );
+    assert_eq!(asynchronous[2].1, serde_json::Value::Null, "no body");
+    assert_eq!((accepted_async.seq, accepted.seq), (5, 5));
+    assert_eq!(refreshed_async, refreshed);
+    assert_eq!(refreshed_async.title, "T");
+}
+
+/// A server that answers every request with `status` and `body`, twice.
+fn once(status: u16, body: String) -> (Client, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let task = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse::<usize>().unwrap();
+                }
+            }
+            std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+            write!(
+                conn,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (client, task)
+}
+#[test]
+fn the_async_session_calls_fail_with_the_blocking_calls_errors() {
+    let refuse = |code: &str, text: &str| format!(r#"{{"code":"{code}","error":"{text}"}}"#);
+    let (client, task) = once(409, refuse("not_controller", "another client controls it"));
+    let meta = command::Meta::default();
+    let blocking = client.set_meta("s", &meta).unwrap_err();
+    let transport = client.transport().unwrap();
+    let asynchronous = block_on(transport.set_meta("s", &meta)).unwrap_err();
+    task.join().unwrap();
+    assert_eq!(asynchronous.code(), Some("not_controller"));
+    assert_eq!(asynchronous.to_string(), blocking.to_string());
+
+    let (client, task) = once(502, "bad gateway".into());
+    let blocking = client.refresh_label("s").unwrap_err();
+    let transport = client.transport().unwrap();
+    let asynchronous = block_on(transport.refresh_label("s")).unwrap_err();
+    task.join().unwrap();
+    assert_eq!(asynchronous.to_string(), blocking.to_string());
+}
