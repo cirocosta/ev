@@ -38,6 +38,7 @@
 //! | `paint`, `hit` | O(v), `hit` also O(log m) |
 //! | `set_rows` | O(rows in the changes, each with log m) |
 //! | `set_folded` | O(log m + rows at the two edges + chunks covered) |
+//! | fetching a row (`RowList::get_at`) | its own cost, plus O(log m) to find the row above |
 //!
 //! Limits: row ids are unique within a list; a row's depth is a `u8`;
 //! over-scroll is not modeled; text selection and keyboard navigation
@@ -80,8 +81,31 @@ pub trait Row: Clone + Send + Sync + 'static {
 /// O(log n) at worst.
 pub trait RowList: Clone + Send + Sync + 'static {
     type Row: Row;
+
+    /// Whether `get_at` reads the row above. A surface over a list that
+    /// does not spares itself finding that row and fetching the rows
+    /// that follow a change again.
+    const READS_ABOVE: bool = false;
+
     fn len(&self) -> usize;
     fn get(&self, index: usize) -> Option<Self::Row>;
+
+    /// The row at `index`, for a list whose painter reads the row shown
+    /// above it. `above` is the index of that row: not always `index - 1`,
+    /// because a row under a closed fold is hidden, so after a closed fold
+    /// the row above is the fold's. It is `None` for the first row.
+    /// The surface calls this, never `get`, wherever it fetches a row, so
+    /// a list that reads its neighbors takes them from `above` and walks
+    /// no rows to find them. A row's revision must account for what it
+    /// reads of `above`, and the list must set [`READS_ABOVE`]. The
+    /// default ignores `above`.
+    ///
+    /// [`READS_ABOVE`]: Self::READS_ABOVE
+    fn get_at(&self, index: usize, above: Option<usize>) -> Option<Self::Row> {
+        let _ = above;
+        self.get(index)
+    }
+
     fn is_empty(&self) -> bool {
         self.len() == 0
     }

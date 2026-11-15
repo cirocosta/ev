@@ -11,8 +11,10 @@
 //! deeper than the shallowest changed row, because only they can have
 //! gained or lost an ancestor.
 
+use std::ops::Range;
+
 use super::state::Surface;
-use super::{Prepare, RowList};
+use super::{Prepare, Row, RowList};
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Folds or unfolds a row. A fold hides the rows after it that are
@@ -35,13 +37,93 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         let end = self.index.next_shallow(at, depth);
         self.index
             .add_cover(at + 1..end, if folded { 1 } else { -1 });
+        // the row after the fold's rows is shown under the fold when it
+        // is closed, and under the last of its rows when it is open
+        self.refresh_row(end);
         self.hand_over_to_fold(scroll_before);
         self.touch();
+    }
+
+    /// The row shown directly above the row at `index`: see
+    /// [`HeightIndex::above`](super::index::HeightIndex::above). The row
+    /// before it, unless a closed fold that ends at `index` hides that
+    /// row.
+    pub fn shown_above(&self, index: usize) -> Option<usize> {
+        self.index.above(index)
     }
 
     /// True when the row is folded, whether or not it is in the list.
     pub fn is_folded(&self, id: u64) -> bool {
         self.folded.contains(&id)
+    }
+
+    /// Fetches the row at `index` again with the row shown above it, and
+    /// takes its revision, which says what the row reads of that row. The
+    /// retained chunk stays until the row prepares again.
+    fn refresh_row(&mut self, index: usize) {
+        let Some(rows) = self.rows.as_ref().filter(|_| L::READS_ABOVE) else {
+            return;
+        };
+        if index >= self.index.len() {
+            return;
+        }
+        let above = self.index.above(index);
+        let Some(rev) = rows.get_at(index, above).map(|row| row.rev()) else {
+            return;
+        };
+        let cursor = self.index.cursor(index);
+        if self.index.row(&cursor).data.rev != rev {
+            self.index.edit(&cursor, None, None).rev = rev;
+        }
+    }
+
+    /// Takes the revisions of the rows that read the row above, after a
+    /// change put `region` (new indices) in the list. Rows fetch with the
+    /// row before them as the row above while the index is changing; that
+    /// is right except after a closed fold, so this takes the revision of
+    /// the rows that follow the end of one, in the region and after it:
+    /// the row at the region's end, and the row after each closed fold of
+    /// the region that outlasts it. Where nothing is folded it only reads
+    /// the rows' depth and cover, a row each.
+    pub(super) fn refresh_above(&mut self, region: Range<usize>) {
+        let len = self.index.len();
+        let (start, end) = (region.start, region.end.min(len));
+        if !L::READS_ABOVE || start >= len {
+            return;
+        }
+        let mut prev = (start > 0).then(|| {
+            let cursor = self.index.cursor(start - 1);
+            (
+                start - 1,
+                self.index.row(&cursor).depth,
+                self.index.cover_of(&cursor),
+            )
+        });
+        let mut cursor = self.index.cursor(start);
+        loop {
+            let at = cursor.index();
+            let depth = self.index.row(&cursor).depth;
+            let cover = self.index.cover_of(&cursor);
+            if let Some((before, before_depth, before_cover)) = prev {
+                // a closed fold ends here: it hides the row before
+                if at < end && before_depth >= depth && before_cover > cover {
+                    self.refresh_row(at);
+                }
+                // this row is in the fold of the row before: the row that
+                // ends the fold may be past the region
+                if before >= start && depth > before_depth && cover > before_cover {
+                    let after = self.index.next_shallow(before, before_depth);
+                    if after > end {
+                        self.refresh_row(after);
+                    }
+                }
+            }
+            prev = Some((at, depth, cover));
+            if at >= end || !self.index.step(&mut cursor) {
+                break;
+            }
+        }
+        self.refresh_row(end);
     }
 
     /// Rewrites the covers of `inserted` rows at `start` and of the rows

@@ -9,6 +9,7 @@
 //! | operation | cost |
 //! | --- | --- |
 //! | `top`, `row_at`, `find`, `cursor`, `parent`, `next_shallow` | O(log m + MAX) |
+//! | `above` (the row shown above a row) | O(log m + MAX), and again for each closed fold that ends at the row |
 //! | `skip` (next visible row), however many hidden rows lie between | O(log m + MAX) |
 //! | `edit` (height, payload) | O(log m + MAX) |
 //! | `splice` inside one chunk | O(log m + MAX + rows moved) |
@@ -435,6 +436,53 @@ impl<T> HeightIndex<T> {
             .rev()
             .find(|&k| target.core[k].depth < depth)?;
         Some(self.tree.prefix(leaf).1 + k)
+    }
+
+    /// The row shown directly above `index`: the row before it, unless
+    /// that one sits in a closed fold that ends at `index`, and then the
+    /// outermost such fold's row, which is what shows of the fold.
+    /// This does not depend on the folds that hide `index` itself, so a
+    /// row keeps its answer while an outer fold opens and closes. Gives
+    /// `None` for the first row and past the end. The cost is that of a
+    /// few queries for a row that follows a row at least as deep, and one
+    /// more per level between the two when a closed fold ends here.
+    pub fn above(&self, index: usize) -> Option<usize> {
+        (index < self.len).then(|| self.above_of(&self.cursor(index)))?
+    }
+
+    /// [`above`](Self::above) for the row at `cursor`, which spares the
+    /// descent to find it: a row that follows a row at least as deep reads
+    /// two neighbors and no more.
+    pub fn above_of(&self, cursor: &Cursor) -> Option<usize> {
+        let prev = cursor.index().checked_sub(1)?;
+        let (depth, cover) = (self.row(cursor).depth, self.cover_of(cursor));
+        let mut before = *cursor;
+        self.step_back(&mut before);
+        let mut shown = prev;
+        // a fold that ends here hides the row before and does not hide
+        // this one: it adds to the row before's count and not to this
+        // row's, and only a row at least as deep can be where one ends
+        if self.row(&before).depth >= depth && self.cover_of(&before) > cover {
+            let mut at = prev;
+            while let Some(parent) = self.parent(at) {
+                if self.get(parent)?.depth < depth {
+                    break;
+                }
+                // the parent has a row after it, `at` or one before it, and
+                // that row is hidden by the parent's own fold, if it has one
+                if self.cover(parent + 1) > self.cover(parent) {
+                    shown = parent;
+                }
+                at = parent;
+            }
+        }
+        Some(shown)
+    }
+
+    /// The effective cover count of the row at `cursor`, in constant time.
+    pub(super) fn cover_of(&self, cursor: &Cursor) -> u16 {
+        let chunk = &self.chunks[cursor.chunk];
+        chunk.tag + chunk.core[cursor.at].cover
     }
 
     /// The first row after `index` whose depth is at most `depth`: where a

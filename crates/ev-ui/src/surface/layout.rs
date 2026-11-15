@@ -270,12 +270,23 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// builds the same key.
     fn prepare_inline(&mut self, cursor: &Cursor) -> bool {
         let (width, scale) = self.keys();
-        let Some(row) = self.rows.as_ref().and_then(|r| r.get(cursor.index())) else {
+        let above = if L::READS_ABOVE {
+            self.index.above_of(cursor)
+        } else {
+            None
+        };
+        let Some(row) = self
+            .rows
+            .as_ref()
+            .and_then(|r| r.get_at(cursor.index(), above))
+        else {
             return false;
         };
         let key = JobKey {
             id: row.id(),
-            rev: row.rev(),
+            // what the index holds says what the row was last known to
+            // be; a row that reads more than it says would prepare for ever
+            rev: self.index.row(cursor).data.rev,
             width,
             scale,
         };
