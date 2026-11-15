@@ -290,6 +290,37 @@ impl Keys {
         }
     }
 
+    /// The bindings in use.
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    /// The key a press is, for a recorder: the key with no modifier
+    /// applied (Option-O is `alt-o`, not the character it types), as the
+    /// file names it; `None` for a release, a repeat and a press of only
+    /// a modifier.
+    pub fn chord_of(key: &KeyEvent) -> Option<Chord> {
+        if key.state != KeyState::Down || key.repeat {
+            return None;
+        }
+        let event = chord_event(key);
+        if let Some(named) = event.named {
+            return Some(Chord {
+                modifiers: event.modifiers,
+                key: ChordKey::Named(named),
+            });
+        }
+        if let Key::Char { base, .. } = key.key {
+            let mut lower = base.to_lowercase();
+            if let (Some(c), None) = (lower.next(), lower.next()) {
+                return Some(Chord::char(event.modifiers, c));
+            }
+        }
+        event
+            .physical
+            .map(|p| Chord::char(event.modifiers, p.us_char()))
+    }
+
     /// How the message box says to clear it while commands show.
     pub fn clear_hint(&self) -> &str {
         &self.clear_hint
@@ -546,6 +577,39 @@ mod tests {
 
     fn cmd() -> Modifiers {
         Modifiers::META
+    }
+
+    #[test]
+    fn a_recorder_names_the_key_not_the_character_it_typed() {
+        let chord = |key, modifiers, hardware| {
+            Keys::chord_of(&press(key, modifiers, hardware)).map(|c| c.canonical())
+        };
+        // Option-O types a different character on a Mac
+        let option_o = Key::Char {
+            base: 'o',
+            typed: '\u{f8}',
+        };
+        assert_eq!(
+            chord(option_o, Modifiers::ALT, code::O).as_deref(),
+            Some("alt-o")
+        );
+        let bracket = Key::Char {
+            base: ']',
+            typed: '}',
+        };
+        let shifted = Modifiers::META | Modifiers::SHIFT;
+        assert_eq!(
+            chord(bracket, shifted, code::RIGHT_BRACKET).as_deref(),
+            Some("cmd-shift-]")
+        );
+        assert_eq!(
+            chord(Key::Escape, Modifiers::NONE, code::ESCAPE).as_deref(),
+            Some("escape")
+        );
+        // a release and a repeat are not a key to record
+        let mut up = press(Key::Escape, Modifiers::NONE, code::ESCAPE);
+        up.state = KeyState::Up;
+        assert_eq!(Keys::chord_of(&up), None);
     }
 
     #[test]
