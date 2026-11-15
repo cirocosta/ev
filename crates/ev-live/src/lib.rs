@@ -6,6 +6,7 @@ pub mod directory;
 mod facts;
 pub mod firehose;
 pub mod hub;
+pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
@@ -30,8 +31,10 @@ pub use directory::{
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};
 pub use hub::{
-    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, Retired, UPLOADS,
+    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, NotificationsWatch,
+    Retired, UPLOADS,
 };
+pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, GoalCommand, Image, MemoryAnswer, MemoryEvent, MemoryRequest, OUTCOMES, Outcome,
@@ -44,7 +47,10 @@ pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
-pub use ev_client::{Create, FactChange, FactDraft, MemoryList, Models, Proposal, Provider};
+pub use ev_client::{
+    Act, Create, FactChange, FactDraft, MemoryList, Models, Notification, NotifySignal, Proposal,
+    Provider,
+};
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileEntry};
 pub use ev_protocol::{Fact, Version};
 pub use source::{ClientConfig, ClientSource};

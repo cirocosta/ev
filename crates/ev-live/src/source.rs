@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ev_client::{Create, Models};
+use ev_client::{Act, Create, Models, NotifySignal};
 use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -217,6 +217,46 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<(), RequestError>> {
         let _ = (machine, after, out);
         Box::pin(async { Err(RequestError::new("this source keeps no memory")) })
+    }
+
+    /// Streams the notifications `machine`'s server raises into `out`:
+    /// [`NotifySignal::Snapshot`] first, then each change, until the
+    /// stream ends or fails (which it reports) or `out` is closed. The
+    /// source does not reconnect: the caller does, and the next stream
+    /// starts with a snapshot. A source that has no notifications keeps
+    /// this default, which refuses.
+    fn watch_notifications(
+        &self,
+        machine: Arc<str>,
+        out: tokio::sync::mpsc::UnboundedSender<NotifySignal>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = (machine, out);
+        Box::pin(async { Err(RequestError::new("this source has no notifications")) })
+    }
+
+    /// Marks the notifications of `ids` read on `machine`'s server. A
+    /// source that has no notifications keeps this default, which
+    /// refuses.
+    fn read_notifications(
+        &self,
+        machine: Arc<str>,
+        ids: Vec<String>,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = (machine, ids);
+        Box::pin(async { Err(RequestError::new("this source has no notifications")) })
+    }
+
+    /// Runs one action of a notification on `machine`'s server. A server
+    /// that another client controls refuses with
+    /// [`RequestError::NotController`]. A source that has no
+    /// notifications keeps this default, which refuses.
+    fn act_notification(
+        &self,
+        machine: Arc<str>,
+        act: Act,
+    ) -> BoxFuture<'static, Result<(), RequestError>> {
+        let _ = (machine, act);
+        Box::pin(async { Err(RequestError::new("this source has no notifications")) })
     }
 
     /// One directory of `session`'s workspace (`path` is relative to it;

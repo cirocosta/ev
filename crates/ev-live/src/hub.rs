@@ -90,6 +90,34 @@ impl Drop for MemoryWatch {
     }
 }
 
+/// A follow of a machine's notifications: dropping it, or
+/// [`NotificationsWatch::stop`], ends the follow and takes the
+/// machine's notifications out of [`Hub::notifications`].
+#[must_use = "dropping a watch ends it"]
+pub struct NotificationsWatch {
+    cancel: CancellationToken,
+    machine: Arc<str>,
+    inner: std::sync::Weak<Inner>,
+}
+
+impl NotificationsWatch {
+    /// Ends the follow, as dropping does.
+    pub fn stop(&self) {
+        self.cancel.cancel();
+        if let Some(inner) = self.inner.upgrade()
+            && let Some(messages) = inner.notice_messages.get()
+        {
+            let _ = messages.send(crate::notifications::Msg::Gone(Arc::clone(&self.machine)));
+        }
+    }
+}
+
+impl Drop for NotificationsWatch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// A reader of a session's call index
 /// ([`SessionSummary::calls_of`](crate::summary::SessionSummary::calls_of)):
 /// while one lives, the session's follow keeps the index; dropping it
@@ -123,7 +151,8 @@ impl Drop for CallsWatch {
 
 /// How long a memory watch waits before it connects again, at first and
 /// at most.
-const WATCH_BACKOFF: (Duration, Duration) = (Duration::from_millis(500), Duration::from_secs(30));
+pub(crate) const WATCH_BACKOFF: (Duration, Duration) =
+    (Duration::from_millis(500), Duration::from_secs(30));
 
 /// How many images upload at once ([`Hub::upload`]).
 pub const UPLOADS: usize = 4;
@@ -215,6 +244,11 @@ struct Inner {
     /// What the UI asks of the directory task.
     directory_control: UnboundedSender<DirectoryControl>,
     requests: Slot<Requests>,
+    /// The unread notifications of the machines being followed.
+    notifications: Slot<crate::notifications::Notifications>,
+    /// Where the follows of notifications send what their servers
+    /// stream: the task that folds it starts with the first follow.
+    notice_messages: std::sync::OnceLock<UnboundedSender<crate::notifications::Msg>>,
     notes: UnboundedSender<Note>,
     next_request: AtomicU64,
     next_incarnation: AtomicU64,
@@ -272,6 +306,8 @@ impl Hub {
             directory: Slot::new(Arc::new(empty), &wakes),
             directory_control: control_tx,
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
+            notifications: Slot::new(Arc::default(), &wakes),
+            notice_messages: std::sync::OnceLock::new(),
             notes,
             next_request: AtomicU64::new(0),
             next_incarnation: AtomicU64::new(0),
@@ -711,6 +747,90 @@ impl Hub {
         );
         self.inner.tasks.spawn_on(task, &self.inner.handle);
         MemoryWatch { cancel }
+    }
+
+    /// The unread notifications of the machines [`Hub::watch_notifications`]
+    /// follows: see [`Notifications`](crate::notifications::Notifications).
+    pub fn notifications(&self) -> Slot<crate::notifications::Notifications> {
+        self.inner.notifications.clone()
+    }
+
+    /// Follows the notifications `machine`'s server raises and keeps
+    /// them in [`Hub::notifications`], until the returned
+    /// [`NotificationsWatch`] is stopped or dropped or the hub shuts
+    /// down. It returns at once, and connects again by itself after a
+    /// delay that doubles from half a second to half a minute. Follow a
+    /// machine once: a second watch of it would send everything twice.
+    pub fn watch_notifications(&self, machine: &str) -> NotificationsWatch {
+        let messages = self
+            .inner
+            .notice_messages
+            .get_or_init(|| {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let task = crate::notifications::run(
+                    rx,
+                    self.inner.notifications.clone(),
+                    self.inner.cancel.clone(),
+                );
+                self.inner.tasks.spawn_on(task, &self.inner.handle);
+                tx
+            })
+            .clone();
+        let machine: Arc<str> = machine.into();
+        let cancel = self.inner.cancel.child_token();
+        let task = crate::notifications::follow(
+            Arc::clone(&self.inner.source),
+            Arc::clone(&machine),
+            messages,
+            cancel.clone(),
+        );
+        self.inner.tasks.spawn_on(task, &self.inner.handle);
+        NotificationsWatch {
+            cancel,
+            machine,
+            inner: Arc::downgrade(&self.inner),
+        }
+    }
+
+    /// Asks `machine`'s server to mark the notifications of `ids` read
+    /// and calls `done` from a runtime thread with its answer. It returns
+    /// at once. The notifications leave [`Hub::notifications`] when the
+    /// server's stream says they are read, not when this answers.
+    ///
+    /// Not a command, so not [`Hub::request`]: a command belongs to one
+    /// open session, waits in that session's queue, needs the control of
+    /// the session, and has its outcome in [`Requests`], found by the
+    /// session and a request id. This acts on a machine's inbox, across
+    /// sessions that may not be open and that this client does not
+    /// control; nothing about it is ordered with a session's commands,
+    /// and its answer belongs to the entries that asked, which the
+    /// window ties to the entry and a generation in `done`.
+    pub fn read_notifications(
+        &self,
+        machine: &str,
+        ids: Vec<String>,
+        done: impl FnOnce(Result<(), RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.read_notifications(machine.into(), ids);
+        self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// Runs one action of a notification on `machine`'s server and calls
+    /// `done` from a runtime thread with its answer, which is
+    /// [`RequestError::NotController`] when another client controls the
+    /// session (send the same `act` with `claim` set to take control). It
+    /// returns at once. Not a command, for the reasons of
+    /// [`Hub::read_notifications`]: the server resolves the notification's
+    /// session itself, and the same `act.key` sent again does not run
+    /// twice.
+    pub fn act_notification(
+        &self,
+        machine: &str,
+        act: ev_client::Act,
+        done: impl FnOnce(Result<(), RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.act_notification(machine.into(), act);
+        self.inner.handle.spawn(async move { done(future.await) });
     }
 
     /// Uploads `image` to `session` and calls `done` with the attachment
