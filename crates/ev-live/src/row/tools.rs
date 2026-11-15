@@ -492,11 +492,48 @@ pub fn count_tests(tests: u64, failed: u64) -> String {
 
 /// A duration in the fewest characters: `0.4s`, `12s`, `8m 48s`.
 pub fn duration(ms: i64) -> String {
+    let mut out = String::new();
+    let _ = write_duration(&mut out, ms);
+    out
+}
+
+/// [`duration`], written to `out`.
+pub fn write_duration(out: &mut impl std::fmt::Write, ms: i64) -> std::fmt::Result {
     let ms = ms.max(0);
     match ms {
-        ..10_000 => format!("{}.{}s", ms / 1000, ms % 1000 / 100),
-        10_000..60_000 => format!("{}s", ms / 1000),
-        _ => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+        ..10_000 => write!(out, "{}.{}s", ms / 1000, ms % 1000 / 100),
+        10_000..60_000 => write!(out, "{}s", ms / 1000),
+        _ => write!(out, "{}m {}s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
+/// A short text on the stack: the label of a row is built here and copied
+/// once into its `Arc<str>`, not made as a `String` first.
+pub struct Label {
+    bytes: [u8; 48],
+    len: usize,
+}
+
+impl Label {
+    pub fn new() -> Self {
+        Self {
+            bytes: [0; 48],
+            len: 0,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Write for Label {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let end = self.len + text.len();
+        let room = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
     }
 }
 

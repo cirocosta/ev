@@ -59,6 +59,8 @@ pub(crate) struct EntryIndex {
     pub(super) clock: u32,
     /// The transcript was replaced: derive everything again.
     pub(super) all: bool,
+    /// The pieces of the item being derived; kept to reuse its room.
+    pub(super) pieces: Vec<super::Piece>,
 }
 
 impl EntryIndex {

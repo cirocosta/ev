@@ -62,16 +62,23 @@ static PROSE: [bool; 256] = {
 /// read as exactly that (a line that starts with a letter and holds no
 /// mark Markdown reads), without running the parser.
 fn prose(src: &str, role: Role) -> Option<Parsed> {
+    let block = prose_block(src, role)?;
+    let mut out = Parsed::default();
+    out.tops.push(Top { start: 0, first: 0 });
+    out.blocks.push(block);
+    Some(out)
+}
+
+/// The paragraph row of a single line of prose, when it is one (see
+/// `prose`): a caller that wants the rows only skips the lists of a
+/// [`Parsed`].
+pub fn prose_block(src: &str, role: Role) -> Option<super::model::TextBlock> {
     let text = src.trim_end_matches(' ');
     let first = *text.as_bytes().first()?;
     if !first.is_ascii_alphabetic() || !text.bytes().all(|b| PROSE[b as usize]) {
         return None;
     }
-    let mut out = Parsed::default();
-    out.tops.push(Top { start: 0, first: 0 });
-    out.blocks
-        .push(block(role, BlockKind::Paragraph, 0, text, Vec::new()));
-    Some(out)
+    Some(block(role, BlockKind::Paragraph, 0, text, Vec::new()))
 }
 
 /// The rows of Markdown `src`.

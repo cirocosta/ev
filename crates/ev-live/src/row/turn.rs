@@ -15,8 +15,8 @@ use super::derive::Deriver;
 use super::entries;
 use super::items::{self, Built, Class, Cx};
 use super::layout::{EntryKind, Group, ItemRows, NONE, TurnRows, head_body, materialize, new_row};
-use super::model::{Fold, Row, RowBody};
-use super::{Kind, RowId};
+use super::model::{Fold, Row};
+use super::{Kind, Piece, RowId};
 
 impl Deriver<'_> {
     #[allow(clippy::too_many_lines)] // one pass that lays out the whole turn
@@ -33,10 +33,22 @@ impl Deriver<'_> {
             key,
             cwd: &transcript.state.session.cwd,
         };
-        let mut st = TurnRows::default();
+        let mut st = TurnRows {
+            items: Vec::with_capacity(turn.items.len()),
+            ..TurnRows::default()
+        };
         let mut builts: Vec<Built> = Vec::with_capacity(turn.items.len());
+        // the pieces of every item, one after the other.
+        let mut all: Vec<Piece> = Vec::with_capacity(2 * turn.items.len() + 2);
         for i in 0..turn.items.len() {
-            builts.push(items::build(&cx, i, Some(&mut st.call), None, None));
+            builts.push(items::build(
+                &cx,
+                i,
+                Some(&mut st.call),
+                None,
+                None,
+                &mut all,
+            ));
         }
         let mut current: Option<u32> = None;
         for (i, built) in builts.iter().enumerate() {
@@ -65,7 +77,8 @@ impl Deriver<'_> {
                 call: built.call as u32,
             });
         }
-        let mut rows = Vec::with_capacity(builts.len() + 2);
+        let mut rows = Vec::with_capacity(all.len() + st.groups.len() + 2);
+        let mut pieces = all.into_iter();
         let head = entries::turn_head(transcript, at, turn);
         let head_id = RowId::of(Kind::TurnStart, key);
         let old_head = old
@@ -111,11 +124,7 @@ impl Deriver<'_> {
                     _ => new_row(&mut self.index.clock, hid, 1, fold, body),
                 });
             }
-            if built
-                .pieces
-                .first()
-                .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
-            {
+            if built.plan {
                 st.plan = i as u32;
             }
             let base = 1 + u8::from(active);
@@ -123,7 +132,7 @@ impl Deriver<'_> {
                 &mut self.index.clock,
                 built.id,
                 base,
-                built.pieces,
+                pieces.by_ref().take(built.pieces.len()),
                 old_item,
                 &mut rows,
             );
@@ -237,16 +246,14 @@ impl Deriver<'_> {
                 return true;
             }
             let mut cursor = st.call;
-            let built = items::build(&cx, i, Some(&mut cursor), None, None);
+            let mut scratch = std::mem::take(&mut self.index.pieces);
+            scratch.clear();
+            let built = items::build(&cx, i, Some(&mut cursor), None, None, &mut scratch);
             st.call = cursor;
             let (id, class, contrib) = (built.id, built.class, built.contrib);
             let hint = built.hint.clone();
             let call = built.call as u32;
-            if built
-                .pieces
-                .first()
-                .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
-            {
+            if built.plan {
                 st.plan = i as u32;
             }
             // the group the item joins, and whether it forms one.
@@ -289,15 +296,16 @@ impl Deriver<'_> {
             } else {
                 Vec::new()
             };
-            let mut rows = Vec::new();
+            let mut rows = Vec::with_capacity(built.pieces.len());
             materialize(
                 &mut self.index.clock,
                 id,
                 1 + u8::from(active),
-                built.pieces,
+                scratch.drain(..),
                 &streamed,
                 &mut rows,
             );
+            self.index.pieces = scratch;
             let off = st.items[i].off;
             let at = self.index.entries[entry].start + off as usize;
             let len = rows.len() as u32;
@@ -434,14 +442,18 @@ impl Deriver<'_> {
         };
         let old = self.rows_of(start + off + head..start + off + len);
         let prev = old.first().map(|r| Arc::clone(&r.body));
+        let mut scratch = std::mem::take(&mut self.index.pieces);
+        scratch.clear();
         let built = items::build(
             &cx,
             item,
             None,
             Some(st.items[item].call as usize),
             prev.as_deref(),
+            &mut scratch,
         );
         if built.class != st.items[item].class || built.id != st.items[item].id {
+            self.index.pieces = scratch;
             return true;
         }
         let group = st.items[item].group;
@@ -452,11 +464,7 @@ impl Deriver<'_> {
         let active = group != NONE && st.groups[group as usize].active();
         st.items[item].contrib = built.contrib;
         st.items[item].hint.clone_from(&built.hint);
-        if built
-            .pieces
-            .first()
-            .is_some_and(|p| matches!(p.body, RowBody::Plan(_)))
-        {
+        if built.plan {
             st.plan = item as u32;
         }
         let mut rows = Vec::with_capacity(old.len() + 1);
@@ -464,10 +472,11 @@ impl Deriver<'_> {
             &mut self.index.clock,
             built.id,
             1 + u8::from(active),
-            built.pieces,
+            scratch.drain(..),
             &old,
             &mut rows,
         );
+        self.index.pieces = scratch;
         let delta = rows.len() as isize - old.len() as isize;
         self.replace(entry, start + off + head..start + off + len, rows);
         if delta != 0 {

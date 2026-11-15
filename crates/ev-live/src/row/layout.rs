@@ -127,7 +127,7 @@ pub(super) fn materialize(
     clock: &mut u32,
     id: RowId,
     base: u8,
-    pieces: Vec<Piece>,
+    pieces: impl IntoIterator<Item = Piece>,
     old: &[Row],
     out: &mut Vec<Row>,
 ) {

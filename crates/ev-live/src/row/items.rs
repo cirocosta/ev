@@ -3,6 +3,7 @@
 //! item, and ids come from the item's id and a part key, so the derive
 //! step decides absolute depths and revisions.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ev_protocol::{Item, ToolCallItem, Turn};
@@ -43,7 +44,10 @@ pub struct Cx<'a> {
 pub struct Built {
     pub id: RowId,
     pub class: Class,
-    pub pieces: Vec<Piece>,
+    /// Where its pieces are in the list the caller gave `build`.
+    pub pieces: Range<usize>,
+    /// Its first piece is the plan's row.
+    pub plan: bool,
     pub contrib: Contrib,
     /// A run call's hint, which its group's head repeats while it runs.
     pub hint: Option<Arc<str>>,
@@ -52,11 +56,15 @@ pub struct Built {
 }
 
 impl Built {
-    fn new(id: RowId, class: Class, pieces: Vec<Piece>) -> Self {
+    /// An item whose pieces are `out[start..]`.
+    fn new(id: RowId, class: Class, out: &[Piece], start: usize) -> Self {
         Self {
             id,
             class,
-            pieces,
+            pieces: start..out.len(),
+            plan: out
+                .get(start)
+                .is_some_and(|p| matches!(p.body, RowBody::Plan(_))),
             contrib: Contrib::default(),
             hint: None,
             call: 0,
@@ -141,10 +149,11 @@ pub fn classify(turn: &Turn, at: usize) -> Class {
     }
 }
 
-/// The rows of item `at`. `call` is the next model call an answer will
-/// meet, kept by a caller that walks the items in order; `None` finds the
-/// call from the end. `prev` is the item's old head row, whose texts a
-/// rebuild shares.
+/// The rows of item `at`, appended to `out` (the caller keeps one list for
+/// the items it builds, so that none makes its own). `call` is the next
+/// model call an answer will meet, kept by a caller that walks the items
+/// in order; `None` finds the call from the end. `prev` is the item's old
+/// head row, whose texts a rebuild shares.
 #[allow(clippy::too_many_lines)] // one arm per kind of item
 pub fn build(
     cx: &Cx<'_>,
@@ -152,14 +161,19 @@ pub fn build(
     call: Option<&mut usize>,
     known_call: Option<usize>,
     prev: Option<&RowBody>,
+    out: &mut Vec<Piece>,
 ) -> Built {
     let turn = cx.turn;
+    let start = out.len();
     match &turn.items[at] {
         Item::User { seq, text, .. } => {
             let id = RowId::of(Kind::User, *seq);
-            let mut pieces = Vec::new();
-            text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, &mut pieces);
-            Built::new(id, Class::Barrier, pieces)
+            if text.contains('\n') {
+                text_pieces(blocks::plain(text, Role::User).blocks, 0, 0, out);
+            } else if let Some(block) = blocks::plain_line(text, Role::User) {
+                out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
+            }
+            Built::new(id, Class::Barrier, out, start)
         }
         Item::Assistant {
             text, interrupted, ..
@@ -174,13 +188,18 @@ pub fn build(
                     .unwrap_or(turn.calls.len()),
             };
             let id = model_id(cx.key, n);
-            let mut blocks = markdown::parse(text, Role::Answer).blocks;
-            if *interrupted && let Some(last) = blocks.last_mut() {
-                last.interrupted = true;
+            // a line of prose is its one row, with no list to build.
+            if let Some(mut block) = markdown::prose_block(text, Role::Answer) {
+                block.interrupted = *interrupted;
+                out.push(piece(0, 0, Fold::None, RowBody::Text(block)));
+            } else {
+                let mut blocks = markdown::parse(text, Role::Answer).blocks;
+                if *interrupted && let Some(last) = blocks.last_mut() {
+                    last.interrupted = true;
+                }
+                text_pieces(blocks, 0, 0, out);
             }
-            let mut pieces = Vec::with_capacity(blocks.len());
-            text_pieces(blocks, 0, 0, &mut pieces);
-            let mut built = Built::new(id, Class::Barrier, pieces);
+            let mut built = Built::new(id, Class::Barrier, out, start);
             built.call = n;
             built
         }
@@ -207,7 +226,7 @@ pub fn build(
                 (ThinkingState::Done, Some(ms)) => format!("Thought for {}s", ms / 1000),
                 (ThinkingState::Done, None) => "Thought".to_owned(),
             };
-            let mut pieces = vec![piece(
+            out.push(piece(
                 0,
                 0,
                 Fold::Closed,
@@ -217,20 +236,20 @@ pub fn build(
                     truncated: *truncated,
                     label: label.into(),
                 }),
-            )];
+            ));
             let blocks = markdown::parse(text, Role::Thinking).blocks;
             if blocks.is_empty() {
-                pieces[0].fold = Fold::None;
+                out[start].fold = Fold::None;
             }
-            text_pieces(blocks, 1, 1, &mut pieces);
+            text_pieces(blocks, 1, 1, out);
             let class = classify(turn, at);
-            let mut built = Built::new(id, class, pieces);
+            let mut built = Built::new(id, class, out, start);
             if class == Class::Run {
                 built.contrib = Contrib::thought(!*ended);
             }
             built
         }
-        Item::Tool(tool) => build_tool(cx, at, tool, prev),
+        Item::Tool(tool) => build_tool(cx, at, tool, prev, out),
         Item::Approval {
             approval, decision, ..
         } => {
@@ -239,21 +258,23 @@ pub fn build(
                 Some(d) if d.approved => (Decision::Approved, d.reason.as_str()),
                 Some(d) => (Decision::Denied, d.reason.as_str()),
             };
+            out.push(piece(
+                0,
+                0,
+                Fold::None,
+                RowBody::Approval(ApprovalRow {
+                    tool: approval.tool.as_str().into(),
+                    effect: approval.effect.as_str().into(),
+                    required: approval.required,
+                    decision,
+                    reason: reason.into(),
+                }),
+            ));
             Built::new(
                 RowId::of(Kind::Approval, mix(cx.key, text_key(&approval.id))),
                 Class::Barrier,
-                vec![piece(
-                    0,
-                    0,
-                    Fold::None,
-                    RowBody::Approval(ApprovalRow {
-                        tool: approval.tool.as_str().into(),
-                        effect: approval.effect.as_str().into(),
-                        required: approval.required,
-                        decision,
-                        reason: reason.into(),
-                    }),
-                )],
+                out,
+                start,
             )
         }
         Item::Question {
@@ -270,36 +291,46 @@ pub fn build(
                 Some(a) if a.answers.is_empty() => (QuestionState::Withdrawn, a.reason.as_str()),
                 Some(_) => (QuestionState::Answered, ""),
             };
+            out.push(piece(
+                0,
+                0,
+                Fold::None,
+                RowBody::Question(QuestionRow {
+                    state,
+                    queries,
+                    reason: reason.into(),
+                }),
+            ));
             Built::new(
                 RowId::of(Kind::Question, mix(cx.key, text_key(&question.id))),
                 Class::Barrier,
-                vec![piece(
-                    0,
-                    0,
-                    Fold::None,
-                    RowBody::Question(QuestionRow {
-                        state,
-                        queries,
-                        reason: reason.into(),
-                    }),
-                )],
+                out,
+                start,
             )
         }
-        Item::Memory { recall, .. } => Built::new(
-            RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
-            Class::Barrier,
-            vec![piece(0, 0, Fold::None, RowBody::Memory(memory_row(recall)))],
-        ),
-        Item::Note(note) => Built::new(
-            RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
-            Class::Barrier,
-            vec![piece(
+        Item::Memory { recall, .. } => {
+            out.push(piece(0, 0, Fold::None, RowBody::Memory(memory_row(recall))));
+            Built::new(
+                RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
+                Class::Barrier,
+                out,
+                start,
+            )
+        }
+        Item::Note(note) => {
+            out.push(piece(
                 0,
                 0,
                 Fold::None,
                 RowBody::Note(note_row(note, Some(cx.turn), cx.cwd)),
-            )],
-        ),
+            ));
+            Built::new(
+                RowId::of(Kind::Note, mix(cx.key, at as u64 + 1)),
+                Class::Barrier,
+                out,
+                start,
+            )
+        }
     }
 }
 
@@ -313,10 +344,39 @@ fn next_call(turn: &Turn, at: usize, cursor: &mut usize) -> usize {
     found
 }
 
+/// The shared string of a tool's name. Calls name a few dozen tools over
+/// and over, so the strings are kept and shared instead of made for each
+/// call; a table that would pass [`NAMES`] entries lets new names be made
+/// each time.
+fn tool_name(name: &str) -> Arc<str> {
+    use std::sync::{Mutex, OnceLock};
+    const NAMES: usize = 256;
+    static TABLE: OnceLock<Mutex<rustc_hash::FxHashMap<Box<str>, Arc<str>>>> = OnceLock::new();
+    let table = TABLE.get_or_init(Mutex::default);
+    let Ok(mut table) = table.lock() else {
+        return name.into();
+    };
+    if let Some(shared) = table.get(name) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = name.into();
+    if table.len() < NAMES {
+        table.insert(name.into(), Arc::clone(&shared));
+    }
+    shared
+}
+
 /// One tool call: its line, and under it the child session, the diff or
 /// the test results, and the output.
 #[allow(clippy::too_many_lines)] // the line and each kind of detail under it
-fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody>) -> Built {
+fn build_tool(
+    cx: &Cx<'_>,
+    at: usize,
+    tool: &ToolCallItem,
+    prev: Option<&RowBody>,
+    out: &mut Vec<Piece>,
+) -> Built {
+    let start = out.len();
     let call = &tool.call;
     let result = tool.result.as_ref();
     let id = RowId::of(Kind::Tool, mix(cx.key, text_key(&call.id)));
@@ -350,14 +410,15 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
             steps,
         });
         let fold = if running { Fold::Open } else { Fold::Closed };
-        return Built::new(id, class, vec![piece(0, 0, fold, body)]);
+        out.push(piece(0, 0, fold, body));
+        return Built::new(id, class, out, start);
     }
     if class == Class::Hidden
         || (tool.call.name == "ask"
             && class == Class::Barrier
             && shown_as_question(cx.turn, &cx.turn.items[at]))
     {
-        return Built::new(id, class, Vec::new());
+        return Built::new(id, class, out, start);
     }
 
     // name and hint rarely change: a rebuild shares the old ones, unless
@@ -369,14 +430,14 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
         _ => None,
     };
     let (name, hint) =
-        shared.unwrap_or_else(|| (call.name.as_str().into(), hints::shared_hint(tool, cx.cwd)));
+        shared.unwrap_or_else(|| (tool_name(&call.name), hints::shared_hint(tool, cx.cwd)));
 
     let (added, removed) = tools::changes(call, result);
-    let mut details: Vec<Piece> = Vec::with_capacity(8);
+    // the details go after the line's slot, which is filled at the end.
     let mut open = Fold::Closed;
     if let Some(child) = &tool.child {
         let sub = facts.and_then(|f| f.subagent.as_ref());
-        details.push(piece(
+        out.push(piece(
             1 << 40,
             1,
             Fold::None,
@@ -404,7 +465,7 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
         if ok.is_some() && diff_tool {
             let path = tools::argument(call, "path");
             if let Some(diff) = facts.and_then(|f| f.diff.as_ref()) {
-                detail::diff(&diff.path, diff, 1, &mut details);
+                detail::diff(&diff.path, diff, 1, out);
                 if inside(path, cx.cwd) {
                     open = Fold::Open;
                 }
@@ -414,7 +475,7 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
                     tools::argument(call, "old_string"),
                     tools::argument(call, "new_string"),
                 );
-                detail::replacement_diff(path, old, new, 1, &mut details);
+                detail::replacement_diff(path, old, new, 1, out);
                 if inside(path, cx.cwd) {
                     open = Fold::Open;
                 }
@@ -425,7 +486,7 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
             && call.name == "shell"
             && t.totals.tests > 0
         {
-            detail::tests(t, 1, &mut details);
+            detail::tests(t, 1, out);
             tests = Some((t.totals.tests, t.totals.failed));
             if t.totals.failed > 0 {
                 open = Fold::Open;
@@ -439,7 +500,7 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
                 OutputKind::Command,
                 tools::argument(call, "command"),
                 1,
-                &mut details,
+                out,
             );
         }
         if shown_output {
@@ -458,14 +519,14 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
                 && !text.trim().contains('\n')
                 && text.trim().chars().count() <= 200;
             if !echoed {
-                let lines = detail::output(OutputKind::Result, text, 1, &mut details);
+                let lines = detail::output(OutputKind::Result, text, 1, out);
                 if output_lines.is_none() && lines > 0 {
                     output_lines = Some(lines);
                 }
             }
         }
     }
-    let fold = if details.is_empty() { Fold::None } else { open };
+    let fold = if out.len() == start { Fold::None } else { open };
     let duration_ms = result.map(|r| {
         r.run
             .map_or_else(
@@ -487,10 +548,8 @@ fn build_tool(cx: &Cx<'_>, at: usize, tool: &ToolCallItem, prev: Option<&RowBody
         removed,
         tests,
     };
-    let mut pieces = Vec::with_capacity(1 + details.len());
-    pieces.push(piece(0, 0, fold, RowBody::Tool(line)));
-    pieces.extend(details);
-    let mut built = Built::new(id, class, pieces);
+    out.insert(start, piece(0, 0, fold, RowBody::Tool(line)));
+    let mut built = Built::new(id, class, out, start);
     if class == Class::Run {
         let skipped = result.is_some_and(|r| r.skipped);
         let mut contrib = Contrib::call(
