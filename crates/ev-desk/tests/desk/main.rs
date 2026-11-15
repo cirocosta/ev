@@ -126,6 +126,7 @@ mod views_details;
 mod views_files;
 mod views_menu;
 mod views_order;
+mod views_restore;
 mod views_review;
 mod visuals;
 mod wire;

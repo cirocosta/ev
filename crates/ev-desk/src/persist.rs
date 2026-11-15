@@ -29,7 +29,8 @@ use crate::feed::{Folds, Restore};
 use crate::record::Seen;
 use crate::record::layout::Compact;
 use crate::record::workbench::{
-    self, Anchor, Column, Draft, Loaded, OpenFile, SavedChip, SessionState, Tab, WorkbenchFile,
+    self, Anchor, Column, Draft, Loaded, OpenFile, OpenView, SavedChip, SessionState, Tab,
+    WorkbenchFile,
 };
 use crate::record::{Layout, Recorder, Records};
 
@@ -60,6 +61,9 @@ pub struct Restored {
     pub active: Option<usize>,
     /// The file tabs that were open, left to right.
     pub files: Vec<OpenFile>,
+    /// The Files and Details views that were open, and any kind this
+    /// version does not know, left to right.
+    pub views: Vec<OpenView>,
     /// The terminals the workbench keeps, as `(session, id)`: the tabs
     /// restore by attaching to these, never by starting a shell.
     pub terminals: Vec<(SessionKey, String)>,
@@ -82,6 +86,7 @@ impl Restored {
             tabs: Vec::new(),
             active: None,
             files: Vec::new(),
+            views: Vec::new(),
             terminals: Vec::new(),
             terminal_active: None,
             compact: layout.compact,
@@ -132,6 +137,7 @@ struct Model {
     tabs: Vec<SessionKey>,
     active: Option<usize>,
     files: Vec<OpenFile>,
+    views: Vec<OpenView>,
     terminals: Vec<(SessionKey, String)>,
     terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
@@ -187,6 +193,7 @@ impl Persist {
             tabs: restored.tabs.clone(),
             active: restored.active,
             files: restored.files.clone(),
+            views: restored.views.clone(),
             terminals: restored.terminals.clone(),
             terminal_active: restored.terminal_active,
             sessions: restored
@@ -274,6 +281,16 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if model.files != files {
             model.files = files.to_vec();
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the open Files and Details views, and the kinds this
+    /// version does not know. Only what changed is written.
+    pub fn views(&self, views: &[OpenView]) {
+        let mut model = lock(&self.shared.model);
+        if model.views != views {
+            model.views = views.to_vec();
             self.touch(model);
         }
     }
@@ -482,6 +499,7 @@ fn merged(model: &Model) -> WorkbenchFile {
         .and_then(|at| model.tabs.get(at))
         .map(|key| Tab::Session(record_key(key)));
     state.files.clone_from(&model.files);
+    state.views.clone_from(&model.views);
     // a terminal on screen is the focused tab, as the old viewer's is
     let active = model
         .terminal_active
@@ -622,6 +640,7 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         tabs,
         active,
         files: state.files.clone(),
+        views: state.views.clone(),
         terminals,
         terminal_active,
         compact: layout.compact,

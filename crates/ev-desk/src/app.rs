@@ -228,6 +228,9 @@ pub struct Desk {
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
     pub(crate) projects_taken: u64,
+    /// Views of a kind this version does not know, read from the records
+    /// and written back as they were.
+    pub(crate) unknown_views: Vec<crate::record::workbench::OpenView>,
     /// How wide the strip's labels are, measured once.
     pub(crate) strip_widths: crate::chrome::titlebar::Widths,
     /// The icons of the chrome, and what this frame draws of them.
@@ -493,6 +496,7 @@ impl Desk {
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
+            unknown_views: Vec::new(),
             strip_widths: crate::chrome::titlebar::Widths::default(),
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
@@ -597,6 +601,7 @@ impl Desk {
         let files = std::mem::take(&mut self.restored.files);
         self.restore_file_tabs(&files);
         self.restore_terminals();
+        self.restore_views();
     }
 
     /// The theme for the first frame.
@@ -969,6 +974,7 @@ impl Desk {
         if self.tabs_dirty {
             persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
             persist.files(&self.open_files());
+            persist.views(&self.open_views());
             persist.terminals(
                 self.views.term_ids().map(|(key, id)| (key, &**id)),
                 self.terms().shown_index(),

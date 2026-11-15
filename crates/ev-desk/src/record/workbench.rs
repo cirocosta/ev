@@ -307,6 +307,36 @@ fn open_files<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<OpenFile>, D::E
         .collect())
 }
 
+/// An open view that is not a file or a terminal: Files, Details, and
+/// whatever a later version adds (Git, a read-only revision). `kind` is
+/// kept as written, so a version that does not know it writes it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenView {
+    /// The session the view is placed after, and whose server answers it.
+    pub session: SessionKey,
+    /// What the view is: `files` or `details` today.
+    pub kind: String,
+    /// The folder a Files view lists; empty for the others.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root: String,
+    /// Whether the view was on screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown: bool,
+    /// Fields this version does not know.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Reads the entries that are this shape and leaves the rest, as
+/// [`open_files`] does.
+fn open_views<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<OpenView>, D::Error> {
+    let values = Vec::<Value>::deserialize(input)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
+}
+
 /// What the viewer keeps of its window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -326,6 +356,13 @@ pub struct State {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub files: Vec<OpenFile>,
+    /// The other open views, left to right.
+    #[serde(
+        default,
+        deserialize_with = "open_views",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub views: Vec<OpenView>,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -342,6 +379,7 @@ impl Default for State {
             surfaces: empty_array(),
             sessions: Sessions::default(),
             files: Vec::new(),
+            views: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

@@ -349,4 +349,71 @@ impl Desk {
             _ => self.open_terminal(),
         }
     }
+
+    /// Opens the views the records keep, after the conversations they sit
+    /// under: Files by its folder (the folder outlives the conversation),
+    /// Details only for a conversation that is open. A kind this version
+    /// does not know is kept for the next write. The one that was on
+    /// screen shows again, unless a page was asked for.
+    pub(crate) fn restore_views(&mut self) {
+        let records = std::mem::take(&mut self.restored.views);
+        let mut shown = None;
+        for record in records {
+            let session = SessionKey::new(&record.session.0, &record.session.1);
+            let serial = match record.kind.as_str() {
+                "files" => {
+                    let root: Arc<str> = Arc::from(record.root.as_str());
+                    if self.views.find_files(&session.machine, &root).is_some() {
+                        continue;
+                    }
+                    let body = Body::Files(Box::new(FilesView::new(&session, &root)));
+                    self.push_view(&session, body)
+                }
+                "details" if self.tabs.find(&session).is_some() => {
+                    if self.views.find_details(&session).is_some() {
+                        continue;
+                    }
+                    self.push_view(&session, Body::Details)
+                }
+                "details" => continue,
+                _ => {
+                    self.unknown_views.push(record);
+                    continue;
+                }
+            };
+            if record.shown {
+                shown = Some(serial);
+            }
+        }
+        if let Some(serial) = shown.filter(|_| !self.covered()) {
+            self.show_view(serial);
+        }
+        self.tabs_dirty = true;
+    }
+
+    /// The Files and Details views as the records keep them, then the
+    /// kinds that are not ours.
+    pub(crate) fn open_views(&self) -> Vec<crate::record::workbench::OpenView> {
+        use crate::persist::record_key;
+        use crate::record::workbench::OpenView;
+        let shown = |serial| self.views.shown == Some(serial);
+        self.views
+            .iter()
+            .filter_map(|view| {
+                let (session, kind, root) = match &view.body {
+                    Body::Files(files) => (&files.session, "files", files.root.to_string()),
+                    Body::Details => (&view.owner, "details", String::new()),
+                    _ => return None,
+                };
+                Some(OpenView {
+                    session: record_key(session),
+                    kind: kind.to_owned(),
+                    root,
+                    shown: shown(view.serial),
+                    extra: std::collections::BTreeMap::new(),
+                })
+            })
+            .chain(self.unknown_views.iter().cloned())
+            .collect()
+    }
 }
