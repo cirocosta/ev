@@ -14,10 +14,12 @@
 //! never writes the defaults over it.
 
 pub mod general;
+pub mod providers;
 pub mod shortcuts;
 pub mod store;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub use store::Snapshot;
 
@@ -86,6 +88,12 @@ pub enum Answer {
     /// The settings file was written: the snapshot of what was written, or
     /// why it was not.
     Saved(u64, Result<Snapshot, String>),
+    /// A machine's provider configuration was read or changed.
+    Providers(
+        u64,
+        providers::Kind,
+        Result<Arc<ev_live::Providers>, ev_live::ProviderError>,
+    ),
     /// The shortcuts file was read (`false`) or written (`true`).
     Shortcuts(u64, bool, Result<shortcuts::Snap, String>),
 }
@@ -103,6 +111,8 @@ pub struct State {
     pub status: String,
     /// The General tab's edits.
     pub general: general::General,
+    /// The Providers and Defaults tabs.
+    pub providers: providers::Providers,
     /// The Shortcuts tab.
     pub shortcuts: shortcuts::Shortcuts,
     /// A read or write of the settings file is out.
@@ -123,6 +133,7 @@ impl State {
             snapshot: None,
             status: String::new(),
             general: general::General::default(),
+            providers: providers::Providers::default(),
             shortcuts: shortcuts::Shortcuts::default(),
             busy: false,
             asked: false,
@@ -201,7 +212,7 @@ impl State {
     /// Whether closing would lose something: a write is out or an edit
     /// was not saved.
     pub fn blocks_close(&self) -> bool {
-        self.busy || self.general.dirty
+        self.busy || self.general.dirty || self.providers.blocks_close()
     }
 
     /// Starts a write of the edits: the ticket the answer must carry, the

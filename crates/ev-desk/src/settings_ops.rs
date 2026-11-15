@@ -8,8 +8,9 @@ use ev_host::KeyEvent;
 use ev_ui::Ui;
 
 use crate::app::Desk;
-use crate::chrome::settings::{self, general, shortcuts as view};
+use crate::chrome::settings::{self, general, providers, shortcuts as view};
 use crate::keys::Keys;
+use crate::settings::providers::{Act, Kind};
 use crate::settings::shortcuts::{self, Recording};
 use crate::settings::{Answer, Tab};
 use crate::shortcuts::{Chord, Keymap};
@@ -53,6 +54,21 @@ impl Desk {
         self.settings.general.dirty
     }
 
+    /// The machine the Providers and Defaults tabs show.
+    pub fn providers_machine(&self) -> Option<&str> {
+        self.settings.providers.machine.as_deref()
+    }
+
+    /// What the Providers and Defaults tabs say: the last call's words.
+    pub fn providers_status(&self) -> &str {
+        &self.settings.providers.status
+    }
+
+    /// Whether those tabs hold edits the machine's server does not.
+    pub fn providers_dirty(&self) -> bool {
+        self.settings.providers.dirty
+    }
+
     /// The answers of reads and writes the page has taken, applied or
     /// dropped as stale. A reader that waits for an answer it expects to
     /// change nothing waits for this to move.
@@ -62,6 +78,8 @@ impl Desk {
 
     /// Declares the page, and asks for the first read of the files when
     /// the page shows for the first time.
+    // the page's four tabs, in one frame, then what each did
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn declare_settings(&mut self, ui: &mut Ui) {
         if self.settings.needs_load() {
             self.load_settings();
@@ -71,45 +89,52 @@ impl Desk {
             self.settings.shortcuts.show(self.keys.keymap());
         }
         let tab = self.settings.tab;
-        let state = &mut self.settings;
+        if matches!(tab, Tab::Providers | Tab::Defaults)
+            && self.settings.providers.needs_load()
+            && let Some(machine) = self.settings_machine()
+        {
+            self.load_providers(&machine);
+        }
         let styles = &self.styles;
-        let facts = general::Facts {
-            editable: state.editable(),
-            busy: state.busy,
-            status: if !state.status.is_empty() {
-                &state.status
-            } else if state.general.dirty {
-                "Unsaved changes"
-            } else {
-                "Preferences for this viewer"
-            },
-            confirming: state.general.confirming,
-            dirty: state.general.dirty,
-            conflict: state.general.conflict,
+        let machines = &self.side_machines;
+        let mut page = Page {
+            state: &mut self.settings,
+            general: general::Out::default(),
+            footer: general::Out::default(),
+            banner: (false, false),
+            keys: None,
+            providers: None,
+            act: None,
         };
-        let (mut general_out, mut footer_out, mut keys_out) =
-            (general::Out::default(), general::Out::default(), None);
-        let mut banner = (false, false);
-        let shows_general = tab == Tab::General;
         let out = settings::frame(
             ui,
             styles,
             tab,
+            &mut page,
             settings::Parts {
-                top: |ui: &mut Ui| {
-                    if shows_general && facts.confirming {
-                        banner = general::banner(ui, styles, facts.busy);
+                top: |ui: &mut Ui, page: &mut Page| {
+                    if page.state.general.confirming {
+                        page.banner = general::banner(ui, styles, page.state.busy);
                     }
                 },
-                body: |ui: &mut Ui| match tab {
+                body: |ui: &mut Ui, page: &mut Page| match tab {
                     Tab::General => {
+                        let state = &mut *page.state;
+                        let facts = general::Facts {
+                            editable: state.editable(),
+                            busy: state.busy,
+                            status: status_of(&state.status, state.general.dirty),
+                            confirming: state.general.confirming,
+                            dirty: state.general.dirty,
+                            conflict: state.general.conflict,
+                        };
                         if state.snapshot.is_none() {
                             settings::note(ui, styles, "status", facts.status);
                         }
-                        general_out = general::body(ui, styles, &facts, &mut state.general);
+                        page.general = general::body(ui, styles, &facts, &mut state.general);
                     }
                     Tab::Shortcuts => {
-                        let tab = &mut state.shortcuts;
+                        let tab = &mut page.state.shortcuts;
                         tab.refresh();
                         let (editable, busy) = (tab.editable(), tab.busy);
                         let facts = view::Facts {
@@ -120,24 +145,49 @@ impl Desk {
                             busy,
                             editable,
                         };
-                        keys_out = Some(view::body(ui, styles, &facts, &mut tab.search));
+                        page.keys = Some(view::body(ui, styles, &facts, &mut tab.search));
                     }
                     Tab::Providers | Tab::Defaults => {
-                        settings::note(ui, styles, "unbuilt", "This tab is not built yet.");
+                        page.providers = Some(providers::body(
+                            ui,
+                            styles,
+                            machines,
+                            tab == Tab::Defaults,
+                            &mut page.state.providers,
+                        ));
                     }
                 },
-                footer: |ui: &mut Ui| {
-                    if shows_general {
-                        general::footer(ui, styles, &facts, &mut footer_out);
+                footer: |ui: &mut Ui, page: &mut Page| match tab {
+                    Tab::General => {
+                        let facts = general_facts(page.state);
+                        general::footer(ui, styles, &facts, &mut page.footer);
                     }
+                    Tab::Providers | Tab::Defaults => {
+                        page.act = providers::footer(ui, styles, &page.state.providers);
+                    }
+                    Tab::Shortcuts => {}
                 },
             },
         );
+        let Page {
+            general: mut general_out,
+            footer: footer_out,
+            banner,
+            keys: keys_out,
+            providers: providers_out,
+            act,
+            ..
+        } = page;
         if let Some(tab) = out.tab {
             self.set_settings_tab(tab);
         }
         if let Some(out) = keys_out {
             self.shortcuts_out(&out);
+        }
+        if let Some(out) = providers_out {
+            self.providers_out(out.act.or(act), out.changed);
+        } else if act.is_some() {
+            self.providers_out(act, false);
         }
         general_out.reload = footer_out.reload;
         general_out.save = footer_out.save;
@@ -199,6 +249,7 @@ impl Desk {
             state.general.reset(&snapshot.form);
         }
         state.general.confirming = false;
+        state.providers.discard();
     }
 
     /// Reload: reads the settings file again once the reader confirmed
@@ -290,11 +341,178 @@ impl Desk {
         }
     }
 
+    /// The machine the Providers and Defaults tabs open on: the local
+    /// one, else the first the sidebar lists.
+    fn settings_machine(&self) -> Option<String> {
+        let names = || self.side_machines.iter().map(|(name, _)| name);
+        names()
+            .find(|name| *name == "local")
+            .or_else(|| names().next())
+            .cloned()
+    }
+
+    /// Reads the provider configuration of `machine` from its server.
+    fn load_providers(&mut self, machine: &str) {
+        let Some(ticket) = self.settings.providers.begin_load(machine) else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().provider_settings(machine, move |answer| {
+            inbox.push(
+                Mail::Settings(Answer::Providers(ticket, Kind::Load, answer)),
+                &waker,
+            );
+        });
+    }
+
+    /// What the reader did in the Providers or the Defaults tab.
+    fn providers_out(&mut self, act: Option<Act>, changed: bool) {
+        if act.is_none() && !changed {
+            return;
+        }
+        self.again = true;
+        let state = &mut self.settings.providers;
+        let editable = !state.busy;
+        let Some(act) = act else {
+            state.recompute();
+            return;
+        };
+        match act {
+            Act::Machine(at) => {
+                if let Some((name, _)) = self.side_machines.get(at).cloned() {
+                    self.load_providers(&name);
+                }
+                return;
+            }
+            Act::Select(i) if editable => state.select(i),
+            Act::Add(at) if editable => state.add(at),
+            Act::Remove if editable => state.remove(),
+            Act::Choose(role, id) if editable => state.choose(role, &id),
+            Act::Toggle(role) if editable => state.toggle(role),
+            Act::Set(role, field, text) if editable => state.roles[role][field].set_text(&text),
+            Act::Discard if editable => state.discard(),
+            Act::Save => {
+                self.save_providers();
+                return;
+            }
+            Act::Auth(source) => {
+                self.set_login(source);
+                return;
+            }
+            Act::Reload => {
+                self.reload_providers();
+                return;
+            }
+            _ => {}
+        }
+        self.settings.providers.recompute();
+    }
+
+    /// Reload: asks a second click when edits would go.
+    fn reload_providers(&mut self) {
+        let state = &mut self.settings.providers;
+        if state.busy {
+            return;
+        }
+        if state.blocks_close() && !state.confirm_reload {
+            state.confirm_reload = true;
+            state.status =
+                "Reload will discard your edits. Click Confirm reload to continue.".into();
+            return;
+        }
+        if let Some(machine) = state.machine.clone() {
+            state.dirty = false;
+            self.load_providers(&machine);
+        }
+    }
+
+    /// Writes the edits to the machine's server: the connections too on
+    /// the machine this viewer's server runs on, the defaults alone
+    /// anywhere else.
+    fn save_providers(&mut self) {
+        let state = &mut self.settings.providers;
+        if state.invalid_budget {
+            state.status = "Enter a whole-number budget before saving.".into();
+            return;
+        }
+        let (Some(machine), Some(reply)) = (state.machine.clone(), state.reply.clone()) else {
+            return;
+        };
+        if !state.dirty || !state.can_set_defaults() {
+            return;
+        }
+        let manage = state.manage();
+        let config = state.form();
+        let Some(ticket) = state.begin_call() else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let revision = reply.snapshot.revision.clone();
+        let done = move |answer| {
+            inbox.push(
+                Mail::Settings(Answer::Providers(ticket, Kind::Save, answer)),
+                &waker,
+            );
+        };
+        if manage {
+            self.wiring
+                .hub()
+                .put_provider_settings(&machine, &revision, config, done);
+        } else {
+            self.wiring
+                .hub()
+                .put_provider_defaults(&machine, &revision, config.defaults, done);
+        }
+    }
+
+    /// Automatic or Log out of the selected connection.
+    fn set_login(&mut self, source: ev_protocol::providers::AuthSource) {
+        let state = &mut self.settings.providers;
+        if !state.manage() {
+            return;
+        }
+        if state.dirty {
+            state.status = "Save connection changes before changing authentication.".into();
+            return;
+        }
+        let (Some(machine), Some(reply)) = (state.machine.clone(), state.reply.clone()) else {
+            return;
+        };
+        let Some(id) = state
+            .connection
+            .and_then(|i| state.draft.connections.get(i))
+            .map(|c| c.id.clone())
+        else {
+            return;
+        };
+        let Some(ticket) = state.begin_call() else {
+            return;
+        };
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().set_provider_auth(
+            &machine,
+            &reply.snapshot.revision,
+            &id,
+            source,
+            String::new(),
+            move |answer| {
+                inbox.push(
+                    Mail::Settings(Answer::Providers(ticket, Kind::Auth, answer)),
+                    &waker,
+                );
+            },
+        );
+    }
+
     /// An answer of a read or a write came back.
     pub(crate) fn settings_answer(&mut self, answer: Answer, ui: &mut Ui) {
         match answer {
             Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
             Answer::Saved(ticket, result) => self.settings.saved(ticket, result),
+            Answer::Providers(ticket, kind, result) => {
+                self.settings.providers.answered(ticket, kind, result);
+                self.settings.consumed += 1;
+            }
             Answer::Shortcuts(ticket, saved, result) => {
                 if let Some(keymap) = self.settings.shortcuts_done(ticket, saved, result) {
                     self.use_keymap(keymap, ui);
@@ -450,5 +668,40 @@ impl Desk {
     pub(crate) fn close_settings(&mut self) {
         self.settings_open = false;
         self.again = true;
+    }
+}
+
+/// What the parts of a frame of the page share: the state they read and
+/// what the reader did in each.
+struct Page<'a> {
+    state: &'a mut crate::settings::State,
+    general: general::Out,
+    footer: general::Out,
+    banner: (bool, bool),
+    keys: Option<view::Out>,
+    providers: Option<providers::Out>,
+    act: Option<Act>,
+}
+
+/// The footer's words: what the last action said, else whether edits wait.
+fn status_of(status: &str, dirty: bool) -> &str {
+    if !status.is_empty() {
+        status
+    } else if dirty {
+        "Unsaved changes"
+    } else {
+        "Preferences for this viewer"
+    }
+}
+
+/// What the General tab shows besides its edits.
+fn general_facts(state: &crate::settings::State) -> general::Facts<'_> {
+    general::Facts {
+        editable: state.editable(),
+        busy: state.busy,
+        status: status_of(&state.status, state.general.dirty),
+        confirming: state.general.confirming,
+        dirty: state.general.dirty,
+        conflict: state.general.conflict,
     }
 }

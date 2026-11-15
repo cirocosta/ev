@@ -21,6 +21,7 @@ use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 pub mod general;
+pub mod providers;
 pub mod shortcuts;
 
 use crate::settings::Tab;
@@ -149,17 +150,23 @@ pub struct Parts<T, B, F> {
     pub footer: F,
 }
 
-/// Nothing: a tab with no banner or no footer.
-pub fn nothing(_: &mut Ui) {}
-
 /// The page: the navigation and, beside it, the title of `tab`, its
 /// description and the tab's parts. Reports what the reader did in the
 /// navigation.
-pub fn frame<T, B, F>(ui: &mut Ui, styles: &Styles, tab: Tab, parts: Parts<T, B, F>) -> Out
+///
+/// The parts share `cx`, which they get by turns: the page's state, to
+/// read in one and write in another.
+pub fn frame<C, T, B, F>(
+    ui: &mut Ui,
+    styles: &Styles,
+    tab: Tab,
+    cx: &mut C,
+    parts: Parts<T, B, F>,
+) -> Out
 where
-    T: FnOnce(&mut Ui),
-    B: FnOnce(&mut Ui),
-    F: FnOnce(&mut Ui),
+    T: FnOnce(&mut Ui, &mut C),
+    B: FnOnce(&mut Ui, &mut C),
+    F: FnOnce(&mut Ui, &mut C),
 {
     let mut out = Out::default();
     let (background, border) = (ui.theme().background, ui.theme().border);
@@ -189,17 +196,17 @@ where
                 );
             });
             ui.spacer(Sizing::GROW, Sizing::Fixed(24.0));
-            column(ui, "settings-top", 0.0, parts.top);
+            column(ui, "settings-top", 0.0, |ui| (parts.top)(ui, cx));
             let scroll = Style::column().size(Sizing::GROW, Sizing::GROW);
             ui.scroll(Id::new("settings-scroll").with(tab as u64), &scroll, |ui| {
-                column(ui, "settings-body", 16.0, parts.body);
+                column(ui, "settings-body", 16.0, |ui| (parts.body)(ui, cx));
                 ui.spacer(Sizing::GROW, Sizing::Fixed(32.0));
             });
             let hairline = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(1.0))
                 .fill(border);
             ui.container(Id::new("footer-line"), &hairline, |_| {});
-            column(ui, "settings-foot", 0.0, parts.footer);
+            column(ui, "settings-foot", 0.0, |ui| (parts.footer)(ui, cx));
         });
     });
     out
