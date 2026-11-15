@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ev_live::{
-    Batch, BoxFuture, Command, Config, DirectoryUpdate, Hub, Outcome, RequestError, SessionKey,
-    Signal, Source, SubmitMode, Wakes,
+    Batch, BoxFuture, Command, Config, DirectoryUpdate, Fate, Hub, Outcome, RequestError,
+    SessionKey, Signal, Source, SubmitMode, Wakes,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc::Sender;
@@ -528,5 +528,48 @@ fn an_outcome_dropped_for_the_bound_is_evicted_and_a_new_id_is_not() {
     assert_eq!(seen.outcome(&key("a"), unpublished), None);
     assert!(!seen.evicted(&key("a"), unpublished), "not published yet");
     assert!(!seen.evicted(&key("zzz"), ids[0]), "another session");
+    hub.shutdown();
+}
+
+#[test]
+fn fate_folds_outcome_and_eviction_into_four_answers() {
+    let (hub, _log, _) = hub(Scripted::default());
+    let _slot = hub.open(key("a"));
+    let requests = hub.requests();
+    let failed = hub.request(&key("a"), submit("fail once"));
+    let accepted = hub.request(&key("a"), submit("fine"));
+    // a hung command blocks its own session's queue: it waits in another
+    let _other = hub.open(key("b"));
+    let held = hub.request(&key("b"), submit("hang on"));
+    wait_for("the first two settle", || {
+        let seen = requests.load();
+        matches!(seen.fate(&key("a"), failed), Fate::Failed(_))
+            && seen.fate(&key("a"), accepted) == Fate::Accepted
+    });
+    let seen = requests.load();
+    assert!(
+        matches!(seen.fate(&key("a"), failed), Fate::Failed(RequestError::Failed(m)) if &**m == "the server refused it")
+    );
+    assert_eq!(seen.fate(&key("b"), held), Fate::Waiting, "pending");
+    let unpublished = ev_live::RequestId(held.0 + 1000);
+    assert_eq!(seen.fate(&key("a"), unpublished), Fate::Waiting);
+    assert_eq!(
+        seen.fate(&key("zzz"), accepted),
+        Fate::Waiting,
+        "no session"
+    );
+
+    // push the first settled outcomes out of the bound
+    let mut last = accepted;
+    for n in 0..ev_live::OUTCOMES + 6 {
+        last = hub.request(&key("a"), submit(&format!("{n}")));
+        wait_for("it to finish", || {
+            requests.load().outcome(&key("a"), last) == Some(&Outcome::Accepted)
+        });
+    }
+    let seen = requests.load();
+    assert_eq!(seen.fate(&key("a"), accepted), Fate::Unknown, "evicted");
+    assert_eq!(seen.fate(&key("a"), last), Fate::Accepted);
+    assert_eq!(seen.fate(&key("b"), held), Fate::Waiting, "still kept");
     hub.shutdown();
 }

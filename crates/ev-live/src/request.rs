@@ -365,6 +365,29 @@ pub enum Outcome {
     Failed(RequestError),
 }
 
+/// What a caller may conclude about a command it follows; see
+/// [`Requests::fate`]. Match it without a wildcard arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate<'a> {
+    /// No result yet: the command is queued or being sent, or its
+    /// outcome is not published yet. Keep the state that follows it and
+    /// ask again on the next snapshot.
+    Waiting,
+    /// The server accepted it. Act on it, then acknowledge the id with
+    /// `Hub::acknowledge`, and never ask about that id again.
+    Accepted,
+    /// It failed or was refused. Show the error, then acknowledge the id
+    /// with `Hub::acknowledge`, and never ask about that id again.
+    Failed(&'a RequestError),
+    /// The outcome was dropped for the bound before it was read. It is
+    /// neither success nor failure: the server may have accepted the
+    /// command or refused it. Say that the result is unknown and keep
+    /// whatever the user could need to retry; stop waiting. There is
+    /// nothing to acknowledge. An id the caller already acknowledged
+    /// must not be asked about again: it can answer `Unknown` too.
+    Unknown,
+}
+
 /// What the commands of one session have come to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionRequests {
@@ -493,6 +516,23 @@ impl Requests {
     pub fn evicted(&self, session: &SessionKey, id: RequestId) -> bool {
         self.session(session)
             .is_some_and(|entry| entry.outcome(id).is_none() && id.0 <= entry.floor)
+    }
+
+    /// What the UI may conclude about command `id` of `session`: the one
+    /// question to ask about a command it follows. It folds
+    /// [`Requests::outcome`] and [`Requests::evicted`] so that no case is
+    /// left out: a caller matches [`Fate`] without a wildcard arm and the
+    /// compiler names the case it forgot. Ask only about a command not
+    /// acknowledged yet: an acknowledged id below the dropped floor
+    /// answers [`Fate::Unknown`].
+    pub fn fate(&self, session: &SessionKey, id: RequestId) -> Fate<'_> {
+        match self.outcome(session, id) {
+            Some(Outcome::Accepted) => Fate::Accepted,
+            Some(Outcome::Failed(error)) => Fate::Failed(error),
+            None if self.evicted(session, id) => Fate::Unknown,
+            // pending, or not published yet: both wait
+            Some(Outcome::Pending) | None => Fate::Waiting,
+        }
     }
 
     /// Every session with something to show.
