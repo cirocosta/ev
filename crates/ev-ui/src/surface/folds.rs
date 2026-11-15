@@ -14,7 +14,7 @@
 use std::ops::Range;
 
 use super::state::Surface;
-use super::{Prepare, Row, RowList};
+use super::{Anchor, Prepare, Row, RowList};
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Folds or unfolds a row. A fold hides the rows after it that are
@@ -33,6 +33,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             return;
         };
         let scroll_before = self.resolve_scroll();
+        // the row that folds is the one the reader acted on: it keeps its
+        // place on screen, whatever the view was anchored to (the tail
+        // would let the content grow upward, away from the pointer)
+        let top = self.index.top(at) - scroll_before;
+        if self.index.get(at).is_some_and(|r| !r.hidden)
+            && (0.0..f64::from(self.viewport.h)).contains(&top)
+        {
+            #[allow(clippy::cast_possible_truncation)] // within the view
+            let offset = top as f32;
+            self.anchor = Anchor::Row { id, offset };
+        }
         let depth = self.index.get(at).map_or(0, |r| r.depth);
         let end = self.index.next_shallow(at, depth);
         self.index
