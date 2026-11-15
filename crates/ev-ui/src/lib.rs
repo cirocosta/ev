@@ -62,6 +62,7 @@ pub mod surface;
 mod text_cache;
 mod text_field;
 mod theme;
+mod trace;
 mod ui;
 mod view;
 

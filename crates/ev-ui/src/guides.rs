@@ -11,7 +11,10 @@
 //! Colors are literal, not palette entries, and translucent, so they read
 //! on the light and the dark theme alike: magenta outlines, green padding,
 //! orange gaps, red baselines, and rulers on a dark translucent strip
-//! with white ticks.
+//! with white ticks. Inside a virtual list, whose rows are not nodes, the
+//! rows reported by the surface (see `trace`) get the same: row bounds,
+//! baselines, blue ticks at the left edge of each text line, and the
+//! space between consecutive lines or rows as gap tints.
 
 use ev_draw::color::{Paint, Rgba};
 use ev_draw::frame::{Frame, Slot, SlotId};
@@ -21,6 +24,7 @@ use ev_draw::instance::Instance;
 use crate::node::{NONE, Table, flag};
 use crate::style::Direction;
 use crate::text_cache::TextCache;
+use crate::trace::TraceSurface;
 
 const OUTLINE: Rgba = Rgba::new(230, 30, 170, 170);
 const PADDING: Rgba = Rgba::new(20, 190, 110, 80);
@@ -28,6 +32,8 @@ const GAP: Rgba = Rgba::new(255, 150, 0, 110);
 const BASELINE: Rgba = Rgba::new(235, 40, 40, 230);
 const RULER_BG: Rgba = Rgba::new(16, 18, 30, 215);
 const TICK: Rgba = Rgba::new(255, 255, 255, 220);
+const LEFT: Rgba = Rgba::new(20, 120, 255, 235);
+const BOX_MARK: Rgba = Rgba::new(150, 80, 230, 150);
 
 /// Ruler thickness: the strip along the top and the one along the left.
 const RULER_H: f32 = 12.0;
@@ -53,10 +59,12 @@ impl Guides {
     pub const BASELINES: Guides = Guides(1 << 3);
     /// The column ruler at the top and the row ruler at the left.
     pub const GRID: Guides = Guides(1 << 4);
+    /// A tick at the left edge of each text line of a list's rows.
+    pub const LEFTS: Guides = Guides(1 << 5);
     /// All of them.
-    pub const ALL: Guides = Guides(0b1_1111);
+    pub const ALL: Guides = Guides(0b11_1111);
 
-    /// Parses `boxes,padding,gaps,baselines,grid`; `1`, `all` or an empty
+    /// Parses `boxes,padding,gaps,baselines,grid,lefts`; `1`, `all` or an empty
     /// list mean all of them. `None` when a name is not one of these.
     pub fn parse(list: &str) -> Option<Guides> {
         let mut bits = 0;
@@ -68,6 +76,7 @@ impl Guides {
                 "gaps" => Guides::GAPS.0,
                 "baselines" => Guides::BASELINES.0,
                 "grid" => Guides::GRID.0,
+                "lefts" => Guides::LEFTS.0,
                 _ => return None,
             };
         }
@@ -122,7 +131,14 @@ impl Pen<'_> {
 }
 
 /// Paints the guides of the frame in `t` into a new top layer of `frame`.
-pub(crate) fn paint(guides: Guides, t: &Table, texts: &TextCache, frame: &mut Frame, scale: f32) {
+pub(crate) fn paint(
+    guides: Guides,
+    t: &Table,
+    texts: &TextCache,
+    surfaces: &[TraceSurface],
+    frame: &mut Frame,
+    scale: f32,
+) {
     frame.layer();
     let slot = frame.slot(Slot::new(Point::default(), Rect::default(), 1.0));
     let mut pen = Pen {
@@ -152,8 +168,76 @@ pub(crate) fn paint(guides: Guides, t: &Table, texts: &TextCache, frame: &mut Fr
             pen.outline(rect, clip, OUTLINE);
         }
     }
+    for surface in surfaces {
+        rows(&mut pen, guides, surface);
+    }
     if guides.has(Guides::GRID) {
         rulers(&mut pen);
+    }
+}
+
+/// The guides of a list's rows, cut to the list's viewport.
+fn rows(pen: &mut Pen, guides: Guides, surface: &TraceSurface) {
+    let view = surface.viewport;
+    let hair = pen.hair;
+    let mut above: Option<Rect> = None;
+    for row in &surface.rows {
+        if guides.has(Guides::BOXES) {
+            pen.outline(row.rect, view, OUTLINE);
+            for mark in &row.marks {
+                pen.outline(mark.rect, view, BOX_MARK);
+            }
+        }
+        // the space between a row and the one above it
+        if guides.has(Guides::GAPS)
+            && let Some(prev) = above
+        {
+            let gap = Rect::new(
+                row.rect.x,
+                prev.y + prev.h,
+                row.rect.w,
+                row.rect.y - (prev.y + prev.h),
+            );
+            if gap.h > 0.0 {
+                pen.quad(gap, Some(view), GAP);
+            }
+        }
+        above = Some(row.rect);
+        let mut lines: Vec<&crate::trace::TraceText> = row.texts.iter().collect();
+        lines.sort_by(|a, b| {
+            a.rect
+                .y
+                .partial_cmp(&b.rect.y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut bottom: Option<f32> = None;
+        for line in lines {
+            if guides.has(Guides::BASELINES) {
+                let rule = Rect::new(line.rect.x, line.baseline, line.rect.w.max(1.0), hair);
+                pen.quad(rule, Some(view), BASELINE);
+            }
+            if guides.has(Guides::LEFTS) {
+                pen.quad(
+                    Rect::new(line.rect.x, line.rect.y, hair * 2.0, line.rect.h),
+                    Some(view),
+                    LEFT,
+                );
+            }
+            // the space between two lines of a row, when they do not touch
+            if guides.has(Guides::GAPS)
+                && let Some(b) = bottom
+                && line.rect.y > b
+            {
+                pen.quad(
+                    Rect::new(row.rect.x, b, row.rect.w, line.rect.y - b),
+                    Some(view),
+                    GAP,
+                );
+            }
+            bottom = Some(bottom.map_or(line.rect.y + line.rect.h, |b| {
+                b.max(line.rect.y + line.rect.h)
+            }));
+        }
     }
 }
 

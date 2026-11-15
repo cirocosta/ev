@@ -66,6 +66,17 @@ use ev_draw::text::Shaper;
 pub use pool::Pool;
 pub use state::{Clock, Surface};
 
+/// A row the last layout showed: where it was drawn and what it drew.
+pub struct ShownRow<'a> {
+    pub id: u64,
+    /// The row's index in the snapshot of that layout.
+    pub index: usize,
+    /// Window coordinates, not clipped.
+    pub rect: ev_draw::geom::Rect,
+    /// `None` for a row that was a placeholder.
+    pub chunk: Option<&'a Chunk>,
+}
+
 /// A row as the surface sees it. Cheap to clone: the application's row
 /// type is typically an `Arc`.
 pub trait Row: Clone + Send + Sync + 'static {

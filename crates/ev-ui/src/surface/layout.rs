@@ -24,7 +24,7 @@ use ev_draw::instance::Instance;
 use super::index::Cursor;
 use super::schedule::WARM_PRIO;
 use super::state::{Held, HeldBox, JobKey, Shown, Surface};
-use super::{Prepare, PrepareCx, Row, RowList, SurfaceHit, SurfaceLayout};
+use super::{Prepare, PrepareCx, Row, RowList, ShownRow, SurfaceHit, SurfaceLayout};
 
 /// Inline rounds per layout: each round can change heights, which can
 /// bring other rows into view.
@@ -440,6 +440,28 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             hit: row.held.as_ref().and_then(|h| h.chunk.hit(local)),
             local,
         })
+    }
+
+    /// The rows the last layout presented, in order, with the chunks they
+    /// drew: for the layout dump and the guides. Call it only when one is
+    /// wanted; it costs O(rows in view).
+    pub fn shown_rows(&self) -> impl Iterator<Item = ShownRow<'_>> {
+        self.shown.iter().map(|s| ShownRow {
+            id: s.id,
+            index: s.index,
+            rect: s.rect,
+            chunk: s.held.as_ref().map(|h| &h.chunk),
+        })
+    }
+
+    /// The viewport of the last layout, in window coordinates.
+    pub fn shown_viewport(&self) -> Rect {
+        self.shown_view
+    }
+
+    /// The row at `index` of the current snapshot.
+    pub fn row_at(&self, index: usize) -> Option<L::Row> {
+        self.rows.as_ref()?.get(index)
     }
 
     /// The window rectangle a row was last presented at (it may reach

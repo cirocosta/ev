@@ -445,6 +445,13 @@ impl Ui<'_> {
         self.core.guides = guides;
     }
 
+    /// Makes surfaces report the rows they paint, from this frame on, so
+    /// that `layout_json` and the guides see inside virtual lists. Chunks
+    /// prepared before this keep no shapes (see `ev_draw::chunk::set_trace`).
+    pub fn set_trace(&mut self, on: bool) {
+        self.core.trace.on = on;
+    }
+
     /// The frame on screen as JSON (see `Driver::layout_json`); this is
     /// the one before the frame being declared, which is the one a
     /// settled screen repeats. Walks the whole table: for a screenshot,
@@ -454,6 +461,7 @@ impl Ui<'_> {
         crate::dump::write(
             &self.core.prev,
             &self.core.texts,
+            &self.core.trace_prev,
             self.core.input.scale.0,
             &mut out,
         );

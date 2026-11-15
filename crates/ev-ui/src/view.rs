@@ -130,6 +130,8 @@ pub struct SurfaceView<L: RowList, P: Prepare<Row = L::Row>> {
     /// A trackpad gesture was cancelled: its momentum is dropped.
     cancelled: bool,
     last: Option<SurfaceLayout>,
+    /// Names a row for the layout dump.
+    describe: Option<fn(&L::Row) -> String>,
 }
 
 /// The inline budget for a frame: at most `max`, and at most what is left
@@ -153,6 +155,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             hover: None,
             cancelled: false,
             last: None,
+            describe: None,
         }
     }
 
@@ -183,6 +186,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
     /// under its text; `None` (the default) paints nothing.
     pub fn set_highlight(&mut self, paint: Option<Paint>) {
         self.highlight = paint;
+    }
+
+    /// Sets how a row is named in the layout dump (its kind and the first
+    /// words of its text). Only called while tracing is on.
+    pub fn set_describe(&mut self, describe: fn(&L::Row) -> String) {
+        self.describe = Some(describe);
     }
 
     /// What the last `paint` found: the scroll position, the rows in view,
@@ -343,6 +352,13 @@ impl<L: RowList, P: Prepare<Row = L::Row>> SurfaceView<L, P> {
             cx.request_frame();
         }
         self.surface.paint(cx.frame());
+        if let Some(trace) = cx.trace() {
+            trace.surfaces.push(crate::trace::report(
+                &self.surface,
+                self.full,
+                self.describe,
+            ));
+        }
         // the row under the pointer may have moved with the scroll
         self.hover = self.pointer.and_then(|p| self.surface.hit(p));
         if let (Some(paint), Some(hover)) = (self.highlight, &self.hover)

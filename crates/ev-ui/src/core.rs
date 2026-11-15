@@ -106,6 +106,10 @@ pub(crate) struct Core {
     pub capture: Option<u64>,
     /// Layout guides to paint over the frame, when asked for.
     pub guides: Option<crate::guides::Guides>,
+    /// Surfaces report their rows here when on, for the dump and guides.
+    pub trace: crate::trace::Trace,
+    /// What the frame on screen traced.
+    pub trace_prev: Vec<crate::trace::TraceSurface>,
     /// A window size the application asked for this frame.
     pub resize: Option<(f32, f32)>,
     /// The menus the application asked for this frame.
@@ -145,6 +149,8 @@ impl Core {
             latency: LatencyRing::new(),
             capture: None,
             guides: None,
+            trace: crate::trace::Trace::default(),
+            trace_prev: Vec::new(),
             resize: None,
             menus: None,
             frame_time: FrameTime::new(Time::default(), Time::default(), 0),

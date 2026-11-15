@@ -16,6 +16,17 @@
 //! node whose rectangle is cut by an ancestor's clip also has `cut`. A
 //! text node has `text`: its content, the first line's `baseline`
 //! (absolute, in window points), `size`, `line_height` and `lines`.
+//!
+//! With tracing on (`Ui::set_trace`) the nodes of the table are followed
+//! by what the virtual lists painted, which are not nodes of the table.
+//! Each of these has `surface`, the index of the node the list fills, and
+//! `parent`: a `row` has the surface node as its parent, with `name` (its
+//! kind and the start of its text); what it painted has the row. The
+//! kinds are `text` (one line: `baseline`, `size`, `line_height`, and an
+//! empty `text`, since the content belongs to the row), `box`, `icon` and
+//! `image`. A row is laid out as a column: its children are sorted from
+//! top to bottom. Only what intersects the surface's viewport is listed,
+//! and a row that reaches past it has `cut`.
 
 use std::fmt::Write;
 
@@ -24,6 +35,8 @@ use ev_draw::geom::Rect;
 use crate::node::{Table, flag};
 use crate::style::{Direction, Role};
 use crate::text_cache::TextCache;
+use crate::trace::TraceSurface;
+use ev_draw::chunk::MarkKind;
 
 /// Longest text kept in the dump, in characters.
 const TEXT_LIMIT: usize = 80;
@@ -87,7 +100,13 @@ fn rect4(r: Rect) -> [f32; 4] {
 }
 
 /// Writes the frame in `t` as JSON into `out`.
-pub(crate) fn write(t: &Table, texts: &TextCache, scale: f32, out: &mut String) {
+pub(crate) fn write(
+    t: &Table,
+    texts: &TextCache,
+    surfaces: &[TraceSurface],
+    scale: f32,
+    out: &mut String,
+) {
     let (width, height) = t
         .hot
         .first()
@@ -104,6 +123,10 @@ pub(crate) fn write(t: &Table, texts: &TextCache, scale: f32, out: &mut String) 
             out.push(',');
         }
         node(t, texts, i, out);
+    }
+    let mut next = t.len();
+    for surface in surfaces {
+        next = surface_nodes(t, surface, next, out);
     }
     out.push_str("\n]}\n");
 }
@@ -192,4 +215,77 @@ fn node(t: &Table, texts: &TextCache, i: usize, out: &mut String) {
         }
     }
     out.push('}');
+}
+
+/// One node of a surface's rows. `kind` is its own; `text` is the extra
+/// fields of a text line.
+fn traced(out: &mut String, at: (usize, usize, usize), id: u64, kind: &str, rect: Rect) {
+    let (i, parent, surface) = at;
+    let _ = write!(
+        out,
+        ",\n{{\"i\":{i},\"parent\":{parent},\"surface\":{surface},\"id\":\"{id:016x}\",\"kind\":\"{kind}\""
+    );
+    out.push_str(",\"rect\":");
+    quad(out, rect4(rect));
+    out.push_str(",\"padding\":[0,0,0,0],\"gap\":0,\"dir\":\"column\",\"flags\":[]");
+}
+
+/// Appends a surface's rows; returns the next free node index.
+fn surface_nodes(t: &Table, surface: &TraceSurface, first: usize, out: &mut String) -> usize {
+    let parent = t.find(surface.node).unwrap_or(0);
+    let view = surface.viewport;
+    let inside = |r: Rect| !r.intersect(view).is_empty();
+    let mut next = first;
+    for row in &surface.rows {
+        let row_at = next;
+        next += 1;
+        traced(out, (row_at, parent, parent), row.id, "row", row.rect);
+        out.push_str(",\"name\":");
+        string(out, &row.name);
+        if !(row.rect.x >= view.x - 0.01
+            && row.rect.y >= view.y - 0.01
+            && row.rect.x + row.rect.w <= view.x + view.w + 0.01
+            && row.rect.y + row.rect.h <= view.y + view.h + 0.01)
+        {
+            out.push_str(",\"cut\":");
+            quad(out, rect4(view));
+        }
+        out.push('}');
+        // top to bottom, then left to right
+        let mut kids: Vec<(Rect, Option<&crate::trace::TraceText>, &str)> = Vec::new();
+        for text in &row.texts {
+            kids.push((text.rect, Some(text), "text"));
+        }
+        for mark in &row.marks {
+            let kind = match mark.kind {
+                MarkKind::Box => "box",
+                MarkKind::Icon => "icon",
+                MarkKind::Image => "image",
+            };
+            kids.push((mark.rect, None, kind));
+        }
+        kids.sort_by(|a, b| {
+            (a.0.y, a.0.x)
+                .partial_cmp(&(b.0.y, b.0.x))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (rect, text, kind) in kids {
+            if !inside(rect) {
+                continue;
+            }
+            traced(out, (next, row_at, parent), row.id, kind, rect);
+            next += 1;
+            if let Some(text) = text {
+                out.push_str(",\"text\":\"\",\"baseline\":");
+                num(out, text.baseline);
+                out.push_str(",\"size\":");
+                num(out, text.size);
+                out.push_str(",\"line_height\":");
+                num(out, text.line_height);
+                out.push_str(",\"lines\":1");
+            }
+            out.push('}');
+        }
+    }
+    next
 }
