@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ev_draw::image::{ImageKey, ImageStore, Pixels};
+use ev_draw::image::{ImageKey, ImageStore, LoadCtx, Loaded, Pixels};
 use ev_live::{RequestError, SessionKey};
 use ev_raster::diagram::{self, Colors, Diagram, Themed};
 use ev_raster::{Raster, decode, svg};
@@ -85,6 +85,10 @@ pub struct Pictures {
     layouts: Arc<Mutex<Layouts>>,
     /// A laid-out diagram in the colors of one theme (`true`: dark).
     themed: Mutex<FxHashMap<(ImageKey, bool), Arc<Themed>>>,
+    /// Draws diagram tiles on the GPU; `None` on a machine whose GPU
+    /// cannot. Made by the first tile, on a worker: it compiles shaders.
+    #[cfg(target_os = "macos")]
+    canvas: std::sync::OnceLock<Option<ev_canvas::Renderer>>,
 }
 
 /// The diagrams laid out so far, by the key of their source.
@@ -112,6 +116,8 @@ impl Pictures {
             dark: AtomicBool::new(true),
             layouts: Arc::default(),
             themed: Mutex::new(FxHashMap::default()),
+            #[cfg(target_os = "macos")]
+            canvas: std::sync::OnceLock::new(),
         }
     }
 
@@ -283,11 +289,49 @@ impl Pictures {
         // own the store, so a strong capture would keep both alive forever
         let pictures = Arc::downgrade(self);
         let (col, row) = (at.0 / diagram::TILE, at.1 / diagram::TILE);
-        self.store.register(key, Some((at.2, at.3)), move |_| {
-            let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
-            let themed = pictures.themed(layout, dark)?;
-            pixels_of(themed.tile(per_unit, col, row)?)
-        });
+        self.store
+            .register_loaded(key, Some((at.2, at.3)), move |ctx| {
+                let pictures = pictures.upgrade().ok_or("the diagrams are gone")?;
+                let themed = pictures.themed(layout, dark)?;
+                #[cfg(target_os = "macos")]
+                if let Some(tile) = pictures.drawn_tile(ctx, &themed, per_unit, at) {
+                    return Ok(tile);
+                }
+                pixels_of(themed.tile(per_unit, col, row)?).map(Loaded::from)
+            });
+    }
+
+    /// The tile at `at` (x, y, width, height in the diagram's pixels)
+    /// drawn on the GPU, as a texture the store takes as it is: about a
+    /// tenth of the CPU time of rasterizing it, and no pixels to upload
+    /// or keep (`make canvas-perf`). `None` when the store draws without
+    /// a GPU, the GPU cannot do it, or anything fails: the CPU rasterizes
+    /// the tile then.
+    #[cfg(target_os = "macos")]
+    fn drawn_tile(
+        &self,
+        ctx: &LoadCtx<'_>,
+        themed: &Themed,
+        per_unit: f32,
+        (x, y, width, height): (u32, u32, u32, u32),
+    ) -> Option<Loaded> {
+        if !ctx.has_textures() {
+            return None;
+        }
+        let canvas = self
+            .canvas
+            .get_or_init(|| ev_canvas::Renderer::system().ok())
+            .as_ref()?;
+        let tree = themed.tree().ok()?;
+        let mut scene = ev_canvas::Scene::new(width, height, ev_canvas::Color::TRANSPARENT);
+        #[allow(clippy::cast_precision_loss)] // tile origins are far below 2^24
+        let ts =
+            ev_canvas::Transform::from_row(per_unit, 0.0, 0.0, per_unit, -(x as f32), -(y as f32));
+        ev_canvas::svg::draw(&mut scene, tree, ts).ok()?;
+        // the wait is this worker's: the texture is complete when the
+        // store, and so a frame, first sees it
+        let (texture, _) = canvas.render(&scene).ok()?.finish().ok()?;
+        ctx.adopt(Box::new(ev_draw::metal::Drawn(texture))).ok()
     }
 
     /// Declares the raster of the SVG `source` at `size` pixels, loaded
@@ -384,6 +428,56 @@ mod tests {
         assert_eq!(thumb_size(0, 0), (80.0, 80.0));
         // a very narrow one is not thinner than 24 points
         assert_eq!(thumb_size(5, 200).0, 24.0);
+    }
+
+    /// A diagram's first tile, loaded through `pictures`.
+    fn first_tile(pictures: &Arc<Pictures>) -> ev_draw::image::ImageState {
+        let wait = Duration::from_secs(10);
+        let source = "flowchart TD\n  a[Write] --> b[Render]";
+        let (layout, _) = pictures.layout(source);
+        assert!(pictures.store().wait_idle(wait));
+        let Layout::Ready(diagram) = pictures.layout(source).1 else {
+            panic!("not laid out");
+        };
+        let at = diagram.grid(2.0).tile(0, 0).unwrap();
+        let key = Pictures::tile_key(layout, true, 2.0, (0, 0));
+        pictures.register_tile(layout, key, true, 2.0, at);
+        pictures.store().demand(key);
+        assert!(pictures.store().wait_idle(wait));
+        pictures.store().peek(key)
+    }
+
+    #[test]
+    fn a_tile_is_rasterized_where_the_store_has_no_gpu() {
+        let pictures = Arc::new(Pictures::none());
+        let ev_draw::image::ImageState::Ready(tile) = first_tile(&pictures) else {
+            panic!("the tile is not ready");
+        };
+        assert!(tile.pixels().is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_tile_is_drawn_on_the_gpu_where_the_store_has_one() {
+        use ev_draw::arena::Arena;
+        use ev_draw::atlas::Atlas;
+        use ev_draw::metal::{MetalBlocks, MetalRenderer};
+
+        let Some(device) = MetalRenderer::system_device() else {
+            return;
+        };
+        let blocks = Arc::new(MetalBlocks::new(device.clone()));
+        let arena = Arena::new(blocks.clone(), 1 << 16);
+        let mut renderer = MetalRenderer::new(device, arena, blocks, Atlas::default()).unwrap();
+        let pictures = Arc::new(Pictures::none());
+        renderer.set_images(pictures.store());
+        let ev_draw::image::ImageState::Ready(tile) = first_tile(&pictures) else {
+            panic!("the tile is not ready");
+        };
+        // a texture and nothing else: no pixels crossed the CPU, and the
+        // store keeps none (the layout's stand-in pixel is the 4 bytes)
+        assert!(tile.pixels().is_none());
+        assert_eq!(pictures.store().stats().decoded_bytes, 4);
     }
 
     #[test]

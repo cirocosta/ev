@@ -1251,6 +1251,7 @@ name = "ev-desk"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "ev-canvas",
  "ev-client",
  "ev-desk",
  "ev-draw",

@@ -24,6 +24,8 @@ probe = ["ev-live/probe", "ev-ui/probe"]
 
 [dependencies]
 chrono.workspace = true
+# draws diagram tiles on the GPU, where the image store draws with one.
+ev-canvas.workspace = true
 ev-client.workspace = true
 ev-draw.workspace = true
 # the editor of the file tabs; the composer's draft editor will reuse it.

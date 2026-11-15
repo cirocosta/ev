@@ -51,6 +51,7 @@ flowchart TD
     D --> R["ev-draw (text, chunks, renderer)"]
     D --> H["ev-host (OS windows and input)"]
     D --> X["ev-raster (image codecs, SVG, diagrams)"]
+    D --> V["ev-canvas (diagram tiles on the GPU)"]
     D --> F["ev-fonts (IBM Plex)"]
     D --> G["ev-gauge (measurement)"]
     U --> H

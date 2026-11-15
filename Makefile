@@ -21,7 +21,7 @@ endif
 # the viewer is the crate ev-desk, whose binary is named ev-view, with the
 # crates it is built on; Cargo does not run dependency tests of a package
 # that is not selected.
-VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-raster ev-fonts ev-edit
+VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-canvas ev-gauge ev-raster ev-fonts ev-edit
 VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
 VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
 # release rebuilds the viewer in about 30s; dist trades minutes per build
