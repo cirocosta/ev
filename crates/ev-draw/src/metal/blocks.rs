@@ -131,9 +131,13 @@ impl Block for MetalBlock {
     /// against this block and `data.len()`, and `Mapped::write` checks
     /// the bytes against the buffer, so the copy stays inside the grant.
     /// The range was either never referenced by a frame, or released by its
-    /// chunk and freed only after the renderer reported the last frame
-    /// that could read it complete (`Arena::collect` with the serial that
-    /// command buffer completion handlers record). A range that is being
+    /// chunk and freed only after this renderer attested, through
+    /// `Arena::collect` with a `Completed` that only a renderer can make
+    /// (here, from the serial that command buffer completion handlers
+    /// record after the GPU finished that frame and every earlier one),
+    /// that every frame that could read it is complete. Safe code outside
+    /// the crate cannot call `collect` or make a `Completed`, so it cannot
+    /// name a completion that did not happen. A range that is being
     /// written is therefore neither written by another thread nor read by
     /// the GPU.
     fn write(&self, grant: Grant, data: &[Instance]) {

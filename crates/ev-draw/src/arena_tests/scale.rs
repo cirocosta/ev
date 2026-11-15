@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ev_draw::arena::{Arena, HeapBlocks, Lease, Range};
-use ev_draw::instance::Instance;
+use crate::arena::{Arena, Completed, HeapBlocks, Lease, Range};
+use crate::instance::Instance;
 
 fn arena(capacity: u32) -> (Arena, Arc<HeapBlocks>) {
     let heap = Arc::new(HeapBlocks::new());
@@ -49,7 +49,7 @@ fn holes(arena: &Arena, count: usize) -> Vec<Lease> {
         }
     }
     let frame = arena.begin_frame();
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     live
 }
 
@@ -67,7 +67,7 @@ fn a_hundred_thousand_holes_cost_the_same_as_none() {
     assert_eq!(arena.stats().free_ranges, tail - 10_000);
     drop(refill);
     let frame = arena.begin_frame();
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     let elapsed = started.elapsed();
     assert_eq!(arena.stats().free_ranges, tail);
     // a first-fit list needed 0.3 s for the uploads and 0.17 s to collect
@@ -102,7 +102,7 @@ fn a_big_collect_does_not_hold_the_lock_for_long() {
             worst
         })
     };
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     stop.store(true, Ordering::Relaxed);
     let worst = probe.join().unwrap();
     assert_eq!(arena.stats().pending, 0);
@@ -129,7 +129,7 @@ fn random_sizes_never_overlap_and_merge_back_to_whole_blocks() {
         }
         if op % 7 == 0 {
             let frame = arena.begin_frame();
-            arena.collect(frame);
+            arena.collect(Completed::new(frame));
         }
     }
     let mut sorted: Vec<(Range, f32)> = live.iter().map(|(l, m)| (l.range(), *m)).collect();
@@ -147,7 +147,7 @@ fn random_sizes_never_overlap_and_merge_back_to_whole_blocks() {
     }
     drop(live);
     let frame = arena.begin_frame();
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     let stats = arena.stats();
     assert_eq!(stats.live + stats.pending, 0);
     assert_eq!(

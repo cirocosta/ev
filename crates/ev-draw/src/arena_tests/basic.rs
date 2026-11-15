@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use ev_draw::arena::{Arena, HeapBlocks, Lease, Range};
-use ev_draw::instance::Instance;
+use crate::arena::{Arena, Completed, HeapBlocks, Lease, Range};
+use crate::instance::Instance;
 
 fn arena(capacity: u32) -> (Arena, Arc<HeapBlocks>) {
     let heap = Arc::new(HeapBlocks::new());
@@ -26,7 +26,7 @@ fn a_collected_range_is_reused_and_split() {
     let _c = arena.upload(&marked(30, 3.0));
     drop(a);
     assert_eq!(arena.begin_frame(), 1);
-    arena.collect(1);
+    arena.collect(Completed::new(1));
     let d = arena.upload(&marked(20, 4.0));
     assert_eq!(
         d.range(),
@@ -51,7 +51,7 @@ fn no_reuse_before_the_frame_that_may_read_it_completes() {
     drop(a);
     assert_eq!(arena.begin_frame(), 1);
     // frame 1 is still in flight: collecting 0 frees nothing
-    arena.collect(0);
+    arena.collect(Completed::new(0));
     let stats = arena.stats();
     assert_eq!((stats.live, stats.pending, stats.free), (0, 60, 40));
     let b = arena.upload(&marked(60, 2.0));
@@ -65,7 +65,7 @@ fn no_reuse_before_the_frame_that_may_read_it_completes() {
         marked(60, 1.0),
         "and its data is intact"
     );
-    arena.collect(1);
+    arena.collect(Completed::new(1));
     assert_eq!(arena.stats().pending, 0);
     let c = arena.upload(&marked(60, 3.0));
     assert_eq!(
@@ -82,10 +82,10 @@ fn a_release_waits_for_the_next_frame_even_before_any_frame() {
     let a_range = a.range();
     drop(a);
     // the frame being assembled may already name the range
-    arena.collect(0);
+    arena.collect(Completed::new(0));
     assert_eq!(arena.stats().pending, 10);
     assert_eq!(arena.begin_frame(), 1);
-    arena.collect(1);
+    arena.collect(Completed::new(1));
     assert_eq!(arena.upload(&marked(10, 2.0)).range(), a_range);
     assert_eq!(arena.stats().blocks, 1);
 }
@@ -97,10 +97,10 @@ fn a_release_after_a_frame_began_waits_for_the_following_one() {
     assert_eq!(arena.begin_frame(), 1);
     drop(a);
     // frame 1 began before the release, but frame 2 may still draw it
-    arena.collect(1);
+    arena.collect(Completed::new(1));
     assert_eq!(arena.stats().pending, 10);
     assert_eq!(arena.begin_frame(), 2);
-    arena.collect(2);
+    arena.collect(Completed::new(2));
     assert_eq!(arena.stats().pending, 0);
 }
 
@@ -115,7 +115,7 @@ fn adjacent_free_ranges_coalesce() {
         drop(ranges[i].take());
     }
     let frame = arena.begin_frame();
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     let whole = arena.upload(&marked(30, 9.0));
     assert_eq!(
         whole.range(),
@@ -178,7 +178,7 @@ fn eight_threads_upload_and_release_without_overlap() {
                     }
                     if op % 50 == 0 {
                         let frame = arena.begin_frame();
-                        arena.collect(frame.saturating_sub(1));
+                        arena.collect(Completed::new(frame.saturating_sub(1)));
                     }
                 }
                 live
@@ -214,7 +214,7 @@ fn eight_threads_upload_and_release_without_overlap() {
     // releasing everything and collecting merges each block back to one run
     drop(live);
     let frame = arena.begin_frame();
-    arena.collect(frame);
+    arena.collect(Completed::new(frame));
     let stats = arena.stats();
     assert_eq!((stats.live, stats.pending), (0, 0));
     assert_eq!(stats.free, u64::from(stats.blocks) * 512);

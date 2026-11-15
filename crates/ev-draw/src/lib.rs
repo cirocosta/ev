@@ -19,6 +19,8 @@
 //! `Shaper`, `Blocks`, and `Renderer` traits.
 
 pub mod arena;
+#[cfg(test)]
+mod arena_tests;
 pub mod atlas;
 pub mod chunk;
 pub mod color;

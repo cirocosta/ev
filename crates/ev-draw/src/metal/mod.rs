@@ -77,7 +77,7 @@ use self::frame_buffers::{
 pub use self::offscreen::OffscreenTarget;
 use self::pipeline::Pipeline;
 use self::presented::Presented;
-use crate::arena::Arena;
+use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, BatchLimits, UploadBatch};
 use crate::color::{Palette, Rgba};
 use crate::frame::Frame;
@@ -535,7 +535,9 @@ impl MetalRenderer {
         present: Present,
     ) -> Result<(RenderStats, Option<CommandBuffer>), MetalError> {
         let completed = self.completion.serial.load(Ordering::Acquire);
-        self.arena.collect(completed);
+        // the completion handlers recorded this serial after the GPU
+        // finished the command buffer of that frame and every earlier one
+        self.arena.collect(Completed::new(completed));
         self.sync_blocks();
 
         let uploaded_bytes = self.upload_atlas(frame)?;
