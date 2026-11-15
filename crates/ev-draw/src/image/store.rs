@@ -675,6 +675,24 @@ impl ImageStore {
         }
     }
 
+    /// Where `key` stands, without starting a load: a registered key stays
+    /// idle until a frame draws or comes near drawing it. For tiles that
+    /// load only when they near the view.
+    pub fn peek(&self, key: ImageKey) -> ImageState {
+        let s = self.shared();
+        let table = s.table.read();
+        let Some(entry) = table.map.get(&key) else {
+            return ImageState::Failed("the image was not requested".into());
+        };
+        match (&entry.kind, &entry.image) {
+            (Kind::Ready, Some(image)) => ImageState::Ready(image.clone()),
+            (Kind::Failed, _) => {
+                ImageState::Failed(entry.failed.clone().unwrap_or_else(|| "".into()))
+            }
+            _ => ImageState::Pending { size: entry.size },
+        }
+    }
+
     /// The size of `key` in pixels when known, without starting anything.
     pub fn size(&self, key: ImageKey) -> Option<(u32, u32)> {
         self.shared()
