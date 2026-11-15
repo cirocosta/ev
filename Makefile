@@ -2,7 +2,7 @@
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
 	desk desk-check desk-test desk-perf desk-perf-baseline \
 	install dev-install local-app-install signing-setup workers server-perf server-perf-compare server-scale \
-	macos-app macos-icon macos-test dictation-e2e
+	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
@@ -20,12 +20,10 @@ INSTALL_VIEW ?= local-app-install
 endif
 # the viewer is the crate ev-desk, whose binary is named ev-view, with the
 # crates it is built on; Cargo does not run dependency tests of a package
-# that is not selected. The old viewer crates stay in the workspace until
-# they are deleted; their binary is ev-view-old.
+# that is not selected.
 VIEW_CRATES := ev-desk ev-ui ev-live ev-host ev-draw ev-gauge ev-raster ev-fonts ev-edit
 VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
-OLD_VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document ev-view-terminal
-VIEW_EXCLUDES := $(addprefix --exclude ,ev-desk $(OLD_VIEW_CRATES))
+VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
@@ -169,8 +167,3 @@ macos-icon:
 
 macos-test:
 	packaging/macos/test.sh
-
-# drives TextEdit and ev-view on this desktop, so it needs Accessibility, a
-# network and a codex login; read tests/support/e2e.sh before running it.
-dictation-e2e: view
-	crates/ev-dictation/tests/support/e2e.sh "$(VIEW_BIN)"
