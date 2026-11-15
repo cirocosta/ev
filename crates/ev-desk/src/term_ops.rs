@@ -90,6 +90,27 @@ impl Desk {
         self.again = true;
     }
 
+    /// Attaches the terminals the records keep, each to the terminal the
+    /// server has under its id: a tab restores by looking, and a server
+    /// that lost the terminal says so in the tab. Nothing is started.
+    pub(crate) fn restore_terminals(&mut self) {
+        let kept = self.restored.terminals.clone();
+        let mut serials = Vec::with_capacity(kept.len());
+        for (owner, id) in &kept {
+            serials.push(
+                self.terms
+                    .open(self.wiring.hub(), &self.cx, owner, Some(id), self.dark),
+            );
+        }
+        let shown = self.restored.terminal_active.and_then(|at| serials.get(at));
+        if let Some(&serial) = shown {
+            self.show_terminal(serial);
+        }
+        if !kept.is_empty() {
+            self.terminals_changed();
+        }
+    }
+
     /// The terminals changed in a way the records keep.
     pub(crate) fn terminals_changed(&mut self) {
         self.tabs_dirty = true;

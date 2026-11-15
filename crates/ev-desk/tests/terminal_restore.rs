@@ -1,0 +1,274 @@
+//! The terminal tab across a restart (`docs/ev-view/terminal.md`, "What
+//! happens when the viewer or the session closes"): the workbench keeps
+//! the server's terminal id, a new window attaches to the same shell and
+//! shows what it retained, quitting never ends a shell and closing the
+//! tab does, and the file stays readable by the old viewer.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::{Rig, calm};
+use ev_desk::persist::Persist;
+use ev_desk::record::Records;
+use ev_desk::showcase;
+use ev_host::{Key, Modifiers, code};
+use ev_live::SyntheticTerminals;
+use ev_live::terminal::Status;
+use serde_json::{Value, json};
+
+/// What the records said of the terminals.
+struct Kept {
+    terminals: Vec<(ev_live::SessionKey, String)>,
+    terminal_active: Option<usize>,
+}
+
+/// A window over `records` and a shell source, with one session open.
+fn window(records: &Records, source: &Arc<SyntheticTerminals>, follows: usize) -> (Rig, Kept) {
+    let (persist, restored) = Persist::open(records.clone()).expect("records");
+    let (mut setup, firehose) = showcase::setup(calm(), follows);
+    setup.persist = Some(persist);
+    let kept = Kept {
+        terminals: restored.terminals.clone(),
+        terminal_active: restored.terminal_active,
+    };
+    setup.restored = restored;
+    setup.terminals = Some(source.clone());
+    firehose.pause_live();
+    let mut rig = Rig::with_setup(setup, firehose);
+    // a terminal may cover the feed, which `ready` waits to see drawn
+    rig.settle("the directory is listed", |desk| !desk.sidebar().is_empty());
+    (rig, kept)
+}
+
+fn open_terminal(rig: &mut Rig) {
+    rig.key(Key::char('`'), Modifiers::CTRL, code::BACKQUOTE);
+    rig.settle("the shell is live", |desk| {
+        desk.terms()
+            .shown_tab()
+            .is_some_and(|tab| tab.snapshot().status.is_live() && tab.focused())
+    });
+}
+
+fn workbench(records: &Records) -> Value {
+    let text = std::fs::read_to_string(records.workbench()).expect("the workbench file");
+    serde_json::from_str(&text).expect("json")
+}
+
+fn tabs_of(file: &Value) -> Vec<Value> {
+    file["content"]["state"]["workbench"]["columns"][0]["tabs"]
+        .as_array()
+        .expect("tabs")
+        .clone()
+}
+
+fn screen_has(rig: &mut Rig, text: &str) -> bool {
+    rig.desk().terms().shown_tab().is_some_and(|tab| {
+        tab.snapshot()
+            .lines()
+            .any(|line| line.text.starts_with(text))
+    })
+}
+
+#[test]
+fn a_restart_attaches_the_same_shell_and_shows_what_it_retained_and_quitting_ends_nothing() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    let (id, owner);
+    {
+        let (mut rig, _) = window(&records, &source, 1);
+        open_terminal(&mut rig);
+        rig.type_text("echo retained");
+        rig.enter(false);
+        rig.settle("the output", |desk| {
+            desk.terms()
+                .shown_tab()
+                .is_some_and(|t| t.snapshot().lines().any(|l| l.text.starts_with("retained")))
+        });
+        let tab = rig.desk().terms().shown_tab().expect("shown");
+        (id, owner) = (tab.id().to_string(), tab.session.clone());
+        // Cmd-Q
+        rig.desk().shutdown();
+    }
+    // the shell outlived the window
+    assert_eq!(source.stats().closes, 0, "quitting closes nothing");
+    assert_eq!(source.stats().starts, 1);
+
+    let (mut rig, restored) = window(&records, &source, 0);
+    assert_eq!(restored.terminals, [(owner.clone(), id.clone())]);
+    assert_eq!(restored.terminal_active, Some(0), "it was on screen");
+    rig.settle("the terminal is back, live, with its output", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            t.snapshot().status.is_live()
+                && t.snapshot().lines().any(|l| l.text.starts_with("retained"))
+        })
+    });
+    assert_eq!(&**rig.desk().terms().shown_tab().expect("shown").id(), id);
+    assert_eq!(rig.desk().active_key(), Some(&owner), "over its session");
+    assert_eq!(source.stats().starts, 1, "never a replacement");
+    assert!(source.stats().attaches >= 2);
+    assert!(screen_has(&mut rig, "retained"));
+}
+
+#[test]
+fn a_terminal_that_was_in_the_background_comes_back_in_the_background() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    {
+        let (mut rig, _) = window(&records, &source, 1);
+        open_terminal(&mut rig);
+        // the session's tab is shown again: the terminal is not
+        let owner = rig.desk().active_key().expect("a session").clone();
+        rig.desk().open_session(&owner);
+        rig.nudge();
+        assert!(rig.desk().terms().shown.is_none());
+        rig.desk().shutdown();
+    }
+    let (mut rig, restored) = window(&records, &source, 0);
+    assert_eq!(restored.terminals.len(), 1);
+    assert_eq!(restored.terminal_active, None);
+    assert_eq!(rig.desk().terms().len(), 1);
+    assert!(rig.desk().terms().shown.is_none());
+    rig.settle("attached in the background", |desk| {
+        desk.terms().iter().all(|t| t.snapshot().status.is_live())
+    });
+}
+
+#[test]
+fn closing_the_tab_ends_the_shell_and_forgets_the_id_once_the_server_answered() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    let (mut rig, _) = window(&records, &source, 1);
+    open_terminal(&mut rig);
+    let id = rig
+        .desk()
+        .terms()
+        .shown_tab()
+        .expect("shown")
+        .id()
+        .to_string();
+    source.hold_closes(true);
+    rig.cmd('w', code::W);
+    // the server has not answered: the id is still in the file, so a
+    // restart now finds the terminal it may still have
+    rig.desk().shutdown();
+    let saved = tabs_of(&workbench(&records));
+    assert!(
+        saved.iter().any(|t| t["id"] == json!(id)),
+        "the id stays until the server answers: {saved:?}"
+    );
+    drop(rig);
+    source.hold_closes(false);
+
+    let (mut rig, restored) = window(&records, &source, 0);
+    assert_eq!(restored.terminals.len(), 1);
+    // closing it for good: the answer arrives, the file forgets it
+    rig.settle("restored", |desk| desk.terms().len() == 1);
+    let serial = rig.desk().terms().iter().next().expect("tab").serial;
+    rig.desk().close_terminal(serial);
+    rig.settle("the close is answered", |desk| {
+        desk.terms().is_empty() && desk.terms().closing() == 0
+    });
+    rig.desk().shutdown();
+    let saved = tabs_of(&workbench(&records));
+    assert!(
+        !saved.iter().any(|t| t.get("id").is_some()),
+        "no terminal is left in the file: {saved:?}"
+    );
+}
+
+#[test]
+fn a_terminal_the_server_lost_is_said_in_the_tab_and_never_replaced() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let first = SyntheticTerminals::new();
+    let id;
+    {
+        let (mut rig, _) = window(&records, &first, 1);
+        open_terminal(&mut rig);
+        id = rig
+            .desk()
+            .terms()
+            .shown_tab()
+            .expect("shown")
+            .id()
+            .to_string();
+        rig.desk().shutdown();
+    }
+    // a server that restarted: it knows no terminal
+    let second = SyntheticTerminals::new();
+    let (mut rig, _) = window(&records, &second, 0);
+    rig.settle("lost", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            matches!(&t.snapshot().status, Status::Lost(why) if why.contains("no replacement was created"))
+        })
+    });
+    assert_eq!(second.stats().starts, 0, "no replacement shell");
+    assert!(rig.center_of("Reconnect").is_some());
+    // the tab keeps its id: the file still names the terminal
+    rig.desk().shutdown();
+    assert!(
+        tabs_of(&workbench(&records))
+            .iter()
+            .any(|t| t["id"] == json!(id))
+    );
+}
+
+#[test]
+fn the_workbench_keeps_the_old_shape_and_the_fields_it_does_not_know() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    let (owner, id);
+    {
+        let (mut rig, _) = window(&records, &source, 1);
+        open_terminal(&mut rig);
+        let tab = rig.desk().terms().shown_tab().expect("shown");
+        (owner, id) = (tab.session.clone(), tab.id().to_string());
+        rig.desk().shutdown();
+    }
+    // the old viewer's file has more than this one knows
+    let mut file = workbench(&records);
+    file["future"] = json!(7);
+    file["content"]["state"]["workbench"]["columns"][0]["pane"] = json!({"split": 2});
+    let tabs = file["content"]["state"]["workbench"]["columns"][0]["tabs"]
+        .as_array_mut()
+        .expect("tabs");
+    tabs.push(json!({"canvas": "sketch"}));
+    std::fs::write(records.workbench(), file.to_string()).expect("write");
+    {
+        let (mut rig, restored) = window(&records, &source, 0);
+        assert_eq!(restored.terminals, [(owner.clone(), id.clone())]);
+        // a change that rewrites the file
+        rig.desk().toggle_sidebar();
+        rig.nudge();
+        rig.desk().shutdown();
+    }
+    let file = workbench(&records);
+    assert_eq!(file["version"], json!(1));
+    assert_eq!(file["future"], json!(7));
+    let column = &file["content"]["state"]["workbench"]["columns"][0];
+    assert_eq!(column["pane"], json!({"split": 2}));
+    assert!(file["content"]["state"]["surfaces"].is_array());
+    let machine = owner.machine.to_string();
+    let session = owner.id.to_string();
+    let tabs = tabs_of(&file);
+    // the session tab and the terminal tab, as the old viewer wrote them
+    assert!(tabs.contains(&json!([machine, session])), "{tabs:?}");
+    assert!(
+        tabs.contains(&json!({"owner": [machine, session], "id": id})),
+        "{tabs:?}"
+    );
+    assert!(
+        tabs.contains(&json!({"canvas": "sketch"})),
+        "a tab of a kind this version does not know is kept"
+    );
+    assert_eq!(
+        file["content"]["state"]["workbench"]["focused"],
+        json!({"owner": [machine, session], "id": id}),
+        "the terminal on screen has the focus"
+    );
+}

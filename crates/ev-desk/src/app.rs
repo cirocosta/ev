@@ -593,6 +593,7 @@ impl Desk {
         // they are
         let files = std::mem::take(&mut self.restored.files);
         self.restore_file_tabs(&files);
+        self.restore_terminals();
     }
 
     /// The theme for the first frame.
@@ -965,6 +966,10 @@ impl Desk {
         if self.tabs_dirty {
             persist.tabs(self.tabs.iter().map(|t| &t.key), self.tabs.active());
             persist.files(&self.open_files());
+            persist.terminals(
+                self.terms.ids().map(|(key, id)| (key, &**id)),
+                self.terms.shown_index(),
+            );
             self.tabs_dirty = false;
         }
         if let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) {

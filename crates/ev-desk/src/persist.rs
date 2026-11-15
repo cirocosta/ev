@@ -64,6 +64,11 @@ pub struct Restored {
     pub active: Option<usize>,
     /// The file tabs that were open, left to right.
     pub files: Vec<OpenFile>,
+    /// The terminals the workbench keeps, as `(session, id)`: the tabs
+    /// restore by attaching to these, never by starting a shell.
+    pub terminals: Vec<(SessionKey, String)>,
+    /// The index in `terminals` of the one that was on screen.
+    pub terminal_active: Option<usize>,
     /// Whether activity groups start collapsed in every session.
     pub compact: Compact,
     /// When the reader last saw each session.
@@ -83,6 +88,8 @@ impl Restored {
             tabs: Vec::new(),
             active: None,
             files: Vec::new(),
+            terminals: Vec::new(),
+            terminal_active: None,
             compact: layout.compact,
             seen: Seen::new(chrono::Utc::now().fixed_offset()),
             sessions: FxHashMap::default(),
@@ -122,6 +129,8 @@ struct Model {
     tabs: Vec<SessionKey>,
     active: Option<usize>,
     files: Vec<OpenFile>,
+    terminals: Vec<(SessionKey, String)>,
+    terminal_active: Option<usize>,
     sessions: FxHashMap<SessionKey, PerSession>,
     dirty: bool,
     stop: bool,
@@ -175,6 +184,8 @@ impl Persist {
             tabs: restored.tabs.clone(),
             active: restored.active,
             files: restored.files.clone(),
+            terminals: restored.terminals.clone(),
+            terminal_active: restored.terminal_active,
             sessions: restored
                 .sessions
                 .iter()
@@ -270,6 +281,25 @@ impl Persist {
         let mut model = lock(&self.shared.model);
         if model.files != files {
             model.files = files.to_vec();
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the terminals the workbench keeps and the one on screen
+    /// (an index into `terminals`). The ids are what a restart attaches
+    /// to; one stays here until the server answered its close.
+    pub fn terminals<'a>(
+        &self,
+        terminals: impl Iterator<Item = (&'a SessionKey, &'a str)>,
+        shown: Option<usize>,
+    ) {
+        let mut model = lock(&self.shared.model);
+        let terminals: Vec<(SessionKey, String)> = terminals
+            .map(|(key, id)| (key.clone(), id.to_owned()))
+            .collect();
+        if model.terminals != terminals || model.terminal_active != shown {
+            model.terminals = terminals;
+            model.terminal_active = shown;
             self.touch(model);
         }
     }
@@ -449,28 +479,39 @@ fn merged(model: &Model) -> WorkbenchFile {
         .iter()
         .map(|key| Tab::Session(record_key(key)))
         .collect();
-    let active = model
+    let terminal_tab = |(owner, id): &(SessionKey, String)| Tab::Terminal {
+        owner: record_key(owner),
+        id: id.clone(),
+    };
+    let terminals: Vec<Tab> = model.terminals.iter().map(terminal_tab).collect();
+    let session_active = model
         .active
         .and_then(|at| model.tabs.get(at))
         .map(|key| Tab::Session(record_key(key)));
     state.files.clone_from(&model.files);
+    // a terminal on screen is the focused tab, as the old viewer's is
+    let active = model
+        .terminal_active
+        .and_then(|at| model.terminals.get(at))
+        .map(terminal_tab)
+        .or(session_active);
     let bench = &mut state.workbench;
     if let Some(column) = bench.columns.first_mut() {
         {
             let others: Vec<Tab> = column
                 .tabs
                 .iter()
-                .filter(|t| !matches!(t, Tab::Session(_)))
+                .filter(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }))
                 .cloned()
                 .collect();
-            column.tabs = tabs.into_iter().chain(others).collect();
+            column.tabs = tabs.into_iter().chain(terminals).chain(others).collect();
             column.active.clone_from(&active);
         }
     } else {
         {
             bench.columns.push(Column {
                 id: 1,
-                tabs,
+                tabs: tabs.into_iter().chain(terminals).collect(),
                 active: active.clone(),
                 width: 640.0,
                 extra: std::collections::BTreeMap::default(),
@@ -480,11 +521,13 @@ fn merged(model: &Model) -> WorkbenchFile {
     }
     // the session tabs of other columns were folded into the first
     for column in bench.columns.iter_mut().skip(1) {
-        column.tabs.retain(|t| !matches!(t, Tab::Session(_)));
+        column
+            .tabs
+            .retain(|t| !matches!(t, Tab::Session(_) | Tab::Terminal { .. }));
         if column
             .active
             .as_ref()
-            .is_some_and(|a| matches!(a, Tab::Session(_)))
+            .is_some_and(|a| matches!(a, Tab::Session(_) | Tab::Terminal { .. }))
         {
             column.active = None;
         }
@@ -518,13 +561,23 @@ fn merged(model: &Model) -> WorkbenchFile {
 fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
     let state = &file.content.state;
     let mut tabs: Vec<SessionKey> = Vec::new();
+    let mut terminals: Vec<(SessionKey, String)> = Vec::new();
     for column in &state.workbench.columns {
         for tab in &column.tabs {
-            if let Tab::Session(key) = tab {
-                let key = live_key(key);
-                if !tabs.contains(&key) {
-                    tabs.push(key);
+            match tab {
+                Tab::Session(key) => {
+                    let key = live_key(key);
+                    if !tabs.contains(&key) {
+                        tabs.push(key);
+                    }
                 }
+                Tab::Terminal { owner, id } => {
+                    let terminal = (live_key(owner), id.clone());
+                    if !terminals.contains(&terminal) {
+                        terminals.push(terminal);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -537,6 +590,12 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
     });
     let active = match active_tab {
         Some(Tab::Session(key)) => tabs.iter().position(|k| *k == live_key(key)),
+        _ => None,
+    };
+    let terminal_active = match active_tab {
+        Some(Tab::Terminal { owner, id }) => terminals
+            .iter()
+            .position(|(key, terminal)| *key == live_key(owner) && terminal == id),
         _ => None,
     };
     let sessions = tabs
@@ -572,6 +631,8 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
         tabs,
         active,
         files: state.files.clone(),
+        terminals,
+        terminal_active,
         compact: layout.compact,
         seen: Seen::new(chrono::Utc::now().fixed_offset()),
         sessions,

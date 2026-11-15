@@ -215,6 +215,12 @@ impl TermTabs {
             .map(|tab| (&tab.session, tab.handle.id()))
     }
 
+    /// The index in the list of the tab on screen.
+    pub fn shown_index(&self) -> Option<usize> {
+        let shown = self.shown?;
+        self.list.iter().position(|tab| tab.serial == shown)
+    }
+
     /// Terminals whose close is in flight.
     pub fn closing(&self) -> usize {
         self.closing.len()
