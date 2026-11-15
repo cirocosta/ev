@@ -36,9 +36,9 @@ pub const CASES: &[Case] = &[
     Case::new("draw.atlas.hit_mt", 400, atlas_hit_mt),
     Case::new("draw.text.cache_hit", 1, text_cache_hit).zero_alloc(),
     Case::new("draw.arena.churn", 5, arena_churn),
-    Case::new("draw.image.sweep.1k", 50, sweep_1k).zero_alloc(),
-    Case::new("draw.image.sweep.10k", 50, sweep_10k).zero_alloc(),
-    Case::new("draw.image.sweep.100k", 50, sweep_100k).zero_alloc(),
+    Case::new("draw.image.sweep.1k", 5, sweep_1k).zero_alloc(),
+    Case::new("draw.image.sweep.10k", 5, sweep_10k).zero_alloc(),
+    Case::new("draw.image.sweep.100k", 5, sweep_100k).zero_alloc(),
     #[cfg(target_os = "macos")]
     Case::new("draw.metal.steady", 150, crate::perf_metal::steady).zero_alloc(),
     #[cfg(target_os = "macos")]
