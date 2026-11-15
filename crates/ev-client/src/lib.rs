@@ -33,6 +33,8 @@ mod batch_follow;
 mod bodies;
 mod limits;
 mod raw_follow;
+#[cfg(test)]
+mod scripted;
 mod shared;
 pub use batch_follow::decode_chunk;
 pub use bodies::{

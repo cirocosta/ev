@@ -6,7 +6,12 @@ use std::ops::ControlFlow;
 use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error};
+use crate::raw_follow::{network_error, timeout_error};
+use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, Transport, ended, refusal};
+
+/// The most one line of the stream may hold: a snapshot of every
+/// notification is one line.
+const MAX_LINE: usize = 16 << 20;
 
 /// One notification, in the slot of a session or machine that it fills.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -116,6 +121,20 @@ struct Frame {
     id: String,
 }
 
+/// The body of `POST /v1/notifications/read`.
+#[derive(Serialize)]
+struct ReadBody<'a> {
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    ids: &'a [String],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    all: bool,
+}
+
+/// Where an action of a notification goes.
+fn act_path(act: &Act) -> String {
+    format!("/v1/notifications/{}/act", crate::escape(&act.id))
+}
+
 /// Decodes one line of the stream; `None` for a frame of a kind this
 /// client does not know.
 fn signal(line: &str) -> Result<Option<NotifySignal>, Error> {
@@ -152,24 +171,14 @@ impl Client {
 
     /// Marks notifications read: those of `ids`, or all when `all`.
     pub fn read_notifications(&self, ids: &[String], all: bool) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            #[serde(skip_serializing_if = "<[String]>::is_empty")]
-            ids: &'a [String],
-            #[serde(skip_serializing_if = "std::ops::Not::not")]
-            all: bool,
-        }
-        self.post("/v1/notifications/read", &Body { ids, all })
+        self.post("/v1/notifications/read", &ReadBody { ids, all })
     }
 
     /// Runs one action of a notification on its session, taking control
     /// first when `claim`. Sending the same `act` again, as after a lost
     /// answer, succeeds without running it twice.
     pub fn act(&self, act: &Act) -> Result<(), Error> {
-        self.post(
-            &format!("/v1/notifications/{}/act", crate::escape(&act.id)),
-            act,
-        )
+        self.post(&act_path(act), act)
     }
 
     /// Jev's verdicts on a session's turns, oldest first; none from a
@@ -185,8 +194,84 @@ impl Client {
     }
 }
 
+impl Transport {
+    /// Delivers the notifications of the server on one connection: a
+    /// snapshot first, then each change, until `handle` breaks (it
+    /// returns `Ok`) or the connection ends or fails (it returns the
+    /// error). It does not reconnect: the caller does, and the next
+    /// connection starts with a snapshot again, as
+    /// [`Client::follow_notifications_until`] does across its
+    /// reconnects. The head must come within the usual timeout and a
+    /// line within the stream's silence limit (45 s; the server's
+    /// keep-alives count). A server without notifications refuses with
+    /// 404. Dropping the future closes the connection.
+    pub async fn follow_notifications(
+        &self,
+        mut handle: impl FnMut(NotifySignal) -> ControlFlow<()> + Send,
+    ) -> Result<(), Error> {
+        let request = self.request(reqwest::Method::GET, "/v1/notifications/events");
+        let mut response = tokio::time::timeout(HEAD_TIMEOUT, request.send())
+            .await
+            .map_err(|_| timeout_error())?
+            .map_err(network_error)?;
+        if response.status().as_u16() != 200 {
+            let status = response.status().as_u16();
+            let body = response.bytes().await.map_err(network_error)?;
+            return Err(refusal(status, &body[..body.len().min(64 << 10)]));
+        }
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let chunk = tokio::time::timeout(SILENCE, response.chunk())
+                .await
+                .map_err(|_| timeout_error())?
+                .map_err(network_error)?;
+            let Some(chunk) = chunk else {
+                return Err(ended("notification stream"));
+            };
+            pending.extend_from_slice(&chunk);
+            while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let line = String::from_utf8_lossy(&line);
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Some(signal) = signal(&line)?
+                    && handle(signal).is_break()
+                {
+                    return Ok(());
+                }
+            }
+            if pending.len() > MAX_LINE {
+                return Err(Error::Decode("notification line too large".into()));
+            }
+        }
+    }
+
+    /// Marks notifications read, once, as [`Client::read_notifications`]
+    /// does: those of `ids`, or all when `all`.
+    pub async fn read_notifications(&self, ids: &[String], all: bool) -> Result<(), Error> {
+        self.send_unit(
+            reqwest::Method::POST,
+            "/v1/notifications/read",
+            &ReadBody { ids, all },
+        )
+        .await
+    }
+
+    /// Runs one action of a notification, once, as [`Client::act`] does:
+    /// the same route and body. Sending the same `act` again, as after
+    /// a lost answer, succeeds without running it twice.
+    pub async fn act(&self, act: &Act) -> Result<(), Error> {
+        self.send_unit(reqwest::Method::POST, &act_path(act), act)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod follow_tests;
+
+#[cfg(test)]
+mod async_tests;
 
 #[cfg(test)]
 mod tests {
