@@ -49,12 +49,18 @@ fn terminal_hidden(chunk: &OutputChunk) -> bool {
     chunk.kind == OutputKind::Terminal && chunk.preview && chunk.remaining > 0
 }
 
-/// An output chunk's height from its bytes.
+/// An output chunk's height from its line count and length, without
+/// reading its text: a tab that catches up estimates every new row on the
+/// UI thread, and scanning each chunk's bytes there cost 0.3 us a row.
+/// Long lines that wrap count by bytes; a few of them among short lines
+/// estimate low until the row is prepared.
 pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
     let lines = if matches!(chunk.kind, OutputKind::Truncated | OutputKind::Omitted) {
         1.0
     } else {
-        lines_guess(chunk.text(), width - BLOCK_X - PAD - 1.0, 7.2)
+        let per_line = ((width - BLOCK_X - PAD - 1.0) / 7.2).max(8.0);
+        let bytes = chunk.range.end.saturating_sub(chunk.range.start) as f32;
+        (chunk.lines.max(1) as f32).max((bytes / per_line).ceil())
     };
     let footer =
         if chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk) || chunk.more {
@@ -502,4 +508,47 @@ pub fn test_case(c: &mut Canvas, case: &TestCaseRow) -> f32 {
         c.label(&case.location, st.mono_dim, right - width, 4.0);
     }
     height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(source: &str, range: std::ops::Range<u32>, lines: u32) -> OutputChunk {
+        OutputChunk {
+            kind: OutputKind::Command,
+            source: source.into(),
+            range,
+            first_line: 1,
+            lines,
+            preview: false,
+            more: false,
+            remaining: 0,
+        }
+    }
+
+    #[test]
+    fn short_lines_estimate_as_the_text_does() {
+        let text = "cargo test\n   Compiling ev\nok\n\ndone";
+        let c = chunk(text, 0..u32::try_from(text.len()).unwrap(), 5);
+        let w = 600.0;
+        let read = lines_guess(text, w - BLOCK_X - PAD - 1.0, 7.2);
+        assert_eq!(read, 5.0);
+        let from_text = read * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0);
+        assert_eq!(estimate_output(&c, w), from_text);
+    }
+
+    #[test]
+    fn a_long_line_wraps_by_its_bytes() {
+        let text = "x".repeat(2_000);
+        let c = chunk(&text, 0..2_000, 1);
+        let w = 600.0;
+        let per_line = ((w - BLOCK_X - PAD - 1.0) / 7.2).max(8.0);
+        let rows = (2_000.0 / per_line).ceil();
+        assert!(rows > 1.0);
+        assert_eq!(
+            estimate_output(&c, w),
+            rows * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0)
+        );
+    }
 }
