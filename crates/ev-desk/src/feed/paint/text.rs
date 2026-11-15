@@ -349,7 +349,7 @@ pub fn estimate(
 ) -> f32 {
     let user = b.role == Role::User;
     let w = (if user {
-        width * BUBBLE_REACH - BUBBLE_PAD
+        width * BUBBLE_REACH - 2.0 * BUBBLE_PAD
     } else {
         width
     })
@@ -461,8 +461,9 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let inset = if bubble { BUBBLE_PAD } else { 0.0 };
     let reach = if bubble { c.w * BUBBLE_REACH } else { c.w };
     // the text is on the column's edge and the bubble reaches one bleed
-    // beyond it; the box ends where its reach does
-    let (x, w) = (c.left, reach - inset);
+    // beyond it; the box ends where its reach does, and a wrapped line
+    // keeps the same bleed before that end as the text has before it
+    let (x, w) = (c.left, reach - 2.0 * inset);
     let base = base_style(&st, b.role);
     let top_edge = 0.0;
     // the old viewer keeps a prompt's blank line as a line of its own,
