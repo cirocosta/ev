@@ -173,17 +173,26 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     }
     y += BUTTONS_GAP;
     // Approve answers what waits: the attention button; then Deny, the
-    // secondary one; 13-point medium text like every button
-    let button = TextStyle {
-        line_height: LABEL,
-        ..st.row_title_new
-    };
+    // secondary one. The card is part of a prepared row, a chunk of
+    // drawn shapes and hit regions that cannot host the toolkit nodes the
+    // button component is made of (it reads the pointer and the
+    // keyboard focus from them), so the buttons are drawn here from the
+    // component's own values: its look at rest (`controls::look`), the
+    // control height, the control radius, 12 points of padding and the
+    // label style of its kind (`controls::label_style`). A row has no
+    // pointer state, so there is no hover or pressed look; the click is
+    // a hit region of the row. A test ties Approve to the component's
+    // Attention at rest.
     let mut at = first;
     for (name, approve) in [("Approve", true), ("Deny", false)] {
         let kind = if approve {
             Kind::Attention
         } else {
             Kind::Secondary
+        };
+        let button = TextStyle {
+            line_height: LABEL,
+            ..crate::chrome::controls::label_style(kind, (st.row_title, st.row_title_new))
         };
         let Look { fill, ink } = look(kind, State::Rest);
         let fill = fill.map_or(ev_ui::slot::HOVER, |(slot, _)| slot);

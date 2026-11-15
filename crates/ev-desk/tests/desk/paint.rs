@@ -2250,3 +2250,34 @@ fn another_clients_save_reads_edited_outside_the_session() {
         "{texts:?}"
     );
 }
+
+#[test]
+fn the_approval_cards_buttons_are_the_components_at_rest() {
+    use ev_desk::chrome::controls::{Kind, State, look};
+    use ev_desk::theme::{height, radius};
+    use ev_draw::color::Paint;
+    use ev_live::row::model::Decision;
+    let bench = Bench::new();
+    let row = approval_row("run make test in /w", "make test", Decision::Pending);
+    let painted = bench.paint(&row, 780.0, 1.0);
+    // the two 28-point quads of the card, left to right
+    let mut buttons: Vec<_> = painted
+        .back
+        .iter()
+        .filter(|q| (q.rect().h - height::CONTROL).abs() < 0.01)
+        .collect();
+    buttons.sort_by(|a, b| a.rect().x.total_cmp(&b.rect().x));
+    assert_eq!(buttons.len(), 2, "Approve and Deny");
+    for (quad, kind) in buttons.iter().zip([Kind::Attention, Kind::Secondary]) {
+        let (slot, alpha) = look(kind, State::Rest).fill.expect("a filled kind");
+        assert_eq!(
+            quad.fill_paint(),
+            Paint::Indexed {
+                index: ev_draw::color::PaletteIndex(slot),
+                alpha
+            },
+            "{kind:?} at rest"
+        );
+        assert!((quad.corner_radius() - radius::CONTROL).abs() < 0.01);
+    }
+}
