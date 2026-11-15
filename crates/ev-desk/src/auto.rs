@@ -74,6 +74,8 @@ enum Staging {
     AskCommand,
     /// An approval for an edit of a file with a long path.
     AskEdit,
+    /// An approval of a long command that the reader approved.
+    AskApproved,
     /// A shell process followed over turns: one merged surface.
     Shell,
     /// Messages with image attachments and a file chip.
@@ -102,6 +104,8 @@ enum Staging {
     Tabled,
     /// A large recalled-memory block.
     Recalled,
+    /// Plan mode with a presented plan.
+    Planning,
 }
 
 impl World {
@@ -134,8 +138,11 @@ impl World {
                     let (source, key) = crate::staged::messages();
                     (Arc::new(source), idle, vec![key])
                 }
-                Staging::AskCommand | Staging::AskEdit => {
-                    let (source, key) = crate::staged::approval(self.staged == Staging::AskEdit);
+                Staging::AskCommand | Staging::AskEdit | Staging::AskApproved => {
+                    let (source, key) = crate::staged::approval(
+                        self.staged == Staging::AskEdit,
+                        self.staged == Staging::AskApproved,
+                    );
                     (Arc::new(source), idle, vec![key])
                 }
                 Staging::Shell => one(crate::staged::shell(), idle),
@@ -151,6 +158,7 @@ impl World {
                 Staging::Detailed => one(crate::staged::detailed(false), idle),
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
+                Staging::Planning => one(crate::staged::planning(), idle),
                 Staging::Inbox => {
                     let staged =
                         crate::staged::roster().with_notifications(crate::staged::notifications());
@@ -248,6 +256,11 @@ const ASK_EDIT: World = World {
     staged: Staging::AskEdit,
     ..MESSAGES
 };
+/// A session whose approval of a long command was approved.
+const ASK_APPROVED: World = World {
+    staged: Staging::AskApproved,
+    ..MESSAGES
+};
 /// A shell process followed over two turns.
 const SHELL: World = World {
     staged: Staging::Shell,
@@ -291,6 +304,11 @@ const DETAILED: World = World {
 /// The same with a goal.
 const DETAILED_GOAL: World = World {
     staged: Staging::DetailedGoal,
+    ..MESSAGES
+};
+/// Plan mode with a presented plan.
+const PLANNING: World = World {
+    staged: Staging::Planning,
     ..MESSAGES
 };
 /// An answer with tables.
@@ -561,8 +579,18 @@ enum Pose {
     Slash,
     /// The box holding `/f`, the second chip highlighted.
     SlashTyped,
+    /// The sidebar's search box focused, with a query in it.
+    SidebarSearch,
+    /// The effort picker's button with the keyboard on it.
+    PickerEffort,
+    /// The model picker's button with the keyboard on it.
+    PickerModel,
     /// A terminal tab on the synthetic shell, in a state of its own.
     Terminal(Scene),
+    /// The Plan line of a plan that is ready.
+    PlanReady,
+    /// The Plan line of a plan whose file changed after it was presented.
+    PlanChanged,
 }
 
 /// What a terminal pose shows.
@@ -626,7 +654,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 109] = [
+const SHOTS: [Shot; 119] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -865,6 +893,36 @@ const SHOTS: [Shot; 109] = [
         CALM,
         false,
         Pose::SettingsTab(Tab::Shortcuts, true),
+    ),
+    shot("120-plan-ready-light", PLANNING, false, Pose::PlanReady),
+    shot("121-plan-ready-dark", PLANNING, true, Pose::PlanReady),
+    shot("122-plan-changed-light", PLANNING, false, Pose::PlanChanged),
+    shot("123-plan-changed-dark", PLANNING, true, Pose::PlanChanged),
+    shot("127-approved-light", ASK_APPROVED, false, Pose::Plain),
+    shot("128-approved-dark", ASK_APPROVED, true, Pose::Plain),
+    shot(
+        "129-sidebar-search-focus-light",
+        MESSAGES,
+        false,
+        Pose::SidebarSearch,
+    ),
+    shot(
+        "124-picker-effort-focus-light",
+        MESSAGES,
+        false,
+        Pose::PickerEffort,
+    ),
+    shot(
+        "125-picker-model-focus-dark",
+        MESSAGES,
+        true,
+        Pose::PickerModel,
+    ),
+    shot(
+        "126-sidebar-search-focus-dark",
+        MESSAGES,
+        true,
+        Pose::SidebarSearch,
     ),
 ];
 
@@ -1241,6 +1299,8 @@ impl Auto {
                 }
                 _ => desk.open_terminal(),
             },
+            Pose::PlanReady => desk.stage_plan("v1"),
+            Pose::PlanChanged => desk.stage_plan("v2"),
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
@@ -1542,6 +1602,12 @@ impl Auto {
                         false,
                     ),
                 ]);
+            }
+            Pose::PickerEffort => desk.focus_picker(crate::chrome::picker::Which::Effort),
+            Pose::PickerModel => desk.focus_picker(crate::chrome::picker::Which::Model),
+            Pose::SidebarSearch => {
+                desk.filters.field.set_text("mul");
+                desk.filters.focus = true;
             }
             Pose::ChipsReady => {
                 desk.focus_composer();

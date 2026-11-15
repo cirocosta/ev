@@ -16,6 +16,10 @@ impl Desk {
                 .row(index)
                 .and_then(|row| crate::chrome::rowmenu::RowMenu::of(&row, at));
             self.again = true;
+            // a focused message box would take the Escape that closes it
+            if self.row_menu.is_some() && !self.covered() {
+                self.focus_feed = true;
+            }
         }
         let Some(state) = self.row_menu.take() else {
             return;

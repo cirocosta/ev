@@ -1,4 +1,8 @@
 //! The hub with its runtime: a firehose load, and task lifetimes.
+//!
+//! This is its own test target, not a module of the combined binary:
+//! its load tests bound a lag and hold the process alone, because a lag
+//! bound means nothing while other tests take the cores.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

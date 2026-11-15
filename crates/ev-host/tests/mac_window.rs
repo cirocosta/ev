@@ -123,6 +123,10 @@ mod window_test {
         alloc_end: Option<u64>,
         alloc_gaps: u32,
         alloc_measured: u32,
+        /// Where the gaps' allocations came from, for the failure message:
+        /// the wide trap is armed as a callback returns and read when the
+        /// next one starts.
+        alloc_sites: Vec<String>,
         /// Frames the handler still asks for after each frame.
         animate: u32,
         step: usize,
@@ -310,9 +314,8 @@ mod window_test {
                         check((4_000_000..=42_000_000).contains(&f.interval), || {
                             format!("interval {} ns", f.interval)
                         });
-                        check(f.target > f.now, || {
-                            format!("clock target not ahead: {f:?}")
-                        });
+                        // whether the frame came before its target is how
+                        // busy the machine is, not what the clock does
                     }
                     // late latch.
                     if let Some(w) = self.window_of(host) {
@@ -562,6 +565,22 @@ mod window_test {
         }
     }
 
+    /// The frames of a trapped backtrace that name code, not the allocator.
+    fn gap_site(trace: &str) -> String {
+        let lines: Vec<&str> = trace.lines().map(str::trim).collect();
+        let mut out = Vec::new();
+        for pair in lines.windows(2) {
+            if pair[1].starts_with("at ")
+                && !pair[1].contains("/rustc/")
+                && !pair[0].contains("ev_gauge")
+            {
+                out.push(format!("{} {}", pair[0], pair[1]));
+            }
+        }
+        out.truncate(16);
+        out.join("\n")
+    }
+
     impl Handler for Test {
         fn start(&mut self, host: &mut dyn Host) {
             let id = host.open_window(WindowOptions {
@@ -585,9 +604,32 @@ mod window_test {
                     // the host's own path: the link tick, the post, the
                     // dispatch. Frames 8 to 24 are steady state.
                     let now = thread_counts().0;
+                    let traces = ev_gauge::alloc::take_trace();
                     if let (Some(end), true) = (self.alloc_end, (8..24).contains(&self.frames)) {
                         self.alloc_measured += 1;
-                        self.alloc_gaps += u32::from(now != end);
+                        // objc2 checks the encoding of every message it sends
+                        // in a debug build (`verify_method_signature`), and
+                        // that parse allocates. AppKit asks for the cursor
+                        // rects (`resetCursorRects`) whenever it likes, so
+                        // such a gap comes and goes with the machine's load;
+                        // a release build does not make it. Every other
+                        // allocation between two callbacks is ours.
+                        let ours: Vec<&String> = traces
+                            .iter()
+                            .filter(|t| !t.contains("verify_method_signature"))
+                            .collect();
+                        let missed = now - end != traces.len() as u64;
+                        if !ours.is_empty() || missed {
+                            self.alloc_gaps += 1;
+                            if missed {
+                                self.alloc_sites.push(format!(
+                                    "{} allocations, {} traced",
+                                    now - end,
+                                    traces.len()
+                                ));
+                            }
+                            self.alloc_sites.extend(ours.iter().map(|t| gap_site(t)));
+                        }
                     }
                     if self.frames >= RUN_TARGET {
                         // enough frames: stop asking, and move on once
@@ -596,6 +638,7 @@ mod window_test {
                         return;
                     }
                     self.request(host);
+                    ev_gauge::alloc::arm_trace();
                     self.alloc_end = Some(thread_counts().0);
                     return;
                 }
@@ -678,11 +721,12 @@ mod window_test {
                 1 => {
                     let (gaps, measured) = (self.alloc_gaps, self.alloc_measured);
                     check(measured >= 8, || format!("only {measured} frames measured"));
-                    // a per-frame allocation would show in every gap. AppKit's
-                    // own callbacks (a cursor rect reset) allocate in objc2's
-                    // debug checks now and then, so one stray gap is allowed.
-                    check(gaps <= 1, || {
-                        format!("{gaps} of {measured} frames allocated between callbacks")
+                    // a per-frame allocation would show in every gap
+                    check(gaps == 0, || {
+                        format!(
+                            "{gaps} of {measured} frames allocated between callbacks:\n{}",
+                            self.alloc_sites.join("\n--\n")
+                        )
                     });
                     self.phase = Phase::Idle;
                     host.set_timer(host.now() + SETTLE, 2);
@@ -744,6 +788,7 @@ mod window_test {
             alloc_end: None,
             alloc_gaps: 0,
             alloc_measured: 0,
+            alloc_sites: Vec::new(),
             animate: 0,
             step: 0,
             sweep: 0,

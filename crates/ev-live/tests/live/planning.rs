@@ -1,0 +1,284 @@
+//! Plan mode on the data plane: the commands that switch it and hand the
+//! plan over, on the wire; how a failure after the request left is told
+//! from a refusal; and the facts the Plan line reads from the snapshot.
+
+use crate::fake_server;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ev_live::{
+    ClientConfig, ClientSource, Command, Config, Folder, Hub, Outcome, RequestId, SessionKey,
+    SessionSnap, Signal, Source, Status, Wakes,
+};
+use fake_server::{FakeServer, Fault};
+use serde_json::{Value, json};
+
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn rig() -> (FakeServer, Hub, SessionKey) {
+    let server = FakeServer::start("local");
+    server.set_journal(
+        "s1",
+        vec![
+            json!({"seq": 1, "time": "2026-10-18T10:00:00Z", "type": "session",
+                "session": {"id": "s1", "cwd": "/w"}})
+            .to_string(),
+        ],
+    );
+    let mut config = ClientConfig::new("test-client").socket(server.path());
+    config.list_interval = Duration::from_millis(40);
+    config.discover_interval = Duration::from_millis(200);
+    let hub = Hub::new(
+        Arc::new(ClientSource::new(config)) as Arc<dyn Source>,
+        Wakes::new(|| {}),
+        Config {
+            workers: 2,
+            client: "test-client".into(),
+            shutdown_grace: Duration::from_millis(500),
+            ..Config::default()
+        },
+    );
+    let key = SessionKey::new("local", "s1");
+    let slot = hub.open(key.clone());
+    wait_for("the session is live", || slot.load().status == Status::Live);
+    (server, hub, key)
+}
+
+fn outcome(hub: &Hub, key: &SessionKey, id: RequestId) -> Outcome {
+    let requests = hub.requests();
+    wait_for("an outcome", || {
+        requests
+            .load()
+            .outcome(key, id)
+            .is_some_and(|o| *o != Outcome::Pending)
+    });
+    requests.load().outcome(key, id).cloned().unwrap()
+}
+
+fn implement(id: &str) -> Command {
+    Command::ImplementPlan {
+        id: id.into(),
+        plan: Arc::new(ev_protocol::FileContent {
+            path: ".ev.local/plans/s1.md".into(),
+            version: "v7".into(),
+            content: "# Plan\nDo it.".into(),
+            git_head: None,
+        }),
+    }
+}
+
+#[test]
+fn the_mode_switch_and_the_handoff_go_out_as_theservers_commands() {
+    let (server, hub, key) = rig();
+    for command in [
+        Command::Planning { enabled: true },
+        Command::Planning { enabled: false },
+        implement("in-1"),
+    ] {
+        let id = hub.request(&key, command);
+        assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    }
+    let bodies = server.commands("s1");
+    assert_eq!(bodies[0], json!({"type": "planning.set", "enabled": true}));
+    assert_eq!(bodies[1], json!({"type": "planning.set", "enabled": false}));
+    let handoff = &bodies[2];
+    assert_eq!(handoff["type"], "input.submit");
+    assert_eq!(handoff["id"], "in-1");
+    assert_eq!(handoff["text"], "Implement the saved plan.");
+    assert_eq!(handoff["mode"], "steer");
+    assert_eq!(
+        handoff["implementation"],
+        json!({"version": "v7", "content": "# Plan\nDo it.", "goal": true})
+    );
+    hub.shutdown();
+}
+
+#[test]
+fn a_refusal_with_a_code_is_a_failure_and_never_uncertain() {
+    let (server, hub, key) = rig();
+    for command in [Command::Planning { enabled: true }, implement("in-2")] {
+        server.fault([Fault::Refuse(409, "conflict")]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("refused");
+        };
+        assert!(!error.is_uncertain(), "{error}");
+        assert!(!error.is_not_controller(), "{error}");
+    }
+    hub.shutdown();
+}
+
+#[test]
+fn the_servers_unresolved_outcome_is_uncertain_not_a_refusal() {
+    // `implement_plan` answers 503 `unavailable` when it cannot tell
+    // whether the input was recorded: "retry the exact input"
+    let (server, hub, key) = rig();
+    // a submit is sent up to three times through a 503, as a proxy's
+    for (command, tries) in [
+        (Command::Planning { enabled: true }, 1),
+        (implement("in-4"), 3),
+    ] {
+        server.fault((0..tries).map(|_| Fault::Refuse(503, "unavailable")));
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("failed");
+        };
+        assert!(error.is_uncertain(), "{error}");
+    }
+    hub.shutdown();
+}
+
+#[test]
+fn a_cut_handoff_keeps_its_pending_row_and_a_refused_one_loses_it() {
+    let (server, hub, key) = rig();
+    let slot = hub.open(key.clone());
+    // sent three times through a cut, then uncertain: the row stays
+    server.fault((0..3).map(|_| Fault::Drop));
+    let id = hub.request(&key, implement("in-5"));
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(error.is_uncertain(), "{error}");
+    wait_for("the row", || !slot.load().pending.is_empty());
+    let rows = slot.load().pending.clone();
+    assert_eq!(rows.len(), 1, "the server may hold it: {rows:?}");
+    assert_eq!(&*rows[0].id, "in-5");
+    assert!(rows[0].uncertain && !rows[0].recorded, "{rows:?}");
+    // a refusal means the server holds nothing: the row goes
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let id = hub.request(&key, implement("in-6"));
+    assert!(matches!(outcome(&hub, &key, id), Outcome::Failed(_)));
+    wait_for("the refused row to go", || {
+        slot.load().pending.iter().all(|row| &*row.id != "in-6")
+    });
+    assert_eq!(slot.load().pending.len(), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn a_cut_connection_after_a_mode_switch_is_uncertain() {
+    let (server, hub, key) = rig();
+    server.fault([Fault::Drop]);
+    let id = hub.request(&key, Command::Planning { enabled: true });
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(error.is_uncertain(), "{error}");
+    // the switch is sent once: no second planning.set went out
+    assert_eq!(server.commands("s1").len(), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn a_cut_after_a_goal_change_or_a_stop_is_uncertain_too() {
+    // they are sent once and never repeated: a cut says nothing of whether
+    // the server acted
+    let (server, hub, key) = rig();
+    for command in [
+        Command::Goal(ev_live::GoalCommand::Pause),
+        Command::Interrupt {
+            turn: String::new(),
+        },
+    ] {
+        server.fault([Fault::Drop]);
+        let id = hub.request(&key, command);
+        let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+            panic!("failed");
+        };
+        assert!(error.is_uncertain(), "{error}");
+    }
+    // a refusal with the server's code stays a refusal
+    server.fault([Fault::Refuse(409, "conflict")]);
+    let id = hub.request(&key, Command::Goal(ev_live::GoalCommand::Resume));
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(!error.is_uncertain(), "{error}");
+    hub.shutdown();
+}
+
+#[test]
+fn a_proxys_answer_without_theservers_code_is_uncertain_too() {
+    let (server, hub, key) = rig();
+    server.fault([Fault::Refuse(502, "")]);
+    let id = hub.request(&key, Command::Planning { enabled: false });
+    let Outcome::Failed(error) = outcome(&hub, &key, id) else {
+        panic!("failed");
+    };
+    assert!(error.is_uncertain(), "{error}");
+    hub.shutdown();
+}
+
+#[test]
+fn the_handoff_is_sent_again_with_its_input_id_after_a_cut() {
+    let (server, hub, key) = rig();
+    server.fault([Fault::Drop]);
+    let id = hub.request(&key, implement("in-3"));
+    assert_eq!(outcome(&hub, &key, id), Outcome::Accepted);
+    let ids: Vec<Value> = server
+        .commands("s1")
+        .iter()
+        .map(|b| b["id"].clone())
+        .collect();
+    assert_eq!(
+        ids,
+        ["in-3", "in-3"],
+        "the same input id, so the server records one"
+    );
+    hub.shutdown();
+}
+
+fn event(seq: u64, kind: &str, payload: &Value) -> Signal {
+    let time = format!("2026-10-18T22:{:02}:{:02}+02:00", seq / 60, seq % 60);
+    let mut value = json!({"seq": seq, "time": time, "type": kind});
+    value[kind.replace('.', "_")] = payload.clone();
+    Signal::Event(Box::new(serde_json::from_value(value).expect("event")))
+}
+
+fn snap(folder: &mut Folder) -> SessionSnap {
+    folder.snapshot(Duration::ZERO)
+}
+
+#[test]
+fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
+    let mut folder = Folder::new("p1".into());
+    folder.apply([event(1, "session", &json!({"id": "p1", "cwd": "/w"}))]);
+    let idle = snap(&mut folder);
+    assert!(idle.facts.planning.is_none());
+    assert_eq!(idle.facts.planning_busy, None);
+
+    folder.apply([event(
+        2,
+        "planning",
+        &json!({"enabled": true, "client": "c"}),
+    )]);
+    let on = snap(&mut folder);
+    let plan = on.facts.planning.as_ref().expect("the mode is on");
+    assert!(plan.enabled);
+    assert_eq!(plan.path, ".ev.local/plans/p1.md");
+    assert!(plan.proposal.is_none());
+
+    folder.apply([
+        event(
+            3,
+            "input",
+            &json!({"id": "i1", "text": "go", "mode": "queue"}),
+        ),
+        event(4, "turn.start", &json!({"id": "t1"})),
+    ]);
+    let busy = snap(&mut folder);
+    assert_eq!(
+        busy.facts.planning_busy,
+        Some("Plan mode requires an idle, open session; stop or finish pending work first")
+    );
+}

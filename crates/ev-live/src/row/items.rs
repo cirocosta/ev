@@ -460,7 +460,18 @@ fn build_tool(
         .shells
         .process((cx.entry, at))
         .filter(|p| p.origin == (cx.entry, at));
-    let surface = process.map(process::surface);
+    let mut surface = process.map(process::surface);
+    // the snapshot knows what the report cannot yet: the call waits for
+    // the reader's approval and has not started
+    if let Some(surface) = surface.as_mut()
+        && surface.status == ProcessStatus::Awaiting
+        && cx.turn.items.iter().any(|item| {
+            matches!(item, Item::Approval { approval, decision: None, .. }
+                if approval.call_id == call.id)
+        })
+    {
+        surface.status = ProcessStatus::AwaitingApproval;
+    }
     let (state, reason) = match (&surface, result) {
         (Some(surface), Some(r)) if !(r.failed || r.interrupted || r.skipped) => surface.state(),
         _ => tools::state(call, result),

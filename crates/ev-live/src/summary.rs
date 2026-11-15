@@ -267,9 +267,11 @@ pub struct SessionSummary {
     /// Subagent sessions, in the order of their calls.
     pub children: Arc<[ChildLink]>,
     /// Lines added and removed, summed over every file edit of the
-    /// session: each successful edit tool call, and each human save.
-    /// Repeated edits of one file all count, as in the old toolbar.
-    /// Children's edits are not included.
+    /// session inside its workspace: each successful edit tool call, and
+    /// each human save. Repeated edits of one file all count, as in the
+    /// old toolbar. A file outside the workspace (a report under `/tmp`)
+    /// is not a change to the repository and does not count, where the
+    /// old toolbar counted every edit. Children's edits are not included.
     pub edits: EditTotals,
     /// The calls of each tool named in `tools`, in the same order, while
     /// the call index is watched ([`Hub::watch_calls`](crate::Hub::watch_calls));
@@ -503,7 +505,9 @@ impl Summarizer {
         // finished turn, so the walk that stops short counts them once.
         let mut notes = EditTotals::default();
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
-            if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry {
+            if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry
+                && in_workspace(&edit.edit.path, cwd)
+            {
                 let sink = if finishing {
                     &mut notes
                 } else {
@@ -750,7 +754,9 @@ fn add(
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
     for item in &turn.items {
-        if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = item {
+        if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = item
+            && in_workspace(&edit.edit.path, cwd)
+        {
             acc.edits.take(edit.edit.added, edit.edit.removed);
         }
         let Item::Tool(tool) = item else { continue };
@@ -758,7 +764,7 @@ fn add(
         busy.push((tool.time, finished.min(end)));
         count(&mut acc.tools, &tool.call.name, 1);
         touch(acc, &tool.call);
-        if let Some((added, removed)) = tool_edit(tool) {
+        if let Some((added, removed)) = tool_edit(tool, cwd) {
             acc.edits.take(added, removed);
         }
         add_read(reads, tool, number, cwd);
@@ -911,14 +917,21 @@ fn ranked(memo: &[(Arc<str>, u32)], open: &[(Arc<str>, u32)]) -> Vec<(Arc<str>, 
     tools
 }
 
-/// The lines a successful edit tool call added and removed.
-fn tool_edit(tool: &ToolCallItem) -> Option<(u64, u64)> {
+/// Whether `path` is in the workspace `cwd`, which an unknown workspace
+/// (no `cwd`) cannot say: then every file counts.
+fn in_workspace(path: &str, cwd: &str) -> bool {
+    cwd.is_empty() || path.is_empty() || relative(path, cwd).is_some()
+}
+
+/// The lines a successful edit tool call added and removed, when its
+/// file is in the workspace `cwd`.
+fn tool_edit(tool: &ToolCallItem, cwd: &str) -> Option<(u64, u64)> {
     let result = tool.result.as_ref()?;
     if result.failed || result.interrupted || result.skipped {
         return None;
     }
     let edit = result.facts.as_ref()?.edit.as_ref()?;
-    Some((edit.added, edit.removed))
+    in_workspace(&edit.path, cwd).then_some((edit.added, edit.removed))
 }
 
 /// How a subagent call stands, as the old viewer's tool status says it.
@@ -1245,10 +1258,12 @@ mod tests {
                 seen |= want.0 > 0;
             }
             // a human save after the last turn, then one between turns
+            // in the session's workspace, which the totals are scoped to
+            let cwd = follow.t.state.session.cwd.clone();
             let save = |seq: u64, added: u64| -> Event {
                 serde_json::from_value(json!({
                     "seq": seq, "time": "2026-10-18T18:30:00Z", "type": "file.edit",
-                    "file_edit": {"client": "person", "edit": {"path": "/w/a.rs",
+                    "file_edit": {"client": "person", "edit": {"path": format!("{cwd}/a.rs"),
                         "added": added, "removed": 2,
                         "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}
                 }))
@@ -1264,6 +1279,61 @@ mod tests {
             }
         }
         assert!(seen, "no fixture had an edit");
+    }
+
+    #[test]
+    fn only_edits_inside_the_workspace_are_counted() {
+        let event = |seq: u64, kind: &str, body: serde_json::Value| -> Event {
+            let mut line = json!({"seq": seq, "time": "2026-10-18T18:30:00Z", "type": kind});
+            line[kind.replace('.', "_")] = body;
+            serde_json::from_value(line).unwrap()
+        };
+        let write = |seq: u64, id: &str, path: &str, added: u64| {
+            [
+                event(
+                    seq,
+                    "message",
+                    json!({"role": "assistant", "tool_calls": [{"id": id, "name": "write_file",
+                        "arguments": {"path": path, "content": "x"}}]}),
+                ),
+                event(
+                    seq + 1,
+                    "message",
+                    json!({"role": "tool", "tool_call_id": id, "text": "wrote",
+                        "facts": {"edit": {"path": path, "added": added, "removed": 0}}}),
+                ),
+            ]
+        };
+        let mut events = vec![
+            event(1, "session", json!({"id": "s", "cwd": "/work/repo"})),
+            event(2, "turn.start", json!({"id": "t"})),
+            event(3, "message", json!({"role": "user", "text": "go"})),
+        ];
+        events.extend(write(4, "a", "/work/repo/src/a.rs", 3));
+        events.extend(write(6, "b", "/tmp/ev-dogfood/report.md", 154));
+        events.extend(write(8, "c", "notes.md", 2));
+        events.extend(write(10, "d", "/work/repo/../other/x.rs", 40));
+        events.push(event(
+            12,
+            "file.edit",
+            json!({"client": "person", "edit": {"path": "/tmp/scratch.txt",
+                "added": 9, "removed": 1,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        ));
+        events.push(event(
+            13,
+            "file.edit",
+            json!({"client": "person", "edit": {"path": "/work/repo/src/b.rs",
+                "added": 5, "removed": 2,
+                "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}),
+        ));
+        let totals = summarize(&Transcript::from_events(&events), now()).edits;
+        assert_eq!(
+            (totals.added, totals.removed),
+            (3 + 2 + 5, 2),
+            "the write under /tmp, the one that leaves the workspace and the save \
+             of a file outside it are left out"
+        );
     }
 
     #[test]

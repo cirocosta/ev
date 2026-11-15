@@ -251,7 +251,7 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
     } else {
         arg
     };
-    [
+    let mut found: Vec<Suggestion> = [
         ("on", "Enter Plan mode; send a prompt to create a draft"),
         ("off", "Leave Plan mode; keep the plan document available"),
         (
@@ -268,7 +268,17 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
             Pick::With(Command::Plan, name.into()),
         )
     })
-    .collect()
+    .collect();
+    // a word that is none of them still runs, and the usage answers it,
+    // as the old viewer's did (`144c5067:crates/ev-view/src/session/composing.rs:722`)
+    if found.is_empty() {
+        found.push(Suggestion::new(
+            format!("/plan {arg}"),
+            "Use /plan, /plan on, /plan off, or /plan implement",
+            Pick::With(Command::Plan, arg.into()),
+        ));
+    }
+    found
 }
 
 /// What `/goal` offers: the actions on the goal there is, and setting

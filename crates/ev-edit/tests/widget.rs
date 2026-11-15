@@ -101,7 +101,12 @@ fn a_click_places_the_cursor_on_the_glyph() {
     rig.click(5.0, 10.0);
     assert_eq!(rig.editor().document().cursor(), 0);
     rig.click(x, 300.0);
-    assert_eq!(rig.editor().document().cursor(), 24);
+    // the file's final newline is not a line: the last line's end is the end
+    assert_eq!(rig.editor().document().cursor(), 22);
+    assert!(
+        rig.editor().document().selection_ranges().is_empty(),
+        "a click past the end selects nothing"
+    );
 }
 
 #[test]
@@ -177,7 +182,8 @@ fn the_input_method_is_on_in_insert_mode_only() {
         .text_input()
         .cloned()
         .unwrap();
-    assert_eq!(input.text, "abc\n");
+    // the final newline is not text the editor shows
+    assert_eq!(input.text, "abc");
     assert_eq!(input.selection, (0, 0));
     rig.key(Key::Escape, Modifiers::NONE);
     rig.nudge();

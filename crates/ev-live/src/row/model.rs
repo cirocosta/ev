@@ -417,11 +417,15 @@ pub enum ProcessStatus {
     NotReported,
     /// No report has arrived yet.
     Awaiting,
+    /// No report has arrived, and the approval that lets the call run is
+    /// still pending: the call has not started.
+    AwaitingApproval,
 }
 
 impl ProcessStatus {
     /// "Completed", "Failed · exit 101", "Running when last observed",
-    /// "Status not reported", "Awaiting observation".
+    /// "Status not reported", "Awaiting observation", and, while the call's
+    /// approval is pending, "Waiting for your approval".
     pub fn label(self) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Completed => "Completed".into(),
@@ -429,6 +433,7 @@ impl ProcessStatus {
             Self::Running => "Running when last observed".into(),
             Self::NotReported => "Status not reported".into(),
             Self::Awaiting => "Awaiting observation".into(),
+            Self::AwaitingApproval => "Waiting for your approval".into(),
         }
     }
 }

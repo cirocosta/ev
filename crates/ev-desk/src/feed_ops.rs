@@ -177,29 +177,21 @@ impl Desk {
     /// Opens a subagent's session in a tab: at once when a machine lists
     /// it, otherwise when one does (the call may name only a prefix).
     pub fn open_child(&mut self, machine: &str, id: &str) {
-        let exact = SessionKey::new(machine, id);
-        let wants = [(id.to_owned(), false)];
+        // the link names a machine: only its entries count, and while that
+        // machine has not listed the session the window waits for it
+        let wants = [(id.to_owned(), false, Some(machine.to_owned()))];
         let found = find(self.sidebar.snapshot(), &wants);
-        let key = found
-            .into_iter()
-            .find(|k| *k.machine == *machine)
-            .unwrap_or(exact);
-        let listed = self
-            .sidebar
-            .snapshot()
-            .rows
-            .iter()
-            .any(|summary| summary.key == key);
-        if listed {
-            self.open_session(&key);
-        } else {
-            // the directory may not list it yet: wait for it
-            self.want(id, false);
+        match found.into_iter().next() {
+            Some(key) => self.open_session(&key),
+            None => self.want_on(Some(machine), id, false),
         }
     }
 
     /// Carries out what the composer reported in a frame.
     pub fn composer_outcome(&mut self, out: &Outcome) {
+        if let Some(act) = out.plan {
+            self.plan_act(act);
+        }
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
@@ -533,6 +525,14 @@ impl Desk {
     pub fn focus_composer(&mut self) {
         if let Some(tab) = self.tabs.active_tab_mut() {
             tab.data.composer.focus();
+            self.again = true;
+        }
+    }
+
+    /// Moves the keyboard to a picker's button under the box.
+    pub fn focus_picker(&mut self, which: crate::chrome::picker::Which) {
+        if let Some(tab) = self.tabs.active_tab_mut() {
+            tab.data.composer.focus_picker = Some(which);
             self.again = true;
         }
     }

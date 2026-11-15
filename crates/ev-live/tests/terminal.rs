@@ -1,6 +1,11 @@
 //! The terminal data plane against the synthetic source: lifecycle,
 //! restore, close, reconnect, input order, resize, bursts, and the
 //! tasks left behind. The wire is tested in `terminal_wire.rs`.
+//!
+//! This is its own test target, not a module of the combined binary:
+//! the burst test samples snapshots while 100,000 lines stream and
+//! asserts how many lines changed between two samples, so it fails when
+//! other tests starve its sampling thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -528,14 +533,18 @@ fn a_burst_of_100000_lines_publishes_at_most_once_per_refresh_and_shares_unchang
     let rig = rig();
     let handle = rig.live();
     let slot = handle.slot().clone();
-    let before = slot.generation();
     type_str(&handle, "burst");
     enter(&handle);
+    // the screen the shell starts with still fills in (its banner) until
+    // the burst scrolls it away; those lines change because the server
+    // wrote them, and a sample taken among them is no claim of the burst
+    wait_for("the burst to scroll", || slot.load().history_len() > 0);
+    let before = slot.generation();
     let started = Instant::now();
     // sample the snapshots the way a UI does, on every change
-    let mut last: Option<Arc<TerminalSnap>> = None;
+    let mut last: Option<Arc<TerminalSnap>> = Some(slot.load());
     let (mut rebuilt_most, mut compared) = (0usize, 0usize);
-    let mut seen = slot.generation();
+    let mut seen = before;
     wait_for("the burst to finish", || {
         let snap = slot.load();
         if slot.generation() != seen {
@@ -559,7 +568,8 @@ fn a_burst_of_100000_lines_publishes_at_most_once_per_refresh_and_shares_unchang
     });
     let elapsed = started.elapsed();
     let publishes = slot.generation() - before;
-    // the keys typed before the clock started publish too: a few more
+    // a publish needs a refresh since the last one: a few more for the
+    // one that straddles the start and the one that ends it
     let refreshes = elapsed.as_millis() / INTERVAL.as_millis() + 8;
     assert!(
         u128::from(publishes) <= refreshes,

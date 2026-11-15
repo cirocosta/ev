@@ -14,9 +14,28 @@
 use std::ops::Range;
 
 use super::state::Surface;
-use super::{Prepare, Row, RowList};
+use super::{Anchor, Prepare, Row, RowList};
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// A fold the reader chose, as [`Surface::set_folded`], that keeps the
+    /// row that folds where it is on screen when it is in view: it becomes
+    /// the anchor, whatever the view was anchored to (the tail would let the
+    /// content grow upward, away from the pointer). A restore or a reveal
+    /// uses `set_folded` and leaves the anchor alone.
+    pub fn toggle_folded(&mut self, id: u64, folded: bool) {
+        if let Some(at) = self.index.find(id) {
+            let top = self.index.top(at) - self.resolve_scroll();
+            if self.index.get(at).is_some_and(|r| !r.hidden)
+                && (0.0..f64::from(self.viewport.h)).contains(&top)
+            {
+                #[allow(clippy::cast_possible_truncation)] // within the view
+                let offset = top as f32;
+                self.anchor = Anchor::Row { id, offset };
+            }
+        }
+        self.set_folded(id, folded);
+    }
+
     /// Folds or unfolds a row. A fold hides the rows after it that are
     /// deeper. When the anchor row becomes hidden, the folded row takes
     /// over as the anchor.

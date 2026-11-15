@@ -76,7 +76,7 @@ use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
 use crate::record::workbench::SavedChip;
 use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
-use crate::theme::{Styles, size, slots};
+use crate::theme::{Styles, role, size, slots};
 
 /// The most lines the field grows to before it scrolls.
 pub const MAX_LINES: u32 = 10;
@@ -191,7 +191,7 @@ pub fn classify(error: &RequestError) -> Failure {
         RequestError::Failed(message) if message.to_lowercase().contains("session is closed") => {
             Failure::Closed
         }
-        RequestError::Failed(_) => Failure::Other,
+        RequestError::Failed(_) | RequestError::Uncertain(_) => Failure::Other,
     }
 }
 
@@ -255,6 +255,8 @@ struct SlashSent {
     text: String,
     /// What the command does, as a verb phrase for its failure.
     what: &'static str,
+    /// What the box says once the server accepts it.
+    done: Option<&'static str>,
 }
 
 /// One session's composer.
@@ -308,6 +310,8 @@ pub struct Composer {
     stopping: Option<RequestId>,
     /// Focus the field in the next frame.
     focus: bool,
+    /// Focus this picker's button in the next frame.
+    pub focus_picker: Option<Which>,
     /// The revision of the field the records last saw.
     saved: u64,
     /// The node of the field in the last frame that declared it.
@@ -334,8 +338,65 @@ pub enum Action {
     Stop,
 }
 
+/// What the box is for, as the session's modes say
+/// (`144c5067:crates/ev-view/src/composer.rs:60`): Plan mode wins over a
+/// goal, which colors the box and names itself in the footer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Compose,
+    Plan,
+    Goal,
+    GoalPaused,
+}
+
+impl Mode {
+    /// The mode of a session: whether Plan mode is on, and where its
+    /// goal stands.
+    pub fn of(planning: bool, goal: Option<Stand>) -> Self {
+        match goal {
+            _ if planning => Self::Plan,
+            Some(Stand::Working | Stand::Auditing) => Self::Goal,
+            Some(Stand::Paused) => Self::GoalPaused,
+            _ => Self::Compose,
+        }
+    }
+
+    /// The mode with what is typed: a session in no mode takes the one
+    /// its box starts (`/goal`, `/plan`) as the old viewer's did
+    /// (`144c5067:crates/ev-view/src/composer.rs:63`). The text is only
+    /// looked at where it begins, and a line break is looked for only
+    /// after `/plan`.
+    fn typed(self, text: &str) -> Self {
+        if self != Self::Compose {
+            return self;
+        }
+        match text.split_whitespace().next() {
+            Some("/goal") if text.starts_with("/goal") => Self::Goal,
+            Some("/plan")
+                if (text == "/plan" || text.starts_with("/plan ")) && !text.contains('\n') =>
+            {
+                Self::Plan
+            }
+            _ => Self::Compose,
+        }
+    }
+
+    /// The footer's words, and the palette slot of the mode's color.
+    fn look(self) -> Option<(&'static str, u8)> {
+        match self {
+            Self::Compose => None,
+            Self::Plan => Some(("Plan mode", role::MODE_PLAN)),
+            Self::Goal => Some(("Goal mode", role::MODE_GOAL)),
+            Self::GoalPaused => Some(("Goal paused", role::MODE_GOAL)),
+        }
+    }
+}
+
 /// What the composer shows besides its field.
 pub struct View<'a> {
+    /// Plan mode or a goal colors the box and says so in the footer.
+    pub mode: Mode,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
     /// A turn runs.
@@ -350,6 +411,8 @@ pub struct View<'a> {
     pub keys: &'a Keys,
     /// Where the session's goal stands, for `/goal`.
     pub stand: Option<Stand>,
+    /// The Plan line, when the session has Plan state.
+    pub plan: Option<crate::chrome::plan::View<'a>>,
 }
 
 impl Composer {
@@ -754,7 +817,22 @@ impl Composer {
             request,
             text: self.field.text().trim_end().to_owned(),
             what,
+            done: None,
         });
+    }
+
+    /// As [`Composer::slash_request`], and `done` is said when the
+    /// server accepts it.
+    pub fn slash_request_saying(
+        &mut self,
+        request: RequestId,
+        what: &'static str,
+        done: &'static str,
+    ) {
+        self.slash_request(request, what);
+        if let Some(sent) = &mut self.slash_sent {
+            sent.done = Some(done);
+        }
     }
 
     /// Applies what the reader picked: staged, nothing is sent.
@@ -1032,6 +1110,20 @@ impl Composer {
                 }
                 self.slash_sent = None;
                 hub.acknowledge(session, sent.request);
+                if let Some(done) = sent.done {
+                    self.say(done);
+                }
+            }
+            // the request left and the server may have acted: not a refusal
+            Fate::Failed(error) if error.is_uncertain() => {
+                self.error = Some(format!(
+                    "Could not confirm the request to {}: {error}. It may have been \
+                     applied; your text is still in the box. Check the session before \
+                     sending it again.",
+                    sent.what
+                ));
+                self.slash_sent = None;
+                hub.acknowledge(session, sent.request);
             }
             Fate::Failed(error) => {
                 self.error = Some(match classify(error) {
@@ -1066,6 +1158,15 @@ impl Composer {
         match requests.fate(session, id) {
             Fate::Waiting => {}
             Fate::Accepted => {
+                self.stopping = None;
+                hub.acknowledge(session, id);
+            }
+            // the request left and the server may have acted
+            Fate::Failed(error) if error.is_uncertain() => {
+                self.error = Some(format!(
+                    "The request to stop the turn may have been applied: {error}. \
+                     Stop again if it still runs."
+                ));
                 self.stopping = None;
                 hub.acknowledge(session, id);
             }
@@ -1182,6 +1283,8 @@ pub struct Outcome {
     pub redraw: bool,
     /// An image was pasted into the box.
     pub pasted: Option<ev_host::ClipboardImage>,
+    /// What the reader did to the Plan line.
+    pub plan: Option<crate::chrome::plan::Act>,
     /// What the reader did to the chips.
     pub chips: crate::chrome::chips::Out,
 }
@@ -1206,7 +1309,16 @@ pub fn show(
         .is_some_and(|d| ui.focused() == Some(d.host.editor().node()));
     composer.form.hold(held);
     let caption = ui.theme().caption;
-    let field_style = field_style(ui);
+    let mut field_style = field_style(ui);
+    if let Some((_, slot)) = view.mode.typed(composer.field.text()).look() {
+        // the mode stays recognizable without focus: 30 and 55 percent
+        let tint = |alpha: u8| Paint::Indexed {
+            index: ev_draw::color::PaletteIndex(slot),
+            alpha,
+        };
+        field_style.border = Some((1.0, tint(77)));
+        field_style.focus_border = Some((1.0, tint(140)));
+    }
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
         ..caption
@@ -1295,6 +1407,9 @@ pub fn show(
                     );
                     out.resume = r.clicked();
                 });
+            }
+            if let Some(plan) = &view.plan {
+                out.plan = crate::chrome::plan::show(ui, plan, marks);
             }
             // notices: 8 in from the box, 4 above it
             let notice = Edges {
@@ -1488,21 +1603,47 @@ fn controls(
             model: &composer.now.0,
             effort: &composer.now.1,
         };
-        out.pick = picker::show(ui, styles, &mut composer.open, &facts, marks);
+        out.pick = picker::show(
+            ui,
+            styles,
+            &mut composer.open,
+            &mut composer.focus_picker,
+            &facts,
+            marks,
+        );
         ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
         // the status takes the room between the pickers and the buttons
         let status = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("status"), &status, |ui| {
-            if let Some(items) = &composer.slash.items {
+            // the mode is always named, as the old indicator did, and
+            // what else the footer says follows it
+            let mode = view.mode.typed(composer.field.text()).look();
+            if let Some((words, slot)) = mode {
+                let ink = TextStyle {
+                    paint: Paint::indexed(slot),
+                    ..faint
+                };
+                ui.label(Id::new("mode"), words, &ink, false);
+            }
+            let aside = if let Some(items) = &composer.slash.items {
                 // the highlighted command's line, or how to clear the box
-                let hint = items
-                    .get(composer.slash.at)
-                    .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str());
-                ui.label_truncated(Id::new("hint"), hint, &faint);
+                Some(
+                    items
+                        .get(composer.slash.at)
+                        .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str()),
+                )
             } else if !composer.control_text.is_empty() {
-                ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
+                Some(composer.control_text.as_str())
+            } else {
+                None
+            };
+            if let Some(text) = aside {
+                if mode.is_some() {
+                    ui.spacer(Sizing::Fixed(12.0), Sizing::Fixed(1.0));
+                }
+                ui.label_truncated(Id::new("aside"), text, &faint);
             }
         });
         let other = composer.other.is_some();

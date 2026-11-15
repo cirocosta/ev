@@ -264,6 +264,11 @@ impl<'a> Files<'a> {
         self.views.shown_file()
     }
 
+    /// Whether a save is out: its outcome is not known yet.
+    pub fn any_saving(&self) -> bool {
+        self.views.any_file_saving()
+    }
+
     /// The first file that quitting would lose: it has unsaved edits, or
     /// a save is out whose outcome is not known.
     pub fn first_blocking(&self) -> Option<u64> {

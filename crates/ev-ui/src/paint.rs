@@ -387,9 +387,14 @@ impl Painter {
             let Some((rect, slot)) = self.local(env, i) else {
                 return;
             };
-            let ring = Instance::quad(rect, Paint::Literal(Rgba::TRANSPARENT))
-                .radius(table.style(i).radius)
-                .border(theme.focus_width, theme.focus);
+            // outside the control: a ring inside it would cover the first
+            // letter of a field or a button whose text fills its box
+            let ring = Instance::quad(
+                rect.inset(-theme.focus_width),
+                Paint::Literal(Rgba::TRANSPARENT),
+            )
+            .radius(table.style(i).radius + theme.focus_width)
+            .border(theme.focus_width, theme.focus);
             frame.over(ring, slot);
             self.emitted += 1;
         }

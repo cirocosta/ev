@@ -120,7 +120,8 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     let top = (LINE - LABEL) / 2.0;
     if a.decision != Decision::Pending {
         let (word, color) = match a.decision {
-            Decision::Approved => ("Approved", slots::ADDED),
+            // ADDED is the diff's faint background tint, not an ink
+            Decision::Approved => ("Approved", slots::RUNNING),
             _ if a.reason.trim().is_empty() => ("Denied", slots::FAILED),
             _ => ("", slots::FAINT),
         };

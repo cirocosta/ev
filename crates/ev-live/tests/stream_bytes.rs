@@ -3,6 +3,10 @@
 //! total grows with the answer, not with its square. (A single publish
 //! can reallocate the streamed text, which doubles; the median does not
 //! see that.) The perf cases `live.stream.*` report the same numbers.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
 use std::time::Duration;
 

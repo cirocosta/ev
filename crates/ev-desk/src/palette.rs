@@ -379,6 +379,10 @@ pub struct Palette {
     /// A removed target disarms Enter until explicit navigation or
     /// editing.
     disarmed: bool,
+    /// The reader moved or picked a row since the list was asked for: only
+    /// then does a refresh keep the selection on its target, and before it
+    /// the first row stays selected as the list reorders.
+    moved: bool,
     scope: Scope,
     effective_scope: Scope,
     /// The query the list is wanted for.
@@ -492,6 +496,7 @@ impl Palette {
             ranker: Ranker::new(waker),
             selected: None,
             disarmed: false,
+            moved: false,
             scope,
             effective_scope: scope,
             wanted: Arc::new(Query::new("")),
@@ -868,6 +873,14 @@ impl Palette {
         self.ranked = Arc::new(ranked);
         if std::mem::take(&mut self.fresh) {
             self.disarmed = false;
+            self.moved = false;
+            self.selected = (!self.ranked.order.is_empty()).then_some(0);
+            self.top = 0;
+        } else if !self.moved && found.is_some() {
+            // a list that reordered under a reader who has not chosen
+            // anything, its selected row still there: the first row is
+            // the one selected (a removed row still disarms Enter)
+            self.disarmed = false;
             self.selected = (!self.ranked.order.is_empty()).then_some(0);
             self.top = 0;
         } else {
@@ -907,6 +920,7 @@ impl Palette {
             .selected
             .map_or(if delta < 0 { 0 } else { -1 }, usize::cast_signed);
         self.selected = Some((at + delta).rem_euclid(n).cast_unsigned());
+        self.moved = true;
         self.disarmed = false;
         self.keep_in_view();
     }
@@ -942,6 +956,7 @@ impl Palette {
         let row =
             (0..self.len()).find(|&at| self.row(at).is_some_and(|item| item.target == *target))?;
         self.selected = Some(row);
+        self.moved = true;
         self.disarmed = false;
         self.selected_target()
     }

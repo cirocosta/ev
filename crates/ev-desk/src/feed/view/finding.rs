@@ -167,6 +167,8 @@ impl FeedTab {
         let before = self.list.folds().clone();
         self.open_to(index);
         let changed = *before != **self.list.folds();
+        // the view moves to the row: it no longer places the reader
+        self.placing = false;
         SurfaceView::reveal(&mut self.view, cx, id);
         cx.request_frame();
         changed
@@ -211,6 +213,7 @@ impl FeedTab {
         self.open_to(index);
         self.open_cut_for(index, found.range.start as usize);
         let changed = *before != **self.list.folds();
+        self.placing = false;
         SurfaceView::reveal(&mut self.view, cx, found.row);
         changed
     }

@@ -5,6 +5,10 @@
 //! waste: a list made for each item where one serves the turn, a string
 //! made twice, a name made again for each call. The perf case
 //! `live.fold.batch` reports the same count with the time.
+//!
+//! This is its own test target, not a module of the combined binary: it
+//! installs a global allocator that counts allocations, which no other
+//! test may share.
 
 use std::time::Duration;
 

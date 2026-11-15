@@ -243,10 +243,8 @@ impl Desk {
     /// keyboard in it.
     pub(crate) fn show_blocking_draft(&mut self, at: usize) {
         self.activate_tab(at);
-        if let Some(draft) = self
-            .tabs
-            .get_mut(at)
-            .and_then(|tab| tab.data.composer.draft.as_mut())
+        if let Some(composer) = self.tabs.get_mut(at).map(|tab| &mut tab.data.composer)
+            && let Some(draft) = composer.draft.as_mut()
         {
             draft.focus = true;
         }
@@ -440,15 +438,6 @@ impl Desk {
         let Some(draft) = composer.draft.as_mut() else {
             return;
         };
-        // the answer the composer queued is taken now; the one that
-        // reaches the inbox later is out of date and is dropped
-        let ticket = draft.host.newest_ticket();
-        let loaded = crate::document::Loaded {
-            text: composer.field.text().to_owned(),
-            version: Some(composer.field.revision().to_string()),
-            head: None,
-        };
-        draft.host.answer(ticket, Answer::Loaded(Ok(loaded)));
         let editor = draft.host.editor_mut();
         if staged != Staged::Normal {
             let cx = Cx::default();

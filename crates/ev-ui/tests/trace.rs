@@ -3,6 +3,7 @@
 //! nothing that is drawn; the guides add instances for rows. One test,
 //! because `set_trace` is the process's.
 
+#[path = "ui/common/mod.rs"]
 mod common;
 
 use std::cell::{Cell, RefCell};

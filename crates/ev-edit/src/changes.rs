@@ -81,7 +81,15 @@ impl Changes {
     /// Sets the file's text at `HEAD`, or none (not in a repository, or not
     /// tracked: no markers).
     pub fn set_head(&mut self, head: Option<&str>) {
-        let head = head.filter(|h| h.len() <= MAX_BYTES).map(Arc::from);
+        // the editor keeps the file's final newline out of its buffer, so
+        // the head's goes too, or its last line would read as modified
+        let head = head
+            .filter(|h| h.len() <= MAX_BYTES)
+            .map(|h| {
+                let h = h.strip_suffix('\n').unwrap_or(h);
+                h.strip_suffix('\r').unwrap_or(h)
+            })
+            .map(Arc::from);
         if self.head.as_deref() == head.as_deref() {
             return;
         }
@@ -428,6 +436,21 @@ mod tests {
         assert_eq!(c.marker(0).kind, Kind::Modified);
         assert_eq!(c.marker(1).kind, Kind::Added);
         assert_eq!(c.marker(2).kind, Kind::Modified);
+    }
+
+    #[test]
+    fn a_final_newline_of_the_head_is_not_a_change() {
+        let mut c = Changes::default();
+        c.set_head(Some("a\nb\n"));
+        // the editor's buffer holds the file without its final newline
+        let b = Buffer::new("a\nb");
+        c.request(b.snapshot(), b.revision());
+        let t = std::time::Instant::now();
+        while c.poll().is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(c.marker(1).kind, Kind::Unchanged);
     }
 
     #[test]

@@ -120,7 +120,7 @@ tabs.
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
 | Changes lists the files the session and its subagents changed, grouped by machine and directory, with size of change and author | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | The row model has per-call diffs only |
-| It opens as its own tab from the bar's `+N,-N` button, Cmd-Shift-C or `/changes`, or focuses the open one | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
+| It opens as its own tab from the bar's `+N,-N` button, Cmd-Shift-C or `/changes`, or focuses the open one | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | Differs by decision: the bar's `+N,-N` counter (built, `chrome/toolbar.rs`) counts only edits of files inside the session's workspace; the old viewer counted every successful edit, so a session that wrote only under `/tmp` showed changes that read as changes to the repository. Scoped where the totals are derived (`ev-live/src/summary.rs`; test `only_edits_inside_the_workspace_are_counted`); an unknown workspace counts everything |
 | "Net" shows the file's net diff computed by the session's server; "Steps" shows each edit in order | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
 | "Show in transcript" jumps to the tool call and leaves the Changes tab open | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |
 | "Edit" opens the file in the editor | [Panels: Changes](../ev-view/panels.md#changes) | Missing | None | None | |

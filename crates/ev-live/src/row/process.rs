@@ -123,7 +123,7 @@ impl Surface {
             ProcessStatus::Completed | ProcessStatus::NotReported => (ToolState::Done, None),
             ProcessStatus::Failed(code) => (ToolState::Failed, Some(format!("exit {code}"))),
             ProcessStatus::Running => (ToolState::Background, None),
-            ProcessStatus::Awaiting => (ToolState::Running, None),
+            ProcessStatus::Awaiting | ProcessStatus::AwaitingApproval => (ToolState::Running, None),
         }
     }
 }

@@ -301,6 +301,27 @@ width or scale. These stale-geometry counts exclude placeholders and
 revision-only updates. A smooth frame cadence can still show stale geometry;
 the sweeps measure layout freshness, not pointer-to-screen latency.
 
+A new integration test is a new module of the combined binary:
+`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
+`desk/main.rs`, in alphabetical order. Only a test that needs its own
+process is a separate target.
+
+The window tests are one integration binary, `crates/ev-desk/tests/desk/`,
+with one module per topic (`chrome`, `composer`, `file_save`, and so on).
+A test binary links the whole application, so a binary per file cost
+gigabytes of disk; add a test as a new module file and one `mod` line in
+`desk/main.rs`, in alphabetical order. Run one module or one test:
+
+```sh
+cargo test -p ev-desk --all-features --test desk composer::
+cargo test -p ev-desk --all-features --test desk composer::a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once -- --exact
+```
+
+`desk_no_alloc.rs` is its own binary because it installs a global
+allocator and arms a process-wide allocation trap.
+
+`ev-ui` and `ev-live` do the same (`--test ui`, `--test live`).
+
 The cases that state the goal:
 
 | Case | Load | Measures |
@@ -321,6 +342,10 @@ The cases that state the goal:
 
 Cases also report counters (draw calls, bytes uploaded, chunks built);
 the old viewer's numbers are in the baseline's note.
+
+Tests do not assert on wall-clock limits or on the text of a backtrace
+(a build without debug info has none). A test builds its rig paused
+(`Rig::new_paused`) when its meaning depends on nothing arriving.
 
 ## Measuring layout
 

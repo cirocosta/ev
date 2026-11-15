@@ -63,6 +63,15 @@ pub enum Eol {
 }
 
 impl Eol {
+    /// The ending the first line of `text` has; LF when it has no line
+    /// end.
+    pub fn of(text: &str) -> Self {
+        match text.find('\n') {
+            Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => Eol::CrLf,
+            _ => Eol::Lf,
+        }
+    }
+
     /// The terminator as text.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -352,11 +361,13 @@ impl Buffer {
     /// A buffer holding `text`. The first line's ending decides the ending
     /// of lines the editor adds.
     pub fn new(text: &str) -> Self {
+        Self::with_eol(text, Eol::of(text))
+    }
+
+    /// A buffer holding `text` whose added lines end in `eol`: for a text
+    /// that is part of a file, whose ending is read from the whole.
+    pub fn with_eol(text: &str, eol: Eol) -> Self {
         let rope = Rope::from_str(text);
-        let eol = match text.find('\n') {
-            Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => Eol::CrLf,
-            _ => Eol::Lf,
-        };
         Self {
             rope,
             revision: 0,

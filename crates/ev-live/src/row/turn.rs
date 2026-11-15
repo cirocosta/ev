@@ -217,6 +217,27 @@ impl Deriver<'_> {
             self.rebuild_turn(entry);
         } else {
             self.index.entries[entry].turn = st;
+            for item in from..turn.items.len() {
+                self.rebuild_approved_call(entry, item);
+            }
+        }
+    }
+
+    /// Derives the call that the approval at `item` names, when it is one:
+    /// a call that waits for approval says so, and says so no more once
+    /// it is decided.
+    pub(super) fn rebuild_approved_call(&mut self, entry: usize, item: usize) {
+        let Some(Entry::Turn(turn)) = self.transcript.entries.get(entry) else {
+            return;
+        };
+        let Some(Item::Approval { approval, .. }) = turn.items.get(item) else {
+            return;
+        };
+        if let Some(call) = turn.items[..item]
+            .iter()
+            .rposition(|i| matches!(i, Item::Tool(t) if t.call.id == approval.call_id))
+        {
+            self.rebuild_item(entry, call);
         }
     }
 

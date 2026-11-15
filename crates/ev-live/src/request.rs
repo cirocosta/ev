@@ -108,12 +108,52 @@ pub enum Command {
     /// Changes the session's goal; see [`GoalCommand`]. The goal shows in
     /// the snapshot's facts when the server's event arrives.
     Goal(GoalCommand),
+    /// Turns Plan mode on or off without sending input or creating the
+    /// draft (the server's `planning.set`). The server refuses it unless
+    /// the session is idle and open, and while a goal works. The mode
+    /// shows in the snapshot's `facts.planning` when the event arrives.
+    Planning { enabled: bool },
+    /// Accepts the presented plan for implementation as a goal: one
+    /// steer input with the fixed text and the exact `version` and
+    /// `content` of the plan the reader reviewed (`plan`). The server answers
+    /// `saved plan changed; reload, review and present it again` when the
+    /// file moved on. Like a submit it carries an input `id`, so a repeat
+    /// starts no second run, and it shows as a pending input until the
+    /// server's event arrives or the request fails.
+    ImplementPlan {
+        id: String,
+        /// The draft as the reader reviewed it: its version and text,
+        /// shared with the read that produced it, not copied.
+        plan: Arc<ev_protocol::FileContent>,
+    },
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with
     /// [`RequestError::NotController`] is never claimed and sent again
     /// for the user, who confirms first and then sends `Claim` and the
     /// command again.
     Claim,
+}
+
+impl Command {
+    /// Whether a failure that can only arise after the request left
+    /// (a cut connection, a body that could not be read, a proxy's
+    /// answer) leaves the outcome open: the server may have acted.
+    pub(crate) fn may_act_unseen(&self) -> bool {
+        matches!(
+            self,
+            Self::Planning { .. }
+                | Self::ImplementPlan { .. }
+                | Self::Goal(_)
+                | Self::Interrupt { .. }
+        )
+    }
+
+    /// Whether the server's own `unavailable` also leaves it open. The
+    /// plan handoff answers so while it cannot tell whether it recorded
+    /// the input: "retry the exact input after storage settles".
+    pub(crate) fn unavailable_is_open(&self) -> bool {
+        matches!(self, Self::Planning { .. } | Self::ImplementPlan { .. })
+    }
 }
 
 /// A question or a change for a machine's memory store: the facts that
@@ -299,12 +339,24 @@ pub enum RequestError {
     /// is that client's id as the session's snapshot last showed it,
     /// empty when the session had not said.
     NotController { controller: Arc<str> },
+    /// The request left and the failure can only arise after the server
+    /// may have acted (the connection was lost after the send, the
+    /// answer of a 200 could not be read, a proxy answered in the
+    /// server's place). The command may have been accepted: not a
+    /// refusal, and not to be shown as one. Sending a command that
+    /// carries an input id again is safe.
+    Uncertain(Arc<str>),
 }
 
 impl RequestError {
     /// A failure with `message`.
     pub fn new(message: &str) -> Self {
         Self::Failed(message.into())
+    }
+
+    /// Whether the command may have been accepted all the same.
+    pub fn is_uncertain(&self) -> bool {
+        matches!(self, Self::Uncertain(_))
     }
 
     /// Whether another client's control refused the command.
@@ -316,7 +368,7 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Failed(message) => f.write_str(message),
+            Self::Failed(message) | Self::Uncertain(message) => f.write_str(message),
             Self::NotController { controller } if controller.is_empty() => {
                 f.write_str("another client controls this session")
             }
@@ -639,7 +691,9 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
 /// the removal of a discard.
 pub(crate) fn undo(command: &Command) -> Option<Local> {
     match command {
-        Command::Submit { id, .. } => Some(Local::Unsent(id.clone())),
+        Command::Submit { id, .. } | Command::ImplementPlan { id, .. } => {
+            Some(Local::Unsent(id.clone()))
+        }
         Command::Discard { input } => Some(Local::Kept(input.clone())),
         _ => None,
     }
@@ -670,6 +724,8 @@ pub(crate) async fn worker(
     locals: UnboundedSender<Local>,
 ) {
     let closed = || RequestError::new("the session was closed");
+    let cut =
+        || RequestError::Uncertain("the session was closed; it may have been accepted".into());
     loop {
         let queued = tokio::select! {
             biased;
@@ -680,13 +736,21 @@ pub(crate) async fn worker(
             break;
         };
         let undo = undo(&command);
+        // the cancelled follow ends a request that may have left: for a
+        // command that acts without being seen, that is not a refusal
+        let open = command.may_act_unseen();
         let outcome = tokio::select! {
-            () = cancel.cancelled() => Err(closed()),
+            () = cancel.cancelled() => Err(if open { cut() } else { closed() }),
             outcome = source.request(session.clone(), command) => outcome,
         };
-        if outcome.is_err() {
-            // the follow shows no input that the server does not hold.
-            if let Some(local) = undo {
+        if let Err(error) = &outcome {
+            // the follow shows no input that the server does not hold; an
+            // input it may hold stays, marked, until the events say
+            let local = match undo {
+                Some(Local::Unsent(id)) if error.is_uncertain() => Some(Local::Unconfirmed(id)),
+                other => other,
+            };
+            if let Some(local) = local {
                 let _ = locals.send(local);
             }
         }

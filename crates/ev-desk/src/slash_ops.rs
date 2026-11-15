@@ -42,6 +42,42 @@ fn goal_change(value: &str) -> GoalCommand {
     }
 }
 
+/// What `/plan` says to a word it does not know (`144c5067:crates/ev-view/src/session/composing.rs:722`).
+const USAGE: &str = "Use /plan, /plan on, /plan off, or /plan implement";
+
+/// What a switch of Plan mode says once the server accepts it
+/// (`144c5067:crates/ev-view/src/session/composing.rs:733`).
+const PLAN_ON: &str = "Plan mode is on. Send a prompt to create or revise the draft; \
+                       entering mode does not create a file.";
+const PLAN_OFF: &str = "Plan mode is off.";
+
+/// Asks the server to turn Plan mode on or off. The rules the server
+/// checks are checked first, in its words, so that the reader hears
+/// them without a round trip; a refusal of the server's own is shown
+/// all the same (`144c5067:crates/ev-view/src/session/composing.rs:723`).
+fn change_planning(
+    composer: &mut composer::Composer,
+    hub: &ev_live::Hub,
+    key: &ev_live::SessionKey,
+    busy: Option<&str>,
+    saving: bool,
+    enabled: bool,
+) {
+    if let Some(why) = busy {
+        composer.say(why);
+    } else if composer.sending() || saving {
+        composer.say("Wait for pending saves and messages before changing Plan mode");
+    } else {
+        composer.claim_if_needed(hub, key);
+        let id = hub.request(key, Cmd::Planning { enabled });
+        composer.slash_request_saying(
+            id,
+            "change Plan mode",
+            if enabled { PLAN_ON } else { PLAN_OFF },
+        );
+    }
+}
+
 /// What a command that cannot run yet is called in its notice.
 fn unbuilt(command: Command) -> Option<&'static str> {
     Some(match command {
@@ -50,7 +86,6 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         Command::Fold | Command::Unfold => "Folding every turn",
         Command::Timeline => "The timeline",
         Command::Changes => "Changes",
-        Command::Plan => "Plan mode",
         Command::Voice => "Voice",
         Command::Fork => "The fork composer",
         Command::Rename => "Renaming a session",
@@ -59,6 +94,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Model
         | Command::Effort
         | Command::Goal
+        | Command::Plan
         | Command::Help
         | Command::Files
         | Command::Search => return None,
@@ -66,10 +102,9 @@ fn unbuilt(command: Command) -> Option<&'static str> {
 }
 
 /// What a control-taking command asks to do, for the notice.
-fn what(command: Command, value: Option<&str>) -> &'static str {
+fn what(command: Command) -> &'static str {
     match command {
         Command::Goal => "change the goal",
-        Command::Plan if value.is_some_and(|v| v.starts_with("implement")) => "implement the plan",
         Command::Plan => "change Plan mode",
         Command::Voice => "start voice",
         Command::Compact => "compact earlier messages",
@@ -82,13 +117,28 @@ impl Desk {
     /// for the open session.
     pub(crate) fn run_slash(&mut self, command: Command, value: Option<String>) {
         let send_key = self.keys.key_of("composer.send");
+        let saving = self.file_tabs().any_saving();
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
         let hub = self.wiring.hub();
         let key = tab.key.clone();
-        let running = tab.data.snapshot().running;
+        let (running, busy) = {
+            let snap = tab.data.snapshot();
+            (snap.running, snap.facts.planning_busy)
+        };
         let composer = &mut tab.data.composer;
+        // handing a plan over checks the reader's own work before it asks
+        // for control, and asks in its own words
+        if command == Command::Plan
+            && value
+                .as_deref()
+                .is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
+        {
+            self.implement_plan(false);
+            self.again = true;
+            return;
+        }
         // another client's control: the first Enter arms, the second runs
         if command.needs_control()
             && let Some(client) = composer.other_controller().map(str::to_owned)
@@ -104,7 +154,7 @@ impl Desk {
             composer.say(format!(
                 "{} has control. {hint} to take control and {}.",
                 capitalized(composer::who(&client)),
-                what(command, value.as_deref()),
+                what(command),
             ));
             self.again = true;
             return;
@@ -137,6 +187,15 @@ impl Desk {
                     let id = hub.request(&key, Cmd::Goal(goal_change(&value)));
                     composer.slash_request(id, "change the goal");
                 }
+                (Command::Plan, value) => match value.as_deref().map(str::trim) {
+                    None | Some("" | "on") => {
+                        change_planning(composer, hub, &key, busy, saving, true);
+                    }
+                    Some("off") => {
+                        change_planning(composer, hub, &key, busy, saving, false);
+                    }
+                    Some(_) => composer.say(USAGE),
+                },
                 (Command::Model, Some(model)) => {
                     let (provider, ..) = composer.picked();
                     composer.apply_pick(picker::Out {
@@ -164,7 +223,7 @@ impl Desk {
 }
 
 /// `text` with its first letter in capitals.
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()

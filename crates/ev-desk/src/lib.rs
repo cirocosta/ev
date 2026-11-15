@@ -44,6 +44,7 @@ pub mod paths;
 pub mod perf;
 pub mod persist;
 pub mod pictures;
+mod plan_ops;
 pub mod preview;
 pub mod record;
 mod row_ops;

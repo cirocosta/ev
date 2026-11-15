@@ -302,7 +302,9 @@ fn search(
             paint: Paint::indexed(slots::FAINT),
             ..styles.control
         };
-        style.padding = Edges::xy(0.0, 0.0);
+        // the focus ring is drawn outside the field: the text keeps room
+        // from it, as the other fields' text does
+        style.padding = Edges::xy(4.0, 0.0);
         style.fill = None;
         style.border = None;
         style.radius = 0.0;

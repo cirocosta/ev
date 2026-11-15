@@ -215,6 +215,21 @@ impl ChunkBuilder {
         self.back.push(instance);
     }
 
+    /// How many background instances there are: a place to put a
+    /// background under what was added after it (see
+    /// [`ChunkBuilder::back_at`]).
+    pub fn back_len(&self) -> usize {
+        self.back.len()
+    }
+
+    /// Adds background instances so they paint under those added since
+    /// `mark` (a [`ChunkBuilder::back_len`]), as a box whose size is known
+    /// only after its content is placed.
+    pub fn back_at(&mut self, mark: usize, instances: impl IntoIterator<Item = Instance>) {
+        let at = mark.min(self.back.len());
+        self.back.splice(at..at, instances);
+    }
+
     /// Adds a foreground instance (a shape or icon).
     pub fn fore(&mut self, instance: Instance) {
         if self.trace {

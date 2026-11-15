@@ -65,6 +65,26 @@ fn stop_retains_final_process_output() {
     let result=tools.execute(&call("shell",json!({"action":"run","command":"trap 'printf final; exit 0' TERM; printf ready; while :; do sleep 0.02; done","yield_ms":40})),&cancelled);
     assert!(!result.failed);
     let observation: Value = serde_json::from_str(&result.text).unwrap();
+    // `ready` is printed after the trap is set: until the output says it,
+    // a TERM would find the shell with no trap and end it with no output
+    let mut seen = observation["output"].as_str().unwrap().to_owned();
+    let started = Instant::now();
+    while !seen.contains("ready") {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no ready: {seen:?}"
+        );
+        let polled = tools.execute(
+            &call(
+                "shell",
+                json!({"action":"poll","id":observation["id"],"yield_ms":50}),
+            ),
+            &cancelled,
+        );
+        assert!(!polled.failed, "{}", polled.text);
+        let polled: Value = serde_json::from_str(&polled.text).unwrap();
+        seen.push_str(polled["output"].as_str().unwrap());
+    }
     let result = tools.execute(
         &call("shell", json!({"action":"stop","id":observation["id"]})),
         &cancelled,
@@ -72,7 +92,10 @@ fn stop_retains_final_process_output() {
     assert!(!result.failed, "{}", result.text);
     let observation: Value = serde_json::from_str(&result.text).unwrap();
     assert_eq!(observation["running"], false);
-    assert!(observation["output"].as_str().unwrap().contains("final"));
+    assert!(
+        observation["output"].as_str().unwrap().contains("final"),
+        "{observation}"
+    );
 }
 #[test]
 #[cfg(target_os = "linux")]

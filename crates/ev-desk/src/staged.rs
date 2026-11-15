@@ -574,7 +574,7 @@ pub const ASK_ID: &str = "fedcba9876543210fedcba9876543210";
 /// A session that waits for an approval: a shell command about 300
 /// characters long, with pipes and a long path (`edit` false), or an
 /// edit of a file with a long path (`edit` true).
-pub fn approval(edit: bool) -> (Staged, SessionKey) {
+pub fn approval(edit: bool, decided: bool) -> (Staged, SessionKey) {
     let command = "cd /Users/dev/workspace/platform/services/billing-gateway && grep -rhoE 'host-[0-9]+: (pushing|restarting|rollback)[^\\n]*' /var/log/deploy/2026-11/*.log | sort | uniq -c | sort -rn | awk '$1 > 3 {print $2, $3}' | head -n 50 | xargs -I{} sh -c 'echo checking {}; ssh {} uptime'";
     let (prompt, call, effect) = if edit {
         (
@@ -592,7 +592,7 @@ pub fn approval(edit: bool) -> (Staged, SessionKey) {
             format!("run {command} in /Users/dev/workspace/platform/services/billing-gateway"),
         )
     };
-    let lines = vec![
+    let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
             "id": ASK_ID, "cwd": "/Users/dev/workspace/platform",
             "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
@@ -604,6 +604,12 @@ pub fn approval(edit: bool) -> (Staged, SessionKey) {
         json!({"seq":6,"time":"2026-10-18T10:00:06Z","type":"approval","approval":{
             "id":"a0","call_id": call["id"], "tool": call["name"], "effect": effect}}),
     ];
+    if decided {
+        lines.push(
+            json!({"seq":7,"time":"2026-10-18T10:00:10Z","type":"decision",
+            "decision":{"approval":"a0","approved":true}}),
+        );
+    }
     let events: Vec<ev_protocol::Event> = lines
         .into_iter()
         .map(|line| serde_json::from_value(line).expect("an event"))
@@ -869,6 +875,38 @@ pub fn detailed(goal: bool) -> (Staged, SessionKey) {
                 "objective":"Keep `hello.txt` at two lines and **verify** it after each change."}}),
         ]));
     }
+    single((id, events), "Create hello.txt", SessionStatus::Idle)
+}
+
+/// The detailed session after it went into Plan mode, and the model
+/// presented a plan (version `v1` of the draft): the Plan line, the
+/// box's tint and the separator of the mode change.
+pub fn planning() -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/facts.jsonl"
+    ));
+    let (id, mut events) = read(text);
+    events.extend(lines_to_events(vec![
+        json!({"seq":17,"time":"2026-10-18T21:43:00+02:00","type":"planning",
+            "planning":{"enabled":true}}),
+        json!({"seq":18,"time":"2026-10-18T21:43:10+02:00","type":"input",
+            "input":{"id":"plan-in","text":"Plan how to rename hello.txt","mode":"queue"}}),
+        json!({"seq":19,"time":"2026-10-18T21:43:11+02:00","type":"turn.start",
+            "turn_start":{"id":"turn-plan"}}),
+        json!({"seq":20,"time":"2026-10-18T21:43:12+02:00","type":"message",
+            "message":{"role":"user","text":"Plan how to rename hello.txt","input":"plan-in"}}),
+        json!({"seq":21,"time":"2026-10-18T21:43:20+02:00","type":"message",
+            "message":{"role":"assistant","tool_calls":[
+                {"id":"present","name":"present_plan","arguments":{}}]}}),
+        json!({"seq":22,"time":"2026-10-18T21:43:21+02:00","type":"message",
+            "message":{"role":"tool","tool_call_id":"present","text":"presented",
+                "facts":{"proposal":{"version":"v1"}}}}),
+        json!({"seq":23,"time":"2026-10-18T21:43:22+02:00","type":"message",
+            "message":{"role":"assistant","text":"The plan is saved and ready for your review."}}),
+        json!({"seq":24,"time":"2026-10-18T21:43:23+02:00","type":"turn.end",
+            "turn_end":{"id":"turn-plan","status":"done"}}),
+    ]));
     single((id, events), "Create hello.txt", SessionStatus::Idle)
 }
 

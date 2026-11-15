@@ -462,12 +462,20 @@ impl Texts {
                 // not a new string
                 let _ = write!(
                     self.usage,
-                    "{} {} \u{b7} {} in \u{b7} {} out",
+                    "{} {}",
                     totals.turns,
                     if totals.turns == 1 { "turn" } else { "turns" },
-                    Tokens(totals.input_tokens),
-                    Tokens(totals.output_tokens),
                 );
+                // the counts come with a finished turn: before it, "0 in"
+                // says nothing was read, which is not true
+                if totals.input_tokens > 0 || totals.output_tokens > 0 {
+                    let _ = write!(
+                        self.usage,
+                        " \u{b7} {} in \u{b7} {} out",
+                        Tokens(totals.input_tokens),
+                        Tokens(totals.output_tokens),
+                    );
+                }
                 if let Some(usd) = totals.cost_usd.filter(|usd| shows_cost(*usd)) {
                     let _ = write!(self.usage, " \u{b7} {}", Cost(usd));
                 }
@@ -1034,6 +1042,19 @@ mod tests {
         let built = texts.detail.as_ptr();
         texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
         assert_eq!(texts.detail.as_ptr(), built);
+    }
+
+    #[test]
+    fn a_turn_in_progress_has_no_token_counts_yet() {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        snap.totals.turns = 1;
+        let listed: Arc<str> = "/tmp/work".into();
+        let mut texts = Texts::default();
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.usage, "1 turn");
+        snap.totals.input_tokens = 500;
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.usage, "1 turn \u{b7} 500 in \u{b7} 0 out");
     }
 
     #[test]

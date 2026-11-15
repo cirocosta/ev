@@ -109,6 +109,7 @@ pub struct Controller {
 /// An input that has not run yet: one the server queued for a turn, or
 /// one this client sent that the server has not recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // independent facts a row reads
 pub struct PendingInput {
     /// The input's id, which `Command::Discard` names.
     pub id: Arc<str>,
@@ -126,6 +127,11 @@ pub struct PendingInput {
     /// A `Command::Discard` of it is on its way. The row stays until the
     /// server's `discard` event arrives.
     pub removing: bool,
+    /// The send ended in a failure that can only arise after the server
+    /// may have recorded the input (the plan handoff after a cut): the
+    /// row stays, not recorded, until the events say what became of it
+    /// or the same input is sent again.
+    pub uncertain: bool,
 }
 
 /// Lines of an input a [`PendingInput`] keeps.
@@ -146,6 +152,9 @@ pub(crate) enum Local {
     },
     /// The submit failed: the server holds no such input.
     Unsent(String),
+    /// The submit failed in a way that leaves it open whether the server
+    /// holds the input: it stays, marked.
+    Unconfirmed(String),
     /// A discard of the input was sent.
     Removing(String),
     /// The discard failed: the input stays.
@@ -168,6 +177,7 @@ struct Own {
     id: Arc<str>,
     text: Arc<str>,
     mode: SubmitMode,
+    uncertain: bool,
 }
 
 /// Everything a frame needs of one session, immutable.
@@ -562,6 +572,16 @@ impl Folder {
         }
     }
 
+    /// What the session is doing, as far as the snapshot knows: the
+    /// server's `waiting for <model>` stays on its status until the
+    /// answer's end, but a turn whose text is arriving is not waiting.
+    fn shown_activity(&self, prev: Option<&SessionSnap>) -> Arc<str> {
+        if self.activity.starts_with("waiting for ") && !self.streamed.text.is_empty() {
+            return shared_str("streaming", prev.map(|p| &p.activity));
+        }
+        Arc::clone(&self.activity)
+    }
+
     fn set_activity(&mut self, text: &str) {
         if *self.activity != *text {
             self.activity = text.into();
@@ -580,7 +600,9 @@ impl Folder {
     /// it as sending until the server records it, and as this client's
     /// after. Only the newest [`OWN`] are kept.
     pub fn sent(&mut self, id: &str, text: &str, mode: SubmitMode) {
-        if self.own.iter().any(|own| *own.id == *id) {
+        // the same input sent again is no longer in doubt
+        if let Some(own) = self.own.iter_mut().find(|own| *own.id == *id) {
+            self.pending.news |= std::mem::take(&mut own.uncertain);
             return;
         }
         if self.own.len() == OWN {
@@ -590,8 +612,19 @@ impl Folder {
             id: id.into(),
             text: text.into(),
             mode,
+            uncertain: false,
         });
         self.pending.news = true;
+    }
+
+    /// Notes that a submit may or may not have reached the server.
+    pub fn unconfirmed(&mut self, id: &str) {
+        if let Some(own) = self.own.iter_mut().find(|own| *own.id == *id)
+            && !own.uncertain
+        {
+            own.uncertain = true;
+            self.pending.news = true;
+        }
     }
 
     /// Notes that a submit failed: the server does not hold the input.
@@ -621,6 +654,7 @@ impl Folder {
         match local {
             Local::Sent { id, text, mode } => self.sent(&id, &text, mode),
             Local::Unsent(id) => self.unsent(&id),
+            Local::Unconfirmed(id) => self.unconfirmed(&id),
             Local::Removing(id) => self.removing(&id),
             Local::Kept(id) => self.kept(&id),
             Local::Ask(question) => question(self),
@@ -732,6 +766,7 @@ impl Folder {
                 mine: self.own.iter().any(|own| *own.id == *input.id),
                 recorded: true,
                 removing: self.removing.iter().any(|id| **id == *input.id),
+                uncertain: false,
             })
             .collect();
         for own in &self.own {
@@ -743,6 +778,7 @@ impl Folder {
                     mine: true,
                     recorded: false,
                     removing: false,
+                    uncertain: own.uncertain,
                 });
             }
         }
@@ -929,7 +965,7 @@ impl Folder {
             },
             pending,
             gap: self.streamed.gap,
-            activity: Arc::clone(&self.activity),
+            activity: self.shown_activity(prev),
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),

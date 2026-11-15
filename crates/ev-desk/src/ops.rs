@@ -25,20 +25,36 @@ const SCAN_EVERY: Duration = Duration::from_secs(1);
 pub(crate) struct Pending {
     pub(crate) id: String,
     pub(crate) exact: bool,
+    /// The only machine that may list it: a link names one, a second
+    /// launch does not.
+    pub(crate) machine: Option<String>,
     pub(crate) until: Time,
 }
 
+/// One session to find: its id (whole when `exact`, else a prefix) and
+/// the machine it must be on, when one is named.
+pub(crate) type Want = (String, bool, Option<String>);
+
+/// Whether `key` is the session `want` names: a machine's own entries
+/// only when one is named (another machine's session with the same prefix
+/// is not the one a link names), and the id whole or as a prefix.
+fn names((id, exact, machine): &Want, key: &SessionKey) -> bool {
+    if machine.as_deref().is_some_and(|m| *key.machine != *m) {
+        return false;
+    }
+    if *exact {
+        *key.id == **id
+    } else {
+        key.id.starts_with(id.as_str())
+    }
+}
+
 /// The sessions the directory lists for the ids: the first match of each.
-pub(crate) fn find(snap: &DirectorySnap, wants: &[(String, bool)]) -> Vec<SessionKey> {
+pub(crate) fn find(snap: &DirectorySnap, wants: &[Want]) -> Vec<SessionKey> {
     let mut found: Vec<Option<SessionKey>> = vec![None; wants.len()];
     for summary in &snap.rows {
-        for ((id, exact), slot) in wants.iter().zip(&mut found) {
-            let hit = if *exact {
-                *summary.key.id == **id
-            } else {
-                summary.key.id.starts_with(id.as_str())
-            };
-            if hit && slot.is_none() {
+        for (want, slot) in wants.iter().zip(&mut found) {
+            if names(want, &summary.key) && slot.is_none() {
                 *slot = Some(summary.key.clone());
             }
         }
@@ -299,6 +315,21 @@ impl Desk {
         }
         self.terminals_changed();
         if let Some(mut tab) = self.tabs.close(index) {
+            // what the box held goes to the records and stays for a reopen
+            // in this run, which would read the launch's copy otherwise
+            if let Some(persist) = &self.persist {
+                if let Some(text) = tab.data.composer.changed_draft() {
+                    persist.draft(&tab.key, text);
+                }
+                if let Some(chips) = tab.data.composer.changed_chips() {
+                    persist.chips(&tab.key, chips);
+                }
+            }
+            self.restored.leave(
+                &tab.key,
+                tab.data.composer.field.text(),
+                tab.data.composer.attach.saved(),
+            );
             self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
             self.tabs_changed();
@@ -312,6 +343,16 @@ impl Desk {
         // a session tab is on screen from here on, unless the caller shows a file
         // or a terminal
         self.views.shown = None;
+        // a conversation that becomes the shown page has the keyboard: the
+        // box takes it in the first frame that shows it, and a file tab
+        // shown right after leaves the request waiting for the way back
+        // unless its draft editor is open: the editor takes the keyboard
+        // back if it had it, and the box keeps it if the reader moved it
+        if let Some(tab) = self.tabs.active_tab_mut()
+            && tab.data.composer.draft.is_none()
+        {
+            tab.data.composer.focus();
+        }
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
@@ -377,8 +418,8 @@ impl Desk {
             Action::Minimize => self.minimize = true,
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
-            // only a Markdown file has a preview, and no file tab exists
-            Action::ToggleFilePreview => {}
+            // the file tabs have no Markdown preview yet
+            Action::ToggleFilePreview => self.unbuilt("app.file_preview"),
             Action::FocusComposer => {
                 if self.conversation_shown() {
                     self.focus_composer();
@@ -390,11 +431,14 @@ impl Desk {
             Action::EditDraft => self.open_draft(),
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
-            Action::Unbuilt(id) => {
-                let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
-                self.notify(format!("{name} is not built yet"));
-            }
+            Action::Unbuilt(id) => self.unbuilt(id),
         }
+    }
+
+    /// Says that the catalog command `id` is not built, in the status bar.
+    fn unbuilt(&mut self, id: &'static str) {
+        let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
+        self.notify(format!("{name} is not built yet"));
     }
 
     /// Toggle Files: the right panel opens on Files, docked when it fits
@@ -651,12 +695,18 @@ impl Desk {
 
     /// Waits for a machine to list the session `id` names.
     pub(crate) fn want(&mut self, id: &str, exact: bool) {
+        self.want_on(None, id, exact);
+    }
+
+    /// [`Desk::want`] on one machine only, when `machine` is given.
+    pub(crate) fn want_on(&mut self, machine: Option<&str>, id: &str, exact: bool) {
         if id.is_empty() {
             return;
         }
         self.pending.push(Pending {
             id: id.to_owned(),
             exact,
+            machine: machine.map(str::to_owned),
             until: Time::default(),
         });
         // armed at the next frame, which knows the time
@@ -693,6 +743,7 @@ impl Desk {
                 Mail::Journal(answer) => self.journal_answer(answer),
                 Mail::Remembered(key, answer) => self.remembered(&key, answer),
                 Mail::Refreshed(key, answer) => self.refreshed(&key, answer),
+                Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;
@@ -725,6 +776,13 @@ impl Desk {
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
                 Mail::Found(keys) => {
                     self.scanning = false;
+                    // what was found is no longer waited for: a wait that
+                    // outlived its session would open it again at every
+                    // change of the directory until it expired
+                    self.pending.retain(|p| {
+                        let want = (p.id.clone(), p.exact, p.machine.clone());
+                        !keys.iter().any(|key| names(&want, key))
+                    });
                     for key in keys {
                         self.open_session(&key);
                     }
@@ -763,10 +821,10 @@ impl Desk {
         self.scan_gen = generation;
         self.scan_after = now + SCAN_EVERY;
         self.scanning = true;
-        let wants: Vec<(String, bool)> = self
+        let wants: Vec<Want> = self
             .pending
             .iter()
-            .map(|p| (p.id.clone(), p.exact))
+            .map(|p| (p.id.clone(), p.exact, p.machine.clone()))
             .collect();
         let (slot, inbox, waker) = (
             self.wiring.directory().clone(),

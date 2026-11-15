@@ -1007,6 +1007,10 @@ struct Shared {
     stop: AtomicBool,
     passes: AtomicU64,
     waker: Mutex<Option<Waker>>,
+    /// A test holds the worker after it took a request and before it
+    /// parses: it waits at the first barrier, then at the second.
+    #[cfg(test)]
+    gate: Mutex<Option<Arc<(std::sync::Barrier, std::sync::Barrier)>>>,
 }
 
 /// The highlighter of one open file: a worker thread plus the handles the
@@ -1031,6 +1035,8 @@ impl Highlighter {
             stop: AtomicBool::new(false),
             passes: AtomicU64::new(0),
             waker: Mutex::new(waker),
+            #[cfg(test)]
+            gate: Mutex::new(None),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -1055,6 +1061,18 @@ impl Highlighter {
                                 .unwrap_or_else(PoisonError::into_inner);
                         }
                     };
+                    #[cfg(test)]
+                    {
+                        let gate = worker
+                            .gate
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .clone();
+                        if let Some(gate) = gate {
+                            gate.0.wait();
+                            gate.1.wait();
+                        }
+                    }
                     let (spans, mut stats) = engine.sync(
                         &request.text,
                         request.revision,
@@ -1438,40 +1456,31 @@ mod tests {
         }
     }
 
-    /// A 1 MiB file parses on the worker: `update` returns at once, and the
-    /// UI thread's own work stays small while the parse runs.
+    /// A 1 MiB file parses on the worker: `update` and `take` return while
+    /// the worker is held before the parse, so neither waits for it.
     #[test]
     fn a_mebibyte_parses_off_the_ui_thread() {
+        use std::sync::Barrier;
         let mut text = String::new();
         while text.len() < (1 << 20) {
             text.push_str(&rust_lines(100));
         }
         let b = Buffer::new(&text);
         let mut h = Highlighter::new(Language::Rust, None).unwrap();
-        let t = Instant::now();
+        let gate = Arc::new((Barrier::new(2), Barrier::new(2)));
+        *h.shared.gate.lock().unwrap() = Some(Arc::clone(&gate));
         h.update(b.snapshot(), b.revision(), None, 0..60);
-        let handoff = t.elapsed();
-        assert!(
-            handoff < Duration::from_millis(5),
-            "update took {handoff:?}"
-        );
-        // the UI thread keeps working: poll like frames would
-        let mut worst = Duration::ZERO;
-        let started = Instant::now();
-        let spans = loop {
-            let t = Instant::now();
-            let got = h.take();
-            worst = worst.max(t.elapsed());
-            if let Some(s) = got {
-                break s;
-            }
-            assert!(started.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_micros(500));
-        };
+        // the worker has the request and has not started to parse
+        gate.0.wait();
+        assert!(h.take().is_none(), "nothing is published before the parse");
+        assert!(h.pending_window().is_none());
+        assert_eq!(h.passes(), 0);
+        gate.1.wait();
+        let spans = wait_for(&h, b.revision());
         assert!(spans.store.has(0));
-        assert!(worst < Duration::from_millis(1), "a poll took {worst:?}");
+        assert_eq!(h.passes(), 1);
         println!(
-            "1 MiB rust: handoff {handoff:?}, worst UI poll {worst:?}, parse {:?}, lag {:?}",
+            "1 MiB rust: parse {:?}, lag {:?}",
             h.stats().parse,
             h.stats().lag
         );

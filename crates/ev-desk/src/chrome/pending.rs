@@ -25,7 +25,9 @@ const BUTTON: f32 = 18.0;
 
 /// The word a line starts with.
 pub fn label(input: &PendingInput, running: bool) -> &'static str {
-    if !input.recorded {
+    if !input.recorded && input.uncertain {
+        "Unconfirmed"
+    } else if !input.recorded {
         "Sending"
     } else if running && input.mode == SubmitMode::Steer {
         "Steering"
@@ -36,7 +38,9 @@ pub fn label(input: &PendingInput, running: bool) -> &'static str {
 
 /// Why the line's button does nothing now, in the product's words.
 pub fn refusal(input: &PendingInput, controlled_elsewhere: bool) -> Option<&'static str> {
-    if !input.recorded {
+    if !input.recorded && input.uncertain {
+        Some("The server may not have received this input")
+    } else if !input.recorded {
         Some("Input is still sending")
     } else if controlled_elsewhere {
         Some("Take control first to remove pending input")
@@ -163,6 +167,7 @@ mod tests {
             mine: true,
             recorded,
             removing,
+            uncertain: false,
         }
     }
 
@@ -178,6 +183,17 @@ mod tests {
         assert_eq!(
             label(&input(false, SubmitMode::Steer, false), true),
             "Sending"
+        );
+    }
+
+    #[test]
+    fn an_input_the_server_may_hold_is_unconfirmed_not_sending() {
+        let mut cut = input(false, SubmitMode::Steer, false);
+        cut.uncertain = true;
+        assert_eq!(label(&cut, true), "Unconfirmed");
+        assert_eq!(
+            refusal(&cut, false),
+            Some("The server may not have received this input")
         );
     }
 

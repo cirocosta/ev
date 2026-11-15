@@ -1,6 +1,10 @@
 //! The production source against a fake ev server: follows, the
 //! directory, commands, and shutdown, through a real hub. Time here is
 //! real: sockets need it, and intervals are shortened instead.
+//!
+//! This is its own test target, not a module of the combined binary:
+//! its load test bounds a lag and holds the process alone, because a
+//! lag bound means nothing while other tests take the cores.
 
 #[path = "support/fake_server.rs"]
 mod fake_server;

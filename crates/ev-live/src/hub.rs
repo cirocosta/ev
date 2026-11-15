@@ -39,7 +39,7 @@ use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::query::{ShellTranscript, TurnPrompt};
 use crate::request::{
     self, Command, Image, MemoryAnswer, MemoryEvent, MemoryRequest, Note, Queued, Refreshed,
-    RequestError, RequestId, Requests, UploadError,
+    RequestError, RequestId, Requests, SubmitMode, UploadError,
 };
 use crate::row::{Row, RowId};
 use crate::session::{self, Folder, Local, SessionSnap};
@@ -1771,6 +1771,13 @@ fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> Req
                 id: id.clone(),
                 text,
                 mode: *mode,
+            });
+        }
+        Command::ImplementPlan { id, .. } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                mode: SubmitMode::Steer,
             });
         }
         Command::Discard { input } => {

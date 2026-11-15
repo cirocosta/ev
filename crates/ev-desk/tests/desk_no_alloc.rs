@@ -1,7 +1,12 @@
 //! A steady frame and a scroll frame of the real window allocate nothing
 //! on the UI thread after warm-up. The counting allocator counts per
 //! thread, so each test sees only its own allocations.
+//!
+//! This is its own test target, not a module of `desk`: it installs a
+//! global allocator and arms a process-wide allocation trap, which no
+//! other test may share.
 
+#[path = "desk/common/mod.rs"]
 mod common;
 
 use common::{Rig, calm};
@@ -20,8 +25,7 @@ fn rig() -> Rig {
         replay_events: 3000,
         ..calm()
     };
-    let mut rig = Rig::new(params, 1);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(params, 1);
     rig.ready();
     for _ in 0..30 {
         rig.nudge();
@@ -325,6 +329,52 @@ fn pending_inputs() -> Rig {
     rig
 }
 
+/// Plan mode with a presented plan whose file the server holds at
+/// `version`: the Plan line, ready or changed.
+fn plan_line(version: &str) -> Rig {
+    let lines = [
+        r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"planning","planning":{"enabled":true}}"#,
+        r#"{"seq":12,"time":"2026-10-18T11:00:01Z","type":"input","input":{"id":"p1","text":"plan it","mode":"queue"}}"#,
+        r#"{"seq":13,"time":"2026-10-18T11:00:02Z","type":"turn.start","turn_start":{"id":"t3"}}"#,
+        r#"{"seq":14,"time":"2026-10-18T11:00:03Z","type":"message","message":{"role":"user","text":"plan it","input":"p1"}}"#,
+        r#"{"seq":15,"time":"2026-10-18T11:00:04Z","type":"message","message":{"role":"assistant","tool_calls":[{"id":"pp","name":"present_plan","arguments":{}}]}}"#,
+        r#"{"seq":16,"time":"2026-10-18T11:00:05Z","type":"message","message":{"role":"tool","tool_call_id":"pp","facts":{"proposal":{"version":"v1"}}}}"#,
+        r#"{"seq":17,"time":"2026-10-18T11:00:06Z","type":"turn.end","turn_end":{"id":"t3","status":"done"}}"#,
+    ];
+    let journal = format!("{}\n{}", calm_session(), lines.join("\n"));
+    let (rig, bus) = Rig::with_bus_at(&journal, NOW_MS);
+    let mut rig = warmed(rig);
+    rig.settle("the draft is asked for", |_| !bus.file_calls().is_empty());
+    bus.answer_read(0, Ok(("# Plan\nDo it.", version)));
+    rig.settle("the line shows", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().facts.planning_busy.is_none())
+    });
+    let label = if version == "v1" {
+        "Implement until verified"
+    } else {
+        "Plan changed; review and present it again"
+    };
+    let started = std::time::Instant::now();
+    while rig.center_of(label).is_none() {
+        rig.pump();
+        assert!(started.elapsed().as_secs() < 20, "never showed {label}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig
+}
+
+/// A goal that works: the box takes its color and its footer says so.
+fn goal_mode() -> Rig {
+    let goal = r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"goal","goal":{"id":"g1","action":"set","objective":"ship it"}}"#;
+    let rig = warmed(Rig::with_journal_at(
+        &format!("{}\n{goal}", calm_session()),
+        NOW_MS,
+    ));
+    assert!(rig.center_of("Goal mode").is_some());
+    rig
+}
+
 fn details_open() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.desk().show_details();
@@ -450,8 +500,7 @@ fn closed_session() -> Rig {
 }
 
 fn home() -> Rig {
-    let mut rig = Rig::new(calm(), 0);
-    rig.firehose.pause_live();
+    let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();
     rig.pump();
     assert_eq!(rig.desk().start_page(), Some("home"));
@@ -531,8 +580,8 @@ fn settings(tab: &str) -> Rig {
         settings: Some(dir.path().join("home").join("settings.json")),
         shortcuts: Some(dir.path().join("state").join("view-shortcuts.json")),
     };
+    firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.firehose.pause_live();
     rig.ready();
     let before = rig.desk().settings_consumed();
     rig.cmd(',', ev_host::code::COMMA);
@@ -610,6 +659,9 @@ states! {
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    a_goal_mode_footer_allocates_nothing => goal_mode();
+    a_ready_plan_line_allocates_nothing => plan_line("v1");
+    a_changed_plan_line_allocates_nothing => plan_line("v2");
     the_prompt_page_allocates_nothing => prompt_page();
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");
@@ -625,9 +677,12 @@ states! {
 
 /// What taking in the progress of an upload costs the UI thread. A mail
 /// that changes nothing (the same percent again, or the late answer of a
-/// chip that is gone) allocates nothing. One that changes the chip's text
-/// allocates only where the toolkit shapes the new label: the chip writes
-/// the text into the buffer it has, and nothing is cloned or recorded.
+/// chip that is gone) allocates nothing in a whole frame. One that changes
+/// the chip's text allocates nothing in the chip, which writes the text
+/// into the buffer it has: that is measured around the chip's own call,
+/// so it does not depend on naming the allocator's callers. The frame that
+/// then shapes the new label allocates in the toolkit, which this test
+/// does not hold to zero.
 #[test]
 fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     use ev_desk::Step;
@@ -638,7 +693,7 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     let waker = ev_host::Waker::new(std::sync::Arc::default(), std::sync::Arc::new(|| {}));
     let inbox = std::sync::Arc::clone(rig.desk().inbox());
     let window = rig.window;
-    let take = |rig: &mut Rig, ticket: u64, percent: u8| -> (u64, String) {
+    let take = |rig: &mut Rig, ticket: u64, percent: u8| -> u64 {
         let asked = Asked {
             key: key.clone(),
             ticket,
@@ -652,7 +707,7 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
         });
         assert!(drew, "progress {percent}: nothing was drawn");
         assert_eq!(rig.desk().attachments_consumed(), taken + 1, "taken in");
-        (allocs, where_it_was())
+        allocs
     };
     // settle the frames after the chips appeared
     for _ in 0..30 {
@@ -667,15 +722,19 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     assert_eq!(shows(&mut rig), "70%");
     // the same percent again, and a chip that is not there
     for _ in 0..3 {
-        assert_eq!(take(&mut rig, ticket, 70).0, 0, "the same percent");
-        assert_eq!(take(&mut rig, ticket + 1_000_000, 80).0, 0, "a late answer");
+        assert_eq!(take(&mut rig, ticket, 70), 0, "the same percent");
+        assert_eq!(take(&mut rig, ticket + 1_000_000, 80), 0, "a late answer");
     }
     assert_eq!(shows(&mut rig), "70%");
-    // a new percent changes the label: the toolkit shapes it, and that is
-    // the only allocation
-    let (allocs, at) = take(&mut rig, ticket, 75);
+    // a new percent: the chip's own work allocates nothing
+    let own = allocations(|| {
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .composer
+            .attach
+            .progress(ticket, 75);
+    });
+    assert_eq!(own, 0, "the chip allocated:\n{}", where_it_was());
     assert_eq!(shows(&mut rig), "75%");
-    // match the full stack: the diagnostic excerpt can end inside shaping.
-    let reshaped = WHERE.with(|trace| trace.borrow().contains("reshape"));
-    assert!(allocs == 0 || reshaped, "allocated at:\n{at}");
 }

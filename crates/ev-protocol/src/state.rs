@@ -487,6 +487,14 @@ impl State {
 
     /// A mode switch cannot race work that will start another turn.
     pub fn planning_switch_ready(&self) -> Result<(), String> {
+        self.planning_switch_blocker()
+            .map_or(Ok(()), |why| Err(why.to_owned()))
+    }
+
+    /// Why a mode switch is refused now, in the server's words; `None`
+    /// when it is not. The words are fixed, so a caller that asks on
+    /// every rebuild of a snapshot allocates nothing.
+    pub fn planning_switch_blocker(&self) -> Option<&'static str> {
         if self.closed
             || self.turn.is_some()
             || !self.queue.is_empty()
@@ -495,9 +503,8 @@ impl State {
                 .iter()
                 .any(|d| !d.terminal() || !d.delivered)
         {
-            return Err(
-                "Plan mode requires an idle, open session; stop or finish pending work first"
-                    .into(),
+            return Some(
+                "Plan mode requires an idle, open session; stop or finish pending work first",
             );
         }
         if self.goal.as_ref().is_some_and(|g| {
@@ -506,9 +513,9 @@ impl State {
                 crate::GOAL_WORKING | crate::GOAL_AUDITING
             )
         }) {
-            return Err("Pause or clear the goal before changing Plan mode".into());
+            return Some("Pause or clear the goal before changing Plan mode");
         }
-        Ok(())
+        None
     }
 
     fn apply_goal(&mut self, e: &Event) -> Result<(), String> {

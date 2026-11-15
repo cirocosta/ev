@@ -9,7 +9,13 @@
 //! process with a scratch `HOME`, `EV_STATE`, `EV_HOME` and a plain
 //! `SHELL=/bin/sh`, so nothing of the account is read or written. The
 //! child holds the scenario; the parent only checks that it passed.
+//!
+//! This is its own test target, not a module of `desk`: it re-runs the
+//! test binary as a child process by the exact name of its test
+//! (`--exact`), and a module path would change that name; the child
+//! also needs its own environment.
 
+#[path = "desk/common/mod.rs"]
 mod common;
 
 use std::path::PathBuf;

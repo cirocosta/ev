@@ -160,6 +160,13 @@ load, so repeat a flagged row before acting. A cost stated in a code
 comment names the bench case that produced it, so it can be measured
 again.
 
+A new integration test of `ev-desk` is a new module of the combined binary:
+`crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in
+`crates/ev-desk/tests/desk/main.rs`, in alphabetical order. The same holds for
+`ev-ui` (`tests/ui/`) and `ev-live` (`tests/live/`). Only a test that needs
+its own process (a global allocator, an allocation trap, a re-run of the test
+binary) is a separate target, and it says why in its first lines.
+
 ```sh
 make fmt check test
 make test-short
@@ -180,7 +187,18 @@ cargo test -p ev-voice
 cargo test -p ev-live --lib -- --nocapture
 cargo test -p ev-ui --lib -- --nocapture
 cargo test -p ev-desk -- --nocapture
+cargo test -p ev-desk --all-features --test desk composer::   # one module
+cargo test -p ev-desk --all-features --test desk composer::NAME -- --exact   # one test
 ```
+
+The integration tests of `ev-desk`, `ev-ui` and `ev-live` are one binary per
+crate (`crates/ev-desk/tests/desk/main.rs`, `crates/ev-ui/tests/ui/main.rs`,
+`crates/ev-live/tests/live/main.rs`), with one module per former file. A test
+binary links the whole crate stack, so one per file cost gigabytes of disk.
+Add a test as a module and one `mod` line, in alphabetical order. The test
+name is `module::name`: `cargo test -p ev-ui --all-features --test ui
+layout::`. A test that installs a global allocator, or that needs a process
+to itself, stays a target of its own and says why in its first lines.
 
 For the native computer helper and the Swift test fixtures, use [SwiftFormat
 0.64.4](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.4). These

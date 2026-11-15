@@ -174,6 +174,9 @@ pub struct FileState {
     pub generation: u64,
     /// Which words the close question uses.
     pub draft_words: bool,
+    /// The notice and what it offered before a question replaced them: a
+    /// cancelled question gives them back, as the failure is still there.
+    asked_over: Option<(String, Recovery)>,
 }
 
 impl FileState {
@@ -330,6 +333,9 @@ impl FileState {
             return Outcome::Refused;
         }
         if dirty {
+            if self.discard.is_none() {
+                self.asked_over = Some((std::mem::take(&mut self.notice), self.recovery));
+            }
             self.discard = Some(what);
             self.notice = match what {
                 Discard::Close => self.words().title.into(),
@@ -366,8 +372,8 @@ impl FileState {
     /// The user kept editing: the question goes away.
     pub fn keep_editing(&mut self) {
         self.discard = None;
-        self.notice.clear();
-        self.recovery = Recovery::None;
+        // what the question replaced is still true: a conflict stays
+        (self.notice, self.recovery) = self.asked_over.take().unwrap_or_default();
     }
 
     /// The text changed: a question about unsaved edits is out of date.

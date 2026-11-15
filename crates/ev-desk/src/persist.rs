@@ -96,6 +96,15 @@ impl Restored {
         }
     }
 
+    /// Keeps what the reader left in the box of `key` when its tab closed,
+    /// so that a reopen in this run starts from it and not from what the
+    /// records held at launch.
+    pub fn leave(&mut self, key: &SessionKey, draft: &str, chips: Vec<SavedChip>) {
+        let entry = self.sessions.entry(key.clone()).or_default();
+        draft.clone_into(&mut entry.draft);
+        entry.attachments = chips;
+    }
+
     /// Where to put the reader of `key`, and what they had opened.
     pub fn session(&self, key: &SessionKey) -> Restore {
         self.sessions.get(key).cloned().unwrap_or_default()
@@ -643,6 +652,15 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
 mod tests {
     use super::*;
 
+    /// Remembers an anchor the way the window does: `anchor` answers
+    /// `false` while the writer holds the model, and the caller offers
+    /// the same value again with its next frame.
+    fn anchored(persist: &Persist, key: &SessionKey, anchor: Option<(u64, f32)>) {
+        while !persist.anchor(key, anchor) {
+            std::thread::yield_now();
+        }
+    }
+
     fn key(n: usize) -> SessionKey {
         SessionKey::new("alpha", &format!("s{n}"))
     }
@@ -674,7 +692,7 @@ mod tests {
             persist.layout(333.0, false);
             let keys = [key(1), key(2), key(3)];
             persist.tabs(keys.iter(), Some(1));
-            assert!(persist.anchor(&key(2), Some((77, 12.5))));
+            anchored(&persist, &key(2), Some((77, 12.5)));
             let folds = Folds {
                 expanded: [9u64, 4].into_iter().collect(),
                 collapsed: [5u64].into_iter().collect(),
@@ -753,12 +771,31 @@ mod tests {
         {
             let (persist, _) = Persist::open(records.clone()).expect("open");
             persist.tabs([key(1)].iter(), Some(0));
-            persist.anchor(&key(1), Some((5, 1.0)));
-            persist.anchor(&key(1), None);
+            anchored(&persist, &key(1), Some((5, 1.0)));
+            anchored(&persist, &key(1), None);
             persist.flush().expect("flush");
         }
         let (_persist, restored) = Persist::open(records).expect("reopen");
         assert_eq!(restored.session(&key(1)).anchor, None);
+    }
+
+    #[test]
+    fn an_anchor_offered_while_the_model_is_busy_is_not_taken() {
+        let dir = tempfile::tempdir().expect("dir");
+        let records = Records::new(dir.path());
+        {
+            let (persist, _) = Persist::open(records.clone()).expect("open");
+            persist.tabs([key(1)].iter(), Some(0));
+            anchored(&persist, &key(1), Some((5, 1.0)));
+            // the writer holds the model: the tail is not taken, and the
+            // anchor stays where it was until it is offered again
+            let busy = lock(&persist.shared.model);
+            assert!(!persist.anchor(&key(1), None));
+            drop(busy);
+            persist.flush().expect("flush");
+        }
+        let (_persist, restored) = Persist::open(records).expect("reopen");
+        assert_eq!(restored.session(&key(1)).anchor, Some((5, 1.0)));
     }
 
     #[test]

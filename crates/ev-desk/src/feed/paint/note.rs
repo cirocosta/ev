@@ -43,7 +43,10 @@ pub fn estimate_memory(m: &MemoryRow, width: f32, open: bool) -> f32 {
 pub fn note(c: &mut Canvas, n: &NoteRow) -> f32 {
     let st = c.st;
     let (x, w) = (c.left, c.w);
-    if n.kind == NoteKind::Close {
+    // a mode change is a rule too, as the old viewer draws it
+    // (`144c5067:crates/ev-view/src/cards.rs:2541`): quiet text, no
+    // button, no model message
+    if matches!(n.kind, NoteKind::Close | NoteKind::Mode) {
         return rule_note(c, &n.text);
     }
     let (glyph, text_style) = match n.kind {

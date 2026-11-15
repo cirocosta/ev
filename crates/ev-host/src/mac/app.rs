@@ -169,6 +169,11 @@ impl Core {
         }
         // the frame may have waited in the queue: stamp it on delivery.
         frame.now = super::host::media_time(objc2_quartz_core::CACurrentMediaTime());
+        // an immediate or resize frame carries an estimate made when it was
+        // queued, and the queue may have held it past that refresh
+        if frame.kind != crate::FrameKind::Clock {
+            frame.target = super::clock::refresh_after(frame.now, frame.target, frame.interval);
+        }
         handler.event(host, window, Event::Frame(frame));
         // the handler may have closed the window.
         if host.windows.contains_key(&window) {
