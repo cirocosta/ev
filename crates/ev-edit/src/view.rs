@@ -464,7 +464,11 @@ impl View {
     /// column, to show the newline.
     #[allow(clippy::cast_precision_loss)]
     pub fn range_rects(&self, buf: &Buffer, range: &Range<usize>, mut push: impl FnMut(Rect)) {
-        for v in &self.vis {
+        // start at the first line the range can touch: a match is found for
+        // each paint, and the lines before it are not worth a lookup each
+        let first = buf.line_of(range.start);
+        let from = self.vis.partition_point(|v| v.line < first);
+        for v in &self.vis[from..] {
             let Some(e) = self.lines.get(v.line) else {
                 continue;
             };
