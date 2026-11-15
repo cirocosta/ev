@@ -162,7 +162,7 @@ for s in m["scenario"]:
           cell(s.get("size", d.get("size", "1440x900"))), themes,
           cell(s.get("after")), cell(s.get("manual")),
           cell("|".join(s.get("steps_old", []))),
-          cell("|".join(s.get("steps_new", [])))]))
+          cell("|".join(s.get("steps_new", []))), cell(s.get("pose"))]))
 PY
 }
 
@@ -334,7 +334,9 @@ capture_stable() { # FILE
 # starts a viewer with its own HOME, EV_HOME and records, on the scratch
 # server: sets VPID
 launch_viewer() { # OLD|NEW THEME SIZE ARGS...
-    local which=$1 theme=$2 size=$3 vh binary
+    local which=$1 theme=$2 size=$3 vh binary pose=
+    # the pose is the new viewer's: the old one is captured as it is
+    [ "$which" = new ] && [ "${POSE:--}" != - ] && pose=$POSE
     shift 3
     rm -rf "$STATE"/view-* "$STATE"/viewer-*
     vh=$W/home-$which
@@ -348,7 +350,7 @@ launch_viewer() { # OLD|NEW THEME SIZE ARGS...
     new) binary=$BIN/ev-desk ;;
     esac
     EV_STATE=$STATE EV_HOME=$vh/ev CODEX_HOME=$W/codex HOME=$vh/h \
-        EV_VIEW_THEME=$theme EV_VIEW_SOUNDS=0 EV_VIEW_DICTATION=0 EV_DESK_WINDOW=$size \
+        EV_VIEW_THEME=$theme EV_VIEW_SOUNDS=0 EV_VIEW_DICTATION=0 EV_DESK_WINDOW=$size EV_DESK_POSE=$pose \
         "$binary" "$@" >"$W/$which.log" 2>&1 &
     VPID=$!
 }
@@ -439,7 +441,7 @@ ROWS=$W/rows.tsv
 manifest >"$ROWS"
 
 # journals first: the server lists what it finds when it starts
-while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new; do
+while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new pose; do
     [ "$kind" = S ] || continue
     selected "$id" || continue
     case $journal in
@@ -472,7 +474,7 @@ if [ $need_live = 1 ]; then
     done <"$ROWS"
 fi
 
-while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new; do
+while IFS=$'\t' read -r kind id title journal opened size themes after manual steps_old steps_new pose; do
     if [ "$kind" = M ]; then
         M_FPS=$id M_SKIP=$title M_SECONDS=$journal M_RESIZE=$opened M_RESIZE_AT=$size
         continue
@@ -494,6 +496,7 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
     fi
     sid=${SESSION[$id]:-}
     CUR_SID=$sid
+    POSE=$pose
     case $opened in
     session) args=(open "$sid") ;;
     missing)
@@ -509,6 +512,7 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
     esac
     {
         echo "- journal: $src"
+        [ "$pose" = - ] || echo "- new viewer pose: \`$pose\` (the old viewer is captured as it is)"
         echo "- session: \`${sid:-none}\`"
         echo "- window: $size points, scale 2 (captured $((${size%x*} * 2))x$((${size#*x} * 2)) pixels)"
         echo "- old viewer commit: \`$REV\` (ev-view, built from this checkout)"
@@ -517,12 +521,12 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
     for theme in ${themes//,/ }; do
         dir=$OUT/$id/$theme
         mkdir -p "$dir"
-        status=ok
+        status=captured
         {
             capture_viewer old "$theme" "$size" "${after/#-/}" "$dir/old.png" ${args[@]+"${args[@]}"} &&
                 capture_viewer new "$theme" "$size" "${after/#-/}" "$dir/new.png" ${args[@]+"${args[@]}"}
         } || status="FAILED: a viewer did not draw its window"
-        if [ "$status" = ok ]; then
+        if [ "$status" = captured ]; then
             od=$("$TOOLS" size "$dir/old.png")
             nd=$("$TOOLS" size "$dir/new.png")
             if [ "$od" != "$nd" ]; then
@@ -532,10 +536,10 @@ while IFS=$'\t' read -r kind id title journal opened size themes after manual st
                     "OLD ev-view - $id - $theme" "NEW ev-desk - $id - $theme"
             fi
         fi
-        [ "$status" = ok ] || FAILED=1
+        [ "$status" = captured ] || FAILED=1
         {
             echo "- $theme: $status"
-            if [ "$status" = ok ]; then
+            if [ "$status" = captured ]; then
                 echo "  - images: \`$id/$theme/old.png\`, \`$id/$theme/new.png\`, \`$id/$theme/pair.png\` (${nd// / x } pixels each)"
             fi
         } >>"$INDEX_BODY"
