@@ -178,8 +178,13 @@ fn a_failure_is_reported_with_its_id_and_blocks_nothing() {
     let first = hub.request(&key("a"), submit("one"));
     let failing = hub.request(&key("a"), submit("fail-two"));
     let third = hub.request(&key("a"), submit("three"));
-    wait_for("all three to be sent", || {
-        requests.load().pending(&key("a")) == 0 && started(&log, "a").len() == 3
+    // the failure's outcome is published after the last send finishes: the
+    // wait names it, since no pending count says it is there.
+    wait_for("all three to be sent and the failure shown", || {
+        let seen = requests.load();
+        seen.pending(&key("a")) == 0
+            && started(&log, "a").len() == 3
+            && seen.last_error(&key("a")).is_some()
     });
     let seen = requests.load();
     let error = seen.last_error(&key("a")).expect("the failure");
