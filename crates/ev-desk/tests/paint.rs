@@ -114,10 +114,10 @@ impl Bench {
             heap,
             arena,
             atlas: Atlas::default(),
-            prepare: FeedPrepare {
-                styles: ev_desk::theme::Styles::new(&shaper),
-                shapes: Arc::new(ShapeCache::new(1 << 24)),
-            },
+            prepare: FeedPrepare::new(
+                ev_desk::theme::Styles::new(&shaper),
+                Arc::new(ShapeCache::new(1 << 24)),
+            ),
         }
     }
 
@@ -1179,4 +1179,125 @@ fn a_group_starts_open_or_closed_as_the_data_plane_says_for_the_compact_setting(
     let compact = list.with_compact(true);
     assert_eq!(at(&compact, group).default_fold(), head.compact_on);
     assert_eq!(compact.fold_at(group).map(|f| f.open), Some(false));
+}
+
+// ---- attachments ----
+
+fn attachments_row(items: Vec<ev_live::row::model::AttachmentRef>) -> FeedRow {
+    FeedRow::standalone(
+        ev_live::Row {
+            id: ev_live::RowId(5),
+            rev: 1,
+            depth: 1,
+            fold: Fold::None,
+            body: Arc::new(RowBody::Attachments(ev_live::row::model::AttachmentsRow {
+                items: items.into(),
+            })),
+        },
+        false,
+        false,
+        ev_desk::feed::model::Next::Other,
+    )
+}
+
+fn attachment(
+    name: &str,
+    mime: &str,
+    size: u64,
+    (width, height): (u32, u32),
+) -> ev_live::row::model::AttachmentRef {
+    ev_live::row::model::AttachmentRef {
+        name: name.into(),
+        mime: mime.into(),
+        size,
+        width,
+        height,
+        blob: format!("{name:0>64}").into(),
+    }
+}
+
+#[test]
+fn images_are_thumbnails_of_the_size_the_metadata_gives_and_other_files_are_chips() {
+    let bench = Bench::new();
+    let row = attachments_row(vec![
+        attachment("one.png", "image/png", 20_480, (640, 480)),
+        attachment("two.png", "image/png", 9_100, (3000, 100)),
+        attachment("notes.txt", "text/plain", 1_536, (0, 0)),
+        attachment("tiny.png", "image/png", 90, (40, 30)),
+    ]);
+    let painted = bench.paint(&row, 900.0, 2.0);
+    let sizes: Vec<(f32, f32)> = painted
+        .chunk
+        .images()
+        .iter()
+        .map(|d| (d.rect.w, d.rect.h))
+        .collect();
+    assert_eq!(sizes.len(), 3, "a draw for each image, none for the chip");
+    assert!((sizes[0].0 - 80.0 * 640.0 / 480.0).abs() < 0.01 && (sizes[0].1 - 80.0).abs() < 0.01);
+    assert_eq!(sizes[1], (240.0, 80.0), "a wide picture is cut at 240");
+    assert_eq!(sizes[2], (40.0, 30.0), "a small one keeps its own size");
+    // the chip says what the file is and how big
+    assert!(
+        painted.has_text("notes.txt \u{b7} 1 KB"),
+        "{:?}",
+        painted.texts()
+    );
+    // each thumbnail opens the preview; the chip opens nothing
+    assert!(painted.can_hit(Hit::Preview(0)));
+    assert!(painted.can_hit(Hit::Preview(1)));
+    assert!(!painted.can_hit(Hit::Preview(2)));
+    assert!(painted.can_hit(Hit::Preview(3)));
+    // the row's height is the guess's height
+    let guess = bench.estimate(&row, 900.0);
+    assert!(
+        (painted.height - guess).abs() < 1.0,
+        "{} vs {guess}",
+        painted.height
+    );
+}
+
+#[test]
+fn thumbnails_wrap_to_the_next_line_when_the_column_is_full() {
+    let bench = Bench::new();
+    let items: Vec<_> = (0..8)
+        .map(|n| attachment(&format!("s{n}.png"), "image/png", 100, (640, 480)))
+        .collect();
+    let row = attachments_row(items);
+    let wide = bench.paint(&row, 1600.0, 1.0);
+    let narrow = bench.paint(&row, 400.0, 1.0);
+    assert!(
+        narrow.height > wide.height + 80.0,
+        "{} {}",
+        narrow.height,
+        wide.height
+    );
+    for d in narrow.chunk.images() {
+        assert!(d.rect.x + d.rect.w <= 400.0, "{:?}", d.rect);
+    }
+}
+
+#[test]
+fn an_image_that_cannot_load_says_so_in_its_place_once_the_store_has_failed_it() {
+    let bench = Bench::new();
+    let row = attachments_row(vec![attachment("gone.png", "image/png", 100, (640, 480))]);
+    // the first paint holds a placeholder and the draw
+    let first = bench.paint(&row, 900.0, 1.0);
+    assert_eq!(first.chunk.images().len(), 1);
+    // the bench's blobs are refused: the store fails the image
+    assert!(
+        bench
+            .prepare
+            .pictures
+            .store()
+            .wait_idle(std::time::Duration::from_secs(10)),
+        "the load ended"
+    );
+    let failed = bench.paint(&row, 900.0, 1.0);
+    assert!(
+        failed.chunk.images().is_empty(),
+        "nothing is drawn in its place"
+    );
+    assert!(failed.has_text("Image failed"), "{:?}", failed.texts());
+    assert!(failed.has_text("no blobs"), "{:?}", failed.texts());
+    assert!(!failed.can_hit(Hit::Preview(0)));
 }

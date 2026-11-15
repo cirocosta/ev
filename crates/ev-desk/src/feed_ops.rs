@@ -68,6 +68,22 @@ impl Desk {
                     self.open_child(&machine, &key);
                 }
             }
+            Hit::Preview(item) => {
+                if let RowBody::Attachments(row) = &*row.body
+                    && let Some(item) = row.items.get(item as usize)
+                {
+                    let preview = crate::preview::Preview {
+                        session: tab.key.clone(),
+                        blob: item.blob.clone(),
+                        name: item.name.clone(),
+                        size: item.size,
+                        width: item.width,
+                        height: item.height,
+                    };
+                    self.open_preview(preview);
+                }
+            }
+            Hit::Source => tab.data.toggle_source(index),
             Hit::OpenSettings => self.settings_open = true,
             Hit::Composer => {
                 tab.data.composer.focus();

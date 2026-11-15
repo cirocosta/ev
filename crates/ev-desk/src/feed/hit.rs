@@ -29,6 +29,12 @@ pub enum Hit {
     /// "Show more", "Show less", "View more" or "View less": opens or
     /// closes the message the row is part of.
     Clip,
+    /// Opens the attachment at this index of an attachments row in the
+    /// preview over the window.
+    Preview(u32),
+    /// Switches the diagram or picture of the row between its drawing and
+    /// its source.
+    Source,
 }
 
 const KIND_SHIFT: u32 = 32;
@@ -45,6 +51,8 @@ impl Hit {
             Self::OpenSettings => (6, 0),
             Self::Composer => (7, 0),
             Self::Clip => (8, 0),
+            Self::Preview(index) => (9, u64::from(index)),
+            Self::Source => (10, 0),
         };
         LINK | (kind << KIND_SHIFT) | payload
     }
@@ -64,6 +72,8 @@ impl Hit {
             6 => Self::OpenSettings,
             7 => Self::Composer,
             8 => Self::Clip,
+            9 => Self::Preview(u32::try_from(payload).ok()?),
+            10 => Self::Source,
             _ => return None,
         })
     }
@@ -85,6 +95,9 @@ mod tests {
             Hit::OpenSettings,
             Hit::Composer,
             Hit::Clip,
+            Hit::Preview(0),
+            Hit::Preview(3),
+            Hit::Source,
         ] {
             assert_eq!(Hit::decode(hit.id()), Some(hit));
             assert_ne!(hit.id() & LINK, 0, "{hit:?} shows the hand");

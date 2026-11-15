@@ -25,7 +25,7 @@ use std::sync::Arc;
 use ev_live::row::model::{BlockKind, OutputKind, Role};
 use ev_live::{Change as LiveChange, Fold, Row as LiveRow, RowBody, Tree};
 use ev_ui::surface::{Change, Row, RowList};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::clip::{Clip, ClipKind, Clips};
 use super::paint::call::Call;
@@ -124,6 +124,10 @@ pub struct FeedRow {
     found: Option<Found>,
     /// What a pending approval asks to allow.
     call: Option<Arc<Call>>,
+    /// How many times the row's pictures asked for it to paint again.
+    bump: u32,
+    /// The row shows its source instead of its drawing (a diagram).
+    source: bool,
 }
 
 impl FeedRow {
@@ -205,7 +209,22 @@ impl FeedRow {
             clip: None,
             found: None,
             call: None,
+            bump: 0,
+            source: false,
         }
+    }
+
+    /// A row that shows its source instead of its drawing, for painters'
+    /// tests.
+    #[must_use]
+    pub fn showing_source(mut self) -> Self {
+        self.source = true;
+        self
+    }
+
+    /// Whether the row shows its source instead of its drawing.
+    pub fn source(&self) -> bool {
+        self.source
     }
 
     /// A row with a call, for painters' tests.
@@ -303,6 +322,9 @@ impl Row for FeedRow {
             Some(call) => rev.wrapping_mul(0x27D4_EB2F) ^ call.print(),
             None => rev,
         };
+        let rev = rev.wrapping_mul(0x1656_67B1)
+            ^ self.bump.wrapping_mul(0x9E37_79B9)
+            ^ (u32::from(self.source) << 7);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -356,6 +378,10 @@ pub struct FeedList {
     clips: Arc<Clips>,
     /// What a search found.
     look: Option<Look>,
+    /// The rows whose pictures changed, and how often.
+    bumps: Arc<FxHashMap<u64, u32>>,
+    /// The rows that show their source instead of their drawing.
+    sources: Arc<FxHashSet<u64>>,
 }
 
 impl FeedList {
@@ -367,7 +393,37 @@ impl FeedList {
             compact: false,
             clips: Arc::default(),
             look: None,
+            bumps: Arc::default(),
+            sources: Arc::default(),
         }
+    }
+
+    /// The same rows with the pictures of rows `ids` asked to paint
+    /// again.
+    #[must_use]
+    pub fn with_bumped(&self, ids: &[u64]) -> Self {
+        let mut bumps = (*self.bumps).clone();
+        for id in ids {
+            *bumps.entry(*id).or_default() += 1;
+        }
+        Self {
+            bumps: Arc::new(bumps),
+            ..self.clone()
+        }
+    }
+
+    /// The same rows with the diagrams of `sources` showing their source.
+    #[must_use]
+    pub fn with_sources(&self, sources: Arc<FxHashSet<u64>>) -> Self {
+        Self {
+            sources,
+            ..self.clone()
+        }
+    }
+
+    /// The rows that show their source.
+    pub fn sources(&self) -> &Arc<FxHashSet<u64>> {
+        &self.sources
     }
 
     /// The same folds over newer rows.
@@ -481,6 +537,8 @@ impl FeedList {
             clip,
             found: self.look.as_ref().and_then(|l| Found::of(l, row.id.0)),
             call,
+            bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
+            source: self.sources.contains(&row.id.0),
             row: row.clone(),
         })
     }

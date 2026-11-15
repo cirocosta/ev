@@ -18,6 +18,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ev_draw::image::ImageStore;
 use ev_host::{Command, Event, Time};
 use ev_live::{Command as Cmd, Config, DirectorySnap, Firehose, Hub, Requests, SessionKey, Source};
 use ev_ui::surface::Anchor;
@@ -35,6 +36,7 @@ use crate::keys::{Action, Keys};
 use crate::meter::{Meter, Script, Sink};
 use crate::ops::Pending;
 use crate::persist::{Persist, Restored};
+use crate::pictures::{Fetch, Pictures};
 use crate::record::Compact;
 use crate::sidebar::filter::{Spec, Worker};
 use crate::sidebar::{Sidebar, row_id};
@@ -92,6 +94,10 @@ pub struct Setup {
     /// right panel is open over the session in a window too narrow to dock
     /// it.
     pub pane_open: bool,
+    /// The image store the window draws from. `None` is the process's
+    /// store, which the window's renderer is attached to; a test gives its
+    /// own and attaches its own renderer.
+    pub images: Option<ImageStore>,
 }
 
 impl Setup {
@@ -111,6 +117,7 @@ impl Setup {
             launch: Launch::Activate,
             open: Vec::new(),
             pane_open: false,
+            images: None,
         }
     }
 }
@@ -159,6 +166,8 @@ impl Texts {
 pub struct Desk {
     pub(crate) cx: Context,
     pub(crate) wiring: Wiring,
+    /// The pictures of the feeds: attachments, diagrams, SVG.
+    pub(crate) pictures: Arc<Pictures>,
     pub(crate) config: Config,
     pub(crate) inbox: Arc<Inbox>,
     pub(crate) tabs: Tabs<FeedTab>,
@@ -253,9 +262,28 @@ pub struct Desk {
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
+    /// The image the preview over the window shows.
+    pub(crate) preview: Option<crate::preview::Preview>,
+    /// The nodes of the preview's panel and picture, and the window's
+    /// size, as the last frame declared them.
+    pub(crate) preview_nodes: Option<(Id, Id, (f32, f32))>,
 }
 
 impl Desk {
+    /// Prepares again the rows whose pictures the store reports: an image
+    /// whose size was not known, or that failed. `O(changed keys)`.
+    fn pictures_changed(&mut self) -> bool {
+        let changed = self.pictures.changed();
+        if changed.is_empty() {
+            return false;
+        }
+        let mut any = false;
+        for tab in self.tabs.iter_mut() {
+            any |= tab.data.pictures_changed(&changed);
+        }
+        any
+    }
+
     /// The notice the status bar shows, if there is one.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_ref().map(|n| n.text.as_str())
@@ -291,6 +319,12 @@ fn open_url(url: &str) {
         .spawn();
 }
 
+/// How the pictures fetch a blob: through the hub that `wiring` holds.
+fn fetch_of(wiring: &Wiring) -> Fetch {
+    let blobs = wiring.hub().blobs();
+    Arc::new(move |session, reference, done| blobs.load(session, reference, done))
+}
+
 /// The directory snapshots show the same totals and machines.
 fn same_status(a: &DirectorySnap, b: &DirectorySnap) -> bool {
     a.total == b.total
@@ -320,10 +354,22 @@ impl Desk {
             launch,
             open,
             pane_open,
+            images,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
         let wiring = Wiring::new(source, cx.waker.clone(), config.clone());
+        let store = match images {
+            Some(store) => {
+                let waker = cx.waker.clone();
+                store.set_waker(Arc::new(move || waker.wake()));
+                store
+            }
+            // the process's store is the one the window's renderer takes,
+            // and `ev_ui::run` wakes the window through it
+            None => ImageStore::process(),
+        };
+        let pictures = Arc::new(Pictures::new(store, fetch_of(&wiring)));
         let inbox = Arc::new(Inbox::default());
         if let Some(owner) = owner.as_mut() {
             let (inbox, waker) = (Arc::clone(&inbox), cx.waker.clone());
@@ -334,6 +380,7 @@ impl Desk {
         let mut desk = Desk {
             cx: cx.clone(),
             wiring,
+            pictures,
             config,
             inbox,
             tabs: Tabs::default(),
@@ -398,6 +445,8 @@ impl Desk {
             opener: Box::new(open_url),
             focus_feed: false,
             notice: None,
+            preview: None,
+            preview_nodes: None,
         };
         desk.apply_seen();
         desk.restore(launch, &open);
@@ -588,6 +637,7 @@ impl Desk {
             }
         }
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
+        self.pictures.set_fetch(fetch_of(&self.wiring));
         self.showcase = Some(firehose);
         self.sidebar = Sidebar::new(&self.cx, self.styles, (self.clock)());
         self.apply_seen();
@@ -1028,6 +1078,7 @@ impl App for Desk {
         }
         let mut frame = self.directory_wants_frame() || self.filter_worker.waiting();
         frame |= self.requests_want_frame();
+        frame |= self.pictures_changed();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
             frame |= if shown == Some(at) {
