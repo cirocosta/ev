@@ -57,6 +57,20 @@ pub mod internals {
         super::detail::output(super::OutputKind::Result, text, 1, &mut out);
         out.len()
     }
+
+    /// The rows of a diff and the changed words they carry (for cases).
+    pub fn diff_rows(facts: &ev_protocol::DiffFacts) -> (usize, usize) {
+        let mut out = Vec::new();
+        super::detail::diff("a.rs", facts, 1, &mut out);
+        let marks = out
+            .iter()
+            .map(|p| match &p.body {
+                super::RowBody::Diff(d) => d.marks.len(),
+                _ => 0,
+            })
+            .sum();
+        (out.len(), marks)
+    }
 }
 
 /// A row's identity, stable while the row lives.

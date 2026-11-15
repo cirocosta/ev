@@ -7,14 +7,15 @@
 // row counts, byte offsets and line numbers of one row or one turn fit in
 // 32 bits: a transcript string is far smaller than 4 GiB.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ev_protocol::{DiffFacts, TEST_FAIL, TEST_SKIP, TestFacts};
 
 use super::Piece;
 use super::model::{
-    AttachmentRef, AttachmentsRow, CaseStatus, DiffChunk, DiffKind, DiffLine, Fold, OutputChunk,
-    OutputKind, RowBody, TestCaseRow, TestFileRow, TestsHead,
+    AttachmentRef, AttachmentsRow, CaseStatus, DiffChunk, DiffKind, DiffLine, DiffMark, Fold,
+    OutputChunk, OutputKind, RowBody, TestCaseRow, TestFileRow, TestsHead,
 };
 use super::process::{self, Surface};
 use super::tools::{count_tests, plural};
@@ -335,17 +336,172 @@ pub fn diff(path: &str, facts: &DiffFacts, depth: u8, out: &mut Vec<Piece>) {
 }
 
 /// A diff built from the call's own arguments, for a log that recorded
-/// no hunks: the old lines removed, the new lines added.
+/// no hunks: the lines of the old and the new text in order, as kept,
+/// removed or added, as the old viewer's `from_texts` finds them.
 pub fn replacement_diff(path: &str, old: &str, new: &str, depth: u8, out: &mut Vec<Piece>) {
     let path: Arc<str> = path.into();
     let mut chunk = ChunkBuilder::new(&path);
-    for line in old.lines() {
-        chunk.line(DiffKind::Removed, 0, 0, line);
-    }
-    for line in new.lines() {
-        chunk.line(DiffKind::Added, 0, 0, line);
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    for (kind, text) in script(&a, &b) {
+        chunk.line(kind, 0, 0, text);
     }
     chunk.finish(0, out, depth);
+}
+
+/// The most cells of the table that compares an older edit's text.
+const MAX_CELLS: usize = 250_000;
+
+/// The lines of a and b in order, as kept, removed, or added: the longest
+/// common subsequence, or all removed then all added when the table
+/// would be too large.
+fn script<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(DiffKind, &'a str)> {
+    if a.len() * b.len() > MAX_CELLS {
+        let removed = a.iter().map(|l| (DiffKind::Removed, *l));
+        return removed
+            .chain(b.iter().map(|l| (DiffKind::Added, *l)))
+            .collect();
+    }
+    // equal leading lines always match before the table chooses between edits.
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let mut out = Vec::with_capacity(a.len() + b.len() - prefix);
+    out.extend(a[..prefix].iter().map(|line| (DiffKind::Context, *line)));
+    let (a, b) = (&a[prefix..], &b[prefix..]);
+    // common[i][j] is the longest common subsequence of a[i..] and b[j..].
+    let width = b.len() + 1;
+    let mut common = vec![0u32; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            common[i * width + j] = if a[i] == b[j] {
+                common[(i + 1) * width + j + 1] + 1
+            } else {
+                common[(i + 1) * width + j].max(common[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            out.push((DiffKind::Context, a[i]));
+            i += 1;
+            j += 1;
+        } else if j < b.len()
+            && (i == a.len() || common[i * width + j + 1] >= common[(i + 1) * width + j])
+        {
+            out.push((DiffKind::Added, b[j]));
+            j += 1;
+        } else {
+            out.push((DiffKind::Removed, a[i]));
+            i += 1;
+        }
+    }
+    // removals first in each change, as a review reads them.
+    order_changes(&mut out);
+    out
+}
+
+/// Moves the removed lines of each run of changes before its added ones.
+fn order_changes(lines: &mut [(DiffKind, &str)]) {
+    let mut start = 0;
+    while start < lines.len() {
+        if lines[start].0 == DiffKind::Context {
+            start += 1;
+            continue;
+        }
+        let end = lines[start..]
+            .iter()
+            .position(|l| l.0 == DiffKind::Context)
+            .map_or(lines.len(), |p| start + p);
+        lines[start..end].sort_by_key(|l| l.0 != DiffKind::Removed);
+        start = end;
+    }
+}
+
+/// `text` with each tab as four spaces, which is how the old viewer lays
+/// code out, and so what it compares to find the changed words.
+fn expand_tabs(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\t') {
+        text.replace('\t', "    ").into()
+    } else {
+        text.into()
+    }
+}
+
+/// The byte of `text` that byte `at` of its tab-expanded form falls in,
+/// rounded down, or up when `up`.
+fn raw_offset(text: &str, at: usize, up: bool) -> usize {
+    let mut expanded = 0;
+    for (byte, c) in text.char_indices() {
+        let width = if c == '\t' { 4 } else { c.len_utf8() };
+        if at < expanded + width {
+            return if up && at > expanded {
+                byte + c.len_utf8()
+            } else {
+                byte
+            };
+        }
+        expanded += width;
+    }
+    text.len()
+}
+
+/// The changed middle of two lines, as byte ranges of each, when they
+/// share at least a quarter of their characters at the start and end.
+fn changed(old: &str, new: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let shared = old[..prefix].chars().count() + old[old.len() - suffix..].chars().count();
+    let longest = old.chars().count().max(new.chars().count());
+    if shared == 0 || shared * 4 < longest {
+        return None;
+    }
+    Some((prefix..old.len() - suffix, prefix..new.len() - suffix))
+}
+
+/// The changed words of a diff's lines: the removed and added lines of
+/// each change are paired in order, and a pair that shares a start or an
+/// end has what lies between them marked, as the old viewer does.
+fn mark_words(text: &str, lines: &[DiffLine]) -> Vec<DiffMark> {
+    let kind = |at: usize| lines.get(at).map(|l| l.kind);
+    let read = |l: &DiffLine| &text[l.range.start as usize..l.range.end as usize];
+    let mut marks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let removed = (i..lines.len())
+            .take_while(|&at| kind(at) == Some(DiffKind::Removed))
+            .count();
+        let added = (i + removed..lines.len())
+            .take_while(|&at| kind(at) == Some(DiffKind::Added))
+            .count();
+        for pair in 0..removed.min(added) {
+            let (old_at, new_at) = (i + pair, i + removed + pair);
+            let (old, new) = (read(&lines[old_at]), read(&lines[new_at]));
+            let (xo, xn) = (expand_tabs(old), expand_tabs(new));
+            if let Some((a, b)) = changed(&xo, &xn) {
+                for (at, raw, range) in [(old_at, old, a), (new_at, new, b)] {
+                    let start = raw_offset(raw, range.start, false);
+                    let end = raw_offset(raw, range.end, true);
+                    marks.push(DiffMark {
+                        line: at as u32,
+                        range: start as u32..end as u32,
+                    });
+                }
+            }
+        }
+        i += (removed + added).max(1);
+    }
+    marks.sort_by_key(|m| m.line);
+    marks
 }
 
 /// Collects the lines of a diff, then cuts them into chunks of at most
@@ -380,6 +536,7 @@ impl<'a> ChunkBuilder<'a> {
     fn finish(&mut self, omitted: u64, out: &mut Vec<Piece>, depth: u8) {
         let hidden = hidden_lines(self.lines.len() + usize::from(omitted > 0));
         let total = self.lines.len();
+        let marks = mark_words(&self.text, &self.lines);
         let mut index = 0u64;
         let mut from = 0usize;
         loop {
@@ -395,6 +552,15 @@ impl<'a> ChunkBuilder<'a> {
                 })
                 .collect();
             let last = to >= total;
+            let first = marks.partition_point(|m| (m.line as usize) < from);
+            let stop = marks.partition_point(|m| (m.line as usize) < to);
+            let in_chunk: Vec<DiffMark> = marks[first..stop]
+                .iter()
+                .map(|m| DiffMark {
+                    line: m.line - from as u32,
+                    range: m.range.clone(),
+                })
+                .collect();
             out.push(text_piece(
                 DIFF + index,
                 depth,
@@ -405,6 +571,7 @@ impl<'a> ChunkBuilder<'a> {
                     more: index > 0,
                     omitted: if last { omitted } else { 0 },
                     hidden: if index == 0 { hidden } else { 0 },
+                    marks: in_chunk.into(),
                 }),
             ));
             if last {
@@ -566,5 +733,141 @@ mod tests {
         // a line's text is read from its own chunk
         let last = &all[2];
         assert_eq!(last.line_text(&last.lines[20]), "line 99");
+    }
+
+    #[test]
+    fn unrelated_lines_mark_no_words() {
+        assert_eq!(changed("let a = 1;", "let a = 22;"), Some((8..9, 8..10)));
+        assert_eq!(changed("alpha", "omega"), None);
+        assert_eq!(changed("\u{e9}1", "\u{e9}2"), Some((2..3, 2..3)));
+    }
+
+    #[test]
+    fn word_similarity_counts_characters() {
+        // two shared characters of five are enough, though only two bytes of eleven.
+        assert_eq!(
+            changed("a\u{65e5}\u{65e5}\u{65e5}c", "a\u{6708}\u{6708}\u{6708}c"),
+            Some((1..10, 1..10))
+        );
+        // two shared characters of nine are not, though six bytes of thirteen.
+        assert_eq!(
+            changed("\u{65e5}\u{65e5}x", "\u{65e5}\u{65e5}yyyyyyy"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pair_of_changed_lines_marks_its_words() {
+        let facts = DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 3,
+                old_lines: 3,
+                new_start: 3,
+                new_lines: 3,
+                section: String::new(),
+                lines: vec![" x".into(), "-let a = 1;".into(), "+let a = 2;".into()],
+            }],
+            ..DiffFacts::default()
+        };
+        let chunk = &chunks(&facts)[0];
+        // header, context, removed, added
+        assert_eq!(chunk.mark_of(0), None);
+        assert_eq!(chunk.mark_of(1), None);
+        assert_eq!(chunk.mark_of(2), Some(&(8..9)));
+        assert_eq!(chunk.mark_of(3), Some(&(8..9)));
+    }
+
+    #[test]
+    fn lines_pair_in_order_and_the_extra_ones_stay_unmarked() {
+        let facts = DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: 3,
+                new_start: 1,
+                new_lines: 1,
+                section: String::new(),
+                lines: vec![
+                    "-a = 1;".into(),
+                    "-b = 1;".into(),
+                    "-c = 1;".into(),
+                    "+a = 2;".into(),
+                ],
+            }],
+            ..DiffFacts::default()
+        };
+        let chunk = &chunks(&facts)[0];
+        let marked: Vec<usize> = (0..chunk.lines.len())
+            .filter(|&i| chunk.mark_of(i).is_some())
+            .collect();
+        assert_eq!(marked, [1, 4]);
+    }
+
+    #[test]
+    fn a_change_that_crosses_a_chunk_boundary_still_pairs() {
+        // header + 39 context lines fill a chunk; the pair starts in it
+        // and ends in the next
+        let mut lines: Vec<String> = (0..38).map(|n| format!(" c{n}")).collect();
+        lines.push("-let a = 1;".into());
+        lines.push("+let a = 2;".into());
+        let facts = DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: 39,
+                new_start: 1,
+                new_lines: 39,
+                section: String::new(),
+                lines,
+            }],
+            ..DiffFacts::default()
+        };
+        let all = chunks(&facts);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].mark_of(39), Some(&(8..9)));
+        assert_eq!(all[1].mark_of(0), Some(&(8..9)));
+    }
+
+    #[test]
+    fn marks_are_bytes_of_the_text_whatever_a_tab_counts() {
+        // compared as four spaces, shown as the byte of the tab
+        let (old, new) = ("\tx = 1;", "\tx = 22;");
+        let facts = DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 1,
+                section: String::new(),
+                lines: vec![format!("-{old}"), format!("+{new}")],
+            }],
+            ..DiffFacts::default()
+        };
+        let chunk = &chunks(&facts)[0];
+        assert_eq!(chunk.mark_of(1), Some(&(5..6)));
+        assert_eq!(chunk.mark_of(2), Some(&(5..7)));
+        assert_eq!(raw_offset("\tab", 2, false), 0);
+        assert_eq!(raw_offset("\tab", 2, true), 1);
+        assert_eq!(raw_offset("\tab", 5, false), 2);
+    }
+
+    #[test]
+    fn a_replacement_keeps_the_lines_both_texts_share() {
+        let mut out = Vec::new();
+        replacement_diff("a", "a\nb\nc\nd", "a\nB\nc\nd\ne", 1, &mut out);
+        let RowBody::Diff(d) = &out[0].body else {
+            panic!("a diff");
+        };
+        let shown: Vec<(DiffKind, &str)> =
+            d.lines.iter().map(|l| (l.kind, d.line_text(l))).collect();
+        assert_eq!(
+            shown,
+            [
+                (DiffKind::Context, "a"),
+                (DiffKind::Removed, "b"),
+                (DiffKind::Added, "B"),
+                (DiffKind::Context, "c"),
+                (DiffKind::Context, "d"),
+                (DiffKind::Added, "e"),
+            ]
+        );
     }
 }
