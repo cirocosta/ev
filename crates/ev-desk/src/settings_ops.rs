@@ -29,7 +29,7 @@ impl Desk {
             self.settings.shortcuts.recording = None;
             // the key was typed for the Providers tab
             if tab != Tab::Providers {
-                self.settings.providers.key.clear();
+                self.settings.providers.dismiss_key();
             }
             self.settings.tab = tab;
             self.again = true;
@@ -482,6 +482,12 @@ impl Desk {
                 self.set_login(source);
                 return;
             }
+            Act::ClearKey => {
+                state.dismiss_key();
+            }
+            Act::Reveal => {
+                state.reveal = !state.reveal;
+            }
             Act::SetKey => {
                 self.set_key();
                 return;
@@ -556,7 +562,7 @@ impl Desk {
     fn set_login(&mut self, source: ev_protocol::providers::AuthSource) {
         if !self.settings.providers.key.is_empty() {
             self.settings.providers.status =
-                "Set the key you typed, or choose Discard edits, before changing the login.".into();
+                "Set the key you typed, or clear it, before changing the login.".into();
             return;
         }
         self.send_auth(source, String::new(), Kind::Auth);
@@ -569,6 +575,8 @@ impl Desk {
         if key.is_empty() {
             return;
         }
+        // an edit after this is another key
+        self.settings.providers.key_sent = Some(self.settings.providers.key.revision());
         self.send_auth(ev_protocol::providers::AuthSource::Key, key, Kind::Key);
     }
 
@@ -818,7 +826,7 @@ impl Desk {
     /// Puts the page away: what showed under it shows again.
     pub(crate) fn close_settings(&mut self) {
         self.settings.shortcuts.recording = None;
-        self.settings.providers.key.clear();
+        self.settings.providers.dismiss_key();
         self.settings_open = false;
         self.again = true;
     }

@@ -46,6 +46,9 @@ pub const SAVED: &str = "Saved. Applies to new work; running tasks keep their se
 /// What a conflict says: the edit stays.
 pub const CONFLICT: &str = "Configuration changed on this machine. Your edits are kept. Reload explicitly to discard them, then try again.";
 
+/// What the words say when a key was saved while another was being typed.
+pub const KEY_SAVED_EARLIER: &str = "The earlier key was saved. What you typed since is still in the field; click Set key to save that one too.";
+
 /// What the words after a key was saved say.
 pub const KEY_SAVED: &str = "Key saved. Applies to new work; running tasks keep their selection.";
 
@@ -75,6 +78,10 @@ pub enum Act {
     Remove,
     /// Automatic or Log out.
     Auth(AuthSource),
+    /// "Clear": empties the key field, sending nothing.
+    ClearKey,
+    /// "Reveal" or "Hide": shows the typed key, or masks it again.
+    Reveal,
     /// "Set key": sends what the masked field holds.
     SetKey,
     /// A connection chip of a role.
@@ -121,6 +128,12 @@ pub struct Providers {
     /// The API key being typed: a masked field, cleared when it is saved
     /// and whenever the reader leaves what it was typed for.
     pub key: TextFieldState,
+    /// The key field shows what was typed. Reading the key on screen is
+    /// the reader's choice for one sitting: it goes with the key.
+    pub reveal: bool,
+    /// The revision of the field when Set key sent it: the answer clears
+    /// the field only if no edit came since.
+    pub key_sent: Option<u64>,
     /// Each role's fields: model, effort, budget, voice.
     pub roles: [[TextFieldState; 4]; 5],
     /// The selected connection.
@@ -191,7 +204,7 @@ impl Providers {
             return None;
         }
         if self.machine.as_deref() != Some(machine) {
-            self.key.clear();
+            self.dismiss_key();
             // the first machine keeps a connection chosen before it was read
             if self.machine.is_some() {
                 self.connection = None;
@@ -215,6 +228,13 @@ impl Providers {
         Some(self.ticket)
     }
 
+    /// Empties the key field and its undo history, and hides it again.
+    pub fn dismiss_key(&mut self) {
+        self.key.clear();
+        self.reveal = false;
+        self.key_sent = None;
+    }
+
     /// Takes the answer of a call.
     pub fn answered(&mut self, ticket: u64, kind: Kind, result: Result<Arc<Reply>, ProviderError>) {
         if ticket != self.ticket {
@@ -226,10 +246,17 @@ impl Providers {
                 self.accept(reply);
                 match kind {
                     Kind::Save => SAVED.clone_into(&mut self.status),
-                    // the server has the key: nothing of it stays here
+                    // the server has the key that was sent: nothing of it
+                    // stays here, unless an edit since made another key
                     Kind::Key => {
-                        self.key.clear();
-                        KEY_SAVED.clone_into(&mut self.status);
+                        let edited =
+                            !self.key.is_empty() && self.key_sent != Some(self.key.revision());
+                        if edited {
+                            KEY_SAVED_EARLIER.clone_into(&mut self.status);
+                        } else {
+                            self.dismiss_key();
+                            KEY_SAVED.clone_into(&mut self.status);
+                        }
                     }
                     Kind::Load | Kind::Auth => {}
                 }
@@ -395,7 +422,7 @@ impl Providers {
 
     /// Selects connection `i`, putting its fields on screen.
     pub fn select(&mut self, i: usize) {
-        self.key.clear();
+        self.dismiss_key();
         self.draft = self.form();
         self.connection = Some(i);
         self.fill_connection();
@@ -411,7 +438,7 @@ impl Providers {
             return;
         };
         let adapter = adapter.clone();
-        self.key.clear();
+        self.dismiss_key();
         self.draft = self.form();
         let fixed = matches!(adapter.id.as_str(), "codex" | "claude");
         let mut id = adapter.id.clone();
@@ -436,7 +463,7 @@ impl Providers {
 
     /// Removes the selected connection from the draft; it goes when saved.
     pub fn remove(&mut self) {
-        self.key.clear();
+        self.dismiss_key();
         self.draft = self.form();
         if let Some(i) = self.connection.take() {
             self.draft.connections.remove(i);
@@ -485,7 +512,7 @@ impl Providers {
 
     /// Discards the edits: the server's configuration again.
     pub fn discard(&mut self) {
-        self.key.clear();
+        self.dismiss_key();
         if let Some(reply) = self.reply.clone() {
             self.accept(reply);
         }

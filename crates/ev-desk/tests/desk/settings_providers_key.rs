@@ -257,3 +257,127 @@ fn copy_and_cut_in_the_key_field_leave_the_clipboard_alone() {
         "cut deleted nothing"
     );
 }
+
+/// Types `KEY`, sends it with the server's answer held, and waits until
+/// the server has it: the key is out and the page waits.
+fn send_and_hold(rig: &mut Rig) {
+    rig.firehose.hold_provider_answers(true);
+    rig.type_text(KEY);
+    bring(rig, "Set key");
+    rig.click_label("Set key");
+    let firehose = rig.firehose.clone();
+    rig.settle("the server has the key", |_| {
+        !firehose.provider_keys().is_empty()
+    });
+    assert!(rig.desk().providers_busy(), "the answer is still out");
+}
+
+/// The answer of a held call arrives, and the page takes it.
+fn release(rig: &mut Rig) {
+    let before = rig.desk().settings_consumed();
+    rig.firehose.hold_provider_answers(false);
+    rig.settle("the answer taken", |d| d.settings_consumed() > before);
+}
+
+#[test]
+fn a_key_typed_while_another_is_out_is_not_cleared_by_the_first_success() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    send_and_hold(rig);
+    // the field stays editable: the reader types a second key
+    focus_key(rig);
+    rig.type_text("second");
+    release(rig);
+    assert_eq!(
+        rig.desk().providers_status(),
+        ev_desk::settings::providers::KEY_SAVED_EARLIER
+    );
+    assert_eq!(rig.desk().providers_key().0, KEY.len() + "second".len());
+    assert_eq!(rig.firehose.provider_keys(), vec![KEY.to_owned()]);
+    assert_hidden(rig);
+}
+
+#[test]
+fn a_key_left_alone_while_it_is_out_is_cleared_by_its_success() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    send_and_hold(rig);
+    release(rig);
+    assert_eq!(rig.desk().providers_key(), (0, 0));
+    assert_eq!(
+        rig.desk().providers_status(),
+        ev_desk::settings::providers::KEY_SAVED
+    );
+}
+
+#[test]
+fn clearing_while_the_key_is_out_leaves_the_field_empty_after_the_success() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    send_and_hold(rig);
+    rig.click_label("Clear");
+    assert_eq!(rig.desk().providers_key(), (0, 0));
+    release(rig);
+    assert_eq!(rig.desk().providers_key(), (0, 0));
+    assert_eq!(
+        rig.desk().providers_status(),
+        ev_desk::settings::providers::KEY_SAVED
+    );
+}
+
+#[test]
+fn a_refusal_or_a_lost_answer_keeps_what_was_typed_meanwhile_too() {
+    for lost in [false, true] {
+        let mut w = world();
+        let rig = &mut w.rig;
+        open(rig);
+        if lost {
+            rig.firehose.lose_provider_answers(true);
+        } else {
+            rig.firehose.refuse_provider_keys(Some("no: {key}"));
+        }
+        send_and_hold(rig);
+        focus_key(rig);
+        rig.type_text("second");
+        release(rig);
+        let status = rig.desk().providers_status().to_owned();
+        if lost {
+            assert!(status.contains("The key may have been saved"), "{status}");
+        } else {
+            assert!(status.starts_with("no: <key>"), "{status}");
+        }
+        assert_eq!(rig.desk().providers_key().0, KEY.len() + "second".len());
+        assert_eq!(rig.firehose.provider_keys().len(), 1, "nothing resent");
+    }
+}
+
+#[test]
+fn reveal_shows_the_key_until_it_is_hidden_or_the_reader_leaves() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    rig.type_text(KEY);
+    bring(rig, "Reveal");
+    rig.click_label("Reveal");
+    // the input method hears the field's text only while it has focus
+    focus_key(rig);
+    let told = |rig: &Rig| {
+        rig.script
+            .window(rig.window)
+            .and_then(|w| w.text_input())
+            .map(|t| t.text.clone())
+    };
+    assert_eq!(told(rig).as_deref(), Some(KEY), "the key shows");
+    bring(rig, "Hide");
+    rig.click_label("Hide");
+    focus_key(rig);
+    assert_hidden(rig);
+    rig.click_label("Reveal");
+    rig.click_label("Defaults");
+    rig.click_label("Providers");
+    assert!(rig.rect_of("Reveal").is_some(), "hidden again");
+    assert_hidden(rig);
+}
