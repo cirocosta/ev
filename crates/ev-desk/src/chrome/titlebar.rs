@@ -8,8 +8,8 @@
 //! 6-point status dot (a conversation, or a file with unsaved edits) or a
 //! 16-point icon of its kind (a view), then its label in the `ui` role and
 //! a 20-point close button that shows on the pointer's tab and on the
-//! selected one, with its room kept. A tab is as wide as its label, 96 to
-//! 200 points; they shrink together to 96 before the strip scrolls. The
+//! selected one, with its room kept. A tab is as wide as its label, 72 to
+//! 200 points; they shrink together to 72 before the strip scrolls. The
 //! selected tab has the `fill_2` tone and nothing else: no underline.
 //!
 //! There is no line under the strip at rest: a hairline shows only while
@@ -148,7 +148,10 @@ struct One<'a> {
 /// The side of a status dot.
 const DOT: f32 = 6.0;
 /// The narrowest a tab gets before the strip scrolls, and the widest.
-const MIN_TAB: f32 = 96.0;
+const MIN_TAB: f32 = 72.0;
+/// Below this width an unselected tab keeps no room for its close
+/// button: it shows on the pointer's tab, over the label's end.
+const CLOSE_ROOM: f32 = 120.0;
 const MAX_TAB: f32 = 200.0;
 /// The room kept at the end of the tabs that no tab covers.
 const DRAG: f32 = space::S16;
@@ -358,9 +361,9 @@ pub fn strip(
     chosen
 }
 
-/// How wide the tabs are: each as wide as its label asks (within 96 to
+/// How wide the tabs are: each as wide as its label asks (within 72 to
 /// 200) while they all fit in the strip; when they do not, none is wider
-/// than an even share of it, and below 96 the strip scrolls.
+/// than an even share of it, and below 72 the strip scrolls.
 struct Plan {
     fits: bool,
     share: f32,
@@ -498,7 +501,7 @@ fn one_tab(
             if icon_button(ui, marks, Id::new("close"), "Close Tab", Icon::X, close) {
                 out.push(tab.close);
             }
-        } else {
+        } else if width >= CLOSE_ROOM {
             ui.spacer(Sizing::Fixed(CLOSE), Sizing::Fixed(CLOSE));
         }
     });

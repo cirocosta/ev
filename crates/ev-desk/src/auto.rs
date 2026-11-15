@@ -1014,7 +1014,6 @@ const SHOTS: [Shot; 140] = [
         Pose::Collapsed,
         WIDE,
     ),
-    sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
     sized(
         "179-strip-narrow-light",
         DETAILED,
@@ -1036,11 +1035,13 @@ const SHOTS: [Shot; 140] = [
         Pose::Collapsed,
         NARROW,
     ),
+    sized("183-home-strip-light", CALM, false, Pose::HomePage, WIDE),
+    // Home leaves its page open: it comes last, with the poses after it none
 ];
 
 /// The windows of the strip's poses: the showcase's default, and narrow.
 const WIDE: (f32, f32) = (1440.0, 900.0);
-const NARROW: (f32, f32) = (700.0, 900.0);
+const NARROW: (f32, f32) = (640.0, 800.0);
 
 /// The message the draft poses edit.
 const DRAFT_TEXT: &str = "Please make the greeting read the name from an argument first,\nand fall back to standard input when none is given.\n\nShow me the diff before you run the tests.";

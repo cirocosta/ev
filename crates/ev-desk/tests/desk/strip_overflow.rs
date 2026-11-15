@@ -34,7 +34,7 @@ fn tabs_shrink_to_a_least_width_then_the_strip_scrolls() {
     let shown = tabs(&rig);
     assert!(!shown.is_empty(), "the strip has tabs");
     for (_, width) in &shown {
-        assert!((width - 96.0).abs() < 0.5, "tabs shrank to 96, not {width}");
+        assert!((width - 72.0).abs() < 0.5, "tabs shrank to 72, not {width}");
     }
     // the strip scrolls: the last tab is the selected one and in view,
     // clear of the free end, and the first is scrolled out to the left of

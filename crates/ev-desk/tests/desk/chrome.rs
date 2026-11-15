@@ -132,7 +132,7 @@ fn the_tab_strip_shows_for_one_tab_too() {
     // a tab is a pill 28 tall, as wide as its label within 96 to 200
     let tab = node(&rig, &one).expect("tab");
     assert!(
-        near(tab.h, 28.0) && (96.0..=200.0).contains(&tab.w),
+        near(tab.h, 28.0) && (72.0..=200.0).contains(&tab.w),
         "{tab:?}"
     );
     assert!(near(tab.y, 4.0), "centered in the 36-point strip: {tab:?}");
