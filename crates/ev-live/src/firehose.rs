@@ -214,6 +214,18 @@ impl Firehose {
         self.shared.providers.lock().lose_answers = on;
     }
 
+    /// The keys the synthetic providers received so far, in order: for a
+    /// test that checks what a viewer sent.
+    pub fn provider_keys(&self) -> Vec<String> {
+        self.shared.providers.lock().keys.clone()
+    }
+
+    /// Makes every key write fail with `message`, in which `{key}` stands
+    /// for the key sent (a server that echoes its input); `None` stops.
+    pub fn refuse_provider_keys(&self, message: Option<&str>) {
+        self.shared.providers.lock().refuse_keys = message.map(str::to_owned);
+    }
+
     /// Resumes live events.
     pub fn resume_live(&self) {
         self.shared.paused.store(false, Ordering::Release);

@@ -120,6 +120,12 @@ pub(super) struct Store {
     /// Writes are applied and their answers lost, as a cut connection
     /// leaves them.
     pub(super) lose_answers: bool,
+    /// The keys the server received, in order: what a test reads to see
+    /// what was sent. A real server keeps its keys write-only.
+    pub(super) keys: Vec<String>,
+    /// A key write is refused with this message; `{key}` in it stands for
+    /// the key, as a server that echoes what it was given would say it.
+    pub(super) refuse_keys: Option<String>,
 }
 
 fn conflict() -> ProviderError {
@@ -177,6 +183,12 @@ impl Store {
                 }
                 if revision != current {
                     return Err(conflict());
+                }
+                if matches!(source, AuthSource::Key) {
+                    self.keys.push(key.clone());
+                    if let Some(message) = &self.refuse_keys {
+                        return Err(ProviderError::new(&message.replace("{key}", &key)));
+                    }
                 }
                 let how = match source {
                     AuthSource::Key if key.is_empty() => {
