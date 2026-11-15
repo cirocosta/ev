@@ -8,6 +8,7 @@ pub mod hub;
 mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
+mod query;
 pub mod request;
 pub mod row;
 pub mod session;
@@ -23,6 +24,7 @@ pub use directory::{
 };
 pub use firehose::{Firehose, Params};
 pub use hub::{Blobs, Config, Hub, Retired};
+pub use query::{PromptRevision, TurnPrompt};
 pub use request::{
     Command, OUTCOMES, Outcome, RequestError, RequestFailure, RequestId, Requests, SessionRequests,
     SubmitMode,

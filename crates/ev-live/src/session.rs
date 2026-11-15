@@ -51,7 +51,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
 use crate::pace::Pace;
-use crate::request::SubmitMode;
+use crate::request::{RequestError, SubmitMode};
 use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
@@ -129,7 +129,6 @@ const OWN: usize = 64;
 
 /// Something the hub knows of this client's own commands that a
 /// transcript cannot: the follow takes it into the snapshot.
-#[derive(Debug)]
 pub(crate) enum Local {
     /// An input was submitted.
     Sent {
@@ -143,6 +142,9 @@ pub(crate) enum Local {
     Removing(String),
     /// The discard failed: the input stays.
     Kept(String),
+    /// A question about the session (see `query`): the follow runs it
+    /// against its folder, between batches.
+    Ask(Box<dyn FnOnce(&Folder) + Send>),
 }
 
 /// An input this client sent.
@@ -569,7 +571,29 @@ impl Folder {
             Local::Unsent(id) => self.unsent(&id),
             Local::Removing(id) => self.removing(&id),
             Local::Kept(id) => self.kept(&id),
+            Local::Ask(question) => question(self),
         }
+    }
+
+    /// The instructions and the prompt of the turn whose head row is
+    /// `head`.
+    ///
+    /// # Errors
+    /// When `head` is not a turn of this session's rows, or the rows are
+    /// those of a session being replayed after a reset.
+    pub fn turn_prompt(&self, head: RowId) -> Result<crate::query::TurnPrompt, RequestError> {
+        let entry = self.entry_of_turn(head)?;
+        crate::query::turn_prompt(&self.transcript, entry)
+    }
+
+    /// The transcript entry of the turn whose head row is `head`.
+    fn entry_of_turn(&self, head: RowId) -> Result<usize, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        self.index
+            .turn_of(head)
+            .ok_or_else(|| RequestError::new("that row is not a turn"))
     }
 
     /// The inputs that have not run yet, shared with `prev` while equal.
