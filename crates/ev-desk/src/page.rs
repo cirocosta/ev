@@ -54,7 +54,12 @@ fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, mark: &mut Option<(Id,
         id: Id::new("feed"),
         x: Align::End,
         y: Align::End,
-        offset: Point::new(-(area.w - left - width), -JUMP_LIFT),
+        // in the gutter, 12 points clear of the text's right edge: over the
+        // column it covers the end of long lines
+        offset: Point::new(
+            (JUMP_SIZE + 12.0 - (area.w - left - width)).min(0.0),
+            -JUMP_LIFT,
+        ),
     };
     let button = Style::row()
         .size(Sizing::Fixed(JUMP_SIZE), Sizing::Fixed(JUMP_SIZE))

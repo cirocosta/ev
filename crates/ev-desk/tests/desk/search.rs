@@ -399,7 +399,9 @@ fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
 }
 
 #[test]
-fn escape_leaves_search_and_returns_to_the_place_the_reader_was() {
+fn escape_leaves_search_at_the_current_match_and_with_none_goes_back() {
+    // a decided difference from the old viewer, which went back to where
+    // the reader was: they looked for the match, so they stay at it
     let turns: Vec<(String, String)> = (0..60)
         .map(|n| {
             (
@@ -432,9 +434,21 @@ fn escape_leaves_search_and_returns_to_the_place_the_reader_was() {
     assert!(!rig.desk().feed().expect("feed").searching());
     assert_eq!(
         rig.desk().feed().expect("feed").anchor(),
-        before,
-        "and back"
+        during,
+        "the view stays at the match"
     );
+    // a query with no match leaves the view where it was
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface_mut()
+        .scroll_to_top();
+    rig.nudge();
+    let top = rig.desk().feed().expect("feed").anchor();
+    search_for(&mut rig, "no such words anywhere");
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert_eq!(rig.desk().feed().expect("feed").anchor(), top, "and back");
 }
 
 #[test]

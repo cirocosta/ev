@@ -316,11 +316,16 @@ impl FeedTab {
             return;
         };
         let saved = search.saved();
+        // leaving with a current match stays at it: the reader looked for
+        // it; with none, the view goes back to where it was
+        let at_match = search.current().is_some();
         drop(search);
         self.list = self.list.with_look(None);
         self.refresh_window();
         self.restore = None;
         self.placing = false;
-        self.view.scroll_to(cx, saved);
+        if !at_match {
+            self.view.scroll_to(cx, saved);
+        }
     }
 }

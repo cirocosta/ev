@@ -60,7 +60,7 @@ pub fn menu(
         id: trigger,
         side: Side::Below,
         align: Align::End,
-        offset: ev_draw::geom::Point::new(0.0, space::S4),
+        offset: ev_draw::geom::Point::new(-space::S8, space::S4),
     };
     // the menu is placed by where its button was laid out: the first
     // frame of a menu that was not there knows nothing of it yet. The
