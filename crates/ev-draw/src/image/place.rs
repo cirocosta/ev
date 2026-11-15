@@ -55,6 +55,10 @@ pub struct ImageStyle {
     /// Drawn while the image is not ready: the last picture of the same
     /// thing, at another scale or in another theme.
     pub fallback: ImageKey,
+    /// Do not start loading the image here: it was registered with
+    /// `ImageStore::register` and loads when a frame draws it or comes
+    /// near drawing it (the tiles of a big diagram).
+    pub lazy: bool,
 }
 
 impl Default for ImageStyle {
@@ -66,6 +70,7 @@ impl Default for ImageStyle {
             // a translucent gray reads on light and dark grounds
             placeholder: Paint::Literal(Rgba::new(128, 128, 128, 40)),
             fallback: ImageKey::NONE,
+            lazy: false,
         }
     }
 }
@@ -148,7 +153,11 @@ pub fn place_image_with(
     store: &ImageStore,
     style: &ImageStyle,
 ) -> Placed {
-    let state = store.get(key);
+    let state = if style.lazy {
+        store.peek(key)
+    } else {
+        store.get(key)
+    };
     let placeholder = || Instance::quad(rect, style.placeholder).radius(style.radius);
     let draw = |size, builder: &mut ChunkBuilder| {
         let (dst, src) = fitted(rect, size, style.fit);
