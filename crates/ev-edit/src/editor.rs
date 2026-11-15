@@ -688,7 +688,10 @@ impl Editor {
             now: self.clock,
         };
         for e in ui.events() {
-            if e.consumed() {
+            // the toolkit marks the primary press and release on the
+            // editor's surface consumed (its response used them), but the
+            // cursor and the selection are ours to move
+            if e.consumed() && !matches!(e.event, Event::Pointer(_)) {
                 continue;
             }
             let mine = e.target == Some(self.full);
