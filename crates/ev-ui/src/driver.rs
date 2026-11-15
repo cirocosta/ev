@@ -221,11 +221,11 @@ pub struct FrameStats {
     /// The GPU time of the newest completed frame, when the presenter
     /// knows it. It lags the frame being drawn.
     pub gpu_time: Option<Duration>,
-    /// When the three frames before this one reached the screen (newest
+    /// When the eight frames before this one reached the screen (newest
     /// first), for those whose time is known yet; they lag the draw by a
-    /// refresh or two. Only a presenter that tracks presentation fills
-    /// them.
-    pub presented: [Option<Time>; 3],
+    /// refresh or two, more with a deeper drawable queue. Only a presenter
+    /// that tracks presentation fills them.
+    pub presented: [Option<Time>; 8],
 }
 
 /// Joins a host window, a presenter and an application.
@@ -701,7 +701,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         latency.poll(|s| presenter.presented_at(s));
         self.stats.gpu_time = presenter.gpu_time();
         self.stats.presented =
-            [1, 2, 3].map(|back| presenter.presented_at(serial.checked_sub(back)?));
+            [1, 2, 3, 4, 5, 6, 7, 8].map(|back| presenter.presented_at(serial.checked_sub(back)?));
         oldest
     }
 

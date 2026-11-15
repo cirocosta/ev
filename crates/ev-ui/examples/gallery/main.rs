@@ -26,6 +26,8 @@ mod auto;
 #[cfg(target_os = "macos")]
 mod content;
 #[cfg(target_os = "macos")]
+mod latency;
+#[cfg(target_os = "macos")]
 mod rows;
 
 #[cfg(target_os = "macos")]
@@ -34,6 +36,13 @@ use ev_gauge::alloc::Counting;
 #[cfg(target_os = "macos")]
 #[global_allocator]
 static ALLOC: Counting = Counting;
+
+/// The frame lead the gallery uses unless `--lead-ms` says otherwise: none.
+/// Measured with real wheel events (`--latency`; see the Host section of
+/// docs/ev-desk/README.md), no lead was better than any other, and none is
+/// the simplest and had the tightest spread.
+#[cfg(target_os = "macos")]
+const DEFAULT_LEAD: Option<std::time::Duration> = None;
 
 #[cfg(target_os = "macos")]
 fn write_png(dir: &std::path::Path, name: &str, capture: &ev_ui::Capture) -> std::io::Result<()> {
@@ -60,6 +69,17 @@ fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let auto = args.iter().any(|a| a == "--auto");
+    let latency = args.iter().any(|a| a == "--latency");
+    let flag = |name: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(name).map(str::to_owned))
+    };
+    let lead = flag("--lead-ms=").map_or(DEFAULT_LEAD, |v| {
+        v.parse::<u64>().ok().map(std::time::Duration::from_millis)
+    });
+    let drawables = flag("--drawables=")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(2);
     let shots = args
         .iter()
         .position(|a| a == "--screenshot")
@@ -74,16 +94,23 @@ fn main() {
     let options = WindowOptions {
         title: "ev-ui gallery".into(),
         size: (1400.0, 900.0),
-        // latch input 3 ms before the refresh: fresh input, and our frames
-        // take far less (measured on the M4 Pro at 120 Hz by ev-host)
-        frame_lead: Some(std::time::Duration::from_millis(3)),
+        frame_lead: lead,
+        drawable_count: drawables,
         ..WindowOptions::default()
     };
+    let label = format!(
+        "lead {} ms, {drawables} drawables",
+        lead.map_or("none".into(), |l| l.as_millis().to_string())
+    );
+
     let screenshots = shots.is_some();
     ev_ui::run(
         move |cx| {
             let mut gallery = app::Gallery::new(cx);
-            if auto {
+            // made here, after the application exists
+            if let Some(run) = latency.then(|| latency::LatencyRun::new(label)).flatten() {
+                gallery.set_script(Box::new(run));
+            } else if auto {
                 gallery.set_script(Box::new(auto::Auto::new(screenshots)));
             }
             if let Some(dir) = shots {

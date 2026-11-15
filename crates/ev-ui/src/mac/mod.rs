@@ -292,6 +292,10 @@ where
 /// threads that wakes the UI thread through the host's `Waker`, the
 /// renderer, and the driver.
 ///
+/// The window's `options` decide how frames are paced; their defaults are
+/// the measured best (no frame lead, two drawables; see the Host section
+/// of docs/ev-desk/README.md).
+///
 /// Must be called on the main thread. Without a Metal device it prints a
 /// message and exits.
 pub fn run<A: App + 'static>(
