@@ -494,6 +494,119 @@ impl Hub {
         });
     }
 
+    /// Archives `key` with the subagents under it that are not archived
+    /// yet, leaves first, one after another, and calls `done` from a
+    /// runtime thread with how far it got. It starts at once and returns
+    /// at once; the first step that fails stops the rest. The tree is
+    /// read from the directory when the call is made.
+    pub fn archive_session(
+        &self,
+        key: &SessionKey,
+        mode: crate::ArchiveMode,
+        done: impl FnOnce(crate::ArchiveReport) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        let key = key.clone();
+        self.inner.handle.spawn(async move {
+            let tree = crate::archive_ops::archive_tree(&inner.directory.load(), &key);
+            let mut report = crate::ArchiveReport {
+                archived: Vec::new(),
+                stopped: None,
+                subagents: 0,
+            };
+            let Some(tree) = tree else {
+                report.stopped = Some((
+                    key,
+                    crate::ArchiveError::Failed(RequestError::new("Session is no longer listed")),
+                ));
+                done(report);
+                return;
+            };
+            report.subagents = tree.len() - 1;
+            let owner = tree.last().cloned();
+            for step_key in tree {
+                let step = crate::ArchiveStep {
+                    claim: mode.claim,
+                    force: mode.discard.as_ref() == Some(&step_key),
+                    owner: owner.as_ref() == Some(&step_key),
+                };
+                match inner.source.archive(step_key.clone(), step).await {
+                    Ok(()) => report.archived.push(step_key),
+                    Err(error) => {
+                        report.stopped = Some((step_key, error));
+                        break;
+                    }
+                }
+            }
+            done(report);
+        });
+    }
+
+    /// What deleting `selection` would remove from the archived sessions
+    /// `shown` lists, or why it cannot be planned, called on a runtime
+    /// thread. Nothing is deleted.
+    pub fn plan_delete(
+        &self,
+        shown: Arc<crate::ArchiveSnap>,
+        selection: crate::Selection,
+        done: impl FnOnce(Result<crate::DeletePlan, crate::PlanRefusal>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.handle.spawn(async move {
+            let dir = inner.directory.load();
+            done(crate::archive_ops::plan_delete(&dir, &shown, &selection));
+        });
+    }
+
+    /// Deletes what `plan` names, leaves first, after checking it against
+    /// the directory again; a parent stays when a child of it could not
+    /// be deleted. Calls `done` from a runtime thread. Each deletion is
+    /// sent once; see [`DeleteError`](crate::DeleteError).
+    pub fn delete_sessions(
+        &self,
+        plan: Arc<crate::DeletePlan>,
+        done: impl FnOnce(crate::DeleteReport) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        self.inner.handle.spawn(async move {
+            let mut report = crate::DeleteReport {
+                removed: Vec::new(),
+                failed: Vec::new(),
+                kept: 0,
+                refused: None,
+            };
+            // the directory the plan was checked against decides who is
+            // whose parent while the deletions run
+            let dir = inner.directory.load();
+            if let Err(why) = crate::archive_ops::recheck(&dir, &plan) {
+                report.refused = Some(why);
+                done(report);
+                return;
+            }
+            let mut kept: rustc_hash::FxHashSet<SessionKey> = rustc_hash::FxHashSet::default();
+            for key in plan.targets.iter() {
+                // a parent whose child stays cannot go
+                let blocked = kept.iter().any(|child| {
+                    dir.session(child)
+                        .is_some_and(|s| s.parent.as_ref() == Some(key))
+                });
+                if blocked {
+                    kept.insert(key.clone());
+                    report.kept += 1;
+                    continue;
+                }
+                match inner.source.delete_session(key.clone()).await {
+                    Ok(()) => report.removed.push(key.clone()),
+                    Err(error) => {
+                        kept.insert(key.clone());
+                        report.failed.push((key.clone(), error));
+                    }
+                }
+            }
+            done(report);
+        });
+    }
+
     /// The directory of every session.
     pub fn directory(&self) -> Slot<DirectorySnap> {
         self.inner.directory.clone()

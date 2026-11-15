@@ -348,6 +348,21 @@ impl Source for ClientSource {
         Box::pin(requests::changes(Arc::clone(&self.inner), session))
     }
 
+    fn archive(
+        &self,
+        session: SessionKey,
+        step: crate::archive_ops::ArchiveStep,
+    ) -> BoxFuture<'static, Result<(), crate::archive_ops::ArchiveError>> {
+        Box::pin(requests::archive(Arc::clone(&self.inner), session, step))
+    }
+
+    fn delete_session(
+        &self,
+        session: SessionKey,
+    ) -> BoxFuture<'static, Result<(), crate::archive_ops::DeleteError>> {
+        Box::pin(requests::delete_session(Arc::clone(&self.inner), session))
+    }
+
     fn journal_path(
         &self,
         session: SessionKey,

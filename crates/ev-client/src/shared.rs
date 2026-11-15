@@ -361,6 +361,66 @@ impl Transport {
         }
     }
 
+    /// One session's listing entry, as [`Client::session`] reads it.
+    pub async fn session(&self, id: &str) -> Result<SessionInfo, Error> {
+        self.get_json(&format!("{SESSIONS}/{}", crate::escape(id)))
+            .await
+    }
+
+    /// Ends and archives a session, once, as [`Client::close`] does: a
+    /// pod session copies its workspace back first, so the call waits as
+    /// long as that may take, and a cut request is not sent again.
+    pub async fn close(&self, session: &str, close: &crate::Close) -> Result<(), Error> {
+        if let Some(review) = &close.review {
+            review.validate().map_err(|e| Error::Invalid(e.into()))?;
+        }
+        let path = format!("{SESSIONS}/{}/archive", crate::escape(session));
+        let request = self
+            .request(reqwest::Method::PUT, &path)
+            .header("Content-Type", "application/json")
+            .body(encode(close)?);
+        let reply = self
+            .exchange_within(request, 16 << 20, crate::CLOSE)
+            .await?;
+        if reply.status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(reply.status, &reply.body))
+        }
+    }
+
+    /// Confirms the cleanup an archive left pending, as
+    /// [`Client::confirm_archive_cleanup`] does.
+    pub async fn confirm_archive_cleanup(&self, session: &str) -> Result<(), Error> {
+        let path = format!("{SESSIONS}/{}/archive/workspace", crate::escape(session));
+        let reply = self
+            .exchange_within(
+                self.request(reqwest::Method::DELETE, &path),
+                16 << 20,
+                crate::CLOSE,
+            )
+            .await?;
+        if reply.status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(reply.status, &reply.body))
+        }
+    }
+
+    /// Permanently removes an archived session's history, once, as
+    /// [`Client::delete_session`] does.
+    pub async fn delete_session(&self, session: &str) -> Result<(), Error> {
+        let path = format!("{SESSIONS}/{}", crate::escape(session));
+        let reply = self
+            .exchange(self.request(reqwest::Method::DELETE, &path), 16 << 20)
+            .await?;
+        if reply.status == 200 {
+            Ok(())
+        } else {
+            Err(refusal(reply.status, &reply.body))
+        }
+    }
+
     /// Sends input. The server accepts an input id once, so a request that
     /// failed in transit is sent again with the same id, up to three
     /// times, as [`Client::submit`] does.

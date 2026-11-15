@@ -371,6 +371,70 @@ pub(super) async fn refresh_label(
     })
 }
 
+/// The most a stored summary may hold (the server refuses more).
+const SUMMARY_BYTES: usize = 16 << 10;
+
+/// One step of an archive: claims control when the user confirmed it,
+/// then closes the session. The owner stores a summary: the one it has,
+/// else the label routine's, cut to what the server takes.
+pub(super) async fn archive(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    step: crate::archive_ops::ArchiveStep,
+) -> Result<(), crate::archive_ops::ArchiveError> {
+    use crate::archive_ops::{ArchiveError, archive_error, claim_error};
+    let transport = transport_of(&inner, &session.machine)
+        .await
+        .map_err(ArchiveError::Failed)?;
+    if step.claim {
+        transport
+            .claim(&session.id)
+            .await
+            .map_err(|error| claim_error(&error))?;
+    }
+    let review = if step.owner {
+        let info = transport
+            .session(&session.id)
+            .await
+            .map_err(|error| ArchiveError::Failed(RequestError::new(&message(&error))))?;
+        Some(info.review.unwrap_or_else(|| {
+            let summary = info.label.as_ref().map_or("", |l| l.summary.as_str());
+            let mut end = summary.len().min(SUMMARY_BYTES);
+            while !summary.is_char_boundary(end) {
+                end -= 1;
+            }
+            ev_client::ArchiveReview {
+                summary: summary[..end].to_owned(),
+                ..ev_client::ArchiveReview::default()
+            }
+        }))
+    } else {
+        None
+    };
+    let close = ev_client::Close {
+        keep_workspace: false,
+        force: step.force,
+        review,
+    };
+    let closed = transport.close(&session.id, &close).await;
+    inner.wake_listings();
+    closed.map_err(|error| archive_error(&error))
+}
+
+/// Permanently deletes an archived session.
+pub(super) async fn delete_session(
+    inner: Arc<Inner>,
+    session: SessionKey,
+) -> Result<(), crate::archive_ops::DeleteError> {
+    use crate::archive_ops::{DeleteError, delete_error};
+    let transport = transport_of(&inner, &session.machine)
+        .await
+        .map_err(DeleteError::Failed)?;
+    let deleted = transport.delete_session(&session.id).await;
+    inner.wake_listings();
+    deleted.map_err(|error| delete_error(&error))
+}
+
 /// Where the server of `session`'s machine keeps its journal.
 pub(super) async fn journal_path(
     inner: Arc<Inner>,

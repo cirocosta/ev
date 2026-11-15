@@ -18,6 +18,7 @@ use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::archive_ops::{ArchiveError, ArchiveStep, DeleteError};
 use crate::directory::{DirectoryUpdate, SessionKey};
 use crate::request::{
     Command, Image, MemoryAnswer, MemoryRequest, Refreshed, RequestError, UploadError,
@@ -346,6 +347,34 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<Vec<ev_protocol::FileChange>, RequestError>> {
         let _ = session;
         Box::pin(async { Err(RequestError::new("this source computes no changes")) })
+    }
+
+    /// Archives `session`: closes it and, when `step.owner`, stores its
+    /// summary. Sent once; see [`ArchiveError`]. A source that archives
+    /// nothing keeps this default, which refuses.
+    fn archive(
+        &self,
+        session: SessionKey,
+        step: ArchiveStep,
+    ) -> BoxFuture<'static, Result<(), ArchiveError>> {
+        let _ = (session, step);
+        Box::pin(async {
+            Err(ArchiveError::Failed(RequestError::new(
+                "this source archives nothing",
+            )))
+        })
+    }
+
+    /// Permanently deletes the archived `session`. Sent once; see
+    /// [`DeleteError`]. A source that deletes nothing keeps this default,
+    /// which refuses.
+    fn delete_session(&self, session: SessionKey) -> BoxFuture<'static, Result<(), DeleteError>> {
+        let _ = session;
+        Box::pin(async {
+            Err(DeleteError::Failed(RequestError::new(
+                "this source deletes nothing",
+            )))
+        })
     }
 
     /// Streams directory changes: full listings and/or deltas, until

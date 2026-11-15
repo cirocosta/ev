@@ -2,6 +2,7 @@
 //! model, the session directory, and published snapshots. Nothing here
 //! draws. See docs/ev-desk/README.md.
 
+mod archive_ops;
 pub mod archives;
 pub mod changes;
 pub mod directory;
@@ -31,6 +32,10 @@ pub mod trace;
 pub mod tree;
 
 pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
+pub use archive_ops::{
+    ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport,
+    PlanRefusal, Selection,
+};
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra,

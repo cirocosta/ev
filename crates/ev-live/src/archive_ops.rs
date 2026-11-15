@@ -1,0 +1,490 @@
+//! Archiving a session and deleting archived ones, off the UI thread.
+//!
+//! Neither is a [`Command`](crate::Command): a command belongs to an open
+//! session's queue, and these act on sessions that are not open, on a
+//! whole tree of them. They answer through callbacks that the window ties
+//! to the state that asked.
+//!
+//! Archiving ([`Hub::archive_session`](crate::Hub::archive_session)) is
+//! planned from the directory: the session and the subagents under it
+//! that are not archived yet, leaves first, sent one after another. The
+//! first step that fails stops the rest, so an owner is never archived
+//! while a descendant's cleanup is unconfirmed. It starts at once, with
+//! no confirmation: that is the old viewer's rule, which the window keeps.
+//!
+//! Deleting is planned and run apart, so the window can ask first.
+//! [`Hub::plan_delete`](crate::Hub::plan_delete) says what a selection
+//! would remove, or why a session stays;
+//! [`Hub::delete_sessions`](crate::Hub::delete_sessions) checks the plan
+//! against the directory again, then deletes leaves first and keeps a
+//! parent whose child could not be deleted.
+//!
+//! An error that can only arise after the server acted (the connection
+//! lost after the request left, an answer that is no answer, a proxy's
+//! status) is `Uncertain`, never a failure: the session may be archived,
+//! or gone, and the caller must say so.
+
+use std::sync::Arc;
+
+use ev_client::Error;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::archives::ArchiveSnap;
+use crate::directory::{DirectorySnap, MachineStatus, SessionKey, SessionStatus, Summary};
+use crate::request::RequestError;
+
+/// What one step of an archive asks of a session's server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveStep {
+    /// Take control of the session first: the user confirmed it.
+    pub claim: bool,
+    /// Discard the managed workspace with its uncommitted files and
+    /// unpushed commits: the user confirmed it for this session.
+    pub force: bool,
+    /// The step's session is the one the user archived: it keeps the
+    /// approved summary, which is the session's own while it has none.
+    pub owner: bool,
+}
+
+/// Why a step of an archive did not finish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveError {
+    /// Another client controls the session. Nothing was claimed.
+    NotController,
+    /// The workspace holds uncommitted files or unpushed commits, so it
+    /// was kept; the session is closed.
+    WorkspaceDirty(Arc<str>),
+    /// The archive may or may not have happened: the connection was
+    /// lost, the answer could not be read, or a proxy answered in the
+    /// server's place. It was not sent again.
+    Uncertain(Arc<str>),
+    /// The server refused with this code and these words.
+    Refused { code: Arc<str>, message: Arc<str> },
+    /// The request failed before it was sent.
+    Failed(RequestError),
+}
+
+impl std::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotController => f.write_str(
+                "Another client has control. Click the archive button again to take control and archive.",
+            ),
+            Self::WorkspaceDirty(_) => f.write_str(
+                "Workspace kept: uncommitted files or unpushed commits prevent cleanup.",
+            ),
+            Self::Uncertain(message) | Self::Refused { message, .. } => f.write_str(message),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+fn words(error: &Error) -> Arc<str> {
+    match error {
+        Error::Refused { text, .. } if !text.is_empty() => text.as_str().into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// The typed reason a close failed.
+pub(crate) fn archive_error(error: &Error) -> ArchiveError {
+    let message = words(error);
+    match (error, error.code()) {
+        (_, Some("not_controller")) => ArchiveError::NotController,
+        (_, Some("workspace_dirty")) => ArchiveError::WorkspaceDirty(message),
+        // everything that can fail after the request left may hide an
+        // archive that happened: a refusal without a code is a proxy's
+        (Error::Io(_) | Error::Decode(_), _) => ArchiveError::Uncertain(
+            format!("{message}; the archive may have completed")
+                .as_str()
+                .into(),
+        ),
+        (Error::Refused { code, .. }, _) if code.is_empty() => ArchiveError::Uncertain(
+            format!("{message}; the archive may have completed")
+                .as_str()
+                .into(),
+        ),
+        (Error::Refused { code, .. }, _) => ArchiveError::Refused {
+            code: code.as_str().into(),
+            message,
+        },
+        _ => ArchiveError::Failed(RequestError::Failed(message)),
+    }
+}
+
+/// The typed reason a claim failed: nothing was archived yet.
+pub(crate) fn claim_error(error: &Error) -> ArchiveError {
+    match error.code() {
+        Some("not_controller") => ArchiveError::NotController,
+        _ => ArchiveError::Failed(RequestError::Failed(words(error))),
+    }
+}
+
+/// How an archive of one session went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchiveReport {
+    /// The sessions archived, leaves first.
+    pub archived: Vec<SessionKey>,
+    /// The step that stopped the rest, with why.
+    pub stopped: Option<(SessionKey, ArchiveError)>,
+    /// How many of the sessions are subagents of the first.
+    pub subagents: usize,
+}
+
+/// What the user asked to archive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArchiveMode {
+    /// Take control of sessions another client controls.
+    pub claim: bool,
+    /// The session whose workspace is discarded with its changes.
+    pub discard: Option<SessionKey>,
+}
+
+/// The children of each session, by key, for a walk of subagent trees.
+fn children_of(dir: &DirectorySnap) -> FxHashMap<SessionKey, Vec<Arc<Summary>>> {
+    let mut children: FxHashMap<SessionKey, Vec<Arc<Summary>>> = FxHashMap::default();
+    for summary in &dir.rows {
+        if let Some(parent) = &summary.parent {
+            children
+                .entry(parent.clone())
+                .or_default()
+                .push(Arc::clone(summary));
+        }
+    }
+    children
+}
+
+/// The sessions an archive of `key` closes, leaves first and `key` last:
+/// the subagents that are not archived, on any machine. An archived
+/// session is retried alone, since its cleanup must leave active
+/// dependents and their control alone.
+pub(crate) fn archive_tree(dir: &DirectorySnap, key: &SessionKey) -> Option<Vec<SessionKey>> {
+    let root = dir.session(key)?;
+    if root.status == SessionStatus::Closed {
+        return Some(vec![key.clone()]);
+    }
+    let children = children_of(dir);
+    let mut order = vec![Arc::clone(root)];
+    let mut seen: FxHashSet<SessionKey> = FxHashSet::default();
+    seen.insert(key.clone());
+    let mut at = 0;
+    while at < order.len() {
+        let parent = Arc::clone(&order[at]);
+        for child in children.get(&parent.key).into_iter().flatten() {
+            if child.status != SessionStatus::Closed && seen.insert(child.key.clone()) {
+                order.push(Arc::clone(child));
+            }
+        }
+        at += 1;
+    }
+    Some(order.into_iter().rev().map(|s| s.key.clone()).collect())
+}
+
+/// Why a deletion cannot be planned at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanRefusal {
+    /// A machine does not answer: it could hide a subagent.
+    PeerOffline,
+    /// The selection holds nothing the directory still lists.
+    NothingListed,
+}
+
+impl std::fmt::Display for PlanRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PeerOffline => "Refresh all machines before deleting; a peer is offline",
+            Self::NothingListed => "Session is no longer listed",
+        })
+    }
+}
+
+/// Which records a deletion is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Selection {
+    /// These sessions.
+    Keys(Vec<SessionKey>),
+    /// Every record the library shows, except these.
+    Shown { except: Vec<SessionKey> },
+}
+
+/// What a deletion would remove, and what it leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletePlan {
+    /// The sessions to delete, leaves first.
+    pub targets: Arc<[SessionKey]>,
+    /// How many of them are subagents of another target.
+    pub subagents: usize,
+    /// The selected trees that cannot be deleted safely, each as
+    /// `title: reason`.
+    pub skipped: Vec<Arc<str>>,
+}
+
+/// How a deletion went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleteReport {
+    pub removed: Vec<SessionKey>,
+    /// The sessions the server did not delete, with why.
+    pub failed: Vec<(SessionKey, DeleteError)>,
+    /// How many targets were kept because a child of theirs was.
+    pub kept: usize,
+    /// The reason nothing was deleted, when the plan no longer holds.
+    pub refused: Option<Arc<str>>,
+}
+
+/// Why a session was not deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeleteError {
+    /// The deletion may or may not have happened, as for an archive.
+    Uncertain(Arc<str>),
+    Refused {
+        code: Arc<str>,
+        message: Arc<str>,
+    },
+    Failed(RequestError),
+}
+
+impl std::fmt::Display for DeleteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uncertain(message) | Self::Refused { message, .. } => f.write_str(message),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+/// The typed reason a delete failed.
+pub(crate) fn delete_error(error: &Error) -> DeleteError {
+    let message = words(error);
+    match error {
+        Error::Io(_) | Error::Decode(_) => DeleteError::Uncertain(
+            format!("{message}; the session may have been deleted")
+                .as_str()
+                .into(),
+        ),
+        Error::Refused { code, .. } if code.is_empty() => DeleteError::Uncertain(
+            format!("{message}; the session may have been deleted")
+                .as_str()
+                .into(),
+        ),
+        Error::Refused { code, .. } => DeleteError::Refused {
+            code: code.as_str().into(),
+            message,
+        },
+        Error::Invalid(_) => DeleteError::Failed(RequestError::Failed(message)),
+    }
+}
+
+const DAMAGED: &str = "Its journal is damaged; repair or remove the file on the server";
+const ACTIVE_CHILD: &str = "Active subagent history cannot be deleted; archive it separately first";
+const LIVE_PARENT: &str = "Archive the parent session before deleting its subagent";
+const CYCLE: &str = "Subagent cycle; deletion refused";
+
+fn peers_offline(dir: &DirectorySnap) -> bool {
+    dir.machines
+        .iter()
+        .any(|m| matches!(m.status, MachineStatus::Lost(_)))
+}
+
+fn damaged(summary: &Summary) -> bool {
+    summary
+        .extra
+        .as_ref()
+        .and_then(|e| e.archive.as_ref())
+        .is_some_and(|a| a.damaged.is_some())
+}
+
+/// Walks the tree under `key` leaves first into `out`; a cycle, a
+/// damaged journal and an active session refuse the whole tree.
+fn visit(
+    key: &SessionKey,
+    dir: &DirectorySnap,
+    children: &FxHashMap<SessionKey, Vec<Arc<Summary>>>,
+    active: &mut FxHashSet<SessionKey>,
+    done: &mut FxHashSet<SessionKey>,
+    out: &mut Vec<Arc<Summary>>,
+) -> Result<(), &'static str> {
+    if done.contains(key) {
+        return Ok(());
+    }
+    if !active.insert(key.clone()) {
+        return Err(CYCLE);
+    }
+    let summary = dir.session(key).ok_or("Session is no longer listed")?;
+    if damaged(summary) {
+        return Err(DAMAGED);
+    }
+    if summary.status != SessionStatus::Closed {
+        return Err(ACTIVE_CHILD);
+    }
+    for child in children.get(key).into_iter().flatten() {
+        visit(&child.key, dir, children, active, done, out)?;
+    }
+    active.remove(key);
+    done.insert(key.clone());
+    out.push(Arc::clone(summary));
+    Ok(())
+}
+
+/// Whether a listed session that is not archived started `summary`.
+fn live_parent(dir: &DirectorySnap, summary: &Summary) -> bool {
+    summary
+        .parent
+        .as_ref()
+        .and_then(|parent| dir.session(parent))
+        .is_some_and(|parent| parent.status != SessionStatus::Closed)
+}
+
+/// What deleting `selection` would remove. Each selected tree is staged
+/// apart, so a refusal never leaks part of it into the plan.
+pub(crate) fn plan_delete(
+    dir: &DirectorySnap,
+    shown: &ArchiveSnap,
+    selection: &Selection,
+) -> Result<DeletePlan, PlanRefusal> {
+    if peers_offline(dir) {
+        return Err(PlanRefusal::PeerOffline);
+    }
+    let roots: Vec<SessionKey> = match selection {
+        Selection::Keys(keys) => keys.clone(),
+        Selection::Shown { except } => {
+            let except: FxHashSet<&SessionKey> = except.iter().collect();
+            shown
+                .rows
+                .iter()
+                .map(|r| &r.summary.key)
+                .filter(|key| !except.contains(key))
+                .cloned()
+                .collect()
+        }
+    };
+    let children = children_of(dir);
+    let mut targets: Vec<Arc<Summary>> = Vec::new();
+    let mut taken: FxHashSet<SessionKey> = FxHashSet::default();
+    let mut skipped: Vec<Arc<str>> = Vec::new();
+    for key in &roots {
+        let mut tree = Vec::new();
+        let result = visit(
+            key,
+            dir,
+            &children,
+            &mut FxHashSet::default(),
+            &mut FxHashSet::default(),
+            &mut tree,
+        )
+        .and_then(|()| {
+            if tree.iter().any(|t| live_parent(dir, t)) {
+                Err(LIVE_PARENT)
+            } else {
+                Ok(())
+            }
+        });
+        match result {
+            Ok(()) => {
+                for target in tree {
+                    if taken.insert(target.key.clone()) {
+                        targets.push(target);
+                    }
+                }
+            }
+            Err(reason) => {
+                // a reader knows sessions by title, not by id
+                let name = dir
+                    .session(key)
+                    .map(|s| s.title.trim())
+                    .filter(|title| !title.is_empty())
+                    .map_or_else(|| short(&key.id), str::to_owned);
+                skipped.push(format!("{name}: {reason}").as_str().into());
+            }
+        }
+    }
+    if targets.is_empty() && skipped.is_empty() {
+        return Err(PlanRefusal::NothingListed);
+    }
+    let subagents = targets
+        .iter()
+        .filter(|t| t.parent.as_ref().is_some_and(|p| taken.contains(p)))
+        .count();
+    Ok(DeletePlan {
+        targets: targets.into_iter().map(|t| t.key.clone()).collect(),
+        subagents,
+        skipped,
+    })
+}
+
+/// The first eight characters of an id.
+fn short(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// Whether the directory still says what the plan assumed: nothing is
+/// resumed, no subagent appeared under a target, no live parent holds
+/// one.
+pub(crate) fn recheck(dir: &DirectorySnap, plan: &DeletePlan) -> Result<(), Arc<str>> {
+    if peers_offline(dir) {
+        return Err(PlanRefusal::PeerOffline.to_string().as_str().into());
+    }
+    let planned: FxHashSet<&SessionKey> = plan.targets.iter().collect();
+    // what happened to the targets first: a parent that was resumed is
+    // the reason its archived children now have a live parent
+    for key in plan.targets.iter() {
+        let Some(summary) = dir.session(key) else {
+            return Err("Session tree changed; refresh and confirm again".into());
+        };
+        if summary.status != SessionStatus::Closed {
+            return Err("An archived session was resumed; refresh and confirm again".into());
+        }
+    }
+    for key in plan.targets.iter() {
+        if dir.session(key).is_some_and(|s| live_parent(dir, s)) {
+            return Err(LIVE_PARENT.into());
+        }
+    }
+    for summary in &dir.rows {
+        let child_of_target = summary.parent.as_ref().is_some_and(|p| planned.contains(p));
+        if child_of_target && !planned.contains(&summary.key) {
+            return Err(
+                "A new subagent appeared; no sessions deleted. Refresh and confirm again".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(code: &str, text: &str) -> Error {
+        Error::Refused {
+            status: 409,
+            code: code.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn an_error_that_can_only_arise_after_the_server_acted_is_uncertain() {
+        let lost = Error::Io(std::io::Error::other("connection reset"));
+        let garbled = Error::Decode("not json".into());
+        let proxy = refused("", "bad gateway");
+        for error in [&lost, &garbled, &proxy] {
+            assert!(matches!(archive_error(error), ArchiveError::Uncertain(_)));
+            assert!(matches!(delete_error(error), DeleteError::Uncertain(_)));
+        }
+        // a refusal with the server's own code proves it did nothing
+        assert_eq!(
+            archive_error(&refused("not_controller", "x")),
+            ArchiveError::NotController
+        );
+        assert!(matches!(
+            archive_error(&refused("workspace_dirty", "x")),
+            ArchiveError::WorkspaceDirty(_)
+        ));
+        assert!(matches!(
+            delete_error(&refused("not_archived", "x")),
+            DeleteError::Refused { .. }
+        ));
+        // a claim that fails archived nothing
+        assert!(matches!(claim_error(&lost), ArchiveError::Failed(_)));
+    }
+}
