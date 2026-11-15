@@ -676,6 +676,15 @@ fn open_300k(run: &mut Run) {
                 break;
             }
         }
+        // a hang must not pass for a number
+        assert!(
+            bench
+                .desk()
+                .feed()
+                .is_some_and(|f| matches!(f.snapshot().status, Status::Live) && !f.catching()),
+            "the session did not open within 30 s"
+        );
+        assert!(first.is_some(), "no frame showed rows");
         run.note(
             "first_frame_ms",
             first.map_or(-1.0, |d| d.as_secs_f64() * 1e3),
@@ -753,9 +762,14 @@ fn tab_catch_up(run: &mut Run) {
                     .desk()
                     .feed()
                     .is_some_and(|f| !f.stale() && !f.catching());
-                if (done && quiet(bench.desk())) || started.elapsed() > Duration::from_secs(30) {
+                if done && quiet(bench.desk()) {
                     break;
                 }
+                // a hang must not pass for a number
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "tab {tab} did not catch up within 30 s"
+                );
                 std::thread::sleep(Duration::from_millis(1));
                 bench.nudge();
             }

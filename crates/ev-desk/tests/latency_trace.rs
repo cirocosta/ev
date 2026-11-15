@@ -2,7 +2,7 @@
 //! they cover, and print where the time goes (`--nocapture`):
 //!
 //! - a streamed change, from the source's batch to the frame that painted
-//!   it, over the synthetic stream;
+//!   it, over a fixture session whose turns the test appends;
 //! - an open request, from the instance socket to the tab's first rows,
 //!   over the showcase's sources.
 //!
@@ -20,7 +20,7 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use common::{Rig, calm};
+use common::{Rig, calm, journal, more_turns};
 use ev_desk::instance::{Identity, Instance, Request, Role};
 use ev_desk::showcase;
 use ev_live::trace;
@@ -33,17 +33,18 @@ fn a_streamed_change_is_marked_at_every_hop() {
     let _one = ONE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let params = ev_live::Params {
-        events_per_sec: 400.0,
-        ..calm()
-    };
-    let mut rig = Rig::new(params, 1);
-    rig.ready();
+    // a fixture session whose events the test appends one turn at a time:
+    // nothing streams on a clock
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("hello", "hi there")]));
     let session = trace::session(&rig.desk().feed().expect("a tab").key().id);
     trace::start();
-    rig.settle("300 changes went the whole way", |_| {
-        trace::deltas(&trace::marks(), session).len() >= 300
-    });
+    for turn in 1..=60 {
+        let text = format!("answer {turn}");
+        bus.append(&more_turns(turn, &[("question", text.as_str())]));
+        rig.settle("the turn went the whole way", |_| {
+            trace::deltas(&trace::marks(), session).len() >= 5 * turn
+        });
+    }
     let rows = trace::deltas(&trace::take(), session);
     println!(
         "a streamed change ({} changes):\n{}",
