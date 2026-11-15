@@ -118,6 +118,14 @@ impl Drop for NotificationsWatch {
     }
 }
 
+/// What each machine's server last answered with for the catalog of
+/// projects, and the machines asked and not yet answered.
+#[derive(Default)]
+struct Catalogs {
+    answered: Vec<(Arc<str>, Vec<ev_protocol::WorkProject>)>,
+    asking: Vec<Arc<str>>,
+}
+
 /// A reader of a session's call index
 /// ([`SessionSummary::calls_of`](crate::summary::SessionSummary::calls_of)):
 /// while one lives, the session's follow keeps the index; dropping it
@@ -246,6 +254,9 @@ struct Inner {
     requests: Slot<Requests>,
     /// The unread notifications of the machines being followed.
     notifications: Slot<crate::notifications::Notifications>,
+    /// The project catalogs the machines answered, and the merged snapshot.
+    projects: Slot<crate::projects::Projects>,
+    catalogs: Mutex<Catalogs>,
     /// Where the follows of notifications send what their servers
     /// stream: the task that folds it starts with the first follow.
     notice_messages: std::sync::OnceLock<UnboundedSender<crate::notifications::Msg>>,
@@ -307,6 +318,8 @@ impl Hub {
             directory_control: control_tx,
             requests: Slot::new(Arc::new(Requests::default()), &wakes),
             notifications: Slot::new(Arc::default(), &wakes),
+            projects: Slot::new(Arc::default(), &wakes),
+            catalogs: Mutex::new(Catalogs::default()),
             notice_messages: std::sync::OnceLock::new(),
             notes,
             next_request: AtomicU64::new(0),
@@ -753,6 +766,43 @@ impl Hub {
     /// follows: see [`Notifications`](crate::notifications::Notifications).
     pub fn notifications(&self) -> Slot<crate::notifications::Notifications> {
         self.inner.notifications.clone()
+    }
+
+    /// The live projects of the machines that answered
+    /// [`Hub::refresh_projects`]: see [`Projects`](crate::projects::Projects).
+    pub fn projects(&self) -> Slot<crate::projects::Projects> {
+        self.inner.projects.clone()
+    }
+
+    /// Asks `machine`'s server for its catalog of projects and publishes
+    /// the merged result in [`Hub::projects`]. It returns at once. A
+    /// machine already being asked is not asked again, and a failure
+    /// keeps the catalog the machine last answered with. Not a command:
+    /// it belongs to no session, so it is not [`Hub::request`].
+    pub fn refresh_projects(&self, machine: &str) {
+        let machine: Arc<str> = machine.into();
+        {
+            let mut catalogs = self.inner.catalogs.lock();
+            if catalogs.asking.contains(&machine) {
+                return;
+            }
+            catalogs.asking.push(Arc::clone(&machine));
+        }
+        let inner = Arc::clone(&self.inner);
+        self.inner.handle.spawn(async move {
+            let answer = inner.source.work_projects(Arc::clone(&machine)).await;
+            let mut catalogs = inner.catalogs.lock();
+            catalogs.asking.retain(|m| *m != machine);
+            if let Ok(projects) = answer {
+                match catalogs.answered.iter_mut().find(|(m, _)| *m == machine) {
+                    Some(known) => known.1 = projects,
+                    None => catalogs.answered.push((machine, projects)),
+                }
+                let merged = crate::projects::Projects::merge(&catalogs.answered);
+                drop(catalogs);
+                inner.projects.publish(Arc::new(merged));
+            }
+        });
     }
 
     /// Follows the notifications `machine`'s server raises and keeps

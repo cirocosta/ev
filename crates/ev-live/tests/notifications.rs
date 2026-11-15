@@ -198,3 +198,47 @@ fn a_hub_nobody_asks_runs_no_task_for_notifications() {
     assert_eq!(hub.tasks(), base);
     hub.shutdown();
 }
+
+#[test]
+fn the_project_catalog_is_published_merged_and_a_failure_keeps_the_last_answer() {
+    let (server, hub, woken) = rig();
+    server.set_route(
+        "GET",
+        "/v1/projects",
+        200,
+        json!([{"id": "p2", "name": "Billing"}, {"id": "p1", "name": "Atlas"},
+               {"id": "p3", "name": "Gone", "archived": true}]),
+    );
+    let slot = hub.projects();
+    slot.watch(true);
+    assert!(
+        slot.load().is_empty(),
+        "nothing is asked until a reader asks"
+    );
+    hub.refresh_projects("local");
+    while slot.load().is_empty() {
+        woken
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a publish");
+        hub.wakes().take();
+    }
+    let names: Vec<_> = slot
+        .load()
+        .list()
+        .iter()
+        .map(|p| p.name.to_string())
+        .collect();
+    assert_eq!(names, ["Atlas", "Billing"]);
+    assert_eq!(slot.load().name_of("p2"), Some("Billing"));
+    let generation = slot.generation();
+    server.set_route("GET", "/v1/projects", 500, json!("down"));
+    hub.refresh_projects("local");
+    // a refusal is asked, answered and changes nothing
+    while server.seen_where("GET", "/v1/projects").len() < 2 {
+        std::thread::yield_now();
+    }
+    hub.refresh_projects("nowhere");
+    assert_eq!(slot.generation(), generation);
+    assert_eq!(slot.load().list().len(), 2);
+    hub.shutdown();
+}
