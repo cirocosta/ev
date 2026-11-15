@@ -8,6 +8,7 @@
 //! at the very top stays at the top, so a session that needs attention
 //! appears under their eyes instead of pushing them down.
 
+pub mod filter;
 mod model;
 mod paint;
 pub mod seen;
@@ -19,7 +20,7 @@ use ev_ui::surface::{Change, RowList, Surface};
 use ev_ui::{Context, Id, SurfaceView};
 
 pub use model::{Mark, SidebarList, SidebarRow, age, diff, row_id};
-pub use paint::{SidebarPrepare, dot_slot, mark_word, status_word};
+pub use paint::{PAD, PROJECT, STEP, SidebarPrepare, card_left, mark_word};
 pub use seen::SeenIndex;
 
 use crate::theme::{Styles, size};

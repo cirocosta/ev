@@ -160,6 +160,9 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
     setup.keys = Keys::new(keymap);
     setup.forced_dark = env.theme.map(|theme| theme == Theme::Dark);
     setup.trace = env.trace.is_some();
+    // hidden, for the paired captures: see `Setup::pane_open`
+    setup.pane_open =
+        std::env::var("EV_DESK_POSE").is_ok_and(|v| v.split(',').any(|p| p == "pane-open"));
     setup.owner = owner;
     setup.launch = launch;
     setup

@@ -23,15 +23,20 @@ use ev_live::{Command as Cmd, Config, DirectorySnap, Firehose, Hub, Requests, Se
 use ev_ui::surface::Anchor;
 use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
+use crate::chrome::side::{self, Choice, Filters};
 use crate::chrome::titlebar::TabAction;
+use crate::chrome::toolbar::Act;
 use crate::cli::Launch;
 use crate::feed::FeedTab;
+use crate::history::History;
+use crate::icons::{Icons, Mark};
 use crate::instance::Owner;
 use crate::keys::{Action, Keys};
 use crate::meter::{Meter, Script, Sink};
 use crate::ops::Pending;
 use crate::persist::{Persist, Restored};
 use crate::record::Compact;
+use crate::sidebar::filter::{Spec, Worker};
 use crate::sidebar::{Sidebar, row_id};
 use crate::tabs::Tabs;
 use crate::theme::{Palettes, Styles, make_theme, size};
@@ -83,6 +88,10 @@ pub struct Setup {
     pub launch: Launch,
     /// Sessions to open at start, besides the restored tabs.
     pub open: Vec<SessionKey>,
+    /// Hidden pose for the paired captures (`EV_DESK_POSE=pane-open`): the
+    /// right panel is open over the session in a window too narrow to dock
+    /// it.
+    pub pane_open: bool,
 }
 
 impl Setup {
@@ -101,6 +110,7 @@ impl Setup {
             firehose: None,
             launch: Launch::Activate,
             open: Vec::new(),
+            pane_open: false,
         }
     }
 }
@@ -155,6 +165,44 @@ pub struct Desk {
     pub(crate) sidebar: Sidebar,
     pub(crate) sidebar_open: bool,
     pub(crate) sidebar_width: f32,
+    /// Whether the right panel shows beside a session, and how wide it is.
+    pub(crate) inspector_open: bool,
+    pub(crate) inspector_width: f32,
+    /// The window's width, as of the last frame.
+    pub(crate) window_w: f32,
+    /// The reader looks at the panel over the session, in a window too
+    /// narrow to dock it. Not saved.
+    pub(crate) inspector_overlay: bool,
+    /// The right panel's tab.
+    pub(crate) inspector_tab: crate::chrome::inspector::Tab,
+    /// A drag of the panel's edge: the width it started with and the
+    /// width the pointer has now.
+    pub(crate) inspector_drag: Option<(f32, f32)>,
+    /// The same for the sidebar's edge.
+    pub(crate) sidebar_drag: Option<(f32, f32)>,
+    /// The search, machine and project filters of the sidebar.
+    pub(crate) filters: Filters,
+    /// The filters changed: the next frame asks for the rows again.
+    pub(crate) filter_dirty: bool,
+    /// The filters the sidebar's rows were asked for with.
+    pub(crate) filter_spec: Spec,
+    /// The worker that filters the directory snapshot.
+    pub(crate) filter_worker: Worker,
+    /// The generation of the directory snapshot last taken from the slot.
+    pub(crate) dir_taken: u64,
+    /// The machines the filter menu lists, rebuilt with the directory.
+    pub(crate) side_machines: Vec<Choice>,
+    /// The projects the filter menu lists.
+    pub(crate) side_projects: Vec<Choice>,
+    /// The icons of the chrome, and what this frame draws of them.
+    pub(crate) icons: Icons,
+    pub(crate) marks: Vec<Mark>,
+    /// What the reader did in the toolbar this frame.
+    pub(crate) toolbar_acts: Vec<Act>,
+    /// The tabs visited, for Back and Forward.
+    pub(crate) history: History,
+    /// A tab was opened in this run: the window is past its first page.
+    pub(crate) ever_opened: bool,
     /// The viewer-wide Compact setting.
     pub(crate) compact: Compact,
     pub(crate) settings_open: bool,
@@ -250,6 +298,7 @@ impl Desk {
             firehose,
             launch,
             open,
+            pane_open,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -270,6 +319,25 @@ impl Desk {
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
             sidebar_width: restored.sidebar_width,
+            inspector_open: restored.inspector_open,
+            inspector_width: restored.inspector_width,
+            window_w: 0.0,
+            inspector_overlay: pane_open,
+            inspector_tab: crate::chrome::inspector::Tab::default(),
+            inspector_drag: None,
+            sidebar_drag: None,
+            filters: Filters::default(),
+            filter_dirty: false,
+            filter_spec: Spec::default(),
+            filter_worker: Worker::new(cx.waker.clone()),
+            dir_taken: 0,
+            side_machines: Vec::new(),
+            side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
+            icons: Icons::new(cx.atlas.clone()),
+            marks: Vec::with_capacity(32),
+            toolbar_acts: Vec::with_capacity(4),
+            history: History::default(),
+            ever_opened: false,
             compact: restored.compact,
             settings_open: false,
             styles,
@@ -416,6 +484,26 @@ impl Desk {
         self.sidebar_open
     }
 
+    /// Whether the right panel shows beside a session.
+    pub fn inspector_open(&self) -> bool {
+        self.inspector_open
+    }
+
+    /// The right panel's width.
+    pub fn inspector_width(&self) -> f32 {
+        self.inspector_width
+    }
+
+    /// The sidebar's filters.
+    pub fn sidebar_filter(&self) -> &Filters {
+        &self.filters
+    }
+
+    /// The title the toolbar shows for the active session.
+    pub fn header_title(&self) -> &str {
+        self.header.title()
+    }
+
     /// Whether the Settings page replaces the feed.
     pub fn settings_open(&self) -> bool {
         self.settings_open
@@ -499,14 +587,7 @@ impl Desk {
 
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
-        let generation = self.wiring.directory().generation();
-        // while the pointer is over the sidebar the order holds still: the
-        // frame after it leaves takes the newest directory
-        if generation != self.sidebar.seen() && !self.holds_order() {
-            let next = self.wiring.directory().load();
-            self.texts.update(&next);
-            self.sidebar.apply(next, generation, self.wiring.hub());
-        }
+        self.sync_directory();
         let generation = self.wiring.requests().generation();
         if generation != self.requests_seen {
             self.requests = self.wiring.requests().load();
@@ -545,17 +626,6 @@ impl Desk {
         self.keep_time(ui);
         self.remember(ui);
         self.remember_draft();
-    }
-
-    /// The width the tabs share.
-    pub(crate) fn tab_area(&self, ui: &Ui) -> f32 {
-        let side = if self.sidebar_open {
-            self.sidebar_width + size::GRIP
-        } else {
-            0.0
-        };
-        // the sidebar button, the padding and the gaps
-        (ui.input().size.w - side - 52.0).max(120.0)
     }
 
     /// The order of the sidebar's rows holds still: the pointer is over it
@@ -747,8 +817,7 @@ impl Desk {
 
     fn directory_wants_frame(&mut self) -> bool {
         let generation = self.wiring.directory().generation();
-        if generation == self.sidebar.seen() || generation == self.dir_checked || self.holds_order()
-        {
+        if generation == self.dir_taken || generation == self.dir_checked || self.holds_order() {
             return false;
         }
         self.dir_checked = generation;
@@ -778,8 +847,130 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// Takes the directory the sidebar shows: straight from the slot, or
+    /// through the filter worker while a filter is on. While the pointer is
+    /// over the sidebar the order holds still, except for what the reader
+    /// asked for with the filters.
+    fn sync_directory(&mut self) {
+        let asked = std::mem::take(&mut self.filter_dirty);
+        if asked {
+            self.filter_spec = self.filters.spec();
+            // the snapshot on screen is asked for again
+            self.dir_taken = u64::MAX;
+        }
+        let generation = self.wiring.directory().generation();
+        if generation != self.dir_taken && (asked || !self.holds_order()) {
+            let next = self.wiring.directory().load();
+            self.dir_taken = generation;
+            self.texts.update(&next);
+            self.side_machines = machine_choices(&next);
+            if self.filter_spec.is_empty() {
+                // an answer still on its way is for filters no longer on
+                self.filter_worker.invalidate();
+                self.sidebar.apply(next, generation, self.wiring.hub());
+            } else {
+                // `Hub::set_directory_filter` would replace this: the
+                // snapshots would arrive filtered
+                self.filter_worker.submit(next, self.filter_spec.clone());
+            }
+        }
+        if let Some(done) = self.filter_worker.take() {
+            if done.ticket == self.filter_worker.latest() {
+                let generation = done.filtered.generation;
+                self.sidebar
+                    .apply(done.filtered, generation, self.wiring.hub());
+            }
+            self.wiring.hub().retire(done.source);
+        }
+    }
+
+    /// What the reader did in the sidebar's header.
+    pub(crate) fn side_outcome(&mut self, out: side::Out) {
+        if out.changed {
+            self.filter_dirty = true;
+            self.sidebar_filtered();
+        }
+        if out.more == Some(side::More::Settings) {
+            self.settings_open = true;
+            self.tabs_changed();
+        }
+        if out.changed || out.more.is_some() || out.new {
+            self.again = true;
+        }
+    }
+
+    /// A filter changed: the list starts at its top.
+    fn sidebar_filtered(&mut self) {
+        self.again = true;
+    }
+
+    /// Applies what the reader did in the toolbar.
+    pub(crate) fn apply_toolbar_acts(&mut self) {
+        let acts = std::mem::take(&mut self.toolbar_acts);
+        for act in &acts {
+            match act {
+                Act::Back => self.go_back(),
+                Act::Forward => self.go_forward(),
+                // Home needs the new-session page, which is not built
+                Act::Home => {}
+                Act::ToggleSidebar => self.toggle_sidebar(),
+                Act::ToggleCompact => self.set_compact(!self.compact.on()),
+                Act::ToggleInspector => self.toggle_inspector(),
+            }
+        }
+        self.toolbar_acts = acts;
+        self.toolbar_acts.clear();
+    }
+
+    /// The name of the machine, when there is just one.
+    pub(crate) fn only_machine(&self) -> Option<Arc<str>> {
+        match &*self.sidebar.snapshot().machines {
+            [one] => Some(Arc::clone(&one.name)),
+            _ => None,
+        }
+    }
+
+    /// A press on the toolbar's own background moves the window, and a
+    /// double click on it zooms, as on a title bar. The toolbar's controls
+    /// take their presses before they get here.
+    fn press_on_bar(cx: &mut EventCx, p: &ev_host::Pointer) {
+        let primary = matches!(p.button, Some(ev_host::Button::Left) | None);
+        if p.kind != ev_host::PointerKind::Down || !primary || p.position.1 >= size::BAR {
+            return;
+        }
+        if let Some(window) = cx.native_window() {
+            if p.clicks >= 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_drag();
+            }
+        }
+    }
+}
+
+/// The machines the filter menu lists: by name, "offline" beside those
+/// out of reach.
+fn machine_choices(snap: &DirectorySnap) -> Vec<Choice> {
+    let mut machines: Vec<Choice> = snap
+        .machines
+        .iter()
+        .map(|m| {
+            let name = m.name.to_string();
+            let label = match m.status {
+                ev_live::MachineStatus::Lost(_) => format!("{name} \u{b7} offline"),
+                ev_live::MachineStatus::Connected => name.clone(),
+            };
+            (name, label)
+        })
+        .collect();
+    machines.sort_by(|a, b| a.0.cmp(&b.0));
+    machines
+}
+
 impl App for Desk {
     fn build(&mut self, ui: &mut Ui) {
+        self.window_w = ui.input().size.w;
         let sample = self.measuring.then(|| self.meter.sample(ui)).flatten();
         if let Some(mut script) = self.script.take() {
             script.frame(self, ui, sample.as_ref());
@@ -797,6 +988,7 @@ impl App for Desk {
         // clicks and keys of this frame's widgets are applied after the
         // tree is built, so the declaration did not change under them
         self.apply_tab_actions();
+        self.apply_toolbar_acts();
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -811,7 +1003,7 @@ impl App for Desk {
         if self.inbox.waiting() {
             return true;
         }
-        let mut frame = self.directory_wants_frame();
+        let mut frame = self.directory_wants_frame() || self.filter_worker.waiting();
         frame |= self.requests_want_frame();
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {
@@ -828,6 +1020,19 @@ impl App for Desk {
 
     fn start(&mut self, cx: &mut EventCx) {
         cx.host().set_menus(&self.keys.menus());
+        let forced = self.forced;
+        if let Some(window) = cx.native_window() {
+            window.set_traffic_lights(size::TRAFFIC_LIGHTS);
+            // a theme that is forced is the window's too: its buttons
+            // and the system's controls follow it
+            if let Some(dark) = forced {
+                window.set_appearance(if dark {
+                    ev_host::Appearance::Dark
+                } else {
+                    ev_host::Appearance::Light
+                });
+            }
+        }
     }
 
     fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {
@@ -864,11 +1069,24 @@ impl App for Desk {
                     }
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
+                    && self.filters.menu.is_some()
+                {
+                    self.filters.menu = None;
+                    cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.panel_mode() == crate::chrome::inspector::Mode::Overlay
+                {
+                    self.inspector_overlay = false;
+                    cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
                     && self.settings_open
                 {
                     self.settings_open = false;
                 }
             }
+            Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.shutdown(),
             _ => {}
         }

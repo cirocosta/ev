@@ -1,5 +1,5 @@
-//! The session's status line above the feed: the title, the machine and
-//! model, how the follow stands (connecting, replaying with a count,
+//! The text of a session's status: the title, the machine and model, how
+//! the follow stands (connecting, replaying with a count,
 //! live, lost with the reason, closed), and what waits for the reader (an
 //! approval or a question).
 //!
@@ -12,12 +12,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ev_live::{SessionKey, SessionSnap, Status};
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 use rustc_hash::FxHasher;
 
 use super::{snapshot_dot, thousands};
 use crate::feed::short;
-use crate::theme::size;
 
 /// The cached text of the status line.
 #[derive(Default)]
@@ -134,74 +132,6 @@ impl Header {
     /// What waits for the reader; empty when nothing does.
     pub fn pending(&self) -> &str {
         &self.pending
-    }
-
-    /// Declares the line; returns whether the Compact toggle was clicked.
-    /// `compact` is the viewer-wide setting, which the toggle shows as
-    /// selected while it is on.
-    pub fn show(&self, ui: &mut Ui, compact: bool) -> bool {
-        let t = ui.theme();
-        let (surface, heading, caption, raised, accent) =
-            (t.surface, t.heading, t.caption, t.raised, t.accent);
-        let mut toggled = false;
-        let style = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(size::HEADER))
-            .fill(surface)
-            .padding(Edges::xy(size::INSET, 0.0))
-            .gap(12.0)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("header"), &style, |ui| {
-            let dot = Style::row()
-                .size(Sizing::Fixed(8.0), Sizing::Fixed(8.0))
-                .fill(ev_draw::color::Paint::indexed(self.dot))
-                .radius(4.0);
-            ui.container(Id::new("dot"), &dot, |_| {});
-            // the title may be long: it shrinks and ends with an ellipsis
-            let title = Style::row()
-                .size(
-                    Sizing::grow_between(0.0, 520.0),
-                    Sizing::Fixed(size::HEADER),
-                )
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("title-box"), &title, |ui| {
-                ui.label_truncated(Id::new("title"), &self.title, &heading);
-            });
-            ui.label(Id::new("meta"), &self.meta, &caption, false);
-            ui.label(Id::new("state"), &self.state, &caption, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            if !self.pending.is_empty() {
-                let warn = ev_draw::text::TextStyle {
-                    paint: ev_draw::color::Paint::indexed(crate::theme::slots::WAITING),
-                    ..caption
-                };
-                ui.label(Id::new("pending"), &self.pending, &warn, false);
-            }
-            // one setting for every conversation: it folds the activity
-            // groups, never a turn or an answer
-            let mut pill = Style::row()
-                .size(Sizing::FIT, Sizing::Fixed(24.0))
-                .padding(Edges::xy(10.0, 0.0))
-                .radius(6.0)
-                .align(Align::Center, Align::Center);
-            let mut text = caption;
-            if compact {
-                pill = pill.fill(raised).border(1.0, accent);
-                text = ev_draw::text::TextStyle {
-                    paint: ev_draw::color::Paint::indexed(ev_ui::slot::TEXT),
-                    ..caption
-                };
-            }
-            let label = if compact {
-                "Compact, on"
-            } else {
-                "Compact, off"
-            };
-            let response = ui.clickable(Id::new("compact"), Role::Button, label, &pill, |ui, _| {
-                ui.label(Id::new("l"), "Compact", &text, false);
-            });
-            toggled = response.clicked();
-        });
-        toggled
     }
 }
 

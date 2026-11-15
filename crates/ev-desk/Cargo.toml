@@ -22,6 +22,8 @@ ev-gauge.workspace = true
 ev-host.workspace = true
 ev-live.workspace = true
 ev-protocol.workspace = true
+# the toolbar icons are Lucide SVGs, rasterized once per size.
+ev-raster = { path = "../ev-raster" }
 ev-ui.workspace = true
 png = "0.18"
 rustc-hash = "2.1"

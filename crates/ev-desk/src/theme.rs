@@ -42,6 +42,9 @@ pub mod slots {
     pub const MATCH: u8 = 29;
     /// The search match the reader is on.
     pub const MATCH_CURRENT: u8 = 30;
+    /// The text on the attention blue (the notification count): white in
+    /// both palettes.
+    pub const ON_ATTENTION: u8 = 31;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -58,15 +61,15 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (TEXT_DIM, 0x9d99_90ff),
             (ACCENT, 0xdca5_5cff),
             (BORDER, 0x2f2d_2aff),
-            (HOVER, 0xffff_ff12),
+            (HOVER, 0x3e3d_3a80),
             (PRESS, 0xffff_ff26),
             (FOCUS, 0x4c8d_ffff),
-            (slots::FAINT, 0x8a87_7fff),
+            (slots::FAINT, 0x6b68_62ff),
             (slots::BUBBLE, 0x2a29_27ff),
             (slots::CODE_BG, 0x2c2a_28ff),
             (slots::RUNNING, 0x86c7_9aff),
             (slots::WAITING, 0xdca5_5cff),
-            (slots::QUESTION, 0x6ea2_ffff),
+            (slots::QUESTION, 0x4c8d_ffff),
             (slots::FAILED, 0xee8f_86ff),
         ]
     } else {
@@ -78,10 +81,10 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
             (TEXT_DIM, 0x726f_68ff),
             (ACCENT, 0xb074_26ff),
             (BORDER, 0xe2df_d8ff),
-            (HOVER, 0x0000_0012),
+            (HOVER, 0xe1de_d780),
             (PRESS, 0x0000_0026),
             (FOCUS, 0x3567_adff),
-            (slots::FAINT, 0x8d8a_83ff),
+            (slots::FAINT, 0xa3a0_99ff),
             (slots::BUBBLE, 0xeceb_e6ff),
             (slots::CODE_BG, 0xece8_e2ff),
             (slots::RUNNING, 0x2d8a_4eff),
@@ -93,7 +96,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 8] {
+fn more(dark: bool) -> [(u8, u32); 9] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -104,6 +107,7 @@ fn more(dark: bool) -> [(u8, u32); 8] {
             (slots::REMOVED, 0xee8f_8629),
             (slots::MATCH, 0xdca5_5c59),
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
+            (slots::ON_ATTENTION, 0xffff_ffff),
         ]
     } else {
         [
@@ -115,6 +119,7 @@ fn more(dark: bool) -> [(u8, u32); 8] {
             (slots::REMOVED, 0xc04a_3e26),
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
+            (slots::ON_ATTENTION, 0xffff_ffff),
         ]
     }
 }
@@ -194,26 +199,73 @@ pub const MONO: f32 = 12.0;
 /// Monospace line height.
 pub const MONO_LINE: f32 = 17.0;
 
+/// The type scale of `ev-view-ui`'s `theme.rs`, which the old viewer
+/// draws with: [`TEXT`] and [`MONO`] above are its body and code sizes.
+/// The chrome's own sizes (14 for titles and crumbs, 13 for a session's
+/// title, 12 for controls, 11 for a row's detail) are in [`Styles`]; the
+/// reading column's are here so the feed and the composer read the same
+/// numbers.
+pub mod scale {
+    /// The old `SMALL`: meta text beside the transcript.
+    pub const SMALL: f32 = 13.0;
+    /// The old `ACTIVITY_TEXT`: activity labels below prose.
+    pub const ACTIVITY: f32 = 12.0;
+    /// The old `READING_MEASURE`: the conversation's and the composer's
+    /// column.
+    pub const READING_MEASURE: f32 = 720.0;
+    /// The old `READING_INSET`: breathing room beside that column.
+    pub const READING_INSET: f32 = 48.0;
+    /// A line of `size` points as the old viewer sets it: its default
+    /// line height is 1.618 of the size, rounded.
+    // gpui's phi, written as a literal on purpose: it is not the golden
+    // ratio constant to the digit the old viewer used
+    #[allow(clippy::approx_constant)]
+    pub fn line(size: f32) -> f32 {
+        (size * 1.618_034).round()
+    }
+}
+
 /// Chrome sizes, in logical pixels.
 pub mod size {
-    /// The tab bar's height.
-    pub const TABS: f32 = 38.0;
-    /// One tab's width.
-    pub const TAB: f32 = 172.0;
+    /// The old `BAR`: the toolbar along the top of the window, which also
+    /// holds the traffic lights.
+    pub const BAR: f32 = 46.0;
+    /// The old `TABS`: the tab strip below the toolbar.
+    pub const TABS: f32 = 28.0;
+    /// The old `CHROME`: what the traffic lights and the sidebar toggle
+    /// take at the toolbar's left end while the sidebar is hidden.
+    pub const CHROME: f32 = 96.0;
+    /// Where the close button's top-left corner sits (old `main.rs`).
+    pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 16.0);
+    /// One tab's width (old `tabs.rs`).
+    pub const TAB: f32 = 200.0;
     /// The status bar's height.
     pub const STATUS: f32 = 24.0;
-    /// The status line above the feed.
-    pub const HEADER: f32 = 34.0;
-    /// The sidebar header's height.
-    pub const SIDEBAR_HEADER: f32 = 58.0;
-    /// A sidebar row.
-    pub const ROW: f32 = 50.0;
     /// The grip on the sidebar's edge.
-    pub const GRIP: f32 = 5.0;
-    /// Space left and right of the feed's text.
-    pub const INSET: f32 = 28.0;
-    /// The widest column of feed text.
-    pub const MEASURE: f32 = 860.0;
+    pub const GRIP: f32 = 6.0;
+    /// The sidebar's padding beside its rows (old `SIDE_PAD`).
+    pub const SIDE_PAD: f32 = 12.0;
+    /// A session row's least height: 8 of padding and 2 lines of text
+    /// make 53 at the old type sizes.
+    pub const ROW: f32 = 53.0;
+    /// The least width the session column keeps before the right panel
+    /// gives way. The old window's column at its default size is about
+    /// 720 points and keeps all three columns down to 820 points, where
+    /// the feed has a few words to a line; below this the panel collapses
+    /// by itself and its toggle brings it back over the session.
+    pub const FEED_MIN: f32 = 520.0;
+    /// The room the bar's crumbs and title need before the project's crumb
+    /// shows: under it the title, the last thing to lose width, has the bar.
+    pub const CRUMB_ROOM: f32 = 300.0;
+    /// The sidebar's width when no record says otherwise: it also decides
+    /// where the navigation controls sit (old `layout.rs`).
+    pub const INLINE_NAVIGATION: f32 = 272.0;
+    /// Space left and right of the reading column: the old
+    /// `READING_INSET`, which the feed's column and the composer's both
+    /// measure from.
+    pub const INSET: f32 = 48.0;
+    /// The widest reading column: the old `READING_MEASURE`.
+    pub const MEASURE: f32 = 720.0;
 }
 
 /// The fonts the rows pick from. Inline spans mix them.
@@ -242,6 +294,26 @@ pub struct Styles {
     /// A sidebar row's title: lighter than [`Styles::title`], which a
     /// session with a new result takes.
     pub row_title: TextStyle,
+    /// The sidebar's title and the crumbs' current title: 14 points.
+    pub side_title: TextStyle,
+    /// A breadcrumb: 14 points, muted.
+    pub crumb: TextStyle,
+    /// The current title in the toolbar: 14 points, medium.
+    pub crumb_title: TextStyle,
+    /// A sidebar row's title when it has a new result: medium.
+    pub row_title_new: TextStyle,
+    /// A sidebar row's second line and its age: 11 points, faint.
+    pub row_meta: TextStyle,
+    /// Controls of the sidebar and the tab strip: 12 points.
+    pub control: TextStyle,
+    /// Muted controls: 12 points.
+    pub control_muted: TextStyle,
+    /// The "Home" button: 14 points, muted.
+    pub nav: TextStyle,
+    /// The change totals: 12 points, monospace.
+    pub mono_small: TextStyle,
+    /// The notification count: 9.5 points, semibold.
+    pub badge: TextStyle,
     /// Muted secondary text.
     pub small: TextStyle,
     /// Faint secondary text.
@@ -263,6 +335,7 @@ impl Styles {
     pub fn new(shaper: &dyn Shaper) -> Styles {
         let regular = shaper.font("system-ui", 400, false);
         let semibold = shaper.font("system-ui", 600, false);
+        let medium = shaper.font("system-ui", 500, false);
         let mono = shaper.font("ui-monospace", 400, false);
         let style = |font, size: f32, line: f32, slot: u8| TextStyle {
             font,
@@ -285,7 +358,17 @@ impl Styles {
             body: style(regular, TEXT, TEXT_LINE, slot::TEXT),
             bold: style(semibold, TEXT, TEXT_LINE, slot::TEXT),
             title: style(semibold, 13.0, 18.0, slot::TEXT),
-            row_title: style(regular, 13.0, 18.0, slot::TEXT),
+            row_title: style(regular, 13.0, scale::line(13.0), slot::TEXT),
+            row_title_new: style(medium, 13.0, scale::line(13.0), slot::TEXT),
+            side_title: style(semibold, 14.0, scale::line(14.0), slot::TEXT),
+            crumb: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
+            crumb_title: style(medium, 14.0, scale::line(14.0), slot::TEXT),
+            row_meta: style(regular, 11.0, scale::line(11.0), slots::FAINT),
+            control: style(regular, 12.0, scale::line(12.0), slot::TEXT),
+            control_muted: style(regular, 12.0, scale::line(12.0), slot::TEXT_DIM),
+            nav: style(regular, 14.0, scale::line(14.0), slot::TEXT_DIM),
+            mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
+            badge: style(semibold, 9.5, scale::line(9.5), slots::ON_ATTENTION),
             small: style(regular, SMALL, SMALL_LINE, slot::TEXT_DIM),
             faint: style(regular, SMALL, SMALL_LINE, slots::FAINT),
             mono: style(mono, MONO, MONO_LINE, slot::TEXT),

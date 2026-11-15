@@ -55,6 +55,10 @@ pub struct Restored {
     pub sidebar_width: f32,
     /// Whether the sidebar shows.
     pub sidebar_open: bool,
+    /// The right panel's width.
+    pub inspector_width: f32,
+    /// Whether the right panel shows.
+    pub inspector_open: bool,
     /// The open tabs, left to right.
     pub tabs: Vec<SessionKey>,
     /// The index of the active tab.
@@ -73,6 +77,8 @@ impl Restored {
         Self {
             sidebar_width: layout.sidebar,
             sidebar_open: layout.sidebar_open,
+            inspector_width: layout.inspector,
+            inspector_open: layout.inspector_open,
             tabs: Vec::new(),
             active: None,
             compact: layout.compact,
@@ -210,6 +216,16 @@ impl Persist {
         if (model.layout.sidebar - width).abs() > 0.5 || model.layout.sidebar_open != open {
             model.layout.sidebar = width;
             model.layout.sidebar_open = open;
+            self.touch(model);
+        }
+    }
+
+    /// Remembers the right panel's width and visibility.
+    pub fn inspector(&self, width: f32, open: bool) {
+        let mut model = lock(&self.shared.model);
+        if (model.layout.inspector - width).abs() > 0.5 || model.layout.inspector_open != open {
+            model.layout.inspector = width;
+            model.layout.inspector_open = open;
             self.touch(model);
         }
     }
@@ -511,6 +527,8 @@ fn restored(layout: &Layout, file: &WorkbenchFile) -> Restored {
     Restored {
         sidebar_width: layout.sidebar,
         sidebar_open: layout.sidebar_open,
+        inspector_width: layout.inspector,
+        inspector_open: layout.inspector_open,
         tabs,
         active,
         compact: layout.compact,
