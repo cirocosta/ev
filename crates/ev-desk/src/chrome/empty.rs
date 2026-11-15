@@ -154,12 +154,13 @@ pub fn ready(ui: &mut Ui, styles: &Styles, facts: &Facts, marks: &mut Vec<Mark>)
     let page = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
         .fill(background)
-        // the old card centers in the whole window, bar included
+        // the old card sits about 9 points under the center of the whole
+        // window, bar included (measured in the pair)
         .padding(Edges {
             left: 24.0,
             right: 24.0,
             top: 24.0,
-            bottom: 24.0 + size::BAR,
+            bottom: 24.0 + size::BAR - 18.0,
         })
         .align(Align::Center, Align::Center);
     ui.container(Id::new("ready"), &page, |ui| {
