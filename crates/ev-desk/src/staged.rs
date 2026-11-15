@@ -679,6 +679,33 @@ pub fn closed() -> (Staged, SessionKey) {
     )
 }
 
+/// A finished turn whose prompt was recorded twice (it changed during the
+/// turn), with a steered message.
+pub fn prompted() -> (Staged, SessionKey) {
+    let lines = vec![
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
+        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"prompt","prompt":{"turn":"t0","scope":"system",
+            "instructions":"You are ev, a coding agent.\nWork in the session's workspace.\nAsk before you run anything that changes state.",
+            "tools":[{"name":"shell","description":"Run a command","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}]}}),
+        json!({"seq":5,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
+        json!({"seq":6,"time":"2026-10-18T10:00:05Z","type":"message","message":{"role":"user","text":"Also look at the retry path."}}),
+        json!({"seq":7,"time":"2026-10-18T10:00:06Z","type":"prompt","prompt":{"turn":"t0","scope":"system",
+            "instructions":"You are ev, a coding agent.\nWork in the session's workspace.\nAsk before you run anything that changes state.\nThe reader asked to look at the retry path too.",
+            "tools":[{"name":"shell","description":"Run a command","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}]}}),
+        json!({"seq":8,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"The rollback path restores the previous image."}}),
+        json!({"seq":9,"time":"2026-10-18T10:00:09Z","type":"turn.end","turn_end":{"id":"t0","status":"done","usage":{"input_tokens":100,"output_tokens":10}}}),
+    ];
+    single(
+        (RUNNING_ID.to_owned(), lines_to_events(lines)),
+        "Check the rollback path",
+        SessionStatus::Idle,
+    )
+}
+
 /// A session that waits for the answers to two questions: options with
 /// descriptions, a recommended one, a hint, and a multiple choice.
 pub fn asking() -> (Staged, SessionKey) {

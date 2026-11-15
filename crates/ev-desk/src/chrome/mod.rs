@@ -13,6 +13,7 @@ pub mod message;
 pub mod metrics;
 pub mod pending;
 pub mod picker;
+pub mod prompt;
 pub mod search;
 pub mod side;
 pub mod statusbar;

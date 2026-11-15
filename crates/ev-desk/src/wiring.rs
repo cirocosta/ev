@@ -70,7 +70,7 @@ impl Wiring {
 }
 
 /// What waits for the UI thread besides slots.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Mail {
     /// A second launch asked for something.
     Request(Request),
@@ -80,6 +80,9 @@ pub enum Mail {
     /// The models and efforts a machine's server offers, for the pickers
     /// of the composers of its sessions.
     Models(String, Arc<ev_live::Models>),
+    /// The answer to a request for a turn's prompt: the session, the
+    /// turn's row, the prompt or why there is none.
+    Prompt(SessionKey, u64, Result<Arc<ev_live::TurnPrompt>, String>),
 }
 
 /// Mail for the UI thread, from any thread.

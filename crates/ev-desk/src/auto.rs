@@ -83,6 +83,8 @@ enum Staging {
     Closed,
     /// A session that waits for the answers to two questions.
     Asking,
+    /// A turn whose prompt changed while it ran.
+    Prompted,
 }
 
 impl World {
@@ -127,6 +129,7 @@ impl World {
                 Staging::Waiting => one(crate::staged::waiting(), idle),
                 Staging::Closed => one(crate::staged::closed(), idle),
                 Staging::Asking => one(crate::staged::asking(), idle),
+                Staging::Prompted => one(crate::staged::prompted(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -233,6 +236,11 @@ const CONTROLLED: World = World {
 /// A turn that runs, with inputs that wait.
 const WAITING: World = World {
     staged: Staging::Waiting,
+    ..MESSAGES
+};
+/// A turn whose prompt was recorded twice.
+const PROMPTED: World = World {
+    staged: Staging::Prompted,
     ..MESSAGES
 };
 /// A session that asks two questions.
@@ -430,6 +438,8 @@ enum Pose {
     Waiting,
     /// The model picker open, once the server's lists came.
     ModelMenu,
+    /// The right panel's Prompt page, once the prompt arrived.
+    PromptPage,
     /// The question panel on its second query, a pick made on the first.
     QuestionSecond,
     /// The question panel on its first query, an option picked.
@@ -454,7 +464,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 61] = [
+const SHOTS: [Shot; 63] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -561,6 +571,8 @@ const SHOTS: [Shot; 61] = [
         Pose::QuestionSecond,
     ),
     shot("61-question-card-feed-dark", ASKING, true, Pose::Plain),
+    shot("62-prompt-page-light", PROMPTED, false, Pose::PromptPage),
+    shot("63-prompt-page-dark", PROMPTED, true, Pose::PromptPage),
 ];
 
 #[derive(Default)]
@@ -683,6 +695,10 @@ impl Auto {
                 snap.question.is_some()
             }
             Some(Pose::Waiting) => !snap.pending.is_empty(),
+            Some(Pose::PromptPage) => snap
+                .rows
+                .iter()
+                .any(|r| matches!(&*r.body, RowBody::Turn(_))),
             Some(Pose::ModelMenu | Pose::EffortMenu) => feed.composer.models.is_some(),
             // the control frame reached the composer
             Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
@@ -875,6 +891,19 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting => {}
+            Pose::PromptPage => {
+                let turn = desk.feed().and_then(|f| {
+                    let key = f.key().clone();
+                    f.snapshot()
+                        .rows
+                        .iter()
+                        .find(|r| matches!(&*r.body, RowBody::Turn(_)))
+                        .map(|r| (key, r.id.0))
+                });
+                if let Some((key, id)) = turn {
+                    desk.open_prompt(&key, id);
+                }
+            }
             Pose::QuestionFirst | Pose::QuestionSecond => {
                 use crate::chrome::answer;
                 let first = Outcome {
