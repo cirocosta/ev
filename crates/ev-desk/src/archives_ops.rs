@@ -601,28 +601,7 @@ impl Desk {
             }
         }
         self.archives = page;
-        let kept = plan.targets.len() - report.removed.len();
-        let mut detail = format!("Deleted {}", plural(report.removed.len()));
-        if kept > 0 {
-            let _ = write!(detail, "; kept {}", plural(kept));
-        }
-        if !plan.skipped.is_empty() {
-            let _ = write!(
-                detail,
-                "; skipped {}.\n{}",
-                crate::archives::trees(plan.skipped.len()),
-                plan.skipped.join("\n")
-            );
-        }
-        if let Some(why) = &report.refused {
-            detail = why.to_string();
-        } else if let Some((key, error)) = report.failed.first() {
-            let _ = write!(detail, ". {} / {}: {error}", key.machine, key.id);
-        }
-        let failed = report.refused.is_some()
-            || !report.failed.is_empty()
-            || !plan.skipped.is_empty()
-            || kept > 0;
+        let (title, detail, failed) = deletion_words(&plan, report);
         let page = self.archives.as_mut().filter(|p| {
             p.deletion
                 .as_ref()
@@ -630,10 +609,10 @@ impl Desk {
         });
         if let Some(page) = page {
             page.checked.clear();
-            deletion_ends(page, "Session deletion", detail, failed);
+            deletion_ends(page, title, detail, failed);
         } else {
             // the page was put away meanwhile: the toast says it
-            self.notify(format!("Session deletion: {detail}"));
+            self.notify(format!("{title}: {detail}"));
         }
     }
 
@@ -685,7 +664,14 @@ impl Desk {
                 self.notify(error.to_string());
                 self.open_archives();
             }
-            ArchiveError::Uncertain(_) | ArchiveError::Refused { .. } | ArchiveError::Failed(_) => {
+            ArchiveError::Uncertain(_) => {
+                // the server may have acted: not "could not"
+                self.notify(format!(
+                    "Archiving {} may or may not have finished: {error}",
+                    crate::archives::short(&stopped.id)
+                ));
+            }
+            ArchiveError::Refused { .. } | ArchiveError::Failed(_) => {
                 self.notify(format!(
                     "Could not archive {}: {error}",
                     crate::archives::short(&stopped.id)
@@ -704,6 +690,62 @@ fn deletion_ends(page: &mut Library, title: &str, detail: String, failed: bool) 
         detail,
         failed,
     });
+}
+
+/// What a deletion's report says: the banner's title, its words and
+/// whether it is a failure. A delete whose answer was lost may have
+/// happened, so it is named apart from the ones known to be kept, and
+/// every failure is named, not only the first.
+fn deletion_words(plan: &DeletePlan, report: &DeleteReport) -> (&'static str, String, bool) {
+    if let Some(why) = &report.refused {
+        return ("Session deletion", why.to_string(), true);
+    }
+    let uncertain = report
+        .failed
+        .iter()
+        .filter(|(_, error)| matches!(error, ev_live::DeleteError::Uncertain(_)))
+        .count();
+    let kept = plan
+        .targets
+        .len()
+        .saturating_sub(report.removed.len() + uncertain);
+    let mut detail = format!("Deleted {}", plural(report.removed.len()));
+    if kept > 0 {
+        let _ = write!(detail, "; kept {}", plural(kept));
+    }
+    if uncertain > 0 {
+        let _ = write!(
+            detail,
+            "; {} may or may not have been deleted",
+            plural(uncertain)
+        );
+    }
+    if !plan.skipped.is_empty() {
+        let _ = write!(
+            detail,
+            "; skipped {}",
+            crate::archives::trees(plan.skipped.len())
+        );
+    }
+    if !report.failed.is_empty() || !plan.skipped.is_empty() {
+        detail.push('.');
+    }
+    for (key, error) in &report.failed {
+        let _ = write!(detail, "\n{} / {}: {error}", key.machine, key.id);
+    }
+    for skipped in &plan.skipped {
+        let _ = write!(detail, "\n{skipped}");
+    }
+    let title = if uncertain > 0 {
+        "Session deletion may be incomplete"
+    } else {
+        "Session deletion"
+    };
+    (
+        title,
+        detail,
+        kept > 0 || !report.failed.is_empty() || !plan.skipped.is_empty(),
+    )
 }
 
 fn plural(n: usize) -> String {

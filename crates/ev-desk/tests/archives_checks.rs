@@ -78,3 +78,56 @@ fn the_dialog_of_one_deletion_names_the_session_and_its_machine() {
         "the reader's last check names what goes"
     );
 }
+
+#[test]
+fn every_failure_is_named_and_an_uncertain_one_is_not_counted_as_kept() {
+    use ev_live::DeleteError;
+    let (mut rig, world) = three();
+    open_page(&mut rig, 3);
+    world.fail_delete(
+        "a",
+        DeleteError::Uncertain("reset; may have been deleted".into()),
+    );
+    world.fail_delete(
+        "b",
+        DeleteError::Uncertain("timeout; may have been deleted".into()),
+    );
+    rig.click_label("Select all");
+    rig.click_label("Delete");
+    rig.settle("the dialog", |desk| desk.archive_dialog() == Some("asking"));
+    rig.pump();
+    rig.click_label("Delete permanently");
+    rig.settle("the answer", |desk| desk.archive_banner().is_some());
+    let (_, detail) = rig.desk().archive_banner().expect("a banner");
+    assert!(detail.starts_with("Deleted 1 session"), "{detail}");
+    assert!(
+        detail.contains("2 sessions may or may not have been deleted"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("alpha / a") && detail.contains("alpha / b"),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains("kept"),
+        "nothing is known to be kept: {detail}"
+    );
+}
+
+#[test]
+fn an_archive_whose_answer_was_lost_is_not_told_as_failed() {
+    let (mut rig, world) = three();
+    rig.settle("the sidebar", |desk| !desk.sidebar().is_empty());
+    world.fail_archive(
+        "live",
+        ev_live::ArchiveError::Uncertain("reset; the archive may have completed".into()),
+    );
+    rig.desk()
+        .archive(&ev_live::SessionKey::new("alpha", "live"));
+    rig.settle("the answer", |desk| {
+        desk.notice().is_some_and(|n| n.contains("may or may not"))
+    });
+    let notice = rig.desk().notice().expect("a notice").to_owned();
+    assert!(!notice.contains("Could not archive"), "{notice}");
+    assert!(notice.contains("live"), "{notice}");
+}

@@ -265,8 +265,15 @@ fn a_lost_answer_is_told_as_uncertain_and_the_record_stays() {
     rig.pump();
     rig.click_label("Delete permanently");
     rig.settle("the answer", |desk| desk.archive_banner().is_some());
-    let (_, detail) = rig.desk().archive_banner().expect("a banner");
-    assert!(detail.contains("kept 1 session"), "{detail}");
+    let (title, detail) = rig.desk().archive_banner().expect("a banner");
+    assert_eq!(title, "Session deletion may be incomplete");
+    // an uncertain delete is neither kept nor deleted: it is named apart
+    assert!(!detail.contains("kept"), "{detail}");
+    assert!(
+        detail.contains("1 session may or may not have been deleted"),
+        "{detail}"
+    );
+    assert!(detail.contains("alpha / newer"), "{detail}");
     assert!(
         detail.contains("the session may have been deleted"),
         "{detail}"
