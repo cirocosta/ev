@@ -772,11 +772,17 @@ impl Desk {
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
         let mut opened = false;
+        // the call index is watched while the Details tab of the shown
+        // session is on screen and one of its tools is open
+        let details_up = self.panel_mode() != crate::chrome::inspector::Mode::Collapsed
+            && self.inspector_tab == crate::chrome::inspector::Tab::Details;
+        let mut shown_key = None;
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             if shown == Some(at) {
+                shown_key = Some(tab.key.clone());
                 tab.data.sync(hub, ui);
                 if let Some(details) = self.details.get_mut(&tab.key) {
-                    details.poll_calls(hub, &tab.key, &self.cx.waker);
+                    details.poll_calls(hub, &tab.key, &self.cx.waker, details_up);
                     // a call the details panel listed was clicked
                     if let Some(id) = details.take_jump() {
                         tab.data.jump_to_row(id, ui);
@@ -788,6 +794,13 @@ impl Desk {
                 opened |= tab.data.frame_reveal(ui);
             } else {
                 tab.data.glance(hub);
+            }
+        }
+        // a tab that is not shown, and a session whose tab closed, leave
+        // the call index
+        for (key, details) in &mut self.details {
+            if shown_key.as_ref() != Some(key) {
+                details.leave_calls();
             }
         }
         if opened {

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_live::summary::{Call, CallAt, summarize};
+use ev_live::summary::{Call, CallAt, summarize_watched};
 use ev_live::{Folder, Signal};
 use ev_protocol::{Event, Transcript};
 use serde_json::{Value, json};
@@ -33,8 +33,14 @@ fn fixtures() -> Vec<Vec<Event>> {
     all
 }
 
-fn fold(events: Vec<Event>) -> Folder {
+fn watched() -> Folder {
     let mut folder = Folder::new(Arc::from("s"));
+    folder.watch_calls(true);
+    folder
+}
+
+fn fold(events: Vec<Event>) -> Folder {
+    let mut folder = watched();
     folder.apply(
         events
             .into_iter()
@@ -48,7 +54,7 @@ fn every_tool_lists_each_of_its_calls_and_each_row_is_found_by_its_place() {
     let mut checked = 0;
     for events in fixtures() {
         let now = chrono::DateTime::parse_from_rfc3339("2030-01-01T00:00:00Z").expect("a time");
-        let scratch = summarize(&Transcript::from_events(&events), now);
+        let scratch = summarize_watched(&Transcript::from_events(&events), now);
         let mut folder = fold(events);
         let snap = folder.snapshot(Duration::ZERO);
         let summary = &snap.summary;
@@ -90,7 +96,7 @@ fn a_call_holds_no_text_so_folding_one_builds_no_hint() {
     // every field is listed: a hint would have to be added here, and
     // each of these is a copy, an id, or a pointer to a directory a shell
     // call named that the summary already holds
-    let mut folder = Folder::new(Arc::from("s"));
+    let mut folder = watched();
     folder.apply(turn(
         &[("read_file", json!({"path": "/w/a.rs"}), false)],
         true,
@@ -119,7 +125,7 @@ fn a_call_holds_no_text_so_folding_one_builds_no_hint() {
 
 #[test]
 fn a_call_that_is_not_where_the_summary_said_gives_no_row() {
-    let mut folder = Folder::new(Arc::from("s"));
+    let mut folder = watched();
     folder.apply(turn(
         &[("read_file", json!({"path": "/w/a.rs"}), false)],
         true,
@@ -263,7 +269,7 @@ fn the_panels_line_is_the_rows_hint_with_the_scope_taken_off_a_path() {
         ("read_file", json!({"path": "/poll/f.rs"}), false),
     ];
     for end in [true, false] {
-        let mut folder = Folder::new(Arc::from("s"));
+        let mut folder = watched();
         folder.apply(turn(&calls, end));
         let snap = folder.snapshot(Duration::ZERO);
         let items = {
@@ -326,7 +332,7 @@ fn the_panels_line_is_the_rows_hint_with_the_scope_taken_off_a_path() {
 
 #[test]
 fn the_scope_a_finished_turn_left_goes_on_in_the_turn_that_follows() {
-    let mut folder = Folder::new(Arc::from("s"));
+    let mut folder = watched();
     folder.apply(turn(
         &[("shell", json!({"command": "ls", "cwd": "/other"}), false)],
         true,

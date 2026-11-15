@@ -29,7 +29,9 @@ pub use directory::{
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};
-pub use hub::{Blobs, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, Retired, UPLOADS};
+pub use hub::{
+    Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, Hub, MemoryWatch, Retired, UPLOADS,
+};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, GoalCommand, Image, MemoryAnswer, MemoryEvent, MemoryRequest, OUTCOMES, Outcome,

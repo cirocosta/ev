@@ -46,6 +46,8 @@ pub struct State {
     pub goal: GoalChange,
     /// The tools whose calls are listed, with how many.
     calls: FxHashMap<Arc<str>, usize>,
+    /// The watch of the session's call index, held while a tool is open.
+    watch: Option<ev_live::CallsWatch>,
     /// The row of the feed a call's click asked to show.
     jump: Option<u64>,
     /// Changes of what the calls list shows or asks, for the rows and for
@@ -83,6 +85,30 @@ impl State {
 
     pub(super) fn answers_waiting(&self) -> bool {
         self.ask.shelf.ready.load(Ordering::Acquire)
+    }
+
+    /// Watches the session's call index while the tab is `up` and a tool
+    /// is open (the calls list is what reads it), and leaves it when
+    /// either stops. The hub builds the index on its side; the list shows
+    /// nothing for a tool until a summary that holds the calls arrives.
+    pub(super) fn watch_calls(&mut self, hub: &Hub, key: &SessionKey, up: bool) {
+        if up && !self.calls.is_empty() {
+            if self.watch.is_none() {
+                self.watch = hub.watch_calls(key);
+            }
+        } else {
+            self.watch = None;
+        }
+    }
+
+    /// Leaves the call index.
+    pub(super) fn leave_calls(&mut self) {
+        self.watch = None;
+    }
+
+    /// Whether the call index is watched.
+    pub(super) fn watches_calls(&self) -> bool {
+        self.watch.is_some()
     }
 
     /// Takes the answers of the data plane to the rows of the calls
@@ -181,6 +207,7 @@ impl Default for State {
             refreshing: false,
             goal: GoalChange::default(),
             calls: FxHashMap::default(),
+            watch: None,
             jump: None,
             moves: 0,
             hints: FxHashMap::default(),

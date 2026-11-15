@@ -130,10 +130,12 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the journal is in view", |desk| {
         desk.feed().is_some_and(|f| {
+            // the counts are always there; the calls only once a tool is open
             f.snapshot()
                 .summary
-                .calls_of("read_file")
-                .is_some_and(|c| c.len() == 4)
+                .tools
+                .iter()
+                .any(|(name, n)| &**name == "read_file" && *n == 4)
                 && f.view()
                     .layout()
                     .is_some_and(|l| !l.rows_in_view.is_empty())
@@ -221,6 +223,17 @@ fn a_linked_session_the_directory_does_not_list_shows_the_start_of_its_id() {
     assert!(node(&rig, &short, 900.0).is_some(), "{short}");
 }
 
+/// Opens `tool` under Tools and waits until the hub has built the call
+/// index and the summary holds it.
+fn open_tool(rig: &mut Rig, tool: &str) {
+    click(rig, &ev_live::row::tool_label(tool));
+    rig.settle("the call index is built", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.snapshot().summary.calls_watched && f.snapshot().summary.calls_of(tool).is_some()
+        })
+    });
+}
+
 /// The index in the feed of the first call of `tool` and its row id.
 fn first_call_row(rig: &mut Rig, tool: &str) -> (usize, u64) {
     let feed = rig.desk().feed().expect("feed");
@@ -243,6 +256,8 @@ fn first_call_row(rig: &mut Rig, tool: &str) -> (usize, u64) {
 #[test]
 fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_feed() {
     let mut rig = rig(40, Vec::new());
+    click(&mut rig, "Tools");
+    open_tool(&mut rig, "read_file");
     let (at, _) = first_call_row(&mut rig, "read_file");
     let in_view = |rig: &mut Rig| {
         rig.desk()
@@ -251,8 +266,6 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
             .unwrap_or(false)
     };
     assert!(!in_view(&mut rig), "the first turn is far above the view");
-    click(&mut rig, "Tools");
-    click(&mut rig, &ev_live::row::tool_label("read_file"));
     // the hints as the shell's directory scopes them: the read after the
     // shell call names /other is relative to it
     for hint in ["./a.rs", "./b.rs", "./c.rs", "./d.rs"] {
@@ -272,6 +285,10 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
 #[test]
 fn a_call_far_from_the_viewport_shows_its_hint_when_its_tool_opens() {
     let mut rig = rig(60, Vec::new());
+    click(&mut rig, "Tools");
+    // before the tool opens no line is asked for: only its count shows
+    assert!(node(&rig, "./a.rs", 900.0).is_none());
+    open_tool(&mut rig, "read_file");
     let (at, _) = first_call_row(&mut rig, "read_file");
     let far = rig
         .desk()
@@ -279,10 +296,6 @@ fn a_call_far_from_the_viewport_shows_its_hint_when_its_tool_opens() {
         .and_then(|f| f.view().layout().map(|l| !l.rows_in_view.contains(&at)))
         .unwrap_or(false);
     assert!(far, "the call's row is far from the view");
-    click(&mut rig, "Tools");
-    // before the tool opens no line is asked for: only its count shows
-    assert!(node(&rig, "./a.rs", 900.0).is_none());
-    click(&mut rig, &ev_live::row::tool_label("read_file"));
     // the lines come from the rows of the calls, wherever they are, and
     // the feed does not move for them
     wait_for(&mut rig, "./a.rs");

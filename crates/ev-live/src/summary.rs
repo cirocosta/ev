@@ -271,8 +271,14 @@ pub struct SessionSummary {
     /// Repeated edits of one file all count, as in the old toolbar.
     /// Children's edits are not included.
     pub edits: EditTotals,
-    /// The calls of each tool named in `tools`, in the same order.
+    /// The calls of each tool named in `tools`, in the same order, while
+    /// the call index is watched ([`Hub::watch_calls`](crate::Hub::watch_calls));
+    /// empty otherwise (see `calls_watched`).
     pub calls: Arc<[(Arc<str>, ToolCalls)]>,
+    /// The call index was being kept when this summary was made. When it
+    /// is not, `calls` is empty and [`SessionSummary::calls_of`] answers
+    /// `None` for every tool: "not watched", not "no calls".
+    pub calls_watched: bool,
     /// Successful reads of the finished turns, by path lexically relative
     /// to the workspace, shared with the memo.
     reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
@@ -287,6 +293,7 @@ impl PartialEq for SessionSummary {
             && self.files == other.files
             && self.children == other.children
             && self.edits == other.edits
+            && self.calls_watched == other.calls_watched
             && self.calls == other.calls
             && self.reads == other.reads
             && self.running_reads == other.running_reads
@@ -294,7 +301,10 @@ impl PartialEq for SessionSummary {
 }
 
 impl SessionSummary {
-    /// The calls of the tool `name`, oldest first.
+    /// The calls of the tool `name`, oldest first. `None` when the call
+    /// index is not watched (`calls_watched` is false: ask the hub to
+    /// watch it and wait for a summary that says so) and for a tool with
+    /// no call.
     pub fn calls_of(&self, name: &str) -> Option<&ToolCalls> {
         self.calls
             .iter()
@@ -349,6 +359,8 @@ struct Acc {
     tail: Vec<Vec<Call>>,
     /// This adds the turns still running: their calls go to `tail`.
     running: bool,
+    /// Calls recorded into this accumulator.
+    recorded: u64,
     /// The directory the latest shell call named, carried across turns;
     /// none until one did.
     scope: Option<Arc<str>>,
@@ -384,11 +396,56 @@ pub(crate) struct Summarizer {
     computed_turns: usize,
     computed_running: bool,
     shown: Arc<SessionSummary>,
+    /// Calls are recorded: someone watches the call index.
+    watching: bool,
+    /// The next summary is made at once (the watch changed).
+    forced: bool,
+    /// Calls recorded so far, for tests: it does not move while no one
+    /// watches.
+    recorded: u64,
 }
+
+/// What an unwatched summary holds, made once for the process.
+static NO_CALLS: std::sync::LazyLock<CallLists> = std::sync::LazyLock::new(|| Arc::from([]));
+
+/// The calls of each tool, in the order of `SessionSummary::tools`.
+type CallLists = Arc<[(Arc<str>, ToolCalls)]>;
 
 impl Summarizer {
     pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+        let (watching, recorded) = (self.watching, self.recorded);
+        *self = Self {
+            watching,
+            recorded,
+            ..Self::default()
+        };
+    }
+
+    /// Starts or stops keeping the calls. Starting builds them from the
+    /// transcript in the next summary, in one pass over it (the memo of
+    /// the finished turns is made again, with the calls); stopping drops
+    /// them from the memo, and the next summary holds none.
+    pub(crate) fn watch(&mut self, on: bool) {
+        if self.watching == on {
+            return;
+        }
+        self.watching = on;
+        self.forced = true;
+        if on {
+            self.memo = Finished::default();
+            self.before_subagents = None;
+        } else {
+            for memo in std::iter::once(&mut self.memo).chain(self.before_subagents.as_deref_mut())
+            {
+                memo.acc.calls = Vec::new();
+                memo.acc.scope = None;
+            }
+        }
+    }
+
+    /// How many calls were recorded, for tests.
+    pub(crate) fn recorded(&self) -> u64 {
+        self.recorded
     }
 
     /// The summary of `t`: the last one while it is not time for a new
@@ -416,6 +473,7 @@ impl Summarizer {
             due = true;
         }
         // a turn that started or ended is worth a new summary at once.
+        due |= std::mem::take(&mut self.forced);
         due |= fresh && (t.turn_count(), running) != (self.computed_turns, self.computed_running);
         if !due {
             return Arc::clone(&self.shown);
@@ -436,6 +494,7 @@ impl Summarizer {
             running: true,
             ..Acc::default()
         };
+        let recorded_before = self.memo.acc.recorded;
         let mut running_reads = FxHashMap::default();
         let mut items = 0;
         let mut finishing = true;
@@ -463,11 +522,14 @@ impl Summarizer {
                     &mut memo.acc,
                     Arc::make_mut(&mut memo.reads),
                     turn,
-                    (number, at),
+                    number,
                     cwd,
                     now,
                     &mut busy,
                 );
+                if self.watching {
+                    record_turn(&mut memo.acc, turn, at);
+                }
                 memo.acc.edits = memo.acc.edits.plus(std::mem::take(&mut notes));
                 memo.files = None;
                 memo.children = None;
@@ -475,7 +537,7 @@ impl Summarizer {
                 memo.cursor = at + 1;
                 continue;
             }
-            if finishing {
+            if finishing && self.watching {
                 // the turns still running go on from the scope the
                 // finished ones left
                 open.scope.clone_from(&self.memo.acc.scope);
@@ -486,30 +548,26 @@ impl Summarizer {
                 &mut open,
                 &mut running_reads,
                 turn,
-                (number, at),
+                number,
                 cwd,
                 now,
                 &mut busy,
             );
+            if self.watching {
+                record_turn(&mut open, turn, at);
+            }
         }
         self.work = items + self.memo.acc.line.len() + open.line.len();
         let memo = &mut self.memo;
-        let files = if open.files.is_empty() {
-            Arc::clone(
-                memo.files
-                    .get_or_insert_with(|| memo.acc.files.as_slice().into()),
-            )
-        } else {
-            let mut files = memo.acc.files.clone();
-            let mut at = memo.acc.file_at.clone();
-            for (path, kind) in &open.files {
-                touch_file(&mut files, &mut at, path, *kind);
-            }
-            files.into()
-        };
+        let files = published_files(memo, &open);
+        self.recorded += memo.acc.recorded - recorded_before + open.recorded;
         let children = published_children(memo, &open);
         let tools = ranked(&memo.acc.tools, &open.tools);
-        let calls = published_calls(&tools, &memo.acc, &open);
+        let calls = if self.watching {
+            published_calls(&tools, &memo.acc, &open)
+        } else {
+            Arc::clone(&NO_CALLS)
+        };
         let parts = [&memo.acc.line, &open.line];
         let (model_ms, tools_ms) = (
             parts[0].model_ms() + parts[1].model_ms(),
@@ -526,6 +584,7 @@ impl Summarizer {
             children,
             edits: memo.acc.edits.plus(open.edits).plus(notes),
             calls,
+            calls_watched: self.watching,
             reads: Arc::clone(&memo.reads),
             running_reads: Arc::new(running_reads),
         }
@@ -559,6 +618,14 @@ fn reuse(prev: &Arc<SessionSummary>, now: SessionSummary) -> Arc<SessionSummary>
 /// A follow keeps a memo instead; this is what that must equal.
 pub fn summarize(t: &Transcript, now: Time) -> SessionSummary {
     Summarizer::default().summarize(t, now)
+}
+
+/// [`summarize`] with the call index kept, as a watched follow's summary
+/// is: the one build a watch makes.
+pub fn summarize_watched(t: &Transcript, now: Time) -> SessionSummary {
+    let mut summarizer = Summarizer::default();
+    summarizer.watch(true);
+    summarizer.summarize(t, now)
 }
 
 /// The stretches of time, in order, with the totals up to the end of
@@ -675,23 +742,21 @@ fn add(
     acc: &mut Acc,
     reads: &mut FxHashMap<Arc<str>, ReadActivity>,
     turn: &Turn,
-    (number, entry): (usize, usize),
+    number: usize,
     cwd: &str,
     now: Time,
     busy: &mut Vec<(Time, Time)>,
 ) {
-    let key = turn_key(&turn.id, entry);
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
-    for (at, item) in turn.items.iter().enumerate() {
+    for item in &turn.items {
         if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = item {
             acc.edits.take(edit.edit.added, edit.edit.removed);
         }
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
         busy.push((tool.time, finished.min(end)));
-        let place = count(&mut acc.tools, &tool.call.name, 1);
-        add_call(acc, tool, place, (key, entry, at));
+        count(&mut acc.tools, &tool.call.name, 1);
         touch(acc, &tool.call);
         if let Some((added, removed)) = tool_edit(tool) {
             acc.edits.take(added, removed);
@@ -706,6 +771,23 @@ fn add(
         }
     }
     stretches(&mut acc.line, turn.start, end, busy);
+}
+
+/// The files of the memo and of the turns still running.
+fn published_files(memo: &mut Finished, open: &Acc) -> Files {
+    if open.files.is_empty() {
+        Arc::clone(
+            memo.files
+                .get_or_insert_with(|| memo.acc.files.as_slice().into()),
+        )
+    } else {
+        let mut files = memo.acc.files.clone();
+        let mut at = memo.acc.file_at.clone();
+        for (path, kind) in &open.files {
+            touch_file(&mut files, &mut at, path, *kind);
+        }
+        files.into()
+    }
 }
 
 /// The subagent links of the memo and of the turns still running.
@@ -753,16 +835,30 @@ fn published_calls(
         .collect()
 }
 
+/// Records the calls of `turn`, the entry `entry` of the transcript, into
+/// `acc`, in order. It is a walk of its own, made only while the call
+/// index is watched, so that the walk of an unwatched session is exactly
+/// what it was before the index.
+fn record_turn(acc: &mut Acc, turn: &Turn, entry: usize) {
+    let key = turn_key(&turn.id, entry);
+    for (at, item) in turn.items.iter().enumerate() {
+        if let Item::Tool(tool) = item {
+            add_call(acc, tool, (key, entry, at));
+        }
+    }
+}
+
 /// Adds the call of `tool`, the `item`th of entry `entry` whose turn has
 /// the key `key`, to `acc`'s list for its tool. A shell call that names an
 /// absolute directory scopes the calls from it on, as the old panel did:
 /// the scope is recorded as it stood, and no text is made.
-fn add_call(
-    acc: &mut Acc,
-    tool: &ToolCallItem,
-    place: usize,
-    (key, entry, item): (u64, usize, usize),
-) {
+#[inline(never)] // keeps the walk of an unwatched session as it was
+fn add_call(acc: &mut Acc, tool: &ToolCallItem, (key, entry, item): (u64, usize, usize)) {
+    let place = acc
+        .tools
+        .iter()
+        .position(|(n, _)| **n == *tool.call.name)
+        .unwrap_or_default();
     let arg = |name: &str| {
         tool.call
             .arguments
@@ -791,6 +887,7 @@ fn add_call(
         own: own.map(Arc::from),
         scope: acc.scope.clone(),
     };
+    acc.recorded += 1;
     if acc.running {
         if acc.tail.len() <= place {
             acc.tail.resize_with(place + 1, Vec::new);
@@ -844,14 +941,11 @@ fn has_subagent(turn: &Turn) -> bool {
     })
 }
 
-/// Counts `by` more calls of the tool `name`; returns its place in `tools`.
-fn count(tools: &mut Vec<(Arc<str>, u32)>, name: &str, by: u32) -> usize {
-    if let Some(at) = tools.iter().position(|(n, _)| **n == *name) {
-        tools[at].1 += by;
-        return at;
+fn count(tools: &mut Vec<(Arc<str>, u32)>, name: &str, by: u32) {
+    match tools.iter_mut().find(|(n, _)| **n == *name) {
+        Some((_, n)) => *n += by,
+        None => tools.push((name.into(), by)),
     }
-    tools.push((name.into(), by));
-    tools.len() - 1
 }
 
 fn touch(acc: &mut Acc, call: &ev_protocol::ToolCall) {
