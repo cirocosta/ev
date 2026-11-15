@@ -19,6 +19,20 @@ impl Desk {
         owner
     }
 
+    /// Whether the session is closed (archived): its own journal says so
+    /// when its tab is open, and the directory when it lists it.
+    fn session_closed(&self, key: &SessionKey) -> bool {
+        self.tabs
+            .iter()
+            .find(|tab| tab.key == *key)
+            .is_some_and(|tab| tab.data.snapshot().closed)
+            || self
+                .sidebar
+                .snapshot()
+                .session(key)
+                .is_some_and(|s| s.status == ev_live::SessionStatus::Closed)
+    }
+
     /// Open Terminal: shows the live terminal of the session on screen,
     /// or starts one when it has none.
     pub fn open_terminal(&mut self) {
@@ -45,12 +59,7 @@ impl Desk {
     }
 
     fn start_terminal(&mut self, owner: &SessionKey) {
-        let closed = self
-            .sidebar
-            .snapshot()
-            .session(owner)
-            .is_some_and(|summary| summary.status == ev_live::SessionStatus::Closed);
-        if closed {
+        if self.session_closed(owner) {
             self.notify("A closed session takes no new terminal".to_owned());
             return;
         }
@@ -141,6 +150,19 @@ impl Desk {
     /// Takes what the data plane published of the terminals, once a
     /// frame, and says what needs saying.
     pub(crate) fn sync_terminals(&mut self) {
+        // the server closes a session's terminals when it is archived: its
+        // tabs go, and no close is sent for what is already gone
+        let closed: Vec<SessionKey> = self
+            .terms
+            .sessions()
+            .filter(|key| self.session_closed(key))
+            .cloned()
+            .collect();
+        let archived =
+            !closed.is_empty() && self.terms.retain_sessions(|key| !closed.contains(key));
+        if archived {
+            self.terminals_changed();
+        }
         let changed = self.terms.sync();
         for (id, why) in changed.uncertain {
             self.notify(format!(

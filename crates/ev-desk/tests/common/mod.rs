@@ -25,6 +25,12 @@ use ev_ui::{Context, Driver, NullPresenter, Theme};
 /// The blobs a fixture session keeps, or why one cannot be loaded.
 pub type Blobs = Arc<std::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>>>;
 
+thread_local! {
+    /// The shells the next `with_bus_and_terminals` window gets.
+    static TERMINALS: std::cell::RefCell<Option<Arc<dyn ev_live::TerminalSource>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub type Rigged = Script<Driver<Desk, NullPresenter>>;
 
 pub const WIDTH: f32 = 1200.0;
@@ -1076,6 +1082,15 @@ impl Rig {
         )
     }
 
+    /// Like `with_bus`, with shells from `source`.
+    pub fn with_bus_and_terminals(
+        journal: &str,
+        source: Arc<dyn ev_live::TerminalSource>,
+    ) -> (Rig, Bus) {
+        TERMINALS.with(|cell| *cell.borrow_mut() = Some(source));
+        Self::with_bus(journal)
+    }
+
     fn build(
         journal: &str,
         controller: &str,
@@ -1129,6 +1144,7 @@ impl Rig {
             setup.persist = Some(persist);
             setup.restored = restored;
         }
+        setup.terminals = TERMINALS.with(|cell| cell.borrow_mut().take());
         setup.keys = keys;
         if let Some(clock) = clock {
             setup.clock = clock;

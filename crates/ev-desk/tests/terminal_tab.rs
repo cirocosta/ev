@@ -561,3 +561,45 @@ fn keys_go_only_to_the_terminal_on_screen() {
     let hidden = screen(&mut rig);
     assert!(!hidden.contains("only here"), "{hidden}");
 }
+
+fn closed_session_rig() -> (Rig, common::Bus, Arc<SyntheticTerminals>) {
+    let source = SyntheticTerminals::new();
+    let (mut rig, bus) =
+        Rig::with_bus_and_terminals(&common::journal(&[("hi", "hello")]), source.clone());
+    rig.pump();
+    (rig, bus, source)
+}
+
+const CLOSE: &str = r#"{"seq":99,"time":"2026-10-18T11:00:00Z","type":"close"}"#;
+
+#[test]
+fn a_closed_session_takes_no_new_terminal() {
+    let (mut rig, bus, source) = closed_session_rig();
+    bus.append(CLOSE);
+    rig.settle("the session is closed", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().closed)
+    });
+    open_terminal(&mut rig);
+    assert_eq!(
+        rig.desk().notice(),
+        Some("A closed session takes no new terminal")
+    );
+    assert_eq!((rig.desk().terms().len(), source.stats().starts), (0, 0));
+}
+
+#[test]
+fn archiving_the_session_removes_its_terminals_and_closes_nothing_itself() {
+    let (mut rig, bus, source) = closed_session_rig();
+    open_terminal(&mut rig);
+    live(&mut rig);
+    new_terminal(&mut rig);
+    live(&mut rig);
+    assert_eq!(rig.desk().terms().len(), 2);
+    // the server closes the terminals with the session
+    bus.append(CLOSE);
+    rig.settle("the tabs went with the session", |desk| {
+        desk.terms().is_empty()
+    });
+    assert!(rig.desk().terms().shown.is_none());
+    assert_eq!(source.stats().closes, 0, "the server already closed them");
+}

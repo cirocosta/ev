@@ -372,6 +372,30 @@ impl TermTabs {
         changed
     }
 
+    /// The sessions that have terminals, open or closing.
+    pub fn sessions(&self) -> impl Iterator<Item = &SessionKey> {
+        self.list
+            .iter()
+            .chain(&self.closing)
+            .map(|tab| &tab.session)
+    }
+
+    /// Forgets the terminals of the sessions `keep` refuses, without
+    /// closing them: the server closed them with their session (archived
+    /// or deleted). Returns whether any went.
+    pub fn retain_sessions(&mut self, mut keep: impl FnMut(&SessionKey) -> bool) -> bool {
+        let before = self.list.len() + self.closing.len();
+        self.list.retain(|tab| keep(&tab.session));
+        self.closing.retain(|tab| keep(&tab.session));
+        if self
+            .shown
+            .is_some_and(|serial| !self.list.iter().any(|tab| tab.serial == serial))
+        {
+            self.shown = None;
+        }
+        self.list.len() + self.closing.len() != before
+    }
+
     /// Releases every terminal: they detach and the shells keep running.
     pub fn detach_all(&mut self) {
         self.shown = None;
