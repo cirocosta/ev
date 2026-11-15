@@ -86,6 +86,17 @@ fn the_session_under_a_shown_terminal_is_not_watched_or_synced_and_catches_up_wh
 #[test]
 fn an_idle_shown_terminal_wakes_nobody() {
     let (mut rig, _source) = covered(true);
+    // the shell answers the grid's size once, and that answer wakes the
+    // window: it is the opening's, not a frame's. Right after the opening
+    // it is still on its way, so take it in before counting wakes.
+    rig.settle("the shell has the grid's size", |desk| {
+        desk.terms().shown_tab().is_some_and(|t| {
+            let (cols, rows) = t.view().size_cells();
+            let size = t.snapshot().size;
+            (size.cols, size.rows) == (cols, rows)
+        })
+    });
+    rig.pump();
     // frames drawn for a shown terminal told its slot "watched" again each
     // time, and that wakes: frame after frame
     for _ in 0..5 {
