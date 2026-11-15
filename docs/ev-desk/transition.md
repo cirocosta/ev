@@ -36,8 +36,8 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 747 rows: 288 implemented, 79 with data but no screen,
-52 in progress and 328 missing. One row is done by the matrix's own
+The matrix has 747 rows: 300 implemented, 78 with data but no screen,
+52 in progress and 317 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
@@ -47,7 +47,9 @@ the old viewer). These workflows are missing as a whole:
 | File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Not built: Cmd-E, `/files`, Edit in Changes, a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
 | Composer mentions | Not built |
-| Settings pages, live shortcut rebinding | A stub page. A changed binding applies at the next start |
+| Changes tab, file preview, file editor | Not built. `ev-edit` exists; the application does not use it |
+| Composer attachments and mentions | Not built. Uploads exist in the data plane |
+| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting), typing an API key (no masked field), a guard on quitting with unsaved edits |
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Not built, except goal controls in Details |
 | Canvas, dictation, voice | Not built |
@@ -79,7 +81,8 @@ both directions with no parse error.
 | `view-workbench/workbench.json` | Reads and writes the old envelope, keeps unknown fields, adds a `sessions` key | Yes |
 | `view-layout.json` | Reads and writes the old fields | Yes |
 | `view-seen.json` | Reads and writes | Yes |
-| `view-shortcuts.json` | Reads only | Yes |
+| `settings.json` (`EV_HOME`) | Reads and writes the form by the old rules, keeps unknown fields and number digits, renames a temporary file over it | Yes |
+| `view-shortcuts.json` | Reads and writes, only the changed bindings, in the old format | Yes |
 | `view-placement.json`, `view-reviews/`, `view-fork-intents/`, `recovery/` | Does not touch them | Yes, by not touching |
 | `logs/view.log` | Appends panics | Yes |
 
@@ -147,7 +150,7 @@ Work continues in small changes, in this order of use:
 
 1. Composer inputs: mentions, the full composer on Home (attachments are in).
 2. The Changes tab, file preview and the editor.
-3. Settings pages.
+3. Settings pages (built; what is left in them is in the table above).
 4. Columns and panes, and the remaining sidebar and launch rows.
 5. Plan mode, goals in the feed, forks.
 6. Canvas, dictation, voice.
