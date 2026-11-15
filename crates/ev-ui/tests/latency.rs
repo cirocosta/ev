@@ -65,7 +65,9 @@ fn script() -> Script<Driver<TestApp, Tracking>> {
         wakes: 0,
         wake_result: false,
         builds: 0,
+        on_start: None,
         on_command: None,
+        starts: Vec::new(),
     };
     let driver = Driver::new(
         app,

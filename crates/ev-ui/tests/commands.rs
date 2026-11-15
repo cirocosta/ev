@@ -1,4 +1,4 @@
-//! What `App::command` can reach: the host, the window,
+//! What `App::start` and `App::command` can reach: the host, the window,
 //! frames and focus.
 
 mod common;
@@ -6,11 +6,36 @@ mod common;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use common::Rig;
-use ev_host::Command;
+use common::{Rig, driver};
+use ev_host::{Command, Menu, MenuItem};
 use ev_ui::Id;
 
 const BUTTON: Id = Id::new("button");
+
+fn menus() -> Vec<Menu> {
+    vec![Menu {
+        title: "Tabs".into(),
+        items: vec![MenuItem::Item {
+            title: "Close".into(),
+            command: 7,
+            shortcut: None,
+        }],
+    }]
+}
+
+#[test]
+fn start_runs_once_before_the_first_frame_and_sets_menus() {
+    let mut d = driver(Box::new(|_| {}), 200.0, 100.0);
+    d.app_mut().on_start = Some(Box::new(|cx| cx.host().set_menus(&menus())));
+    let mut rig = Rig::from_driver(200.0, 100.0, 1.0, d);
+    assert_eq!(rig.script.host().menus, menus());
+    assert_eq!(rig.app().starts, [0], "once, with no build before it");
+    assert!(rig.app().builds > 0);
+    // a later callback does not start it again
+    rig.script.command(Command::Menu(1));
+    rig.settle();
+    assert_eq!(rig.app().starts.len(), 1);
+}
 
 #[test]
 fn a_menu_command_reaches_the_app_with_its_id() {
