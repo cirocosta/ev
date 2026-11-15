@@ -747,7 +747,26 @@ fn a_long_result_offers_the_full_output_and_joined_chunks_have_one_block() {
 }
 
 #[test]
-fn a_diff_has_a_gutter_tints_and_the_path_opens_the_file() {
+fn a_result_has_a_left_rule_and_no_fill() {
+    let bench = Bench::new();
+    let row = find(|r| matches!(r.body(), RowBody::Output(o) if o.preview && o.lines >= 15));
+    let painted = bench.paint(&row, 780.0, 1.0);
+    assert!(
+        painted
+            .back
+            .iter()
+            .any(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h > 20.0),
+        "the rule: {:?}",
+        painted.back.iter().map(Instance::rect).collect::<Vec<_>>()
+    );
+    assert!(
+        painted.back.iter().all(|q| q.rect().w < 2.0),
+        "nothing but the rule: no filled block"
+    );
+}
+
+#[test]
+fn a_diff_has_20_point_tinted_lines_with_bars_and_no_path_header() {
     let bench = Bench::new();
     let row = find(
         |r| matches!(r.body(), RowBody::Diff(d) if !d.more && d.lines.iter().any(|l| l.kind == DiffKind::Added)),
@@ -756,12 +775,13 @@ fn a_diff_has_a_gutter_tints_and_the_path_opens_the_file() {
     let RowBody::Diff(chunk) = row.body() else {
         unreachable!()
     };
-    assert!(painted.can_hit(Hit::OpenFile));
-    assert!(painted.has_text(&chunk.path[chunk.path.len().saturating_sub(10)..]));
+    // the old diff has no path row: the call's line names the file
+    assert!(!painted.can_hit(Hit::OpenFile));
+    assert!(!painted.has_text(&chunk.path[chunk.path.len().saturating_sub(10)..]));
     let tints = painted
         .back
         .iter()
-        .filter(|q| (q.rect().h - 17.0).abs() < 0.1 && q.rect().w > 500.0)
+        .filter(|q| (q.rect().h - 20.0).abs() < 0.1 && q.rect().w > 500.0)
         .count();
     let changed = chunk
         .lines
@@ -774,7 +794,7 @@ fn a_diff_has_a_gutter_tints_and_the_path_opens_the_file() {
         painted
             .texts()
             .iter()
-            .any(|t| t.contains('+') || t.contains('\u{2212}')),
+            .any(|t| t.contains('+') || t.contains('-')),
         "{:?}",
         painted.texts()
     );
