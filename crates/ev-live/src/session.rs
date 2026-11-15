@@ -18,8 +18,12 @@
 //! chunk at a time, not all at once when it publishes.
 //!
 //! `lag` is the time from the arrival (at the source) of the oldest event
-//! that made unpublished state to the publish that shows it. A keep-alive
-//! changes nothing and starts no clock.
+//! that made unpublished state to the moment the snapshot that shows it is
+//! built and about to be published: source delivery to publication, not
+//! network to display. It is read after the rows are derived and the
+//! snapshot is built, so a slow derivation shows in it. `derive` is the
+//! part of that time spent deriving the rows and building the snapshot. A
+//! keep-alive changes nothing and starts no clock.
 //!
 //! A snapshot holds what a frame needs, so the UI never reads a
 //! transcript: the pending approval and question, the plan, totals, the
@@ -108,9 +112,13 @@ pub struct SessionSnap {
     pub title: Arc<str>,
     /// Persisted events folded.
     pub events: u64,
-    /// Time from the arrival of the oldest event that made this
-    /// snapshot's news to this publish.
+    /// Time from the arrival (at the source) of the oldest event that made
+    /// this snapshot's news to its publication, taken after the snapshot
+    /// was built: source delivery to publication, not network to display.
     pub lag: Duration,
+    /// Of `lag`, the time spent deriving the rows and building this
+    /// snapshot.
+    pub derive: Duration,
     /// The tool call that waits for a decision.
     pub approval: Option<Arc<Approval>>,
     /// The questions that wait for an answer, with their options.
@@ -176,6 +184,7 @@ impl SessionSnap {
             title: Arc::clone(&empty),
             events: 0,
             lag: Duration::ZERO,
+            derive: Duration::ZERO,
             approval: None,
             question: None,
             plan: None,
@@ -246,6 +255,9 @@ pub struct Folder {
     reset_epoch: u64,
     /// Counts the snapshots built.
     generation: u64,
+    /// How long each snapshot waits before it is built; only a test sets
+    /// it, to stand for a slow derivation.
+    slow: Duration,
     /// Scratch for the regions `rows` recorded, and the empty list that
     /// snapshots without any share.
     changed: Vec<Change>,
@@ -291,6 +303,7 @@ impl Folder {
             activity: "".into(),
             reset_epoch: 0,
             generation: 0,
+            slow: Duration::ZERO,
             changed: Vec::new(),
             no_changes: Arc::from([]),
         }
@@ -485,9 +498,20 @@ impl Folder {
         self.pending.stream = false;
     }
 
+    /// Makes every snapshot take at least `by` more, as a slow derivation
+    /// would. For tests of what a slow snapshot shows in `lag`.
+    #[doc(hidden)]
+    pub fn slow_snapshots(&mut self, by: Duration) {
+        self.slow = by;
+    }
+
     /// Derives the rows of what changed and returns a snapshot. `lag` is
-    /// how long the oldest event in it waited.
+    /// how long the oldest event in it waited, as the caller measured it:
+    /// a publisher builds with zero and sets `lag` and `derive` after.
     pub fn snapshot(&mut self, lag: Duration) -> SessionSnap {
+        if !self.slow.is_zero() {
+            std::thread::sleep(self.slow);
+        }
         self.pending.urgent = false;
         if self.stale && !self.replay_ready() {
             // keep showing the previous session, now replaying.
@@ -543,6 +567,7 @@ impl Folder {
             title: self.title.clone().unwrap_or_else(|| "".into()),
             events: self.events,
             lag,
+            derive: Duration::ZERO,
             approval: shared(
                 state.approval.as_ref(),
                 prev.and_then(|p| p.approval.as_ref()),
@@ -641,12 +666,17 @@ impl Publisher {
         }
     }
 
-    /// Publishes a snapshot and records when.
+    /// Builds a snapshot and publishes it. The clock of `lag` stops after
+    /// the build, immediately before the publish: derivation and the
+    /// copies of a snapshot are part of what the news waited for.
     fn publish(&mut self) {
-        let now = Instant::now();
-        let lag = self.oldest.take().map_or(Duration::ZERO, |at| now - at);
-        self.slot.publish(Arc::new(self.folder.snapshot(lag)));
-        self.pace.published(now);
+        let started = Instant::now();
+        let mut snap = self.folder.snapshot(Duration::ZERO);
+        let built = Instant::now();
+        snap.derive = built - started;
+        snap.lag = self.oldest.take().map_or(Duration::ZERO, |at| built - at);
+        self.slot.publish(Arc::new(snap));
+        self.pace.published(built);
     }
 }
 

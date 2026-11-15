@@ -163,6 +163,8 @@ struct Reader {
     lag_sum: Duration,
     lag_max: Duration,
     lag_count: u32,
+    derive_sum: Duration,
+    derive_max: Duration,
 }
 
 impl Reader {
@@ -180,6 +182,8 @@ impl Reader {
             lag_sum: Duration::ZERO,
             lag_max: Duration::ZERO,
             lag_count: 0,
+            derive_sum: Duration::ZERO,
+            derive_max: Duration::ZERO,
         }
     }
 
@@ -217,6 +221,8 @@ impl Reader {
             self.lag_sum += next.lag;
             self.lag_max = self.lag_max.max(next.lag);
             self.lag_count += 1;
+            self.derive_sum += next.derive;
+            self.derive_max = self.derive_max.max(next.derive);
             hub.retire(std::mem::replace(&mut self.prev[at], next));
         }
         work
@@ -278,6 +284,12 @@ pub(super) fn hub_firehose(run: &mut Run) {
         reader.lag_sum.as_secs_f64() * 1e6 / f64::from(reader.lag_count.max(1)),
     );
     run.note("lag_max_us", reader.lag_max.as_secs_f64() * 1e6);
+    // the part of the lag spent deriving rows and building snapshots.
+    run.note(
+        "derive_mean_us",
+        reader.derive_sum.as_secs_f64() * 1e6 / f64::from(reader.lag_count.max(1)),
+    );
+    run.note("derive_max_us", reader.derive_max.as_secs_f64() * 1e6);
     hub.shutdown();
 }
 

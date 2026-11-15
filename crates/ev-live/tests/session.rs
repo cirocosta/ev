@@ -355,3 +355,35 @@ async fn cancel_ends_the_task_and_a_closed_source_flushes() {
         .expect("task");
     assert_eq!(h.slot.load().seq, 10, "what the replay held is published");
 }
+
+/// Real time, since the point is a snapshot that really takes long: the
+/// bounds are lower bounds, which load cannot break.
+#[tokio::test]
+async fn a_slow_snapshot_shows_in_lag_and_in_derive() {
+    const SLOW: Duration = Duration::from_millis(60);
+    let mut folder = Folder::new("s".into());
+    folder.slow_snapshots(SLOW);
+    let wakes = Wakes::new(|| {});
+    let slot = Slot::new(Arc::new(SessionSnap::connecting("s".into())), &wakes);
+    let (tx, rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn(follow(folder, rx, slot.clone(), cancel.clone(), INTERVAL));
+    let mut signals = fixture("shell");
+    signals.push(live());
+    tx.send(Batch::now(signals)).await.expect("send");
+    let started = std::time::Instant::now();
+    while slot.generation() == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10), "no publish");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let snap = slot.load();
+    assert!(snap.derive >= SLOW, "derive {:?}", snap.derive);
+    assert!(
+        snap.lag >= snap.derive,
+        "the clock stops after the build: lag {:?}, derive {:?}",
+        snap.lag,
+        snap.derive
+    );
+    cancel.cancel();
+    task.await.expect("task");
+}
