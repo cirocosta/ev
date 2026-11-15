@@ -63,6 +63,7 @@ use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
 use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
+use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
 use crate::theme::{Styles, size, slots};
 
 /// The most lines the field grows to before it scrolls.
@@ -194,6 +195,30 @@ struct Sent {
     staged: Staged,
 }
 
+/// What the box offers while its text is a slash command: the chips,
+/// the highlighted one, and what the suggestions were made from, so that
+/// a frame that changed none of it makes none.
+#[derive(Default)]
+pub struct Slash {
+    items: Option<Vec<Suggestion>>,
+    at: usize,
+    /// The field's revision, the models' identity and the goal's stand
+    /// the items were made for.
+    seen: Option<(u64, usize, Option<Stand>)>,
+    /// What the items depend on besides those changed.
+    dirty: bool,
+}
+
+/// A slash command's request that waits for the server: the text stays
+/// in the box until it is accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SlashSent {
+    request: RequestId,
+    text: String,
+    /// What the command does, as a verb phrase for its failure.
+    what: &'static str,
+}
+
 /// One session's composer.
 #[derive(Default)]
 pub struct Composer {
@@ -242,6 +267,17 @@ pub struct Composer {
     saved: u64,
     /// The node of the field in the last frame that declared it.
     pub field_id: Option<Id>,
+    /// The slash commands on offer.
+    slash: Slash,
+    /// A line the box shows for what a command said (not an error).
+    notice: Option<String>,
+    /// A command that waits for a request.
+    slash_sent: Option<SlashSent>,
+    /// Esc cleared the box: the same press, seen again in the frame that
+    /// follows, must not also stop the turn.
+    eaten: bool,
+    /// The command whose first Enter asked to take control.
+    armed: Option<(Slashed, Option<String>)>,
 }
 
 /// What the reader chose, for the window to carry out.
@@ -265,6 +301,8 @@ pub struct View<'a> {
     pub waiting: &'a [PendingInput],
     /// The keys of the box's commands, with the reader's changes.
     pub keys: &'a Keys,
+    /// Where the session's goal stands, for `/goal`.
+    pub stand: Option<Stand>,
 }
 
 impl Composer {
@@ -286,6 +324,51 @@ impl Composer {
     pub fn changed_draft(&mut self) -> Option<&str> {
         let revision = self.field.revision();
         (revision != std::mem::replace(&mut self.saved, revision)).then(|| self.field.text())
+    }
+
+    /// The chips the box offers now: `None` when its text is not a slash
+    /// command.
+    pub fn slash_items(&self) -> Option<&[Suggestion]> {
+        self.slash.items.as_deref()
+    }
+
+    /// The highlighted chip.
+    pub fn slash_at(&self) -> usize {
+        self.slash.at
+    }
+
+    /// What the last command said, if it did.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Says something about the command that ran.
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.notice = Some(text.into());
+    }
+
+    /// Whether a command that waits for the server is on its way.
+    pub fn slash_waiting(&self) -> bool {
+        self.slash_sent.is_some()
+    }
+
+    /// Replaces the text of the box (a command's text, a prefill).
+    pub fn set_box(&mut self, text: &str) {
+        self.field.set_text(text);
+        self.focus = true;
+    }
+
+    /// Forgets what a command said and the takeover it armed.
+    pub fn dismiss(&mut self) {
+        self.notice = None;
+        self.armed = None;
+    }
+
+    /// Clears the box and what a command said.
+    pub fn clear_box(&mut self) {
+        self.field.set_text("");
+        self.notice = None;
+        self.armed = None;
     }
 
     /// What the last failure says, if there was one.
@@ -413,7 +496,139 @@ impl Composer {
     pub fn set_settings(&mut self, model: &str, effort: &str) {
         if self.now.0 != model || self.now.1 != effort {
             self.now = (model.to_owned(), effort.to_owned());
+            self.slash.dirty = true;
         }
+    }
+
+    /// The model and the effort the next message uses: what the reader
+    /// staged, else the session's own.
+    pub fn picked(&self) -> (String, String, String) {
+        let or = |staged: &str, now: &str| if staged.is_empty() { now } else { staged }.to_owned();
+        let model = or(&self.staged.model, &self.now.0);
+        let provider = if self.staged.provider.is_empty() {
+            picker::provider_of(self.models.as_deref(), &model)
+        } else {
+            self.staged.provider.clone()
+        };
+        (provider, model, or(&self.staged.effort, &self.now.1))
+    }
+
+    /// Makes the chips for the box's text, when the text, the lists or the
+    /// goal changed since they were made.
+    fn refresh_slash(&mut self, stand: Option<Stand>) {
+        let models = self.models.as_ref().map_or(0, |m| Arc::as_ptr(m) as usize);
+        let seen = (self.field.revision(), models, stand);
+        if self.slash.seen == Some(seen) && !self.slash.dirty {
+            return;
+        }
+        let typed = self
+            .slash
+            .seen
+            .is_none_or(|(revision, ..)| revision != seen.0);
+        self.slash.seen = Some(seen);
+        self.slash.dirty = false;
+        if !self.field.text().starts_with('/') {
+            self.slash.items = None;
+            self.slash.at = 0;
+            return;
+        }
+        let (provider, model, effort) = self.picked();
+        let lists = self.models.as_deref();
+        let none: &[String] = &[];
+        let choices = Choices {
+            models: lists.map_or(none, |m| m.of(&provider)),
+            efforts: lists.map_or(none, |m| m.efforts_of(&provider)),
+            model: &model,
+            effort: &effort,
+            goal: stand,
+        };
+        self.slash.items = slash::suggest(self.field.text(), &choices);
+        if typed {
+            self.slash.at = 0;
+        }
+        let shown = self
+            .slash
+            .items
+            .as_ref()
+            .map_or(0, |items| items.len().min(slash::MAX_CHIPS));
+        self.slash.at = self.slash.at.min(shown.saturating_sub(1));
+    }
+
+    /// Highlights chip `at` (a showcase pose).
+    pub fn highlight_slash(&mut self, at: usize) {
+        self.slash.at = at;
+    }
+
+    /// Moves the highlight by `delta`, wrapping around the row.
+    fn move_slash(&mut self, delta: isize) {
+        let count = self
+            .slash
+            .items
+            .as_ref()
+            .map_or(0, |items| items.len().min(slash::MAX_CHIPS));
+        for _ in 0..delta.unsigned_abs() {
+            if count > 0 {
+                let back = if delta < 0 { count - 1 } else { 1 };
+                self.slash.at = (self.slash.at + back) % count;
+            }
+        }
+    }
+
+    /// Takes chip `at`: shows a command's choices in the box, or returns
+    /// the command and its choice for the window to run. With no chips
+    /// it says no command matches.
+    pub fn pick_slash(&mut self, at: usize, clear: &str) -> Option<(Slashed, Option<String>)> {
+        self.slash.items.as_ref()?;
+        if self.sent.is_some() || self.slash_sent.is_some() {
+            return None;
+        }
+        let pick = self
+            .slash
+            .items
+            .as_ref()
+            .and_then(|items| items.get(at))
+            .filter(|_| at < slash::MAX_CHIPS)
+            .map(|s| s.pick.clone());
+        let Some(pick) = pick else {
+            self.notice = Some(format!("No command matches; {clear}"));
+            return None;
+        };
+        match pick {
+            Pick::Choose(command) => {
+                self.set_box(&format!("{} ", command.name()));
+                None
+            }
+            Pick::Run(Slashed::Help) => {
+                self.set_box("/");
+                None
+            }
+            Pick::Run(command) => Some((command, None)),
+            Pick::With(command, value) => Some((command, Some(value))),
+        }
+    }
+
+    /// Whether the command has taken control already, or asks first: the
+    /// first Enter arms it, the next one runs it.
+    pub fn armed_for(&mut self, command: Slashed, value: Option<&str>) -> bool {
+        let this = (command, value.map(str::to_owned));
+        if self.armed.as_ref() == Some(&this) {
+            self.armed = None;
+            true
+        } else {
+            self.armed = Some(this);
+            false
+        }
+    }
+
+    /// Records a command's request: its text stays in the box until the
+    /// server accepts it.
+    pub fn slash_request(&mut self, request: RequestId, what: &'static str) {
+        self.error = None;
+        self.slash_sent = Some(SlashSent {
+            request,
+            text: self.field.text().trim_end().to_owned(),
+            what,
+        });
     }
 
     /// Applies what the reader picked: staged, nothing is sent.
@@ -423,9 +638,11 @@ impl Composer {
         {
             self.staged
                 .pick_model(&models, &provider, &model, &self.now.1);
+            self.slash.dirty = true;
         }
         if let Some(effort) = pick.effort {
             self.staged.effort = effort;
+            self.slash.dirty = true;
         }
     }
 
@@ -570,6 +787,7 @@ impl Composer {
         });
         self.observe_discards(hub, requests, session);
         self.observe_stop(hub, requests, session);
+        self.observe_slash(hub, requests, session);
         if let Some(id) = self.deciding {
             match requests.fate(session, id) {
                 Fate::Failed(error) => {
@@ -667,6 +885,44 @@ impl Composer {
         }
     }
 
+    /// Follows the command the box sent (a stop, a goal): its text leaves
+    /// the box only when the server accepts it, and a failure keeps it.
+    fn observe_slash(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
+        let Some(sent) = self.slash_sent.clone() else {
+            return;
+        };
+        match requests.fate(session, sent.request) {
+            Fate::Waiting => {}
+            Fate::Accepted => {
+                let left = remainder(self.field.text(), &sent.text);
+                if left != self.field.text() {
+                    self.field.set_text(&left);
+                }
+                self.slash_sent = None;
+                hub.acknowledge(session, sent.request);
+            }
+            Fate::Failed(error) => {
+                self.error = Some(match classify(error) {
+                    Failure::Control => {
+                        format!("Could not {}: another client took control first", sent.what)
+                    }
+                    Failure::Closed => CLOSED.to_owned(),
+                    Failure::Other => format!("Could not {}: {error}", sent.what),
+                });
+                self.slash_sent = None;
+                hub.acknowledge(session, sent.request);
+            }
+            // dropped unread: whether the server took it is not known
+            Fate::Unknown => {
+                self.error = Some(format!(
+                    "The result of trying to {} is unknown. Your text is still in the box.",
+                    sent.what
+                ));
+                self.slash_sent = None;
+            }
+        }
+    }
+
     /// Follows the stop that was sent: the button reads "Stopping" until
     /// its outcome is read or was dropped.
     fn observe_stop(&mut self, hub: &Hub, requests: &Requests, session: &SessionKey) {
@@ -734,7 +990,7 @@ impl Composer {
 
     /// Whether the hub's next word changes what this composer shows.
     pub fn awaits(&self) -> bool {
-        self.sending() || self.deciding.is_some()
+        self.sending() || self.deciding.is_some() || self.slash_sent.is_some()
     }
 
     /// Sends the answer: one reply per query, the last step's. Takes
@@ -787,6 +1043,11 @@ pub struct Outcome {
     pub leave: bool,
     /// Edit Message in Editor was pressed.
     pub edit: bool,
+    /// A slash command the reader took, and its choice: the window runs
+    /// it.
+    pub command: Option<(Slashed, Option<String>)>,
+    /// The box changed its own text or highlight: another frame shows it.
+    pub redraw: bool,
 }
 
 /// What a closed session says where the composer was.
@@ -911,6 +1172,11 @@ pub fn show(
                     ui.label(Id::new("confirm"), &prompt, &waiting, true);
                 });
             }
+            if let Some(text) = &composer.notice {
+                ui.container(Id::new("notice-box"), &line, |ui| {
+                    ui.label(Id::new("notice"), text, &waiting, true);
+                });
+            }
             if view.pending > 0 && composer.sending() {
                 ui.container(Id::new("sending-box"), &line, |ui| {
                     ui.label(Id::new("sending"), "Sending\u{2026}", &waiting, false);
@@ -927,10 +1193,43 @@ pub fn show(
             };
             let field_id = ui.scoped(Id::new("field"));
             composer.field_id = Some(field_id);
+            // the chips follow the text; their keys come before the
+            // field's, which would take Enter for a send and Tab for focus
+            composer.refresh_slash(view.stand);
+            // what the frame began with decides what the field's own keys
+            // may do: Enter and Esc went to the chips, not to a send
+            let slash_on = composer.slash.items.is_some();
+            let pressed = ui.events().any(|e| {
+                e.target == Some(field_id)
+                    && matches!(&e.event, Event::Key(k) if k.key == ev_host::Key::Escape)
+            });
+            if !pressed {
+                composer.eaten = false;
+            }
+            if slash_on {
+                let clear = clear_hint(view.keys);
+                let taken = slash_keys(ui, field_id, view.keys);
+                composer.move_slash(taken.moved);
+                if taken.clear {
+                    composer.clear_box();
+                    composer.eaten = true;
+                } else if taken.pick {
+                    out.command = composer.pick_slash(composer.slash.at, &clear);
+                }
+                out.redraw |= taken.moved != 0 || taken.clear || taken.pick;
+                composer.refresh_slash(view.stand);
+                if let Some(at) = chips(ui, styles, composer, marks) {
+                    composer.slash.at = at;
+                    out.command = composer.pick_slash(at, &clear);
+                    out.redraw = true;
+                    composer.refresh_slash(view.stand);
+                }
+            }
             // Enter sends while it is the key of Send Message; with any
             // other key the field must not take Enter for a send
             let mut style = field_style;
-            style.submit = if view.keys.composer_rules().send_is_enter {
+            style.wants_tabs = slash_on;
+            style.submit = if view.keys.composer_rules().send_is_enter && !slash_on {
                 Submit::Enter
             } else {
                 Submit::Never
@@ -938,18 +1237,29 @@ pub fn show(
             let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
             let has_text = !composer.field.text().trim().is_empty();
             let asked = asked_of(ui, field_id, view.keys);
-            if (field.submitted || asked.send) && has_text {
-                out.submitted = Some(false);
-            } else if asked.queue && has_text {
-                out.submitted = Some(true);
+            // a command runs from a chip, never as a message
+            if !slash_on {
+                if (field.submitted || asked.send) && has_text {
+                    out.submitted = Some(false);
+                } else if asked.queue && has_text {
+                    out.submitted = Some(true);
+                }
             }
             if asked.newline && !view.keys.composer_rules().newline_is_native {
                 composer.field.insert("\n");
             }
             if field.changed {
                 composer.confirm = None;
+                composer.notice = None;
+                composer.armed = None;
+                // the chips follow what was just typed: another frame
+                // shows them
+                composer.refresh_slash(view.stand);
+                out.redraw = true;
             }
-            if view.keys.composer_rules().stop_is_escape {
+            // while a command shows, Esc clears the box instead
+            if slash_on || composer.eaten {
+            } else if view.keys.composer_rules().stop_is_escape {
                 out.escape = field.escaped;
             } else {
                 // another key stops the turn; Esc only leaves the box
@@ -960,6 +1270,25 @@ pub fn show(
             }
             out.edit = asked.edit;
             controls(ui, styles, composer, view, marks, &mut out);
+            if composer.slash.items.is_some()
+                && (out.submitted.take().is_some() || out.take_control)
+            {
+                let clear = clear_hint(view.keys);
+                // Send takes the highlighted chip, as Enter does; the
+                // button that takes control confirms the command
+                if std::mem::take(&mut out.take_control)
+                    && let Some(Pick::Run(command)) = composer
+                        .slash
+                        .items
+                        .as_ref()
+                        .and_then(|i| i.get(composer.slash.at))
+                        .map(|s| s.pick.clone())
+                {
+                    composer.armed = Some((command, None));
+                }
+                out.command = composer.pick_slash(composer.slash.at, &clear);
+                out.redraw = true;
+            }
         });
     });
     out
@@ -1004,7 +1333,19 @@ fn controls(
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("status"), &status, |ui| {
-            if !composer.control_text.is_empty() {
+            if let Some(items) = &composer.slash.items {
+                // the highlighted command's line, or how to clear the box
+                let clear = items
+                    .get(composer.slash.at)
+                    .is_none()
+                    .then(|| clear_hint(view.keys));
+                let hint = match (items.get(composer.slash.at), &clear) {
+                    (Some(s), _) => s.detail.as_str(),
+                    (None, Some(text)) => text.as_str(),
+                    (None, None) => "",
+                };
+                ui.label_truncated(Id::new("hint"), hint, &faint);
+            } else if !composer.control_text.is_empty() {
                 ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
             }
         });
@@ -1041,6 +1382,125 @@ fn controls(
             }
         }
     });
+}
+
+/// How the box says to clear it while commands show.
+fn clear_hint(keys: &Keys) -> String {
+    keys.key_of("composer.interrupt").map_or_else(
+        || "Delete the command text to clear the box".to_owned(),
+        |k| format!("{k} to clear the box"),
+    )
+}
+
+/// What the keys asked of the chips in this frame.
+#[derive(Default)]
+struct SlashKeys {
+    moved: isize,
+    pick: bool,
+    clear: bool,
+}
+
+/// The keys of the box while it holds a command: Up and Down move the
+/// highlight, Enter, Cmd-Enter and Tab take it, Esc clears the box. They
+/// are consumed, so the field neither sends nor moves focus.
+fn slash_keys(ui: &Ui, field: Id, keys: &Keys) -> SlashKeys {
+    let mut taken = SlashKeys::default();
+    for e in ui.events() {
+        if e.consumed() || e.target != Some(field) {
+            continue;
+        }
+        let Event::Key(key) = &e.event else {
+            continue;
+        };
+        if key.state != ev_host::KeyState::Down {
+            continue;
+        }
+        let m = key.modifiers;
+        let plain = !(m.ctrl() || m.alt() || m.meta() || m.shift());
+        match (key.key, keys.composer_action(key)) {
+            (ev_host::Key::Up, _) if plain => taken.moved -= 1,
+            (ev_host::Key::Down, _) if plain => taken.moved += 1,
+            (ev_host::Key::Tab, _) if plain => taken.pick = true,
+            (ev_host::Key::Escape, _) if plain => taken.clear = true,
+            (_, Some(ComposerAction::Send | ComposerAction::Queue)) => taken.pick = true,
+            (_, Some(ComposerAction::Interrupt)) => taken.clear = true,
+            _ => continue,
+        }
+        e.consume();
+    }
+    taken
+}
+
+/// The row of chips above the box; returns the one clicked.
+fn chips(
+    ui: &mut Ui,
+    styles: &Styles,
+    composer: &Composer,
+    marks: &mut Vec<Mark>,
+) -> Option<usize> {
+    let items = composer.slash.items.as_deref()?;
+    let mut clicked = None;
+    let (border, hover) = (ui.theme().border, ui.theme().hover);
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(6.0)
+        .padding(Edges {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 6.0,
+        })
+        .align(Align::Start, Align::Center)
+        .clip();
+    ui.container(Id::new("chips"), &row, |ui| {
+        if items.is_empty() {
+            let none = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(24.0))
+                .padding(Edges::xy(4.0, 0.0))
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("none"), &none, |ui| {
+                ui.label(Id::new("l"), "No command matches", &styles.faint, false);
+            });
+            return;
+        }
+        for (at, item) in items.iter().take(slash::MAX_CHIPS).enumerate() {
+            let lit = at == composer.slash.at;
+            let ink = if lit {
+                TextStyle {
+                    paint: Paint::indexed(ev_ui::slot::TEXT),
+                    ..styles.small
+                }
+            } else {
+                styles.small
+            };
+            let mut style = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(24.0))
+                .padding(Edges::xy(10.0, 0.0))
+                .gap(4.0)
+                .radius(12.0)
+                .border(1.0, border)
+                .align(Align::Start, Align::Center);
+            if lit {
+                style = style.fill(hover);
+            }
+            let r = ui.clickable(
+                Id::new("chip").with(at as u64),
+                Role::Button,
+                &item.label,
+                &style,
+                |ui, _| {
+                    ui.label(Id::new("l"), &item.label, &ink, false);
+                    if item.current {
+                        icon(ui, marks, Icon::CircleCheck, 11.0, ev_ui::slot::ACCENT);
+                    }
+                },
+            );
+            if r.clicked() {
+                clicked = Some(at);
+            }
+        }
+    });
+    clicked
 }
 
 /// The pencil: "Draw a canvas", 28 points square.

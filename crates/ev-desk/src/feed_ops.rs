@@ -284,6 +284,9 @@ impl Desk {
         if out.canvas {
             self.notify("Drawing a canvas is not built yet".to_owned());
         }
+        if let Some((command, value)) = out.command.clone() {
+            self.run_slash(command, value);
+        }
         self.again = true;
     }
 

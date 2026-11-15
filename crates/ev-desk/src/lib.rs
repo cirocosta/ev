@@ -44,6 +44,7 @@ pub mod shortcuts;
 pub mod showcase;
 pub mod sidebar;
 pub mod slash;
+mod slash_ops;
 mod start;
 /// The words of the pages that start a session.
 pub mod start_words {

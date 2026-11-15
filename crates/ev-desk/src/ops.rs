@@ -192,6 +192,18 @@ impl Desk {
         }
     }
 
+    /// Shows Files in the right panel (`/files`): docked when it fits and
+    /// over the session when it does not; unlike Toggle Files it never
+    /// hides it.
+    pub(crate) fn open_files_panel(&mut self) {
+        use crate::chrome::inspector::{Mode, Tab};
+        self.again = true;
+        self.inspector_tab = Tab::Files;
+        if self.panel_mode() == Mode::Collapsed {
+            self.toggle_inspector();
+        }
+    }
+
     /// Next Session Needing You: the session after the open one among
     /// those that need the reader (an approval, a question, a result not
     /// seen), most pressing first and then most recent, wrapping around.
@@ -521,7 +533,9 @@ impl Desk {
         let due = composer.models_asked.is_none_or(|at| now.since(at) > RETRY);
         // asked when the reader opens a picker, not for every composer
         // that is shown: an idle window has no use for the lists
-        if composer.models.is_some() || composer.open.is_none() || !due {
+        // a picker is open, or `/model` and `/effort` list the values
+        let wanted = composer.open.is_some() || composer.slash_items().is_some();
+        if composer.models.is_some() || !wanted || !due {
             return;
         }
         composer.models_asked = Some(now);

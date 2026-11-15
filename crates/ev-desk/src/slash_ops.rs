@@ -1,0 +1,173 @@
+//! Carries out the slash command the reader took from the chips of the
+//! message box (`docs/ev-view/commands.md`, "Slash commands"): the
+//! window's side of `slash`, which only decides what the box offers.
+//!
+//! A command that acts for the controller of the session asks first when
+//! another client has it: the first Enter arms it and says so, and the
+//! second takes control and runs it. A command that sends a request keeps
+//! its text in the box until the server accepts it (the composer follows
+//! the request through `Requests::fate`); a local one clears the box at
+//! once. A command this viewer cannot perform yet says `... is not built
+//! yet` where the old viewer's notices show, and keeps the box as it was
+//! when the old one does.
+
+use ev_live::{Command as Cmd, GoalCommand};
+
+use crate::app::Desk;
+use crate::chrome::composer;
+use crate::chrome::picker;
+use crate::keys::Action;
+use crate::slash::Command;
+
+/// What a command asks of the window once the composer is done with it.
+enum Then {
+    Nothing,
+    Run(Action),
+    ShowFiles,
+}
+
+/// The goal change a `/goal` choice means.
+fn goal_change(value: &str) -> GoalCommand {
+    match value.trim() {
+        "pause" => GoalCommand::Pause,
+        "resume" => GoalCommand::Resume,
+        "clear" => GoalCommand::Clear,
+        other => match other.strip_prefix("edit ") {
+            Some(objective) => GoalCommand::Edit {
+                objective: objective.trim().to_owned(),
+                budget: 0,
+            },
+            None => GoalCommand::set(other, 0),
+        },
+    }
+}
+
+/// What a command that cannot run yet is called in its notice.
+fn unbuilt(command: Command) -> Option<&'static str> {
+    Some(match command {
+        Command::New => "Starting a session in this directory",
+        Command::Archive => "Archiving a session",
+        Command::Fold | Command::Unfold => "Folding every turn",
+        Command::Timeline => "The timeline",
+        Command::Changes => "Changes",
+        Command::Plan => "Plan mode",
+        Command::Voice => "Voice",
+        Command::Fork => "The fork composer",
+        Command::Rename => "Renaming a session",
+        Command::Compact => "Compacting a conversation",
+        Command::Stop
+        | Command::Model
+        | Command::Effort
+        | Command::Goal
+        | Command::Help
+        | Command::Files
+        | Command::Search => return None,
+    })
+}
+
+/// What a control-taking command asks to do, for the notice.
+fn what(command: Command, value: Option<&str>) -> &'static str {
+    match command {
+        Command::Goal => "change the goal",
+        Command::Plan if value.is_some_and(|v| v.starts_with("implement")) => "implement the plan",
+        Command::Plan => "change Plan mode",
+        Command::Voice => "start voice",
+        Command::Compact => "compact earlier messages",
+        _ => "stop the turn",
+    }
+}
+
+impl Desk {
+    /// Runs `command` (with `value`, the choice that came with its chip)
+    /// for the open session.
+    pub(crate) fn run_slash(&mut self, command: Command, value: Option<String>) {
+        let send_key = self.keys.key_of("composer.send");
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let hub = self.wiring.hub();
+        let key = tab.key.clone();
+        let running = tab.data.snapshot().running;
+        let composer = &mut tab.data.composer;
+        // another client's control: the first Enter arms, the second runs
+        if command.needs_control()
+            && let Some(client) = composer.other_controller().map(str::to_owned)
+            && !composer.armed_for(command, value.as_deref())
+        {
+            let again = match &value {
+                Some(value) => format!("{} {value}", command.name()),
+                None => command.name().to_owned(),
+            };
+            composer.set_box(&again);
+            let hint =
+                send_key.map_or_else(|| "Click Send".to_owned(), |k| format!("Press {k} again"));
+            composer.say(format!(
+                "{} has control. {hint} to take control and {}.",
+                capitalized(composer::who(&client)),
+                what(command, value.as_deref()),
+            ));
+            self.again = true;
+            return;
+        }
+        // a local command consumes the slash text at once; a request
+        // keeps it until the server accepts
+        if command.keeps_text() {
+            composer.dismiss();
+        } else {
+            composer.clear_box();
+        }
+        let mut then = Then::Nothing;
+        if let Some(what) = unbuilt(command) {
+            composer.say(format!("{what} is not built yet"));
+        } else {
+            match (command, value) {
+                (Command::Stop, _) if !running => composer.say("No turn is running"),
+                (Command::Stop, _) => {
+                    composer.claim_if_needed(hub, &key);
+                    let id = hub.request(
+                        &key,
+                        Cmd::Interrupt {
+                            turn: String::new(),
+                        },
+                    );
+                    composer.slash_request(id, "stop the turn");
+                }
+                (Command::Goal, Some(value)) => {
+                    composer.claim_if_needed(hub, &key);
+                    let id = hub.request(&key, Cmd::Goal(goal_change(&value)));
+                    composer.slash_request(id, "change the goal");
+                }
+                (Command::Model, Some(model)) => {
+                    let (provider, ..) = composer.picked();
+                    composer.apply_pick(picker::Out {
+                        model: Some((provider, model)),
+                        effort: None,
+                    });
+                }
+                (Command::Effort, Some(effort)) => composer.apply_pick(picker::Out {
+                    model: None,
+                    effort: Some(effort),
+                }),
+                (Command::Search, _) => then = Then::Run(Action::Search),
+                (Command::Files, _) => then = Then::ShowFiles,
+                // `Choose` and `Help` never reach here: the box handles them
+                _ => {}
+            }
+        }
+        self.again = true;
+        match then {
+            Then::Nothing => {}
+            Then::Run(action) => self.run(action),
+            Then::ShowFiles => self.open_files_panel(),
+        }
+    }
+}
+
+/// `text` with its first letter in capitals.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
