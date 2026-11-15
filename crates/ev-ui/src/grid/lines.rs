@@ -140,6 +140,39 @@ impl LineBuf {
         });
     }
 
+    /// Adds a run of any text whose clusters the source already knows:
+    /// `clusters` gives each one's byte end inside `text` and its width
+    /// in cells (a terminal's server decides both). The run's cells are
+    /// the sum of the widths.
+    #[allow(clippy::too_many_arguments)] // a run is these seven facts
+    pub fn push_clusters(
+        &mut self,
+        col: u16,
+        text: &str,
+        fg: u32,
+        bg: u32,
+        attrs: u8,
+        clusters: impl Iterator<Item = (u32, u8)>,
+    ) {
+        let first = u32::try_from(self.clusters.len()).unwrap_or(u32::MAX);
+        let mut cells = 0u16;
+        for (end, width) in clusters {
+            cells += u16::from(width);
+            self.clusters.push(GridCluster { end, width });
+        }
+        let last = u32::try_from(self.clusters.len()).unwrap_or(u32::MAX);
+        self.text.push_str(text);
+        self.runs.push(GridRun {
+            col,
+            cells,
+            len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+            fg,
+            bg,
+            attrs,
+            clusters: first..last,
+        });
+    }
+
     /// The clusters of the line in order, as (first cell, width in cells,
     /// text), with the run each belongs to.
     pub fn clusters_of(&self) -> impl Iterator<Item = (u16, u8, &str, &GridRun)> + '_ {
