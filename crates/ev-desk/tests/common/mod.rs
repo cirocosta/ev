@@ -61,6 +61,17 @@ impl Rig {
         Self::with_setup(setup, firehose)
     }
 
+    /// Like `new`, with the live stream held from the first moment. A
+    /// `pause_live` after `new` races the stream: events generated before
+    /// it, and not yet folded into the snapshot, still arrive. Held at the
+    /// start, the stream stops exactly where its replay ends, whatever the
+    /// machine's load.
+    pub fn new_paused(params: Params, follows: usize) -> Rig {
+        let (setup, firehose) = showcase::setup(params, follows);
+        firehose.pause_live();
+        Self::with_setup(setup, firehose)
+    }
+
     pub fn with_setup(mut setup: Setup, firehose: Arc<Firehose>) -> Rig {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
