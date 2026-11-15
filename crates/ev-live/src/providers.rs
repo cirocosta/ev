@@ -82,14 +82,30 @@ pub struct ProviderError {
     /// revision the caller read (`conflict`): the edit is kept and the
     /// reader reloads to try again.
     pub conflict: bool,
+    /// The call changes the configuration and failed in a way that can
+    /// follow the server's act: the connection broke after the request
+    /// left, or the answer could not be read. The change may have been
+    /// made; nothing says it was not. The reader reloads to see.
+    pub uncertain: bool,
 }
 
 impl ProviderError {
-    /// A failure that is not a conflict.
+    /// A failure that is not a conflict and that no write can hide
+    /// behind.
     pub fn new(message: &str) -> Self {
         Self {
             message: message.into(),
             conflict: false,
+            uncertain: false,
+        }
+    }
+
+    /// A failure of a write that may have happened.
+    pub fn uncertain(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            conflict: false,
+            uncertain: true,
         }
     }
 }

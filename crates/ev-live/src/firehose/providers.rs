@@ -117,12 +117,16 @@ impl Machine {
 #[derive(Default)]
 pub(super) struct Store {
     machines: HashMap<String, Machine>,
+    /// Writes are applied and their answers lost, as a cut connection
+    /// leaves them.
+    pub(super) lose_answers: bool,
 }
 
 fn conflict() -> ProviderError {
     ProviderError {
         message: "provider configuration changed; reload and try again".into(),
         conflict: true,
+        uncertain: false,
     }
 }
 
@@ -134,6 +138,7 @@ impl Store {
         request: ProviderRequest,
     ) -> Result<Providers, ProviderError> {
         let local = machine == LOCAL;
+        let lose = self.lose_answers && !matches!(request, ProviderRequest::Read);
         let state = self
             .machines
             .entry(machine.to_owned())
@@ -184,6 +189,11 @@ impl Store {
                 state.logins.insert(id, how.to_owned());
                 state.revision += 1;
             }
+        }
+        if lose {
+            return Err(ProviderError::uncertain(
+                "connection lost before the answer",
+            ));
         }
         Ok(Providers {
             snapshot: state.snapshot(local),

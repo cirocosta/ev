@@ -208,6 +208,12 @@ impl Firehose {
         self.shared.paused.store(true, Ordering::Release);
     }
 
+    /// Makes every provider write apply and then fail with an uncertain
+    /// error, as a connection cut after the request left does.
+    pub fn lose_provider_answers(&self, on: bool) {
+        self.shared.providers.lock().lose_answers = on;
+    }
+
     /// Resumes live events.
     pub fn resume_live(&self) {
         self.shared.paused.store(false, Ordering::Release);

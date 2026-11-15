@@ -232,8 +232,57 @@ fn on_the_wire_a_conflict_is_told_from_other_refusals() {
     })
     .expect_err("refused");
     assert!(!error.conflict);
+    assert!(!error.uncertain, "the server said no: nothing was changed");
     assert_eq!(&*error.message, "not allowed");
 
     let error = call(|done| hub.provider_settings("nowhere", done)).expect_err("unknown machine");
     assert!(error.message.contains("nowhere"), "{error}");
+}
+
+#[test]
+fn on_the_wire_a_write_that_may_have_happened_says_so() {
+    let (server, hub) = wire();
+    let defaults = || ev_protocol::providers::Defaults::default();
+
+    // the server read the request and the connection went away: the
+    // write may have been applied
+    server.set_drop_puts(true);
+    let error =
+        call(|done| hub.put_provider_defaults("local", "r1", defaults(), done)).expect_err("cut");
+    assert!(error.uncertain, "{error}");
+    assert!(!error.conflict);
+    let error = call(|done| {
+        hub.set_provider_auth(
+            "local",
+            "r1",
+            "router",
+            AuthSource::LoggedOut,
+            String::new(),
+            done,
+        );
+    })
+    .expect_err("cut");
+    assert!(error.uncertain, "a login that may be gone: {error}");
+    server.set_drop_puts(false);
+
+    // the server answered 200 and the reply is no snapshot
+    server.set_route(
+        "PUT",
+        "/v1/providers/defaults",
+        200,
+        json!(["not", "a", "snapshot"]),
+    );
+    let error = call(|done| hub.put_provider_defaults("local", "r1", defaults(), done))
+        .expect_err("undecodable");
+    assert!(error.uncertain, "{error}");
+
+    // a read changes nothing, so no failure of it is uncertain
+    server.set_route(
+        "GET",
+        "/v1/providers/settings",
+        200,
+        json!(["not", "a", "snapshot"]),
+    );
+    let error = call(|done| hub.provider_settings("local", done)).expect_err("undecodable");
+    assert!(!error.uncertain, "{error}");
 }

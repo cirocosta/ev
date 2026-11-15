@@ -207,10 +207,8 @@ pub(super) async fn providers(
     machine: Arc<str>,
     request: ProviderRequest,
 ) -> Result<Providers, ProviderError> {
-    let failed = |error: Error| ProviderError {
-        conflict: error.code() == Some("conflict"),
-        message: message(&error).into(),
-    };
+    let write = !matches!(request, ProviderRequest::Read);
+    let failed = |error: Error| provider_error(&error, write);
     let transport = transport_of(&inner, &machine)
         .await
         .map_err(|error| ProviderError::new(&error.to_string()))?;
@@ -238,6 +236,25 @@ pub(super) async fn providers(
         snapshot,
         local: machine == inner.registry.local_name(),
     })
+}
+
+/// What a failed provider call says. The rule is a file save's
+/// (`file.rs` `save_error`): what can fail after the request left may
+/// hide a change that was made: the connection, a body that decodes to
+/// nothing (the server answered 200), and a refusal that carries no code
+/// of the server's (a proxy during a cut). A read changes nothing.
+fn provider_error(error: &Error, write: bool) -> ProviderError {
+    let uncertain = write
+        && match error {
+            Error::Io(_) | Error::Decode(_) => true,
+            Error::Refused { code, .. } => code.is_empty(),
+            Error::Invalid(_) => false,
+        };
+    ProviderError {
+        conflict: error.code() == Some("conflict"),
+        uncertain,
+        message: message(error).into(),
+    }
 }
 
 /// The transport of `machine`, waiting for discovery to name it when the
@@ -491,4 +508,32 @@ pub(super) async fn watch_memory(
         })
         .await;
     ended.map_err(|error| RequestError::new(&message(&error)))
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    fn refused(code: &str) -> Error {
+        Error::Refused {
+            status: 502,
+            code: code.into(),
+            text: "bad gateway".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_write_that_may_have_happened_is_uncertain() {
+        let io = || Error::Io(std::io::Error::other("reset"));
+        for error in [io(), Error::Decode("x".into()), refused("")] {
+            assert!(provider_error(&error, true).uncertain, "{error}");
+            assert!(!provider_error(&error, false).uncertain, "a read: {error}");
+        }
+        // the server said no, in its own words: nothing was changed
+        for error in [refused("forbidden"), Error::Invalid("url".into())] {
+            assert!(!provider_error(&error, true).uncertain, "{error}");
+        }
+        let conflict = provider_error(&refused("conflict"), true);
+        assert!(conflict.conflict && !conflict.uncertain);
+    }
 }
