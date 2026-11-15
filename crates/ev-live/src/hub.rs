@@ -297,54 +297,39 @@ impl Hub {
     /// The slot of `session`, starting its follow if it has none. It
     /// returns at once, with a `Connecting` snapshot for a new follow.
     pub fn open(&self, session: SessionKey) -> Slot<SessionSnap> {
-        let inner = &self.inner;
-        let mut follows = inner.follows.lock();
-        if let Some(entry) = follows.by_key.get_mut(&session) {
-            entry.opened += 1;
-            let slot = entry.slot.clone();
-            // an open follow is not closed.
-            follows.closed.retain(|key| *key != session);
-            return slot;
+        open_session(&self.inner, session)
+    }
+
+    /// Shows (`open`) or hides the child session under a `Child` row of
+    /// `parent`'s rows. `call` is the id of that row, `RowBody::Child`.
+    /// The row can also be one of an open child's own rows, as the
+    /// parent's snapshot shows it: the child that holds it is asked.
+    ///
+    /// While it is shown, the parent's follow follows the child through
+    /// the hub's own follow of that session, which a tab that has the
+    /// child open shares, and splices the child's rows into the rows it
+    /// publishes, right after the `Child` row and one level deeper than
+    /// it, with ids that cannot collide with the parent's, another
+    /// child's, or the same child's under another call (the child's ids
+    /// are mixed with its session and the call). Revisions are the
+    /// child's. A change to the child costs the child's change, and the
+    /// published regions cover the splice. Hiding takes the rows out and
+    /// releases the follow, except for a child that still runs, which is
+    /// followed on until it stops. A call that names no `Child` row, and
+    /// a session that is not open, change nothing. When `parent`'s last
+    /// open is closed, every child it shows is released.
+    pub fn inline_child(&self, parent: &SessionKey, call: RowId, open: bool) {
+        let locals = self
+            .inner
+            .follows
+            .lock()
+            .by_key
+            .get(parent)
+            .filter(|entry| entry.opened > 0)
+            .map(|entry| entry.locals.clone());
+        if let Some(locals) = locals {
+            let _ = locals.send(Local::Inline { call, open });
         }
-        let slot = Slot::new(
-            Arc::new(SessionSnap::connecting(Arc::clone(&session.id))),
-            &inner.wakes,
-        );
-        let cancel = inner.cancel.child_token();
-        let (tx, rx) = mpsc::channel(CHANNEL);
-        let (locals, local_rx) = mpsc::unbounded_channel();
-        inner.tasks.spawn_on(
-            supervise(
-                Arc::clone(&inner.source),
-                session.clone(),
-                cancel.clone(),
-                tx,
-            ),
-            &inner.handle,
-        );
-        inner.tasks.spawn_on(
-            session::follow_counting(
-                Folder::for_session(&session, Arc::clone(&inner.config.client)),
-                rx,
-                local_rx,
-                slot.clone(),
-                cancel.clone(),
-                inner.config.publish_interval,
-                Arc::clone(&inner.yields),
-            ),
-            &inner.handle,
-        );
-        follows.by_key.insert(
-            session,
-            Entry {
-                slot: slot.clone(),
-                cancel,
-                queue: None,
-                locals,
-                opened: 1,
-            },
-        );
-        slot
     }
 
     /// The outcomes of commands: how many of each session wait, and what
@@ -591,28 +576,10 @@ impl Hub {
 
     /// Releases one open of `session`. When none is left the follow
     /// stays alive among the newest `retain_closed` closed ones; older
-    /// ones are cancelled.
+    /// ones are cancelled. The children the session showed are released
+    /// when its last open is.
     pub fn close(&self, session: &SessionKey) {
-        let mut follows = self.inner.follows.lock();
-        let Some(entry) = follows.by_key.get_mut(session) else {
-            return;
-        };
-        if entry.opened == 0 {
-            return;
-        }
-        entry.opened -= 1;
-        if entry.opened > 0 {
-            return;
-        }
-        follows.closed.push_back(session.clone());
-        while follows.closed.len() > self.inner.config.retain_closed {
-            let Some(oldest) = follows.closed.pop_front() else {
-                break;
-            };
-            if let Some(entry) = follows.by_key.remove(&oldest) {
-                entry.cancel.cancel();
-            }
-        }
+        close_session(&self.inner, session);
     }
 
     /// Hands a snapshot the UI is done with to the runtime, which frees
@@ -719,6 +686,138 @@ fn discardable(snap: &SessionSnap, input: &str) -> Result<(), &'static str> {
         Some(p) if p.removing => Err("that input is already being removed"),
         Some(p) if p.recorded => Ok(()),
         _ => Err("that input is not recorded"),
+    }
+}
+
+/// What a follow takes from the hub to follow the children it inlines.
+#[derive(Clone)]
+pub(crate) struct ChildHandle {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl ChildHandle {
+    /// A handle to no hub, for a follow that runs alone.
+    pub(crate) fn none() -> Self {
+        Self {
+            inner: std::sync::Weak::new(),
+        }
+    }
+
+    /// Follows `key`, as [`Hub::open`] does.
+    pub(crate) fn open(&self, key: &SessionKey) -> Option<Slot<SessionSnap>> {
+        Some(open_session(&self.inner.upgrade()?, key.clone()))
+    }
+
+    /// Releases one follow of `key`, as [`Hub::close`] does.
+    pub(crate) fn close(&self, key: &SessionKey) {
+        if let Some(inner) = self.inner.upgrade() {
+            close_session(&inner, key);
+        }
+    }
+
+    /// [`Hub::inline_child`] inside the child `session`.
+    pub(crate) fn inline(&self, session: &SessionKey, call: RowId, open: bool) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let locals = inner
+            .follows
+            .lock()
+            .by_key
+            .get(session)
+            .map(|entry| entry.locals.clone());
+        if let Some(locals) = locals {
+            let _ = locals.send(Local::Inline { call, open });
+        }
+    }
+
+    /// Runs `task` under the hub's tracker.
+    pub(crate) fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.tasks.spawn_on(task, &inner.handle);
+        }
+    }
+}
+
+/// [`Hub::open`], also for the follows a follow holds for its children.
+fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
+    let mut follows = inner.follows.lock();
+    if let Some(entry) = follows.by_key.get_mut(&session) {
+        entry.opened += 1;
+        let slot = entry.slot.clone();
+        // an open follow is not closed.
+        follows.closed.retain(|key| *key != session);
+        return slot;
+    }
+    let slot = Slot::new(
+        Arc::new(SessionSnap::connecting(Arc::clone(&session.id))),
+        &inner.wakes,
+    );
+    let cancel = inner.cancel.child_token();
+    let (tx, rx) = mpsc::channel(CHANNEL);
+    let (locals, local_rx) = mpsc::unbounded_channel();
+    inner.tasks.spawn_on(
+        supervise(
+            Arc::clone(&inner.source),
+            session.clone(),
+            cancel.clone(),
+            tx,
+        ),
+        &inner.handle,
+    );
+    inner.tasks.spawn_on(
+        session::follow_counting(
+            Folder::for_session(&session, Arc::clone(&inner.config.client)),
+            rx,
+            (locals.clone(), local_rx),
+            slot.clone(),
+            cancel.clone(),
+            session::FollowEnv {
+                interval: inner.config.publish_interval,
+                yields: Arc::clone(&inner.yields),
+                children: ChildHandle {
+                    inner: Arc::downgrade(inner),
+                },
+            },
+        ),
+        &inner.handle,
+    );
+    follows.by_key.insert(
+        session,
+        Entry {
+            slot: slot.clone(),
+            cancel,
+            queue: None,
+            locals,
+            opened: 1,
+        },
+    );
+    slot
+}
+
+/// [`Hub::close`], also for the follows a follow holds for its children.
+fn close_session(inner: &Inner, session: &SessionKey) {
+    let mut follows = inner.follows.lock();
+    let Some(entry) = follows.by_key.get_mut(session) else {
+        return;
+    };
+    if entry.opened == 0 {
+        return;
+    }
+    entry.opened -= 1;
+    if entry.opened > 0 {
+        return;
+    }
+    // nobody shows this session: neither do its children.
+    let _ = entry.locals.send(Local::Release);
+    follows.closed.push_back(session.clone());
+    while follows.closed.len() > inner.config.retain_closed {
+        let Some(oldest) = follows.closed.pop_front() else {
+            break;
+        };
+        if let Some(entry) = follows.by_key.remove(&oldest) {
+            entry.cancel.cancel();
+        }
     }
 }
 

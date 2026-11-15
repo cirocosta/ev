@@ -41,21 +41,27 @@
 //! until the replay says it again.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
-use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
+use rustc_hash::FxHashMap;
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
+use crate::hub::ChildHandle;
 use crate::pace::Pace;
 use crate::request::{RequestError, SubmitMode};
 use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
 use crate::tree::{Change, Tree};
+
+mod inline;
+
+pub use inline::ChildAction;
 
 /// How often a replay that runs long publishes.
 const REPLAY_INTERVAL: Duration = Duration::from_millis(50);
@@ -145,6 +151,12 @@ pub(crate) enum Local {
     /// A question about the session (see `query`): the follow runs it
     /// against its folder, between batches.
     Ask(Box<dyn FnOnce(&Folder) + Send>),
+    /// Show or hide the child under a `Child` row (see `inline`).
+    Inline { call: RowId, open: bool },
+    /// The session's last tab closed: its children are released.
+    Release,
+    /// A child the follow watches published a snapshot.
+    ChildChanged(SessionKey),
 }
 
 /// An input this client sent.
@@ -322,6 +334,8 @@ pub struct Folder {
     controller: Arc<str>,
     activity: Arc<str>,
     reset_epoch: u64,
+    /// The children shown inside the rows; see `inline`.
+    inlines: inline::Inlines,
     /// The inputs this client sent that are not known to have run.
     own: Vec<Own>,
     /// The inputs a discard was sent for and the server's `discard` event
@@ -376,6 +390,7 @@ impl Folder {
             controller: "".into(),
             activity: "".into(),
             reset_epoch: 0,
+            inlines: inline::Inlines::default(),
             own: Vec::new(),
             removing: Vec::new(),
             generation: 0,
@@ -572,6 +587,10 @@ impl Folder {
             Local::Removing(id) => self.removing(&id),
             Local::Kept(id) => self.kept(&id),
             Local::Ask(question) => question(self),
+            Local::Inline { call, open } => self.inline_child(call, open),
+            Local::Release => self.release_children(),
+            // the follow task reads the child's slot itself.
+            Local::ChildChanged(_) => {}
         }
     }
 
@@ -758,7 +777,11 @@ impl Folder {
         );
         let prev_generation = self.generation;
         self.generation += 1;
-        let full = !self.rows.take_changes(&mut self.changed);
+        let rows_good = self.rows.take_changes(&mut self.changed);
+        // the rows published: the parent's, with the open children's in
+        // them, and the regions that turn the last into these.
+        let (rows, good) = self.combined(rows_good);
+        let full = !good;
         let changes = if self.changed.is_empty() {
             Arc::clone(&self.no_changes)
         } else {
@@ -772,7 +795,7 @@ impl Folder {
         let usage = state.usage;
         let snap = SessionSnap {
             id: Arc::clone(&self.id),
-            rows: self.rows.clone(),
+            rows,
             status: self.status.clone(),
             closed: self.closed,
             seq: self.seq,
@@ -904,9 +927,126 @@ struct Publisher {
     interval: Duration,
     /// Arrival of the oldest event that made the unpublished state.
     oldest: Option<Instant>,
+    /// What the follow does for the children it inlines.
+    children: ChildHandle,
+    links: FxHashMap<SessionKey, Link>,
+    /// Where a watcher of a child tells this task it published.
+    watching: UnboundedSender<Local>,
+    cancel: CancellationToken,
+}
+
+/// The follow of one child session this task holds.
+struct Link {
+    slot: Slot<SessionSnap>,
+    /// How many inlined calls name the child.
+    refs: u32,
+    /// Ends the watcher.
+    stop: CancellationToken,
+    /// A change was reported and not read yet.
+    unread: Arc<AtomicBool>,
 }
 
 impl Publisher {
+    /// Applies what the hub or a watcher reports, and does what the
+    /// folder then asks for the children.
+    fn local(&mut self, local: Local) {
+        if let Local::ChildChanged(key) = &local {
+            if let Some(link) = self.links.get(key) {
+                link.unread.store(false, Ordering::Release);
+                let snap = link.slot.load();
+                self.folder.child_snapshot(key, &snap);
+            }
+        } else {
+            self.folder.local(local);
+        }
+        self.serve_children();
+    }
+
+    /// Starts and ends the follows of children, as the folder asks.
+    fn serve_children(&mut self) {
+        loop {
+            let actions = self.folder.take_actions();
+            if actions.is_empty() {
+                return;
+            }
+            for action in actions {
+                match action {
+                    ChildAction::Follow(key) => self.follow_child(key),
+                    ChildAction::Release(key) => self.release_child(&key),
+                    ChildAction::Forward {
+                        session,
+                        call,
+                        open,
+                    } => self.children.inline(&session, call, open),
+                }
+            }
+        }
+    }
+
+    fn follow_child(&mut self, key: SessionKey) {
+        if let Some(link) = self.links.get_mut(&key) {
+            link.refs += 1;
+            return;
+        }
+        let Some(slot) = self.children.open(&key) else {
+            return;
+        };
+        let stop = self.cancel.child_token();
+        let unread = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let (slot, stop, unread) = (slot.clone(), stop.clone(), Arc::clone(&unread));
+            let (key, tell) = (key.clone(), self.watching.clone());
+            async move {
+                let mut seen = slot.generation();
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        () = slot.changed(seen) => {}
+                    }
+                    seen = slot.generation();
+                    // one report is owed while the last is unread.
+                    if !unread.swap(true, Ordering::AcqRel)
+                        && tell.send(Local::ChildChanged(key.clone())).is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        };
+        self.children.spawn(watcher);
+        self.folder.child_snapshot(&key, &slot.load());
+        self.links.insert(
+            key,
+            Link {
+                slot,
+                refs: 1,
+                stop,
+                unread,
+            },
+        );
+    }
+
+    fn release_child(&mut self, key: &SessionKey) {
+        let Some(link) = self.links.get_mut(key) else {
+            return;
+        };
+        link.refs = link.refs.saturating_sub(1);
+        if link.refs == 0
+            && let Some(link) = self.links.remove(key)
+        {
+            link.stop.cancel();
+            self.children.close(key);
+        }
+    }
+
+    /// The follow ended: the children it held are released.
+    fn end(&mut self) {
+        for (key, link) in self.links.drain() {
+            link.stop.cancel();
+            self.children.close(&key);
+        }
+    }
+
     /// Called after signals that arrived at `received` were folded;
     /// `was_pending` says whether state was unpublished before them.
     fn settled(&mut self, was_pending: bool, received: Instant) {
@@ -953,39 +1093,67 @@ pub async fn follow(
     interval: Duration,
 ) {
     let yields = Arc::new(AtomicU64::new(0));
-    let (_, locals) = tokio::sync::mpsc::unbounded_channel();
-    follow_counting(folder, batches, locals, slot, cancel, interval, yields).await;
+    let channel = tokio::sync::mpsc::unbounded_channel();
+    let children = ChildHandle::none();
+    let env = FollowEnv {
+        interval,
+        yields,
+        children,
+    };
+    follow_counting(folder, batches, channel, slot, cancel, env).await;
 }
 
-/// [`follow`], adding to `yields` each time the task gave the worker up
-/// between the chunks of a long batch. A test reads it to check that a
+/// What a follow task takes from the hub.
+pub(crate) struct FollowEnv {
+    /// The least time between publishes.
+    pub(crate) interval: Duration,
+    /// Where to count the yields of a long batch.
+    pub(crate) yields: Arc<AtomicU64>,
+    /// What the follow takes from the hub for its children.
+    pub(crate) children: ChildHandle,
+}
+
+/// [`follow`], adding to `env.yields` each time the task gave the worker
+/// up between the chunks of a long batch. A test reads it to check that a
 /// long replay yields; it changes nothing else.
 pub(crate) async fn follow_counting(
     folder: Folder,
     mut batches: Receiver<Batch>,
-    mut locals: UnboundedReceiver<Local>,
+    (tell, mut locals): (UnboundedSender<Local>, UnboundedReceiver<Local>),
     slot: Slot<SessionSnap>,
     cancel: CancellationToken,
-    interval: Duration,
-    yields: Arc<AtomicU64>,
+    env: FollowEnv,
 ) {
+    let FollowEnv {
+        interval,
+        yields,
+        children,
+    } = env;
     let mut state = Publisher {
         folder,
         slot,
         pace: Pace::new(),
         interval,
         oldest: None,
+        children,
+        links: FxHashMap::default(),
+        watching: tell,
+        cancel: cancel.clone(),
     };
     loop {
         tokio::select! {
             biased;
-            () = cancel.cancelled() => return,
+            () = cancel.cancelled() => {
+                state.end();
+                return;
+            }
             batch = batches.recv() => {
                 let Some(Batch { signals, received }) = batch else {
                     // the source ended: show what is held.
                     if state.folder.has_pending() {
                         state.publish();
                     }
+                    state.end();
                     return;
                 };
                 let mut rest = signals.into_iter();
@@ -1008,7 +1176,7 @@ pub(crate) async fn follow_counting(
                 // what this client did shows at once: it is rare and the
                 // reader waits for it.
                 let was_pending = state.folder.has_pending();
-                state.folder.local(local);
+                state.local(local);
                 state.settled(was_pending, Instant::now());
             }
             () = state.pace.fired() => {
