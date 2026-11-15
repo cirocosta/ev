@@ -6,6 +6,7 @@
 //! (see `feed::hit`); the row is looked up in the snapshot the view shows,
 //! so a region's id holds no strings.
 
+use ev_live::row::model::LinkTarget;
 use ev_live::{Command as Cmd, RowBody, SessionKey};
 use ev_ui::{Click, Ui};
 
@@ -44,12 +45,11 @@ impl Desk {
             }
             Hit::Link(span) => {
                 if let RowBody::Text(block) = &*row.body
-                    && let Some(url) = block
-                        .spans
-                        .get(span as usize)
-                        .and_then(|s| s.link.as_deref())
+                    && let Some(span) = block.spans.get(span as usize)
                 {
-                    (self.opener)(url);
+                    let machine = tab.key.machine.clone();
+                    let (target, link) = (span.target.clone(), span.link.clone());
+                    self.follow_link(&machine, target.as_deref(), link.as_deref());
                 }
             }
             Hit::OpenFile => {
@@ -74,6 +74,62 @@ impl Desk {
                 self.again = true;
             }
         }
+        self.again = true;
+    }
+
+    /// What a click on a link of an answer does. The server's marks say
+    /// what a link is: a file of the workspace, another session, or a
+    /// shell run the answer cites. A link with no mark is a URL, except
+    /// the `ev:` references the server did not resolve, which open nothing.
+    fn follow_link(&mut self, machine: &str, target: Option<&LinkTarget>, link: Option<&str>) {
+        match target {
+            Some(LinkTarget::File { path, line, .. }) => self.open_file(path, *line),
+            Some(LinkTarget::Session { id }) => self.open_child(machine, id),
+            Some(LinkTarget::Shell { row: Some(row), .. }) => {
+                if let Some(tab) = self.tabs.active_tab_mut() {
+                    tab.data.show_row(row.0);
+                }
+            }
+            Some(LinkTarget::Shell { row: None, id }) => {
+                self.notify(format!("Command {id} is not in this session"));
+            }
+            None => match link.map(|url| (url, scheme_of(url))) {
+                // only web and mail destinations reach the system's opener
+                Some((url, Some("http" | "https" | "mailto"))) => (self.opener)(url),
+                // other schemes (`file:`, `javascript:`, `ev:` that the
+                // server did not resolve) are never handed to the system
+                Some((_, Some(_))) | None => {}
+                // a path with no scheme names a file of the workspace
+                Some((path, None)) => {
+                    let (path, fragment) = path.split_once('#').unwrap_or((path, ""));
+                    let at_line = fragment
+                        .strip_prefix('L')
+                        .and_then(|n| n.split(['-', 'C']).next())
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
+                    if !path.is_empty() {
+                        self.open_file(path, at_line);
+                    }
+                }
+            },
+        }
+    }
+
+    /// Opens a file of the session's workspace at `line` (0: no line).
+    /// File tabs do not exist yet, so this is the one place that will:
+    /// for now it says so in the status bar.
+    pub fn open_file(&mut self, path: &str, line: u32) {
+        let at = if line > 0 {
+            format!("{path}:{line}")
+        } else {
+            path.to_owned()
+        };
+        self.notify(format!("Cannot open {at}: file tabs are not built yet"));
+    }
+
+    /// Shows `text` in the status bar for a few seconds.
+    pub fn notify(&mut self, text: String) {
+        self.notice = Some(crate::app::Notice { text, until: None });
         self.again = true;
     }
 
@@ -333,5 +389,36 @@ impl Desk {
     pub fn focus_feed(&mut self) {
         self.focus_feed = true;
         self.again = true;
+    }
+}
+
+/// The scheme of `url`, when it has one: the letters before a `:` that
+/// comes before any `/`, `?` or `#`.
+fn scheme_of(url: &str) -> Option<&str> {
+    let end = url.find([':', '/', '?', '#'])?;
+    let scheme = &url[..end];
+    url[end..].starts_with(':').then_some(())?;
+    (scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+    .then_some(scheme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scheme_of;
+
+    #[test]
+    fn a_scheme_is_the_word_before_the_first_colon_and_only_then() {
+        assert_eq!(scheme_of("https://example.com/a"), Some("https"));
+        assert_eq!(scheme_of("mailto:me@example.com"), Some("mailto"));
+        assert_eq!(scheme_of("javascript:alert(1)"), Some("javascript"));
+        assert_eq!(scheme_of("ev:ref/sh9"), Some("ev"));
+        assert_eq!(scheme_of("docs/guide.md"), None);
+        assert_eq!(scheme_of("x.go#L2"), None);
+        assert_eq!(scheme_of("a/b:c"), None, "a colon after a slash is a path");
+        assert_eq!(scheme_of("#heading"), None);
+        assert_eq!(scheme_of("1http://x"), None);
     }
 }

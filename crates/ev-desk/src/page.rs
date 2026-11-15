@@ -71,11 +71,27 @@ impl Desk {
                 self.main_column(ui);
                 self.inspector_column(ui);
             });
-            // the old window has no status bar: only a trace shows one
-            if let Some(trace) = self.meter.line(ui) {
+            // the old window has no status bar: only a trace or a notice
+            // (what a click could not do) shows one
+            let trace = self.meter.line(ui);
+            let now = ui.frame_time().now;
+            if let Some(notice) = &mut self.notice {
+                match notice.until {
+                    None => {
+                        let until = now + crate::app::NOTICE_FOR;
+                        notice.until = Some(until);
+                        ui.request_frame_at(until);
+                    }
+                    Some(until) if now >= until => self.notice = None,
+                    Some(_) => {}
+                }
+            }
+            let notice = self.notice.as_ref().map(|n| n.text.as_str());
+            if trace.is_some() || notice.is_some() {
                 let text = StatusText {
                     total: &self.texts.status_total,
-                    trace: Some(trace),
+                    trace,
+                    notice,
                 };
                 status_bar(ui, &self.sidebar.snapshot().machines, &text);
             }

@@ -102,6 +102,8 @@ pub struct FeedTab {
     placed: Option<Anchor>,
     /// How many rows of the feed placing has read, in all.
     place_reads: u64,
+    /// A row to scroll to in the next frame (a link to a shell run).
+    reveal: Option<u64>,
     /// The end of the feed is below the view.
     end_below: bool,
     /// The message under the pointer, which shows its controls.
@@ -195,6 +197,7 @@ impl FeedTab {
             placing: restore.anchor.is_none(),
             placed: None,
             place_reads: 0,
+            reveal: None,
             end_below: false,
             hovered: None,
             call: None,

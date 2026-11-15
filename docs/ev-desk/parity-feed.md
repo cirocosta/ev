@@ -6,10 +6,9 @@ copy, and review comments. How to read the columns, and what `Model
 only` and `Test` mean, is in [Parity](parity.md). Paths are relative to
 `crates/`.
 
-The data plane produces most feed rows (`ev-live/src/row/`), and its
-golden dumps show them. Nothing draws them: the feed cards are on a
-branch that is not merged. Where a row says `Model only`, the data
-exists and the card does not.
+The data plane produces the feed rows (`ev-live/src/row/`), and its
+golden dumps show them. The painters are in `ev-desk/src/feed/paint/`.
+Where a row says `Model only`, the data exists and the card does not.
 
 ## Turns and setup
 
@@ -75,9 +74,9 @@ exists and the card does not.
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Later `shell` reports merge into the call that started the process: one command, one surface | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | Known gap: each poll keeps its own row (`golden/continuous-shell.txt`) |
-| A later report keeps its own row only when it failed, was interrupted or skipped, or has test results or attachments | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | Depends on the merge |
-| The folded surface shows up to three top-level statements, separated by `; ` | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`ev-live/src/row/shell.rs`) | data: `golden.rs` (`shell.txt`) | None | Known gap: textual, not grammar-based; no unit test of its own |
+| Later `shell` reports merge into the call that started the process: one command, one surface | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-live/src/row/shell.rs`, `ev-desk/src/feed/paint/shell.rs`) | data: `golden.rs` (`continuous-shell.txt`); `ev-desk/tests/paint.rs` `original_observations_are_a_folded_group_of_the_calls_that_reported` | None | One `Tool` row carries the status; the command, the terminal output and the originals nest under it |
+| A later report keeps its own row only when it failed, was interrupted or skipped, or has test results or attachments | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-live/src/row/shell.rs`) | data: `golden.rs` (`continuous-shell.txt`) | None | The data plane decides which reports keep a row; the painter draws them like any call |
+| The folded surface shows up to three top-level statements, separated by `; ` | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-desk/src/feed/paint/tool.rs`; preview: `ev-live/src/row/shell.rs`) | data: `ev-live/tests/shell_preview.rs`, `golden.rs` (`shell.txt`) | None | The call's line shows the data plane's structural preview as its hint |
 | A leading `set -e`, `-u`, `-x`, `-o pipefail` (and clusters) is setup, not preview; with nothing else the first line stays | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`shell.rs::is_setup`) | None | None | |
 | `&&`, `\|\|` and pipelines stay; a trailing `&` ends its statement and the next follows after a space | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`shell.rs`) | None | None | |
 | A standalone loop, conditional or function with a one-line header shows the header and an ellipsis | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | Compound forms fall back to the first line |
@@ -87,13 +86,14 @@ exists and the card does not.
 | More statements end with `+N more`, never cut; a cut body ends with an ellipsis before the count | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`shell.rs::fit`, 96 columns) | None | None | |
 | A multiline form the preview cannot read keeps its first line; the terminal title may add `+N lines` | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (fallback to the first line) | None | None | No `+N lines` suffix |
 | Malformed syntax, an inline comment in a multiline construct, or a script over 16 KiB falls back to its first line | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`shell.rs`, `MAX_BYTES`) | None | None | |
-| The expanded surface shows the exact command, its output, and a status | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`OutputKind::Command`) | data: `golden.rs` (`continuous-shell.txt`) | None | |
-| Status "Failed · exit N" for a nonzero exit | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (`ToolLine.reason` `exit N`) | data: `feed.rs` `a_tool_line_has_its_hint_state_reason_and_counts` | None | |
-| Status Completed, Running when last observed, Status not reported, Awaiting observation | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | The model has `Background` and `Done` only |
+| The expanded surface shows the exact command, its output, and a status | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-desk/src/feed/paint/detail.rs`) | `ev-desk/tests/paint.rs` `the_command_the_output_and_the_omitted_note_of_a_surface_paint_as_blocks` | None |  |
+| Status "Failed · exit N" for a nonzero exit | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-desk/src/feed/paint/tool.rs`) | `ev-desk/tests/paint.rs` `a_process_surface_says_where_the_process_stands_in_the_products_five_wordings` | None | In the failure color; the exit is not said twice |
+| Status Completed, Running when last observed, Status not reported, Awaiting observation | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ProcessStatus::label`, `paint/tool.rs`) | `ev-desk/tests/paint.rs` `a_process_surface_says_where_the_process_stands_in_the_products_five_wordings` | None |  |
 | The viewer does not poll the process; output arrives only when the model checks | [Feed: Shell output](../ev-view/feed.md#shell-output) | Model only (no poll exists) | None | None | |
-| The surface keeps the last 16 KiB, previews 12 lines or 1,600 bytes, "Show more · N bytes hidden" | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | The model uses 15 lines and 20,000 characters |
+| The surface keeps the last 16 KiB, previews 12 lines or 1,600 bytes, "Show more · N bytes hidden" | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-desk/src/feed/paint/detail.rs`, `feed/model.rs`) | `ev-desk/tests/paint.rs` `a_terminal_preview_that_leaves_bytes_out_offers_them_in_the_products_words` | None | "Earlier output omitted" is drawn without the product's "Copy transcript includes durable output" suffix |
 | "Copy transcript" copies the command with the recorded output | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | |
-| "Original observations" lists each call with "Copy original result" and "Return to terminal" | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | |
+| "Original observations" folds the calls that reported, each as its own row with its output | [Feed: Shell output](../ev-view/feed.md#shell-output) | Implemented (`ev-desk/src/feed/paint/shell.rs`) | `ev-desk/tests/paint.rs` `original_observations_are_a_folded_group_of_the_calls_that_reported` | None | Shows the count and the older reports that have no row |
+| "Original observations" offers "Copy original result" and "Return to terminal" | [Feed: Shell output](../ev-view/feed.md#shell-output) | Missing | None | None | The folded list of calls is drawn (`paint/shell.rs`); the buttons "Copy original result" and "Return to terminal" are missing |
 
 ## Activity groups and thinking
 
@@ -107,7 +107,7 @@ exists and the card does not.
 | The header previews the last call while it has no result, else a tally of calls and test results | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Model only (`preview`, `tally`) | data: `feed.rs` `a_group_counts_failures_changes_and_elapsed_time` | None | |
 | The header shows "N calls failed", lines added and removed, and the time from first start to last end | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Model only | data: same test | None | |
 | The header icon shows running work while any item is live and a failure when a call failed | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Model only (`running`, `failed`) | None | None | No icon set exists |
-| Groups start open; a click folds or opens one without changing the results you opened inside | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Implemented (`ev-desk/src/feed/model.rs` `default_fold`) | unit: `ev-desk/tests/compact.rs` `groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one` | None | The viewer derives the product's default; the data plane's own closes a finished group |
+| Groups start open; a click folds or opens one without changing the results you opened inside | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Implemented (`ev-desk/src/feed/model.rs` `default_fold`) | unit: `ev-desk/tests/compact.rs` `groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one`; `ev-desk/tests/paint.rs` `a_group_starts_open_or_closed_as_the_data_plane_says_for_the_compact_setting` | None | The default comes from `GroupHead::compact_on` and `compact_off`, which the viewer-wide setting picks |
 | The Compact toggle in the session bar collapses every group in every turn and shows as selected | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Implemented (`ev-desk/src/chrome/header.rs`, `feed/view.rs` `set_compact`) | unit: `compact.rs` `groups_start_open_and_compact_collapses_every_one_and_off_opens_every_one` | None | The toggle is in the status line above the feed |
 | While Compact is on, later groups (running turn, new turns, opened sessions, loaded subagent activity) start collapsed | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Implemented (`feed/model.rs` `default_fold`) | unit: `compact.rs` `compact_never_folds_a_turn_and_later_groups_start_collapsed` | None | |
 | Compact never folds a whole turn and never hides an answer | [Feed: Activity groups](../ev-view/feed.md#activity-groups) | Implemented (`feed/model.rs`) | unit: `compact.rs` `compact_never_folds_a_turn_and_later_groups_start_collapsed` | None | |

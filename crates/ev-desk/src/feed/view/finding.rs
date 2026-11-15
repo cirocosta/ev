@@ -149,6 +149,29 @@ impl FeedTab {
         }
     }
 
+    /// Asks to show the row with `id` in the next frame: what hides it
+    /// opens, and the view scrolls the minimum. For links that cite a row.
+    pub fn show_row(&mut self, id: u64) {
+        self.reveal = Some(id);
+    }
+
+    /// Carries out [`FeedTab::show_row`]. Returns whether a fold opened.
+    pub fn frame_reveal(&mut self, cx: &mut impl FrameRequest) -> bool {
+        let Some(id) = self.reveal.take() else {
+            return false;
+        };
+        // a click's walk: bounded by the rows, once, never per frame
+        let Some(index) = self.list.rows().iter().position(|r| r.id.0 == id) else {
+            return false;
+        };
+        let before = self.list.folds().clone();
+        self.open_to(index);
+        let changed = *before != **self.list.folds();
+        SurfaceView::reveal(&mut self.view, cx, id);
+        cx.request_frame();
+        changed
+    }
+
     /// Moves to the next or the previous match and shows it. Returns
     /// whether the folds changed (the match was inside something folded).
     pub fn search_step(&mut self, forward: bool, cx: &mut impl FrameRequest) -> bool {

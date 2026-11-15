@@ -1,0 +1,218 @@
+//! The links of an answer by what the server's marks say they are: a file
+//! of the workspace, another session, a shell run the answer cites. The
+//! journal is the data plane's `refs` fixture, with the run far above the
+//! answer so a scroll to it can be seen.
+
+mod common;
+
+use common::Rig;
+use ev_desk::feed::hit::Hit;
+use ev_live::RowBody;
+use ev_live::row::model::LinkTarget;
+use ev_ui::Click;
+use ev_ui::surface::SurfaceHit;
+use serde_json::Value;
+
+const REFS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../ev-live/tests/fixtures/refs.jsonl"
+);
+
+/// The `refs` journal with `filler` answers of the same turn between the
+/// shell run and the answer that cites it.
+fn journal(filler: usize) -> String {
+    let text = std::fs::read_to_string(REFS).expect("the refs fixture");
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("an event"))
+        .collect();
+    // 1..=5: session, turn start, prompt, the call and its result;
+    // 6: the answer with marks; 7: the turn's end
+    let mut out: Vec<Value> = lines[..5].to_vec();
+    for n in 0..filler {
+        out.push(serde_json::json!({
+            "type": "message",
+            "message": {"role": "assistant", "text": format!("An answer in between, number {n}.")},
+            "time": "2026-10-20T12:00:02Z"
+        }));
+    }
+    out.extend(lines[5..].iter().cloned());
+    out.iter()
+        .enumerate()
+        .map(|(n, e)| {
+            let mut e = e.clone();
+            e["seq"] = (n + 1).into();
+            e.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The index of the answer that holds the links, and its spans by target.
+fn linked(rig: &mut Rig) -> (usize, Vec<(usize, Option<LinkTarget>)>) {
+    let feed = rig.desk().feed().expect("feed");
+    feed.snapshot()
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(at, r)| match &*r.body {
+            RowBody::Text(t) if t.spans.iter().any(|s| s.link.is_some()) => Some((
+                at,
+                t.spans
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.link.is_some())
+                    .map(|(n, s)| (n, s.target.as_deref().cloned()))
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .expect("the answer with links")
+}
+
+fn click_span(rig: &mut Rig, index: usize, span: usize) {
+    let (id, _) = {
+        let feed = rig.desk().feed().expect("feed");
+        (feed.row(index).expect("row").id.0, 0)
+    };
+    let click = Click {
+        hit: SurfaceHit {
+            index,
+            id,
+            present: true,
+            hit: Some(Hit::Link(u32::try_from(span).expect("small")).id()),
+            local: ev_draw::geom::Point::default(),
+        },
+        double: false,
+    };
+    rig.desk().feed_click(&click);
+    rig.nudge();
+}
+
+fn span_of(spans: &[(usize, Option<LinkTarget>)], pick: impl Fn(&LinkTarget) -> bool) -> usize {
+    spans
+        .iter()
+        .find(|(_, t)| t.as_ref().is_some_and(&pick))
+        .expect("a span with that target")
+        .0
+}
+
+#[test]
+fn a_file_link_opens_the_file_action_which_says_file_tabs_are_not_built() {
+    let mut rig = Rig::with_journal(&journal(0));
+    let (index, spans) = linked(&mut rig);
+    let span = span_of(&spans, |t| matches!(t, LinkTarget::File { .. }));
+    click_span(&mut rig, index, span);
+    assert_eq!(
+        rig.desk().notice(),
+        Some("Cannot open x.go:2: file tabs are not built yet")
+    );
+    assert_eq!(rig.opened(), Vec::<String>::new(), "no URL opened");
+}
+
+#[test]
+fn a_session_link_waits_for_a_machine_to_list_that_session() {
+    let mut rig = Rig::with_journal(&journal(0));
+    let (index, spans) = linked(&mut rig);
+    let span = span_of(&spans, |t| matches!(t, LinkTarget::Session { .. }));
+    assert!(!rig.desk().wants("abc123"));
+    click_span(&mut rig, index, span);
+    assert!(
+        rig.desk().wants("abc123"),
+        "the session the mark names is wanted"
+    );
+    assert_eq!(rig.opened(), Vec::<String>::new());
+}
+
+#[test]
+fn a_shell_ref_scrolls_to_the_row_of_its_call_and_an_unresolved_one_does_nothing() {
+    let mut rig = Rig::with_journal(&journal(80));
+    let (index, spans) = linked(&mut rig);
+    let span = span_of(&spans, |t| {
+        matches!(t, LinkTarget::Shell { row: Some(_), .. })
+    });
+    let LinkTarget::Shell {
+        row: Some(call), ..
+    } = spans
+        .iter()
+        .find_map(|(n, t)| (*n == span).then(|| t.clone()).flatten())
+        .expect("target")
+    else {
+        unreachable!()
+    };
+    // the reader is at the answer, far below the call
+    let call_index = {
+        let feed = rig.desk().feed().expect("feed");
+        feed.snapshot()
+            .rows
+            .iter()
+            .position(|r| r.id == call)
+            .expect("the call's row")
+    };
+    rig.click_label("Jump to latest");
+    rig.settle("the answer is in view", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.view()
+                .layout()
+                .is_some_and(|l| l.rows_in_view.contains(&index))
+        })
+    });
+    {
+        let feed = rig.desk().feed().expect("feed");
+        let layout = feed.view().layout().expect("laid out");
+        assert!(
+            !layout.rows_in_view.contains(&call_index),
+            "the call is out of view before the click"
+        );
+    }
+    click_span(&mut rig, index, span);
+    rig.settle("the call is in view", |desk| {
+        desk.feed().is_some_and(|f| {
+            f.view()
+                .layout()
+                .is_some_and(|l| l.rows_in_view.contains(&call_index))
+        })
+    });
+    // a reference the session holds no call for opens nothing
+    let unresolved = spans
+        .iter()
+        .find_map(|(n, t)| t.is_none().then_some(*n))
+        .expect("the reference the server did not resolve");
+    click_span(&mut rig, index, unresolved);
+    assert_eq!(rig.opened(), Vec::<String>::new(), "`ev:` is no URL");
+    assert_eq!(rig.desk().notice(), None);
+}
+
+#[test]
+fn only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file() {
+    let (_, journal) = (
+        0,
+        common::journal(&[(
+            "links",
+            "[web](https://example.com/a) [mail](mailto:me@example.com) \
+         [js](javascript:alert(1)) [local](file:///etc/passwd) [ref](ev:ref/sh9) \
+         [guide](docs/guide.md#L3)",
+        )]),
+    );
+    let mut rig = Rig::with_journal(&journal);
+    let (index, spans) = linked(&mut rig);
+    assert_eq!(spans.len(), 6, "{spans:?}");
+    let mut notices = Vec::new();
+    for (n, _) in &spans {
+        click_span(&mut rig, index, *n);
+        notices.push(rig.desk().notice().map(str::to_owned));
+    }
+    assert_eq!(
+        rig.opened(),
+        vec![
+            "https://example.com/a".to_owned(),
+            "mailto:me@example.com".to_owned()
+        ],
+        "javascript:, file: and ev: are never handed to the system"
+    );
+    // the bare path is the file action, with its line
+    assert_eq!(
+        notices.last().cloned().flatten().as_deref(),
+        Some("Cannot open docs/guide.md:3: file tabs are not built yet")
+    );
+}

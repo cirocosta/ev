@@ -18,6 +18,8 @@ pub struct StatusText<'a> {
     pub total: &'a str,
     /// The frame counters, when tracing.
     pub trace: Option<&'a str>,
+    /// What a click could not do, for a few seconds.
+    pub notice: Option<&'a str>,
 }
 
 /// Declares the bar.
@@ -48,6 +50,13 @@ pub fn status_bar(ui: &mut Ui, machines: &[MachineSnap], text: &StatusText) {
             });
         }
         ui.label(Id::new("total"), text.total, &caption, false);
+        if let Some(notice) = text.notice {
+            let waiting = ev_draw::text::TextStyle {
+                paint: Paint::indexed(slots::WAITING),
+                ..caption
+            };
+            ui.label(Id::new("notice"), notice, &waiting, false);
+        }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if let Some(trace) = text.trace {
             ui.label(Id::new("trace"), trace, &caption, false);

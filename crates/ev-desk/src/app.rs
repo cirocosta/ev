@@ -250,6 +250,27 @@ pub struct Desk {
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
     /// Focus the feed in the next frame.
     pub(crate) focus_feed: bool,
+    /// A line the status bar shows for a few seconds: what a click could
+    /// not do yet.
+    pub(crate) notice: Option<Notice>,
+}
+
+impl Desk {
+    /// The notice the status bar shows, if there is one.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_ref().map(|n| n.text.as_str())
+    }
+}
+
+/// How long a notice stays in the status bar.
+pub(crate) const NOTICE_FOR: Duration = Duration::from_secs(6);
+
+/// A line of the status bar that goes away by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Notice {
+    pub(crate) text: String,
+    /// When it goes; set when the first frame shows it.
+    pub(crate) until: Option<Time>,
 }
 
 /// Opens `url` with the system's opener. The host's own `open_url` is
@@ -376,6 +397,7 @@ impl Desk {
             again: false,
             opener: Box::new(open_url),
             focus_feed: false,
+            notice: None,
         };
         desk.apply_seen();
         desk.restore(launch, &open);
@@ -606,6 +628,7 @@ impl Desk {
                 // the matches a worker found, and the folds opening a
                 // match changed
                 opened |= tab.data.frame_search(ui);
+                opened |= tab.data.frame_reveal(ui);
             } else {
                 tab.data.glance(hub);
             }

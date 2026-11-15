@@ -39,11 +39,12 @@ application stay `Missing`.
 | --- | --- | --- | --- | --- | --- |
 | A link carries its text and destination in the span | [Documents: Links](../ev-view/documents.md#links) | Model only (`Span.link`) | data: `markdown.rs` `blocks_and_spans_of_a_table_of_inputs` | None | |
 | The pointer is a pointing hand over a link and only there | [Documents: Links](../ev-view/documents.md#links) | In progress | toolkit: `ev-ui/tests/surface_view.rs` `the_cursor_is_the_pointing_hand_over_a_link_hit_and_only_there` | None | The surface reports link hits |
-| `http:`, `https:` and `mailto:` links open in the browser or mail app | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
+| `http:`, `https:` and `mailto:` links open in the browser or mail app | [Documents: Links](../ev-view/documents.md#links) | Implemented (`ev-desk/src/feed_ops.rs` `follow_link`) | interaction: `ev-desk/tests/links.rs` `only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file` | None | In a feed message; the file preview does not exist |
 | `#heading` in a file preview scrolls to that heading | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
-| A path with no scheme in a feed message opens that file of the session's workspace; a Markdown file opens as a preview | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
-| `ev:ref/...` in a feed message opens the shell run the agent cites; hovering shows the command | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
-| Other schemes (`file:`, `javascript:`) are never handed to the OS; the link text still shows | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
+| A path with no scheme in a feed message opens that file of the session's workspace; a Markdown file opens as a preview | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | The click reaches `Desk::open_file(path, line)` (`ev-desk/tests/links.rs` `a_file_link_opens_the_file_action_which_says_file_tabs_are_not_built`), which says in the status bar that file tabs are not built |
+| `ev:ref/...` in a feed message scrolls to the shell run the agent cites | [Documents: Links](../ev-view/documents.md#links) | Implemented (`ev-desk/src/feed_ops.rs`, `feed/view/finding.rs` `frame_reveal`) | interaction: `ev-desk/tests/links.rs` `a_shell_ref_scrolls_to_the_row_of_its_call_and_an_unresolved_one_does_nothing` | None | Uses the server's marks (`LinkTarget::Shell`); a reference with no mark opens nothing |
+| Hovering an `ev:ref/...` link shows the command | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None |  |
+| Other schemes (`file:`, `javascript:`) are never handed to the OS; the link text still shows | [Documents: Links](../ev-view/documents.md#links) | Implemented (`ev-desk/src/feed_ops.rs` `scheme_of`) | interaction: `ev-desk/tests/links.rs` `only_web_and_mail_links_reach_the_system_and_a_bare_path_is_a_file`; unit: `feed_ops.rs` `a_scheme_is_the_word_before_the_first_colon_and_only_then` | None | - |
 | In a file preview only web, mail and `#heading` links respond | [Documents: Links](../ev-view/documents.md#links) | Missing | None | None | |
 
 ## The file preview

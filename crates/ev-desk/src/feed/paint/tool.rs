@@ -8,7 +8,7 @@
 //! its detail.
 
 use ev_draw::geom::Rect;
-use ev_live::row::{ChildRef, ToolLine, ToolState};
+use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
 
 use super::{Canvas, chevron, fmt, tint};
@@ -37,10 +37,17 @@ pub fn mark(state: ToolState) -> (&'static str, u8) {
 /// Writes the facts at the right end of a line: `meta` faint, and the
 /// lines added and removed before it in their colors. Returns the left
 /// edge of what it wrote.
-pub fn right_meta(c: &mut Canvas, meta: &str, (added, removed): (u64, u64), right: f32) -> f32 {
+pub fn right_meta(
+    c: &mut Canvas,
+    meta: &str,
+    (added, removed): (u64, u64),
+    right: f32,
+    tone: Option<u8>,
+) -> f32 {
     let st = c.st;
     let mut edge = right;
-    edge -= c.label_right(meta, st.faint, edge, TOP);
+    let style = tone.map_or(st.faint, |slot| tint(st.faint, slot));
+    edge -= c.label_right(meta, style, edge, TOP);
     if !meta.is_empty() {
         edge -= 12.0;
     }
@@ -72,7 +79,7 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let mut at = x + 2.0 * COLUMN + 2.0;
 
     // what sits at the right: counts, then the duration and the rest
-    let mut meta = Vec::with_capacity(3);
+    let mut meta = Vec::with_capacity(4);
     if let Some(ms) = line.duration_ms {
         meta.push(fmt::duration(ms));
     }
@@ -90,13 +97,30 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         };
         meta.push(text);
     }
+    // a process surface says where the process stands, in the product's
+    // words; a failure shows in the failure color
+    let status = line.process.map(|status| (status, status.label()));
+    let failed_exit = matches!(status, Some((ProcessStatus::Failed(_), _)));
+    if let Some((_, label)) = &status {
+        meta.insert(0, label.to_string());
+    }
     let meta = meta.join(" \u{b7} ");
-    let edge = right_meta(c, &meta, (line.added, line.removed), right);
+    let edge = right_meta(
+        c,
+        &meta,
+        (line.added, line.removed),
+        right,
+        failed_exit.then_some(slots::FAILED),
+    );
 
     // the verb, the hint, and why it failed
     let verb_style = tint(st.muted, slot::TEXT_DIM);
     at += c.label(&line.verb, verb_style, at, TOP) + 8.0;
-    let reason = line.reason.as_deref().filter(|r| !r.is_empty());
+    // "Failed \u{b7} exit 101" already says what the reason would
+    let reason = line
+        .reason
+        .as_deref()
+        .filter(|r| !r.is_empty() && !failed_exit);
     let reason_text = reason.map(|r| c.fit(r, st.error, ((edge - at) * 0.45).max(60.0)));
     let reason_w = reason_text
         .as_deref()

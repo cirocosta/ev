@@ -31,18 +31,25 @@ const DIFF_HEADER: f32 = 26.0;
 /// The height of a test row.
 const TEST_LINE: f32 = 26.0;
 
+/// The footer of a terminal surface's preview: how much the preview
+/// leaves out. A surface that is no longer than its preview has none.
+fn terminal_hidden(chunk: &OutputChunk) -> bool {
+    chunk.kind == OutputKind::Terminal && chunk.preview && chunk.remaining > 0
+}
+
 /// An output chunk's height from its bytes.
 pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
-    let lines = if chunk.kind == OutputKind::Truncated {
+    let lines = if matches!(chunk.kind, OutputKind::Truncated | OutputKind::Omitted) {
         1.0
     } else {
         lines_guess(chunk.text(), width - 2.0 * PAD, 7.2)
     };
-    let footer = if chunk.preview && chunk.lines >= FULL_PREVIEW || chunk.more {
-        FOOTER
-    } else {
-        0.0
-    };
+    let footer =
+        if chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk) || chunk.more {
+            FOOTER
+        } else {
+            0.0
+        };
     lines * MONO_LINE + 18.0 + footer
 }
 
@@ -68,13 +75,18 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     let (x, w) = (c.left, c.w);
     let open = c.row.open();
     let first = !chunk.more;
-    let has_more = chunk.preview && chunk.lines >= FULL_PREVIEW;
+    let has_more = chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk);
     // chunks join below while the next one is shown
     let joined = c.row.next() == Next::OutputMore && (open || !chunk.preview);
     let footer = if chunk.preview && has_more && !open {
-        Some("Show full output")
+        Some(if chunk.kind == OutputKind::Terminal {
+            // the product's words for a process surface
+            format!("Show more \u{b7} {} bytes hidden", chunk.remaining)
+        } else {
+            "Show full output".to_owned()
+        })
     } else if chunk.more && !joined {
-        Some("Show less")
+        Some("Show less".to_owned())
     } else {
         None
     };
@@ -82,7 +94,14 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     let top_pad = if first { 8.0 } else { 0.0 };
     let style = super::lined(st.mono, MONO_LINE);
     let origin = Point::new(x + PAD, top_margin + top_pad);
-    let text_h = if chunk.kind == OutputKind::Truncated {
+    let text_h = if chunk.kind == OutputKind::Omitted {
+        c.put(
+            "Earlier output omitted",
+            tint(st.mono_dim, slots::FAINT),
+            origin,
+            Some(w - 2.0 * PAD),
+        )
+    } else if chunk.kind == OutputKind::Truncated {
         let mut count = String::new();
         thousands(chunk.remaining, &mut count);
         let line = format!("\u{2026} {count} more characters not shown");
@@ -110,7 +129,7 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     c.block_bg(rect, slots::CODE_BG, 6.0, first, !joined);
     if let Some(text) = footer {
         let y = top_margin + top_pad + text_h + 3.0;
-        let width = c.label(text, tint(st.small, slots::LINK), x + PAD, y);
+        let width = c.label(&text, tint(st.small, slots::LINK), x + PAD, y);
         c.hit(
             Rect::new(x, y - 3.0, width + 2.0 * PAD, FOOTER),
             Hit::ShowMore,
