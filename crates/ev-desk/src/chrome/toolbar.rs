@@ -19,6 +19,7 @@
 //! background moves the window (see `Desk::event`).
 
 use ev_draw::color::Paint;
+use ev_live::summary::EditTotals;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use super::controls::{IconButton, icon_button, text_button};
@@ -63,6 +64,11 @@ pub struct Facts<'a> {
     pub main_width: f32,
     /// The session's title, when one is open.
     pub title: Option<&'a str>,
+    /// The lines the session's file edits added and removed, when a
+    /// session is open. The session's own: the old bar also adds the
+    /// children it follows, which the summary does not carry (see
+    /// `docs/ev-desk/parity.md`).
+    pub edits: Option<EditTotals>,
 }
 
 /// The room the traffic lights take before the navigation controls.
@@ -256,7 +262,7 @@ pub fn main_bar(
             ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         }
         if facts.title.is_some() {
-            session_buttons(ui, facts, marks, out);
+            session_buttons(ui, styles, facts, marks, out);
         }
     });
     // the hairline between the bar and a session's page; the empty pages
@@ -281,7 +287,13 @@ pub fn shows_project(facts: &Facts) -> bool {
         size::CHROME + 24.0
     };
     // compact, timeline, the panel's toggle when it is here, and the gaps
-    let buttons = 16.0 + 29.0 + 4.0 + 29.0 + if facts.panel_toggle { 4.0 + 29.0 } else { 0.0 };
+    let buttons = 16.0
+        + 29.0
+        + 4.0
+        + changes_width(facts)
+        + 4.0
+        + 29.0
+        + if facts.panel_toggle { 4.0 + 29.0 } else { 0.0 };
     facts.main_width - left - 24.0 - buttons >= size::CRUMB_ROOM
 }
 
@@ -317,8 +329,100 @@ fn crumbs(ui: &mut Ui, styles: &Styles, title: &str, facts: &Facts, marks: &mut 
     });
 }
 
+/// The change totals as text: `+10,-12`, or `+10,0` when nothing was
+/// removed (the same words as `EditTotals::label`), on the stack so that
+/// a steady frame allocates nothing.
+struct Totals {
+    bytes: [u8; 48],
+    len: usize,
+    /// Where the comma sits.
+    comma: usize,
+}
+
+impl Totals {
+    fn new(edits: EditTotals) -> Self {
+        use std::fmt::Write;
+        let mut totals = Self {
+            bytes: [0; 48],
+            len: 0,
+            comma: 0,
+        };
+        // 20 digits at most each: the buffer always fits
+        let _ = write!(totals, "+{}", edits.added);
+        totals.comma = totals.len;
+        let _ = if edits.removed == 0 {
+            write!(totals, ",0")
+        } else {
+            write!(totals, ",-{}", edits.removed)
+        };
+        totals
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(self.bytes.get(..self.len).unwrap_or(&[])).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Totals {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(std::fmt::Error)?
+            .copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The width of the totals' button as the old bar gives it: 16 points
+/// of padding and 8 for each character; nothing without a session.
+fn changes_width(facts: &Facts) -> f32 {
+    facts.edits.map_or(0.0, |edits| {
+        16.0 + f32::from(u8::try_from(Totals::new(edits).len).unwrap_or(48)) * 8.0
+    })
+}
+
+/// The totals in a 21-point row: the added count and the removed count
+/// in their inks, the comma in the muted one, as the old bar paints it.
+fn changes(ui: &mut Ui, styles: &Styles, facts: &Facts) {
+    let Some(edits) = facts.edits else { return };
+    let totals = Totals::new(edits);
+    let (added, rest) = totals.text().split_at(totals.comma);
+    let ink = |slot| ev_draw::text::TextStyle {
+        paint: Paint::indexed(slot),
+        ..styles.mono_small
+    };
+    let style = Style::row()
+        .size(Sizing::Fixed(changes_width(facts)), Sizing::Fixed(21.0))
+        .radius(6.0)
+        .align(Align::Center, Align::Center);
+    ui.group(
+        Id::new("changes"),
+        Role::Group,
+        totals.text(),
+        &style,
+        |ui| {
+            ui.label(Id::new("added"), added, &ink(slots::RUNNING), false);
+            ui.label(Id::new("comma"), ",", &styles.mono_small, false);
+            ui.label(
+                Id::new("removed"),
+                rest.get(1..).unwrap_or(""),
+                &ink(slots::FAILED),
+                false,
+            );
+        },
+    );
+}
+
 /// Compact, the changes, the timeline, and the right panel's toggle.
-fn session_buttons(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut Vec<Act>) {
+fn session_buttons(
+    ui: &mut Ui,
+    styles: &Styles,
+    facts: &Facts,
+    marks: &mut Vec<Mark>,
+    out: &mut Vec<Act>,
+) {
     ui.spacer(Sizing::Fixed(16.0), Sizing::Fixed(1.0));
     if icon_button(
         ui,
@@ -335,9 +439,8 @@ fn session_buttons(ui: &mut Ui, facts: &Facts, marks: &mut Vec<Mark>, out: &mut 
         out.push(Act::ToggleCompact);
     }
     ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
-    // the session's change totals need a sum the data plane does not
-    // keep: the old button's place is held, empty
-    ui.spacer(Sizing::Fixed(0.0), Sizing::Fixed(1.0));
+    changes(ui, styles, facts);
+    ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
     icon_button(
         ui,
         marks,
@@ -371,5 +474,15 @@ mod tests {
         assert!(inline_navigation(300.0));
         assert!(!inline_navigation(271.0));
         assert!(!inline_navigation(200.0));
+    }
+
+    #[test]
+    fn the_totals_read_as_the_summary_words_them() {
+        for (added, removed) in [(0, 0), (10, 0), (10, 12), (u64::MAX, u64::MAX)] {
+            let edits = EditTotals { added, removed };
+            let totals = Totals::new(edits);
+            assert_eq!(totals.text(), edits.label());
+            assert_eq!(&totals.text()[totals.comma..=totals.comma], ",");
+        }
     }
 }
