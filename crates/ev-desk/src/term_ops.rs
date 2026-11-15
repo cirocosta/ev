@@ -87,6 +87,9 @@ impl Desk {
         // one page covers the session: a terminal replaces a file
         self.file_tabs.shown = None;
         self.terms.show(serial);
+        // the focus is saved with the tabs, also when the session was
+        // already the one on screen
+        self.terminals_changed();
         self.sync_watches();
         self.again = true;
     }

@@ -272,3 +272,30 @@ fn the_workbench_keeps_the_old_shape_and_the_fields_it_does_not_know() {
         "the terminal on screen has the focus"
     );
 }
+
+#[test]
+fn showing_a_terminal_of_the_session_on_screen_is_saved_as_the_focus() {
+    let dir = tempfile::tempdir().expect("dir");
+    let records = Records::new(dir.path());
+    let source = SyntheticTerminals::new();
+    {
+        let (mut rig, _) = window(&records, &source, 1);
+        open_terminal(&mut rig);
+        let owner = rig.desk().active_key().expect("a session").clone();
+        // the session is shown (the focus is saved as the session)...
+        rig.desk().open_session(&owner);
+        rig.nudge();
+        // ...and the reader clicks the terminal's tab: same session
+        let serial = rig.desk().terms().iter().next().expect("tab").serial;
+        rig.desk().show_terminal(serial);
+        rig.nudge();
+        assert_eq!(rig.desk().terms().shown, Some(serial));
+        rig.desk().shutdown();
+    }
+    let (_rig, restored) = window(&records, &source, 0);
+    assert_eq!(
+        restored.terminal_active,
+        Some(0),
+        "the terminal had the focus"
+    );
+}
