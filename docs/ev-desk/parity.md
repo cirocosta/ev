@@ -106,10 +106,10 @@ capture and rows that meet the rule above.
 | [Composer](parity-composer.md) | 72 | 1 | 11 | 4 | 56 | 14 | 0 | 0 | 0 |
 | [Workspace](parity-workspace.md) | 86 | 19 | 8 | 25 | 34 | 32 | 0 | 0 | 0 |
 | [Commands](parity-commands.md) | 75 | 21 | 3 | 0 | 51 | 24 | 0 | 0 | 0 |
-| [Documents](parity-documents.md) | 67 | 0 | 8 | 1 | 58 | 9 | 0 | 0 | 0 |
+| [Documents](parity-documents.md) | 67 | 23 | 8 | 1 | 35 | 32 | 5 | 0 | 0 |
 | Panels (four pages, below) | 250 | 3 | 11 | 0 | 236 | 8 | 0 | 0 | 0 |
 | [Launch](parity-launch.md) | 63 | 29 | 3 | 4 | 27 | 33 | 0 | 0 | 0 |
-| Total | 725 | 95 | 104 | 37 | 489 | 192 | 0 | 0 | 0 |
+| Total | 725 | 118 | 104 | 37 | 466 | 215 | 5 | 0 | 0 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
@@ -123,7 +123,8 @@ line limit:
 
 Read the counts as follows. The `Implemented` rows are services without a
 window: records, the shortcuts catalog, the command line, the instance,
-the panic log, and the text field. The `Model only` rows are the feed's
+the panic log, the text field, and the file editor's buffer, keys and
+save rules (`ev-edit`, not yet hosted by the application). The `Model only` rows are the feed's
 data. The window, the cards and everything in the panels area are not
 there, and the first visual comparison has not started.
 
