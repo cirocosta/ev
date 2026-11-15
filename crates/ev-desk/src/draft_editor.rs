@@ -383,6 +383,16 @@ impl Desk {
         node.is_some() && node == self.focused.at
     }
 
+    /// Whether the keyboard was in the editor of the file on screen at
+    /// the end of the last frame.
+    pub fn keyboard_in_file(&self) -> bool {
+        let node = self
+            .file_tabs()
+            .shown_tab()
+            .map(|tab| tab.host.editor().node());
+        node.is_some() && node == self.focused.at
+    }
+
     /// Whether the keyboard was in the composer's field at the end of the
     /// last frame.
     pub fn keyboard_in_composer(&self) -> bool {

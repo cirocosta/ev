@@ -66,6 +66,7 @@ mod header;
 mod idle_window;
 mod inbox;
 mod inbox_buttons;
+mod inbox_escape;
 mod inline;
 mod links;
 mod list_focus;

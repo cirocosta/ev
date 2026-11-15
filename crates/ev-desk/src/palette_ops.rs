@@ -35,19 +35,7 @@ pub(crate) struct Focused {
 
 impl Focused {
     pub(crate) fn kind(&self) -> Return {
-        self.kind_of(self.at)
-    }
-
-    /// Like `kind`, for the keyboard before it moved to a button.
-    pub(crate) fn kind_before(&self) -> Return {
-        match self.kind() {
-            Return::Nowhere => self.kind_of(self.before),
-            found => found,
-        }
-    }
-
-    fn kind_of(&self, at: Option<Id>) -> Return {
-        match at {
+        match self.at {
             Some(at) if Some(at) == self.composer => Return::Composer,
             Some(at) if Some(at) == self.feed => Return::Feed,
             Some(at) if Some(at) == self.sidebar => Return::Sidebar,

@@ -462,6 +462,17 @@ impl Ui<'_> {
         self.core.inter.pending_focus = Some((self.core.scoped(id), 1));
     }
 
+    /// Moves keyboard focus back to `node`, an id that [`Ui::focused`]
+    /// returned (already scoped), when the frame on screen has that node.
+    /// Returns whether it has: a node that is gone cannot take focus.
+    pub fn focus_node(&mut self, node: Id) -> bool {
+        if self.core.prev.rect_of(node).is_none() {
+            return false;
+        }
+        self.core.inter.pending_focus = Some((node, 1));
+        true
+    }
+
     /// What the frame before did: counters for a status bar. They lag the
     /// frame being built by one.
     pub fn stats(&self) -> &crate::FrameStats {

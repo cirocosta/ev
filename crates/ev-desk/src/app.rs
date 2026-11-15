@@ -327,6 +327,10 @@ pub struct Desk {
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
     /// Focus the feed in the next frame.
     pub(crate) focus_feed: bool,
+    /// A place the keyboard returns to in the next frame (`None`: the
+    /// composer), as a popup closed.
+    pub(crate) restore_focus: bool,
+    pub(crate) restore_to: Option<ev_ui::Id>,
     /// A call of the Details view that was clicked: the row to show once
     /// the conversation's feed is declared.
     pub(crate) pending_jump: Option<(SessionKey, u64)>,
@@ -573,6 +577,8 @@ impl Desk {
             woke: "",
             opener: Box::new(open_url),
             focus_feed: false,
+            restore_focus: false,
+            restore_to: None,
             pending_jump: None,
             notice: None,
             preview: None,

@@ -21,10 +21,10 @@
 use std::sync::Arc;
 
 use ev_live::{Act, Hub, Notifications, NotificationsWatch, SessionKey, Slot};
+use ev_ui::Id;
 use rustc_hash::FxHashMap;
 
 use crate::app::Desk;
-use crate::palette::Return;
 use crate::wiring::Mail;
 
 type Entry = ev_live::NotificationEntry;
@@ -94,6 +94,8 @@ pub struct View {
 /// What the reader did in the panel in one frame.
 #[derive(Default)]
 pub struct Out {
+    /// The bell's id this frame.
+    pub bell: Option<Id>,
     /// A click on a card.
     pub open: Option<usize>,
     /// A click on a card's action: the card and the action's index.
@@ -109,7 +111,10 @@ pub struct Notices {
     watches: FxHashMap<Arc<str>, NotificationsWatch>,
     pub open: bool,
     /// Where the keyboard was when the panel opened: Escape returns it.
-    back: Return,
+    back: Option<Id>,
+    /// The bell's id in the frame on screen, which is not a place to
+    /// return to.
+    pub(crate) bell: Option<Id>,
     asks: u64,
     pending: FxHashMap<(Arc<str>, String), Pending>,
     failures: FxHashMap<(Arc<str>, String), String>,
@@ -140,7 +145,8 @@ impl Notices {
             slot,
             watches: FxHashMap::default(),
             open: false,
-            back: Return::Nowhere,
+            back: None,
+            bell: None,
             asks: 0,
             pending: FxHashMap::default(),
             failures: FxHashMap::default(),
@@ -280,7 +286,11 @@ impl Desk {
 
     /// Opens the notification panel.
     pub fn open_inbox(&mut self) {
-        self.notices.back = self.focused.kind_before();
+        // a click on the bell takes the keyboard in the frame that opens
+        // the panel: the place is where it was before that
+        let bell = self.notices.bell;
+        let place = |at: Option<Id>| at.filter(|&at| Some(at) != bell);
+        self.notices.back = place(self.focused.at).or(place(self.focused.before));
         self.notices.open = true;
         self.again = true;
     }
@@ -301,7 +311,10 @@ impl Desk {
     pub(crate) fn close_inbox(&mut self) {
         self.notices.open = false;
         self.again = true;
-        self.return_keyboard(self.notices.back);
+        // any place the keyboard can be: the frame puts it back if the
+        // node is still on screen, else the composer takes it
+        self.restore_focus = true;
+        self.restore_to = self.notices.back.take();
     }
 
     /// The bell's count.

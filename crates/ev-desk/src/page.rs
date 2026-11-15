@@ -153,6 +153,15 @@ impl Desk {
             }
             self.declare_preview(ui);
             self.declare_palette(ui);
+            if std::mem::take(&mut self.restore_focus)
+                && !self
+                    .restore_to
+                    .take()
+                    .is_some_and(|node| ui.focus_node(node))
+            {
+                self.focus_composer();
+                self.again = true;
+            }
             let now = ui.focused();
             if now != self.focused.at {
                 self.focused.before = self.focused.at;
@@ -238,6 +247,7 @@ impl Desk {
         });
         self.marks = marks;
         self.toolbar_acts = acts;
+        self.notices.bell = panel_out.bell.or(self.notices.bell);
         self.notices.out = panel_out;
         self.side_outcome(side_out);
         // the order of the rows holds still while the pointer is on the

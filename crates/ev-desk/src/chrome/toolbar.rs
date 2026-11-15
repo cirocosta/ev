@@ -149,6 +149,7 @@ fn bell(
         enabled: true,
     };
     let id = Id::new("bell");
+    panel.bell = Some(ui.scoped(id));
     if icon_button(ui, marks, id, "Notification center", Icon::Bell, look) {
         out.push(Act::ToggleInbox);
     }
