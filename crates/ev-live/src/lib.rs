@@ -28,7 +28,7 @@ pub use directory::{
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};
-pub use hub::{Blobs, Config, Hub, Retired};
+pub use hub::{Blobs, Config, FILE_REQUESTS, FILE_WAITING, Hub, Retired};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, GoalCommand, OUTCOMES, Outcome, Refreshed, RequestError, RequestFailure, RequestId,
@@ -41,6 +41,7 @@ pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{Models, Provider};
+pub use ev_protocol::{DirectoryListing, DirectoryStatus, FileEntry};
 pub use source::{ClientConfig, ClientSource};
 
 pub use terminal::{

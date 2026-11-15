@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ev_client::Models;
-use ev_protocol::Event;
+use ev_protocol::{DirectoryListing, DirectoryStatus, Event};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -157,6 +157,30 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<String, RequestError>> {
         let _ = session;
         Box::pin(async { Err(RequestError::new("this source has no journals")) })
+    }
+
+    /// One directory of `session`'s workspace (`path` is relative to it;
+    /// empty is its root), without git status when the server sends it
+    /// separately (`git_deferred`). A source that has no files keeps this
+    /// default, which refuses.
+    fn list_dir(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
+        let _ = (session, path);
+        Box::pin(async { Err(RequestError::new("this source lists no files")) })
+    }
+
+    /// Git status of the names in a directory that [`Source::list_dir`]
+    /// listed with `git_deferred`: clean names are absent.
+    fn file_status(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        let _ = (session, path);
+        Box::pin(async { Err(RequestError::new("this source lists no files")) })
     }
 
     /// Streams directory changes: full listings and/or deltas, until

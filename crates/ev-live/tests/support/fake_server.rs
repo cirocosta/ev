@@ -88,6 +88,9 @@ struct State {
     models: Value,
     /// Where the server says it keeps its journals.
     sessions_directory: String,
+    /// The listing and the git status of a directory, by session and path.
+    dirs: HashMap<(String, String), Value>,
+    statuses: HashMap<(String, String), Value>,
     /// What a label refresh answers, by session.
     labels: HashMap<String, Value>,
     listing: Vec<u8>,
@@ -150,6 +153,8 @@ impl FakeServer {
                 models: json!({"models": ["alpha", "beta"], "efforts": ["low", "high"]}),
                 sessions_directory: "/srv/ev/sessions".into(),
                 labels: HashMap::new(),
+                dirs: HashMap::new(),
+                statuses: HashMap::new(),
                 listing: b"[]".to_vec(),
                 etag: 1,
                 down: false,
@@ -226,6 +231,20 @@ impl FakeServer {
     /// What the server reports as its sessions directory (empty: none).
     pub fn set_sessions_directory(&self, directory: &str) {
         self.with(|s| s.sessions_directory = directory.into());
+    }
+
+    /// What listing the directory `path` of `id`'s workspace answers.
+    pub fn set_dir(&self, id: &str, path: &str, listing: Value) {
+        self.with(|s| {
+            s.dirs.insert((id.into(), path.into()), listing);
+        });
+    }
+
+    /// What the git status of the directory `path` of `id` answers.
+    pub fn set_dir_status(&self, id: &str, path: &str, status: Value) {
+        self.with(|s| {
+            s.statuses.insert((id.into(), path.into()), status);
+        });
     }
 
     /// What a label refresh of `id` answers.
@@ -623,22 +642,10 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
                     events(shared, stream, id, after).await
                 }
                 ("POST", "commands") => command(shared, stream, id, request).await,
-                ("POST", "label") => {
-                    let label = {
-                        let state = shared.state.lock();
-                        state.sessions.contains_key(id).then(|| {
-                            state.labels.get(id).cloned().unwrap_or_else(
-                                || json!({"title": "Generated", "summary": "S", "state": "working"}),
-                            )
-                        })
-                    };
-                    match label {
-                        Some(label) => {
-                            respond(stream, 200, &json_type, label.to_string().as_bytes()).await
-                        }
-                        None => refuse(stream, 404, "not_found", "no such session").await,
-                    }
+                ("GET", route @ ("files" | "files/status")) => {
+                    files_route(shared, stream, (id, route), query).await
                 }
+                ("POST", "label") => label_route(shared, stream, id).await,
                 ("GET", blob) if blob.starts_with("blobs/") => {
                     let held = shared
                         .state
@@ -663,6 +670,80 @@ async fn route(shared: &Arc<Shared>, stream: &mut UnixStream, request: &Request)
             }
         }
     }
+}
+
+/// A directory's listing, or its git status, as the test set it.
+async fn files_route(
+    shared: &Arc<Shared>,
+    stream: &mut UnixStream,
+    (id, route): (&str, &str),
+    query: &str,
+) -> io::Result<()> {
+    let wanted = query
+        .split('&')
+        .find_map(|p| p.strip_prefix("path="))
+        .map(percent_decoded)
+        .unwrap_or_default();
+    let held = {
+        let state = shared.state.lock();
+        let table = if route == "files" {
+            &state.dirs
+        } else {
+            &state.statuses
+        };
+        table.get(&(id.to_owned(), wanted)).cloned()
+    };
+    match held {
+        Some(body) => {
+            let json_type = [("Content-Type", "application/json".to_owned())];
+            respond(stream, 200, &json_type, body.to_string().as_bytes()).await
+        }
+        None => refuse(stream, 404, "not_found", "no such directory").await,
+    }
+}
+
+/// What a label refresh answers.
+async fn label_route(shared: &Arc<Shared>, stream: &mut UnixStream, id: &str) -> io::Result<()> {
+    let label = {
+        let state = shared.state.lock();
+        state.sessions.contains_key(id).then(|| {
+            state.labels.get(id).cloned().unwrap_or_else(
+                || json!({"title": "Generated", "summary": "S", "state": "working"}),
+            )
+        })
+    };
+    match label {
+        Some(label) => {
+            let json_type = [("Content-Type", "application/json".to_owned())];
+            respond(stream, 200, &json_type, label.to_string().as_bytes()).await
+        }
+        None => refuse(stream, 404, "not_found", "no such session").await,
+    }
+}
+
+/// `text` with its `%XX` escapes decoded.
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        match (
+            bytes[at],
+            bytes.get(at + 1).and_then(|b| hex(*b)),
+            bytes.get(at + 2).and_then(|b| hex(*b)),
+        ) {
+            (b'%', Some(high), Some(low)) => {
+                out.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+                at += 3;
+            }
+            (byte, ..) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 async fn command(

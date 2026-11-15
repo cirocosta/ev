@@ -39,10 +39,11 @@ use crate::request::{self, Command, Note, Queued, Refreshed, RequestError, Reque
 use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
-use crate::source::Source;
+use crate::source::{BoxFuture, Source};
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
 use ev_client::Models;
+use ev_protocol::{DirectoryListing, DirectoryStatus};
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -54,6 +55,14 @@ type KeptModels = (Instant, Arc<Models>);
 
 /// How long [`Hub::models`] keeps what a machine's server answered.
 pub const MODELS_TTL: Duration = Duration::from_secs(30);
+
+/// How many file requests ([`Hub::list_dir`], [`Hub::file_status`]) run
+/// at once.
+pub const FILE_REQUESTS: usize = 8;
+
+/// How many file requests wait for one of those to end before the next
+/// is refused.
+pub const FILE_WAITING: usize = 256;
 
 /// A snapshot the UI is done with.
 pub enum Retired {
@@ -141,6 +150,10 @@ struct Inner {
     /// Chunk yields of every folder, see `Hub::chunk_yields`.
     yields: Arc<AtomicU64>,
     follows: Mutex<Follows>,
+    /// Bounds the file requests that run, and counts those that run or
+    /// wait.
+    files: tokio::sync::Semaphore,
+    files_waiting: std::sync::atomic::AtomicUsize,
     /// What each machine's server offered lately, for [`Hub::models`].
     models: Mutex<FxHashMap<Arc<str>, KeptModels>>,
     garbage: Garbage,
@@ -192,6 +205,8 @@ impl Hub {
             wakes,
             config,
             follows: Mutex::new(Follows::default()),
+            files: tokio::sync::Semaphore::new(FILE_REQUESTS),
+            files_waiting: std::sync::atomic::AtomicUsize::new(0),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(GARBAGE)),
@@ -512,6 +527,68 @@ impl Hub {
             .source
             .refresh_label(session.clone(), replace_title);
         self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// One directory of `session`'s workspace for the Files tab: `path`
+    /// is relative to the workspace, empty for its root. `done` runs on a
+    /// runtime thread with the listing (shared, not copied) or why there
+    /// is none; it returns at once. The listing may say `git_deferred`
+    /// (its entries carry no git status: ask [`Hub::file_status`]) and
+    /// `truncated` (the server's limit). Not a command: it needs no
+    /// control, has no request id and is not queued behind the session's
+    /// commands.
+    ///
+    /// At most [`FILE_REQUESTS`] file requests run at once, and at most
+    /// [`FILE_WAITING`] more wait for one to end; past that a request
+    /// fails at once with "too many file requests", so a UI that asks
+    /// for every folder of a big tree cannot flood the server.
+    pub fn list_dir(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(Result<Arc<DirectoryListing>, RequestError>) + Send + 'static,
+    ) {
+        let future = self.inner.source.list_dir(session.clone(), path.to_owned());
+        self.files(future, done);
+    }
+
+    /// Git status of the names of one directory that [`Hub::list_dir`]
+    /// listed with `git_deferred`: clean names are absent. It follows the
+    /// rules of [`Hub::list_dir`].
+    pub fn file_status(
+        &self,
+        session: &SessionKey,
+        path: &str,
+        done: impl FnOnce(Result<Arc<DirectoryStatus>, RequestError>) + Send + 'static,
+    ) {
+        let future = self
+            .inner
+            .source
+            .file_status(session.clone(), path.to_owned());
+        self.files(future, done);
+    }
+
+    /// Runs a file request under the bound on how many run and wait.
+    fn files<T: Send + 'static>(
+        &self,
+        future: BoxFuture<'static, Result<T, RequestError>>,
+        done: impl FnOnce(Result<Arc<T>, RequestError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        if inner.files_waiting.fetch_add(1, Ordering::AcqRel) >= FILE_WAITING + FILE_REQUESTS {
+            inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+            inner.handle.spawn(async move {
+                done(Err(RequestError::new("too many file requests")));
+            });
+            return;
+        }
+        self.inner.handle.spawn(async move {
+            let permit = inner.files.acquire().await;
+            let answer = future.await.map(Arc::new);
+            drop(permit);
+            inner.files_waiting.fetch_sub(1, Ordering::AcqRel);
+            done(answer);
+        });
     }
 
     /// The path of the file that holds `session`'s journal on its
