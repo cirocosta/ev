@@ -293,6 +293,9 @@ pub struct Desk {
     pub(crate) palette: Option<crate::palette::Palette>,
     /// The folders the palette asked the data plane to list for its
     /// Files scope since it opened.
+    /// The directory slot's generation the open palette last followed
+    /// between frames.
+    palette_dir: u64,
     pub(crate) palette_folders: usize,
     /// The sessions shown, the last one most recently.
     pub(crate) used: Vec<SessionKey>,
@@ -506,6 +509,7 @@ impl Desk {
             preview: None,
             preview_frame: crate::preview::Placed::default(),
             palette: None,
+            palette_dir: 0,
             palette_folders: 0,
             used: Vec::new(),
             focused: crate::palette_ops::Focused::default(),
@@ -1053,6 +1057,26 @@ impl Desk {
         changed
     }
 
+    /// The open palette follows the directory between frames and asks
+    /// for a frame only when what it draws changed: the worker answers
+    /// each generation, and most answers draw the same rows. While the
+    /// sidebar holds its order the palette waits for the frame that
+    /// takes the directory, so it never runs ahead of the sidebar's copy.
+    fn palette_wants_frame(&mut self) -> bool {
+        let held = self.holds_order();
+        let Some(palette) = &mut self.palette else {
+            return false;
+        };
+        let generation = self.wiring.directory().generation();
+        if !held && generation != self.palette_dir {
+            self.palette_dir = generation;
+            let next = self.wiring.directory().load();
+            palette.sync_sessions(&next);
+            self.wiring.hub().retire(next);
+        }
+        palette.poll()
+    }
+
     fn requests_want_frame(&mut self) -> bool {
         let generation = self.wiring.requests().generation();
         if generation == self.requests_seen || generation == self.requests_checked {
@@ -1246,10 +1270,7 @@ impl App for Desk {
         let mut frame = self.directory_wants_frame();
         frame |= self.requests_want_frame();
         frame |= self.pictures_changed();
-        frame |= self
-            .palette
-            .as_ref()
-            .is_some_and(crate::palette::Palette::ready);
+        frame |= self.palette_wants_frame();
         // rows of the calls the details panel listed came back
         frame |= self
             .details
