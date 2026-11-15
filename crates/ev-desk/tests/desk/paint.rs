@@ -1305,10 +1305,10 @@ fn a_waiting_approval_is_a_line_the_effect_and_two_buttons_approve_first() {
     );
     assert!(approve.x < deny.x && (approve.y - deny.y).abs() < 0.5);
     assert!(painted.can_hit(Hit::Decide(true)) && painted.can_hit(Hit::Decide(false)));
-    // 18 for the line, 4 and 17 for the effect, 8, and a 28-point button
+    // 18 for the line, 4 and 18 for the effect, 8, and a 28-point button
     // row (the control height every button has)
     assert!(
-        (content(&row, &painted) - 75.0).abs() < 0.5,
+        (content(&row, &painted) - 76.0).abs() < 0.5,
         "{}",
         content(&row, &painted)
     );

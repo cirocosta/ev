@@ -116,7 +116,7 @@ pub fn memory(c: &mut Canvas, m: &MemoryRow) -> f32 {
     if foldable {
         c.gutter_chevron(c.row.open(), x, (0.0, LABEL));
     }
-    c.label(&m.label, tint(st.title, slot::TEXT_DIM), x + LEVEL, 0.0);
+    c.label(&m.label, tint(st.row_title, slot::TEXT_DIM), x + LEVEL, 0.0);
     if foldable {
         c.hit(Rect::new(x - 4.0, -2.0, w + 8.0, HEAD + 4.0), Hit::Fold);
     }
@@ -180,7 +180,7 @@ pub fn thinking(c: &mut Canvas, t: &ThinkingHead) -> f32 {
         c.label("\u{25CF}", tint(st.small, slot::TEXT_DIM), at, 0.0);
         at += 15.0;
     }
-    at += c.label(&t.label, tint(st.muted, slot::TEXT_DIM), at, 0.0) + 8.0;
+    at += c.label(&t.label, tint(st.row_title, slot::TEXT_DIM), at, 0.0) + 8.0;
     if t.truncated {
         c.label("(capture limit reached)", st.faint, at, 0.0);
     }

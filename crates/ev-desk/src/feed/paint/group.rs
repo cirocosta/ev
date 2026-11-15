@@ -52,10 +52,10 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         ink,
     );
     let mut at = x + LEVEL;
-    at += c.label(&head.label, tint(st.faint, slot::TEXT_DIM), at, text) + 8.0;
+    at += c.label(&head.label, tint(st.row_title, slot::TEXT), at, text) + 8.0;
     if head.thoughts > 0 && head.calls > 0 {
         let words = fmt::count(u64::from(head.thoughts), "thought", "thoughts");
-        at += c.label(&words, st.faint, at, text) + 8.0;
+        at += c.label(&words, tint(st.row_title, slot::TEXT_DIM), at, text) + 8.0;
     }
     let failed = match head.failed {
         0 => String::new(),
@@ -78,7 +78,7 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     // the live command while it runs, the tally once it is done
     let (words, style) = match (&head.preview, head.running) {
         (Some(preview), true) => (preview.as_ref(), st.mono_dim),
-        _ => (head.tally.as_ref(), st.faint),
+        _ => (head.tally.as_ref(), tint(st.row_title, slot::TEXT_DIM)),
     };
     let room = edge - at - 8.0;
     if room > 24.0 && !words.is_empty() {

@@ -532,14 +532,16 @@ pub const SMALL_LINE: f32 = 16.0;
 /// Monospace text size (tool lines, output).
 pub const MONO: f32 = 12.0;
 /// Monospace line height.
-pub const MONO_LINE: f32 = 17.0;
-/// An answer's line: the old viewer sets Markdown at 1.5 of its size,
-/// unrounded (13.5 x 1.5).
-pub const PROSE_LINE: f32 = 20.25;
-/// The size of a prompt and of thinking: the old `SMALL`.
-pub const BUBBLE: f32 = 13.0;
-/// Their line: the old viewer's default, 1.618 of the size, unrounded.
-pub const BUBBLE_LINE: f32 = 21.034_44;
+pub const MONO_LINE: f32 = 18.0;
+/// The prose role: answers, prompts and thinking in the feed, 14 with a
+/// 22 point line.
+pub const PROSE_SIZE: f32 = 14.0;
+/// The prose line.
+pub const PROSE_LINE: f32 = 22.0;
+/// A prompt's size and line: the prose role.
+pub const BUBBLE: f32 = PROSE_SIZE;
+/// Their line.
+pub const BUBBLE_LINE: f32 = PROSE_LINE;
 /// A code block's and a tool output's line: 1.5 x 12.
 pub const CODE_LINE: f32 = 18.0;
 
@@ -710,13 +712,13 @@ impl Styles {
             turn_title: style(medium, 12.0, scale::line(12.0), slot::TEXT_DIM),
             mono_small: style(mono, 12.0, scale::line(12.0), slots::FAINT),
             badge: style(semibold, 9.5, scale::line(9.5), slots::ON_ATTENTION),
-            prose: style(regular, TEXT, PROSE_LINE, slot::TEXT),
+            prose: style(regular, PROSE_SIZE, PROSE_LINE, slot::TEXT),
             bubble: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT),
             thought: style(regular, BUBBLE, BUBBLE_LINE, slot::TEXT_DIM),
             small: style(regular, SMALL, SMALL_LINE, slot::TEXT_DIM),
             faint: style(regular, SMALL, SMALL_LINE, slots::FAINT),
             mono: style(mono, MONO, MONO_LINE, slot::TEXT),
-            mono_dim: style(mono, MONO, MONO_LINE, slots::FAINT),
+            mono_dim: style(mono, MONO, MONO_LINE, slot::TEXT_DIM),
             mono_verb: style(mono, MONO, MONO_LINE, slot::TEXT_DIM),
             muted: style(regular, TEXT, TEXT_LINE, slot::TEXT_DIM),
             error: style(regular, SMALL, SMALL_LINE, slots::FAILED),
