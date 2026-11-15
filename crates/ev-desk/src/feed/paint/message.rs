@@ -84,39 +84,41 @@ pub fn lines_end(text: &str, lines: u32) -> usize {
 /// The clips of the prompt made of the rows in `range`: one for each row
 /// when it is cut, `None` for each when it is not.
 pub fn prompt_clips(rows: &Tree<LiveRow>, range: Range<usize>) -> Vec<(u64, Option<Clip>)> {
-    let blocks: Vec<(u64, u32)> = rows
-        .range(range.clone())
-        .filter_map(|row| match &*row.body {
+    // the text blocks of the prompt, read from the tree each time they are
+    // needed: no list of them is kept
+    let blocks = |range: Range<usize>| {
+        rows.range(range).filter_map(|row| match &*row.body {
             RowBody::Text(block) => Some((row.id.0, lines_of(block))),
             _ => None,
         })
-        .collect();
-    let Some(&(head, _)) = blocks.first() else {
+    };
+    let (mut count, mut lines, mut first) = (0usize, 0u32, None);
+    for (id, n) in blocks(range.clone()) {
+        first.get_or_insert(id);
+        count += 1;
+        lines = lines.saturating_add(n);
+    }
+    let Some(head) = first else {
         return Vec::new();
     };
     // a paragraph break is a line of its own
-    let breaks = u32::try_from(blocks.len() - 1).unwrap_or(u32::MAX);
-    let total: u32 = blocks
-        .iter()
-        .map(|b| b.1)
-        .sum::<u32>()
-        .saturating_add(breaks);
+    let breaks = u32::try_from(count - 1).unwrap_or(u32::MAX);
+    let total = lines.saturating_add(breaks);
     if total <= PROMPT_LONG {
-        return blocks.iter().map(|&(id, _)| (id, None)).collect();
+        return blocks(range).map(|(id, _)| (id, None)).collect();
     }
     // the cut block is the last that starts within the shown lines
     let (mut start, mut cut) = (0u32, (0usize, 0u32));
-    for (index, &(_, lines)) in blocks.iter().enumerate() {
+    for (index, (_, n)) in blocks(range.clone()).enumerate() {
         if start < PROMPT_SHOWN {
             cut = (index, PROMPT_SHOWN - start);
         }
-        start += lines + 1;
+        start += n + 1;
     }
-    let last = blocks.len() - 1;
-    blocks
-        .iter()
+    let last = count - 1;
+    blocks(range)
         .enumerate()
-        .map(|(index, &(id, _))| {
+        .map(|(index, (id, _))| {
             let kind = match index.cmp(&cut.0) {
                 std::cmp::Ordering::Less => return (id, None),
                 std::cmp::Ordering::Equal => ClipKind::Cut {
