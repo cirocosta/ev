@@ -151,6 +151,78 @@ impl Desk {
             Action::ToggleInspector => self.toggle_inspector(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
+            Action::Minimize => self.minimize = true,
+            Action::NextNeeding => self.open_next_needing(),
+            Action::ToggleFiles => self.toggle_files(),
+            // only a Markdown file has a preview, and no file tab exists
+            Action::ToggleFilePreview => {}
+            Action::FocusComposer => {
+                if !self.covered() {
+                    self.focus_composer();
+                }
+            }
+            Action::Search => self.start_search(),
+            Action::Palette | Action::Files => {
+                self.notify("The palette is not built yet".to_owned());
+            }
+            Action::Unbuilt(id) => {
+                let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
+                self.notify(format!("{name} is not built yet"));
+            }
+        }
+    }
+
+    /// Toggle Files: the right panel opens on Files, docked when it fits
+    /// and over the session when it does not; with Files showing, it
+    /// hides.
+    fn toggle_files(&mut self) {
+        use crate::chrome::inspector::{Mode, Tab};
+        self.again = true;
+        if self.panel_mode() != Mode::Collapsed && self.inspector_tab == Tab::Files {
+            self.toggle_inspector();
+            return;
+        }
+        self.inspector_tab = Tab::Files;
+        if self.panel_mode() == Mode::Collapsed {
+            self.toggle_inspector();
+        }
+    }
+
+    /// Next Session Needing You: the session after the open one among
+    /// those that need the reader (an approval, a question, a result not
+    /// seen), most pressing first and then most recent, wrapping around.
+    /// With none it says so.
+    fn open_next_needing(&mut self) {
+        use crate::sidebar::Mark;
+        let mut waiting: Vec<(u8, i64, SessionKey)> = Vec::new();
+        for at in 0..self.sidebar.len() {
+            let Some(row) = self.sidebar.row(at) else {
+                continue;
+            };
+            let mark = row.mark();
+            if row.more.is_none()
+                && matches!(mark, Mark::Approval | Mark::Question | Mark::NewResult)
+            {
+                let rank = match mark {
+                    Mark::Approval => 0,
+                    Mark::Question => 1,
+                    _ => 2,
+                };
+                waiting.push((rank, row.summary.updated_ms, row.summary.key.clone()));
+            }
+        }
+        waiting.sort_by_key(|(rank, updated, _)| (*rank, std::cmp::Reverse(*updated)));
+        let current = self.tabs.active_tab().map(|t| t.key.clone());
+        let at = current
+            .as_ref()
+            .and_then(|key| waiting.iter().position(|(_, _, k)| k == key));
+        let pick = match at {
+            Some(i) => waiting.get(i + 1).or_else(|| waiting.first()),
+            None => waiting.first(),
+        };
+        match pick.map(|(_, _, key)| key.clone()) {
+            Some(key) => self.open_session(&key),
+            None => self.notify("Nothing needs you".to_owned()),
         }
     }
 

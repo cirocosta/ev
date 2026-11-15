@@ -38,6 +38,7 @@ use crate::ops::Pending;
 use crate::persist::{Persist, Restored};
 use crate::pictures::{Fetch, Pictures};
 use crate::record::Compact;
+use crate::shortcuts::Focus;
 use crate::sidebar::{Sidebar, row_id};
 use crate::tabs::Tabs;
 use crate::theme::{Palettes, Styles, make_theme, size};
@@ -264,6 +265,8 @@ pub struct Desk {
     /// A second launch or a reopen asked to bring the window forward and
     /// the host has not been reached yet (see `Desk::reach_host`).
     pub(crate) activate: bool,
+    /// Minimize the window at the next call that has the host.
+    pub(crate) minimize: bool,
     /// The pointer is over the sidebar or it has the keyboard: the order
     /// of its rows holds still.
     pub(crate) sidebar_held: bool,
@@ -479,6 +482,7 @@ impl Desk {
             sink: None,
             quit_requested: false,
             activate: false,
+            minimize: false,
             sidebar_held: false,
             seen_at: None,
             again: false,
@@ -607,6 +611,17 @@ impl Desk {
     /// Whether the right panel shows beside a session.
     pub fn inspector_open(&self) -> bool {
         self.inspector_open
+    }
+
+    /// The right panel's width.
+    pub fn inspector_tab(&self) -> crate::chrome::inspector::Tab {
+        self.inspector_tab
+    }
+
+    /// Shows `tab` in the right panel.
+    pub fn set_inspector_tab(&mut self, tab: crate::chrome::inspector::Tab) {
+        self.inspector_tab = tab;
+        self.again = true;
     }
 
     /// The right panel's width.
@@ -952,6 +967,12 @@ impl Desk {
         if std::mem::take(&mut self.activate) {
             cx.host().activate();
         }
+        if std::mem::take(&mut self.minimize) {
+            let id = cx.window();
+            if let Some(window) = cx.host().window(id) {
+                window.minimize();
+            }
+        }
     }
 
     fn directory_wants_frame(&mut self) -> bool {
@@ -1214,23 +1235,7 @@ impl App for Desk {
                 }
             }
             Event::Key(key) => {
-                if key.state == ev_host::KeyState::Down
-                    && key.modifiers.contains(ev_host::Modifiers::META)
-                    && matches!(key.key, ev_host::Key::Char { base: 'l', .. })
-                    && !self.covered()
-                {
-                    // Cmd-L: the message box
-                    self.focus_composer();
-                    cx.request_frame();
-                } else if key.state == ev_host::KeyState::Down
-                    && key.modifiers.contains(ev_host::Modifiers::META)
-                    && matches!(key.key, ev_host::Key::Char { base: 'f', .. })
-                    && !self.covered()
-                {
-                    // Cmd-F: search this chat
-                    self.start_search();
-                    cx.request_frame();
-                } else if let Some(action) = self.keys.action(key) {
+                if let Some(action) = self.keys.action(key, Focus::default()) {
                     self.run(action);
                     if self.quit_requested {
                         cx.host().quit();
@@ -1271,6 +1276,8 @@ impl App for Desk {
             Event::CloseRequested => self.shutdown(),
             _ => {}
         }
+        // what a key asked of the host (minimize) goes out now
+        self.reach_host(cx);
     }
 
     fn command(&mut self, cx: &mut EventCx, command: Command) {
