@@ -68,10 +68,4 @@ fn the_prompt_control_opens_the_panels_prompt_page_with_the_turns_prompt() {
         rig.center_of("Turn 1").is_some(),
         "the turn the page is for"
     );
-    // another tab hides the page and the Prompt tab stays to come back to
-    rig.click_label("Details");
-    assert!(rig.center_of("System instructions").is_none());
-    rig.pump();
-    rig.click_label("Prompt");
-    await_label(&mut rig, "System instructions");
 }

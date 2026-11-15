@@ -409,7 +409,7 @@ impl Desk {
             Action::Settings => self.settings_open = true,
             Action::NewSession => self.open_home(),
             Action::NewDirectory => self.open_directory_page(),
-            Action::ToggleInspector => self.toggle_inspector(),
+            Action::ToggleDetails => self.toggle_details(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
             Action::Minimize => self.minimize = true,

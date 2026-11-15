@@ -45,15 +45,23 @@ fn a_key_runs_the_action_of_its_command() {
 }
 
 #[test]
-fn the_right_panel_toggles_with_its_key() {
+fn toggle_details_shows_the_sessions_details_and_returns_to_the_conversation() {
     let mut rig = Rig::new(calm(), 1);
     rig.ready();
-    // Cmd-R and Cmd-E show the right panel; Cmd-E again hides it on Files
-    let docked = rig.desk().inspector_open();
     rig.cmd('r', code::R);
-    assert_ne!(rig.desk().inspector_open(), docked);
+    let shown = rig.desk().views().shown.expect("Details is on screen");
+    assert!(matches!(
+        rig.desk().views().get(shown).map(|v| &v.body),
+        Some(ev_desk::views::Body::Details)
+    ));
     rig.cmd('r', code::R);
-    assert_eq!(rig.desk().inspector_open(), docked);
+    assert!(
+        rig.desk().conversation_shown(),
+        "Details showing: it leaves"
+    );
+    rig.cmd('r', code::R);
+    assert_eq!(rig.desk().views().shown, Some(shown), "the same view");
+    assert_eq!(rig.desk().views().len(), 1);
 }
 
 #[test]

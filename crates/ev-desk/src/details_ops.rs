@@ -342,16 +342,10 @@ impl Desk {
         self.again = true;
     }
 
-    /// Shows the panel on its Details tab, docked when it fits: a
-    /// screenshot's pose.
+    /// Shows the Details view of the active session: a screenshot's
+    /// pose.
     pub fn show_details(&mut self) {
-        self.inspector_tab = crate::chrome::inspector::Tab::Details;
-        if self.panel_fits() {
-            self.inspector_open = true;
-        } else {
-            self.inspector_overlay = true;
-        }
-        self.again = true;
+        self.open_details_view();
     }
 
     /// Shows the Files view and opens the folders along `path`: a

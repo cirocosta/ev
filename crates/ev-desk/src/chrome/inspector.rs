@@ -25,11 +25,9 @@ use crate::theme::{Styles, size, slots};
 /// The panel's tabs.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
-    /// The session's details: the one the old panel opens on.
-    #[default]
-    Details,
     /// What the model was given for one turn: opened by the turn header's
     /// "Prompt" control, and listed while it holds one.
+    #[default]
     Prompt,
 }
 
@@ -37,7 +35,6 @@ impl Tab {
     /// The header's words.
     pub fn label(self) -> &'static str {
         match self {
-            Tab::Details => "Details",
             Tab::Prompt => "Prompt",
         }
     }
@@ -45,7 +42,6 @@ impl Tab {
     /// What the body says while it has no contents.
     pub fn empty(self) -> &'static str {
         match self {
-            Tab::Details => "Details are not built yet",
             Tab::Prompt => "Choose Prompt on a turn to read what the model was given",
         }
     }
@@ -92,21 +88,11 @@ pub struct Out {
     /// The edge was dragged: how far it moved (negative widens), and
     /// whether the drag ended.
     pub drag: Option<(f32, bool)>,
-    /// What the reader did in the Details tab.
-    pub details: super::details::Out,
 }
 
 /// What the Prompt and Details tabs show.
 pub struct Pages<'a> {
     pub prompt: Option<&'a mut super::prompt::Page>,
-    pub body: Option<Body<'a>>,
-}
-
-/// The session the Details tab shows.
-pub struct Body<'a> {
-    pub details: &'a mut super::details::Details,
-    pub snap: &'a ev_live::SessionSnap,
-    pub context: super::details::Context<'a>,
 }
 
 /// Declares the panel, `width` points wide.
@@ -119,7 +105,7 @@ pub fn panel(
     marks: &mut Vec<Mark>,
     pages: Pages,
 ) -> Out {
-    let Pages { prompt, mut body } = pages;
+    let Pages { prompt } = pages;
     let t = ui.theme();
     let (surface, border) = (t.surface, t.border);
     let mut out = Out::default();
@@ -145,11 +131,7 @@ pub fn panel(
                 .gap(12.0)
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("bar"), &bar, |ui| {
-                let tabs: &[Tab] = if prompt.is_some() {
-                    &[Tab::Details, Tab::Prompt]
-                } else {
-                    &[Tab::Details]
-                };
+                let tabs: &[Tab] = &[Tab::Prompt];
                 for &which in tabs {
                     if header(ui, styles, which, which == tab) {
                         out.tab = Some(which);
@@ -186,7 +168,7 @@ pub fn panel(
                 .fill(border);
             ui.container(Id::new("line"), &line, |_| {});
             let frame = Style::column().size(Sizing::GROW, Sizing::GROW).padding(
-                if matches!(tab, Tab::Prompt | Tab::Details) {
+                if matches!(tab, Tab::Prompt) {
                     Edges::default()
                 } else {
                     Edges::all(16.0)
@@ -194,12 +176,6 @@ pub fn panel(
             );
             ui.container(Id::new("body"), &frame, |ui| match (tab, prompt) {
                 (Tab::Prompt, Some(page)) => super::prompt::show(ui, styles, page),
-                (Tab::Details, _) if body.is_some() => {
-                    if let Some(b) = body.as_mut() {
-                        out.details =
-                            super::details::show(ui, styles, marks, b.details, b.snap, &b.context);
-                    }
-                }
                 _ => ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true),
             });
         });

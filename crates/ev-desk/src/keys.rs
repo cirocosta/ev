@@ -33,8 +33,8 @@ pub enum Action {
     GoTab(u8),
     /// Open the Settings page.
     Settings,
-    /// Show or hide the right panel.
-    ToggleInspector,
+    /// Show the session's Details view, or the conversation when it shows.
+    ToggleDetails,
     /// Home: the page that starts a session from a message.
     NewSession,
     /// The page that starts a session in a directory.
@@ -83,7 +83,7 @@ const MENU: [Action; 16] = [
     Action::GoTab(2),
     Action::GoTab(3),
     Action::GoTab(9),
-    Action::ToggleInspector,
+    Action::ToggleDetails,
     Action::Back,
     Action::Forward,
     Action::NewSession,
@@ -121,7 +121,7 @@ const COMMANDS: [(&str, Action); 33] = [
     ("app.changes", Action::Unbuilt("app.changes")),
     ("app.terminal", Action::OpenTerminal),
     ("app.new_terminal", Action::NewTerminal),
-    ("app.inspector", Action::ToggleInspector),
+    ("app.inspector", Action::ToggleDetails),
     ("app.voice", Action::Unbuilt("app.voice")),
     ("app.file_preview", Action::ToggleFilePreview),
     ("app.sidebar", Action::ToggleSidebar),
@@ -424,7 +424,7 @@ impl Keys {
                 title: "View".to_owned(),
                 items: vec![
                     item("Toggle Sidebar", Action::ToggleSidebar),
-                    item("Toggle Inspector", Action::ToggleInspector),
+                    item("Toggle Details", Action::ToggleDetails),
                 ],
             },
             Menu {

@@ -321,6 +321,9 @@ pub struct Desk {
     pub(crate) opener: Box<dyn FnMut(&str) + Send>,
     /// Focus the feed in the next frame.
     pub(crate) focus_feed: bool,
+    /// A call of the Details view that was clicked: the row to show once
+    /// the conversation's feed is declared.
+    pub(crate) pending_jump: Option<(SessionKey, u64)>,
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
@@ -563,6 +566,7 @@ impl Desk {
             again: false,
             opener: Box::new(open_url),
             focus_feed: false,
+            pending_jump: None,
             notice: None,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
@@ -898,20 +902,24 @@ impl Desk {
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
         let mut opened = false;
-        // the call index is watched while the Details tab of the shown
-        // session is on screen and one of its tools is open
-        let details_up = self.panel_mode() != crate::chrome::inspector::Mode::Collapsed
-            && self.inspector_tab == crate::chrome::inspector::Tab::Details;
         let mut shown_key = None;
+        let mut jump = None;
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             if shown == Some(at) {
                 shown_key = Some(tab.key.clone());
                 tab.data.sync(hub, ui);
                 if let Some(details) = self.details.get_mut(&tab.key) {
-                    details.poll_calls(hub, &tab.key, &self.cx.waker, details_up);
-                    // a call the details panel listed was clicked
-                    if let Some(id) = details.take_jump() {
-                        tab.data.jump_to_row(id, ui);
+                    // the call index is watched, and the rows of the calls
+                    // read, only while the Details view of the session is
+                    // on screen and one of its tools is open
+                    if self.views.details_shown_of(&tab.key) {
+                        details.poll_calls(hub, &tab.key, &self.cx.waker, true);
+                        // a call the view listed was clicked
+                        if let Some(id) = details.take_jump() {
+                            jump = Some((tab.key.clone(), id));
+                        }
+                    } else {
+                        details.leave_calls();
                     }
                 }
                 // the matches a worker found, and the folds opening a
@@ -928,6 +936,12 @@ impl Desk {
             if shown_key.as_ref() != Some(key) {
                 details.leave_calls();
             }
+        }
+        // the conversation shows first and the feed jumps in the frame
+        // that declares it: its surface may not have been laid out yet
+        if jump.is_some() {
+            self.pending_jump = jump;
+            self.show_conversation();
         }
         if opened {
             self.remember_folds();

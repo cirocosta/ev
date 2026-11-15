@@ -27,7 +27,10 @@ use ev_ui::{
 
 use super::metrics::{LINE_12, LINE_13};
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, slots, space};
+
+/// The width of the Details view's column.
+const COLUMN: f32 = 640.0;
 
 /// What a person edits in place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -629,22 +632,25 @@ pub fn show(
     let before = details.shape();
     let mut out = Out::default();
     let viewport = ui.scoped(Id::new("details"));
+    // a column of 640 points in the middle of a scroll area that has the
+    // page's width, with 16 points at the sides of a narrow window
     let scroll = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
         .padding(Edges {
-            top: 12.0,
-            ..Edges::default()
-        });
+            left: space::S16,
+            right: space::S16,
+            top: space::S24,
+            bottom: 0.0,
+        })
+        .align(Align::Start, Align::Center);
     ui.scroll(Id::new("details"), &scroll, |ui| {
         let body = Style::column()
-            .size(Sizing::GROW, Sizing::FIT)
+            .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
             .padding(Edges {
-                left: 12.0,
-                right: 12.0,
-                top: 0.0,
-                bottom: 32.0,
+                bottom: space::S48,
+                ..Edges::default()
             })
-            .gap(20.0);
+            .gap(space::S24);
         ui.container(Id::new("body"), &body, |ui| {
             overview(ui, &look, marks, details, snap, cx, &mut out);
             let cwd = (details.texts.cwd.as_str(), address(&details.listed.1));

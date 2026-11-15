@@ -33,7 +33,7 @@ in the shortcuts file. These bindings work wherever the focus is.
 | Recovery Drafts | Cmd-Alt-Shift-R | `app.recovery_drafts` |
 | Minimize | Cmd-M | `app.minimize` |
 | Toggle Sidebar | Cmd-B | `app.sidebar` |
-| Toggle Inspector | Cmd-R | `app.inspector` |
+| Toggle Details | Cmd-R | `app.inspector` |
 | Toggle Files | Cmd-E | `app.explorer` |
 | Toggle Changes | Cmd-Shift-C | `app.changes` |
 | Toggle File Preview | Cmd-Shift-V | `app.file_preview` |

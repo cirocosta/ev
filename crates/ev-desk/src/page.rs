@@ -27,7 +27,6 @@ use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Side, Sizing, Styl
 
 use crate::app::Desk;
 use crate::chrome::composer::{self, Outcome, View, show};
-use crate::chrome::details;
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
@@ -309,37 +308,15 @@ impl Desk {
         let mut out = inspector::Out::default();
         // the Prompt tab belongs to the session it was opened for
         let active = self.tabs.active_tab().map(|t| t.key.clone());
-        let page = self
+        let prompt = self
             .prompt
             .as_mut()
             .filter(|p| Some(&p.session) == active.as_ref());
-        if page.is_none() && self.inspector_tab == inspector::Tab::Prompt {
-            self.inspector_tab = inspector::Tab::Details;
+        // nothing to show without a prompt: the panel is not declared
+        if prompt.is_none() {
+            return;
         }
-        let prompt = page;
-        // the Details tab reads the snapshot of the session shown
-        let shown = self
-            .tabs
-            .active_tab()
-            .map(|t| (t.key.clone(), std::sync::Arc::clone(t.data.snapshot())));
-        if let Some((key, _)) = &shown {
-            let dir = self.wiring.directory().load();
-            // made when the tab is first seen; the Details body is
-            // declared for any tab, so its state always exists
-            let details = self.details.entry(key.clone()).or_default();
-            if self.inspector_tab == inspector::Tab::Details {
-                details.list(&dir, key);
-            }
-        }
-        let now = crate::zone::now((self.clock)());
-        let body = shown.as_ref().and_then(|(key, snap)| {
-            Some(inspector::Body {
-                details: self.details.get_mut(key)?,
-                snap,
-                context: details::Context { key, now },
-            })
-        });
-        let pages = inspector::Pages { prompt, body };
+        let pages = inspector::Pages { prompt };
         if overlay {
             // over the right of the session, which keeps its width
             let height = ui.input().size.h;
@@ -371,12 +348,6 @@ impl Desk {
                 &mut self.marks,
                 pages,
             );
-        }
-        if let Some((from, area)) = out.details.marks {
-            self.mark_clips.push((from, usize::MAX, area));
-        }
-        if let Some((key, _)) = &shown {
-            self.details_out(ui, key, &mut out.details);
         }
         self.panel_acts(ui, &out);
     }
@@ -496,6 +467,9 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key) {
+                    tab.data.jump_to_row(id, ui);
+                }
                 self.focused.feed = Some(response.response.id());
                 click.clone_from(&response.click);
                 keys = feed_input(ui, response.response.id());

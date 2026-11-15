@@ -78,7 +78,7 @@ pub const CATALOG: &[Entry] = &[
     },
     app("app.terminal", "Open Terminal", "ctrl-`"),
     app("app.new_terminal", "New Terminal", "cmd-t"),
-    app("app.inspector", "Toggle Inspector", "cmd-r"),
+    app("app.inspector", "Toggle Details", "cmd-r"),
     unbound("app.voice", "Start or End Voice"),
     app("app.file_preview", "Toggle File Preview", "cmd-shift-v"),
     composer("composer.send", "Send Message", "enter"),

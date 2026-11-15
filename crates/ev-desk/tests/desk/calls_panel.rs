@@ -141,6 +141,8 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
                     .is_some_and(|l| !l.rows_in_view.is_empty())
         })
     });
+    rig.desk().show_details();
+    rig.nudge();
     rig
 }
 
@@ -175,7 +177,7 @@ fn wait_for(rig: &mut Rig, label: &str) {
     let started = std::time::Instant::now();
     loop {
         rig.pump();
-        if node(rig, label, 900.0).is_some() {
+        if node(rig, label, 272.0).is_some() {
             return;
         }
         assert!(
@@ -187,7 +189,8 @@ fn wait_for(rig: &mut Rig, label: &str) {
 }
 
 fn click(rig: &mut Rig, label: &str) {
-    let rect = node(rig, label, 900.0).unwrap_or_else(|| panic!("no {label:?} in the panel"));
+    let rect =
+        node(rig, label, 272.0).unwrap_or_else(|| panic!("no {label:?} in the Details view"));
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
 
@@ -206,10 +209,10 @@ fn a_linked_session_shows_the_title_the_directory_gives_it() {
         desk.hub().directory().load().session(&key).is_some()
     });
     click(&mut rig, "Linked sessions");
-    assert!(node(&rig, "Look it up for me", 900.0).is_some());
+    assert!(node(&rig, "Look it up for me", 272.0).is_some());
     let id = child_id("fixture", "sub");
     assert!(
-        node(&rig, &id.chars().take(12).collect::<String>(), 900.0).is_none(),
+        node(&rig, &id.chars().take(12).collect::<String>(), 272.0).is_none(),
         "the id is not shown once a title is"
     );
 }
@@ -220,7 +223,7 @@ fn a_linked_session_the_directory_does_not_list_shows_the_start_of_its_id() {
     click(&mut rig, "Linked sessions");
     let id = child_id("fixture", "sub");
     let short: String = id.chars().take(12).collect();
-    assert!(node(&rig, &short, 900.0).is_some(), "{short}");
+    assert!(node(&rig, &short, 272.0).is_some(), "{short}");
 }
 
 /// Opens `tool` under Tools and waits until the hub has built the call
@@ -277,9 +280,13 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
             .and_then(|f| f.view().layout().map(|l| l.rows_in_view.contains(&at)))
             .unwrap_or(false)
     });
+    // the click showed the conversation first: Details is behind it
+    assert!(rig.desk().conversation_shown());
+    rig.desk().show_details();
+    rig.nudge();
     // a second click on the tool closes its list
     click(&mut rig, &ev_live::row::tool_label("read_file"));
-    assert!(node(&rig, "./a.rs", 900.0).is_none());
+    assert!(node(&rig, "./a.rs", 272.0).is_none());
 }
 
 #[test]
@@ -287,7 +294,7 @@ fn a_call_far_from_the_viewport_shows_its_hint_when_its_tool_opens() {
     let mut rig = rig(60, Vec::new());
     click(&mut rig, "Tools");
     // before the tool opens no line is asked for: only its count shows
-    assert!(node(&rig, "./a.rs", 900.0).is_none());
+    assert!(node(&rig, "./a.rs", 272.0).is_none());
     open_tool(&mut rig, "read_file");
     let (at, _) = first_call_row(&mut rig, "read_file");
     let far = rig

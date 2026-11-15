@@ -58,6 +58,19 @@ impl Desk {
         self.show_view(serial);
     }
 
+    /// Toggle Details: the Details view of the active session opens, or
+    /// shows when it is open; with it on screen, the conversation does.
+    pub fn toggle_details(&mut self) {
+        let on_screen = self
+            .active_key()
+            .is_some_and(|key| self.views.details_shown_of(key));
+        if on_screen {
+            self.show_conversation();
+        } else {
+            self.open_details_view();
+        }
+    }
+
     /// Opens the Details view of the active session, or shows it.
     pub fn open_details_view(&mut self) {
         let Some(session) = self.active_key().cloned() else {
