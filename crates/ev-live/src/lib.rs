@@ -3,6 +3,7 @@
 //! draws. See docs/ev-desk/README.md.
 
 pub mod directory;
+mod facts;
 pub mod firehose;
 pub mod hub;
 mod pace;
@@ -14,6 +15,7 @@ pub mod row;
 pub mod session;
 pub mod slot;
 pub mod source;
+pub mod status;
 mod supervise;
 pub mod terminal;
 pub mod tree;
@@ -23,6 +25,7 @@ pub use directory::{
     Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine, ProjectFilter,
     SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary, SummaryChange, TurnEnd,
 };
+pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use firehose::{Firehose, Params};
 pub use hub::{Blobs, Config, Hub, Retired};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};

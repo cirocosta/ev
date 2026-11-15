@@ -51,6 +51,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
+use crate::facts::SessionFacts;
 use crate::hub::ChildHandle;
 use crate::pace::Pace;
 use crate::request::{RequestError, SubmitMode};
@@ -195,6 +196,10 @@ pub struct SessionSnap {
     /// What the last successful `plan` call wrote.
     pub plan: Option<Arc<Plan>>,
     pub totals: Totals,
+    /// The slow facts of the session: provider, permissions, goal, label,
+    /// memory, skills, and the inputs of its state line. Shared while no
+    /// persisted event arrived.
+    pub facts: Arc<SessionFacts>,
     pub controller: Controller,
     /// The inputs that have not run yet, the server's queue first (oldest
     /// first), then this client's inputs the server has not recorded.
@@ -268,6 +273,7 @@ impl SessionSnap {
             question: None,
             plan: None,
             totals: Totals::default(),
+            facts: Arc::default(),
             controller: Controller {
                 client: Arc::clone(&empty),
                 ours: false,
@@ -334,6 +340,9 @@ pub struct Folder {
     controller: Arc<str>,
     activity: Arc<str>,
     reset_epoch: u64,
+    /// The persisted events and the reset epoch the shown facts were
+    /// built at.
+    facts_at: Option<(u64, u64)>,
     /// The children shown inside the rows; see `inline`.
     inlines: inline::Inlines,
     /// The inputs this client sent that are not known to have run.
@@ -390,6 +399,7 @@ impl Folder {
             controller: "".into(),
             activity: "".into(),
             reset_epoch: 0,
+            facts_at: None,
             inlines: inline::Inlines::default(),
             own: Vec::new(),
             removing: Vec::new(),
@@ -678,6 +688,20 @@ impl Folder {
         }
     }
 
+    /// The slow facts, shared with the last snapshot while no persisted
+    /// event arrived since it.
+    fn facts(&mut self) -> Arc<SessionFacts> {
+        let at = Some((self.events, self.reset_epoch));
+        let prev = self.shown.as_ref().map(|p| Arc::clone(&p.facts));
+        match prev {
+            Some(prev) if self.facts_at == at => prev,
+            prev => {
+                self.facts_at = at;
+                Arc::new(SessionFacts::of(&self.transcript, prev.as_deref()))
+            }
+        }
+    }
+
     /// The session that started this one, shared with `prev` while equal.
     fn parent(&self, prev: Option<&Arc<SessionKey>>) -> Option<Arc<SessionKey>> {
         let parent = self.transcript.state.session.parent.as_ref()?;
@@ -789,6 +813,7 @@ impl Folder {
         };
         let shown_pending = self.shown.as_ref().map(|p| Arc::clone(&p.pending));
         let pending = self.pending_inputs(shown_pending.as_ref());
+        let facts = self.facts();
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -819,6 +844,7 @@ impl Folder {
                 output_tokens: usage.output_tokens,
                 cost_usd: (usage.cost_usd > 0.0).then_some(usage.cost_usd),
             },
+            facts,
             controller: Controller {
                 client: Arc::clone(&self.controller),
                 ours: !self.client.is_empty() && *self.controller == *self.client,

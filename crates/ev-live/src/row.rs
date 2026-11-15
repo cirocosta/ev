@@ -25,7 +25,7 @@ mod detail;
 mod dump;
 mod entries;
 mod groups;
-mod hints;
+pub(crate) mod hints;
 mod items;
 mod layout;
 mod links;
