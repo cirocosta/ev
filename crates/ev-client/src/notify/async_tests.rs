@@ -1,0 +1,164 @@
+//! The async notification calls against a scripted server: the paths,
+//! the bodies and the errors are those of the blocking calls.
+
+use std::ops::ControlFlow;
+
+use super::{Act, NotifySignal};
+use crate::scripted::{ok, refused, serve};
+
+fn notification(id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "kind": "approval", "level": "important", "title": "Approval needed",
+        "created": "2026-10-24T00:00:00Z", "updated": "2026-10-24T00:00:00Z",
+    })
+}
+
+#[tokio::test]
+async fn the_stream_delivers_a_snapshot_then_each_change_and_ends_when_the_handler_says() {
+    let frames = [
+        serde_json::json!({"type": "snapshot", "notifications": [notification("a")]}),
+        serde_json::json!({"type": "ping"}),
+        serde_json::json!({"type": "future", "x": 1}),
+        serde_json::json!({"type": "upsert", "notification": notification("b")}),
+        serde_json::json!({"type": "remove", "id": "a"}),
+        serde_json::json!({"type": "upsert", "notification": notification("never")}),
+    ];
+    let body = frames.iter().fold(String::new(), |mut all, f| {
+        all.push_str(&f.to_string());
+        all.push('\n');
+        all
+    });
+    let (transport, mut seen, server) = serve(vec![ok(&body)]).await;
+    let mut got = Vec::new();
+    transport
+        .follow_notifications(|signal| {
+            let done = matches!(signal, NotifySignal::Remove(_));
+            got.push(signal);
+            if done {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .await
+        .unwrap();
+    let request = seen.recv().await.unwrap();
+    assert!(
+        request
+            .head
+            .starts_with("GET /v1/notifications/events HTTP/1.1")
+    );
+    assert!(
+        request
+            .head
+            .to_ascii_lowercase()
+            .contains("x-ev-client: test")
+    );
+    // pings and frames of an unknown kind are not delivered
+    let shape: Vec<String> = got
+        .iter()
+        .map(|s| match s {
+            NotifySignal::Snapshot(all) => format!("snapshot {}", all.len()),
+            NotifySignal::Upsert(n) => format!("upsert {}", n.id),
+            NotifySignal::Remove(id) => format!("remove {id}"),
+            NotifySignal::Lost(why) => format!("lost {why}"),
+        })
+        .collect();
+    assert_eq!(shape, ["snapshot 1", "upsert b", "remove a"]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_is_an_error_and_a_refusal_carries_the_servers_words() {
+    let (transport, _seen, server) = serve(vec![
+        ok("{\"type\":\"snapshot\",\"notifications\":[]}\n"),
+        refused(
+            "404 Not Found",
+            r#"{"code":"not_found","error":"no notifications"}"#,
+        ),
+    ])
+    .await;
+    let mut got = 0;
+    let ended = transport
+        .follow_notifications(|_| {
+            got += 1;
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(got, 1);
+    assert!(ended.to_string().contains("ended"), "{ended}");
+    let error = transport
+        .follow_notifications(|_| ControlFlow::Continue(()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Some("not_found"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn reading_posts_the_ids_or_all_as_the_blocking_call_does() {
+    let (transport, mut seen, server) = serve(vec![ok("{}"), ok("{}"), ok("")]).await;
+    transport
+        .read_notifications(&["a".into(), "session/b".into()], false)
+        .await
+        .unwrap();
+    let first = seen.recv().await.unwrap();
+    assert!(
+        first
+            .head
+            .starts_with("POST /v1/notifications/read HTTP/1.1")
+    );
+    assert_eq!(first.body, r#"{"ids":["a","session/b"]}"#);
+    transport.read_notifications(&[], true).await.unwrap();
+    assert_eq!(seen.recv().await.unwrap().body, r#"{"all":true}"#);
+    // an empty answer is success too
+    transport
+        .read_notifications(&["c".into()], false)
+        .await
+        .unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn acting_posts_to_the_notifications_route_and_reports_a_refusal() {
+    let (transport, mut seen, server) = serve(vec![
+        ok("{}"),
+        refused(
+            "409 Conflict",
+            r#"{"code":"not_controller","error":"another client controls the session"}"#,
+        ),
+    ])
+    .await;
+    let act = Act {
+        id: "session/abc".into(),
+        state: "approval:1".into(),
+        action: "approve".into(),
+        key: "key-1".into(),
+        claim: false,
+    };
+    transport.act(&act).await.unwrap();
+    let first = seen.recv().await.unwrap();
+    assert!(
+        first
+            .head
+            .starts_with("POST /v1/notifications/session%2Fabc/act HTTP/1.1"),
+        "{}",
+        first.head
+    );
+    assert_eq!(
+        first.body,
+        r#"{"state":"approval:1","action":"approve","key":"key-1"}"#
+    );
+    let claim = Act { claim: true, ..act };
+    let error = transport.act(&claim).await.unwrap_err();
+    assert_eq!(error.code(), Some("not_controller"));
+    assert!(
+        seen.recv()
+            .await
+            .unwrap()
+            .body
+            .ends_with(r#""claim":true}"#)
+    );
+    server.await.unwrap();
+}
