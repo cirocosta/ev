@@ -159,7 +159,7 @@ fn colors(dark: bool) -> [(u8, u32); 15] {
             (BORDER, 0x2f2d_2aff),
             (HOVER, 0xe8e6_e112),
             (PRESS, 0xe8e6_e129),
-            (FOCUS, 0x4c8d_ffff),
+            (FOCUS, 0x8ab4_f8ff),
             (slots::FAINT, 0x7a76_6fff),
             (slots::FILL_1, 0xe8e6_e112),
             (slots::RUNNING, 0x86c7_9aff),
@@ -297,6 +297,8 @@ pub fn make_theme(shaper: &dyn Shaper, dark: bool) -> Theme {
         Theme::light(shaper)
     };
     theme.palette = palette(dark);
+    // a ring only for keyboard focus, around buttons and tabs
+    theme.focus_ring = ev_ui::FocusRing::Keyboard;
     let regular = shaper.font(SANS, 400, false);
     let semibold = shaper.font(SANS, 600, false);
     theme.body = TextStyle {

@@ -266,6 +266,29 @@ impl Ui<'_> {
         self.core.close();
     }
 
+    /// A button that draws its own states: a pointer target that Tab
+    /// reaches, like [`Ui::clickable`], without the toolkit's hover and
+    /// press overlay. Read [`Ui::hovered`] and [`Ui::pressed`] to choose
+    /// the fill.
+    pub fn control(
+        &mut self,
+        id: Id,
+        role: Role,
+        label: &str,
+        style: &Style,
+        children: impl FnOnce(&mut Ui, &Response),
+    ) -> Response {
+        let mut flags = flag::HIT;
+        if role.focusable() {
+            flags |= flag::FOCUS;
+        }
+        let at = self.core.open(&Self::spec(id, role, flags, style, label));
+        let response = self.core.response(at);
+        children(self, &response);
+        self.core.close();
+        response
+    }
+
     /// An empty rectangle for the application to paint in `paint`: a
     /// surface or an editor. It is a pointer target and wants the wheel.
     pub fn reserve(&mut self, id: Id, role: Role, width: Sizing, height: Sizing) -> Response {
@@ -471,6 +494,16 @@ impl Ui<'_> {
     /// The node the pointer is over, as of the events since the last frame.
     pub fn hovered(&self) -> Option<Id> {
         self.core.inter.hover
+    }
+
+    /// The node the primary button went down on and has not come up from.
+    pub fn pressed(&self) -> Option<Id> {
+        self.core.inter.pressed
+    }
+
+    /// Focus last moved or acted by key, not by pointer.
+    pub fn focus_visible(&self) -> bool {
+        self.core.inter.focus_visible
     }
 
     /// The node holding keyboard focus.

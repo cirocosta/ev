@@ -66,6 +66,7 @@ struct Snapshot {
     hover: Option<Id>,
     pressed: Option<Id>,
     focus: Option<Id>,
+    focus_visible: bool,
     drag: Option<DragState>,
     drop_hover: Option<Id>,
     edges: usize,
@@ -84,6 +85,9 @@ pub(crate) struct Interaction {
     pub hover: Option<Id>,
     pub pressed: Option<Id>,
     pub focus: Option<Id>,
+    /// Focus last moved or acted by key, not by pointer: the focus ring
+    /// of [`crate::FocusRing::Keyboard`] shows only then.
+    pub focus_visible: bool,
     /// A focus request for a node that may be declared later, with the
     /// frames it may still wait for.
     pub pending_focus: Option<(Id, u8)>,
@@ -131,6 +135,7 @@ impl Interaction {
             hover: None,
             pressed: None,
             focus: None,
+            focus_visible: false,
             pending_focus: None,
             dismissed: None,
             secondary: None,
@@ -154,6 +159,7 @@ impl Interaction {
             hover: self.hover,
             pressed: self.pressed,
             focus: self.focus,
+            focus_visible: self.focus_visible,
             drag: self.drag,
             drop_hover: self.drop_hover,
             edges: self.edges.len(),
@@ -263,6 +269,7 @@ impl Interaction {
             ended: false,
             payload: None,
         });
+        self.focus_visible = false;
         // a press on something that cannot take focus lets go of focus
         self.focus = target
             .filter(|&i| table.has(i, flag::FOCUS))
@@ -353,6 +360,9 @@ impl Interaction {
         let before = self.snapshot();
         input.modifiers = k.modifiers;
         let down = k.state == KeyState::Down;
+        if down {
+            self.focus_visible = true;
+        }
         let plain = !(k.modifiers.ctrl() || k.modifiers.alt() || k.modifiers.meta());
         let modal = table.modal_root();
         // a modal confines keys to its subtree, whatever has focus

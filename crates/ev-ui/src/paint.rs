@@ -51,8 +51,9 @@ use rustc_hash::FxHashMap;
 use crate::id::Id;
 use crate::interact::Interaction;
 use crate::node::{NONE, Table, UnitKind, flag};
+use crate::style::Role;
 use crate::text_cache::TextCache;
-use crate::theme::Theme;
+use crate::theme::{FocusRing, Theme};
 
 /// The slot of a unit that was not drawn.
 const SKIPPED: SlotId = SlotId(u32::MAX);
@@ -382,19 +383,29 @@ impl Painter {
         let focused = inter
             .focus
             .and_then(|id| table.find(id))
-            .filter(|&i| mine(i) && !table.has(i, flag::NO_RING));
+            .filter(|&i| mine(i) && !table.has(i, flag::NO_RING))
+            .filter(|&i| match theme.focus_ring {
+                FocusRing::Always => true,
+                FocusRing::Keyboard => {
+                    inter.focus_visible && matches!(table.decl[i].role, Role::Button | Role::Tab)
+                }
+            });
         if let Some(i) = focused {
             let Some((rect, slot)) = self.local(env, i) else {
                 return;
             };
             // outside the control: a ring inside it would cover the first
-            // letter of a field or a button whose text fills its box
-            let ring = Instance::quad(
-                rect.inset(-theme.focus_width),
-                Paint::Literal(Rgba::TRANSPARENT),
-            )
-            .radius(table.style(i).radius + theme.focus_width)
-            .border(theme.focus_width, theme.focus);
+            // letter of a field or a button whose text fills its box. The
+            // keyboard-only ring sits one point out; its width is drawn
+            // inward, so the quad is one point larger per side
+            let out = if theme.focus_ring == FocusRing::Keyboard {
+                1.0
+            } else {
+                theme.focus_width
+            };
+            let ring = Instance::quad(rect.inset(-out), Paint::Literal(Rgba::TRANSPARENT))
+                .radius(table.style(i).radius + out)
+                .border(theme.focus_width, theme.focus);
             frame.over(ring, slot);
             self.emitted += 1;
         }

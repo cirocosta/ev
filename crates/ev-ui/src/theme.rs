@@ -31,6 +31,19 @@ pub mod slot {
     pub const FOCUS: u8 = 9;
 }
 
+/// When a focused node draws the focus ring.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum FocusRing {
+    /// Around every focused node, whichever way focus got there.
+    #[default]
+    Always,
+    /// Only while the reader last used the keyboard (a press of the
+    /// pointer clears it), and only around buttons and tabs: a text field
+    /// shows focus with its caret and its edge, a list with a row fill,
+    /// and a large region with nothing.
+    Keyboard,
+}
+
 /// Colors, fonts, sizes, and spacing for the chrome.
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -68,6 +81,8 @@ pub struct Theme {
     pub scroll_line: f32,
     /// Width of the focus ring.
     pub focus_width: f32,
+    /// When and where a focus ring is drawn.
+    pub focus_ring: FocusRing,
     /// How far in logical pixels the pointer must move from where it
     /// went down before a press becomes a drag.
     pub drag_threshold: f32,
@@ -115,6 +130,7 @@ impl Theme {
             radius: 6.0,
             scroll_line: 40.0,
             focus_width: 2.0,
+            focus_ring: FocusRing::Always,
             drag_threshold: 3.0,
         }
     }

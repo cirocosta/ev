@@ -79,7 +79,7 @@ pub use paint::PaintCx;
 pub use present::{Capture, NullPresenter, Presenter};
 pub use style::{Align, Anchor, Direction, Edges, Role, Side, Sizing, Style, Truncate};
 pub use text_field::{Submit, TextFieldResponse, TextFieldState, TextFieldStyle};
-pub use theme::{Theme, slot};
+pub use theme::{FocusRing, Theme, slot};
 pub use ui::Ui;
 pub use view::{Click, FrameRequest, SurfaceView, ViewResponse, inline_budget};
 pub use view::{DEFAULT_BUDGET, DEFAULT_LINE, DEFAULT_MARGIN, LINK};
