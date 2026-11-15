@@ -156,36 +156,34 @@ pub fn answer_cut(heights: impl Iterator<Item = f32>) -> Option<usize> {
     None
 }
 
-/// The clips of the answer made of the rows `ids`, cut after row `cut`.
+/// The clips of the answer made of the `len` rows `ids`, the first of
+/// which is `head`, cut after row `cut`. It is an iterator so that a
+/// judged answer needs no list of its own.
 pub fn answer_clips(
-    ids: &[u64],
+    head: u64,
+    ids: impl Iterator<Item = u64>,
+    len: usize,
     cut: Option<usize>,
     open_by_default: bool,
-) -> Vec<(u64, Option<Clip>)> {
-    let Some(&head) = ids.first() else {
-        return Vec::new();
-    };
-    let last = ids.len() - 1;
-    ids.iter()
-        .enumerate()
-        .map(|(index, &id)| {
-            let kind = match cut {
-                Some(c) if index == c => ClipKind::Cut {
-                    lines: u32::MAX,
-                    hidden: 0,
-                },
-                Some(c) if index > c => ClipKind::Tail,
-                _ => return (id, None),
-            };
-            let clip = Clip {
-                kind,
-                head,
-                last: index == last,
-                open_by_default,
-            };
-            (id, Some(clip))
-        })
-        .collect()
+) -> impl Iterator<Item = (u64, Option<Clip>)> {
+    let last = len.saturating_sub(1);
+    ids.enumerate().map(move |(index, id)| {
+        let kind = match cut {
+            Some(c) if index == c => ClipKind::Cut {
+                lines: u32::MAX,
+                hidden: 0,
+            },
+            Some(c) if index > c => ClipKind::Tail,
+            _ => return (id, None),
+        };
+        let clip = Clip {
+            kind,
+            head,
+            last: index == last,
+            open_by_default,
+        };
+        (id, Some(clip))
+    })
 }
 
 /// What copying the message of `range` puts on the clipboard: a prompt as

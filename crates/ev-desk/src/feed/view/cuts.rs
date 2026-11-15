@@ -43,6 +43,21 @@ fn ranges(changed: &[usize]) -> Vec<Change> {
     out
 }
 
+/// Adds to `want` the entries of the message that starts at row `start`
+/// whose clip is not the one the rows have.
+fn note(
+    want: &mut Vec<(usize, u64, Option<Clip>)>,
+    clips: &Clips,
+    start: usize,
+    entries: impl Iterator<Item = (u64, Option<Clip>)>,
+) {
+    for (offset, (id, clip)) in entries.enumerate() {
+        if clips.get(id).copied() != clip {
+            want.push((start + offset, id, clip));
+        }
+    }
+}
+
 impl FeedTab {
     /// Makes the cuts that follow from the text of the messages among
     /// the rows `touched` (indices of the snapshot shown): a prompt is
@@ -58,26 +73,25 @@ impl FeedTab {
                     continue;
                 };
                 at = message.end;
-                let entries = if role == Role::User {
-                    message::prompt_clips(self.list.rows(), message.clone())
+                let rows = self.list.rows();
+                let clips = self.list.clips();
+                if role == Role::User {
+                    note(
+                        &mut want,
+                        clips,
+                        message.start,
+                        message::prompt_clips(rows, message.clone()).into_iter(),
+                    );
                 } else {
                     // the cut of an answer comes from heights: start over
                     // when its rows changed
-                    let ids: Vec<u64> = self
-                        .list
-                        .rows()
-                        .range(message.clone())
-                        .map(|r| r.id.0)
-                        .collect();
-                    for id in &ids {
-                        self.judged.remove(id);
+                    let ids = || rows.range(message.clone()).map(|r| r.id.0);
+                    for id in ids() {
+                        self.judged.remove(&id);
                     }
-                    message::answer_clips(&ids, None, false)
-                };
-                for (offset, (id, clip)) in entries.into_iter().enumerate() {
-                    if self.list.clips().get(id).copied() != clip {
-                        want.push((message.start + offset, id, clip));
-                    }
+                    let head = ids().next().unwrap_or_default();
+                    let entries = message::answer_clips(head, ids(), message.len(), None, false);
+                    note(&mut want, clips, message.start, entries);
                 }
             }
         }
@@ -114,25 +128,21 @@ impl FeedTab {
                 at += 1;
                 continue;
             };
-            let ids: Vec<u64> = self
-                .list
-                .rows()
-                .range(message.clone())
-                .map(|r| r.id.0)
-                .collect();
-            let head = ids[0];
+            let ids = || self.list.rows().range(message.clone()).map(|r| r.id.0);
+            let head = ids().next().unwrap_or_default();
             let surface = self.view.surface();
             let cut = if Some(head) == self.latest {
                 None
             } else {
                 message::answer_cut(
-                    ids.iter()
+                    ids()
                         .take(SCAN)
-                        .map(|&id| surface.row_rect(id).map_or(0.0, |r| r.h)),
+                        .map(|id| surface.row_rect(id).map_or(0.0, |r| r.h)),
                 )
             };
-            let entries = message::answer_clips(&ids, cut, self.sticky.contains(&head));
-            for (offset, (id, clip)) in entries.into_iter().enumerate() {
+            let entries =
+                message::answer_clips(head, ids(), message.len(), cut, self.sticky.contains(&head));
+            for (offset, (id, clip)) in entries.enumerate() {
                 self.judged.insert(id, width);
                 if self.list.clips().get(id).copied() != clip {
                     want.push((message.start + offset, id, clip));
