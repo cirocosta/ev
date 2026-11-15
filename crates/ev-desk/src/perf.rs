@@ -42,7 +42,7 @@ pub const CASES: &[Case] = &[
     Case::new("desk.directory_50k", 20_000, directory_50k),
     Case::new("desk.open_300k", 8000, open_300k),
     Case::new("desk.tab_switch", 400, tab_switch),
-    Case::new("desk.tab_catch_up", 22_000, tab_catch_up),
+    Case::new("desk.tab_catch_up", 4000, tab_catch_up),
     Case::new("desk.resize", 500, resize),
     Case::new("desk.idle", 30, idle).zero_alloc(),
     Case::new("desk.fetch_after_fold", 400, fetch_after_fold),
@@ -132,6 +132,9 @@ trait Bench {
     fn sample(&mut self, run: &mut Run, sums: &mut Sums);
     /// One frame, not sampled.
     fn frame(&mut self) -> bool;
+    /// One frame, measured but not recorded; wakes and the pool run
+    /// before it.
+    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats);
     /// Asks for a frame without changing anything.
     fn nudge(&mut self);
     /// Sends one event to the window.
@@ -299,6 +302,15 @@ impl<P: Present> Bench for World<P> {
     fn frame(&mut self) -> bool {
         self.deliver();
         self.script.frame(self.window)
+    }
+
+    fn measured(&mut self) -> (ev_gauge::Sample, FrameStats) {
+        self.deliver();
+        let window = self.window;
+        let (_, sample) = ev_gauge::measure(|| self.script.frame(window));
+        let stats = *self.script.handler().stats();
+        self.script.handler().presenter().idle();
+        (sample, stats)
     }
 
     fn nudge(&mut self) {
@@ -620,7 +632,10 @@ fn directory_50k(run: &mut Run) {
 
 /// `desk.open_300k`: opening a 300,000-event session: every frame from
 /// the open until it is live, so the worst of them and the time to the
-/// first frame with rows in view are in the notes.
+/// first frame with rows in view are in the notes. The rows arrive with
+/// the replay and are built by a worker (`feed::view::catch_up`), so no
+/// frame's work grows with them: the frame with the most instructions
+/// is in the notes too.
 fn open_300k(run: &mut Run) {
     let spec = Spec {
         follows: 0,
@@ -635,9 +650,15 @@ fn open_300k(run: &mut Run) {
         let started = Instant::now();
         bench.desk().open_session(&key);
         let mut first = None;
+        // the frame that did the most work: a frame slow with few
+        // instructions waited for the machine, not for the frame
+        let mut most = 0;
         while started.elapsed() < Duration::from_secs(30) {
             bench.nudge();
-            bench.sample(run, &mut sums);
+            let (sample, stats) = bench.measured();
+            most = most.max(sample.instructions);
+            sums.add(&stats, sample.allocs);
+            run.record(sample);
             if first.is_none()
                 && bench
                     .desk()
@@ -659,6 +680,7 @@ fn open_300k(run: &mut Run) {
             "first_frame_ms",
             first.map_or(-1.0, |d| d.as_secs_f64() * 1e3),
         );
+        run.note("kinstr_worst_frame", most as f64 / 1000.0);
         finish(bench, run, &sums);
     });
 }
@@ -684,13 +706,17 @@ fn tab_switch(run: &mut Run) {
 }
 
 /// `desk.tab_catch_up`: showing a tab for the first time after its
-/// session replayed while hidden. A sample is the frame after the switch,
-/// which inserts every row the tab missed on the UI thread: about 20,000
-/// rows here. `desk.tab_switch` switches between tabs that are prepared
-/// and at their tails, so it never pays this. The budget guards what the
-/// insertion costs today (18 ms on an M2; 26 ms when output estimates
-/// read their text); one refresh is the goal, and needs the catch-up off
-/// the frame.
+/// session replayed while hidden: about 20,000 rows the tab missed. A
+/// sample is the costliest frame (by instructions) from the switch until
+/// the tab shows the newest snapshot with its rows in view prepared: the
+/// frame that takes the snapshot, or the one that takes the rows a worker
+/// built for it (`feed::view::catch_up`). `desk.tab_switch` switches
+/// between tabs that are prepared and at their tails, so it never pays
+/// this. The slowest of those frames by time is in the notes. The budget
+/// is that of the frame that first shows rows the tab never prepared:
+/// up to the surface's 2 ms of prepares on this thread for the rows in
+/// view (`ev_ui::DEFAULT_BUDGET`), the chrome around them, and a
+/// margin for a loaded machine; the rows it missed cost it nothing.
 fn tab_catch_up(run: &mut Run) {
     const TABS: usize = 12;
     let spec = Spec {
@@ -707,12 +733,39 @@ fn tab_catch_up(run: &mut Run) {
                     .iter()
                     .all(|t| matches!(t.data.slot().load().status, Status::Live))
         });
+        let (mut slowest, mut frames) = (0u64, 0u64);
         for tab in 1..TABS {
             bench.desk().activate_tab(tab);
             bench.nudge();
-            bench.sample(run, &mut sums);
-            bench.settle(&mut |d| quiet(d));
+            let mut costliest: Option<(ev_gauge::Sample, FrameStats)> = None;
+            let started = Instant::now();
+            loop {
+                let (sample, stats) = bench.measured();
+                frames += 1;
+                slowest = slowest.max(sample.nanos);
+                if costliest
+                    .as_ref()
+                    .is_none_or(|(c, _)| sample.instructions > c.instructions)
+                {
+                    costliest = Some((sample, stats));
+                }
+                let done = bench
+                    .desk()
+                    .feed()
+                    .is_some_and(|f| !f.stale() && !f.catching());
+                if (done && quiet(bench.desk())) || started.elapsed() > Duration::from_secs(30) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                bench.nudge();
+            }
+            if let Some((sample, stats)) = costliest {
+                sums.add(&stats, sample.allocs);
+                run.record(sample);
+            }
         }
+        run.note("slowest_frame_us", slowest as f64 / 1000.0);
+        run.note("frames_per_switch", frames as f64 / (TABS - 1) as f64);
         finish(bench, run, &sums);
     });
 }
