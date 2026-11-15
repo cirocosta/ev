@@ -14,7 +14,7 @@ use ev_draw::geom::{Rect, Scale};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::index::{Cursor, HeightIndex, NewRow, Removed};
-use super::pool::{Handle, Lifeline, Pool, Shared, Submission};
+use super::pool::{Batch, Handle, Lifeline, Pool, Shared};
 use super::schedule::{Done, Exchange};
 use super::{Anchor, Change, Prepare, RowList, SurfaceLayout, SurfaceStats};
 use super::{Row, schedule::Sweep};
@@ -95,6 +95,15 @@ pub(super) struct Out {
     pub seen: u32,
 }
 
+/// A job planned in a layout: settled when the pool has answered.
+pub(super) struct Planned {
+    pub key: JobKey,
+    pub token: u32,
+    pub prio: u32,
+    /// The index in `batch.cancels` of the job it takes the place of.
+    pub replaces: Option<u32>,
+}
+
 /// The rows in view after the last layout.
 #[derive(Default)]
 pub(super) struct View {
@@ -150,6 +159,10 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) shown_view: Rect,
     /// The table of the layout before, while a new one is built.
     pub(super) shown_spare: Vec<Shown>,
+    /// How long the last layout spent in the scheduler phase, for the
+    /// perf cases.
+    #[cfg(feature = "perf")]
+    pub(super) schedule_time: Duration,
     pub(super) last: SurfaceLayout,
     pub(super) dirty: bool,
     /// The jobs around the view are out of date: `warm` plans them again.
@@ -163,14 +176,16 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) prev_scroll: f64,
     pub(super) moving_down: bool,
     pub(super) done: Vec<Done>,
-    pub(super) jobs: Vec<Submission>,
-    /// The keys of `jobs`, and the handles the pool gave them.
-    pub(super) job_keys: Vec<JobKey>,
-    pub(super) handles: Vec<Handle>,
+    /// What this layout asks of the pool, in one batch: jobs to cancel and
+    /// to queue, and chunks for the workers to free.
+    pub(super) batch: Batch,
+    /// What each of `batch.jobs` is, to settle with the answer.
+    pub(super) planned: Vec<Planned>,
+    /// The job each of `batch.cancels` is of, and whether a replacement
+    /// takes its place (`true`) or it is stale (`false`).
+    pub(super) cancel_keys: Vec<(JobKey, bool)>,
     /// Exchange tokens that no job uses.
     pub(super) tokens: Vec<u32>,
-    /// Chunks dropped from the index, for the workers to free.
-    pub(super) spent: Vec<HeldBox>,
     removed: Vec<Removed<Entry>>,
     /// Scratch for `recompute_covers`.
     pub(super) open: Vec<(u8, u16)>,
@@ -199,6 +214,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             shown: Vec::new(),
             shown_view: Rect::default(),
             shown_spare: Vec::new(),
+            #[cfg(feature = "perf")]
+            schedule_time: Duration::ZERO,
             last: SurfaceLayout {
                 needs_frame: false,
                 content_height: 0.0,
@@ -222,12 +239,14 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             prev_scroll: 0.0,
             moving_down: true,
             done: Vec::new(),
-            jobs: Vec::new(),
-            job_keys: Vec::new(),
-            handles: Vec::new(),
+            batch: Batch {
+                // one sweep step retires up to this many chunks
+                spent: Vec::with_capacity(super::schedule::SWEEP_CHUNKS * super::index::MAX),
+                ..Batch::default()
+            },
+            planned: Vec::new(),
+            cancel_keys: Vec::new(),
             tokens: Vec::new(),
-            // one sweep step retires up to this many chunks
-            spent: Vec::with_capacity(super::schedule::SWEEP_CHUNKS * super::index::MAX),
             removed: Vec::new(),
             open: Vec::new(),
         }
@@ -252,6 +271,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     pub(super) fn touch(&mut self) {
         self.dirty = true;
         self.warm_dirty = true;
+    }
+
+    /// How long the scheduler phase of the last layout that ran it took.
+    #[cfg(feature = "perf")]
+    pub(crate) fn schedule_time(&self) -> Duration {
+        self.schedule_time
     }
 
     /// The counters as of the last `layout`.
@@ -418,7 +443,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         for gone in removed.drain(..) {
             if let Some(held) = gone.data.held {
                 Self::forget(&mut self.stats, &held);
-                self.spent.push(held);
+                self.batch.spent.push(held);
             }
         }
         self.recompute_covers(at, inserted, min_depth);
@@ -469,8 +494,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 impl<L: RowList, P: Prepare<Row = L::Row>> Drop for Surface<L, P> {
     /// Jobs that wait for a surface that is gone are not worth running.
     fn drop(&mut self) {
-        for out in self.outstanding.values() {
-            self.pool.cancel(out.handle);
-        }
+        self.batch
+            .cancels
+            .extend(self.outstanding.values().map(|out| out.handle));
+        self.batch.jobs.clear();
+        self.pool.apply(&mut self.batch);
     }
 }
