@@ -1,15 +1,21 @@
 synthetic-ti  Investigate the timeline renderer and improve range selection. Synthetic replay;
-31 rows · 26 events
+38 rows · 26 events
 
 v [turn] Turn 1  done  10:00:00  "Investigate the timeline renderer and improve range selection. Synthetic replay; nothing is executed."
     [user p] Investigate the timeline renderer and improve range selection. Synthetic replay; nothing is executed.
-  v [group] 6 tool calls  1 program · 2 files read · 3 other calls  +8 -4  28s  (running)
+  v [group] 6 tool calls  1 program · 2 files read · 3 other calls  1 call failed  +8 -4  28s
     > [tool] Ran program (let source (call "read_file" {"path":"src/timeline.rs"}) build (call "shell" {"command":"cargo test -p timeline-study"}) edit (call "edit_file" {"path":"src/timeline.rs"}) [source build edit])  12s  1 lines
         [out 1+1 preview] Read the renderer, launched the synthetic build, and updated the viewport.
     > [tool] Read ./src/timeline.rs:1  3.0s  1 lines
         [out 1+1 preview] 1: // synthetic renderer
-    > [tool] Started cargo test -p timeline-study -- --nocapture  2.0s  2 lines  (background)
-        [out 1+1 preview] Compiling synthetic timeline study
+    > [tool] Ran cargo test -p timeline-study -- --nocapture  2.0s  3 lines  [Failed · exit 101]  (failed: exit 101)
+        [cmd 1+1 preview] cargo test -p timeline-study -- --nocapture
+        [term 1+3 preview] Compiling synthetic timeline study ...
+      > [originals] 2 observations
+        > [tool] Started cargo test -p timeline-study -- --nocapture  2.0s  1 lines  (background)
+            [out 1+1 preview] Compiling synthetic timeline study
+        > [tool] Checked command poll sh-build  2.0s  2 lines  (failed: exit 101)
+            [out 1+2 preview] test range_survives_growth ... FAILED ...
     v [tool] Edited ./src/timeline.rs:20  3.0s  +8 -4
         [diff] 3 lines +1 -1  0/0@@@ -20,2 +20,2 @@ render  20/0-fixed height  0/20+resizable viewport
     > [tool] Read ./src/flame.rs  4.0s  1 lines
@@ -28,7 +34,8 @@ v [turn] Turn 2  done  10:04:42  "Inspect the build result, repair the regressio
         [out 1+2 preview] test range_survives_growth ... FAILED ...
     v [tool] Edited ./src/flame.rs  3.0s  +12 -6
         [diff] 2 lines +1 -1  0/0-axis position  0/0+absolute timestamp
-    > [tool] Started cargo test -p timeline-study -- --nocapture  2.0s  2 lines  (background)
-        [out 1+1 preview] Compiling synthetic fix
+    > [tool] Started cargo test -p timeline-study -- --nocapture  1 lines  [Running when last observed]  (background)
+        [cmd 1+1 preview] cargo test -p timeline-study -- --nocapture
+        [term 1+1 preview] Compiling synthetic fix
     [ans p] Verification is running when last observed. The selected range is now stored in real time.
     [end] done  Worked for 31s  48.0k in / 1.6k out

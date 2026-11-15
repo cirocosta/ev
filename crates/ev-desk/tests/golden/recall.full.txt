@@ -1,14 +1,17 @@
 74ce85a4a774  Run the tests.
-11 rows · 11 events
+14 rows · 11 events
 
 v [turn] Turn 1  done  05:09:48  "Run the tests."
     [memory] Recalled 1 memory  project: Tests require UTC: run `TZ=UTC make test`. scripts/check.sh checks `date +%Z` and fails in other time zones; no file edits are needed.
     [user p] Run the tests.
-  > [group] 2 commands  2.1s
-    > [tool] Ran pwd; ls -a; cat Makefile +1 more  0.0s  13 lines
-        [out 1+13 preview] /tmp/ev-me-proj ...
-    > [tool] Ran TZ=UTC make test  0.0s  1 lines
-        [out 1+1 preview] ok: 3 tests passed
+  v [group] 2 commands  2.1s
+    > [tool] Ran pwd; ls -a; cat Makefile · +1 more  0.0s  13 lines  [Completed]
+        [cmd 1+1 preview] pwd; ls -a; cat Makefile; cat scripts/check.sh
+        [term 1+12 preview 27 bytes hidden] /tmp/ev-me-proj ...
+        [term 13+1 more] echo "ok: 3 tests passed"
+    > [tool] Ran TZ=UTC make test  0.0s  1 lines  [Completed]
+        [cmd 1+1 preview] TZ=UTC make test
+        [term 1+1 preview] ok: 3 tests passed
     [ans p] Tests passed: `TZ=UTC make test` reported **3 tests passed**.
     [ans p] No files changed.
     [end] done  Worked for 6.9s  5.8k in / 116 out

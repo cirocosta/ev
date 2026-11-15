@@ -1,9 +1,10 @@
 3101c761a308  On this machine, run wc -l /etc/hosts and report the line count.
-6 rows · 8 events
+7 rows · 8 events
 
 v [turn] Turn 1  done  22:02:58  "On this machine, run wc -l /etc/hosts and report the line count."
     [user p] On this machine, run wc -l /etc/hosts and report the line count.
-  > [tool] Ran wc -l /etc/hosts  0.0s  1 lines
-      [out 1+1 preview]       12 /etc/hosts
+  > [tool] Ran wc -l /etc/hosts  0.0s  1 lines  [Completed]
+      [cmd 1+1 preview] wc -l /etc/hosts
+      [term 1+1 preview]       12 /etc/hosts
     [ans p] `/etc/hosts` contains **12 lines**.
     [end] done  Worked for 4.1s  1.4k in / 53 out
