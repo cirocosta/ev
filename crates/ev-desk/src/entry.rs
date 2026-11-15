@@ -161,6 +161,10 @@ fn real_setup(env: &Env, owner: Option<Owner>, launch: Launch) -> crate::app::Se
         Keymap::defaults()
     });
     setup.keys = Keys::new(keymap);
+    setup.files = crate::settings::Files {
+        settings: Some(paths.settings.clone()),
+        shortcuts: Some(records.shortcuts()),
+    };
     setup.forced_dark = env.theme.map(|theme| theme == Theme::Dark);
     setup.trace = env.trace.is_some();
     // hidden, for the paired captures: see `Setup::pane_open`

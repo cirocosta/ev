@@ -101,6 +101,9 @@ pub struct Setup {
     /// Where terminals come from. Without one a terminal tab opens as
     /// lost, with the reason.
     pub terminals: Option<Arc<dyn ev_live::TerminalSource>>,
+    /// The files the Settings page reads and writes. None by default: a
+    /// window keeps no settings unless its owner names the files.
+    pub files: crate::settings::Files,
 }
 
 impl Setup {
@@ -122,6 +125,7 @@ impl Setup {
             pane_open: false,
             images: None,
             terminals: None,
+            files: crate::settings::Files::default(),
         }
     }
 }
@@ -260,6 +264,8 @@ pub struct Desk {
     /// The viewer-wide Compact setting.
     pub(crate) compact: Compact,
     pub(crate) settings_open: bool,
+    /// The Settings page: its tab and what the settings file said.
+    pub(crate) settings: crate::settings::State,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
     /// The context menu of a sidebar row, when one is open.
@@ -447,6 +453,7 @@ impl Desk {
             pane_open,
             images,
             terminals,
+            files,
         } = setup;
         let styles = Styles::new(&*cx.shaper);
         let dark = forced_dark.unwrap_or(cx.appearance == ev_host::Appearance::Dark);
@@ -507,6 +514,7 @@ impl Desk {
             ever_opened: false,
             compact: restored.compact,
             settings_open: false,
+            settings: crate::settings::State::new(files),
             start: None,
             row_menu: None,
             styles,
@@ -1455,7 +1463,7 @@ impl App for Desk {
                     && key.key == ev_host::Key::Escape
                     && self.settings_open
                 {
-                    self.settings_open = false;
+                    self.settings_escape();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
                     && self.start.is_some()

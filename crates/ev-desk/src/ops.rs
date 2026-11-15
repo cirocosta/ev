@@ -651,6 +651,7 @@ impl Desk {
                 Mail::Draft(serial, ticket, answer) => {
                     self.draft_answer(serial, ticket, answer);
                 }
+                Mail::Settings(answer) => self.settings_answer(answer),
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

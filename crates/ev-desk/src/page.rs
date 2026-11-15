@@ -446,7 +446,7 @@ impl Desk {
                 &mut self.toolbar_acts,
             );
             if self.settings_open {
-                notice(ui, "Settings is not built yet", "Press Escape to go back.");
+                self.declare_settings(ui);
                 return;
             }
             if self.start.is_some() {
@@ -817,20 +817,6 @@ fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles) {
                 ui.label(Id::new("l"), "Archive", &styles.control_muted, false);
             });
         });
-    });
-}
-
-/// A centered message in place of the feed.
-fn notice(ui: &mut Ui, title: &str, hint: &str) {
-    let t = ui.theme();
-    let (heading, caption) = (t.heading, t.caption);
-    let style = Style::column()
-        .grow()
-        .gap(6.0)
-        .align(Align::Center, Align::Center);
-    ui.container(Id::new("notice"), &style, |ui| {
-        ui.label(Id::new("title"), title, &heading, false);
-        ui.label(Id::new("hint"), hint, &caption, false);
     });
 }
 

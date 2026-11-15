@@ -49,6 +49,7 @@ pub mod record;
 mod row_ops;
 pub mod sessions;
 pub mod settings;
+mod settings_ops;
 pub mod shortcuts;
 pub mod showcase;
 pub mod sidebar;

@@ -135,6 +135,8 @@ pub enum Mail {
     /// What a draft editor's adapter answered: the session tab's serial,
     /// the request's ticket and the answer.
     Draft(u64, u64, crate::document::Answer),
+    /// A read or write of the Settings page finished.
+    Settings(crate::settings::Answer),
 }
 
 /// Mail for the UI thread, from any thread.

@@ -22,6 +22,7 @@ pub mod prompt;
 pub mod rowmenu;
 pub mod search;
 pub mod sections;
+pub mod settings;
 pub mod side;
 pub mod start;
 pub mod statusbar;
