@@ -77,7 +77,7 @@ fn compact_never_folds_a_turn_and_later_groups_start_collapsed() {
             .map(|r| r.id.0)
             .collect()
     };
-    assert!(!turns.is_empty());
+    assert_ne!(turns.len(), 0, "the world has turns");
     for id in turns {
         assert!(!folded(&mut rig, id), "a turn is not folded by Compact");
     }
