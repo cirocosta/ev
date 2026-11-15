@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, FixedOffset};
 use ev_client::{Client, Endpoint, Signal};
 
 /// One session, as a listing line needs it.
@@ -108,7 +108,7 @@ pub fn render(
 
 /// The local zone's `%m-%d %H:%M`.
 pub fn local_time(time: DateTime<FixedOffset>) -> String {
-    time.with_timezone(&Local).format("%m-%d %H:%M").to_string()
+    crate::zone::local(time, "%m-%d %H:%M")
 }
 
 /// The machine and id of the one session whose id starts with `prefix`,

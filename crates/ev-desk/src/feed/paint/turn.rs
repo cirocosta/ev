@@ -40,7 +40,7 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     let mut at = x + 16.0;
     let title = format!("Turn {}", head.number);
     at += c.label(&title, tint(st.title, slot::TEXT_DIM), at, top) + 10.0;
-    let time = head.start.format("%H:%M").to_string();
+    let time = crate::zone::local(head.start, "%H:%M");
     at += c.label(&time, st.faint, at, top) + 10.0;
     let state = match head.state {
         TurnState::Running => Some(("running", slots::RUNNING)),
