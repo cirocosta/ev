@@ -960,6 +960,8 @@ mod tests {
             assert_eq!(at(edit::BODY), at(role::BG), "body dark={dark}");
             assert_eq!(at(edit::GUTTER_BG), at(role::BG), "gutter dark={dark}");
             assert_eq!(at(edit::GUTTER_TEXT), at(role::TEXT_3), "line numbers");
+            // the line the caret is on: the text ink, no cool grey
+            assert_eq!(at(edit::GUTTER_ACTIVE), at(role::TEXT), "active line number");
             assert_eq!(at(edit::GIT_MODIFIED), at(role::BLUE), "modified");
             // a warm selection: the accent at a low alpha, not the cool blue
             let (sel, accent) = (at(edit::SELECTION), at(role::ACCENT));
