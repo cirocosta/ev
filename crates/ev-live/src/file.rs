@@ -70,8 +70,8 @@ pub enum SaveError {
     /// when it could not be read again (deleted, or unsupported now).
     Conflict { server: Option<Arc<FileContent>> },
     /// The save may or may not have happened: the connection was lost,
-    /// or the server replaced the file but could not confirm it. It was
-    /// not sent again.
+    /// the answer could not be read, or the server replaced the file but
+    /// could not confirm it. It was not sent again.
     Uncertain(Arc<str>),
     /// Another client controls the session.
     NotController,
@@ -136,11 +136,25 @@ pub(crate) fn save_error(error: &Error) -> SaveError {
         (_, Some("conflict")) => SaveError::Conflict { server: None },
         (_, Some("not_controller")) => SaveError::NotController,
         (_, Some("saved_uncertain")) => SaveError::Uncertain(message),
-        (Error::Io(_), _) => SaveError::Uncertain(
+        // everything that can fail after the request left may hide a save
+        // that happened: the connection, a body that is no file (the
+        // server answered 200 and the client could not read it), and the
+        // statuses a proxy answers with during a cut (no code of the
+        // server's).
+        (Error::Io(_) | Error::Decode(_), _) => SaveError::Uncertain(
             format!("{message}; the save may have completed")
                 .as_str()
                 .into(),
         ),
+        (Error::Refused { status, code, .. }, _)
+            if code.is_empty() && matches!(status, 408 | 502 | 504) =>
+        {
+            SaveError::Uncertain(
+                format!("{message}; the save may have completed")
+                    .as_str()
+                    .into(),
+            )
+        }
         (Error::Refused { code, .. }, _) => SaveError::Refused {
             code: code.as_str().into(),
             message,
@@ -183,6 +197,30 @@ mod tests {
         assert!(matches!(
             read_error(&refused("not_found", "no such file or directory")),
             FileReadError::Missing(_)
+        ));
+    }
+
+    #[test]
+    fn what_fails_after_the_request_left_is_uncertain() {
+        let cut = Error::Refused {
+            status: 504,
+            code: String::new(),
+            text: "gateway timeout".into(),
+        };
+        assert!(matches!(save_error(&cut), SaveError::Uncertain(_)));
+        assert!(matches!(
+            save_error(&Error::Decode("missing field".into())),
+            SaveError::Uncertain(_)
+        ));
+        // the server's own refusal, with its code, did not save
+        assert!(matches!(
+            save_error(&refused("invalid", "not text")),
+            SaveError::Refused { .. }
+        ));
+        // a request that was never made did not save
+        assert!(matches!(
+            save_error(&Error::Invalid("no route".into())),
+            SaveError::Failed(_)
         ));
     }
 

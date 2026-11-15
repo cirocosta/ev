@@ -161,3 +161,19 @@ fn a_lost_connection_is_uncertain_and_the_save_is_sent_once() {
     assert_eq!(server.file("s1", "a.txt").unwrap().0, "one\n");
     hub.shutdown();
 }
+
+#[test]
+fn an_answer_that_cannot_be_read_after_the_save_was_accepted_is_uncertain() {
+    let (server, hub, key) = rig();
+    server.set_file("s1", "a.txt", "one\n", "v1");
+    // the server accepted the PUT and answered 200 with a body that is no file
+    server.set_route("PUT", "/v1/sessions/s1/file", 200, json!({"saved": true}));
+    let error = save(&hub, &key, "a.txt", "two\n", "v1").unwrap_err();
+    assert!(matches!(error, SaveError::Uncertain(_)), "{error:?}");
+    assert_eq!(
+        server.seen_where("PUT", "/v1/sessions/s1/file").len(),
+        1,
+        "never sent again"
+    );
+    hub.shutdown();
+}
