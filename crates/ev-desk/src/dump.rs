@@ -5,24 +5,19 @@
 //! `ev_live::Folder`, the same fold the viewer uses, and the rows it
 //! derives are printed. A bad line stops the dump with `FILE:LINE: why`.
 //!
-//! The rendering is [`render`], one line per row, kept behind this one
-//! function so that the row model's own dump can replace it:
+//! The rendering is [`render`]: a header, then `ev_live::dump` over the
+//! rows. Without `--full` the rows are what a reader sees with every fold
+//! at its default: a row under a `Closed` fold (a deeper row after it) is
+//! left out, and the fold row itself shows. With `--full` every row is
+//! printed, folded or not. Reasoning and other private context never
+//! reach the output unless the row model puts them in a row.
 //!
 //! ```text
 //! 0123456789ab  Fix the parser
-//! /work/ev · 2 turns · 14 events · closed
+//! 12 rows · 14 events · closed
 //!
-//! -- turn 1
-//! you: fix the failing test
-//! ev: done
-//!   tool shell [done]: cargo test
-//! -- turn 1 ended: completed
+//! v [turn] Turn 1 ...
 //! ```
-//!
-//! Without `--full` a row's text is one line of at most 200 characters.
-//! With `--full` visible multiline text is kept (continuation lines are
-//! indented) and tool output is shown. Reasoning is never printed. Other
-//! private context (replay, recalled facts) is not part of a row at all.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
@@ -32,16 +27,13 @@ use std::time::Duration;
 
 use ev_client::Signal as ClientSignal;
 use ev_live::source::Signal;
-use ev_live::{Folder, RowBody, SessionSnap, ToolState};
+use ev_live::{Fold, Folder, Row, SessionSnap, Tree};
 use ev_protocol::{Event, TYPE_LIVE};
 
 use crate::sessions::{self, Directory};
 
 /// How long `--live` waits for a replay to end.
 pub const LIVE_WITHIN: Duration = Duration::from_secs(120);
-
-/// The longest a row's text gets without `--full`.
-const SHORT: usize = 200;
 
 /// Events folded per `apply`: the fold derives once per batch.
 const BATCH: usize = 1000;
@@ -112,6 +104,11 @@ pub fn render(folder: &mut Folder, full: bool) -> String {
 }
 
 fn render_snapshot(session: &str, snap: &SessionSnap, full: bool) -> String {
+    let shown = if full {
+        snap.rows.clone()
+    } else {
+        unfolded(&snap.rows)
+    };
     let mut out = String::new();
     let _ = writeln!(out, "{}  {}", sessions::short(session), snap.title);
     let _ = writeln!(
@@ -122,59 +119,23 @@ fn render_snapshot(session: &str, snap: &SessionSnap, full: bool) -> String {
         if snap.closed { " · closed" } else { "" },
     );
     out.push('\n');
-    let mut turn = 0_u32;
-    for row in &snap.rows {
-        let indent = "  ".repeat(usize::from(row.depth.saturating_sub(1)));
-        let line = match &*row.body {
-            RowBody::Setup { cwd } => format!("setup: {cwd}"),
-            RowBody::TurnStart { turn: number } => {
-                turn = *number;
-                format!("-- turn {number}")
-            }
-            RowBody::User { text } => format!("you: {}", text_of(text, full)),
-            RowBody::Assistant { text } => format!("ev: {}", text_of(text, full)),
-            RowBody::Thinking { .. } => "thinking: (not shown)".to_owned(),
-            RowBody::Tool {
-                name,
-                summary,
-                state,
-                output,
-            } => {
-                let state = match state {
-                    ToolState::Running => "running",
-                    ToolState::Done => "done",
-                    ToolState::Failed => "failed",
-                };
-                let mut line = format!("  tool {name} [{state}]: {}", text_of(summary, full));
-                if let (true, Some(output)) = (full, output) {
-                    let _ = write!(line, "\n    output: {}", text_of(output, full));
-                }
-                line
-            }
-            RowBody::Stream { text } => format!("ev (streaming): {}", text_of(text, full)),
-            RowBody::TurnEnd { status } => format!("-- turn {turn} ended: {status}"),
-            RowBody::Note { text } => format!("note: {}", text_of(text, full)),
-        };
-        for (at, text) in line.split('\n').enumerate() {
-            // continuation lines of a multiline text line up under it.
-            let pad = if at == 0 { "" } else { "  " };
-            let _ = writeln!(out, "{indent}{pad}{text}");
-        }
-    }
+    ev_live::dump(&shown, &mut out);
     out
 }
 
-/// A row's text: whole with `full`, otherwise one trimmed line cut at
-/// [`SHORT`] characters.
-fn text_of(text: &str, full: bool) -> String {
-    if full {
-        return text.trim().to_owned();
+/// The rows a reader sees with every fold at its default: a row that
+/// follows a `Closed` row and is deeper than it is hidden.
+pub fn unfolded(rows: &Tree<Row>) -> Tree<Row> {
+    let mut hidden_under: Option<u8> = None;
+    let mut keep = Vec::with_capacity(rows.len());
+    for row in rows {
+        if hidden_under.is_some_and(|depth| row.depth > depth) {
+            continue;
+        }
+        hidden_under = (row.fold == Fold::Closed).then_some(row.depth);
+        keep.push(row.clone());
     }
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(SHORT) {
-        Some((at, _)) => format!("{}...", line[..at].trim_end()),
-        None => line,
-    }
+    keep.into_iter().collect()
 }
 
 #[cfg(test)]

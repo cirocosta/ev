@@ -1,15 +1,15 @@
 5d78c9487205  Run `nproc` on this machine and report the output. Do not change files.
-7 rows · 12 events
+12 rows · 12 events
 
--- turn 1
-you: Run `nproc` on this machine and report the output. Do not change files.
-  tool shell [done]: nproc
-      output: {"id": "sh0", "running": false, "exit_code": 0, "output": "16\n"}
-  tool shell [done]: uname -m
-      output: {"id": "sh1", "running": false, "exit_code": 0, "output": "x86_64\n"}
-  tool shell [done]: uptime
-      output: {"id": "sh2", "running": false, "exit_code": 0, "output": "load average: 0.20\n"}
-ev: `nproc` output: `16`
-  
-  No files were changed.
--- turn 1 ended: done
+v [turn] Turn 1  done  18:09:01  "Run `nproc` on this machine and report the output. Do not change files."
+    [user p] Run `nproc` on this machine and report the output. Do not change files.
+  > [group] 3 commands  2.0s
+    > [tool] Ran nproc  0.0s  1 lines
+        [out 1+1 preview] 16
+    > [tool] Ran uname -m  0.0s  1 lines
+        [out 1+1 preview] x86_64
+    > [tool] Ran uptime  0.0s  1 lines
+        [out 1+1 preview] load average: 0.20
+    [ans p] `nproc` output: `16`
+    [ans p] No files were changed.
+    [end] done  Worked for 4.0s  900 in / 40 out

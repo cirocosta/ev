@@ -29,14 +29,69 @@ fn live_frame() -> Event {
 }
 
 #[test]
-fn a_fixture_dumps_header_turns_and_rows() {
+fn a_fixture_dumps_header_and_the_row_model_dump() {
     let text = file(Path::new(&fixture("shell.jsonl")), false).unwrap();
     let mut lines = text.lines();
     assert!(lines.next().unwrap().starts_with("f7f1ab15bd3f  "));
     assert!(lines.next().unwrap().contains(" rows · "));
-    assert!(text.contains("\n-- turn 1\n"), "{text}");
-    assert!(text.contains("you: "), "{text}");
-    assert!(text.contains("-- turn 1 ended: "), "{text}");
+    assert!(text.contains("[turn]"), "{text}");
+    assert!(text.contains("[user"), "{text}");
+}
+
+fn row(depth: u8, fold: Fold, id: u64) -> Row {
+    let mut folder = Folder::new("".into());
+    folder.apply(
+        events("shell.jsonl")
+            .into_iter()
+            .map(|e| Signal::Event(Box::new(e))),
+    );
+    let mut row = folder.snapshot(Duration::ZERO).rows.get(0).unwrap().clone();
+    row.id = ev_live::RowId(id);
+    row.depth = depth;
+    row.fold = fold;
+    row
+}
+
+#[test]
+fn unfolded_hides_what_sits_under_a_closed_fold() {
+    let rows: Tree<Row> = [
+        row(0, Fold::Open, 1),
+        row(1, Fold::Closed, 2),
+        row(2, Fold::None, 3),
+        row(2, Fold::Closed, 4),
+        row(3, Fold::None, 5),
+        row(1, Fold::None, 6),
+        row(0, Fold::Open, 7),
+    ]
+    .into_iter()
+    .collect();
+    let ids: Vec<u64> = unfolded(&rows).iter().map(|r| r.id.0).collect();
+    assert_eq!(ids, [1, 2, 6, 7]);
+    // an open fold hides nothing.
+    let open: Tree<Row> = [row(0, Fold::Open, 1), row(1, Fold::None, 2)]
+        .into_iter()
+        .collect();
+    assert_eq!(unfolded(&open).len(), 2);
+}
+
+#[test]
+fn full_prints_the_rows_the_default_folds_away() {
+    let mut any = false;
+    for name in [
+        "shell.jsonl",
+        "multiturn.jsonl",
+        "subagent.jsonl",
+        "tests.jsonl",
+    ] {
+        let short = file(Path::new(&fixture(name)), false).unwrap();
+        let full = file(Path::new(&fixture(name)), true).unwrap();
+        assert!(full.lines().count() >= short.lines().count(), "{name}");
+        any |= full.lines().count() > short.lines().count();
+        // the default is the full dump minus rows: every line of it is in full.
+        let all: Vec<&str> = full.lines().collect();
+        assert!(short.lines().skip(3).all(|l| all.contains(&l)), "{name}");
+    }
+    assert!(any, "no fixture has a folded row, so --full is untested");
 }
 
 #[test]
@@ -64,20 +119,7 @@ fn blank_lines_and_an_empty_file_are_fine() {
 }
 
 #[test]
-fn text_is_one_short_line_unless_full() {
-    assert_eq!(text_of("  a\n  b\t c  ", false), "a b c");
-    assert_eq!(text_of("  a\n  b  ", true), "a\n  b");
-    let long = "x".repeat(300);
-    let short = text_of(&long, false);
-    assert_eq!(short.len(), SHORT + 3);
-    assert!(short.ends_with("..."));
-    assert_eq!(text_of(&long, true), long);
-    let wide = "界".repeat(300);
-    assert_eq!(text_of(&wide, false).chars().count(), SHORT + 3);
-}
-
-#[test]
-fn full_keeps_multiline_text_and_never_prints_reasoning() {
+fn private_context_never_reaches_the_dump() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("j.jsonl");
     let lines = [
@@ -88,13 +130,11 @@ fn full_keeps_multiline_text_and_never_prints_reasoning() {
         r#"{"seq":5,"time":"2026-06-01T12:00:00Z","type":"turn.end","turn_end":{"id":"t","status":"completed"}}"#,
     ];
     std::fs::write(&path, lines.join("\n")).unwrap();
-    let short = file(&path, false).unwrap();
-    assert!(short.contains("you: first second\n"), "{short}");
-    let full = file(&path, true).unwrap();
-    assert!(full.contains("you: first\n  second\n"), "{full}");
-    assert!(full.contains("ev: answer\n  more\n"), "{full}");
-    for text in [&short, &full] {
-        assert!(!text.contains("PRIVATE"), "{text}");
+    for full in [false, true] {
+        let text = file(&path, full).unwrap();
+        assert!(text.contains("first"), "{text}");
+        assert!(!text.contains("PRIVATE_INSTRUCTIONS"), "{text}");
+        assert!(!text.contains("PRIVATE_REPLAY"), "{text}");
     }
 }
 

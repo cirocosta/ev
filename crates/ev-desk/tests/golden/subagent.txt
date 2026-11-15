@@ -1,9 +1,8 @@
 207745e9cfc4  Pick the idle machine of my tailnet with the most CPUs, other than this one, and
-6 rows · 10 events
+10 rows · 10 events
 
--- turn 1
-you: Pick the idle machine of my tailnet with the most CPUs, other than this one, and run 'nproc' there with a subagent. Tell me which machine you picked and why, in one line.
-  tool machines [done]: {}
-  tool subagent [done]: {"machine":"xps","task":"Run `nproc` on this machine and report the output. Do not change files."}
-ev: Picked **xps**: it was idle (0 running sessions, load 0.2) and had the most CPUs (16) among other machines; the subagent ran `nproc` and returned `16`.
--- turn 1 ended: done
+v [turn] Turn 1  done  18:08:57  "Pick the idle machine of my tailnet with the most CPUs, other than this one, and run 'nproc' there with a subagent. Tell me which machine you picked and why, in..."
+    [user p] Pick the idle machine of my tailnet with the most CPUs, other than this one, and run 'nproc' there with a subagent. Tell me which machine you picked and why, in one line.
+  > [group] 2 tool calls  1 machine lookup · 1 subagent  7.8s
+    [ans p] Picked **xps**: it was idle (0 running sessions, load 0.2) and had the most CPUs (16) among other machines; the subagent ran `nproc` and returned `16`.
+    [end] done  Worked for 12s  3.5k in / 103 out
