@@ -13,6 +13,7 @@
 //! schedule window. `paint` and `hit` are O(v) and allocate nothing once
 //! the frame's buffers are warm.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ev_draw::color::{Paint, PaletteIndex};
@@ -22,7 +23,7 @@ use ev_draw::instance::Instance;
 
 use super::index::Cursor;
 use super::schedule::WARM_PRIO;
-use super::state::{Held, JobKey, Surface};
+use super::state::{Held, HeldBox, JobKey, Shown, Surface};
 use super::{Prepare, PrepareCx, Row, RowList, SurfaceHit, SurfaceLayout};
 
 /// Inline rounds per layout: each round can change heights, which can
@@ -76,6 +77,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.prev_scroll = scroll;
         }
         let (visible, placeholders, unready) = self.survey();
+        self.present();
         self.schedule(0);
         self.warm_dirty = false;
         // the sweep judges chunks against the window of this layout: after a
@@ -105,6 +107,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     fn collapse(&mut self) -> SurfaceLayout {
         self.view.cursor = None;
         self.view.end = 0;
+        let old = std::mem::take(&mut self.shown);
+        self.retire_shown(old);
+        self.shown_view = Rect::default();
         self.dirty = true;
         self.last = SurfaceLayout {
             needs_frame: false,
@@ -179,7 +184,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     /// Stores a prepared row: its height and its chunk.
-    fn install(&mut self, cursor: &Cursor, height: f32, held: Box<Held>) {
+    fn install(&mut self, cursor: &Cursor, height: f32, held: HeldBox) {
         Self::retain(&mut self.stats, &held);
         let height = if height.is_finite() {
             height.max(0.0)
@@ -283,7 +288,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         };
         let prepared = self.prepare.prepare(&row, &mut cx);
         self.stats.prepares_inline += 1;
-        let held = Box::new(Held {
+        let held = Arc::new(Held {
             chunk: prepared.chunk,
             rev: key.rev,
             width: key.width,
@@ -314,65 +319,113 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         (visible, placeholders, unready)
     }
 
-    /// Appends the rows in view to the frame, clipped to the viewport: one
-    /// slot per row, `Frame::draw` per chunk, and a placeholder quad as a
-    /// transient instance for rows without a chunk.
+    /// Hands the chunk references of the table `old` to the pool, except
+    /// those the current table still holds, so that the last reference to
+    /// a chunk is never dropped on the UI thread.
+    fn retire_shown(&mut self, mut old: Vec<Shown>) {
+        let mut from = 0;
+        for shown in old.drain(..) {
+            let Some(held) = shown.held else {
+                continue;
+            };
+            // rows keep their order, so a chunk that stays is near where
+            // the last one was found
+            let (before, after) = self.shown.split_at(from.min(self.shown.len()));
+            let kept = after
+                .iter()
+                .position(|s| s.held.as_ref().is_some_and(|h| Arc::ptr_eq(h, &held)))
+                .map(|k| from + k)
+                .or_else(|| {
+                    before
+                        .iter()
+                        .position(|s| s.held.as_ref().is_some_and(|h| Arc::ptr_eq(h, &held)))
+                });
+            match kept {
+                Some(k) => from = k + 1,
+                None => self.spent.push(held),
+            }
+        }
+        self.shown_spare = old;
+    }
+
+    /// Records the rows in view as presented: their ids, indices,
+    /// rectangles and chunks. Allocates nothing once the tables have grown
+    /// to the rows in view.
     #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
-    pub fn paint(&self, frame: &mut Frame) {
-        let Some(mut cursor) = self.view.cursor else {
-            return;
-        };
-        let viewport = self.viewport;
-        let mut y = self.view.top - self.view.scroll;
-        while cursor.index() < self.view.end {
-            let row = self.index.row(&cursor);
-            let top = viewport.y + y as f32;
-            let clip = Rect::new(viewport.x, top, viewport.w, row.height).intersect(viewport);
-            // an empty clip means "unclipped" to a slot: a row that shows
-            // nothing gets none
-            if !clip.is_empty() {
-                let slot = frame.slot(Slot::new(Point::new(viewport.x, top), clip, 1.0));
-                if let Some(held) = &row.data.held {
-                    frame.draw(&held.chunk, slot);
-                } else {
-                    let rect = Rect::new(0.0, 0.0, viewport.w, row.height);
-                    frame.mid(Instance::quad(rect, PLACEHOLDER).radius(4.0), slot);
+    fn present(&mut self) {
+        let old = std::mem::replace(&mut self.shown, std::mem::take(&mut self.shown_spare));
+        self.shown_view = self.viewport;
+        if let Some(mut cursor) = self.view.cursor {
+            let viewport = self.viewport;
+            let mut y = self.view.top - self.view.scroll;
+            while cursor.index() < self.view.end {
+                let row = self.index.row(&cursor);
+                self.shown.push(Shown {
+                    id: row.id,
+                    index: cursor.index(),
+                    rect: Rect::new(viewport.x, viewport.y + y as f32, viewport.w, row.height),
+                    held: row.data.held.clone(),
+                });
+                y += f64::from(row.height);
+                if !self.index.skip(&mut cursor) {
+                    break;
                 }
             }
-            y += f64::from(row.height);
-            if !self.index.skip(&mut cursor) {
-                break;
+        }
+        self.retire_shown(old);
+    }
+
+    /// Appends the rows of the last layout to the frame, clipped to the
+    /// viewport: one slot per row, `Frame::draw` per chunk, and a
+    /// placeholder quad as a transient instance for rows without a chunk.
+    /// It draws what that layout presented, whatever `set_rows` did since.
+    pub fn paint(&self, frame: &mut Frame) {
+        let viewport = self.shown_view;
+        for row in &self.shown {
+            let clip = row.rect.intersect(viewport);
+            // an empty clip means "unclipped" to a slot: a row that shows
+            // nothing gets none
+            if clip.is_empty() {
+                continue;
+            }
+            let slot = frame.slot(Slot::new(Point::new(row.rect.x, row.rect.y), clip, 1.0));
+            if let Some(held) = &row.held {
+                frame.draw(&held.chunk, slot);
+            } else {
+                let rect = Rect::new(0.0, 0.0, row.rect.w, row.rect.h);
+                frame.mid(Instance::quad(rect, PLACEHOLDER).radius(4.0), slot);
             }
         }
     }
 
     /// What is under a window point: the row, the hit id from its chunk (if
     /// any), and the point in row-local coordinates.
-    #[allow(clippy::cast_possible_truncation)] // positions relative to the view are small
+    ///
+    /// It answers from the rows the last `layout` presented, never from
+    /// the live index: whatever `set_rows` did since, the point lands on
+    /// the row the reader saw there, with the hit regions of the chunk
+    /// that was drawn. `SurfaceHit::present` tells whether the row is
+    /// still in the current snapshot.
     pub fn hit(&self, point: Point) -> Option<SurfaceHit> {
-        if !self.viewport.contains(point) {
+        if !self.shown_view.contains(point) {
             return None;
         }
-        let mut cursor = self.view.cursor?;
-        let mut top = self.view.top - self.view.scroll;
-        let y = f64::from(point.y - self.viewport.y);
-        while cursor.index() < self.view.end {
-            let row = self.index.row(&cursor);
-            let bottom = top + f64::from(row.height);
-            if y < bottom {
-                let local = Point::new(point.x - self.viewport.x, (y - top) as f32);
-                return Some(SurfaceHit {
-                    index: cursor.index(),
-                    id: row.id,
-                    hit: row.data.held.as_ref().and_then(|h| h.chunk.hit(local)),
-                    local,
-                });
-            }
-            top = bottom;
-            if !self.index.skip(&mut cursor) {
-                break;
-            }
-        }
-        None
+        let row = self.shown.iter().find(|r| point.y < r.rect.y + r.rect.h)?;
+        let local = Point::new(point.x - row.rect.x, point.y - row.rect.y);
+        Some(SurfaceHit {
+            index: row.index,
+            id: row.id,
+            present: self.index.find(row.id).is_some(),
+            hit: row.held.as_ref().and_then(|h| h.chunk.hit(local)),
+            local,
+        })
+    }
+
+    /// The window rectangle a row was last presented at (it may reach
+    /// outside the viewport), if the last layout showed it. Unlike
+    /// [`Surface::row_rect`] it does not follow the scroll or the
+    /// snapshot since.
+    pub fn presented_rect(&self, id: u64) -> Option<Rect> {
+        self.shown.iter().find(|r| r.id == id).map(|r| r.rect)
     }
 }

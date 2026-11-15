@@ -35,7 +35,7 @@
 //! | `layout`, scrolled | O(log m + v + w), plus prepares within the budget |
 //! | `warm`, nothing changed | O(1) |
 //! | `warm`, changed | O(log m + w) |
-//! | `paint`, `hit` | O(v) |
+//! | `paint`, `hit` | O(v), `hit` also O(log m) |
 //! | `set_rows` | O(rows in the changes, each with log m) |
 //! | `set_folded` | O(log m + rows at the two edges + chunks covered) |
 //!
@@ -158,8 +158,13 @@ pub struct SurfaceLayout {
 /// What is under a window point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceHit {
+    /// The row's index in the snapshot the point was presented with; it
+    /// can differ from the current snapshot's index of the row, use `id`.
     pub index: usize,
     pub id: u64,
+    /// The row is still in the current snapshot. False when a snapshot
+    /// removed the row the reader saw: the caller ignores the hit.
+    pub present: bool,
     /// The hit id from the row's chunk, if a region matched.
     pub hit: Option<u64>,
     /// The point in the row's coordinates.

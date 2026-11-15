@@ -33,7 +33,7 @@ const ROW: f32 = 40.0;
 const VIEW: Id = Id::new("feed");
 
 #[derive(Clone)]
-struct R(u64);
+struct R(u64, u32);
 
 impl Row for R {
     fn id(&self) -> u64 {
@@ -41,7 +41,7 @@ impl Row for R {
     }
 
     fn rev(&self) -> u32 {
-        0
+        self.1
     }
 
     fn depth(&self) -> u8 {
@@ -105,7 +105,7 @@ fn env(n: u64, pool_of: impl FnOnce(&Atlas, &Arena) -> Pool) -> Env {
     let atlas = Atlas::default();
     let pool = Rc::new(pool_of(&atlas, &arena));
     let mut surface = Surface::new(Arc::new(Lines), &pool);
-    let rows = List(Arc::new((1..=n).map(R).collect()));
+    let rows = List(Arc::new((1..=n).map(|id| R(id, 0)).collect()));
     surface.set_rows(
         rows,
         &[Change {
@@ -273,7 +273,7 @@ fn a_click_reports_the_row_the_hit_and_the_local_point() {
 
 /// A list of rows with ids from `first`.
 fn list(first: u64, n: u64) -> List {
-    List(Arc::new((first..first + n).map(R).collect()))
+    List(Arc::new((first..first + n).map(|id| R(id, 0)).collect()))
 }
 
 #[test]
@@ -290,21 +290,23 @@ fn removing_the_hovered_rows_between_frames_leaves_no_stale_hit() {
             new: 0..0,
         }],
     );
-    // until a layout picks rows again, nothing is under any point
-    assert!(
-        env.view
-            .borrow()
-            .surface()
-            .hit(ev_draw::geom::Point::new(50.0, 100.0))
-            .is_none()
-    );
+    // until a layout, a point is over the row the reader saw there, and
+    // the hit says the snapshot removed it
+    let hit = env
+        .view
+        .borrow()
+        .surface()
+        .hit(ev_draw::geom::Point::new(50.0, 100.0))
+        .expect("the row that was on screen");
+    assert_eq!((hit.id, hit.present), (3, false));
     env.seen.borrow_mut().clear();
     // a hover and a click arrive in the frame that follows
     env.rig.send(pointer_move(55.0, 100.0));
     env.rig.send(pointer_down(55.0, 100.0));
     env.rig.send(pointer_up(55.0, 100.0));
     env.rig.settle();
-    assert!(env.seen.borrow().iter().all(|r| r.click.is_none()));
+    let click = click_seen(&env).expect("the click lands on the row that was seen");
+    assert_eq!((click.hit.id, click.hit.present), (3, false));
     assert!(env.view.borrow().hover().is_none());
     assert!(
         env.view
@@ -330,14 +332,13 @@ fn replacing_the_hovered_rows_between_frames_hovers_the_new_ones_after_layout() 
     );
     // the anchor row is gone too: the app puts the view back at the top
     env.view.borrow_mut().surface_mut().scroll_to_top();
-    assert!(
-        env.view
-            .borrow()
-            .surface()
-            .hit(ev_draw::geom::Point::new(50.0, 100.0))
-            .is_none(),
-        "not the old row 3"
-    );
+    let old = env
+        .view
+        .borrow()
+        .surface()
+        .hit(ev_draw::geom::Point::new(50.0, 100.0))
+        .expect("the row that was on screen");
+    assert_eq!((old.id, old.present), (3, false), "the old row 3, gone");
     env.rig.send(pointer_move(55.0, 100.0));
     env.rig.settle();
     // the view re-resolved the hover against the new rows, after layout
@@ -354,6 +355,114 @@ fn replacing_the_hovered_rows_between_frames_hovers_the_new_ones_after_layout() 
         .find_map(|r| r.click.clone())
         .expect("a click on the new row");
     assert_eq!(click.hit.id, 5003);
+}
+
+/// The click the frames since the last `seen.clear()` reported.
+fn click_seen(env: &Env) -> Option<ev_ui::Click> {
+    env.seen.borrow().iter().find_map(|r| r.click.clone())
+}
+
+/// Rows 1..=n where the rows of `bumped` are at revision 1.
+fn revised(n: u64, bumped: u64) -> List {
+    List(Arc::new(
+        (1..=n).map(|id| R(id, u32::from(id == bumped))).collect(),
+    ))
+}
+
+#[test]
+fn a_click_in_the_frame_of_a_revision_only_snapshot_is_delivered() {
+    let mut env = inline_env(1000);
+    env.seen.borrow_mut().clear();
+    // the snapshot of this frame only revises the offscreen tail row; the
+    // pointer goes down and up on row 3 in the same frame, with no
+    // settling between the snapshot and the click
+    env.view.borrow_mut().surface_mut().set_rows(
+        revised(1000, 1000),
+        &[Change {
+            old: 999..1000,
+            new: 999..1000,
+        }],
+    );
+    env.rig.send(pointer_move(50.0, 100.0));
+    env.rig.send(pointer_down(50.0, 100.0));
+    env.rig.send(pointer_up(50.0, 100.0));
+    env.rig.settle();
+    let click = click_seen(&env).expect("the click on the unchanged row");
+    assert_eq!((click.hit.id, click.hit.hit), (3, Some(3)));
+}
+
+#[test]
+fn a_click_in_the_frame_of_a_splice_above_reports_the_row_the_reader_saw() {
+    let mut env = inline_env(1000);
+    env.seen.borrow_mut().clear();
+    // five rows come in above the view: every index shifts, the anchored
+    // row stays where it is on screen
+    let rows: Vec<R> = (2001..=2005).chain(1..=1000).map(|id| R(id, 0)).collect();
+    env.view.borrow_mut().surface_mut().set_rows(
+        List(Arc::new(rows)),
+        &[Change {
+            old: 0..0,
+            new: 0..5,
+        }],
+    );
+    env.rig.send(pointer_move(50.0, 100.0));
+    env.rig.send(pointer_down(50.0, 100.0));
+    env.rig.send(pointer_up(50.0, 100.0));
+    env.rig.settle();
+    let click = click_seen(&env).expect("a click");
+    assert_eq!((click.hit.id, click.hit.hit), (3, Some(3)));
+}
+
+#[test]
+fn a_click_on_a_row_the_snapshot_removed_says_it_is_gone() {
+    let mut env = inline_env(1000);
+    env.seen.borrow_mut().clear();
+    // the snapshot of this frame removes rows 1..=5, which holds row 3
+    let rest: Vec<R> = (6..=1000).map(|id| R(id, 0)).collect();
+    env.view.borrow_mut().surface_mut().set_rows(
+        List(Arc::new(rest)),
+        &[Change {
+            old: 0..5,
+            new: 0..0,
+        }],
+    );
+    env.rig.send(pointer_move(300.0, 100.0));
+    env.rig.send(pointer_down(300.0, 100.0));
+    env.rig.send(pointer_up(300.0, 100.0));
+    env.rig.settle();
+    let click = click_seen(&env).expect("the click is reported, not lost");
+    assert_eq!((click.hit.id, click.hit.present), (3, false));
+    // the link under the pointer was the removed row's
+    assert_eq!(click.hit.hit, Some(3 | LINK));
+    // a click on a row that survived says it is there
+    env.seen.borrow_mut().clear();
+    env.rig.send(pointer_down(50.0, 100.0));
+    env.rig.send(pointer_up(50.0, 100.0));
+    env.rig.settle();
+    let click = click_seen(&env).expect("a click");
+    assert!(click.hit.present);
+}
+
+#[test]
+fn the_cursor_follows_the_row_that_is_on_screen_across_a_snapshot() {
+    let mut env = inline_env(1000);
+    env.rig.send(pointer_move(300.0, 100.0));
+    env.rig.settle();
+    assert_eq!(cursor(&env), Cursor::PointingHand);
+    // the snapshot of the next frame splices rows above: row 3 is still
+    // what is under the pointer on screen, and the pointer's hand stays
+    let rows: Vec<R> = (2001..=2005).chain(1..=1000).map(|id| R(id, 0)).collect();
+    env.view.borrow_mut().surface_mut().set_rows(
+        List(Arc::new(rows)),
+        &[Change {
+            old: 0..0,
+            new: 0..5,
+        }],
+    );
+    env.rig.send(pointer_move(301.0, 100.0));
+    env.rig.frame();
+    assert_eq!(cursor(&env), Cursor::PointingHand);
+    assert_eq!(env.view.borrow().hover().map(|h| h.id), Some(3));
 }
 
 fn cursor(env: &Env) -> Cursor {
