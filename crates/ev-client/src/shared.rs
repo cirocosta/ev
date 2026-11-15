@@ -457,6 +457,12 @@ impl Transport {
         self.get_json("/v1/models").await
     }
 
+    /// `GET /v1/projects`: the catalog of work projects, as
+    /// [`Client::work_projects`] reads it.
+    pub async fn work_projects(&self) -> Result<Vec<ev_protocol::WorkProject>, Error> {
+        self.get_json("/v1/projects").await
+    }
+
     /// Starts a session, or answers the one with the same id, as
     /// [`Client::create`] does: the same checks of the request and of a
     /// General session's answer, without blocking a thread.
