@@ -272,6 +272,9 @@ impl Desk {
                 if response.double_clicked() {
                     draft.fraction = FRACTION;
                 } else if let Some(drag) = response.drag()
+                    // a held press that does not move leaves the size alone:
+                    // recomputing it each frame would drift by rounding
+                    && drag.delta.y != 0.0
                     && room > 0.0
                 {
                     let wanted = (height - drag.delta.y) / room;
