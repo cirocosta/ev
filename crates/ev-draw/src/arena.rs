@@ -4,8 +4,18 @@
 //!
 //! Ranges are freed late: a GPU may still read a range in frames that were
 //! submitted before its chunk was dropped, so dropping a [`Lease`] only
-//! queues its range, and [`Arena::collect`] frees it once the renderer
-//! reports those frames complete.
+//! queues its range, and the arena frees it once a renderer attests that
+//! those frames are complete.
+//!
+//! Attestation. A range is reused only after a renderer says every frame
+//! that could read it has completed, and only a renderer can say it:
+//! [`Arena::begin_frame`] and [`Arena::collect`] are private to this crate,
+//! and `collect` takes a [`Completed`], a value with no public constructor.
+//! The Metal renderer makes one from the serial its command buffers'
+//! completion handlers record, and the headless renderer from its own frame
+//! order, so safe code outside the crate cannot free a range a frame in
+//! flight reads, whatever serial it names. The arena's own tests, inside
+//! the crate, drive it directly.
 //!
 //! Ownership of a range. Only the arena allocates and releases ranges, and
 //! it hands them out through two types that outside code cannot build. A
@@ -20,11 +30,12 @@
 //! untrusted (the Metal renderer bounds-checks every span: a forged range
 //! draws wrong pixels at worst, and never reads outside its block).
 //!
-//! Serials: [`Arena::begin_frame`] counts frames submitted (the first call
+//! Serials: `Arena::begin_frame` counts frames submitted (the first call
 //! returns 1). A release (a dropped lease) after `n` frames were begun is tagged `n + 1`: the
 //! frame being assembled may already name the range, and it becomes frame
-//! `n + 1`. So `collect(done)` frees every range tagged `done` or less, and
-//! a range is never freed while the frame that may read it is in flight.
+//! `n + 1`. So `collect(done)` frees every range tagged `done.serial()` or
+//! less, and a range is never freed while the frame that may read it is in
+//! flight.
 //!
 //! Allocation: free ranges sit in size classes (two levels, 16 classes per
 //! power of two, as in TLSF) and carry boundary tags beside each block, so
@@ -64,6 +75,26 @@ pub const MAX_INSTANCES: u64 = 1 << 31;
 
 /// Instances per block unless the caller picks another.
 pub const DEFAULT_BLOCK_CAPACITY: u32 = 1 << 16;
+
+/// Proof that every frame up to a serial has completed: the one thing that
+/// lets [`Arena::collect`] reuse ranges. It has no public constructor; a
+/// renderer makes it from what it knows of its own frames (a command
+/// buffer's completion, or for the headless renderer, the order of its
+/// frames), so code outside this crate cannot forge a completion.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Completed(u64);
+
+impl Completed {
+    /// A renderer attests that frames `1..=serial` are complete.
+    pub(crate) fn new(serial: u64) -> Self {
+        Self(serial)
+    }
+
+    /// The newest frame serial known to be complete.
+    pub fn serial(self) -> u64 {
+        self.0
+    }
+}
 
 /// The exclusive right to write one range of one block, once.
 ///
@@ -441,19 +472,22 @@ impl Arena {
         st.pending_len += u64::from(range.len);
     }
 
-    /// Counts a frame as submitted and returns the count.
-    pub fn begin_frame(&self) -> u64 {
+    /// Counts a frame as submitted and returns the count. Renderers only:
+    /// the count is what `collect` frees against.
+    pub(crate) fn begin_frame(&self) -> u64 {
         let mut st = self.inner.state.lock();
         st.serial += 1;
         st.serial
     }
 
-    /// Frees ranges released when `completed_serial` frames or fewer had
-    /// been submitted, and merges neighbors. Each range costs O(1), and the
-    /// lock is held for at most [`COLLECT_BATCH`] ranges at a time, so a
-    /// burst of releases (a screenful of chunks dropped) never stalls an
-    /// upload, `release` or `begin_frame` for long.
-    pub fn collect(&self, completed_serial: u64) {
+    /// Frees ranges released when `done.serial()` frames or fewer had been
+    /// submitted, and merges neighbors. Each range costs O(1), and the lock
+    /// is held for at most [`COLLECT_BATCH`] ranges at a time, so a burst of
+    /// releases (a screenful of chunks dropped) never stalls an upload,
+    /// `release` or `begin_frame` for long. Renderers only: the
+    /// [`Completed`] must come from frames that really finished.
+    pub(crate) fn collect(&self, done: Completed) {
+        let completed_serial = done.0;
         loop {
             let mut st = self.inner.state.lock();
             for _ in 0..COLLECT_BATCH {
@@ -1036,7 +1070,7 @@ mod tests {
         let stats = arena.stats();
         assert_eq!((stats.live, stats.pending), (0, 4));
         arena.begin_frame();
-        arena.collect(1);
+        arena.collect(Completed::new(1));
         assert_eq!(arena.stats().pending, 0);
     }
 }

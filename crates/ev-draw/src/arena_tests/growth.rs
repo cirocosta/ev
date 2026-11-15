@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use ev_draw::arena::{Arena, Block, Blocks, HeapBlocks, Lease};
-use ev_draw::instance::Instance;
+use crate::arena::{Arena, Block, Blocks, Completed, HeapBlocks, Lease};
+use crate::instance::Instance;
 
 /// How long a test waits for something that must happen before it calls
 /// the arena stuck. It is a watchdog for a hang, not a measurement: no
@@ -98,7 +98,7 @@ fn operations_do_not_wait_for_a_slow_provider() {
                     held.push(arena.upload(&instances(1)));
                     drop(held.swap_remove(0));
                     let frame = arena.begin_frame();
-                    arena.collect(frame);
+                    arena.collect(Completed::new(frame));
                     let _ = arena.stats();
                 }
                 done.send(()).unwrap();

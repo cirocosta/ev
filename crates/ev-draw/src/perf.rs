@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use ev_gauge::{Case, Run};
 
-use crate::arena::{Arena, HeapBlocks};
+use crate::arena::{Arena, Completed, HeapBlocks};
 use crate::atlas::{Atlas, GlyphKey};
 use crate::chunk::{Chunk, ChunkBuilder};
 use crate::color::{Paint, Palette, Rgba};
@@ -232,7 +232,7 @@ fn chunk_build(run: &mut Run) {
         let chunk = run.sample(|| build(&mut builder));
         drop(chunk);
         let serial = arena.begin_frame();
-        arena.collect(serial);
+        arena.collect(Completed::new(serial));
     }
     run.note("glyphs", f64::from(shaped.glyphs().len() as u32));
 }
@@ -452,7 +452,7 @@ fn arena_churn(run: &mut Run) {
     }
     drop(doomed);
     let serial = arena.begin_frame();
-    arena.collect(serial);
+    arena.collect(Completed::new(serial));
     let holes = arena.stats().free_ranges;
     let mut step = 0;
     let mut churn = || {
@@ -463,7 +463,7 @@ fn arena_churn(run: &mut Run) {
             drop(live.swap_remove(at));
         }
         let serial = arena.begin_frame();
-        arena.collect(serial);
+        arena.collect(Completed::new(serial));
     };
     // reach a steady state first: until big holes reappear, big uploads
     // come from the end of the arena, which touches memory for the first time
@@ -630,7 +630,7 @@ mod coretext {
             let (chunk, _) = run.sample(|| build(&mut builder));
             drop(chunk);
             let serial = arena.begin_frame();
-            arena.collect(serial);
+            arena.collect(crate::arena::Completed::new(serial));
         }
         run.note("lines", lines.lines.len() as f64);
         run.note("glyphs", layout.glyphs().len() as f64);

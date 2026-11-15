@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::arena::{Arena, HeapBlocks, Range};
+use crate::arena::{Arena, Completed, HeapBlocks, Range};
 use crate::atlas::{Atlas, AtlasUpdates};
 use crate::color::Palette;
 use crate::frame::{Frame, Slot, Span};
@@ -214,7 +214,8 @@ impl Renderer for NullRenderer {
     /// resolved.
     fn render(&mut self, frame: &Frame, _palette: &Palette) -> RenderStats {
         let serial = self.arena.begin_frame();
-        self.arena.collect(serial - 1);
+        // a frame is complete once the next one begins: nothing is queued
+        self.arena.collect(Completed::new(serial - 1));
         self.atlas.take_updates(&mut self.updates);
 
         self.slots.clear();

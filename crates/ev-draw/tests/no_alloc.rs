@@ -126,8 +126,11 @@ fn sample_text() -> (Arc<Shaped>, String) {
 #[test]
 fn chunk_builder_reuse_allocates_only_the_boxed_slices() {
     let heap = Arc::new(HeapBlocks::new());
-    let arena = Arena::new(heap, 1 << 12);
+    let arena = Arena::new(heap.clone(), 1 << 12);
     let atlas = Atlas::default();
+    // frames free what chunks dropped: only a renderer can say a frame is done
+    let mut renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let mut frame = Frame::new();
     let (shaped, _) = sample_text();
     let mut lines = Lines::default();
     shaped.wrap(Some(300.0), &mut lines);
@@ -157,8 +160,11 @@ fn chunk_builder_reuse_allocates_only_the_boxed_slices() {
     for _ in 0..3 {
         drop(build(&mut builder, true));
         drop(build(&mut builder, false));
-        let serial = arena.begin_frame();
-        arena.collect(serial);
+        // a released range waits for the frame after next to be complete
+        for _ in 0..2 {
+            frame.begin(Size::new(10.0, 10.0), Scale(1.0), Rgba::TRANSPARENT);
+            renderer.render(&frame, &Palette::default());
+        }
     }
 
     // a chunk with a hit and a text keeps two boxed slices: the hits and

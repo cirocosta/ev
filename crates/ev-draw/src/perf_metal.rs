@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use ev_gauge::{Run, Sample};
 
-use crate::arena::Arena;
+use crate::arena::{Arena, Completed};
 use crate::atlas::{Atlas, Bitmap, GlyphKey, GlyphSlot};
 use crate::chunk::{Chunk, ChunkBuilder};
 use crate::color::{Paint, Palette, PaletteIndex, Rgba};
@@ -306,7 +306,7 @@ pub fn upload(run: &mut Run) {
         // outside the sample: recycle the ranges
         held.clear();
         let serial = world.arena.begin_frame();
-        world.arena.collect(serial);
+        world.arena.collect(Completed::new(serial));
     };
     // the builder's buffer and the arena's tables grow to their steady
     // size here, not in a sample
