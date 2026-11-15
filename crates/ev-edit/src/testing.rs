@@ -37,6 +37,10 @@ impl App for EditApp {
         self.editor.show(ui);
     }
 
+    fn wake(&mut self) -> bool {
+        self.editor.wants_frame()
+    }
+
     fn paint(&mut self, cx: &mut PaintCx) {
         self.editor.paint(cx);
     }
@@ -66,32 +70,34 @@ impl Rig {
         let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
         let mut theme = Theme::dark(&*shaper);
         set_palette(&mut theme.palette, true);
-        let env = EditEnv {
-            shaper: Arc::clone(&shaper),
-            atlas: atlas.clone(),
-            arena: arena.clone(),
-            waker: None,
-        };
-        let mut editor = Editor::new(EDITOR, env);
-        editor.open(path, text, Some("v1".into()), 1);
-        let app = EditApp {
-            editor,
-            focus: true,
-        };
         let options = WindowOptions {
             size: (width, height),
             ..WindowOptions::default()
         };
-        let driver = Driver::new(
-            app,
-            NullPresenter(renderer),
-            shaper,
-            atlas,
-            arena,
-            options,
-            theme,
-        );
-        let mut script = Script::new(driver);
+        // the workers wake the scripted host as they do the product's
+        let mut script = Script::with_waker(|waker| {
+            let env = EditEnv {
+                shaper: Arc::clone(&shaper),
+                atlas: atlas.clone(),
+                arena: arena.clone(),
+                waker: Some(waker),
+            };
+            let mut editor = Editor::new(EDITOR, env);
+            editor.open(path, text, Some("v1".into()), 1);
+            let app = EditApp {
+                editor,
+                focus: true,
+            };
+            Driver::new(
+                app,
+                NullPresenter(renderer),
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+                options,
+                theme,
+            )
+        });
         let window = script.windows()[0];
         script.send(
             window,
@@ -192,6 +198,26 @@ impl Rig {
     pub fn click(&mut self, x: f32, y: f32) {
         self.pointer(PointerKind::Down, x, y, 1);
         self.pointer(PointerKind::Up, x, y, 1);
+    }
+
+    /// Lets `span` of simulated time pass with no input: workers' wakes
+    /// are delivered each 10 ms step, due timers fire, and every frame
+    /// they ask for is drawn. Waits in real time for the workers to
+    /// answer first when `workers` is set. Returns the frames drawn.
+    pub fn idle(&mut self, span: std::time::Duration, workers: bool) -> u64 {
+        if workers {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let before = self.script.frames_delivered(self.window);
+        let step = std::time::Duration::from_millis(10);
+        let mut spent = std::time::Duration::ZERO;
+        while spent < span {
+            self.script.advance(step);
+            self.script.wake_pending();
+            while self.script.frame(self.window) {}
+            spent += step;
+        }
+        self.script.frames_delivered(self.window) - before
     }
 
     /// A frame of nothing: the window becomes visible again.

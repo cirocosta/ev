@@ -231,6 +231,12 @@ struct Footer {
     key: Option<[usize; 9]>,
 }
 
+/// Whether spans for the lines `window` color a line of `view`. With
+/// nothing laid out yet, any answer does: the first frame needs it.
+fn answer_shows(window: &Range<usize>, view: &Range<usize>) -> bool {
+    view.is_empty() || (window.start < view.end && view.start < window.end)
+}
+
 impl Editor {
     /// An empty editor. `id` names its text area; give each editor of a
     /// window its own scope.
@@ -476,6 +482,21 @@ impl Editor {
     pub fn highlighted(&self) -> bool {
         let r = self.visible_lines();
         r.clone().all(|l| self.spans.has(l)) && !r.is_empty()
+    }
+
+    /// Whether a worker's answer changes what is on screen, for
+    /// `App::wake`. The highlighter also answers for lines out of view (a
+    /// window around the view); those wait for the frame that scrolls
+    /// them in. Without this an idle editor would draw a frame for every
+    /// answer.
+    pub fn wants_frame(&self) -> bool {
+        if self.doc.find_has_answer() || self.changes.has_answer() {
+            return true;
+        }
+        let Some(window) = self.hl.as_ref().and_then(Highlighter::pending_window) else {
+            return false;
+        };
+        answer_shows(&window, &self.visible_lines())
     }
 
     /// Takes what the editor asks of the application.
@@ -1209,4 +1230,32 @@ impl Editor {
 /// Whether `cursor` is the I-beam's to set: the editor's text area.
 pub fn text_cursor() -> Cursor {
     Cursor::IBeam
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::highlight::Language;
+
+    #[test]
+    fn an_answer_for_lines_out_of_view_does_not_ask_for_a_frame() {
+        let text = "fn f() {}\n".repeat(300);
+        let b = Buffer::new(&text);
+        let mut hl = Highlighter::new(Language::Rust, None).expect("rust");
+        hl.update(b.snapshot(), b.revision(), None, 200..260);
+        let t = std::time::Instant::now();
+        let window = loop {
+            if let Some(w) = hl.pending_window() {
+                break w;
+            }
+            assert!(t.elapsed().as_secs() < 10, "the worker never answered");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(window, 200..260);
+        assert!(!answer_shows(&window, &(0..20)));
+        assert!(answer_shows(&window, &(250..270)));
+        // nothing laid out yet: the first frame wants it
+        assert!(answer_shows(&window, &(0..0)));
+    }
 }

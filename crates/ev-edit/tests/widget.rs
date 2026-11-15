@@ -307,3 +307,14 @@ fn a_preview_shows_source_and_changes_nothing() {
     rig.key(Key::char('a'), Modifiers::META);
     assert_eq!(rig.editor().document().selection_ranges().len(), 1);
 }
+
+#[test]
+fn an_idle_editor_draws_no_frames() {
+    use std::time::Duration;
+    let mut rig = Rig::new("a.rs", &rust_file(500), 800.0, 400.0);
+    // the first answers of the highlighter are real changes: let them in
+    rig.idle(Duration::from_millis(100), true);
+    assert!(rig.editor().highlighted());
+    let drawn = rig.idle(Duration::from_secs(2), true);
+    assert_eq!(drawn, 0, "an idle editor drew {drawn} frames");
+}

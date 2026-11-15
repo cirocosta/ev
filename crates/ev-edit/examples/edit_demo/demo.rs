@@ -190,8 +190,9 @@ impl App for Demo {
     }
 
     fn wake(&mut self) -> bool {
-        // workers (highlighting, find, markers) answered: draw what they say
-        true
+        // workers (highlighting, find, markers) answered: draw what they
+        // say, unless it is out of view
+        self.editor.wants_frame()
     }
 
     fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {

@@ -72,6 +72,15 @@ impl<Req: Send + 'static, Res: Send + 'static> Worker<Req, Res> {
         self.shared.wake.notify_one();
     }
 
+    /// Whether an answer waits to be taken.
+    pub fn has_answer(&self) -> bool {
+        self.shared
+            .out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
     /// The newest answer, once.
     pub fn take(&self) -> Option<Res> {
         self.shared

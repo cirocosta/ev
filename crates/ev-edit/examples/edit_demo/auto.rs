@@ -473,8 +473,12 @@ impl Script for Auto {
             }
             Stage::Shots { next } => {
                 // frames to settle after each change: the highlighter answers
-                // on its own thread
-                ui.request_frame();
+                // on its own thread. The last one asks for none: the idle
+                // phase that follows counts every frame, and one the demo
+                // asked for at the boundary is not the editor's.
+                if next != 19 {
+                    ui.request_frame();
+                }
                 match next {
                     0 => {
                         d.set_dark(ui, true);
