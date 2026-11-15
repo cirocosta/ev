@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ev_draw::color::{Paint, Palette, PaletteIndex};
 use ev_draw::geom::{Point, Rect, Scale};
-use ev_draw::metal::{Present, Target};
+use ev_draw::metal::{OffscreenTarget, Present, Target};
 use objc2_quartz_core::CAMetalLayer;
 use support::{BLACK, GREEN, RED, WHITE, env, text_chunk};
 
@@ -52,10 +52,7 @@ fn scene(env: &mut support::Env) -> ev_draw::chunk::Chunk {
     chunk
 }
 
-fn render_ok(
-    env: &mut support::Env,
-    texture: &objc2::runtime::ProtocolObject<dyn objc2_metal::MTLTexture>,
-) {
+fn render_ok(env: &mut support::Env, texture: &mut OffscreenTarget) {
     let stats = env.render_into(texture, &Palette::default());
     assert!(!stats.skipped);
 }
@@ -84,18 +81,18 @@ fn skips_between_real_frames_leave_the_pool_alone() {
     };
     let layer = drawable_less();
     let _chunk = scene(&mut env);
-    let texture = support::target(&env.device, 16, 16);
-    render_ok(&mut env, &texture);
+    let mut texture = env.target(16, 16);
+    render_ok(&mut env, &mut texture);
     env.wait();
     skip(&mut env, &layer);
-    render_ok(&mut env, &texture);
+    render_ok(&mut env, &mut texture);
     env.wait();
     let pool = env.renderer.pool_stats();
     for round in 0..50 {
         for _ in 0..=(round % 3) {
             skip(&mut env, &layer);
         }
-        render_ok(&mut env, &texture);
+        render_ok(&mut env, &mut texture);
         env.wait();
         assert_eq!(env.renderer.pool_stats(), pool, "round {round}");
         assert_eq!(
@@ -103,7 +100,7 @@ fn skips_between_real_frames_leave_the_pool_alone() {
             env.renderer.completed_serial()
         );
     }
-    let pixels = env.read(&texture, 16, 16);
+    let pixels = env.read(&mut texture);
     assert_eq!(pixels.at(8, 8), RED);
 }
 
@@ -114,8 +111,8 @@ fn a_skip_as_the_last_frame_still_lets_the_renderer_go_idle() {
     };
     let layer = drawable_less();
     let _chunk = scene(&mut env);
-    let texture = support::target(&env.device, 16, 16);
-    render_ok(&mut env, &texture);
+    let mut texture = env.target(16, 16);
+    render_ok(&mut env, &mut texture);
     skip(&mut env, &layer);
     skip(&mut env, &layer);
     wait_idle(&env);
@@ -131,8 +128,8 @@ fn glyphs_built_during_a_skipped_frame_draw_in_the_next_frame() {
     let layer = drawable_less();
     // an earlier real frame, so the skip is not the first thing it does
     let _first = scene(&mut env);
-    let texture = support::target(&env.device, 16, 16);
-    render_ok(&mut env, &texture);
+    let mut texture = env.target(16, 16);
+    render_ok(&mut env, &mut texture);
     env.wait();
 
     // the glyphs rasterize now, and the skipped frame drains them

@@ -22,14 +22,9 @@ use ev_draw::color::{Paint, Palette, Rgba};
 use ev_draw::frame::{Frame, Slot, SlotId};
 use ev_draw::geom::{Point, Rect, Scale, Size};
 use ev_draw::instance::Instance;
-use ev_draw::metal::{
-    Device, MetalBlocks, MetalRenderer, Present, Target, create_target, read_target,
-};
+use ev_draw::metal::{Device, MetalBlocks, MetalRenderer, OffscreenTarget, Present, Target};
 use ev_draw::render::RenderStats;
 use ev_draw::text::{FixedShaper, FontId, Lines, Shaped, StyleRun, TextStyle, shape};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLTexture;
 
 pub const WHITE: Rgba = Rgba::new(255, 255, 255, 255);
 pub const BLACK: Rgba = Rgba::new(0, 0, 0, 255);
@@ -70,10 +65,6 @@ pub fn env_with_page_limit(block_capacity: u32, atlas_page: u16, max_pages: u16)
         frame: Frame::new(),
         frames: 0,
     })
-}
-
-pub fn target(device: &Device, w: usize, h: usize) -> Retained<ProtocolObject<dyn MTLTexture>> {
-    create_target(device, w, h).unwrap_or_else(|e| panic!("target: {e}"))
 }
 
 /// Read back pixels, as straight RGBA at each position.
@@ -121,11 +112,11 @@ impl Pixels {
     }
 }
 
-fn read(texture: &ProtocolObject<dyn MTLTexture>, w: usize, h: usize) -> Pixels {
+fn read(target: &mut OffscreenTarget) -> Pixels {
     Pixels {
-        w,
-        h,
-        data: read_target(texture),
+        w: target.width(),
+        h: target.height(),
+        data: target.read().unwrap_or_else(|e| panic!("read: {e}")),
     }
 }
 
@@ -146,29 +137,36 @@ impl Env {
         let scale = self.frame.scale().0;
         let w = (self.frame.size().w * scale).round() as usize;
         let h = (self.frame.size().h * scale).round() as usize;
-        let texture = target(&self.device, w, h);
-        let stats = self.render_into(&texture, palette);
+        let mut target = self.target(w, h);
+        let stats = self.render_into(&mut target, palette);
         self.wait();
-        (read(&texture, w, h), stats)
+        (read(&mut target), stats)
     }
 
-    pub fn render_into(
-        &mut self,
-        texture: &ProtocolObject<dyn MTLTexture>,
-        palette: &Palette,
-    ) -> RenderStats {
+    /// A new offscreen target of `w` by `h` device pixels.
+    pub fn target(&self, w: usize, h: usize) -> OffscreenTarget {
+        self.renderer
+            .create_offscreen(w, h)
+            .unwrap_or_else(|e| panic!("target: {e}"))
+    }
+
+    pub fn render_into(&mut self, target: &mut OffscreenTarget, palette: &Palette) -> RenderStats {
         self.frames += 1;
-        let stats =
-            self.renderer
-                .render_to(&self.frame, palette, Target::Texture(texture), Present::Now);
+        let stats = self.renderer.render_to(
+            &self.frame,
+            palette,
+            Target::Offscreen(target),
+            Present::Now,
+        );
         if let Some(error) = self.renderer.take_error() {
             panic!("render_to failed: {error}");
         }
         stats
     }
 
-    pub fn read(&self, texture: &ProtocolObject<dyn MTLTexture>, w: usize, h: usize) -> Pixels {
-        read(texture, w, h)
+    /// The target's pixels; the target waits for its own latest frame.
+    pub fn read(&self, target: &mut OffscreenTarget) -> Pixels {
+        read(target)
     }
 
     /// Waits until every frame rendered so far has completed.

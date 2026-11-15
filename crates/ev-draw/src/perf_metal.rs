@@ -17,9 +17,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_gauge::{Run, Sample};
-use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLTexture;
 
 use crate::arena::Arena;
 use crate::atlas::{Atlas, Bitmap, GlyphKey, GlyphSlot};
@@ -28,7 +25,7 @@ use crate::color::{Paint, Palette, PaletteIndex, Rgba};
 use crate::frame::{Frame, Slot, SlotId};
 use crate::geom::{Point, Rect, Scale, Size};
 use crate::instance::Instance;
-use crate::metal::{MetalBlocks, MetalRenderer, Present, Target, create_target};
+use crate::metal::{MetalBlocks, MetalRenderer, OffscreenTarget, Present, Target};
 use crate::render::RenderStats;
 use crate::text::FontId;
 
@@ -46,7 +43,7 @@ const GLYPHS: u32 = 128;
 struct World {
     arena: Arena,
     renderer: RefCell<MetalRenderer>,
-    target: Retained<ProtocolObject<dyn MTLTexture>>,
+    target: RefCell<OffscreenTarget>,
     glyphs: Vec<GlyphSlot>,
     chunks: Vec<Chunk>,
 }
@@ -78,8 +75,8 @@ fn build_world() -> Option<World> {
             })
         })
         .collect();
-    let target = create_target(&device, WIDTH, HEIGHT).ok()?;
     let renderer = MetalRenderer::new(device, arena.clone(), blocks, atlas).ok()?;
+    let target = renderer.create_offscreen(WIDTH, HEIGHT).ok()?;
     let mut builder = ChunkBuilder::new();
     let chunks = (0..CHUNKS)
         .map(|c| row(&mut builder, &glyphs, c, &arena))
@@ -87,7 +84,7 @@ fn build_world() -> Option<World> {
     Some(World {
         arena,
         renderer: RefCell::new(renderer),
-        target,
+        target: RefCell::new(target),
         glyphs,
         chunks,
     })
@@ -177,11 +174,17 @@ fn render_case(run: &mut Run, scene: &Scene) {
     let mut render = |run: Option<&mut Run>, first: usize, tick: usize| -> RenderStats {
         fill(&mut frame, &world.chunks, scene, first, tick);
         let mut renderer = world.renderer.borrow_mut();
-        let target = Target::Texture(&world.target);
-        let stats = match run {
-            Some(run) => run.sample(|| renderer.render_to(&frame, &palette, target, Present::Now)),
-            None => renderer.render_to(&frame, &palette, target, Present::Now),
+        let mut offscreen = world.target.borrow_mut();
+        let mut draw = || {
+            let target = Target::Offscreen(&mut offscreen);
+            renderer.render_to(&frame, &palette, target, Present::Now)
         };
+        let stats = if let Some(run) = run {
+            run.sample(&mut draw)
+        } else {
+            draw()
+        };
+        drop(offscreen);
         drop(renderer);
         wait(&world);
         stats

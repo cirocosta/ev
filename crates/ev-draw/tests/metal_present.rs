@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use ev_draw::color::Palette;
 use ev_draw::geom::Rect;
-use ev_draw::metal::{Present, Target, read_target};
+use ev_draw::metal::{Present, Target};
 use objc2_core_foundation::CGSize;
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::CAMetalLayer;
 use support::{RED, WHITE, env};
 
 fn layer(env: &support::Env, w: f64, h: f64) -> objc2::rc::Retained<CAMetalLayer> {
@@ -64,12 +64,16 @@ fn a_held_drawable_draws_and_presents_in_both_modes() {
             "{present:?}: {stats:?}"
         );
         wait_for(&env, "the drawable frame");
-        let pixels = read_target(&drawable.texture());
-        // BGRA: the quad at (4,4) is red, the corner is white
-        let at = |x: usize, y: usize| &pixels[(y * 16 + x) * 4..][..4];
-        assert_eq!(at(6, 6), [0, 0, 255, 255], "{present:?}");
-        assert_eq!(at(0, 0), [255, 255, 255, 255], "{present:?}");
     }
+    // a drawable's pixels are not readable through the safe API (nothing
+    // tracks when the GPU is done with it), so the scene is checked on an
+    // offscreen target of the same size
+    let mut target = env.target(16, 16);
+    env.render_into(&mut target, &Palette::default());
+    let pixels = env.read(&mut target);
+    // the quad at (4,4) is red, the corner is white
+    assert_eq!(pixels.at(6, 6), RED);
+    assert_eq!(pixels.at(0, 0), WHITE);
 }
 
 #[test]
