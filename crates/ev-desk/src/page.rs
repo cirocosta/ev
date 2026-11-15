@@ -31,7 +31,7 @@ use crate::chrome::details;
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
-use crate::chrome::titlebar::{shows_strip, tab_bar};
+use crate::chrome::titlebar::tab_bar;
 use crate::chrome::{empty, inspector, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
@@ -435,7 +435,6 @@ impl Desk {
         }
         let window = ui.input().size;
         let machine = self.only_machine();
-        let strip = shows_strip(self.tabs.len() + self.views.len());
         self.retain_file_tabs(ui);
         ui.container(Id::new("main"), &style, |ui| {
             let facts = facts!(self);
@@ -475,16 +474,14 @@ impl Desk {
                 }
                 return;
             }
-            if strip {
-                tab_bar(
-                    ui,
-                    &self.styles,
-                    &self.tabs,
-                    &self.views,
-                    &mut self.marks,
-                    &mut self.actions,
-                );
-            }
+            tab_bar(
+                ui,
+                &self.styles,
+                &self.tabs,
+                &self.views,
+                &mut self.marks,
+                &mut self.actions,
+            );
             if self.views.file_shown() {
                 self.file_page(ui);
             } else if self.views.term_shown() {

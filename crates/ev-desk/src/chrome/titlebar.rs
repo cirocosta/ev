@@ -3,10 +3,8 @@
 //! selected tab has the full ink and a muted line under it; a tab under
 //! the pointer has a hover fill and a close button.
 //!
-//! The strip shows only when more than one tab is open: with one tab the
-//! old window has no strip, and the toolbar's title is the only mark of
-//! the session (see [`shows_strip`]). Opening a second tab brings the
-//! strip, closing down to one takes it away.
+//! The strip shows whenever a conversation or a view is open, also for
+//! a single tab.
 //!
 //! A click on a tab activates it; the close button and a middle click
 //! close it. The title is cut with an ellipsis by the toolkit, to whatever
@@ -41,12 +39,6 @@ pub enum TabAction {
     CloseTerm(u64),
     /// Show or hide the sidebar.
     ToggleSidebar,
-}
-
-/// Whether the strip shows for `tabs` open tabs: the old window draws it
-/// for a column of more than one tab.
-pub fn shows_strip(tabs: usize) -> bool {
-    tabs > 1
 }
 
 /// Declares the strip: each session tab followed by its views.
@@ -240,18 +232,5 @@ fn one_tab(
     }
     if r.middle_clicked() {
         out.push(tab.close);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_strip_shows_for_more_than_one_tab() {
-        assert!(!shows_strip(0));
-        assert!(!shows_strip(1));
-        assert!(shows_strip(2));
-        assert!(shows_strip(12));
     }
 }

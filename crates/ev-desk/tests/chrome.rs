@@ -123,7 +123,7 @@ fn the_session_half_has_the_crumbs_and_the_buttons() {
 }
 
 #[test]
-fn the_tab_strip_shows_for_more_than_one_tab_only() {
+fn the_tab_strip_shows_for_one_tab_too() {
     let mut rig = Rig::new(calm(), 0);
     rig.ready();
     let (a, b) = (
@@ -144,7 +144,7 @@ fn the_tab_strip_shows_for_more_than_one_tab_only() {
                 n.label() == label && n.rect().y >= 46.0 && n.rect().y < 80.0 && n.rect().x < 900.0
             })
     };
-    assert!(!in_strip(&rig, &one), "one tab: no strip");
+    assert!(in_strip(&rig, &one), "one tab: the strip shows it");
     rig.desk().open_session(&b);
     rig.ready();
     let two = title(&mut rig, 1).expect("tab");
@@ -159,7 +159,8 @@ fn the_tab_strip_shows_for_more_than_one_tab_only() {
     // closing outside a frame asks for none (a click or a key would have):
     // without the nudge the strip is gone only when a stray frame is due
     rig.nudge();
-    assert!(!in_strip(&rig, &one), "back to one: the strip goes");
+    assert!(in_strip(&rig, &one), "back to one: the strip stays");
+    assert!(node(&rig, &two).is_none(), "and the closed tab is gone");
 }
 
 #[test]
