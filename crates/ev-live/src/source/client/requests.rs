@@ -22,7 +22,7 @@ use ev_protocol::{Answer, Decision, Input};
 
 use super::Inner;
 use crate::directory::SessionKey;
-use crate::request::{Command, GoalCommand, Refreshed, RequestError};
+use crate::request::{Command, GoalCommand, Image, Refreshed, RequestError, UploadError};
 
 /// How long a request waits for discovery to name its machine.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
@@ -87,6 +87,21 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
                 reason: String::new(),
             };
             transport.answer(session, &answer).await
+        }
+        Command::SubmitAttached {
+            text,
+            id,
+            mode,
+            attachments,
+        } => {
+            let input = Input {
+                id: id.clone(),
+                text: text.clone(),
+                mode: mode.name().into(),
+                attachments: attachments.clone(),
+                ..Input::default()
+            };
+            transport.submit(session, &input).await
         }
         Command::Discard { input } => transport.discard(session, input).await,
         Command::Configure {
@@ -306,4 +321,37 @@ pub(super) async fn file_status(
         .file_status(&session.id, &path)
         .await
         .map_err(|error| RequestError::new(&message(&error)))
+}
+
+/// Uploads an image to the session's server. The attachment is named as
+/// the image is, which the server does not do.
+pub(super) async fn upload(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    image: Image,
+    progress: Arc<dyn Fn(usize) + Send + Sync>,
+) -> Result<ev_protocol::Attachment, UploadError> {
+    let name: Arc<str> = image.name.as_str().into();
+    let failed = |reason: String| UploadError::Failed {
+        name: Arc::clone(&name),
+        reason: reason.into(),
+    };
+    let transport = transport_of(&inner, &session.machine)
+        .await
+        .map_err(|error| failed(error.to_string()))?;
+    let uploaded = transport
+        .upload(&session.id, &image.mime, image.bytes, move |sent| {
+            progress(sent);
+        })
+        .await;
+    match uploaded {
+        Ok(mut attachment) => {
+            attachment.name = image.name;
+            Ok(attachment)
+        }
+        Err(Error::Refused {
+            status: 404, code, ..
+        }) if code.is_empty() => Err(UploadError::Unsupported { name }),
+        Err(error) => Err(failed(message(&error))),
+    }
 }

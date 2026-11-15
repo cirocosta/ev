@@ -90,6 +90,18 @@ pub enum Command {
         model: String,
         effort: String,
     },
+    /// Sends input with images the server already holds ([`Hub::upload`]
+    /// made them): what the old composer sends once its chips are
+    /// uploaded. It is [`Command::Submit`] otherwise: the same rules,
+    /// the same "Sending" row. An input of images only shows its count
+    /// as its text. To upload and send in one step, with a typed error
+    /// when an upload fails, use [`Hub::submit_images`].
+    SubmitAttached {
+        text: String,
+        id: String,
+        mode: SubmitMode,
+        attachments: Vec<ev_protocol::Attachment>,
+    },
     /// Sets the session's title, its description, or both, as the
     /// details panel's editor does: `None` keeps a field and `Some("")`
     /// clears it, so that the label routine's shows again. With
@@ -111,6 +123,59 @@ pub enum Command {
     /// command again.
     Claim,
 }
+
+/// An image to upload to a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// What the chip and the message call it: the file's name. The
+    /// attachment keeps it, as the server does not.
+    pub name: String,
+    /// The content type, such as `image/png`.
+    pub mime: String,
+    pub bytes: Arc<[u8]>,
+}
+
+/// An input with images to upload first: see [`Hub::submit_images`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submission {
+    pub text: String,
+    pub id: String,
+    pub mode: SubmitMode,
+    pub images: Vec<Image>,
+}
+
+/// Why an image did not upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadError {
+    /// The server has no route for images (a `404`): it is older than
+    /// the feature, and the user updates ev there.
+    Unsupported { name: Arc<str> },
+    /// The upload failed or the server refused the image.
+    Failed { name: Arc<str>, reason: Arc<str> },
+}
+
+impl UploadError {
+    /// The name of the image that did not upload.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Unsupported { name } | Self::Failed { name, .. } => name,
+        }
+    }
+}
+
+impl fmt::Display for UploadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported { name } => write!(
+                f,
+                "Could not upload {name}: this server takes no images; update ev there"
+            ),
+            Self::Failed { name, reason } => write!(f, "Could not upload {name}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for UploadError {}
 
 /// A change of a session's goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -495,7 +560,9 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
 /// the removal of a discard.
 pub(crate) fn undo(command: &Command) -> Option<Local> {
     match command {
-        Command::Submit { id, .. } => Some(Local::Unsent(id.clone())),
+        Command::Submit { id, .. } | Command::SubmitAttached { id, .. } => {
+            Some(Local::Unsent(id.clone()))
+        }
         Command::Discard { input } => Some(Local::Kept(input.clone())),
         _ => None,
     }

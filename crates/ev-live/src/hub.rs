@@ -35,7 +35,10 @@ use crate::directory::{
 };
 use crate::pace::Pace;
 use crate::query::{ShellTranscript, TurnPrompt};
-use crate::request::{self, Command, Note, Queued, Refreshed, RequestError, RequestId, Requests};
+use crate::request::{
+    self, Command, Image, Note, Queued, Refreshed, RequestError, RequestId, Requests, Submission,
+    UploadError,
+};
 use crate::row::RowId;
 use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
@@ -43,7 +46,7 @@ use crate::source::{BoxFuture, Source};
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
 use ev_client::Models;
-use ev_protocol::{DirectoryListing, DirectoryStatus};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus};
 
 /// Snapshots the UI keeps for diffing hold the last reference to a
 /// snapshot once the slot moves on. Freeing one costs the thread that
@@ -63,6 +66,9 @@ pub const FILE_REQUESTS: usize = 8;
 /// How many file requests wait for one of those to end before the next
 /// is refused.
 pub const FILE_WAITING: usize = 256;
+
+/// How many images upload at once ([`Hub::upload`]).
+pub const UPLOADS: usize = 4;
 
 /// A snapshot the UI is done with.
 pub enum Retired {
@@ -154,6 +160,8 @@ struct Inner {
     /// wait.
     files: tokio::sync::Semaphore,
     files_waiting: std::sync::atomic::AtomicUsize,
+    /// Bounds the uploads that run.
+    uploads: tokio::sync::Semaphore,
     /// What each machine's server offered lately, for [`Hub::models`].
     models: Mutex<FxHashMap<Arc<str>, KeptModels>>,
     garbage: Garbage,
@@ -207,6 +215,7 @@ impl Hub {
             follows: Mutex::new(Follows::default()),
             files: tokio::sync::Semaphore::new(FILE_REQUESTS),
             files_waiting: std::sync::atomic::AtomicUsize::new(0),
+            uploads: tokio::sync::Semaphore::new(UPLOADS),
             models: Mutex::new(FxHashMap::default()),
             garbage: Garbage {
                 items: Mutex::new(Vec::with_capacity(GARBAGE)),
@@ -362,82 +371,7 @@ impl Hub {
     /// (that changes when the server's event arrives). A session that is
     /// not open fails at once, and a full queue refuses the command.
     pub fn request(&self, session: &SessionKey, command: Command) -> RequestId {
-        let inner = &self.inner;
-        let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
-        let refuse = |counted: bool, why: &str| {
-            let _ = inner.notes.send(Note::Failed {
-                session: session.clone(),
-                id,
-                error: RequestError::new(why),
-                counted,
-            });
-        };
-        let mut follows = inner.follows.lock();
-        let Some(entry) = follows.by_key.get_mut(session).filter(|e| e.opened > 0) else {
-            drop(follows);
-            refuse(false, "the session is not open");
-            return id;
-        };
-        let cancel = entry.cancel.clone();
-        let slot = entry.slot.clone();
-        let locals = entry.locals.clone();
-        match &command {
-            Command::Submit { id, text, mode } => {
-                let _ = locals.send(Local::Sent {
-                    id: id.clone(),
-                    text: text.clone(),
-                    mode: *mode,
-                });
-            }
-            Command::Discard { input } => {
-                if let Err(why) = discardable(&slot.load(), input) {
-                    drop(follows);
-                    refuse(false, why);
-                    return id;
-                }
-                let _ = locals.send(Local::Removing(input.clone()));
-            }
-            _ => {}
-        }
-        let queue = entry.queue.get_or_insert_with(|| {
-            let (queue, waiting) = mpsc::channel(request::QUEUE);
-            inner.tasks.spawn_on(
-                request::worker(
-                    session.clone(),
-                    Arc::clone(&inner.source),
-                    slot.clone(),
-                    waiting,
-                    cancel,
-                    inner.notes.clone(),
-                    locals.clone(),
-                ),
-                &inner.handle,
-            );
-            queue
-        });
-        // counted first, so the publisher never sees an outcome before it.
-        let _ = inner.notes.send(Note::Queued(session.clone(), id));
-        let sent = queue.try_send(Queued { id, command });
-        drop(follows);
-        if let Err(error) = sent {
-            // the follow shows no input that never left.
-            let undone = match &error {
-                mpsc::error::TrySendError::Full(q) | mpsc::error::TrySendError::Closed(q) => {
-                    request::undo(&q.command)
-                }
-            };
-            if let Some(local) = undone {
-                let _ = locals.send(local);
-            }
-            refuse(
-                true,
-                match error {
-                    mpsc::error::TrySendError::Full(_) => "too many commands are waiting",
-                    mpsc::error::TrySendError::Closed(_) => "the session was closed",
-                },
-            );
-        }
-        id
+        request_in(&self.inner, session, command)
     }
 
     /// Loads the blob `reference` of `session` (the hex hash an
@@ -527,6 +461,69 @@ impl Hub {
             .source
             .refresh_label(session.clone(), replace_title);
         self.inner.handle.spawn(async move { done(future.await) });
+    }
+
+    /// Uploads `image` to `session` and calls `done` with the attachment
+    /// (named as the image is) or a typed [`UploadError`], from a runtime
+    /// thread. `progress` learns how many bytes went out, from a runtime
+    /// thread too. It returns at once. It is not a command: it needs no
+    /// control and has no request id. The attachment goes with
+    /// [`Command::SubmitAttached`]. At most [`UPLOADS`] images upload at
+    /// once; the rest wait.
+    pub fn upload(
+        &self,
+        session: &SessionKey,
+        image: Image,
+        progress: impl Fn(usize) + Send + Sync + 'static,
+        done: impl FnOnce(Result<Attachment, UploadError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        let session = session.clone();
+        let progress: Arc<dyn Fn(usize) + Send + Sync> = Arc::new(progress);
+        self.inner.handle.spawn(async move {
+            done(upload_in(&inner, session, image, progress).await);
+        });
+    }
+
+    /// Uploads the images of `submission` in order, then sends its input
+    /// with them as [`Command::SubmitAttached`], and calls `done` from a
+    /// runtime thread with the sent command's [`RequestId`], whose
+    /// outcome comes back in [`Hub::requests`] as any command's does. If
+    /// an image does not upload, `done` gets that image's typed
+    /// [`UploadError`], the remaining images are not uploaded, and no
+    /// input is sent: the session sees nothing, and the draft, with its
+    /// input id, can be sent again. A session that is not open fails the
+    /// command as [`Hub::request`] does, after the uploads.
+    pub fn submit_images(
+        &self,
+        session: &SessionKey,
+        submission: Submission,
+        done: impl FnOnce(Result<RequestId, UploadError>) + Send + 'static,
+    ) {
+        let inner = Arc::clone(&self.inner);
+        let session = session.clone();
+        self.inner.handle.spawn(async move {
+            let Submission {
+                text,
+                id,
+                mode,
+                images,
+            } = submission;
+            let mut attachments = Vec::with_capacity(images.len());
+            for image in images {
+                match upload_in(&inner, session.clone(), image, Arc::new(|_| {})).await {
+                    Ok(attachment) => attachments.push(attachment),
+                    Err(error) => return done(Err(error)),
+                }
+            }
+            let command = Command::SubmitAttached {
+                text,
+                id,
+                mode,
+                attachments,
+            };
+            done(Ok(request_in(&inner, &session, command)));
+        });
     }
 
     /// One directory of `session`'s workspace for the Files tab: `path`
@@ -1025,4 +1022,121 @@ async fn directory_task(
             }
         }
     }
+}
+
+fn request_in(inner: &Arc<Inner>, session: &SessionKey, command: Command) -> RequestId {
+    let id = RequestId(inner.next_request.fetch_add(1, Ordering::Relaxed) + 1);
+    let refuse = |counted: bool, why: &str| {
+        let _ = inner.notes.send(Note::Failed {
+            session: session.clone(),
+            id,
+            error: RequestError::new(why),
+            counted,
+        });
+    };
+    let mut follows = inner.follows.lock();
+    let Some(entry) = follows.by_key.get_mut(session).filter(|e| e.opened > 0) else {
+        drop(follows);
+        refuse(false, "the session is not open");
+        return id;
+    };
+    let cancel = entry.cancel.clone();
+    let slot = entry.slot.clone();
+    let locals = entry.locals.clone();
+    match &command {
+        Command::Submit { id, text, mode } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: text.clone(),
+                mode: *mode,
+            });
+        }
+        Command::SubmitAttached {
+            id,
+            text,
+            mode,
+            attachments,
+        } => {
+            let _ = locals.send(Local::Sent {
+                id: id.clone(),
+                text: shown_text(text, attachments.len()),
+                mode: *mode,
+            });
+        }
+        Command::Discard { input } => {
+            if let Err(why) = discardable(&slot.load(), input) {
+                drop(follows);
+                refuse(false, why);
+                return id;
+            }
+            let _ = locals.send(Local::Removing(input.clone()));
+        }
+        _ => {}
+    }
+    let queue = entry.queue.get_or_insert_with(|| {
+        let (queue, waiting) = mpsc::channel(request::QUEUE);
+        inner.tasks.spawn_on(
+            request::worker(
+                session.clone(),
+                Arc::clone(&inner.source),
+                slot.clone(),
+                waiting,
+                cancel,
+                inner.notes.clone(),
+                locals.clone(),
+            ),
+            &inner.handle,
+        );
+        queue
+    });
+    // counted first, so the publisher never sees an outcome before it.
+    let _ = inner.notes.send(Note::Queued(session.clone(), id));
+    let sent = queue.try_send(Queued { id, command });
+    drop(follows);
+    if let Err(error) = sent {
+        // the follow shows no input that never left.
+        let undone = match &error {
+            mpsc::error::TrySendError::Full(q) | mpsc::error::TrySendError::Closed(q) => {
+                request::undo(&q.command)
+            }
+        };
+        if let Some(local) = undone {
+            let _ = locals.send(local);
+        }
+        refuse(
+            true,
+            match error {
+                mpsc::error::TrySendError::Full(_) => "too many commands are waiting",
+                mpsc::error::TrySendError::Closed(_) => "the session was closed",
+            },
+        );
+    }
+    id
+}
+
+/// What a pending row says of an input: its text, or its images' count
+/// when it has none.
+fn shown_text(text: &str, images: usize) -> String {
+    if text.is_empty() {
+        format!("{images} image{}", if images == 1 { "" } else { "s" })
+    } else {
+        text.to_owned()
+    }
+}
+
+/// One upload, under the bound on how many run.
+async fn upload_in(
+    inner: &Arc<Inner>,
+    session: SessionKey,
+    image: Image,
+    progress: Arc<dyn Fn(usize) + Send + Sync>,
+) -> Result<Attachment, UploadError> {
+    let name: Arc<str> = image.name.as_str().into();
+    let Ok(_permit) = inner.uploads.acquire().await else {
+        return Err(UploadError::Failed {
+            name,
+            reason: "the hub is shutting down".into(),
+        });
+    };
+    inner.source.upload(session, image, progress).await
 }

@@ -13,13 +13,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ev_client::Models;
-use ev_protocol::{DirectoryListing, DirectoryStatus, Event};
+use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::{DirectoryUpdate, SessionKey};
-use crate::request::{Command, Refreshed, RequestError};
+use crate::request::{Command, Image, Refreshed, RequestError, UploadError};
 
 /// A boxed future, so `Source` can be used as `Arc<dyn Source>`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -157,6 +157,24 @@ pub trait Source: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<String, RequestError>> {
         let _ = session;
         Box::pin(async { Err(RequestError::new("this source has no journals")) })
+    }
+
+    /// Uploads `image` to `session`, for an input to name; `progress`
+    /// learns how many bytes went out. A source that takes no images
+    /// keeps this default, which refuses.
+    fn upload(
+        &self,
+        session: SessionKey,
+        image: Image,
+        progress: Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> BoxFuture<'static, Result<Attachment, UploadError>> {
+        let _ = (session, progress);
+        Box::pin(async move {
+            Err(UploadError::Failed {
+                name: image.name.into(),
+                reason: "this source takes no images".into(),
+            })
+        })
     }
 
     /// One directory of `session`'s workspace (`path` is relative to it;
