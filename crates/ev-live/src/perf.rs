@@ -22,6 +22,7 @@ mod client;
 mod derive;
 mod stream;
 mod streaming;
+mod terminal;
 
 /// Every case, with its p95 budget in microseconds.
 pub const CASES: &[Case] = &[
@@ -66,6 +67,8 @@ pub const CASES: &[Case] = &[
     ),
     Case::new("live.derive.tool_result", 60, derive::derive_tool_result),
     Case::new("live.derive.group_append", 20, derive::derive_group_append),
+    Case::new("live.term.burst", 400, terminal::burst),
+    Case::new("live.term.redraw", 100, terminal::redraw),
 ];
 
 fn row(n: u64) -> Row {
