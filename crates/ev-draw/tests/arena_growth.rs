@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use ev_draw::arena::{Arena, Block, Blocks, HeapBlocks, Range};
+use ev_draw::arena::{Arena, Block, Blocks, HeapBlocks, Lease};
 use ev_draw::instance::Instance;
 
 /// How long a test waits for something that must happen before it calls
@@ -93,10 +93,10 @@ fn operations_do_not_wait_for_a_slow_provider() {
         .map(|_| {
             let (arena, done) = (arena.clone(), done.clone());
             std::thread::spawn(move || {
-                let mut held: Vec<Range> = Vec::new();
+                let mut held: Vec<Lease> = Vec::new();
                 for _ in 0..200 {
                     held.push(arena.upload(&instances(1)));
-                    arena.release(held.swap_remove(0));
+                    drop(held.swap_remove(0));
                     let frame = arena.begin_frame();
                     arena.collect(frame);
                     let _ = arena.stats();
@@ -114,12 +114,12 @@ fn operations_do_not_wait_for_a_slow_provider() {
     assert_eq!(slow.created.load(Ordering::SeqCst), 1, "no block yet");
 
     slow.gate.open();
-    let range = grower.join().unwrap();
+    let range = grower.join().unwrap().range();
     for worker in workers {
         worker.join().unwrap();
     }
     assert_eq!(range.block, 1);
     assert_eq!(slow.created.load(Ordering::SeqCst), 2);
     assert_eq!(arena.stats().blocks, 2);
-    arena.release(first);
+    drop(first);
 }

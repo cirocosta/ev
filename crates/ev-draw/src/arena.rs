@@ -3,12 +3,25 @@
 //! straight to where the GPU reads and the UI thread never touches them.
 //!
 //! Ranges are freed late: a GPU may still read a range in frames that were
-//! submitted before its chunk was dropped, so [`Arena::release`] only queues
-//! the range, and [`Arena::collect`] frees it once the renderer reports
-//! those frames complete.
+//! submitted before its chunk was dropped, so dropping a [`Lease`] only
+//! queues its range, and [`Arena::collect`] frees it once the renderer
+//! reports those frames complete.
+//!
+//! Ownership of a range. Only the arena allocates and releases ranges, and
+//! it hands them out through two types that outside code cannot build. A
+//! [`Lease`] owns one range for as long as it lives and releases it on
+//! drop, so a range is released once, by its owner (`Arena::release` is
+//! private: a forged [`Range`] cannot be released, and a `Lease` cannot be
+//! cloned). A [`Grant`] names one block and one range, exists only inside
+//! `Arena::upload`, and reaches `Block::write` by value, so a write can
+//! only target a range the arena just carved and no other writer holds. A
+//! [`Range`] by itself is only a description: its fields are public, so
+//! safe code can make any value, and a renderer must treat one as
+//! untrusted (the Metal renderer bounds-checks every span: a forged range
+//! draws wrong pixels at worst, and never reads outside its block).
 //!
 //! Serials: [`Arena::begin_frame`] counts frames submitted (the first call
-//! returns 1). A release after `n` frames were begun is tagged `n + 1`: the
+//! returns 1). A release (a dropped lease) after `n` frames were begun is tagged `n + 1`: the
 //! frame being assembled may already name the range, and it becomes frame
 //! `n + 1`. So `collect(done)` frees every range tagged `done` or less, and
 //! a range is never freed while the frame that may read it is in flight.
@@ -52,12 +65,84 @@ pub const MAX_INSTANCES: u64 = 1 << 31;
 /// Instances per block unless the caller picks another.
 pub const DEFAULT_BLOCK_CAPACITY: u32 = 1 << 16;
 
+/// The exclusive right to write one range of one block, once.
+///
+/// Soundness argument. The arena makes a `Grant` when it carves a free
+/// range for an upload and moves it into the one `Block::write` of that
+/// upload. The type has private fields and no constructor, is neither
+/// `Clone` nor `Copy`, and `write` takes it by value, so:
+///
+/// - code outside this crate cannot obtain a `Grant`, hence cannot call
+///   `Block::write` at all (the compiler rejects it);
+/// - a grant writes at most once, because the write consumes it;
+/// - two live grants never overlap, because the allocator hands a range
+///   out once, until its lease is dropped and the renderer reports every
+///   frame that could read it complete.
+///
+/// A `Block` implementation must call [`Grant::claim`] before it touches
+/// memory: it checks the grant's block and length against the write.
+#[derive(Debug)]
+#[must_use = "a grant exists to be written through"]
+pub struct Grant {
+    block: u16,
+    start: u32,
+    len: u32,
+}
+
+impl Grant {
+    /// The block the grant names.
+    pub fn block(&self) -> u16 {
+        self.block
+    }
+
+    /// The first instance of the granted range.
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+
+    /// How many instances the grant covers.
+    pub fn len(&self) -> u32 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Consumes the grant for a write of `data_len` instances into block
+    /// `own_block` and returns the instance index to write at. Panics when
+    /// the grant names another block or covers fewer than `data_len`
+    /// instances: either is a bug in the arena or in a `Block`, never a
+    /// condition to recover from.
+    pub fn claim(self, own_block: u16, data_len: usize) -> u32 {
+        assert_eq!(
+            self.block, own_block,
+            "grant for block {} used on block {own_block}",
+            self.block
+        );
+        assert!(
+            data_len <= self.len as usize,
+            "write of {data_len} instances exceeds a grant of {} at {} in block {own_block}",
+            self.len,
+            self.start
+        );
+        self.start
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(block: u16, start: u32, len: u32) -> Self {
+        Self { block, start, len }
+    }
+}
+
 /// A fixed-capacity run of instance memory.
 pub trait Block: Send + Sync {
     fn capacity(&self) -> u32;
-    /// Copies `data` to instance index `at`. The arena guarantees `at +
-    /// data.len() <= capacity` and that no two writes overlap.
-    fn write(&self, at: u32, data: &[Instance]);
+    /// Copies `data` into the range `grant` names, which the arena owns
+    /// for this one write: the grant is consumed, so a range is written
+    /// once per allocation and never by two writers. Implementations call
+    /// [`Grant::claim`] with their own block id and `data.len()` first.
+    fn write(&self, grant: Grant, data: &[Instance]);
 }
 
 /// Where an arena gets its blocks, so a GPU backend can supply
@@ -75,16 +160,19 @@ struct HeapBlock {
     data: Mutex<Vec<Instance>>,
 }
 
-struct HeapHandle(Arc<HeapBlock>);
+struct HeapHandle {
+    id: u16,
+    block: Arc<HeapBlock>,
+}
 
 impl Block for HeapHandle {
     fn capacity(&self) -> u32 {
-        u32::try_from(self.0.data.lock().len()).unwrap_or(u32::MAX)
+        u32::try_from(self.block.data.lock().len()).unwrap_or(u32::MAX)
     }
 
-    fn write(&self, at: u32, data: &[Instance]) {
-        let at = at as usize;
-        self.0.data.lock()[at..at + data.len()].copy_from_slice(data);
+    fn write(&self, grant: Grant, data: &[Instance]) {
+        let at = grant.claim(self.id, data.len()) as usize;
+        self.block.data.lock()[at..at + data.len()].copy_from_slice(data);
     }
 }
 
@@ -113,8 +201,12 @@ impl HeapBlocks {
             return Vec::new();
         };
         let data = block.data.lock();
-        let (start, end) = (range.start as usize, (range.start + range.len) as usize);
-        data.get(start..end).map(<[_]>::to_vec).unwrap_or_default()
+        let Some(end) = range.start.checked_add(range.len) else {
+            return Vec::new();
+        };
+        data.get(range.start as usize..end as usize)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default()
     }
 }
 
@@ -126,7 +218,7 @@ impl Blocks for HeapBlocks {
         let mut blocks = self.blocks.write();
         assert_eq!(blocks.len(), usize::from(id), "blocks open in order");
         blocks.push(Arc::clone(&block));
-        Box::new(HeapHandle(block))
+        Box::new(HeapHandle { id, block })
     }
 }
 
@@ -153,6 +245,33 @@ impl Range {
 
     fn end(&self) -> u32 {
         self.start + self.len
+    }
+}
+
+/// Owns one range of the arena until dropped, then queues it for release
+/// (see [`Arena::collect`]). Not `Clone`: each range has one owner, so it
+/// is released exactly once, and only through here.
+pub struct Lease {
+    arena: Arena,
+    range: Range,
+}
+
+impl Lease {
+    /// The range this lease owns; it stays valid while the lease lives.
+    pub fn range(&self) -> Range {
+        self.range
+    }
+}
+
+impl std::fmt::Debug for Lease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Lease").field(&self.range).finish()
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.arena.release(self.range);
     }
 }
 
@@ -270,7 +389,8 @@ impl Arena {
         self.inner.capacity
     }
 
-    /// Allocates a free range and writes `data`. Many threads may call it
+    /// Allocates a free range, writes `data`, and returns the lease that
+    /// owns the range. Many threads may call it
     /// at once. It costs O(1) however many holes the arena has, unless no
     /// range fits and a block opens; opening a block asks the provider for
     /// memory outside the allocator lock, so uploads that fit in existing
@@ -278,9 +398,12 @@ impl Arena {
     /// A block that becomes entirely free stays allocated (blocks are
     /// never returned) and is reused before a new one opens. Panics when
     /// `data` is longer than a block.
-    pub fn upload(&self, data: &[Instance]) -> Range {
+    pub fn upload(&self, data: &[Instance]) -> Lease {
         if data.is_empty() {
-            return Range::EMPTY;
+            return Lease {
+                arena: self.clone(),
+                range: Range::EMPTY,
+            };
         }
         let inner = &*self.inner;
         let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
@@ -291,14 +414,22 @@ impl Arena {
         );
         let range = inner.allocate(len);
         // the allocator lock is gone; only this block's own sync remains
-        inner.table.get(range.block).write(range.start, data);
-        range
+        let grant = Grant {
+            block: range.block,
+            start: range.start,
+            len: range.len,
+        };
+        inner.table.get(range.block).write(grant, data);
+        Lease {
+            arena: self.clone(),
+            range,
+        }
     }
 
     /// Queues `range` to be freed by a later [`Arena::collect`]; it stays
     /// intact until the frame that begins next, and every earlier one, have
-    /// completed.
-    pub fn release(&self, range: Range) {
+    /// completed. Private: only a [`Lease`] knows its range is its own.
+    fn release(&self, range: Range) {
         if range.is_empty() {
             return;
         }
@@ -674,7 +805,8 @@ mod tests {
     #[test]
     fn upload_writes_and_reads_back() {
         let (arena, heap) = arena(16);
-        let range = arena.upload(&marked(3, 7.0));
+        let lease = arena.upload(&marked(3, 7.0));
+        let range = lease.range();
         assert_eq!(
             range,
             Range {
@@ -686,7 +818,7 @@ mod tests {
         assert_eq!(heap.read(range), marked(3, 7.0));
         assert_eq!(heap.get(0, 2).map(|i| i.rect[0]), Some(7.0));
         assert_eq!(heap.get(0, 16), None);
-        assert_eq!(arena.upload(&[]), Range::EMPTY);
+        assert_eq!(arena.upload(&[]).range(), Range::EMPTY);
     }
 
     #[test]
@@ -809,7 +941,7 @@ mod tests {
             fn capacity(&self) -> u32 {
                 2
             }
-            fn write(&self, _: u32, _: &[Instance]) {}
+            fn write(&self, _: Grant, _: &[Instance]) {}
         }
         impl Blocks for Ids {
             fn new_block(&self, id: u16, capacity: u32) -> Box<dyn Block> {
@@ -821,10 +953,90 @@ mod tests {
         let ids = Arc::new(Ids(Mutex::new(Vec::new()), AtomicU32::new(0)));
         let arena = Arena::new(ids.clone(), 2);
         let pair = [Instance::default(); 2];
-        for _ in 0..3 {
-            arena.upload(&pair);
-        }
+        let _held: Vec<Lease> = (0..3).map(|_| arena.upload(&pair)).collect();
         assert_eq!(*ids.0.lock(), vec![0, 1, 2]);
         assert_eq!(ids.1.load(Ordering::Relaxed), 2);
+    }
+
+    /// A block that records what each write was granted.
+    #[test]
+    fn upload_grants_exactly_the_range_it_returns() {
+        struct Spy(Mutex<Vec<(u16, u32, u32, usize)>>);
+        struct SpyBlock(Arc<Spy>, u16);
+        impl Block for SpyBlock {
+            fn capacity(&self) -> u32 {
+                8
+            }
+            fn write(&self, grant: Grant, data: &[Instance]) {
+                let (block, len) = (grant.block(), grant.len());
+                let start = grant.claim(self.1, data.len());
+                self.0.0.lock().push((block, start, len, data.len()));
+            }
+        }
+        impl Blocks for Arc<Spy> {
+            fn new_block(&self, id: u16, _: u32) -> Box<dyn Block> {
+                Box::new(SpyBlock(self.clone(), id))
+            }
+        }
+        let spy = Arc::new(Spy(Mutex::new(Vec::new())));
+        let arena = Arena::new(Arc::new(spy.clone()), 8);
+        let a = arena.upload(&marked(5, 1.0));
+        let b = arena.upload(&marked(5, 2.0));
+        assert_eq!(
+            a.range(),
+            Range {
+                block: 0,
+                start: 0,
+                len: 5
+            }
+        );
+        assert_eq!(
+            b.range(),
+            Range {
+                block: 1,
+                start: 0,
+                len: 5
+            }
+        );
+        assert_eq!(*spy.0.lock(), vec![(0, 0, 5, 5), (1, 0, 5, 5)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds a grant of 2")]
+    fn a_write_beyond_its_grant_panics() {
+        let (arena, _) = arena(16);
+        let _held = arena.upload(&marked(2, 1.0));
+        let heap = HeapHandle {
+            id: 0,
+            block: Arc::new(HeapBlock {
+                data: Mutex::new(vec![Instance::default(); 16]),
+            }),
+        };
+        heap.write(Grant::for_test(0, 0, 2), &marked(3, 1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "grant for block 1 used on block 0")]
+    fn a_write_to_the_wrong_block_panics() {
+        let heap = HeapHandle {
+            id: 0,
+            block: Arc::new(HeapBlock {
+                data: Mutex::new(vec![Instance::default(); 16]),
+            }),
+        };
+        heap.write(Grant::for_test(1, 0, 2), &marked(2, 1.0));
+    }
+
+    #[test]
+    fn a_dropped_lease_releases_its_range_once() {
+        let (arena, _) = arena(16);
+        let lease = arena.upload(&marked(4, 1.0));
+        assert_eq!(arena.stats().live, 4);
+        drop(lease);
+        let stats = arena.stats();
+        assert_eq!((stats.live, stats.pending), (0, 4));
+        arena.begin_frame();
+        arena.collect(1);
+        assert_eq!(arena.stats().pending, 0);
     }
 }

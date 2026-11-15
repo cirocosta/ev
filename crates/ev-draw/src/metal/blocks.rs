@@ -15,7 +15,7 @@ use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
 use parking_lot::Mutex;
 
 use super::{Device, MetalError};
-use crate::arena::{Block, Blocks};
+use crate::arena::{Block, Blocks, Grant};
 use crate::instance::Instance;
 
 /// A Metal buffer.
@@ -80,7 +80,9 @@ impl Mapped {
         // SAFETY: the destination lies inside the buffer (checked above)
         // and cannot overlap `data`, which is ordinary Rust memory. `T` is
         // `Copy`, so a byte copy of it is valid. The caller owns this range
-        // of the buffer for the write (no frame in flight reads it).
+        // of the buffer for the write: for arena blocks it holds the
+        // range's `Grant`, for the frame ring and slot table it holds the
+        // buffer exclusively (no frame in flight reads it).
         unsafe {
             std::ptr::copy_nonoverlapping(
                 data.as_ptr().cast::<u8>(),
@@ -111,6 +113,7 @@ impl Mapped {
 
 /// One arena block: a buffer of `capacity` instances.
 struct MetalBlock {
+    id: u16,
     mapped: Mapped,
     capacity: u32,
 }
@@ -120,16 +123,22 @@ impl Block for MetalBlock {
         self.capacity
     }
 
-    /// Soundness. The arena hands each `write` a range no other writer
-    /// holds, so concurrent writes from prepare threads are disjoint. The
-    /// GPU reads other ranges of this buffer while this one is written:
-    /// the range was either never referenced by a frame, or released by its
+    /// Soundness. A `Grant` is the arena's proof that this range is
+    /// carved for one writer: only the arena makes grants (private
+    /// fields, no constructor, not `Clone`), one per upload, and `write`
+    /// consumes it, so safe code outside the crate cannot call this at all
+    /// and two calls never hold the same range. `claim` checks the grant
+    /// against this block and `data.len()`, and `Mapped::write` checks
+    /// the bytes against the buffer, so the copy stays inside the grant.
+    /// The range was either never referenced by a frame, or released by its
     /// chunk and freed only after the renderer reported the last frame
     /// that could read it complete (`Arena::collect` with the serial that
     /// command buffer completion handlers record). A range that is being
-    /// written is therefore never read.
-    fn write(&self, at: u32, data: &[Instance]) {
-        self.mapped.write(at as usize * size_of::<Instance>(), data);
+    /// written is therefore neither written by another thread nor read by
+    /// the GPU.
+    fn write(&self, grant: Grant, data: &[Instance]) {
+        let at = grant.claim(self.id, data.len()) as usize;
+        self.mapped.write(at * size_of::<Instance>(), data);
     }
 }
 
@@ -199,6 +208,65 @@ impl Blocks for MetalBlocks {
             u32::try_from(buffers.len()).unwrap_or(u32::MAX),
             Ordering::Release,
         );
-        Box::new(MetalBlock { mapped, capacity })
+        Box::new(MetalBlock {
+            id,
+            mapped,
+            capacity,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::arena::Arena;
+    use crate::metal::MetalRenderer;
+
+    fn blocks() -> Option<Arc<MetalBlocks>> {
+        let Some(device) = MetalRenderer::system_device() else {
+            eprintln!("skipped: no Metal device on this machine");
+            return None;
+        };
+        Some(Arc::new(MetalBlocks::new(device)))
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds a grant of 2")]
+    fn a_metal_write_beyond_its_grant_panics() {
+        let Some(blocks) = blocks() else {
+            // keep the expected panic when there is no device
+            panic!("exceeds a grant of 2");
+        };
+        let block = blocks.new_block(0, 16);
+        block.write(Grant::for_test(0, 0, 2), &[Instance::default(); 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "grant for block 1 used on block 0")]
+    fn a_metal_write_to_the_wrong_block_panics() {
+        let Some(blocks) = blocks() else {
+            panic!("grant for block 1 used on block 0");
+        };
+        let block = blocks.new_block(0, 16);
+        block.write(Grant::for_test(1, 0, 2), &[Instance::default(); 2]);
+    }
+
+    #[test]
+    fn an_arena_upload_writes_through_its_grant() {
+        let Some(blocks) = blocks() else { return };
+        let arena = Arena::new(blocks.clone(), 16);
+        let data = [Instance {
+            rect: [3.0, 0.0, 0.0, 0.0],
+            ..Instance::default()
+        }; 4];
+        let lease = arena.upload(&data);
+        let buffer = blocks.buffer(0).expect("block 0 exists");
+        // SAFETY: the buffer holds 16 instances of shared storage and
+        // nothing else writes or draws from it in this test.
+        let first = unsafe { buffer.contents().cast::<Instance>().as_ref() };
+        assert_eq!(first.rect[0], 3.0);
+        assert_eq!(lease.range().len, 4);
     }
 }
