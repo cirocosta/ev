@@ -7,6 +7,7 @@
 //! drift. `steps` counts the nodes the queries visit, so tests can state
 //! bounds.
 
+#[cfg(feature = "probe")]
 use std::cell::Cell;
 
 /// What a subtree knows.
@@ -37,6 +38,8 @@ fn combine(a: Node, b: Node) -> Node {
 pub(super) struct Tree {
     size: usize,
     nodes: Vec<Node>,
+    /// Nodes visited by queries: a complexity test reads it.
+    #[cfg(feature = "probe")]
     steps: Cell<u64>,
 }
 
@@ -45,6 +48,7 @@ impl Default for Tree {
         Self {
             size: 1,
             nodes: vec![EMPTY; 2],
+            #[cfg(feature = "probe")]
             steps: Cell::new(0),
         }
     }
@@ -68,17 +72,24 @@ impl Tree {
         self.nodes[1]
     }
 
+    #[cfg(feature = "probe")]
     pub fn steps(&self) -> u64 {
         self.steps.get()
     }
 
+    #[cfg(feature = "probe")]
     pub fn reset_steps(&self) {
         self.steps.set(0);
     }
 
+    #[cfg(feature = "probe")]
     fn step(&self) {
         self.steps.set(self.steps.get() + 1);
     }
+
+    #[cfg(not(feature = "probe"))]
+    #[expect(clippy::unused_self, reason = "the counted build keeps the call")]
+    fn step(&self) {}
 
     /// Replaces one leaf and recomputes its ancestors.
     pub fn set_leaf(&mut self, leaf: usize, node: Node) {

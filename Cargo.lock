@@ -2153,6 +2153,7 @@ dependencies = [
  "ev-gauge",
  "ev-host",
  "ev-raster",
+ "ev-ui",
  "image",
  "objc2",
  "objc2-metal",
