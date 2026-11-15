@@ -1,0 +1,9 @@
+v [turn] Turn 1  done  12:00:00  "Compare these two screenshots with the page."
+    [user p] Compare these two screenshots with the page.
+    [attachments]  Screenshot 1 image/png 20480B 640x480 blob:0123456789ab  Screenshot 2 image/jpeg 9100B 800x600 blob:fedcba987654
+  v [tool] Took screenshot   1.0s  1 lines
+      [out 1+1 preview] screenshot taken
+      [attachments]  page.png image/png 51200B 1280x720 blob:001122334455
+    [attachments]  Screenshot 3 image/png 7000B blob:aabbccddeeff
+    [ans p] The page matches the first screenshot.
+    [end] done  Worked for 5.0s  0 in / 0 out

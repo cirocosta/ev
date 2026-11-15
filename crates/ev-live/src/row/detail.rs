@@ -13,8 +13,8 @@ use ev_protocol::{DiffFacts, TEST_FAIL, TEST_SKIP, TestFacts};
 
 use super::Piece;
 use super::model::{
-    CaseStatus, DiffChunk, DiffKind, DiffLine, Fold, OutputChunk, OutputKind, RowBody, TestCaseRow,
-    TestFileRow, TestsHead,
+    AttachmentRef, AttachmentsRow, CaseStatus, DiffChunk, DiffKind, DiffLine, Fold, OutputChunk,
+    OutputKind, RowBody, TestCaseRow, TestFileRow, TestsHead,
 };
 use super::tools::{count_tests, plural};
 
@@ -32,6 +32,9 @@ const COMMAND: u64 = 2 << 32;
 const TRUNCATED: u64 = 3 << 32;
 const DIFF: u64 = 4 << 32;
 const TESTS: u64 = 5 << 32;
+const ATTACHMENTS: u64 = 8 << 40;
+/// Attachments to a row.
+const PER_ROW: usize = 40;
 
 fn text_piece(key: u64, depth: u8, body: RowBody) -> Piece {
     Piece {
@@ -154,6 +157,30 @@ pub fn output(kind: OutputKind, text: &str, depth: u8, out: &mut Vec<Piece>) -> 
         ));
     }
     lines
+}
+
+/// The attachments of a message or a result as rows of at most 40 each.
+pub fn attachments(list: &[ev_protocol::Attachment], depth: u8, out: &mut Vec<Piece>) {
+    for (n, chunk) in list.chunks(PER_ROW).enumerate() {
+        let items: Vec<AttachmentRef> = chunk
+            .iter()
+            .map(|a| AttachmentRef {
+                name: a.name.as_str().into(),
+                mime: a.mime.as_str().into(),
+                size: a.size,
+                width: a.width,
+                height: a.height,
+                blob: a.reference.as_str().into(),
+            })
+            .collect();
+        out.push(text_piece(
+            ATTACHMENTS + n as u64,
+            depth,
+            RowBody::Attachments(AttachmentsRow {
+                items: items.into(),
+            }),
+        ));
+    }
 }
 
 /// The lines of a diff, as rows of at most 40: hunk headers, then each
