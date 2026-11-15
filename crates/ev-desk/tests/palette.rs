@@ -280,3 +280,47 @@ fn an_open_palette_pays_for_the_sessions_that_changed_and_not_for_all_of_them() 
         );
     }
 }
+
+#[test]
+fn an_open_palette_draws_no_frame_for_worker_results_that_change_nothing() {
+    // summaries churn while the palette shows a query no session matches:
+    // the worker keeps answering, and no answer changes what is drawn
+    let params = ev_live::Params {
+        sessions: 2_000,
+        summary_changes_per_sec: 5_000.0,
+        ..calm()
+    };
+    // no tab: nothing streams but the directory
+    let mut rig = Rig::new(params, 0);
+    rig.settle("every session is listed", |desk| {
+        desk.sidebar().snapshot().total >= 2_000
+    });
+    rig.desk().set_sidebar_open(false);
+    open(&mut rig);
+    rig.type_text("toggle");
+    rig.settle("the palette ranked the query", |desk| {
+        desk.palette_mut().is_some_and(|p| {
+            p.settle();
+            !p.is_empty()
+        })
+    });
+    let shown = labels(&mut rig);
+    // the slot's own generation: with no frame, the sidebar's copy stays
+    let directory = rig.desk().hub().directory();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    // one frame takes the newest directory: the palette asks the worker
+    // again, and what the worker answers must not draw again by itself
+    rig.nudge();
+    let first = directory.generation();
+    let before = rig.frames();
+    rig.settle("generations came in", |_| {
+        directory.generation() >= first + 40
+    });
+    let drawn = rig.frames() - before;
+    let generations = directory.generation() - first;
+    assert_eq!(labels(&mut rig), shown, "the rows did not change");
+    assert_eq!(
+        drawn, 0,
+        "{drawn} frames in {generations} generations for answers that changed nothing"
+    );
+}

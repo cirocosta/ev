@@ -127,6 +127,17 @@ pub struct Item {
 }
 
 impl Item {
+    /// Whether `other` draws the same row: what a row and the details
+    /// show, and what Enter does.
+    fn draws_as(&self, other: &Item) -> bool {
+        self.kind == other.kind
+            && self.label == other.label
+            && self.detail == other.detail
+            && self.context == other.context
+            && self.worker == other.worker
+            && self.target == other.target
+    }
+
     /// An item whose match context is its detail.
     pub fn new(kind: &'static str, label: String, detail: String, target: Target) -> Self {
         #[cfg(feature = "probe")]
@@ -624,7 +635,7 @@ impl Palette {
         let Some((seen, rows)) = &catalog.seen else {
             catalog.building = true;
             self.ranker.build(snap.generation, snap.rows.clone());
-            self.adopt();
+            self.take();
             return;
         };
         let mut changes = std::mem::take(&mut catalog.changes);
@@ -634,7 +645,7 @@ impl Palette {
             catalog.building = true;
             catalog.changes = changes;
             self.ranker.build(snap.generation, snap.rows.clone());
-            self.adopt();
+            self.take();
             return;
         }
         // from the last region to the first, so the indices of the
@@ -725,7 +736,7 @@ impl Palette {
                 }
                 self.catalog.file_paths = paths.len();
                 self.ranker.files(paths);
-                self.adopt();
+                self.take();
             }
             Err(error) => self.files = Files::Failed(error),
         }
@@ -761,7 +772,7 @@ impl Palette {
             prev: Some(Arc::clone(&self.ranked)),
             keep,
         });
-        self.adopt();
+        self.take();
     }
 
     /// Whether a result waits for [`Palette::poll`].
@@ -773,7 +784,8 @@ impl Palette {
     /// over, files, and the newest list. Returns whether the rows or the
     /// selection changed.
     pub fn poll(&mut self) -> bool {
-        self.adopt()
+        let before = Shown::of(self);
+        self.take() && !before.same(self)
     }
 
     /// Blocks until the worker has nothing to do, and takes what it
@@ -782,7 +794,7 @@ impl Palette {
         let mut changed = false;
         loop {
             self.ranker.wait_idle();
-            let adopted = self.adopt();
+            let adopted = self.take();
             changed |= adopted;
             if !adopted && !self.ranker.ready() {
                 return changed;
@@ -790,7 +802,9 @@ impl Palette {
         }
     }
 
-    fn adopt(&mut self) -> bool {
+    /// Takes what the worker finished; returns whether it took anything,
+    /// which may draw the same rows as before.
+    fn take(&mut self) -> bool {
         let Some(taken) = self.ranker.take() else {
             return false;
         };
@@ -1010,3 +1024,53 @@ impl Palette {
 
 #[cfg(test)]
 mod tests;
+
+/// What the list draws, kept across [`Palette::poll`] to tell a result
+/// that changed the rows from one that did not: the worker answers each
+/// generation of the directory, and most answers draw the same rows.
+struct Shown {
+    ranked: Arc<Ranked>,
+    top: usize,
+    selected: Option<usize>,
+    disarmed: bool,
+}
+
+impl Shown {
+    fn of(palette: &Palette) -> Self {
+        Self {
+            ranked: Arc::clone(&palette.ranked),
+            top: palette.top,
+            selected: palette.selected,
+            disarmed: palette.disarmed,
+        }
+    }
+
+    /// Whether `palette` draws what this was taken from: the same rows in
+    /// view, selection and length.
+    fn same(&self, palette: &Palette) -> bool {
+        let (old, new) = (&*self.ranked, &*palette.ranked);
+        if Arc::ptr_eq(&self.ranked, &palette.ranked) {
+            return self.top == palette.top
+                && self.selected == palette.selected
+                && self.disarmed == palette.disarmed;
+        }
+        let len = new.order.len();
+        if self.top != palette.top
+            || self.selected != palette.selected
+            || self.disarmed != palette.disarmed
+            || old.order.len() != len
+        {
+            return false;
+        }
+        (palette.top..len.min(palette.top + SHOWN)).all(|row| {
+            match (
+                old.corpus.item(old.order[row]),
+                new.corpus.item(new.order[row]),
+            ) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.draws_as(b),
+                (None, None) => true,
+                _ => false,
+            }
+        })
+    }
+}
