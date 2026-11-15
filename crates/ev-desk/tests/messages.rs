@@ -304,3 +304,61 @@ fn an_answer_that_was_the_latest_stays_open_when_a_newer_one_arrives() {
         .expect("the former latest answer has a View less");
     assert!(!folded(&mut rig, cut.1), "it stays as the reader had it");
 }
+
+fn hover_row(rig: &mut Rig, id: u64) {
+    let rect = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface()
+        .row_rect(id)
+        .expect("a rect");
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (rect.x + 200.0, rect.y + rect.h / 2.0),
+    )));
+    rig.pump();
+}
+
+const MARKDOWN: &str = "# Title\n\nSome **bold**, *slanted*, `code` and a [link](https://example.com/x).\n\n- one\n- two\n  - nested\n\n> quoted\n\n```rust\nfn main() {}\n```\n\n| a | b |\n| --- | --- |\n| 1 | 2 |";
+
+#[test]
+fn hovering_a_message_shows_copy_and_a_dim_fork_and_copy_puts_its_source_on_the_clipboard() {
+    let mut rig = Rig::with_journal(&journal(&[("  the prompt  ", MARKDOWN)]));
+    // nothing hovered: no controls
+    assert!(rig.center_of("Copy message").is_none());
+    let user = text_rows(&mut rig, Role::User)[0].1;
+    hover_row(&mut rig, user);
+    assert!(rig.center_of("Fork").is_some(), "the fork control is there");
+    let copy = rig.center_of("Copy message").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    // the prompt, without surrounding space
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some("the prompt"));
+    // the fork control does nothing: forks do not exist yet
+    let fork = rig.center_of("Fork").expect("fork");
+    rig.script.host_mut().clipboard = None;
+    rig.click(fork.x, fork.y);
+    assert_eq!(rig.script.host().clipboard, None);
+    // an answer copies as the Markdown source its blocks make
+    let answers = text_rows(&mut rig, Role::Answer);
+    hover_row(&mut rig, answers[0].1);
+    let copy = rig.center_of("Copy answer").expect("the copy control");
+    rig.click(copy.x, copy.y);
+    assert_eq!(rig.script.host().clipboard.as_deref(), Some(MARKDOWN));
+}
+
+#[test]
+fn the_controls_go_when_the_pointer_leaves_the_message() {
+    let mut rig = Rig::with_journal(&journal(&[("prompt", "answer")]));
+    let user = text_rows(&mut rig, Role::User)[0].1;
+    hover_row(&mut rig, user);
+    assert!(rig.center_of("Copy message").is_some());
+    // over the sidebar: not over the feed, not on the controls
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (20.0, 300.0),
+    )));
+    rig.pump();
+    assert!(rig.center_of("Copy message").is_none());
+}

@@ -4,7 +4,10 @@
 //! event was recorded in, so a row paints the same anywhere), the state
 //! when the turn did not finish normally, and a rule. Folded, the rule
 //! gives way to the first line of the prompt. A click anywhere on the
-//! header toggles the fold. The end is a quiet line: "Worked for 2m 5s",
+//! header toggles the fold, except on "Prompt" at its right, which opens
+//! the instructions and the prompt the model received. The snapshot holds
+//! the first line of the prompt and no instructions, so the control is
+//! drawn dim and does nothing until the model carries them. The end is a quiet line: "Worked for 2m 5s",
 //! the tokens and the cost, the error of a failed turn in the failure
 //! color, and for a connection without an API key a button to its
 //! settings.
@@ -48,7 +51,12 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
     if let Some((text, color)) = state {
         at += c.label(text, tint(st.small, color), at, top) + 10.0;
     }
-    let right = c.right();
+    // "Prompt": a pill at the right, dim because it has nothing to open
+    let pill = c.width("Prompt", st.small) + 16.0;
+    let right = c.right() - pill - 10.0;
+    let pill_at = Rect::new(c.right() - pill, top - 3.0, pill, 24.0);
+    c.framed(pill_at, slot::BACKGROUND, slot::BORDER, 6.0);
+    c.label("Prompt", st.faint, pill_at.x + 8.0, top);
     if c.row.open() {
         c.rule(at, top + 9.0, right - at);
     } else {
@@ -56,7 +64,8 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
         let prompt = c.fit(&head.prompt, st.faint, room);
         c.label(&prompt, st.faint, at, top);
     }
-    let rect = Rect::new(0.0, 0.0, c.cx.width, ESTIMATE_TURN);
+    // a click folds, except on the control
+    let rect = Rect::new(0.0, 0.0, pill_at.x - 4.0, ESTIMATE_TURN);
     c.hit(rect, Hit::Fold);
     ESTIMATE_TURN
 }

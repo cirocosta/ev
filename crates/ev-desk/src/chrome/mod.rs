@@ -5,6 +5,7 @@
 
 pub mod composer;
 pub mod header;
+pub mod message;
 pub mod statusbar;
 pub mod titlebar;
 
