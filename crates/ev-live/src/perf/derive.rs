@@ -243,6 +243,40 @@ pub(super) fn derive_tool_result(run: &mut Run) {
     }
 }
 
+/// The rows of a diff of 2,000 changed lines (1,000 removed lines paired
+/// with 1,000 added ones, every pair a few words apart) between 3 lines
+/// of context, as one result's rows with their changed words.
+pub(super) fn derive_diff(run: &mut Run) {
+    use ev_protocol::{DiffFacts, Hunk};
+    let mut lines = vec![" func reconcile(ctx context.Context) error {".to_owned()];
+    for n in 0..1000 {
+        lines.push(format!("-\tcount := lookup(ctx, accounts[{n}], period)"));
+    }
+    for n in 0..1000 {
+        lines.push(format!(
+            "+\tcount := upsert(ctx, accounts[{n}], period, amount)"
+        ));
+    }
+    lines.push(" }".to_owned());
+    let facts = DiffFacts {
+        hunks: vec![Hunk {
+            old_start: 1,
+            old_lines: 1002,
+            new_start: 1,
+            new_lines: 1002,
+            section: "func reconcile".into(),
+            lines,
+        }],
+        ..DiffFacts::default()
+    };
+    for _ in 0..40 {
+        let (rows, marks) = run.sample(|| crate::row::internals::diff_rows(black_box(&facts)));
+        // 2,002 lines and a header in chunks of 40; a pair marks both lines
+        assert_eq!(rows, 51);
+        assert_eq!(marks, 2000);
+    }
+}
+
 /// A call joins an activity group of 50 calls (it grows to 250 over the
 /// samples).
 pub(super) fn derive_group_append(run: &mut Run) {

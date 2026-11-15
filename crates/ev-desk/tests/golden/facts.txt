@@ -7,7 +7,7 @@ v [turn] Turn 1  done  21:41:58  "Create hello.txt with two lines (hello, world)
     > [tool] Created ./hello.txt  0.0s  +2 -0  1 lines
     > [tool] Read ./hello.txt  0.0s  2 lines
     v [tool] Edited ./hello.txt  0.0s  +1 -1
-        [diff] 4 lines +2 -2  0/0-hello  0/0-world  0/0+hello  0/0+there
+        [diff] 3 lines +1 -1  0/0 hello  0/0-world  0/0+there
     > [tool] Read ./hello.txt  0.0s  2 lines
     > [tool] Searched hello in .  0.0s  1 lines
     > [tool] Ran wc -l hello.txt  0.0s  1 lines  [Completed]

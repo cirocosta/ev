@@ -487,6 +487,16 @@ pub struct DiffLine {
     pub range: Range<u32>,
 }
 
+/// The words that changed in one line of a diff: a byte range of the
+/// line's text, which a painter shows on a stronger tint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffMark {
+    /// Index of the line in the chunk's `lines`.
+    pub line: u32,
+    /// Bytes of the line's text.
+    pub range: Range<u32>,
+}
+
 /// Up to 40 lines of a file change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffChunk {
@@ -503,9 +513,22 @@ pub struct DiffChunk {
     /// 11 lines (one more than the preview, which the control would
     /// take a row to hide) and for later chunks.
     pub hidden: u32,
+    /// The changed words of the removed and added lines that pair up,
+    /// sorted by line; at most one range per line. Shared, so a row
+    /// clone costs nothing.
+    pub marks: Arc<[DiffMark]>,
 }
 
 impl DiffChunk {
+    /// The changed words of line `index`, if it has any.
+    pub fn mark_of(&self, index: usize) -> Option<&Range<u32>> {
+        let at = self
+            .marks
+            .binary_search_by_key(&index, |m| m.line as usize)
+            .ok()?;
+        Some(&self.marks[at].range)
+    }
+
     pub fn line_text(&self, line: &DiffLine) -> &str {
         self.text
             .get(line.range.start as usize..line.range.end as usize)
