@@ -14,6 +14,6 @@ pub mod paint;
 pub mod search;
 pub mod view;
 
-pub use model::{FeedList, FeedRow, FoldAt, Folds};
+pub use model::{Before, FeedList, FeedRow, FoldAt, Folds};
 pub use paint::FeedPrepare;
 pub use view::{FeedTab, Restore, short};

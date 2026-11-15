@@ -26,12 +26,12 @@ use ev_live::row::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
 use super::message::lines_end;
-use super::{Canvas, LABEL, Placed, lined, lines_guess, tint};
+use super::{ACTIVITY_BOTTOM, Canvas, LABEL, Placed, lined, lines_guess, tint};
 use super::{table, visual};
 use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
-use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
+use crate::feed::model::{Before, FeedRow};
 use crate::feed::search::Found;
 use crate::text::run;
 use crate::theme::{BUBBLE_LINE, CODE_LINE, Styles, slots};
@@ -426,7 +426,43 @@ pub fn estimate(
     } else {
         0.0
     };
-    h + tail + ends + control
+    h + tail + ends + control + lead(row, b)
+}
+
+/// What the row adds to its top so the gap above it is the old viewer's:
+/// `row_spacing` makes 16 after a prompt, 24 after an activity, and the
+/// Markdown column 10 between blocks and 6 between list items. The rows
+/// above keep their own margins (a bubble 5, a block 5, an item 3.5, a
+/// closed call 19), and this row keeps 5 or 3.5, so the rest is here.
+fn lead(row: &FeedRow, b: &TextBlock) -> f32 {
+    // the rest keep what they had: 16 after a prompt, as for a block
+    let after_prompt = if row.before() == Before::User {
+        6.0
+    } else {
+        0.0
+    };
+    if b.role != Role::Answer {
+        return after_prompt;
+    }
+    let (own, item) = match b.kind {
+        BlockKind::ListItem { .. } => (ITEM_GAP, true),
+        BlockKind::Paragraph
+        | BlockKind::Heading(_)
+        | BlockKind::Quote { .. }
+        | BlockKind::Rule => (GAP, false),
+        // a later chunk of a code block continues its box
+        BlockKind::Code { first_line, .. } if first_line <= 1 => (GAP, false),
+        _ => return after_prompt,
+    };
+    let (gap, kept) = match row.before() {
+        Before::Other => return 0.0,
+        Before::User => (16.0, BUBBLE_BOTTOM),
+        Before::Block => (10.0, GAP),
+        Before::Item => (if item { 6.0 } else { 10.0 }, ITEM_GAP),
+        Before::Activity => (24.0, 0.0),
+        Before::Closed => (24.0, ACTIVITY_BOTTOM),
+    };
+    gap - kept - own
 }
 
 /// The bytes of the block that a closed cut row shows: a prompt's first
@@ -487,14 +523,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     } else {
         (0.0, 0.0)
     };
-    // the old viewer's gap after a prompt is 16; a bubble keeps 5 of it
-    // for the tool call that usually follows, so the rest is added here
-    let lead = if !bubble && c.row.prev_user() {
-        6.0
-    } else {
-        0.0
-    };
-    let y = top_edge + top_pad + lead;
+    let y = top_edge + top_pad + if bubble { 0.0 } else { lead(c.row, b) };
     let mut body = Body {
         x,
         w,

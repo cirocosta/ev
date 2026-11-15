@@ -1817,3 +1817,87 @@ fn a_prompt_sets_its_backtick_spans_as_code_and_drops_the_backticks() {
         "a rounded fill under the code"
     );
 }
+
+#[test]
+fn the_gap_above_an_answer_block_follows_the_kind_of_the_row_before() {
+    use ev_desk::feed::Before;
+    let bench = Bench::new();
+    let list = markdown("A paragraph.\n\n- one\n- two\n", Role::Answer);
+    let paragraph = list.get(0).expect("paragraph");
+    let item = list.get(1).expect("item");
+    // heights fall on device pixels: a half point at the scale of 2
+    let height = |row: &FeedRow, before: Before| {
+        bench
+            .paint(&row.clone().with_before(before), 780.0, 2.0)
+            .height
+    };
+    // the old `row_spacing`: 24 after an activity, 16 after a prompt, and
+    // the Markdown column's 10 between blocks and 6 between items; a row
+    // keeps 5 (an item 3.5) above, the rows before keep their own part
+    let gap = |row: &FeedRow, before: Before, kept: f32| {
+        let own = if matches!(block_of(row).kind, BlockKind::ListItem { .. }) {
+            3.5
+        } else {
+            5.0
+        };
+        height(row, before) - height(row, Before::Other) + own + kept
+    };
+    assert!((gap(&paragraph, Before::Activity, 0.0) - 24.0).abs() < 0.01);
+    assert!((gap(&paragraph, Before::Closed, 19.0) - 24.0).abs() < 0.01);
+    assert!((gap(&paragraph, Before::User, 5.0) - 16.0).abs() < 0.01);
+    assert!((gap(&paragraph, Before::Block, 5.0) - 10.0).abs() < 0.01);
+    assert!(
+        (gap(&paragraph, Before::Item, 3.5) - 10.0).abs() < 0.01,
+        "{}",
+        gap(&paragraph, Before::Item, 3.5)
+    );
+    assert!((gap(&item, Before::Block, 5.0) - 10.0).abs() < 0.01);
+    assert!((gap(&item, Before::Item, 3.5) - 6.0).abs() < 0.01);
+    // the list's own rows know their neighbors: item after item
+    assert_eq!(item.before(), Before::Block);
+    assert_eq!(list.get(2).expect("item").before(), Before::Item);
+}
+
+#[test]
+fn the_row_above_is_the_call_when_its_result_is_folded_away() {
+    use ev_desk::feed::Before;
+    // an answer after a call whose result nests under it: the surface
+    // hides the result while the call is closed, so the call is above
+    let mut checked = 0;
+    for (name, list) in fixtures() {
+        for i in 1..list.len() {
+            let (Some(prev), Some(row)) = (list.rows().get(i - 1), list.rows().get(i)) else {
+                continue;
+            };
+            let after_result = prev.depth > row.depth
+                && matches!(&*prev.body, RowBody::Output(_))
+                && matches!(&*row.body, RowBody::Text(t) if t.role == Role::Answer);
+            if !after_result {
+                continue;
+            }
+            let closed = list.get(i).expect("row").before() == Before::Closed;
+            // open every fold above: the result shows, and is the row above
+            let mut folds = (**list.folds()).clone();
+            for k in 0..i {
+                let r = list.rows().get(k).expect("row");
+                let default = ev_desk::feed::model::default_fold(
+                    r,
+                    ev_desk::feed::model::Next::Other,
+                    false,
+                    None,
+                );
+                folds = folds.with(r.id.0, default, true).unwrap_or(folds);
+            }
+            let opened = list.with_folds(folds);
+            if closed {
+                assert_eq!(
+                    opened.get(i).expect("row").before(),
+                    Before::Activity,
+                    "{name}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "a fixture with an answer after a closed call");
+}
