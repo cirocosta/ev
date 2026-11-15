@@ -26,7 +26,7 @@ use ev_host::Cursor;
 use ev_ui::{Align, Anchor as Float, Edges, Id, PaintCx, Role, Sizing, Style, Ui};
 
 use crate::app::Desk;
-use crate::chrome::composer::{Outcome, View, show};
+use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
@@ -272,15 +272,25 @@ impl Desk {
             return;
         }
         let snap = std::sync::Arc::clone(tab.data.snapshot());
+        let call = snap
+            .approval
+            .as_ref()
+            .and_then(|_| tab.data.approval_call());
         tab.data
             .composer
             .set_controller(&snap.controller.client, snap.controller.ours);
         let view = View {
-            approval: snap.approval.as_ref().map(|a| a.tool.as_str()),
+            approval: snap.approval.as_ref().map(|a| composer::ApprovalView {
+                id: a.id.as_str(),
+                tool: a.tool.as_str(),
+                effect: a.effect.as_str(),
+                call: call.as_deref(),
+            }),
             question: snap.question.as_deref(),
             running: snap.running,
             closed: snap.closed,
             pending: requests.pending(&tab.key),
+            mono: self.styles.mono,
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;

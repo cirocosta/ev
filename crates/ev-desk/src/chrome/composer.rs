@@ -196,6 +196,9 @@ pub struct Composer {
     confirm: Option<Send>,
     /// Pending inputs whose removal waits for the server.
     discarding: HashSet<String>,
+    /// The reader asked to see all of the call the approval is about,
+    /// for the approval with this id.
+    approval_full: Option<String>,
     /// Focus the field in the next frame.
     focus: bool,
     /// The revision of the field the records last saw.
@@ -213,10 +216,23 @@ pub enum Action {
     Deny,
 }
 
+/// The approval that waits.
+pub struct ApprovalView<'a> {
+    /// Its id.
+    pub id: &'a str,
+    /// The tool that asks.
+    pub tool: &'a str,
+    /// What the server says it would do: for a shell call `run COMMAND in
+    /// DIRECTORY`, for an edit `edit PATH`.
+    pub effect: &'a str,
+    /// The call's command or path, for what the effect does not say.
+    pub call: Option<&'a crate::feed::paint::call::Call>,
+}
+
 /// What the composer shows besides its field.
 pub struct View<'a> {
     /// The tool call that waits for a decision.
-    pub approval: Option<&'a str>,
+    pub approval: Option<ApprovalView<'a>>,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
     /// A turn runs.
@@ -225,6 +241,8 @@ pub struct View<'a> {
     pub closed: bool,
     /// Commands sent for the session and not finished.
     pub pending: u32,
+    /// The monospace style of a command.
+    pub mono: TextStyle,
 }
 
 impl Composer {
@@ -516,6 +534,9 @@ pub struct Outcome {
     pub back: bool,
     /// Escape was pressed in the field.
     pub escape: bool,
+    /// The composer changed what it shows (the call of an approval opened):
+    /// the window draws it again.
+    pub refresh: bool,
 }
 
 /// Declares the composer and returns what the reader did.
@@ -538,6 +559,12 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
     let on_accent = TextStyle {
         paint: Paint::indexed(slots::ON_ACCENT),
         ..body
+    };
+    let (code_bg, border) = (Paint::indexed(slots::CODE_BG), t.border);
+    let mono = view.mono;
+    let link_style = TextStyle {
+        paint: Paint::indexed(slots::LINK),
+        ..caption
     };
     let outer = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
@@ -564,30 +591,73 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
             if let Some(question) = view.question {
                 question_panel(ui, composer, question, &mut out);
             }
-            if let Some(tool) = view.approval {
-                let row = Style::row().gap(10.0).align(Align::Start, Align::Center);
-                ui.container(Id::new("approval"), &row, |ui| {
-                    ui.label(Id::new("what"), tool, &caption, false);
-                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                    let deny = ui.button(Id::new("deny"), "Deny");
-                    let approve_style = Style::row()
-                        .padding(Edges::xy(12.0, 6.0))
-                        .fill(accent_fill)
-                        .radius(radius)
-                        .align(Align::Center, Align::Center);
-                    let approve = ui.clickable(
-                        Id::new("approve"),
-                        Role::Button,
-                        "Approve",
-                        &approve_style,
-                        |ui, _| ui.label(Id::new("l"), "Approve", &on_accent, false),
-                    );
-                    if deny.clicked() {
-                        out.action = Some(Action::Deny);
+            if let Some(approval) = &view.approval {
+                let strip = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .gap(6.0);
+                ui.container(Id::new("approval"), &strip, |ui| {
+                    ui.label(Id::new("what"), approval.tool, &caption, false);
+                    // what the reader is asked to allow, in the monospace
+                    // font: a few lines, the rest one click away. The strip
+                    // grows upward; the buttons stay at its foot.
+                    let full = composer.approval_full.as_deref() == Some(approval.id);
+                    let (effect, call, hidden) =
+                        crate::feed::paint::call::detail(approval.effect, approval.call, full);
+                    for (n, text) in std::iter::once(effect).chain(call).enumerate() {
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let boxed = Style::column()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .padding(Edges::xy(10.0, 8.0))
+                            .radius(6.0)
+                            .fill(code_bg)
+                            .border(1.0, border);
+                        ui.container(Id::new("call").with(n as u64), &boxed, |ui| {
+                            ui.label(Id::new("text"), &text, &mono, true);
+                        });
                     }
-                    if approve.clicked() {
-                        out.action = Some(Action::Approve);
+                    if hidden > 0 || full {
+                        let words = if full {
+                            "Show less".to_owned()
+                        } else {
+                            format!("Show all ({hidden} more lines)")
+                        };
+                        let link = ui.clickable(
+                            Id::new("call-more"),
+                            Role::Button,
+                            &words,
+                            &Style::row(),
+                            |ui, _| ui.label(Id::new("l"), &words, &link_style, false),
+                        );
+                        if link.clicked() {
+                            composer.approval_full = (!full).then(|| approval.id.to_owned());
+                            out.refresh = true;
+                        }
                     }
+                    let row = Style::row().gap(10.0).align(Align::Start, Align::Center);
+                    ui.container(Id::new("buttons"), &row, |ui| {
+                        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                        let deny = ui.button(Id::new("deny"), "Deny");
+                        let approve_style = Style::row()
+                            .padding(Edges::xy(12.0, 6.0))
+                            .fill(accent_fill)
+                            .radius(radius)
+                            .align(Align::Center, Align::Center);
+                        let approve = ui.clickable(
+                            Id::new("approve"),
+                            Role::Button,
+                            "Approve",
+                            &approve_style,
+                            |ui, _| ui.label(Id::new("l"), "Approve", &on_accent, false),
+                        );
+                        if deny.clicked() {
+                            out.action = Some(Action::Deny);
+                        }
+                        if approve.clicked() {
+                            out.action = Some(Action::Approve);
+                        }
+                    });
                 });
             }
             let row = Style::row()
