@@ -1,0 +1,262 @@
+//! What a session's details panel shows besides its rows: provider and
+//! permissions, when it started, the goal, the label, the memory it met,
+//! the skills it was offered, and the inputs of its state line.
+//!
+//! Contract: [`SessionSnap::facts`](crate::SessionSnap) is one
+//! `Arc<SessionFacts>` that consecutive snapshots share while no
+//! persisted event was folded between them. When one was, the facts are
+//! built again from the transcript's state, and each part that is large
+//! (the goal, the label, the memory, the skills) reuses the previous
+//! snapshot's `Arc` while equal, so a publish clones only what changed.
+//! Every fact comes from persisted events, so streamed text, the
+//! activity line and the controller never rebuild them.
+
+use std::sync::Arc;
+
+use ev_protocol::{
+    CompanionUsage, Entry, Goal, Item, Label, MemoryUse, PlanningState, Skill, Time, Transcript,
+};
+
+use crate::row::hints;
+
+/// How a session's last turn ended, for its state line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedTurn {
+    pub time: Time,
+    /// `done`, `failed` or `interrupted`.
+    pub status: Arc<str>,
+    pub error: Arc<str>,
+}
+
+/// The skills a session was offered and the directory its project skills
+/// sit under.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillCatalog {
+    pub root: Arc<str>,
+    pub skills: Arc<[Skill]>,
+}
+
+/// The slow facts of a session, immutable and shared.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // independent facts a panel reads
+pub struct SessionFacts {
+    /// The provider as the session records it; empty is codex, ev's own
+    /// loop. The model and effort are on the snapshot.
+    pub provider: Arc<str>,
+    pub permissions: Arc<str>,
+    /// When the session started; `None` for a log that does not say.
+    pub created: Option<Time>,
+    /// The workspace inside the pod that runs the session's tools, for a
+    /// session that has one.
+    pub pod_workspace: Option<Arc<str>>,
+    /// A turn is open or a delegation still runs: Stop does something.
+    pub can_stop: bool,
+    /// A person set the title (so it can be reset to automatic), and the
+    /// text they set.
+    pub title_edited: bool,
+    pub meta_title: Option<Arc<str>>,
+    pub description_edited: bool,
+    pub meta_description: Option<Arc<str>>,
+    /// The goal, once one was set (a cleared goal stays, with its status).
+    pub goal: Option<Arc<Goal>>,
+    /// What the label routine last wrote and the server accepted.
+    pub label: Option<Arc<Label>>,
+    /// The newest recorded source event: the label is out of date when it
+    /// is past `label.through`.
+    pub source_seq: u64,
+    /// What the label routine's calls used; `None` before it made one.
+    pub companion_usage: Option<Arc<CompanionUsage>>,
+    /// The facts the session met, in the order it met them.
+    pub memory: Arc<[MemoryUse]>,
+    /// How many instruction files were loaded.
+    pub instruction_sources: u32,
+    pub skills: Arc<SkillCatalog>,
+    pub planning: Option<Arc<PlanningState>>,
+    /// What the state line shows of a waiting approval or question: the
+    /// call in one line, the tool's name, or the first question.
+    pub waiting: Arc<str>,
+    /// When the open turn started.
+    pub started: Option<Time>,
+    /// How the last turn ended.
+    pub ended: Option<Arc<EndedTurn>>,
+}
+
+impl SessionFacts {
+    /// The facts of `transcript`, sharing with `prev` every part that did
+    /// not change.
+    pub(crate) fn of(transcript: &Transcript, prev: Option<&Self>) -> Self {
+        let state = &transcript.state;
+        let session = &state.session;
+        let settings = &session.settings;
+        let last = transcript.turns().next_back();
+        let (root, skills) = transcript.skills();
+        let (_, sources) = transcript.instructions();
+        Self {
+            provider: str_of(&settings.provider, prev.map(|p| &p.provider)),
+            permissions: str_of(&settings.permissions, prev.map(|p| &p.permissions)),
+            created: session.created,
+            pod_workspace: session.pod.as_ref().map(|pod| {
+                str_of(
+                    pod.workspace(&session.cwd),
+                    prev.and_then(|p| p.pod_workspace.as_ref()),
+                )
+            }),
+            can_stop: state.can_stop(),
+            title_edited: state.meta.title.is_some(),
+            meta_title: state
+                .meta
+                .title
+                .as_ref()
+                .map(|e| str_of(&e.text, prev.and_then(|p| p.meta_title.as_ref()))),
+            description_edited: state.meta.description.is_some(),
+            meta_description: state
+                .meta
+                .description
+                .as_ref()
+                .map(|e| str_of(&e.text, prev.and_then(|p| p.meta_description.as_ref()))),
+            goal: shared(state.goal.as_ref(), prev.and_then(|p| p.goal.as_ref())),
+            label: shared(state.label.as_ref(), prev.and_then(|p| p.label.as_ref())),
+            source_seq: state.source_seq(),
+            companion_usage: shared(
+                Some(&state.companion_usage).filter(|usage| usage.calls > 0),
+                prev.and_then(|p| p.companion_usage.as_ref()),
+            ),
+            memory: shared_slice(&transcript.memory, prev.map(|p| &p.memory)),
+            instruction_sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
+            skills: shared_skills(root, skills, prev.map(|p| &p.skills)),
+            planning: shared(
+                state.planning.as_ref(),
+                prev.and_then(|p| p.planning.as_ref()),
+            ),
+            waiting: str_of(&waiting(transcript), prev.map(|p| &p.waiting)),
+            started: last
+                .filter(|turn| turn.end.is_none())
+                .map(|turn| turn.start),
+            ended: last.and_then(|turn| {
+                let (time, end) = turn.end.as_ref()?;
+                let now = EndedTurn {
+                    time: *time,
+                    status: end.status.as_str().into(),
+                    error: end.error.as_str().into(),
+                };
+                Some(match prev.and_then(|p| p.ended.as_ref()) {
+                    Some(old) if **old == now => Arc::clone(old),
+                    _ => Arc::new(now),
+                })
+            }),
+        }
+    }
+}
+
+/// The line a waiting approval or question gives the state line: the
+/// approved call as its row says it (else the tool's name), or the first
+/// question. Empty when nothing waits.
+fn waiting(transcript: &Transcript) -> String {
+    let state = &transcript.state;
+    if let Some(approval) = &state.approval {
+        let call = transcript
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .and_then(|turn| {
+                turn.items.iter().find_map(|item| match item {
+                    Item::Tool(tool)
+                        if tool.call.id == approval.call_id && tool.call.name == approval.tool =>
+                    {
+                        Some(hints::hint(tool, &state.session.cwd))
+                    }
+                    _ => None,
+                })
+            })
+            .filter(|hint| !hint.is_empty());
+        return call.unwrap_or_else(|| approval.tool.clone());
+    }
+    state
+        .question
+        .as_ref()
+        .and_then(|question| question.questions.first())
+        .map(|query| query.question.clone())
+        .unwrap_or_default()
+}
+
+fn str_of(now: &str, prev: Option<&Arc<str>>) -> Arc<str> {
+    match prev {
+        Some(prev) if **prev == *now => Arc::clone(prev),
+        _ => now.into(),
+    }
+}
+
+fn shared<T: PartialEq + Clone>(now: Option<&T>, prev: Option<&Arc<T>>) -> Option<Arc<T>> {
+    let now = now?;
+    match prev {
+        Some(prev) if **prev == *now => Some(Arc::clone(prev)),
+        _ => Some(Arc::new(now.clone())),
+    }
+}
+
+fn shared_slice<T: PartialEq + Clone>(now: &[T], prev: Option<&Arc<[T]>>) -> Arc<[T]> {
+    match prev {
+        Some(prev) if **prev == *now => Arc::clone(prev),
+        _ => now.into(),
+    }
+}
+
+fn shared_skills(root: &str, now: &[Skill], prev: Option<&Arc<SkillCatalog>>) -> Arc<SkillCatalog> {
+    match prev {
+        Some(prev) if *prev.root == *root && *prev.skills == *now => Arc::clone(prev),
+        _ => Arc::new(SkillCatalog {
+            root: root.into(),
+            skills: now.into(),
+        }),
+    }
+}
+
+/// Text a person may have set or the label routine wrote, and which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Described<'a> {
+    pub text: &'a str,
+    /// A person set it: it can be reset to automatic.
+    pub edited: bool,
+}
+
+impl crate::SessionSnap {
+    /// The title to show: the one a person set, else the label's, the
+    /// first line of the first input, or the first 12 characters of the
+    /// id.
+    pub fn display_title(&self) -> &str {
+        let facts = &*self.facts;
+        let person = facts.meta_title.as_deref();
+        let label = facts.label.as_ref().map(|l| l.title.as_str());
+        let first = self.title.lines().next().unwrap_or_default();
+        [person, label, Some(first)]
+            .into_iter()
+            .flatten()
+            .find(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| {
+                let end = self
+                    .id
+                    .char_indices()
+                    .nth(12)
+                    .map_or(self.id.len(), |(at, _)| at);
+                &self.id[..end]
+            })
+    }
+
+    /// The description to show: the one a person set, else the label's,
+    /// when it has text.
+    pub fn description(&self) -> Option<Described<'_>> {
+        let facts = &*self.facts;
+        if let Some(text) = facts.meta_description.as_deref() {
+            return Some(Described { text, edited: true });
+        }
+        let label = facts.label.as_ref()?.description.trim();
+        (!label.is_empty()).then_some(Described {
+            text: label,
+            edited: false,
+        })
+    }
+}
