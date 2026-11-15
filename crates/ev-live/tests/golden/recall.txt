@@ -1,7 +1,7 @@
 v [turn] Turn 1  done  05:09:48  "Run the tests."
     [memory] Recalled 1 memory  project: Tests require UTC: run `TZ=UTC make test`. scripts/check.sh checks `date +%Z` and fails in other time zones; no file edits are needed.
     [user p] Run the tests.
-  > [group] 2 commands  2.1s
+  v [group] 2 commands  2.1s
     > [tool] Ran pwd; ls -a; cat Makefile +1 more  0.0s  13 lines
         [out 1+13 preview] /tmp/ev-me-proj ...
     > [tool] Ran TZ=UTC make test  0.0s  1 lines

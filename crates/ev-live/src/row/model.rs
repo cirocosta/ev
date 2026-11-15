@@ -52,7 +52,9 @@ impl Row {
 pub enum RowBody {
     /// The workspace line before the first turn.
     Setup(SetupLine),
-    /// "Turn N", at depth 0; its items nest under it.
+    /// "Turn N", at depth 0; its items nest under it. Its default fold is
+    /// always open, whatever its state: a viewer opens each turn the first
+    /// time it sees its id, and keeps what the reader chose after that.
     Turn(TurnHead),
     /// One block of a user message, an answer, or thinking.
     Text(TextBlock),
@@ -380,6 +382,14 @@ pub struct GroupHead {
     pub elapsed_ms: Option<u64>,
     pub started: Option<Time>,
     pub running: bool,
+    /// The default fold of this group while the viewer-wide Compact
+    /// setting is on: always closed, also while the group runs or its
+    /// turn streams. The application picks between this and `compact_off`
+    /// by its setting; the model holds no UI setting.
+    pub compact_on: Fold,
+    /// The default fold while Compact is off, which is also the row's own
+    /// `fold`: always open.
+    pub compact_off: Fold,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

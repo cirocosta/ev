@@ -323,13 +323,6 @@ impl Deriver<'_> {
             if active && !forms {
                 self.refresh_head(entry, st, turn, group as usize);
             }
-            // the run before this item has moved on.
-            if let Some(p) = Self::previous_visible(st, i) {
-                let before = st.items[p].group;
-                if before != NONE && before != group {
-                    self.refresh_head(entry, st, turn, before as usize);
-                }
-            }
         }
         if !st.prompted && turn.prompt().is_some() {
             st.prompted = true;
@@ -497,13 +490,10 @@ impl Deriver<'_> {
         false
     }
 
-    /// Rebuilds what an entry-level touch names: a turn's head and end
-    /// row, or the whole of a setup or a note.
+    /// The turn just ended: its plan folds. A group's fold does not
+    /// depend on the turn.
     pub(super) fn turn_ended(&mut self, entry: usize, turn: &Turn) {
         let mut st = std::mem::take(&mut self.index.entries[entry].turn);
-        if let Some(g) = st.groups.len().checked_sub(1) {
-            self.refresh_head(entry, &mut st, turn, g);
-        }
         let plan = st.plan;
         if plan != NONE && (plan as usize) < st.items.len() {
             self.rebuild_item_in(entry, &mut st, turn, plan as usize);

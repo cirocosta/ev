@@ -466,3 +466,39 @@ fn a_reset_starts_the_rows_over_once_the_replay_shows() {
     assert_eq!(shape(&replayed.rows), "TUXooAXooAAE");
     assert_eq!((replayed.seq, replayed.events), (10, 10));
 }
+
+/// "When you open a session, the viewer opens every turn once. Later it
+/// opens only each new turn as it starts." The model carries the default
+/// the application applies the first time it sees a turn's id: every turn
+/// row is open, and an older turn's row does not change when a turn
+/// starts.
+#[test]
+fn every_turn_row_opens_once_and_a_new_turn_opens_as_it_starts() {
+    let events = load("multiturn");
+    let snap = fold_at_once(&events);
+    let turns = snap
+        .rows
+        .iter()
+        .filter(|r| matches!(&*r.body, RowBody::Turn(_)))
+        .count();
+    assert_eq!(turns, 3);
+
+    // the same turns as they arrive: each shows up open, and the earlier
+    // ones keep their id and their default.
+    let mut folder = Folder::new(Arc::from("s"));
+    let mut seen: Vec<(ev_live::RowId, ev_live::Fold)> = Vec::new();
+    for event in &events {
+        folder.apply(signals(std::slice::from_ref(event)));
+        let now = folder.snapshot(Duration::ZERO);
+        let heads: Vec<(ev_live::RowId, ev_live::Fold)> = now
+            .rows
+            .iter()
+            .filter(|r| matches!(&*r.body, RowBody::Turn(_)))
+            .map(|r| (r.id, r.fold))
+            .collect();
+        assert!(heads.iter().all(|(_, fold)| *fold == ev_live::Fold::Open));
+        assert_eq!(heads.get(..seen.len()), Some(&seen[..]), "ids are stable");
+        seen = heads;
+    }
+    assert_eq!(seen.len(), turns);
+}

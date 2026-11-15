@@ -3,7 +3,7 @@ v [turn] Turn 1  done  05:09:26  "make test fails here. Figure out how to run th
   > [tool] Ran pwd; ls -a; cat Makefile  0.0s  9 lines
       [out 1+9 preview] /tmp/ev-me-proj ...
   > [plan] Find passing test invocation 3/3  [x] Inspect test setup and reproduce failure  [x] Determine environment or invocation needed and rerun tests  [x] Report verified command without changing files
-  > [group] 3 tool calls  2 commands · 1 memory action  1 call failed  6.6s
+  v [group] 3 tool calls  2 commands · 1 memory action  1 call failed  6.6s
     > [tool] Ran cat README.md; ls -la scripts; cat scripts/check.sh +1 more  0.0s  11 lines  (failed: exit 2)
         [out 1+11 preview] # demo ...
     > [tool] Ran TZ=UTC make test; git status --short; git diff --exit-code  0.0s  1 lines

@@ -625,12 +625,39 @@ fn groups_form_grow_and_end() {
     assert!(rows(&done)[4].same(rows(&three)[4]));
     assert_eq!(group(&three, 2).label.as_ref(), "3 commands");
 
-    // an answer ends the run, and the group closes.
+    // streaming text does not touch the group: the product has no rule
+    // that holds a group open for it, and Compact folds groups of a
+    // running turn too.
+    feed.folder.apply(vec![event(
+        0,
+        "text",
+        json!({"turn": "t1", "offset": 0, "delta": "Looking"}),
+    )]);
+    let streaming = feed.snap();
+    assert!(rows(&three)[2].same(rows(&streaming)[2]));
+    // an answer ends the run, and the turn ends. The group's folds do not
+    // depend on either: the application picks the one for its Compact
+    // setting, and the head is the row it was.
     feed.push("message", json!({"role": "assistant", "text": "Done."}));
     let ended = feed.snap();
-    assert_eq!(rows(&ended)[2].fold, Fold::Closed);
-    assert!(rows(&ended)[2].rev > rows(&three)[2].rev);
+    assert!(rows(&three)[2].same(rows(&ended)[2]));
     assert!(rows(&three)[3].same(rows(&ended)[3]));
+    feed.push("turn.end", json!({"id": "t1", "status": "done"}));
+    let done = feed.snap();
+    assert!(rows(&three)[2].same(rows(&done)[2]));
+    for (what, snap) in [("running", &two), ("settled", &three), ("done", &done)] {
+        let at = rows(snap)
+            .iter()
+            .position(|r| matches!(&*r.body, RowBody::Group(_)))
+            .unwrap();
+        let head = group(snap, at);
+        assert_eq!(rows(snap)[at].fold, Fold::Open, "{what}");
+        assert_eq!(
+            (head.compact_off, head.compact_on),
+            (Fold::Open, Fold::Closed),
+            "{what}"
+        );
+    }
 }
 
 #[test]
