@@ -328,12 +328,14 @@ impl Hub {
             return id;
         };
         let cancel = entry.cancel.clone();
+        let slot = entry.slot.clone();
         let queue = entry.queue.get_or_insert_with(|| {
             let (queue, waiting) = mpsc::channel(request::QUEUE);
             inner.tasks.spawn_on(
                 request::worker(
                     session.clone(),
                     Arc::clone(&inner.source),
+                    slot.clone(),
                     waiting,
                     cancel,
                     inner.notes.clone(),

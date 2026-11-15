@@ -232,7 +232,7 @@ fn a_failure_is_reported_with_its_id_and_blocks_nothing() {
     let seen = requests.load();
     let error = seen.last_error(&key("a")).expect("the failure");
     assert_eq!(error.id, failing);
-    assert_eq!(&*error.error.0, "the server refused it");
+    assert_eq!(&*error.error.to_string(), "the server refused it");
     assert!(first < failing && failing < third);
     assert_eq!(started(&log, "a"), ["one", "fail-two", "three"]);
     // a later failure replaces it.
@@ -264,7 +264,7 @@ fn a_command_for_a_closed_follow_fails_at_once_without_reaching_the_source() {
     assert_eq!(seen.last_error(&key("ghost")).map(|e| e.id), Some(unknown));
     assert_eq!(seen.last_error(&key("a")).map(|e| e.id), Some(closed));
     assert_eq!(
-        &*seen.last_error(&key("a")).expect("error").error.0,
+        seen.last_error(&key("a")).expect("error").error.to_string(),
         "the session is not open"
     );
     assert_eq!(seen.pending(&key("a")), 0, "it was never counted");
@@ -302,7 +302,7 @@ fn a_command_that_never_ends_blocks_neither_the_caller_nor_other_sessions() {
         seen.last_error(&key("a"))
             .expect("error")
             .error
-            .0
+            .to_string()
             .contains("too many"),
         "{:?}",
         seen.last_error(&key("a"))

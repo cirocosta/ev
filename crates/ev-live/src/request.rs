@@ -9,6 +9,12 @@
 //! [`Requests`] snapshot: how many commands of each session are waiting,
 //! and the last that failed, with its id.
 //!
+//! A command that another client's control refuses fails as
+//! [`RequestError::NotController`], naming that client, and is neither
+//! sent again nor preceded by a claim: the viewer asks its user first,
+//! then sends [`Command::Claim`] and the command again. Who controls a
+//! session, and whether this client does, is in its snapshot.
+//!
 //! A command for a session that is not open fails at once, without
 //! reaching the source. A queue holds [`QUEUE`] commands; one more fails
 //! with a message instead of waiting. A failed command does not stop the
@@ -24,6 +30,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
+use crate::session::SessionSnap;
 use crate::slot::Slot;
 use crate::source::Source;
 
@@ -54,7 +61,11 @@ pub enum Command {
     },
     /// Cancels the running turn (`turn` empty: whichever runs).
     Interrupt { turn: String },
-    /// Takes control of the session from whoever has it.
+    /// Takes control of the session from whoever has it. It is the only
+    /// command that takes control: a command refused with
+    /// [`RequestError::NotController`] is never claimed and sent again
+    /// for the user, who confirms first and then sends `Claim` and the
+    /// command again.
     Claim,
 }
 
@@ -87,18 +98,42 @@ pub struct RequestId(pub u64);
 
 /// Why a command failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RequestError(pub Arc<str>);
+pub enum RequestError {
+    /// The command was refused or could not be sent, with the server's
+    /// words or ours.
+    Failed(Arc<str>),
+    /// Another client controls the session, so the server refused the
+    /// command. Nothing was claimed and the command was not sent again:
+    /// taking control from that client is the user's decision, made
+    /// with [`Command::Claim`] after the user confirms it. `controller`
+    /// is that client's id as the session's snapshot last showed it,
+    /// empty when the session had not said.
+    NotController { controller: Arc<str> },
+}
 
 impl RequestError {
-    /// An error with `message`.
+    /// A failure with `message`.
     pub fn new(message: &str) -> Self {
-        Self(message.into())
+        Self::Failed(message.into())
+    }
+
+    /// Whether another client's control refused the command.
+    pub fn is_not_controller(&self) -> bool {
+        matches!(self, Self::NotController { .. })
     }
 }
 
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            Self::Failed(message) => f.write_str(message),
+            Self::NotController { controller } if controller.is_empty() => {
+                f.write_str("another client controls this session")
+            }
+            Self::NotController { controller } => {
+                write!(f, "{controller} controls this session")
+            }
+        }
     }
 }
 
@@ -253,11 +288,25 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
     }
 }
 
+/// A refusal for another client's control, with the client the session's
+/// snapshot names: the server's refusal does not.
+fn named(error: RequestError, snap: &Slot<SessionSnap>) -> RequestError {
+    match error {
+        RequestError::NotController { controller } if controller.is_empty() => {
+            RequestError::NotController {
+                controller: Arc::clone(&snap.load().controller.client),
+            }
+        }
+        other => other,
+    }
+}
+
 /// Sends one session's commands to the source, in order, until the follow
 /// is cancelled or its queue is dropped.
 pub(crate) async fn worker(
     session: SessionKey,
     source: Arc<dyn Source>,
+    snap: Slot<SessionSnap>,
     mut queue: Receiver<Queued>,
     cancel: CancellationToken,
     notes: UnboundedSender<Note>,
@@ -281,7 +330,7 @@ pub(crate) async fn worker(
             Err(error) => Note::Failed {
                 session: session.clone(),
                 id,
-                error,
+                error: named(error, &snap),
                 counted: true,
             },
         };
