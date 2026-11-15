@@ -11,10 +11,17 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{NSProcessInfo, NSString};
 
 use super::app::AppDelegate;
+use super::guard::try_appkit;
 use crate::{Menu, MenuItem, Modifiers};
 
 /// Replaces the menu bar with the application menu plus `menus`.
 pub(super) fn install(mtm: MainThreadMarker, target: &AppDelegate, menus: &[Menu]) {
+    // titles and key equivalents come from the application: a bad one
+    // keeps the old menu bar rather than end the process.
+    try_appkit("menu construction", || build(mtm, target, menus));
+}
+
+fn build(mtm: MainThreadMarker, target: &AppDelegate, menus: &[Menu]) {
     let bar = NSMenu::new(mtm);
     bar.addItem(&application_menu(mtm));
     for menu in menus {

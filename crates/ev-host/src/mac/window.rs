@@ -27,7 +27,7 @@ use objc2_quartz_core::CAMetalLayer;
 use super::app::{Queued, post};
 use super::clock::Clock;
 use super::cursor;
-use super::guard::guard;
+use super::guard::{guard, try_appkit};
 use super::input::{self, Marked};
 use super::view::EvView;
 use crate::{Cursor, Event, Modifiers, TextInput, Time, Window, WindowId, WindowOptions};
@@ -328,15 +328,16 @@ impl Window for MacWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        self.window.setTitle(&NSString::from_str(title));
+        let title = NSString::from_str(title);
+        try_appkit("set title", || self.window.setTitle(&title));
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
         // the view reports the new size to the handler, queued until the
         // running callback returns
         self.shared.programmatic.set(true);
-        self.window
-            .setContentSize(NSSize::new(f64::from(width), f64::from(height)));
+        let size = NSSize::new(f64::from(width), f64::from(height));
+        try_appkit("set content size", || self.window.setContentSize(size));
         self.shared.programmatic.set(false);
     }
 

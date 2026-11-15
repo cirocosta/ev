@@ -185,6 +185,67 @@ pub fn arrow_is_a_key(env: &Env) {
     );
 }
 
+/// A flags-changed event made from a `CGEvent`, as scripted input sends it.
+fn flags_event(code: u16, flags: objc2_core_graphics::CGEventFlags) -> Retained<NSEvent> {
+    use objc2_core_graphics::{CGEvent, CGEventType};
+    let cg = CGEvent::new_keyboard_event(None, code, true).expect("a CGEvent");
+    CGEvent::set_type(Some(&cg), CGEventType::FlagsChanged);
+    CGEvent::set_flags(Some(&cg), flags);
+    NSEvent::eventWithCGEvent(&cg).expect("an NSEvent from the CGEvent")
+}
+
+/// Flags-changed events whose key code names no modifier reach the view:
+/// System Events sends code 0 (the A key) for the Shift of an uppercase
+/// `keystroke "A"` and for every Command, and fn is code 63. `characters`
+/// and `charactersByApplyingModifiers:` raise on such an event, so naming
+/// the key used to abort the process ("Rust cannot catch foreign
+/// exceptions"). The handler must see the modifier that changed, then the
+/// view must still take keys.
+pub fn flags_changed_unnamed_key(env: &Env) {
+    use objc2_core_graphics::CGEventFlags;
+    let mark = log_len();
+    let shift_down = flags_event(0, CGEventFlags::MaskShift);
+    check(shift_down.r#type() == NSEventType::FlagsChanged, || {
+        format!("event type {:?}", shift_down.r#type())
+    });
+    env.view.flagsChanged(&shift_down);
+    env.view
+        .flagsChanged(&flags_event(0, CGEventFlags::empty()));
+    // fn changes no modifier of ours: it is a key of its own.
+    env.view
+        .flagsChanged(&flags_event(63, CGEventFlags::MaskSecondaryFn));
+    let events = since(mark);
+    let seen: Vec<(KeyState, u16)> = keys(&events).iter().map(|k| (k.0, k.1)).collect();
+    check(
+        seen == [(KeyState::Down, 0), (KeyState::Up, 0), (KeyState::Down, 63)],
+        || format!("flags-changed with unnamed keys: {events:?}"),
+    );
+    let named: Vec<ev_host::Key> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Key(k) => Some(k.key),
+            _ => None,
+        })
+        .collect();
+    check(
+        named[..2] == [ev_host::Key::Shift, ev_host::Key::Shift],
+        || format!("scripted shift is named by the flag that changed: {named:?}"),
+    );
+    plain_keys(env);
+}
+
+/// The content view is one Accessibility group named for the window, so
+/// that System Events and screen readers get a role and a name instead of
+/// a bare view.
+pub fn accessibility_group(env: &Env) {
+    let got = ev_host::mac::accessibility(&env.window);
+    let title = env.window.title().to_string();
+    check(
+        got == Some((Some("AXGroup".into()), Some(title.clone()), true)),
+        || format!("accessibility of the content view: {got:?}, title {title:?}"),
+    );
+}
+
 /// `selectedRange` with a backwards selection, and one past the end of the
 /// text, answers an ordered range inside the text instead of panicking.
 pub fn selection_range(env: &Env, want: (usize, usize)) {

@@ -20,7 +20,7 @@ ev-gauge = { workspace = true, optional = true }
 block2 = "0.6"
 dispatch2 = "0.3"
 libc = "0.2"
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
@@ -72,6 +72,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSEnumerator",
     "NSGeometry",
     "NSError",
+    "NSException",
     "NSNotification",
     "NSObject",
     "NSObjCRuntime",
@@ -102,6 +103,8 @@ objc2-quartz-core = { version = "0.3", default-features = false, features = [
 ev-gauge = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# a flags-changed event for the regression test is made from a CGEvent.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGRemoteOperation"] }
 objc2-metal = { version = "0.3", default-features = false, features = [
     "std",
     "MTLCommandBuffer",
