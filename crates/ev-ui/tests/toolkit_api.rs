@@ -19,6 +19,8 @@ const B: Id = Id::new("b");
 const C: Id = Id::new("c");
 const MENU: Id = Id::new("menu");
 const ITEM: Id = Id::new("item");
+const MENU2: Id = Id::new("menu2");
+const ITEM2: Id = Id::new("item2");
 
 /// What a build saw of the drop targets: B's state, and whether any
 /// target of an unknown id answered.
@@ -182,6 +184,134 @@ fn a_modal_float_blocks_input_below_confines_tab_and_takes_escape() {
     rig.send(pointer_up(50.0, 20.0));
     rig.settle();
     assert_eq!(clicks.borrow().last(), Some(&A));
+}
+
+/// A button behind up to two stacked modals, each with one button.
+struct Stack {
+    rig: Rig,
+    levels: Rc<Cell<u8>>,
+    clicks: Rc<RefCell<Vec<Id>>>,
+}
+
+fn stack() -> Stack {
+    let levels = Rc::new(Cell::new(0u8));
+    let clicks: Rc<RefCell<Vec<Id>>> = Rc::default();
+    let (l, c) = (levels.clone(), clicks.clone());
+    let rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+        if button(ui, A).clicked() {
+            c.borrow_mut().push(A);
+        }
+        for (level, menu, item, x) in [(1, MENU, ITEM, 150.0), (2, MENU2, ITEM2, 300.0)] {
+            if l.get() >= level {
+                ui.modal(
+                    menu,
+                    Anchor::Point(Point::new(x, 100.0)),
+                    &Style::column(),
+                    |ui| {
+                        if button(ui, item).clicked() {
+                            c.borrow_mut().push(item);
+                        }
+                    },
+                );
+            }
+        }
+    });
+    Stack {
+        rig,
+        levels,
+        clicks,
+    }
+}
+
+impl Stack {
+    fn set(&mut self, levels: u8) {
+        self.levels.set(levels);
+        self.rig.send(Event::Visibility(true));
+        self.rig.settle();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.rig.send(key_down(key));
+        self.rig.settle();
+    }
+
+    fn clicks(&self) -> Vec<Id> {
+        self.clicks.borrow().clone()
+    }
+}
+
+#[test]
+fn a_modal_that_opens_over_a_focused_button_takes_activation_from_it() {
+    let mut s = stack();
+    // focus A with a press; Enter and Space click it
+    s.rig.send(pointer_down(50.0, 20.0));
+    s.rig.send(pointer_up(50.0, 20.0));
+    s.rig.settle();
+    s.clicks.borrow_mut().clear();
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [A], "focused before the modal");
+    s.clicks.borrow_mut().clear();
+    s.rig.app().events.clear();
+    // a modal opens and leaves A in place
+    s.set(1);
+    s.key(Key::Enter);
+    s.key(Key::Space);
+    assert!(
+        s.clicks().is_empty(),
+        "clicked behind the modal: {:?}",
+        s.clicks()
+    );
+    assert!(
+        s.rig
+            .app()
+            .events
+            .iter()
+            .all(|(target, _)| *target != Some(A)),
+        "keys reached the button behind the modal"
+    );
+    // Tab enters the modal and Enter clicks its button
+    s.key(Key::Tab);
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [ITEM]);
+    // closing the modal gives A its focus back
+    s.clicks.borrow_mut().clear();
+    s.set(0);
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [A], "focus returned to the button");
+}
+
+#[test]
+fn with_stacked_modals_only_the_topmost_takes_keys_and_focus_comes_back_in_order() {
+    let mut s = stack();
+    s.rig.send(pointer_down(50.0, 20.0));
+    s.rig.send(pointer_up(50.0, 20.0));
+    s.rig.settle();
+    s.set(1);
+    s.key(Key::Tab);
+    s.clicks.borrow_mut().clear();
+    // a second modal opens over the first: the first one's button is
+    // behind it now
+    s.set(2);
+    s.key(Key::Enter);
+    s.key(Key::Space);
+    assert!(
+        s.clicks().is_empty(),
+        "behind the topmost: {:?}",
+        s.clicks()
+    );
+    s.key(Key::Tab);
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [ITEM2]);
+    // the top one closes: the first modal's button has focus again
+    s.clicks.borrow_mut().clear();
+    s.set(1);
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [ITEM]);
+    // and then A, with both gone
+    s.clicks.borrow_mut().clear();
+    s.set(0);
+    s.key(Key::Enter);
+    assert_eq!(s.clicks(), [A]);
 }
 
 #[test]

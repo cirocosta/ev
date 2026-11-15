@@ -21,8 +21,12 @@
 //! under the pointer as a drop target, survives its source node going
 //! away, and ends at the release, which names the node it landed on.
 //!
-//! A modal float blocks pointer and wheel input below it, confines Tab to
-//! itself, and takes Escape as a dismissal.
+//! A modal float blocks pointer and wheel input below it, confines Tab,
+//! Enter, Space and the keys it hands the application to its own subtree,
+//! and takes Escape as a dismissal. Focus outside the topmost modal's
+//! subtree is suspended while the modal is open (focus is cleared, the
+//! node is remembered per modal) and comes back when that modal closes,
+//! if the node still exists; with stacked modals only the topmost counts.
 //!
 //! Limits: one pressed node (the primary button); the secondary button
 //! only clicks.
@@ -102,6 +106,8 @@ pub(crate) struct Interaction {
     pub overlay_rects: Vec<Rect>,
     /// The focused text field takes Tab as text, not as a focus step.
     pub tabs_in: Option<Id>,
+    /// The open modals, bottom first, with the focus each one suspended.
+    suspended: Vec<(Id, Option<Id>)>,
 }
 
 fn point((x, y): (f32, f32)) -> Point {
@@ -136,6 +142,7 @@ impl Interaction {
             overlays: Vec::new(),
             overlay_rects: Vec::new(),
             tabs_in: None,
+            suspended: Vec::new(),
         }
     }
 
@@ -333,16 +340,24 @@ impl Interaction {
         input.modifiers = k.modifiers;
         let down = k.state == KeyState::Down;
         let plain = !(k.modifiers.ctrl() || k.modifiers.alt() || k.modifiers.meta());
-        let focused = self.focus.and_then(|id| table.find(id));
         let modal = table.modal_root();
+        // a modal confines keys to its subtree, whatever has focus
+        let focus = self.focus.filter(|&id| {
+            modal.is_none_or(|m| {
+                table
+                    .find(id)
+                    .is_some_and(|i| (m..table.end(m)).contains(&i))
+            })
+        });
+        let focused = focus.and_then(|id| table.find(id));
         match k.key {
-            Key::Tab if plain && self.focus.is_some() && self.focus == self.tabs_in => {
-                return Routed::ToApp { target: self.focus };
+            Key::Tab if plain && focus.is_some() && focus == self.tabs_in => {
+                return Routed::ToApp { target: focus };
             }
             Key::Tab if plain => {
                 let next = table.focus_step(self.focus, !k.modifiers.shift());
                 if next.is_none() {
-                    return Routed::ToApp { target: self.focus };
+                    return Routed::ToApp { target: focus };
                 }
                 if down {
                     self.focus = next;
@@ -355,7 +370,7 @@ impl Interaction {
                         table.has(i, flag::HIT) && table.decl[i].role != Role::TextField
                     }) =>
             {
-                if let (true, Some(id)) = (down && !k.repeat, self.focus) {
+                if let (true, Some(id)) = (down && !k.repeat, focus) {
                     self.edges.push((id, Edge::Click));
                     self.last_click = Some(id);
                 }
@@ -365,7 +380,7 @@ impl Interaction {
                     self.dismissed = Some(table.id(root));
                 }
             }
-            _ => return Routed::ToApp { target: self.focus },
+            _ => return Routed::ToApp { target: focus },
         }
         Routed::Consumed {
             changed: before != self.snapshot(),
@@ -449,6 +464,7 @@ impl Interaction {
         if self.focus.is_some_and(|id| table.find(id).is_none()) {
             self.focus = None;
         }
+        self.settle_modals(table);
         if let Some(at) = input.pointer {
             self.retarget(table, at);
         }
@@ -462,6 +478,55 @@ impl Interaction {
                 })
         });
         before.pressed != self.pressed || before.focus != self.focus || rewrap
+    }
+
+    /// Keeps focus inside the topmost modal: focus that lies outside its
+    /// subtree is suspended with the modal that took it away, and given
+    /// back when that modal is gone.
+    fn settle_modals(&mut self, table: &Table) {
+        let modals = |m: Id| {
+            table
+                .floats
+                .iter()
+                .any(|f| f.modal && table.id(f.node as usize) == m)
+        };
+        // restore, top first, for the modals that closed
+        let mut k = self.suspended.len();
+        while k > 0 {
+            k -= 1;
+            let (id, saved) = self.suspended[k];
+            if modals(id) {
+                continue;
+            }
+            self.suspended.remove(k);
+            if k < self.suspended.len() {
+                // closed under another modal: that one gives it back
+                let above = &mut self.suspended[k];
+                above.1 = saved.or(above.1);
+            } else if self.focus.is_none()
+                && let Some(back) = saved.filter(|&b| table.find(b).is_some())
+            {
+                self.focus = Some(back);
+            }
+        }
+        for f in table.floats.iter().filter(|f| f.modal) {
+            let id = table.id(f.node as usize);
+            if !self.suspended.iter().any(|&(m, _)| m == id) {
+                self.suspended.push((id, None));
+            }
+        }
+        let Some(root) = table.modal_root() else {
+            return;
+        };
+        let outside = self
+            .focus
+            .and_then(|id| table.find(id))
+            .is_some_and(|i| !(root..table.end(root)).contains(&i));
+        let top = table.id(root);
+        if outside && let Some(top) = self.suspended.iter_mut().find(|(m, _)| *m == top) {
+            top.1 = self.focus;
+            self.focus = None;
+        }
     }
 
     /// Cancels the press, as when the window loses key focus.
