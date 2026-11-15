@@ -384,12 +384,103 @@ mod commands {
             !f.seen[at..].iter().any(|e| e.kind == "turn.end"),
             "the same turn is still open"
         );
-        // the queued one is not recorded while the turn runs.
-        assert!(
-            !f.seen
+        // the queued one is recorded at once, as the server does, and
+        // waits for a turn: its input record is not followed by a user
+        // message that delivers it while the turn runs.
+        let queued = f
+            .seen
+            .iter()
+            .position(|e| e.input.as_ref().is_some_and(|i| i.id == "in-queued"))
+            .expect("the queued input is recorded");
+        assert_eq!(f.seen[queued].input.as_ref().unwrap().mode, "queue");
+        assert!(!f.seen.iter().any(|e| {
+            e.message
+                .as_ref()
+                .is_some_and(|m| m.role == "user" && m.input == "in-queued")
+        }));
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_discard_removes_a_queued_input_and_a_kept_one_runs_once() {
+        let mut f = follow(Params {
+            approval_every: 1,
+            ..params()
+        });
+        f.until_quiet().await;
+        for id in ["drop", "keep"] {
+            f.request(Command::Submit {
+                text: format!("text of {id}"),
+                id: id.into(),
+                mode: ev_live::SubmitMode::Queue,
+            })
+            .await
+            .expect("accepted");
+        }
+        f.request(Command::Discard {
+            input: "drop".into(),
+        })
+        .await
+        .expect("discarded");
+        // a second discard of the same input changes nothing.
+        f.request(Command::Discard {
+            input: "drop".into(),
+        })
+        .await
+        .expect("the server succeeds for an input already gone");
+        f.until_quiet().await;
+        let discards: Vec<_> = f
+            .seen
+            .iter()
+            .filter_map(|e| e.discard.as_ref().map(|d| d.input.as_str()))
+            .collect();
+        assert_eq!(discards, ["drop"]);
+        // the turn ends; the kept input starts the next one.
+        f.request(Command::Decide {
+            approval: f
+                .last("approval")
+                .and_then(|e| e.approval.as_ref().map(|a| a.id.clone()))
+                .expect("an approval waits"),
+            approved: true,
+            reason: String::new(),
+        })
+        .await
+        .expect("decided");
+        for _ in 0..40 {
+            f.firehose.resume_live();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Ok(batch) = f.rx.try_recv() {
+                for signal in batch.signals {
+                    if let Signal::Event(event) = signal {
+                        f.seen.push(*event);
+                    }
+                }
+            }
+            if f.seen.iter().any(|e| {
+                e.message
+                    .as_ref()
+                    .is_some_and(|m| m.role == "user" && m.input == "keep")
+            }) {
+                break;
+            }
+        }
+        let records = |id: &str| {
+            f.seen
                 .iter()
-                .any(|e| e.input.as_ref().is_some_and(|i| i.id == "in-queued"))
-        );
+                .filter(|e| e.input.as_ref().is_some_and(|i| i.id == id))
+                .count()
+        };
+        assert_eq!(records("keep"), 1, "recorded once, not again at its turn");
+        assert!(f.seen.iter().any(|e| {
+            e.message
+                .as_ref()
+                .is_some_and(|m| m.role == "user" && m.input == "keep" && m.text == "text of keep")
+        }));
+        assert!(!f.seen.iter().any(|e| {
+            e.message
+                .as_ref()
+                .is_some_and(|m| m.role == "user" && m.input == "drop")
+        }));
         f.stop().await;
     }
 

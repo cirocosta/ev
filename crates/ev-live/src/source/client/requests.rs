@@ -87,6 +87,7 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
             };
             transport.answer(session, &answer).await
         }
+        Command::Discard { input } => transport.discard(session, input).await,
         Command::Interrupt { turn } => transport.interrupt(session, turn).await,
         Command::Claim => transport.claim(session).await,
     }

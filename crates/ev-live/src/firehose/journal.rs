@@ -192,6 +192,10 @@ pub(crate) struct Journal {
     /// An input a client submitted for the next turn: its id, text and
     /// mode.
     next_input: Option<(String, String, SubmitMode)>,
+    /// Inputs queued while a turn ran, recorded at once (an `input`
+    /// event), oldest first; each starts a turn of its own, or goes when
+    /// a client discards it.
+    queued: std::collections::VecDeque<(String, String)>,
     /// The text of the turn's prompt.
     prompt: String,
     /// The last call's approval was denied: its result says so.
@@ -228,6 +232,7 @@ impl Journal {
             waiting_on: String::new(),
             resolution: None,
             next_input: None,
+            queued: std::collections::VecDeque::new(),
             prompt: String::new(),
             denied: false,
             streamed: String::new(),
@@ -364,6 +369,18 @@ impl Journal {
                 self.emit_now(out);
             }
             Command::Submit { text, id, mode } => self.submit(id, text, mode, out),
+            Command::Discard { input } => {
+                // the server succeeds for an input already gone.
+                if let Some(at) = self.queued.iter().position(|(id, _)| *id == input) {
+                    self.queued.remove(at);
+                    let mut event = template(json!({"seq": 1,
+                        "time": "2026-10-18T12:00:00+02:00",
+                        "type": "discard", "discard": {"input": input}}));
+                    self.seq += 1;
+                    self.stamp(&mut event);
+                    out.push(Signal::Event(Box::new(event)));
+                }
+            }
             Command::Interrupt { turn } => {
                 let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
                 if !open {
@@ -400,7 +417,7 @@ impl Journal {
     /// turn open both start the next one.
     fn submit(&mut self, id: String, text: String, mode: SubmitMode, out: &mut Vec<Signal>) {
         let open = !matches!(self.step, Step::Session | Step::Input | Step::TurnStart);
-        if !(open && mode == SubmitMode::Steer) {
+        if !open {
             self.next_input = Some((id, text, mode));
             return;
         }
@@ -409,6 +426,14 @@ impl Journal {
             body.id.clone_from(&id);
             body.text.clone_from(&text);
             body.mode = mode.name().into();
+        }
+        if mode == SubmitMode::Queue {
+            // recorded now, run by a turn of its own later.
+            self.queued.push_back((id, text));
+            self.seq += 1;
+            self.stamp(&mut input);
+            out.push(Signal::Event(Box::new(input)));
+            return;
         }
         let mut message = self.templates.message.clone();
         if let Some(body) = message.message.as_mut() {
@@ -546,6 +571,21 @@ impl Journal {
         event
     }
 
+    /// Starts the turn of the oldest input queued while a turn ran.
+    fn begin_queued(&mut self) {
+        let Some((id, text)) = self.queued.pop_front() else {
+            return;
+        };
+        self.input_id = id;
+        self.prompt = text;
+        self.turn_id = self.rng.hex();
+        self.turns += 1;
+        self.rounds_left = self.shape.map_or_else(
+            || 1 + u32::try_from(self.rng.below(4)).unwrap_or(0),
+            |(rounds, _)| rounds,
+        );
+    }
+
     /// The events around a wait: the approval and its decision, the
     /// question and its answer. Before the journal is live a decision or
     /// an answer is made at once.
@@ -605,6 +645,14 @@ impl Journal {
                     session.cwd.clone_from(&self.cwd);
                 }
                 (event, Step::Input)
+            }
+            Step::Input if !self.queued.is_empty() => {
+                // the input was recorded when it was queued: the turn
+                // that runs it starts without recording it again.
+                self.seq -= 1;
+                self.begin_queued();
+                self.step = Step::TurnStart;
+                return self.persisted();
             }
             Step::Input => (self.input_event(), Step::TurnStart),
             Step::TurnStart => {
