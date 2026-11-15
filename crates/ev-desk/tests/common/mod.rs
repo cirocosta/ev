@@ -4,8 +4,7 @@
 // each test file uses a different part of this module
 #![allow(dead_code)]
 
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_desk::app::{Desk, Setup};
@@ -16,8 +15,8 @@ use ev_draw::geom::Point;
 use ev_draw::render::NullRenderer;
 use ev_draw::text::{FixedShaper, ShapeCache, Shaper};
 use ev_host::{
-    Appearance, Button, Event, Host, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind,
-    Script, Waker, WindowId, WindowOptions, code,
+    Appearance, Button, Event, Key, KeyEvent, KeyState, Modifiers, Pointer, PointerKind, Script,
+    WindowId, WindowOptions, code,
 };
 use ev_live::{Firehose, Params, SessionKey, Status};
 use ev_ui::surface::Pool;
@@ -33,7 +32,6 @@ pub struct Rig {
     pub window: WindowId,
     pub firehose: Arc<Firehose>,
     pub pool: Arc<Pool>,
-    pending: Arc<AtomicBool>,
     links: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -69,57 +67,40 @@ impl Rig {
             atlas.clone(),
             arena.clone(),
         ));
-        // the scripted host makes its waker with the host: this one
-        // forwards to it once the script exists
-        let late: Arc<OnceLock<Waker>> = Arc::new(OnceLock::new());
-        let pending = Arc::new(AtomicBool::new(false));
-        let forward = Arc::clone(&late);
-        let waker = Waker::new(
-            Arc::clone(&pending),
-            Arc::new(move || {
-                if let Some(host) = forward.get() {
-                    host.wake();
-                }
-            }),
-        );
-        let context = Context {
-            shaper: Arc::clone(&shaper),
-            shapes: Arc::new(ShapeCache::new(1 << 22)),
-            atlas: atlas.clone(),
-            arena: arena.clone(),
-            pool: Arc::clone(&pool),
-            scale: 2.0,
-            waker,
-            appearance: Appearance::Dark,
-        };
-        let mut desk = Desk::new(&context, setup);
         let links = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = Arc::clone(&links);
-        desk.set_opener(Box::new(move |url| {
-            record.lock().expect("links").push(url.to_owned());
-        }));
-        let theme: Theme = desk.theme();
-        let options = WindowOptions {
-            size: (WIDTH, HEIGHT),
-            ..WindowOptions::default()
-        };
-        let driver = Driver::new(
-            desk,
-            NullPresenter(renderer),
-            shaper,
-            atlas,
-            arena,
-            options,
-            theme,
-        );
-        let mut script = Script::new(driver);
+        // the data plane needs the host's waker before the driver exists
+        let mut script = Script::with_waker(|waker| {
+            let context = Context {
+                shaper: Arc::clone(&shaper),
+                shapes: Arc::new(ShapeCache::new(1 << 22)),
+                atlas: atlas.clone(),
+                arena: arena.clone(),
+                pool: Arc::clone(&pool),
+                scale: 2.0,
+                waker,
+                appearance: Appearance::Dark,
+            };
+            let mut desk = Desk::new(&context, setup);
+            desk.set_opener(Box::new(move |url| {
+                record.lock().expect("links").push(url.to_owned());
+            }));
+            let theme: Theme = desk.theme();
+            let options = WindowOptions {
+                size: (WIDTH, HEIGHT),
+                ..WindowOptions::default()
+            };
+            Driver::new(
+                desk,
+                NullPresenter(renderer),
+                Arc::clone(&shaper),
+                atlas.clone(),
+                arena.clone(),
+                options,
+                theme,
+            )
+        });
         let window = script.windows()[0];
-        let host_waker = script.host().waker();
-        let _ = late.set(host_waker);
-        // a wake that came before the forward was set is lost: take the
-        // flag back and wake once
-        pending.store(false, std::sync::atomic::Ordering::SeqCst);
-        script.host().waker().wake();
         script.send(
             window,
             Event::Resized {
@@ -132,7 +113,6 @@ impl Rig {
             window,
             firehose,
             pool,
-            pending,
             links,
         };
         rig.pump();
@@ -148,10 +128,6 @@ impl Rig {
     pub fn pump(&mut self) -> u32 {
         let mut drawn = 0;
         for _ in 0..400 {
-            // the host clears its own flag; this rig's forwarding waker
-            // has one of its own to clear when the wake is delivered
-            self.pending
-                .store(false, std::sync::atomic::Ordering::SeqCst);
             self.script.wake_pending();
             self.pool.run_pending(usize::MAX);
             if !self.script.frame(self.window) {
@@ -214,6 +190,26 @@ impl Rig {
                 kind,
                 position: (x, y),
                 button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        self.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+        self.pump();
+        self.send(at(PointerKind::Down));
+        self.pump();
+        self.send(at(PointerKind::Up));
+        self.pump();
+    }
+
+    /// A click of the middle button at a window point.
+    pub fn middle_click(&mut self, x: f32, y: f32) {
+        let at = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position: (x, y),
+                button: Some(Button::Other(2)),
                 clicks: 1,
                 modifiers: Modifiers::NONE,
                 time: ev_host::Time::default(),

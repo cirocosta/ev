@@ -3,11 +3,10 @@
 //! sidebar.
 //!
 //! A click on a tab activates it; the close button and a middle click
-//! close it. The bar only reports what the user did ([`TabAction`]); the
+//! close it. The title is cut with an ellipsis by the toolkit, to whatever
+//! room the tab leaves it. The bar only reports what the user did ([`TabAction`]); the
 //! application decides what it means.
 
-use ev_draw::geom::Rect;
-use ev_host::{Button, Event, PointerKind};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::feed::FeedTab;
@@ -32,22 +31,6 @@ pub fn tab_width(area: f32, count: usize) -> f32 {
     let n = count.max(1) as f32;
     let each = ((area - 8.0 * n) / n).clamp(96.0, size::TAB);
     (each / 8.0).floor() * 8.0
-}
-
-/// The room a title has inside a tab of `width`: the dot, the gaps and the
-/// close button come out of it.
-pub fn title_room(width: f32) -> f32 {
-    width - 12.0 - 7.0 - 6.0 - 6.0 - 20.0 - 6.0
-}
-
-/// Whether a middle click ended over `rect` since the last frame.
-fn middle_clicked(ui: &Ui, rect: Rect) -> bool {
-    ui.events().any(|e| {
-        matches!(&e.event, Event::Pointer(p)
-            if p.kind == PointerKind::Up
-                && p.button == Some(Button::Other(2))
-                && rect.contains(ev_draw::geom::Point::new(p.position.0, p.position.1)))
-    })
 }
 
 /// Declares the bar. `width` is each tab's width.
@@ -99,7 +82,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &Tabs<FeedTab>, width: f32, out: &mut Vec<TabA
                     .radius(3.5);
                 ui.container(Id::new("dot"), &dot_style, |_| {});
                 let text = if selected { body } else { caption };
-                ui.label(Id::new("title"), tab.data.label(), &text, false);
+                ui.label_truncated(Id::new("title"), tab.data.label(), &text);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
                 if response.hovered() || selected {
                     let close = Style::row()
@@ -125,7 +108,7 @@ pub fn tab_bar(ui: &mut Ui, tabs: &Tabs<FeedTab>, width: f32, out: &mut Vec<TabA
             if r.clicked() && !out.contains(&TabAction::Close(index)) {
                 out.push(TabAction::Activate(index));
             }
-            if r.rect().is_some_and(|rect| middle_clicked(ui, rect)) {
+            if r.middle_clicked() {
                 out.push(TabAction::Close(index));
             }
         }

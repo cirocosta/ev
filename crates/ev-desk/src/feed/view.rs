@@ -26,17 +26,15 @@
 
 use std::sync::Arc;
 
-use ev_draw::text::TextStyle;
 use ev_live::row::model::Role;
 use ev_live::{Fold, Hub, RowBody, SessionKey, SessionSnap, Slot, Status};
 use ev_ui::surface::{Anchor, Change, Surface};
-use ev_ui::{Context, Id, SurfaceView};
+use ev_ui::{Context, FrameRequest, Id, SurfaceView};
 
 use super::model::{FeedList, Folds, convert, one};
 use super::paint::FeedPrepare;
 use crate::chrome::composer::Composer;
 use crate::chrome::snapshot_dot;
-use crate::text::ellipsize;
 use crate::theme::Styles;
 
 /// What the records say of the session when it opens.
@@ -74,9 +72,8 @@ pub struct FeedTab {
     glance_dot: u8,
     glance_settled: bool,
     glance_seen: u64,
+    /// The title the tab bar shows, whole: the bar cuts it to its room.
     label: String,
-    label_of: Option<Arc<str>>,
-    label_width: f32,
     draft: String,
     /// The text field, drafts and requests of the session.
     pub composer: Composer,
@@ -139,8 +136,6 @@ impl FeedTab {
                 .map(|(id, offset)| Anchor::Row { id, offset }),
             watched: false,
             label: String::new(),
-            label_of: None,
-            label_width: 0.0,
             draft: restore.draft.clone(),
             composer: Composer::new(&restore.draft),
             placing: restore.anchor.is_none(),
@@ -148,13 +143,16 @@ impl FeedTab {
             end_below: false,
         };
         tab.view.set_line_height(40.0);
+        tab.retitle();
         let all = [Change {
             old: 0..0,
             new: 0..tab.list.rows().len(),
         }];
         tab.mirror(&all);
-        tab.settle_restore();
-        tab.place();
+        // nothing is on screen yet: the surface lays out at its first
+        // paint, and the tab's first frame is asked for by whoever opens it
+        tab.settle_restore(&mut NoFrame);
+        tab.place(&mut NoFrame);
         tab
     }
 
@@ -241,7 +239,7 @@ impl FeedTab {
 
     /// Shows the slot's newest snapshot if it moved on, and hands the one
     /// it replaces back to the hub. Returns whether anything changed.
-    pub fn sync(&mut self, hub: &Hub) -> bool {
+    pub fn sync(&mut self, hub: &Hub, cx: &mut impl FrameRequest) -> bool {
         let generation = self.slot.generation();
         if generation == self.seen {
             return false;
@@ -271,10 +269,11 @@ impl FeedTab {
         self.glance_dot = snapshot_dot(&next);
         self.glance_settled = settled(&next);
         self.glance_seen = generation;
+        self.retitle();
         let old = std::mem::replace(&mut self.snap, next);
         hub.retire(old);
-        self.settle_restore();
-        self.place();
+        self.settle_restore(cx);
+        self.place(cx);
         true
     }
 
@@ -290,19 +289,20 @@ impl FeedTab {
         self.glance_title = Arc::clone(&next.title);
         self.glance_dot = snapshot_dot(&next);
         self.glance_settled = settled(&next);
+        self.retitle();
         hub.retire(next);
     }
 
     /// Puts the reader at the recorded anchor once its row exists; gives
     /// up when the session is live and the row never came (a reset, or a
     /// session that lost its history).
-    fn settle_restore(&mut self) {
+    fn settle_restore(&mut self, cx: &mut impl FrameRequest) {
         let Some(Anchor::Row { id, .. }) = self.restore else {
             return;
         };
         if self.view.surface().row_top(id).is_some() {
             if let Some(anchor) = self.restore.take() {
-                self.view.surface_mut().scroll_to(anchor);
+                self.view.scroll_to(cx, anchor);
             }
         } else if self.snap.status == Status::Live {
             // the saved place is gone: place the reader as a new one
@@ -315,7 +315,7 @@ impl FeedTab {
     /// places: rows arrive in a replay, and each batch may bring a later
     /// message. It ends when the session is live, or when the reader
     /// scrolled.
-    fn place(&mut self) {
+    fn place(&mut self, cx: &mut impl FrameRequest) {
         if !self.placing || self.restore.is_some() {
             return;
         }
@@ -348,7 +348,7 @@ impl FeedTab {
             .map(|r| r.id.0);
         if let Some(id) = id {
             let anchor = Anchor::Row { id, offset: 0.0 };
-            self.view.surface_mut().scroll_to(anchor);
+            self.view.scroll_to(cx, anchor);
             self.placed = Some(anchor);
         }
         if self.snap.status == Status::Live && id.is_some() {
@@ -412,10 +412,10 @@ impl FeedTab {
 
     /// Scrolls to the end once. The view does not follow from there: the
     /// paint turns the `Tail` this sets into a row anchor.
-    pub fn jump_to_latest(&mut self) {
+    pub fn jump_to_latest(&mut self, cx: &mut impl FrameRequest) {
         self.restore = None;
         self.placing = false;
-        self.view.surface_mut().scroll_to(Anchor::Tail);
+        self.view.jump_to_latest(cx);
     }
 
     /// Opens every folded row above the row at `index` that hides it (the
@@ -487,30 +487,22 @@ impl FeedTab {
         Some((id, open))
     }
 
-    /// Cuts the title to `width` for the tab bar; it is cut again only
-    /// when the title or the width changed.
-    pub fn refresh_label(&mut self, cx: &Context, style: TextStyle, width: f32) {
-        let same = self
-            .label_of
-            .as_ref()
-            .is_some_and(|t| Arc::ptr_eq(t, &self.glance_title))
-            && (self.label_width - width).abs() < f32::EPSILON;
-        if same {
-            return;
+    /// Rewrites the tab's title from the one the snapshot gave, when that
+    /// changed: a session with no title yet reads `Session` and the first
+    /// eight characters of its id.
+    fn retitle(&mut self) {
+        let title: &str = &self.glance_title;
+        if title.is_empty() {
+            self.label.clear();
+            self.label.push_str("Session ");
+            self.label.push_str(short(&self.key.id));
+        } else if self.label != title {
+            self.label.clear();
+            self.label.push_str(title);
         }
-        let fallback;
-        let title: &str = if self.glance_title.is_empty() {
-            fallback = format!("Session {}", short(&self.key.id));
-            &fallback
-        } else {
-            &self.glance_title
-        };
-        self.label = ellipsize(&cx.shapes, &*cx.shaper, title, style, width).into_owned();
-        self.label_of = Some(Arc::clone(&self.glance_title));
-        self.label_width = width;
     }
 
-    /// The title as the tab bar shows it.
+    /// The title of the tab, whole.
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -522,6 +514,14 @@ impl FeedTab {
         hub.close(&self.key);
         hub.retire(self.snap);
     }
+}
+
+/// A frame request that goes nowhere: a tab that is being opened is not
+/// on screen yet.
+struct NoFrame;
+
+impl FrameRequest for NoFrame {
+    fn request_frame(&mut self) {}
 }
 
 /// The follow has said all it will about the session's title: it is

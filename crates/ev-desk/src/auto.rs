@@ -471,7 +471,7 @@ impl Auto {
         match def.kind {
             Kind::Steady | Kind::Mixed => {
                 if let Some(feed) = desk.feed() {
-                    feed.jump_to_latest();
+                    feed.jump_to_latest(ui);
                 }
             }
             Kind::Sidebar => desk.sidebar().view().surface_mut().scroll_to_top(),
