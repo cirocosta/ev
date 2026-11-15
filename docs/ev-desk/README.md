@@ -311,6 +311,48 @@ The cases that state the goal:
 Cases also report counters (draw calls, bytes uploaded, chunks built);
 the old viewer's numbers are in the baseline's note.
 
+## Measuring layout
+
+Spacing is declared in `theme.rs`, `chrome/metrics.rs` and the padding,
+gap and inset calls across `ev-desk`. Two options of the showcase show
+what the window really uses; they work on any pose, and cost nothing
+when off.
+
+- `EV_DESK_LAYOUT=DIR` writes `DIR/<pose>.json` for each pose: the laid-out
+  tree after the pose settled. Per node: index, parent, kind, label,
+  rectangle in window points, padding, gap, direction, flags (`hit`,
+  `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
+  80 characters), first baseline, font size, line height and line count.
+  The format is in `crates/ev-ui/src/dump.rs`. Rows of a surface (the
+  feed, the sidebar list) are painted by the surface, not declared as
+  nodes, so a dump has the surface's rectangle and not its rows.
+- `EV_DESK_GUIDES=boxes,padding,gaps,baselines,grid` (or `1` for all)
+  paints guides over the pose: container outlines, padding as a green
+  tint, the space between siblings as an orange tint, text baselines as
+  red hairlines, and rulers along the top and left with ticks every 4
+  points and labels every 40. List one name to see one thing at a time.
+
+```sh
+EV_DESK_SHOTS=dense-feed EV_DESK_LAYOUT=/tmp/dumps EV_DESK_GUIDES=1 \
+  cargo run --release -p ev-desk -- showcase --auto --screenshot /tmp/shots
+```
+
+`scripts/desk-layout.py` (standard library; run it with `python3 -I`)
+measures the dumps:
+
+| Command | Shows | Example |
+| --- | --- | --- |
+| `gaps <dump>` | Each distinct padding, gap and sibling distance, with counts and node names | `python3 -I scripts/desk-layout.py gaps /tmp/dumps/dense-feed.json` |
+| `edges <dump>` | Distinct left and right edges of text and boxes; an edge within 3 points of a more common one, and baselines in one row that differ by 3 or less | `... edges /tmp/dumps/dense-feed.json` |
+| `scale <dump> --scale 2,4,8` | Spacing values not on the scale, with node names | `... scale /tmp/dumps/home.json --scale 2,4,6,8,12,16,20,24,32,40,48` |
+| `diff <a> <b>` | Nodes that moved or resized between two dumps | `... diff before/home.json after/home.json` |
+| `all <dir>` | One row per pose and a total: distinct values, off-scale values, near-miss edges and baselines | `... all /tmp/dumps` |
+| `selftest` | Checks the script on `scripts/fixtures/` | `python3 -I scripts/desk-layout.py selftest` |
+
+The script separates what the code declares (`padding`, `gap`) from the
+distances it measures between siblings (`dist`), which include centering
+and spacers: only the first two are authored values.
+
 ## Status
 
 | Part | State |
