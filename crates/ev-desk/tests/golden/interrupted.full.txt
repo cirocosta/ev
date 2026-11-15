@@ -1,8 +1,8 @@
 3725f2e82fc2  Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' 
-4 rows · 7 events
+5 rows · 7 events
 
--- turn 1
-you: Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output.
-  tool subagent [failed]: {"machine":"xps","task":"Run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output. Poll as needed until the command finishes."
-      output: subagent 52949aae5428 on xps: interrupted (ev resume 52949aae5428)
--- turn 1 ended: interrupted
+v [turn] Turn 1  interrupted  17:54:23  "Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output."
+    [user p] Use the subagent tool on machine xps with the task: run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output.
+  > [tool] Attempted to schedule agent xps · Run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output. Poll  8.2s  (failed: subagent 52949aae5428 on xps: interrupted (ev resume 52949aae5428))
+      [child] 52949aae54283f2c12a12ff7b0677a9a@xps  interrupted  Run 'sleep 60 && echo late' using the shell tool with yield_ms 30000 and report the output. Poll
+    [end] interrupted  Worked for 10s  1.0k in / 54 out

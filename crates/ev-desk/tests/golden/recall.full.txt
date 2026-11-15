@@ -1,14 +1,14 @@
 74ce85a4a774  Run the tests.
-7 rows · 11 events
+11 rows · 11 events
 
--- turn 1
-note: memory recalled
-you: Run the tests.
-  tool shell [done]: pwd; ls -a; cat Makefile; cat scripts/check.sh
-      output: {"id":"sh1","running":false,"exit_code":0,"output":"/tmp/ev-me-proj\n.\n..\n.git\nMakefile\nREADME.md\nscripts\ntest:\n\t@./scripts/check.sh\n#!/bin/sh\nz=$(date +%Z)\nif [ \"$z\" != \"UTC\" ]; then echo \"FAIL fixtures: timestamps differ (local zone $z)\"; exit 1; fi\necho \"ok: 3 tests passed\"\n"}
-  tool shell [done]: TZ=UTC make test
-      output: {"id":"sh2","running":false,"exit_code":0,"output":"ok: 3 tests passed\n"}
-ev: Tests passed: `TZ=UTC make test` reported **3 tests passed**.
-  
-  No files changed.
--- turn 1 ended: done
+v [turn] Turn 1  done  05:09:48  "Run the tests."
+    [memory] Recalled 1 memory  project: Tests require UTC: run `TZ=UTC make test`. scripts/check.sh checks `date +%Z` and fails in other time zones; no file edits are needed.
+    [user p] Run the tests.
+  > [group] 2 commands  2.1s
+    > [tool] Ran pwd; ls -a; cat Makefile +1 more  0.0s  13 lines
+        [out 1+13 preview] /tmp/ev-me-proj ...
+    > [tool] Ran TZ=UTC make test  0.0s  1 lines
+        [out 1+1 preview] ok: 3 tests passed
+    [ans p] Tests passed: `TZ=UTC make test` reported **3 tests passed**.
+    [ans p] No files changed.
+    [end] done  Worked for 6.9s  5.8k in / 116 out

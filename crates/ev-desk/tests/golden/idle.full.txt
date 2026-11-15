@@ -1,16 +1,16 @@
 0123456789ab  first
-11 rows · 17 events
+13 rows · 17 events
 
--- turn 1
-you: first
-  tool shell [done]: make test
-      output: ok
-note: approval: shell approved
-ev: Tests pass.
--- turn 1 ended: done
--- turn 2
-you: second
-  tool read_file [done]: /w/a.go
-      output: package a
-ev: Done.
--- turn 2 ended: done
+v [turn] Turn 1  done  10:00:00  "first"
+    [user p] first
+  > [tool] Ran make test  26s  1 lines
+      [out 1+1 preview] ok
+    [approval] shell: runs make test  approved
+    [ans p] Tests pass.
+    [end] done  Worked for 32s  100 in / 10 out
+v [turn] Turn 2  done  10:06:32  "second"
+    [user p] second
+  > [tool] Read ./a.go  1.0s  1 lines
+      [out 1+1 preview] package a
+    [ans p] Done.
+    [end] done  Worked for 8.0s  200 in / 20 out

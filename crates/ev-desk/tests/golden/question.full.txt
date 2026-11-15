@@ -1,24 +1,12 @@
 aaaaaaaaaaaa  add a settings page
-11 rows · 18 events
+9 rows · 18 events
 
--- turn 1
-you: add a settings page
-  tool ask [done]: {"questions":[{"hint":"The app has no front end yet.","options":[{"description":"hooks and a router","title":"React"},{"title":"Vue"}],"question":"Which framewo
-      output: The user answered:
-  
-  1. Which framework?
-     Chose: React (hooks and a router)
-  
-  2. Which settings?
-     Chose: Theme
-     Chose: Notifications
-     Wrote: keep it small
-note: question: answered
-ev: Adding a React settings page.
--- turn 1 ended: done
--- turn 2
-you: and a profile page
-  tool ask [failed]: {"questions":[{"hint":"The app has no front end yet.","options":[{"description":"hooks and a router","title":"React"},{"title":"Vue"}],"question":"Which framewo
-      output: the turn ended before the user answered
-note: question: answered
--- turn 2 ended: interrupted
+v [turn] Turn 1  done  18:00:02  "add a settings page"
+    [user p] add a settings page
+    [question] answered  Which framework? [*React, Vue] -> React  Which settings? [*Theme, Account, *Notifications] -> Theme, Notifications, keep it small
+    [ans p] Adding a React settings page.
+    [end] done  Worked for 7.0s  10 in / 5 out
+v [turn] Turn 2  interrupted  18:00:11  "and a profile page"
+    [user p] and a profile page
+    [question] withdrawn  Which framework? [React, Vue]  (withdrawn)
+    [end] interrupted  Worked for 6.0s  0 in / 0 out

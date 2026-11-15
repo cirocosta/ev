@@ -1,9 +1,12 @@
 ab414eaa25a3  run the tests
-6 rows · 10 events
+18 rows · 10 events
 
--- turn 1
-you: run the tests
-  tool shell [done]: ls -a; cat package.json
-  tool shell [done]: go test -v ./...
-ev: Ran `go test -v ./...`. - **PASS:** `TestAdd` - **PASS:** `TestSub` - **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`). No files changed.
--- turn 1 ended: done
+v [turn] Turn 1  done  22:58:35  "run the tests"
+    [user p] run the tests
+  > [group] 2 commands  3 tests, 1 failed  2 calls failed  2.3s
+    [ans p] Ran `go test -v ./...`.
+    [ans li0 -] **PASS:** `TestAdd`
+    [ans li0 -] **PASS:** `TestSub`
+    [ans li0 -] **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`).
+    [ans p] No files changed.
+    [end] done  Worked for 6.9s  4.2k in / 149 out

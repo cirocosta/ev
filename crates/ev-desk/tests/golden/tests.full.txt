@@ -1,17 +1,21 @@
 ab414eaa25a3  run the tests
-6 rows · 10 events
+18 rows · 10 events
 
--- turn 1
-you: run the tests
-  tool shell [done]: ls -a; cat package.json
-      output: {"id":"sh1","running":false,"exit_code":1,"output":".\n..\ncalc_test.go\ncalc.go\ngo.mod\ncat: package.json: No such file or directory\n"}
-  tool shell [done]: go test -v ./...
-      output: {"id":"sh2","running":false,"exit_code":1,"output":"=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   TestSub\n--- PASS: TestSub (0.00s)\n=== RUN   TestMul\n    calc_test.go:19: Mul(2, 3) = 5, want 6\n--- FAIL: TestMul (0.00s)\nFAIL\nFAIL\texample.com/calc\t0.184s\nFAIL\n"}
-ev: Ran `go test -v ./...`.
-  
-  - **PASS:** `TestAdd`
-  - **PASS:** `TestSub`
-  - **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`).
-  
-  No files changed.
--- turn 1 ended: done
+v [turn] Turn 1  done  22:58:35  "run the tests"
+    [user p] run the tests
+  > [group] 2 commands  3 tests, 1 failed  2 calls failed  2.3s
+    > [tool] Ran ls -a; cat package.json  0.0s  6 lines  (failed: exit 1)
+        [out 1+6 preview] . ...
+    v [tool] Ran go test -v ./...  0.6s  10 lines  3 tests, 1 failed  (failed: exit 1)
+      v [tests] Ran 3 tests, 1 failed  (go)
+        v [test-file] example.com/calc  3 tests, 1 failed
+            [test] pass TestAdd
+            [test] pass TestSub
+            [test] fail TestMul  calc_test.go:19  Mul(2, 3) = 5, want 6
+        [out 1+10 preview] === RUN   TestAdd ...
+    [ans p] Ran `go test -v ./...`.
+    [ans li0 -] **PASS:** `TestAdd`
+    [ans li0 -] **PASS:** `TestSub`
+    [ans li0 -] **FAIL:** `TestMul` — `Mul(2, 3)` returned `5`, expected `6` (`calc_test.go:19`).
+    [ans p] No files changed.
+    [end] done  Worked for 6.9s  4.2k in / 149 out
