@@ -45,3 +45,4 @@ pub mod theme;
 #[cfg(target_os = "macos")]
 pub mod window;
 pub mod wiring;
+pub mod zone;
