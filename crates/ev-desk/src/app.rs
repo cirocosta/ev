@@ -190,6 +190,7 @@ pub struct Desk {
     pub(crate) files: rustc_hash::FxHashMap<SessionKey, crate::chrome::files::Tree>,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
+    pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
     /// Where the Details tab's marks start and what clips them.
     pub(crate) details_clip: Option<(usize, Id)>,
     /// The prompt of a turn, which the panel's Prompt tab shows.
@@ -426,6 +427,7 @@ impl Desk {
             details: rustc_hash::FxHashMap::default(),
             details_clip: None,
             details_saves: Vec::new(),
+            goal_sent: Vec::new(),
             files: rustc_hash::FxHashMap::default(),
             prompt: None,
             inspector_drag: None,

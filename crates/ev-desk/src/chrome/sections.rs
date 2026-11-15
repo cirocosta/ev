@@ -35,6 +35,8 @@ pub struct State {
     all_memory: bool,
     /// A refresh of the label runs.
     pub refreshing: bool,
+    /// How the last change of the goal stands.
+    pub goal: GoalChange,
     rows: Rows,
 }
 
@@ -56,6 +58,7 @@ impl Default for State {
             closed: FOLDED.into_iter().collect(),
             all_memory: false,
             refreshing: false,
+            goal: GoalChange::default(),
             rows: Rows::default(),
         }
     }
@@ -336,6 +339,7 @@ fn skill_groups(root: &str, skills: &[ev_protocol::Skill]) -> Vec<SkillGroup> {
 
 /// Declares the sections of the tab.
 #[allow(clippy::too_many_arguments)] // the pieces of one frame
+#[allow(clippy::too_many_lines)] // one frame's sections, in order
 pub(super) fn show(
     ui: &mut Ui,
     look: &Look,
@@ -352,6 +356,7 @@ pub(super) fn show(
         all_memory,
         rows,
         refreshing,
+        goal: change,
     } = state;
     let mut refresh = Refresh {
         pending: *refreshing,
@@ -363,7 +368,7 @@ pub(super) fn show(
         .as_ref()
         .filter(|g| g.status != ev_protocol::GOAL_CLEARED && !g.objective.trim().is_empty());
     section(ui, look, marks, closed, "Goal", "", |ui, _| {
-        goal(ui, look, rows, edit, snap, explicit, out);
+        goal(ui, look, rows, edit, snap, explicit, change, out);
     });
     if let Some(label) = facts
         .label
@@ -688,6 +693,16 @@ fn purpose(ui: &mut Ui, look: &Look, edit: &mut Editor, snap: &SessionSnap, out:
     }
 }
 
+/// How a change of the goal (pause, resume, clear) stands.
+#[derive(Default)]
+pub struct GoalChange {
+    /// It was sent and has not come back: the buttons are off. The goal
+    /// itself changes when its event arrives.
+    pub busy: bool,
+    /// Why it failed, or that its result is unknown.
+    pub error: Option<String>,
+}
+
 /// The goal, or what the session is for.
 #[allow(clippy::too_many_arguments)] // the pieces of one frame
 fn goal(
@@ -697,6 +712,7 @@ fn goal(
     edit: &mut Editor,
     snap: &SessionSnap,
     explicit: Option<&Arc<ev_protocol::Goal>>,
+    change: &GoalChange,
     out: &mut Out,
 ) {
     let Some(goal) = explicit else {
@@ -731,27 +747,39 @@ fn goal(
             } else {
                 ("Pause", GoalAct::Pause)
             };
-            if action(ui, look, "act", label) {
+            if action(ui, look, "act", label, !change.busy) {
                 out.goal = Some(act);
             }
-            if action(ui, look, "edit", "Edit") {
+            if action(ui, look, "edit", "Edit", !change.busy) {
                 edit.start(Field::Goal, &goal.objective);
             }
         }
-        if action(ui, look, "clear", "Clear") {
+        if action(ui, look, "clear", "Clear", !change.busy) {
             out.goal = Some(GoalAct::Clear);
         }
     });
+    if let Some(error) = &change.error {
+        let style = ink(&look.note, slots::FAILED);
+        ui.label(Id::new("goal-error"), error, &style, true);
+    }
     ui.label(Id::new("objective"), &goal.objective, &look.text, true);
 }
 
-/// A goal's button: 22 high, 12 points, muted.
-fn action(ui: &mut Ui, look: &Look, id: &'static str, label: &str) -> bool {
+/// A goal's button: 22 high, 12 points, muted; faint and inert while a
+/// change of the goal is on its way (the old viewer has no look for that).
+fn action(ui: &mut Ui, look: &Look, id: &'static str, label: &str, enabled: bool) -> bool {
     let style = Style::row()
         .size(Sizing::FIT, Sizing::Fixed(22.0))
         .padding(Edges::xy(8.0, 0.0))
         .radius(5.0)
         .align(Align::Center, Align::Center);
+    if !enabled {
+        let faint = ink(&look.small, slots::FAINT);
+        ui.group(Id::new(id), Role::Button, label, &style, |ui| {
+            ui.label(Id::new("l"), label, &faint, false);
+        });
+        return false;
+    }
     ui.clickable(Id::new(id), Role::Button, label, &style, |ui, _| {
         ui.label(Id::new("l"), label, &look.small, false);
     })

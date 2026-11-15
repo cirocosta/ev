@@ -367,3 +367,105 @@ fn a_late_answer_to_an_older_listing_does_not_replace_the_newer_one() {
     );
     assert!(says(&rig, "new.txt"));
 }
+
+/// A session with an explicit goal that works.
+fn session_with_goal() -> String {
+    format!(
+        "{}\n{}",
+        session_with_title(),
+        r#"{"seq":7,"time":"2026-10-18T10:00:05Z","type":"goal","goal":{"id":"g1","action":"set","objective":"Ship the viewer"}}"#
+    )
+}
+
+fn goal_commands(bus: &common::Bus) -> usize {
+    bus.sent()
+        .iter()
+        .filter(|c| matches!(c, Command::Goal(_)))
+        .count()
+}
+
+fn press(rig: &mut Rig, label: &str) {
+    let button = node_from(rig, label, 900.0).unwrap_or_else(|| panic!("the {label} button"));
+    click_at(rig, button);
+}
+
+#[test]
+fn a_goal_action_is_one_pending_request_then_an_error_the_reader_can_act_on() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    assert!(labelled(&rig, "Ship the viewer"), "the goal shows");
+    bus.hold(true);
+    bus.refuse("the server refused it");
+    press(&mut rig, "Pause");
+    rig.pump();
+    // the request waits: a second click sends nothing
+    press(&mut rig, "Pause");
+    bus.hold(false);
+    rig.settle("the first action arrives", |_| goal_commands(&bus) >= 1);
+    settled(&mut rig);
+    assert_eq!(goal_commands(&bus), 1, "one action was sent");
+    assert!(
+        says(&rig, "Could not change the goal: the server refused it"),
+        "the failure shows in the Goal section"
+    );
+    // the control works again
+    press(&mut rig, "Pause");
+    rig.settle("the second action arrives", |_| goal_commands(&bus) == 2);
+    settled(&mut rig);
+    assert!(
+        !says(&rig, "Could not change the goal"),
+        "a new action clears the old error"
+    );
+}
+
+#[test]
+fn an_accepted_goal_action_leaves_the_goal_to_the_journal() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    bus.hold(true);
+    press(&mut rig, "Clear");
+    rig.pump();
+    press(&mut rig, "Clear");
+    bus.hold(false);
+    rig.settle("the action arrives", |_| goal_commands(&bus) >= 1);
+    settled(&mut rig);
+    assert_eq!(goal_commands(&bus), 1);
+    assert!(!says(&rig, "Could not change the goal"));
+    assert!(
+        labelled(&rig, "Ship the viewer"),
+        "the goal is the journal's"
+    );
+    press(&mut rig, "Clear");
+    rig.settle("it works again", |_| goal_commands(&bus) == 2);
+}
+
+#[test]
+fn a_goal_action_whose_outcome_was_dropped_says_so_and_works_again() {
+    let (mut rig, bus) = Rig::with_bus(&session_with_goal());
+    rig.nudge();
+    bus.hold(true);
+    press(&mut rig, "Pause");
+    rig.pump();
+    for _ in 0..64 {
+        rig.desk().hub().request(
+            &session(),
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+    bus.hold(false);
+    let requests = rig.desk().hub().requests();
+    let started = std::time::Instant::now();
+    while requests.load().pending(&session()) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..4 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(says(&rig, "result of changing the goal is unknown"));
+    press(&mut rig, "Pause");
+    rig.settle("it works again", |_| goal_commands(&bus) == 2);
+}
