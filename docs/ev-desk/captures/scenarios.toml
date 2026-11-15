@@ -19,8 +19,19 @@
 #   size     window size in points, "WIDTHxHEIGHT"; default [defaults]
 #   themes   "light" and/or "dark"; default [defaults]
 #   after    "disconnect": stop the server after the window loaded
-#   manual   no capture: the steps to take by hand (typed input cannot be
-#            posted to either viewer, see index.md)
+#   steps_old, steps_new
+#            scripted input before the capture, for the old and the new
+#            viewer (their layouts differ), run by scripts/parity-input.swift
+#            with the viewer active; the HID event tap carries it, because
+#            events posted to a process id never reach a window. Each step
+#            is one of "click X Y [COUNT]", "hover X Y", "type TEXT" (a
+#            backslash n is Return), "key NAME" (return, shiftreturn, tab,
+#            escape, left, right, up, down) and "wait SECONDS". X Y are
+#            points from the top-left of the window, title bar included:
+#            halve the pixel position in a capture. The pointer is parked
+#            in a screen corner before every capture, so only a scenario
+#            that hovers has it over a viewer.
+#   manual   no capture: the steps to take by hand
 
 [defaults]
 size = "1440x900"
@@ -47,6 +58,14 @@ id = "dense-answer"
 title = "Dense feed: a long Markdown answer ending in a table"
 journal = "gen:answer"
 
+# the pointer rests over the assistant message, to compare hover controls
+[[scenario]]
+id = "dense-answer-hover"
+title = "Dense feed: the pointer over the assistant message"
+journal = "gen:answer"
+steps_old = ["hover 694 180"]
+steps_new = ["hover 717 205"]
+
 [[scenario]]
 id = "recorded-multiturn"
 title = "A recorded session: three turns, shell and edit calls, steering"
@@ -71,13 +90,15 @@ journal = "gen:composer"
 id = "composer-long-draft"
 title = "Composer: a long multi-line draft"
 journal = "gen:composer"
-manual = "Open the session, click the composer, type or paste five lines of about 80 characters each, and capture the window."
+steps_old = ["click 716 820", "type The importer reads every ledger row twice before it settles the period, and that is slow.", "key shiftreturn", "type A second pass groups the rows by tenant so one worker owns one tenant for the whole run.", "key shiftreturn", "type If two workers ever see the same tenant, the insert races and the later one has to retry it.", "key shiftreturn", "type The fix is an upsert on the natural key, which makes the retry a no-op instead of an error.", "key shiftreturn", "type Please check the evidence table again, then say whether the staging numbers agree with it."]
+steps_new = ["click 862 845", "type The importer reads every ledger row twice before it settles the period, and that is slow.", "key shiftreturn", "type A second pass groups the rows by tenant so one worker owns one tenant for the whole run.", "key shiftreturn", "type If two workers ever see the same tenant, the insert races and the later one has to retry it.", "key shiftreturn", "type The fix is an upsert on the natural key, which makes the retry a no-op instead of an error.", "key shiftreturn", "type Please check the evidence table again, then say whether the staging numbers agree with it."]
 
 [[scenario]]
 id = "composer-failed-submit"
 title = "Composer: a submit that fails"
 journal = "gen:composer"
-manual = "Stop the scratch server provider (no credentials: the turn ends in a provider error), type a message in the composer, press Enter, and capture the window once the error shows."
+steps_old = ["click 716 820", "type Does the retry survive a restart?", "key return", "wait 4"]
+steps_new = ["click 862 845", "type Does the retry survive a restart?", "key return", "wait 4"]
 
 [[scenario]]
 id = "workbench-empty"
