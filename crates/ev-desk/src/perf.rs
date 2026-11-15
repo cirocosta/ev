@@ -1087,12 +1087,19 @@ fn draft_world(bench: &mut dyn Bench) {
         feed.composer.field.set_text(&draft_lines());
     }
     bench.desk().open_draft();
-    bench.settle(&mut |d| {
+    // the benchmark calls this outside a frame, so no driver can see again.
+    bench.nudge();
+    let mut ready = |d: &mut Desk| {
         d.keyboard_in_draft()
             && d.feed()
                 .and_then(|f| f.composer.draft.as_ref())
                 .is_some_and(|x| *x.host.phase() == crate::document::Phase::Ready)
-    });
+    };
+    bench.settle(&mut ready);
+    assert!(
+        ready(bench.desk()),
+        "the draft loaded and took the keyboard"
+    );
 }
 
 fn draft_editor(bench: &mut dyn Bench) -> &mut ev_edit::editor::Editor {
