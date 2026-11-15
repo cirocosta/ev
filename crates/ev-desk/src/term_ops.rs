@@ -21,7 +21,7 @@ impl Desk {
 
     /// Open Terminal: shows the live terminal of the session on screen,
     /// or starts one when it has none.
-    pub(crate) fn open_terminal(&mut self) {
+    pub fn open_terminal(&mut self) {
         let Some(owner) = self.terminal_owner() else {
             return;
         };
@@ -38,7 +38,7 @@ impl Desk {
     }
 
     /// New Terminal: another shell for the session on screen.
-    pub(crate) fn new_terminal(&mut self) {
+    pub fn new_terminal(&mut self) {
         if let Some(owner) = self.terminal_owner() {
             self.start_terminal(&owner);
         }
@@ -88,6 +88,27 @@ impl Desk {
         self.terminals_changed();
         self.sync_watches();
         self.again = true;
+    }
+
+    /// Attaches the terminal `id` of the session on screen and shows it:
+    /// it only looks, and a server that does not have it says so in the
+    /// tab.
+    pub fn attach_terminal(&mut self, id: &str) {
+        let Some(owner) = self.terminal_owner() else {
+            return;
+        };
+        let serial = self
+            .terms
+            .open(self.wiring.hub(), &self.cx, &owner, Some(id), self.dark);
+        self.show_terminal(serial);
+        self.terminals_changed();
+    }
+
+    /// Types `text` into the terminal on screen, as the grid does.
+    pub fn terminal_text(&mut self, text: &str) {
+        if let Some(tab) = self.terms.shown_tab() {
+            let _ = tab.send_text(text);
+        }
     }
 
     /// Attaches the terminals the records keep, each to the terminal the

@@ -195,7 +195,7 @@ impl TerminalSource for SyntheticTerminals {
         session: &SessionKey,
         id: &str,
         size: wire::Size,
-        _appearance: Appearance,
+        appearance: Appearance,
     ) -> BoxFuture<'static, Result<Info, TerminalError>> {
         let world = Arc::clone(&self.world);
         let (session, id) = (session.clone(), id.to_owned());
@@ -207,9 +207,11 @@ impl TerminalSource for SyntheticTerminals {
             }
             let cwd = session_dir(&session);
             let (control, inbox) = mpsc::unbounded_channel();
+            let mut engine = Engine::new(size);
+            engine.dark = appearance == Appearance::Dark;
             let shell = Arc::new(Shell {
                 cwd: cwd.clone(),
-                engine: Mutex::new(Engine::new(size)),
+                engine: Mutex::new(engine),
                 control,
                 inbox: tokio::sync::Mutex::new(inbox),
                 exited: Mutex::new(None),
@@ -245,7 +247,7 @@ impl TerminalSource for SyntheticTerminals {
         &self,
         _session: &SessionKey,
         id: &str,
-        _appearance: Appearance,
+        appearance: Appearance,
     ) -> BoxFuture<'static, Result<Attachment, TerminalError>> {
         let world = Arc::clone(&self.world);
         let id = id.to_owned();
@@ -260,6 +262,8 @@ impl TerminalSource for SyntheticTerminals {
                     TerminalError::new("terminal no longer exists; no replacement was created")
                 })?
             };
+            // the attaching viewer's appearance is the terminal's
+            shell.engine.lock().dark = appearance == Appearance::Dark;
             let (frames, receiver) = async_channel::bounded(2);
             let (input, inputs) = mpsc::unbounded_channel();
             // the previous attachment's driver ends with its guard, and
@@ -534,6 +538,8 @@ impl Line {
 }
 
 struct Engine {
+    /// The colors of the controlling viewer's appearance.
+    dark: bool,
     cols: usize,
     rows: usize,
     cell: (u16, u16),
@@ -566,6 +572,7 @@ impl Engine {
     fn new(size: wire::Size) -> Self {
         let (cols, rows) = (usize::from(size.cols), usize::from(size.rows));
         let mut e = Self {
+            dark: true,
             cols,
             rows,
             cell: (size.cell_width, size.cell_height),
@@ -1127,7 +1134,7 @@ impl Engine {
             title: self.title.clone(),
             reverse: false,
             colors: if baseline {
-                default_colors(true)
+                default_colors(self.dark)
             } else {
                 Vec::new()
             },

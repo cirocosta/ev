@@ -255,7 +255,20 @@ impl Ui<'_> {
     /// An empty rectangle for the application to paint in `paint`: a
     /// surface or an editor. It is a pointer target and wants the wheel.
     pub fn reserve(&mut self, id: Id, role: Role, width: Sizing, height: Sizing) -> Response {
-        let mut flags = flag::HIT | flag::WHEEL;
+        self.reserve_with(id, role, width, height, 0)
+    }
+
+    /// Like [`Ui::reserve`], with more node flags (`flag::NO_RING`, for a
+    /// node that shows its own focus).
+    pub fn reserve_with(
+        &mut self,
+        id: Id,
+        role: Role,
+        width: Sizing,
+        height: Sizing,
+        extra: u16,
+    ) -> Response {
+        let mut flags = flag::HIT | flag::WHEEL | extra;
         if role.focusable() {
             flags |= flag::FOCUS;
         }

@@ -528,6 +528,53 @@ enum Pose {
     Slash,
     /// The box holding `/f`, the second chip highlighted.
     SlashTyped,
+    /// A terminal tab on the synthetic shell, in a state of its own.
+    Terminal(Scene),
+}
+
+/// What a terminal pose shows.
+#[derive(Copy, Clone)]
+enum Scene {
+    /// The 16 ANSI colors, the 256-color cube and true color.
+    Colors,
+    /// Box drawing, wide CJK and emoji.
+    Boxes,
+    /// A restored terminal the server does not have: the tab says so and
+    /// offers Reconnect.
+    Gone,
+    /// The shell died on a signal: its last screen and the note.
+    Signal,
+    /// A second terminal beside the first, both in the strip.
+    Two,
+}
+
+impl Scene {
+    /// What the shell is told once it is live, if anything.
+    const fn typed(self) -> &'static str {
+        match self {
+            Scene::Colors => "colors\n",
+            Scene::Boxes => "boxes\n",
+            Scene::Signal => "echo build finished\nkill\n",
+            Scene::Two => "echo second shell\n",
+            Scene::Gone => "",
+        }
+    }
+
+    /// Whether the terminal shows what the scene is about.
+    fn shown(self, desk: &Desk) -> bool {
+        let Some(tab) = desk.terms().shown_tab() else {
+            return false;
+        };
+        let snap = tab.snapshot();
+        let has = |text: &str| snap.lines().any(|l| l.text.contains(text));
+        match self {
+            Scene::Colors => snap.status.is_live() && has("text text"),
+            Scene::Boxes => snap.status.is_live() && has("\u{2502} cell"),
+            Scene::Gone => matches!(snap.status, ev_live::terminal::Status::Lost(_)),
+            Scene::Signal => snap.status == ev_live::terminal::Status::Exited,
+            Scene::Two => snap.status.is_live() && has("second shell") && desk.terms().len() == 2,
+        }
+    }
 }
 
 struct Shot {
@@ -546,7 +593,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 93] = [
+const SHOTS: [Shot; 99] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -710,6 +757,42 @@ const SHOTS: [Shot; 93] = [
         false,
         Pose::ChipsReady,
     ),
+    shot(
+        "93-terminal-colors-dark",
+        CALM,
+        true,
+        Pose::Terminal(Scene::Colors),
+    ),
+    shot(
+        "94-terminal-colors-light",
+        CALM,
+        false,
+        Pose::Terminal(Scene::Colors),
+    ),
+    shot(
+        "95-terminal-boxes-dark",
+        CALM,
+        true,
+        Pose::Terminal(Scene::Boxes),
+    ),
+    shot(
+        "96-terminal-gone-dark",
+        CALM,
+        true,
+        Pose::Terminal(Scene::Gone),
+    ),
+    shot(
+        "97-terminal-signal-dark",
+        CALM,
+        true,
+        Pose::Terminal(Scene::Signal),
+    ),
+    shot(
+        "98-terminal-two-light",
+        CALM,
+        false,
+        Pose::Terminal(Scene::Two),
+    ),
 ];
 
 /// The file the poses open.
@@ -776,6 +859,8 @@ struct Auto {
     events0: u64,
     lag_max: Duration,
     switches: u32,
+    /// A terminal pose told its shell what to run.
+    typed: bool,
     report: Vec<String>,
     failures: Vec<String>,
     display: u64,
@@ -796,6 +881,7 @@ impl Auto {
             events0: 0,
             lag_max: Duration::ZERO,
             switches: 0,
+            typed: false,
             report: Vec::new(),
             failures: Vec::new(),
             display: 0,
@@ -1034,6 +1120,14 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
+            Pose::Terminal(scene) => match scene {
+                Scene::Gone => desk.attach_terminal("0123456789abcdef0123456789abcdef"),
+                Scene::Two => {
+                    desk.open_terminal();
+                    desk.new_terminal();
+                }
+                _ => desk.open_terminal(),
+            },
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
@@ -1589,6 +1683,7 @@ impl Script for Auto {
                     return self.frame(desk, ui, None);
                 }
                 Self::start(desk, &SHOTS[n].world);
+                self.typed = false;
                 desk.set_sidebar_open(true);
                 desk.set_settings_open(false);
                 ui.request_frame();
@@ -1621,7 +1716,23 @@ impl Script for Auto {
                 // a picker's menu draws once the server's lists came
                 let lists = !matches!(shot.pose, Pose::ModelMenu | Pose::EffortMenu)
                     || desk.feed().is_some_and(|f| f.composer.models.is_some());
+                // a terminal pose waits for its shell, then runs its program
+                let terminal = match shot.pose {
+                    Pose::Terminal(scene) if posed.is_some() => {
+                        let live = desk
+                            .terms()
+                            .shown_tab()
+                            .is_some_and(|t| t.snapshot().status.is_live());
+                        if live && !self.typed {
+                            self.typed = true;
+                            desk.terminal_text(scene.typed());
+                        }
+                        scene.shown(desk)
+                    }
+                    _ => true,
+                };
                 let settled = posed >= Some(12)
+                    && terminal
                     && lists
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {

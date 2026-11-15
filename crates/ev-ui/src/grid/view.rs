@@ -495,7 +495,14 @@ impl GridView {
     #[allow(clippy::too_many_lines)]
     pub fn declare(&mut self, ui: &mut Ui, lines: &dyn GridLines) -> GridResponse {
         self.full = ui.scoped(self.id);
-        let response = ui.reserve(self.id, Role::TextField, Sizing::GROW, Sizing::GROW);
+        // the cursor shows the focus: a terminal has no ring
+        let response = ui.reserve_with(
+            self.id,
+            Role::TextField,
+            Sizing::GROW,
+            Sizing::GROW,
+            crate::node::flag::NO_RING,
+        );
         let scale = ui.input().scale.0;
         let now = ui.now();
         self.ensure_faces(scale);

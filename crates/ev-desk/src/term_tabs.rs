@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use ev_draw::color::{Paint, Rgba};
 use ev_live::terminal::{
     KeyName, Mods, Size, Status, TerminalHandle, TerminalOptions, TerminalSnap,
 };
@@ -88,6 +89,15 @@ impl TermTab {
     /// or not: a hidden terminal's output moves it with no wake.
     pub fn published(&self) -> u64 {
         self.handle.slot().generation()
+    }
+
+    /// Sends text to the shell, as the grid sends what an input method
+    /// commits.
+    ///
+    /// # Errors
+    /// The data plane did not take it.
+    pub fn send_text(&self, text: &str) -> Result<(), ev_live::terminal::InputRefused> {
+        self.handle.text(text)
     }
 
     /// Whether the window watches the tab's slot, which is what lets a
@@ -376,8 +386,12 @@ impl TermTabs {
         let Some(tab) = self.shown_tab_mut() else {
             return page;
         };
-        let background = ui.theme().background;
-        let column = Style::column().grow().fill(background);
+        // the pane is the server's background, which follows the viewer's
+        // appearance
+        let ground = grid_colors(&tab.snap).background;
+        let column = Style::column()
+            .grow()
+            .fill(Paint::Literal(Rgba::hex(ground << 8 | 0xff)));
         ui.scope(Id::new("term").with(tab.serial), |ui| {
             ui.container(Id::new("page"), &column, |ui| {
                 if std::mem::take(&mut tab.focus) {
