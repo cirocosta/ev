@@ -246,6 +246,7 @@ impl Desk {
         if out.back {
             self.request_close_settings();
         }
+        self.sync_menus(ui);
     }
 
     /// What the reader did in the General tab.
@@ -582,7 +583,35 @@ impl Desk {
             return;
         }
         self.keys = Keys::new(keymap);
-        ui.set_menus(self.keys.menus());
+        self.push_menus(ui);
+    }
+
+    /// Sends the menus to the host: with the keymap's key equivalents,
+    /// or with none while a key is being recorded, so that the menu does
+    /// not claim the key the reader presses to bind.
+    fn push_menus(&mut self, ui: &mut Ui) {
+        let mut menus = self.keys.menus();
+        if self.menus_plain {
+            for item in menus.iter_mut().flat_map(|menu| &mut menu.items) {
+                if let ev_host::MenuItem::Item { shortcut, .. } = item {
+                    *shortcut = None;
+                }
+            }
+        }
+        ui.set_menus(menus);
+    }
+
+    /// Keeps the host's menus in step with the recording: a page that is
+    /// away holds no recording, and none means the menus' keys are back.
+    pub(crate) fn sync_menus(&mut self, ui: &mut Ui) {
+        if !self.settings_open {
+            self.settings.shortcuts.recording = None;
+        }
+        let recording = self.settings.shortcuts.recording.is_some();
+        if recording != self.menus_plain {
+            self.menus_plain = recording;
+            self.push_menus(ui);
+        }
     }
 
     /// What the reader did in the Shortcuts tab.

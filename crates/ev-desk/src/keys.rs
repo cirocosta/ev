@@ -395,7 +395,8 @@ impl Keys {
     }
 
     /// The menus: File, View and Window, with the keys of the table. The
-    /// host adds its own application menu (with Quit) before them.
+    /// host adds its own application menu (Hide, and a Quit with no key
+    /// of its own) before them.
     pub fn menus(&self) -> Vec<Menu> {
         let item = |title: &str, action: Action| MenuItem::Item {
             title: title.to_owned(),
@@ -413,6 +414,10 @@ impl Keys {
                     item("Reopen Closed Tab", Action::ReopenTab),
                     MenuItem::Separator,
                     item("Open Settings", Action::Settings),
+                    MenuItem::Separator,
+                    // the key is the keymap's: unbound or rebound, the
+                    // menu says and does what the table does
+                    item("Quit", Action::Quit),
                 ],
             },
             Menu {

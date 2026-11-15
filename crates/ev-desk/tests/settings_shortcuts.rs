@@ -118,6 +118,24 @@ fn a_key_another_command_holds_is_refused_in_the_old_words() {
     let rig = &mut w.rig;
     open_tab(rig);
     rig.click_label("Record Open Settings");
+    // a menu that held Cmd-Q would run it before the window saw the key:
+    // while a key is recorded the menus hold none (the scripted host
+    // gives a menu's key equivalent to the menu, as the real one does)
+    assert!(
+        rig.script
+            .host()
+            .menus
+            .iter()
+            .flat_map(|m| &m.items)
+            .all(|item| !matches!(
+                item,
+                MenuItem::Item {
+                    shortcut: Some(_),
+                    ..
+                }
+            )),
+        "no key equivalent stands while a key is recorded"
+    );
     // Cmd-Q is recorded, not run
     rig.cmd('q', code::Q);
     assert!(!rig.desk().quit_requested());

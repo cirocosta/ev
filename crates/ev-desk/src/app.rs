@@ -264,6 +264,9 @@ pub struct Desk {
     /// The viewer-wide Compact setting.
     pub(crate) compact: Compact,
     pub(crate) settings_open: bool,
+    /// The menus in the bar carry no key equivalents: a key is being
+    /// recorded, and a menu that claimed it would run instead.
+    pub(crate) menus_plain: bool,
     /// The Settings page: its tab and what the settings file said.
     pub(crate) settings: crate::settings::State,
     /// The page that starts a session, when one covers the conversation.
@@ -514,6 +517,7 @@ impl Desk {
             ever_opened: false,
             compact: restored.compact,
             settings_open: false,
+            menus_plain: false,
             settings: crate::settings::State::new(files),
             start: None,
             row_menu: None,

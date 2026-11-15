@@ -96,7 +96,9 @@ fn application_menu(mtm: MainThreadMarker) -> objc2::rc::Retained<NSMenuItem> {
     let others = system_item(mtm, "Hide Others", Some(sel!(hideOtherApplications:)), "h");
     others.setKeyEquivalentModifierMask(command | NSEventModifierFlags::Option);
     let all = system_item(mtm, "Show All", Some(sel!(unhideAllApplications:)), "");
-    let quit = system_item(mtm, &format!("Quit {name}"), Some(sel!(terminate:)), "q");
+    // no key equivalent: Quit's key is the application's, a rebindable
+    // command whose menu item the handler supplies
+    let quit = system_item(mtm, &format!("Quit {name}"), Some(sel!(terminate:)), "");
     for item in [&hide, &others, &all] {
         menu.addItem(item);
     }

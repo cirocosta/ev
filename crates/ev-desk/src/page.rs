@@ -449,8 +449,7 @@ impl Desk {
                 self.declare_settings(ui);
                 return;
             }
-            // a page that is away holds no recording
-            self.settings.shortcuts.recording = None;
+            self.sync_menus(ui);
             if self.start.is_some() {
                 self.declare_start(ui);
                 return;
