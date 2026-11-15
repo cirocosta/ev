@@ -186,6 +186,19 @@ fn jump_to_latest_scrolls_to_the_end_once_and_does_not_follow() {
     rig.nudge();
     assert!(rig.desk().feed().expect("feed").end_below());
     assert!(rig.center_of("Jump to latest").is_some());
+    // the old viewer's control is a 28 point square, not a labeled pill
+    {
+        let geometry = rig.script.handler().geometry();
+        let rect = (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .find(|n| n.label() == "Jump to latest")
+            .map(|n| n.rect())
+            .expect("the control");
+        assert!(
+            (rect.w - 28.0).abs() < 0.5 && (rect.h - 28.0).abs() < 0.5,
+            "{rect:?}"
+        );
+    }
     rig.click_label("Jump to latest");
     rig.pump();
     let feed = rig.desk().feed().expect("feed");
