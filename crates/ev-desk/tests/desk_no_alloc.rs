@@ -365,6 +365,17 @@ fn plan_line(version: &str) -> Rig {
     rig
 }
 
+/// A goal that works: the box takes its color and its footer says so.
+fn goal_mode() -> Rig {
+    let goal = r#"{"seq":11,"time":"2026-10-18T11:00:00Z","type":"goal","goal":{"id":"g1","action":"set","objective":"ship it"}}"#;
+    let rig = warmed(Rig::with_journal_at(
+        &format!("{}\n{goal}", calm_session()),
+        NOW_MS,
+    ));
+    assert!(rig.center_of("Goal mode").is_some());
+    rig
+}
+
 fn details_open() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.desk().show_details();
@@ -650,6 +661,7 @@ states! {
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
+    a_goal_mode_footer_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");
     the_prompt_page_allocates_nothing => prompt_page();

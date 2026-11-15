@@ -620,7 +620,14 @@ impl Desk {
         }
         tab.data
             .set_approval_note(Some(note.as_str()).filter(|n| !n.is_empty()));
+        let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
+        let stand = snap
+            .facts
+            .goal
+            .as_ref()
+            .map(|goal| crate::slash::Stand::of(goal, snap.running));
         let view = View {
+            mode: composer::Mode::of(planning, stand),
             question: snap.question.as_deref(),
             running: snap.running,
             closed: snap.closed,

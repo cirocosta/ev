@@ -336,8 +336,45 @@ pub enum Action {
     Stop,
 }
 
+/// What the box is for, as the session's modes say
+/// (`144c5067:crates/ev-view/src/composer.rs:60`): Plan mode wins over a
+/// goal, which colors the box and names itself in the footer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Compose,
+    Plan,
+    Goal,
+    GoalPaused,
+}
+
+impl Mode {
+    /// The mode of a session: whether Plan mode is on, and where its
+    /// goal stands.
+    pub fn of(planning: bool, goal: Option<Stand>) -> Self {
+        match goal {
+            _ if planning => Self::Plan,
+            Some(Stand::Working | Stand::Auditing) => Self::Goal,
+            Some(Stand::Paused) => Self::GoalPaused,
+            _ => Self::Compose,
+        }
+    }
+
+    /// The footer's words, and the palette slot of the mode's color.
+    fn look(self) -> Option<(&'static str, u8)> {
+        match self {
+            Self::Compose => None,
+            Self::Plan => Some(("Plan mode", slots::PLANNING)),
+            Self::Goal => Some(("Goal mode", slots::GOAL)),
+            Self::GoalPaused => Some(("Goal paused", slots::GOAL)),
+        }
+    }
+}
+
 /// What the composer shows besides its field.
 pub struct View<'a> {
+    /// Plan mode or a goal colors the box and says so in the footer.
+    pub mode: Mode,
     /// The question that waits for an answer.
     pub question: Option<&'a Question>,
     /// A turn runs.
@@ -1240,7 +1277,16 @@ pub fn show(
         .is_some_and(|d| ui.focused() == Some(d.host.editor().node()));
     composer.form.hold(held);
     let caption = ui.theme().caption;
-    let field_style = field_style(ui);
+    let mut field_style = field_style(ui);
+    if let Some((_, slot)) = view.mode.look() {
+        // the mode stays recognizable without focus: 30 and 55 percent
+        let tint = |alpha: u8| Paint::Indexed {
+            index: ev_draw::color::PaletteIndex(slot),
+            alpha,
+        };
+        field_style.border = Some((1.0, tint(77)));
+        field_style.focus_border = Some((1.0, tint(140)));
+    }
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
         ..caption
@@ -1540,6 +1586,12 @@ fn controls(
                 ui.label_truncated(Id::new("hint"), hint, &faint);
             } else if !composer.control_text.is_empty() {
                 ui.label_truncated(Id::new("control"), &composer.control_text, &faint);
+            } else if let Some((words, slot)) = view.mode.look() {
+                let ink = TextStyle {
+                    paint: Paint::indexed(slot),
+                    ..faint
+                };
+                ui.label_truncated(Id::new("mode"), words, &ink);
             }
         });
         let other = composer.other.is_some();
