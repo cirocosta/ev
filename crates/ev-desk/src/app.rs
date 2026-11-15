@@ -1431,6 +1431,12 @@ impl App for Desk {
                     self.switch_to = Some(dark);
                 }
             }
+            Event::Focus(false) => {
+                // the keys of a recording belong to an active window
+                if self.settings.shortcuts.recording.take().is_some() {
+                    cx.request_frame();
+                }
+            }
             Event::Key(key) => {
                 let focus = Focus {
                     composer: false,

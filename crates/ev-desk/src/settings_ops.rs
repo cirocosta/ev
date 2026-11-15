@@ -25,6 +25,8 @@ impl Desk {
     /// Shows a tab of the Settings page.
     pub fn set_settings_tab(&mut self, tab: Tab) {
         if self.settings.tab != tab {
+            // a recording belongs to the Shortcuts tab
+            self.settings.shortcuts.recording = None;
             self.settings.tab = tab;
             self.again = true;
         }
@@ -665,13 +667,18 @@ impl Desk {
             self.save_settings();
             return true;
         }
-        if self.settings.shortcuts.recording.is_none() {
+        if self.settings.tab != Tab::Shortcuts {
             return false;
         }
-        let Some(chord) = Keys::chord_of(key) else {
-            return true;
+        let Some(rec) = &self.settings.shortcuts.recording else {
+            return false;
         };
-        self.record_chord(chord);
+        if !rec.takes(key) {
+            return false;
+        }
+        if let Some(chord) = Keys::chord_of(key) {
+            self.record_chord(chord);
+        }
         true
     }
 
@@ -716,6 +723,7 @@ impl Desk {
 
     /// Puts the page away: what showed under it shows again.
     pub(crate) fn close_settings(&mut self) {
+        self.settings.shortcuts.recording = None;
         self.settings_open = false;
         self.again = true;
     }

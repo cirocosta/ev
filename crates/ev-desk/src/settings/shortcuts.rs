@@ -183,6 +183,23 @@ pub struct Recording {
     pub error: Option<String>,
 }
 
+impl Recording {
+    /// Whether the recorder takes this key press (or release) for itself.
+    /// Until a key is held it takes every one. With one held it lets the
+    /// page's control keys through, so the reader can move to Save or
+    /// Cancel and press it, and still keeps every command away from the
+    /// window (`144c5067:crates/ev-view/src/shortcuts.rs:373`).
+    pub fn takes(&self, key: &ev_host::KeyEvent) -> bool {
+        if self.candidate.is_none() {
+            return true;
+        }
+        !matches!(
+            key.key,
+            ev_host::Key::Tab | ev_host::Key::Enter | ev_host::Key::Space
+        )
+    }
+}
+
 /// The tab's state.
 #[derive(Default)]
 pub struct Shortcuts {
@@ -230,5 +247,40 @@ impl Shortcuts {
     /// file was read well.
     pub fn editable(&self) -> bool {
         !self.busy && self.snap.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_host::{Key, KeyEvent, KeyState, Modifiers};
+
+    use super::*;
+
+    fn press(key: Key, modifiers: Modifiers) -> KeyEvent {
+        let mut event = KeyEvent::new(KeyState::Down, key);
+        event.modifiers = modifiers;
+        event
+    }
+
+    #[test]
+    fn a_held_key_lets_the_control_keys_through_and_nothing_else() {
+        let mut rec = Recording {
+            id: "app.quit",
+            candidate: None,
+            shown: String::new(),
+            error: None,
+        };
+        // nothing held: every key is the one to bind
+        for key in [Key::Tab, Key::Enter, Key::Space, Key::Escape] {
+            assert!(rec.takes(&press(key, Modifiers::NONE)), "{key:?}");
+        }
+        rec.candidate = Chord::parse("cmd-k").ok();
+        assert!(rec.candidate.is_some());
+        for key in [Key::Tab, Key::Enter, Key::Space] {
+            assert!(!rec.takes(&press(key, Modifiers::NONE)), "{key:?}");
+        }
+        assert!(!rec.takes(&press(Key::Tab, Modifiers::SHIFT)));
+        assert!(rec.takes(&press(Key::Escape, Modifiers::NONE)));
+        assert!(rec.takes(&press(Key::char('n'), Modifiers::META)));
     }
 }

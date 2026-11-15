@@ -965,6 +965,12 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 if !focused && self.core.inter.cancel_press() {
                     self.want(host);
                 }
+                // the application hears of a loss too: what it holds for
+                // the keyboard (a recorder) ends with the window's focus
+                if !focused {
+                    self.queue(&event, None, false);
+                    self.want(host);
+                }
             }
             Event::Visibility(true) => self.want(host),
             Event::Visibility(false) => {}
