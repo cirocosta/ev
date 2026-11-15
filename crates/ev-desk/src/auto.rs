@@ -627,6 +627,20 @@ struct Shot {
     world: World,
     dark: bool,
     pose: Pose,
+    /// The window's size for this pose; `None` keeps the default.
+    size: Option<(f32, f32)>,
+}
+
+/// A pose in a window of another size. These come last in the table: the
+/// window goes back to its size when the poses are done.
+const fn sized(name: &'static str, world: World, dark: bool, pose: Pose, size: (f32, f32)) -> Shot {
+    Shot {
+        name,
+        world,
+        dark,
+        pose,
+        size: Some(size),
+    }
 }
 
 const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot {
@@ -635,10 +649,11 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
         world,
         dark,
         pose,
+        size: None,
     }
 }
 
-const SHOTS: [Shot; 123] = [
+const SHOTS: [Shot; 125] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -912,6 +927,20 @@ const SHOTS: [Shot; 123] = [
     shot("161-buttons-dark", CALM, true, Pose::Buttons),
     shot("162-find-numbers-light", DETAILED, false, Pose::FileFind),
     shot("163-find-numbers-dark", DETAILED, true, Pose::FileFind),
+    sized(
+        "164-buttons-narrow-light",
+        CALM,
+        false,
+        Pose::Buttons,
+        (640.0, 900.0),
+    ),
+    sized(
+        "165-buttons-narrow-dark",
+        CALM,
+        true,
+        Pose::Buttons,
+        (640.0, 900.0),
+    ),
 ];
 
 /// The message the draft poses edit.
@@ -1838,6 +1867,9 @@ impl Script for Auto {
                     self.finish();
                 }
                 if (self.shots.is_none() && self.layout.is_none()) || n >= SHOTS.len() {
+                    // the sized poses are done: the measured phases run at
+                    // the window's own size
+                    ui.request_window_size(crate::window::SIZE.0, crate::window::SIZE.1);
                     self.stage = Stage::PhaseWorld(0);
                     return self.frame(desk, ui, None);
                 }
@@ -1853,6 +1885,9 @@ impl Script for Auto {
                 desk.set_sidebar_open(true);
                 desk.set_settings_open(false);
                 desk.set_buttons_gallery(false);
+                if let Some((w, h)) = SHOTS[n].size {
+                    ui.request_window_size(w, h);
+                }
                 ui.request_frame();
                 self.started = ft.now;
                 self.stage = Stage::Shot {

@@ -3,10 +3,11 @@
 //! showcase pose lays it out so the component can be judged in light and
 //! dark; the reader never reaches it.
 
-use ev_draw::color::Paint;
-use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+use ev_draw::color::{Paint, Rgba};
+use ev_draw::text::TextStyle;
+use ev_ui::{Align, Direction, Edges, Id, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
-use super::controls::{Button, Kind, State, button_as};
+use super::controls::{Button, Kind, State, button_as, field_edge};
 use crate::icons::{Icon, Mark};
 use crate::theme::{Styles, radius, role, space};
 
@@ -28,9 +29,12 @@ const STATES: [(State, &str); 4] = [
 
 /// Declares the page.
 pub fn buttons(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
+    // a narrow window lays the four states out two by two
+    let narrow = ui.input().size.w < 900.0;
+    let per = if narrow { 2 } else { STATES.len() };
     let page = Style::column()
         .grow()
-        .padding(Edges::all(space::S32))
+        .padding(Edges::all(if narrow { space::S16 } else { space::S32 }))
         .gap(space::S16);
     ui.container(Id::new("gallery"), &page, |ui| {
         ui.label(Id::new("title"), "Buttons", &styles.title, false);
@@ -44,45 +48,80 @@ pub fn buttons(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>) {
                 ui.container(Id::new("name"), &head, |ui| {
                     ui.label(Id::new("l"), name, &styles.small, false);
                 });
-                for (state_at, (state, word)) in STATES.into_iter().enumerate() {
+                let grid = Style::column().gap(space::S4);
+                ui.container(Id::new("grid"), &grid, |ui| {
+                for (line_at, line) in STATES.chunks(per).enumerate() {
+                let states = Style::row().gap(space::S8).align(Align::Start, Align::Center);
+                ui.container(Id::new("line").with(line_at as u64), &states, |ui| {
+                for (n, (state, word)) in line.iter().copied().enumerate() {
+                    let state_at = line_at * per + n;
                     let mut spec = Button::new(kind, word);
                     if kind == Kind::Danger {
                         spec = spec.icon(Icon::Square);
                     } else if kind == Kind::Primary {
                         spec = spec.icon_after(Icon::ArrowUp);
                     }
-                    button_as(
-                        ui,
-                        styles,
-                        Some(marks),
-                        Id::new("b").with(row_at as u64).with(state_at as u64),
-                        spec.enabled(state != State::Disabled),
-                        Some(state),
-                    );
+                    // the keyboard ring around the rest button of each kind
+                    // (a sample: the window draws the real one on Tab); the
+                    // others get a clear wrapper of the same size
+                    let ring = if state == State::Rest {
+                        Paint::indexed(role::BLUE)
+                    } else {
+                        Paint::Literal(Rgba::TRANSPARENT)
+                    };
+                    let wrap = Style::row()
+                        .padding(Edges::all(1.0))
+                        .radius(radius::CONTROL + 1.0)
+                        .border(2.0, ring);
+                    ui.container(Id::new("w").with(row_at as u64).with(state_at as u64), &wrap, |ui| {
+                        button_as(
+                            ui,
+                            styles,
+                            Some(marks),
+                            Id::new("b").with(row_at as u64).with(state_at as u64),
+                            spec.enabled(state != State::Disabled),
+                            Some(state),
+                        );
+                    });
                 }
+                });
+                }
+                });
             });
         }
         ui.label(
-            Id::new("ring-note"),
-            "Keyboard focus (drawn here as a sample: 2 points, blue, 1 point outside)",
+            Id::new("note"),
+            "Keyboard focus is drawn here as a sample around each Rest button (2 points, blue, 1 point outside). A text field shows focus with its edge: line_strong at rest, text_2 at 1.5 points while focused.",
             &styles.small,
-            false,
+            true,
         );
-        // the ring as the toolkit draws it: a transparent quad one point
-        // larger than the control, with the control's radius plus one
-        let ring = Style::row()
-            .padding(Edges::all(1.0))
-            .radius(radius::CONTROL + 1.0)
-            .border(2.0, Paint::indexed(role::BLUE));
-        ui.container(Id::new("ring"), &ring, |ui| {
-            button_as(
-                ui,
-                styles,
-                None,
-                Id::new("focused"),
-                Button::new(Kind::Secondary, "Focused"),
-                Some(State::Rest),
-            );
+        let fields = Style {
+            direction: if narrow { Direction::Column } else { Direction::Row },
+            ..Style::row()
+        }
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S16);
+        ui.container(Id::new("fields"), &fields, |ui| {
+            for (at, name) in ["Resting field", "Focused field"].into_iter().enumerate() {
+                let t = ui.theme();
+                let mut style = TextFieldStyle::from_theme(t);
+                style.radius = radius::BLOCK;
+                style.padding = Edges::xy(space::S12, space::S12);
+                style.fill = Some(t.background);
+                style.placeholder = TextStyle {
+                    paint: Paint::indexed(role::TEXT_2),
+                    ..t.body
+                };
+                field_edge(&mut style);
+                let mut state = TextFieldState::default();
+                let column = Style::column().size(Sizing::Fixed(280.0), Sizing::FIT);
+                ui.container(Id::new("field-box").with(at as u64), &column, |ui| {
+                    if at == 1 {
+                        ui.focus(Id::new("field").with(1));
+                    }
+                    ui.text_field(Id::new("field").with(at as u64), &mut state, name, &style);
+                });
+            }
         });
     });
 }
