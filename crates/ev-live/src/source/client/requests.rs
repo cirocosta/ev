@@ -35,7 +35,7 @@ pub(super) async fn run(
     command: Command,
 ) -> Result<(), RequestError> {
     let transport = transport_of(&inner, &session.machine).await?;
-    let result = send(&transport, &session.id, &command).await;
+    let result = send(&transport, &session.id, command).await;
     // the command may have changed the session's summary.
     inner.wake_listings();
     result.map_err(|error| {
@@ -50,7 +50,10 @@ pub(super) async fn run(
     })
 }
 
-async fn send(transport: &Transport, session: &str, command: &Command) -> Result<(), Error> {
+/// Sends `command`, moving its text and lists into the wire value: the
+/// transport borrows that value for delivery, and for a retry, so
+/// nothing is copied on the way.
+async fn send(transport: &Transport, session: &str, command: Command) -> Result<(), Error> {
     match command {
         Command::Submit {
             text,
@@ -59,10 +62,10 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
             attachments,
         } => {
             let input = Input {
-                id: id.clone(),
-                text: text.clone(),
+                id,
+                text,
                 mode: mode.name().into(),
-                attachments: attachments.clone(),
+                attachments,
                 ..Input::default()
             };
             transport.submit(session, &input).await
@@ -73,34 +76,34 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
             reason,
         } => {
             let decision = Decision {
-                approval: approval.clone(),
-                approved: *approved,
-                reason: reason.clone(),
+                approval,
+                approved,
+                reason,
             };
             transport.decide(session, &decision).await
         }
         Command::Answer { question, answers } => {
             let answer = Answer {
-                question: question.clone(),
-                answers: answers.clone(),
+                question,
+                answers,
                 reason: String::new(),
             };
             transport.answer(session, &answer).await
         }
-        Command::Discard { input } => transport.discard(session, input).await,
+        Command::Discard { input } => transport.discard(session, &input).await,
         Command::Configure {
             provider,
             model,
             effort,
         } => {
             let change = ev_protocol::Change {
-                provider: provider.clone(),
-                model: model.clone(),
-                effort: effort.clone(),
+                provider,
+                model,
+                effort,
             };
             transport.configure(session, &change).await
         }
-        Command::Interrupt { turn } => transport.interrupt(session, turn).await,
+        Command::Interrupt { turn } => transport.interrupt(session, &turn).await,
         Command::Claim => transport.claim(session).await,
         Command::SetMeta {
             title,
@@ -108,11 +111,9 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
             expect_title,
         } => {
             let meta = command::Meta {
-                title: title.clone(),
-                description: description.clone(),
-                expect: expect_title
-                    .clone()
-                    .map(|title| command::ExpectTitle { title }),
+                title,
+                description,
+                expect: expect_title.map(|title| command::ExpectTitle { title }),
             };
             transport.set_meta(session, &meta).await
         }
@@ -124,21 +125,20 @@ async fn send(transport: &Transport, session: &str, command: &Command) -> Result
 }
 
 /// The wire form of a goal change.
-fn goal_command(goal: &GoalCommand) -> Wire {
+fn goal_command(goal: GoalCommand) -> Wire {
     match goal {
         GoalCommand::Set {
             id,
             objective,
             budget,
         } => Wire::GoalSet(command::GoalSet {
-            id: id.clone(),
-            objective: objective.clone(),
-            budget: *budget,
+            id,
+            objective,
+            budget,
         }),
-        GoalCommand::Edit { objective, budget } => Wire::GoalEdit(command::GoalEdit {
-            objective: objective.clone(),
-            budget: *budget,
-        }),
+        GoalCommand::Edit { objective, budget } => {
+            Wire::GoalEdit(command::GoalEdit { objective, budget })
+        }
         GoalCommand::Pause => Wire::GoalPause(command::Empty {}),
         GoalCommand::Resume => Wire::GoalResume(command::Empty {}),
         GoalCommand::Clear => Wire::GoalClear(command::Empty {}),
