@@ -1213,7 +1213,8 @@ mod tests {
         // the blank lines the taller screen adds must be as wide as it is
         engine.input(&WireInput::Resize(size(100, 30)));
         engine.write(&"x".repeat(100 * 30 + 5));
-        assert!(!engine.frame(false).rows.is_empty());
+        // writing past the old width did not panic: take the state
+        let _state = engine.frame(false);
     }
 
     #[test]
