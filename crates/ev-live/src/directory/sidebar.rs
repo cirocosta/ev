@@ -169,6 +169,9 @@ pub struct SidebarRow {
     pub folded: bool,
     /// What the branch below this row leaves out.
     pub hidden: Hidden,
+    /// Every session below this one that the view holds, shown or not:
+    /// the number the old viewer's fold toggle carries.
+    pub descendants: u32,
 }
 
 impl SidebarRow {
@@ -181,6 +184,7 @@ impl SidebarRow {
             body,
             folded: false,
             hidden: Hidden::NONE,
+            descendants: 0,
         }
     }
 
@@ -199,6 +203,7 @@ impl SidebarRow {
         self.depth == other.depth
             && self.folded == other.folded
             && self.hidden == other.hidden
+            && self.descendants == other.descendants
             && Arc::ptr_eq(&self.root, &other.root)
             && match (&self.body, &other.body) {
                 (
@@ -390,6 +395,9 @@ struct Frame {
     folded: bool,
     /// What its branch leaves out so far.
     hidden: Hidden,
+    /// The sessions of its shown children's branches, those children
+    /// included.
+    below: u32,
 }
 
 /// Builds the rows of `items`, sessions in path order with the depth each
@@ -434,13 +442,18 @@ impl<'a> Builder<'a> {
                 body: SidebarBody::Session { children, .. },
                 hidden,
                 folded,
+                descendants,
                 ..
             }) = self.out.get_mut(frame.at)
             {
+                *descendants = frame.hidden.count + frame.below;
                 *children = frame.children;
                 *hidden = frame.hidden;
                 // a session with no children has nothing to fold
                 *folded = frame.folded && frame.children > 0;
+            }
+            if let Some(parent) = self.stack.last_mut() {
+                parent.below += frame.hidden.count + frame.below + 1;
             }
             if self.limit && !frame.folded && frame.children > PREVIEW {
                 let expanded = self.expanded.contains(&frame.summary.key);
@@ -508,6 +521,7 @@ impl<'a> Builder<'a> {
             children: 0,
             folded,
             hidden: Hidden::NONE,
+            below: 0,
         });
         if folded {
             // every row below it is left out
