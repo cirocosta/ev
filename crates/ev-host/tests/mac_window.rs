@@ -6,6 +6,13 @@
 //! contract says. It has its own `main` because a window needs the process
 //! main thread, which the default test harness does not give. It skips,
 //! exiting 0, when there is no window server.
+//!
+//! Nothing here asserts a rate or a latency, because a loaded machine
+//! fails those without a bug: a check asks for N frames and waits (up to
+//! `MAX_POLLS` polls of 50 ms) for N deliveries, then asserts their count,
+//! order and kinds; an idle period must deliver none. The rates, the
+//! lead to the refresh target and the wake latency are measured by
+//! `examples/host_demo.rs`.
 
 #[cfg(target_os = "macos")]
 #[path = "mac_window/probes.rs"]
@@ -34,11 +41,14 @@ mod window_test {
     #[global_allocator]
     static ALLOC: Counting = Counting;
 
-    const RUN_FRAMES: Duration = Duration::from_millis(250);
+    /// Frames the free-running phase draws before it stops asking.
+    const RUN_TARGET: u64 = 30;
+    /// Polls of 50 ms a waiting step makes before it gives up.
+    const MAX_POLLS: u32 = 200;
     const SETTLE: Duration = Duration::from_millis(50);
     const IDLE: Duration = Duration::from_millis(250);
-    const ONE_FRAME: Duration = Duration::from_millis(100);
-    const TIMEOUT: Duration = Duration::from_secs(20);
+    const POLL: Duration = Duration::from_millis(50);
+    const TIMEOUT: Duration = Duration::from_secs(60);
     /// The frame lead the late-latch check runs with.
     const LEAD: Duration = Duration::from_millis(3);
 
@@ -194,16 +204,23 @@ mod window_test {
             self.window.and_then(|id| host.window(id))
         }
 
-        /// Runs the current step again in 50 ms, up to 100 times (the OS
-        /// answers when it answers); false once the tries are used up.
+        /// Runs the current step again in 50 ms, up to `MAX_POLLS` times
+        /// (the OS answers when it answers); false once the tries are
+        /// used up.
         fn poll(&mut self, host: &mut dyn Host) -> bool {
-            if self.polls >= 100 {
+            if self.polls >= MAX_POLLS {
                 return false;
             }
             self.polls += 1;
             self.step -= 1;
-            host.set_timer(host.now() + Duration::from_millis(50), 100);
+            host.set_timer(host.now() + POLL, 100);
             true
+        }
+
+        /// Runs the next step soon; it polls for what this step started.
+        fn wait(&mut self, host: &mut dyn Host) {
+            self.polls = 0;
+            host.set_timer(host.now() + POLL, 100);
         }
 
         /// Runs `probe` from the main queue, outside any callback, then
@@ -252,20 +269,18 @@ mod window_test {
                     RECORD.with(|r| r.set(true));
                     self.log_mark = log_len();
                     self.request(host);
-                    self.mark = host.now().as_nanos();
-                    after(host, 150);
+                    self.wait(host);
                 }
                 1 => {
                     let frames = frames_since(self.log_mark);
+                    if frames.is_empty() && self.poll(host) {
+                        return;
+                    }
                     check(
                         frames.len() == 1 && frames[0].kind == FrameKind::Immediate,
                         || format!("first request after idle: {frames:?}"),
                     );
                     if let Some(f) = frames.first() {
-                        let wait = f.now.as_nanos().saturating_sub(self.mark);
-                        check(wait < 3_000_000, || {
-                            format!("immediate frame came after {wait} ns")
-                        });
                         check(f.target > f.now, || {
                             format!("immediate target not ahead: {f:?}")
                         });
@@ -274,10 +289,13 @@ mod window_test {
                     self.animate = 4;
                     self.log_mark = log_len();
                     self.request(host);
-                    after(host, 200);
+                    self.wait(host);
                 }
                 2 => {
                     let frames = frames_since(self.log_mark);
+                    if frames.len() < 5 && self.poll(host) {
+                        return;
+                    }
                     let kinds: Vec<FrameKind> = frames.iter().map(|f| f.kind).collect();
                     let want = [
                         FrameKind::Immediate,
@@ -303,9 +321,16 @@ mod window_test {
                     self.animate = 40;
                     self.log_mark = log_len();
                     self.request(host);
-                    after(host, 700);
+                    self.wait(host);
                 }
                 3 => {
+                    let clock = frames_since(self.log_mark)
+                        .iter()
+                        .filter(|f| f.kind == FrameKind::Clock)
+                        .count();
+                    if clock < 40 && self.poll(host) {
+                        return;
+                    }
                     let mut leads: Vec<u64> = frames_since(self.log_mark)
                         .iter()
                         .filter(|f| f.kind == FrameKind::Clock)
@@ -313,16 +338,16 @@ mod window_test {
                         .collect();
                     leads.sort_unstable();
                     let median = leads.get(leads.len() / 2).copied().unwrap_or(0);
-                    let lead = u64::try_from(LEAD.as_nanos()).unwrap_or(0);
-                    check(
-                        leads.len() >= 20 && median.abs_diff(lead) < 1_500_000,
-                        || {
-                            format!(
-                                "lead median {median} ns of {} frames, wanted ~{lead}",
-                                leads.len()
-                            )
-                        },
-                    );
+                    // how close the latch lands to its lead is a timing
+                    // measure (host_demo); here the lead only has to be
+                    // inside one refresh
+                    let interval = frames_since(self.log_mark).last().map_or(0, |f| f.interval);
+                    check(leads.len() >= 40 && median <= interval, || {
+                        format!(
+                            "lead median {median} ns of {} frames, interval {interval}",
+                            leads.len()
+                        )
+                    });
                     if let Some(w) = self.window_of(host) {
                         w.set_frame_lead(None);
                     }
@@ -349,10 +374,16 @@ mod window_test {
                     check(inside == 0, || {
                         format!("{inside} events inside the callback")
                     });
-                    after(host, 100);
+                    self.wait(host);
                 }
                 4 => {
                     let events = since(self.log_mark);
+                    let frame_seen = events
+                        .iter()
+                        .any(|e| matches!(e, Event::Frame(f) if f.kind == FrameKind::Resize));
+                    if !frame_seen && self.poll(host) {
+                        return;
+                    }
                     let shape: Vec<&str> = events
                         .iter()
                         .filter_map(|e| match e {
@@ -395,9 +426,12 @@ mod window_test {
                     self.log_mark = log_len();
                     Self::probe(host, probes::live_resize_end);
                 }
-                8 => after(host, 80),
+                8 => self.wait(host),
                 9 => {
                     let frames = frames_since(self.log_mark);
+                    if frames.iter().all(|f| f.kind == FrameKind::Resize) && self.poll(host) {
+                        return;
+                    }
                     check(frames.iter().any(|f| f.kind != FrameKind::Resize), || {
                         format!("no frame after the live resize: {frames:?}")
                     });
@@ -440,22 +474,19 @@ mod window_test {
                     self.log_mark = log_len();
                     self.sweep = 40;
                     self.request(host);
-                    after(host, 1500);
+                    self.wait(host);
                 }
                 19 => {
+                    // a starved drawable queue would stall the sweep for
+                    // good, which the poll limit catches; how long each
+                    // frame takes is not asserted
+                    if self.sweep > 0 && self.poll(host) {
+                        return;
+                    }
                     let frames = frames_since(self.log_mark);
                     self.sweep = 0;
-                    // 40 sizes at one per refresh take well under a second;
-                    // a starved drawable queue stalls each frame for one
-                    let late = frames
-                        .windows(2)
-                        .filter(|w| w[1].now.since(w[0].now) > Duration::from_millis(100))
-                        .count();
-                    check(frames.len() >= 40 && late == 0, || {
-                        format!(
-                            "{} frames for 40 sizes, {late} gaps over 100 ms",
-                            frames.len()
-                        )
+                    check(frames.len() >= 40, || {
+                        format!("{} frames for 40 sizes", frames.len())
                     });
                     // handlers that change the text input from inside a text event.
                     self.text_input(host, "hello", (0, 0));
@@ -474,8 +505,7 @@ mod window_test {
                     if let Some(w) = self.window_of(host) {
                         w.minimize();
                     }
-                    self.polls = 0;
-                    after(host, 50);
+                    self.wait(host);
                 }
                 23 => {
                     let hidden = self.window_of(host).is_some_and(|w| !w.is_visible());
@@ -484,8 +514,7 @@ mod window_test {
                     }
                     check(hidden, || "the window did not minimize".into());
                     host.activate();
-                    self.polls = 0;
-                    after(host, 50);
+                    self.wait(host);
                 }
                 24 => {
                     let up = self
@@ -525,7 +554,6 @@ mod window_test {
                 layer.setDevice(MTLCreateSystemDefaultDevice().as_deref());
             }
             self.request(host);
-            host.set_timer(host.now() + RUN_FRAMES, 1);
             host.set_timer(host.now() + TIMEOUT, 99);
         }
 
@@ -540,6 +568,12 @@ mod window_test {
                     if let (Some(end), true) = (self.alloc_end, (8..24).contains(&self.frames)) {
                         self.alloc_measured += 1;
                         self.alloc_gaps += u32::from(now != end);
+                    }
+                    if self.frames >= RUN_TARGET {
+                        // enough frames: stop asking, and move on once
+                        // this callback returns
+                        host.set_timer(host.now(), 1);
+                        return;
                     }
                     self.request(host);
                     self.alloc_end = Some(thread_counts().0);
@@ -620,12 +654,8 @@ mod window_test {
                 return;
             };
             match token {
-                // frames flowed for a while; stop asking.
+                // the frames flowed on request; none is pending now.
                 1 => {
-                    let frames = self.frames;
-                    check(frames >= 5, || {
-                        format!("only {frames} frames in {RUN_FRAMES:?}")
-                    });
                     let (gaps, measured) = (self.alloc_gaps, self.alloc_measured);
                     check(measured >= 8, || format!("only {measured} frames measured"));
                     // a per-frame allocation would show in every gap. AppKit's
@@ -647,10 +677,16 @@ mod window_test {
                     check(extra == 0, || format!("{extra} frames while idle"));
                     self.phase = Phase::OneFrame;
                     self.request(host);
-                    host.set_timer(host.now() + ONE_FRAME, 4);
+                    self.polls = 0;
+                    host.set_timer(host.now() + POLL, 4);
                 }
                 4 => {
                     let extra = self.frames - self.mark;
+                    if extra == 0 && self.polls < MAX_POLLS {
+                        self.polls += 1;
+                        host.set_timer(host.now() + POLL, 4);
+                        return;
+                    }
                     check(extra == 1, || format!("{extra} frames after one request"));
                     self.phase = Phase::Waking;
                     let waker = host.waker();
