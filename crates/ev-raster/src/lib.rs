@@ -24,6 +24,7 @@
 pub mod decode;
 pub mod diagram;
 mod fonts;
+pub mod prepare;
 pub mod svg;
 
 /// Pixels, rows packed: what a worker made. Decoders give straight alpha

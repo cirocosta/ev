@@ -11,8 +11,10 @@ doctest = false
 [dependencies]
 ev-mermaid.workspace = true
 ev-visuals = { path = "../ev-visuals" }
-# only the formats the product supports: PNG, JPEG, GIF, WebP
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# the formats the product shows: PNG, JPEG, GIF, WebP. BMP and TIFF are for
+# the images the composer attaches only (the old viewer took them); the
+# `tiff` feature brings the `tiff` crate and its LZW and deflate decoders.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # the same feature set as ev-visuals, which prepares the SVG trees
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
