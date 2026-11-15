@@ -465,6 +465,8 @@ pub struct PaintCx<'f> {
     pub(crate) request: &'f mut bool,
     pub(crate) request_at: &'f mut Option<ev_host::Time>,
     pub(crate) capture: &'f mut Option<u64>,
+    /// Where surfaces report their rows; `None` unless tracing is on.
+    pub(crate) trace: Option<&'f mut crate::trace::Trace>,
     pub(crate) window: ev_host::WindowId,
     pub(crate) now: ev_host::Time,
     pub(crate) target: ev_host::Time,
@@ -506,6 +508,11 @@ impl PaintCx<'_> {
     /// `App::captured` with `tag`. For screenshots; it waits for the GPU.
     pub fn capture(&mut self, tag: u64) {
         *self.capture = Some(tag);
+    }
+
+    /// The trace to report rows to, when one was asked for.
+    pub(crate) fn trace(&mut self) -> Option<&mut crate::trace::Trace> {
+        self.trace.as_deref_mut()
     }
 
     /// The window being drawn.

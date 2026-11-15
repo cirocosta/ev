@@ -84,6 +84,7 @@ impl Sidebar {
         );
         let mut view = SurfaceView::new(Id::new("sidebar-list"), surface);
         view.set_line_height(size::ROW);
+        view.set_describe(describe);
         Self {
             view,
             list,
@@ -295,5 +296,14 @@ impl Sidebar {
     /// Whether the directory is empty.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+}
+
+/// Names a row for the layout dump: a session by its title, a "View
+/// more" row by its parent's.
+fn describe(row: &SidebarRow) -> String {
+    match &row.more {
+        Some(_) => format!("view-more {}", row.summary.title),
+        None => format!("session {}", row.summary.title),
     }
 }

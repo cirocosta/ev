@@ -381,7 +381,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
     /// never from a frame.
     pub fn layout_json(&self) -> String {
         let mut out = String::new();
-        crate::dump::write(&self.core.prev, &self.core.texts, self.scale.0, &mut out);
+        crate::dump::write(
+            &self.core.prev,
+            &self.core.texts,
+            &self.core.trace_prev,
+            self.scale.0,
+            &mut out,
+        );
         out
     }
 
@@ -768,6 +774,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         );
         let mut paint_request = false;
         let mut paint_at = None;
+        core.trace.surfaces.clear();
         self.app.paint(&mut PaintCx {
             table: &core.table,
             frame: &mut self.frame,
@@ -775,6 +782,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             request: &mut paint_request,
             request_at: &mut paint_at,
             capture: &mut core.capture,
+            trace: core.trace.on.then_some(&mut core.trace),
             window,
             now,
             target: time.target,
@@ -795,6 +803,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     request: &mut paint_request,
                     request_at: &mut paint_at,
                     capture: &mut core.capture,
+                    trace: None,
                     window,
                     now,
                     target: time.target,
@@ -808,9 +817,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 guides,
                 &core.table,
                 &core.texts,
+                &core.trace.surfaces,
                 &mut self.frame,
                 self.scale.0,
             );
+        }
+        if core.trace.on {
+            std::mem::swap(&mut core.trace.surfaces, &mut core.trace_prev);
         }
         self.painter.sweep();
         self.stats.nodes = u32::try_from(core.table.len()).unwrap_or(u32::MAX);

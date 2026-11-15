@@ -334,14 +334,25 @@ when off.
   rectangle in window points, padding, gap, direction, flags (`hit`,
   `focus`, `clip`, `scroll`, `float`), and for text its content (cut to
   80 characters), first baseline, font size, line height and line count.
-  The format is in `crates/ev-ui/src/dump.rs`. Rows of a surface (the
-  feed, the sidebar list) are painted by the surface, not declared as
-  nodes, so a dump has the surface's rectangle and not its rows.
-- `EV_DESK_GUIDES=boxes,padding,gaps,baselines,grid` (or `1` for all)
+  The format is in `crates/ev-ui/src/dump.rs`.
+  Virtual lists (the feed, the sidebar's session list) draw retained
+  rows, not nodes. While a pose is dumped or guided, each list reports
+  what it showed, and the dump lists it after the table's nodes. Such a
+  node has `surface` (the index of the node the list fills) and its own
+  `kind`: `row` (parent: the surface node; `name` is the kind of the row
+  and the first 80 characters of its text), and, with the row as parent,
+  `text` (one painted line: `rect`, `baseline`, `size`, `line_height`; the
+  content is in the row's name), `box` (a background or rule), `icon` and
+  `image`. Children of a row are sorted from top to bottom, and only what
+  reaches the list's viewport is listed. The tab strip, the palette and
+  the other lists made of nodes need none of this.
+- `EV_DESK_GUIDES=boxes,padding,gaps,baselines,grid,lefts` (or `1` for all)
   paints guides over the pose: container outlines, padding as a green
   tint, the space between siblings as an orange tint, text baselines as
-  red hairlines, and rulers along the top and left with ticks every 4
-  points and labels every 40. List one name to see one thing at a time.
+  red hairlines, blue ticks at the left edge of each text line inside a
+  list's rows (`lefts`), and rulers along the top and left with ticks
+  every 4 points and labels every 40 (the left ones are written one digit
+  under the other, so the ruler is 7 points wide). List one name to see one thing at a time.
 
 ```sh
 EV_DESK_SHOTS=dense-feed EV_DESK_LAYOUT=/tmp/dumps EV_DESK_GUIDES=1 \
@@ -357,6 +368,8 @@ measures the dumps:
 | `edges <dump>` | Distinct left and right edges of text and boxes; an edge within 3 points of a more common one, and baselines in one row that differ by 3 or less | `... edges /tmp/dumps/dense-feed.json` |
 | `scale <dump> --scale 2,4,8` | Spacing values not on the scale, with node names | `... scale /tmp/dumps/home.json --scale 2,4,6,8,12,16,20,24,32,40,48` |
 | `diff <a> <b>` | Nodes that moved or resized between two dumps | `... diff before/home.json after/home.json` |
+| `rhythm <dump>` | The distances between consecutive blocks of each virtual list: between rows, and between the blocks of a row | `... rhythm /tmp/dumps/01-feed-light.json` |
+| `lefts <dump> --within X,Y,W,H` | The distinct x where text or icons start in a region, from the leftmost or `--origin X`, with counts | `... lefts /tmp/dumps/01-feed-light.json --within 272,75,848,689` |
 | `all <dir>` | One row per pose and a total: distinct values, off-scale values, near-miss edges and baselines | `... all /tmp/dumps` |
 | `selftest` | Checks the script on `scripts/fixtures/` | `python3 -I scripts/desk-layout.py selftest` |
 
