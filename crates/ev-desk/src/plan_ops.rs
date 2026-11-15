@@ -23,8 +23,10 @@ use ev_live::{Command as Cmd, Fate, PlanDraft, PlanState, RequestId, SessionKey,
 use ev_protocol::PlanningState;
 
 use crate::app::Desk;
+use crate::chrome::composer;
 use crate::chrome::plan::{Act, View};
 use crate::slash::{Command, Stand};
+use crate::slash_ops::capitalized;
 use crate::wiring::Mail;
 
 /// What `/plan implement` says when work of the reader's is pending.
@@ -209,21 +211,32 @@ impl Desk {
                     self.open_file(&path, 0);
                 }
             }
-            // as `/plan implement`: it asks before taking control
-            Act::Implement => self.run_slash(Command::Plan, Some("implement".to_owned())),
+            Act::Implement => {
+                self.implement_plan(true);
+                return;
+            }
             Act::Recheck => self.plan_read(&key),
         }
         self.again = true;
     }
 
     /// Implements the plan the Plan line shows as ready, or sends the
-    /// request that may have been accepted again.
-    pub(crate) fn implement_plan(&mut self) {
+    /// request that may have been accepted again. `from_line` is a click
+    /// on the Plan line; otherwise `/plan implement` asked, with its text
+    /// in the box.
+    ///
+    /// The reader's own work is checked first, and so is the plan: only
+    /// a request that can go asks for control, so a refusal never costs
+    /// the reader the text in the box. Asking leaves the box as it was
+    /// when the click came from the line (the old header button never
+    /// touched it).
+    pub(crate) fn implement_plan(&mut self, from_line: bool) {
         let unsaved = self.file_tabs().first_blocking().is_some();
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
         let hub = self.wiring.hub();
+        let send_key = self.keys.key_of("composer.send");
         let key = tab.key.clone();
         let snap = Arc::clone(tab.data.snapshot());
         let composer = &mut tab.data.composer;
@@ -241,22 +254,50 @@ impl Desk {
             composer.say(PENDING);
             return;
         }
-        let attempt = if let Some(attempt) = check.attempt.take() {
-            attempt
-        } else {
+        if check.attempt.is_none() {
             if let Some(why) = &snap.facts.planning_busy {
                 composer.say(&**why);
                 return;
             }
-            let handoff = snap
+            let ready = snap
                 .facts
                 .planning
                 .as_deref()
                 .filter(|plan| plan.enabled)
+                .is_some_and(|plan| check.draft.handoff(plan, true).is_ok());
+            if !ready {
+                composer.say(REVIEW);
+                self.plan_read(&key);
+                return;
+            }
+        }
+        // another client's control: the first ask arms, the second runs
+        if let Some(client) = composer.other_controller().map(str::to_owned)
+            && !composer.armed_for(Command::Plan, Some("implement"))
+        {
+            let hint = if from_line {
+                "Click Implement until verified again".to_owned()
+            } else {
+                composer.set_box("/plan implement");
+                send_key.map_or_else(|| "Click Send".to_owned(), |k| format!("Press {k} again"))
+            };
+            composer.say(format!(
+                "{} has control. {hint} to take control and implement the plan.",
+                capitalized(composer::who(&client)),
+            ));
+            self.again = true;
+            return;
+        }
+        let attempt = if let Some(attempt) = check.attempt.take() {
+            attempt
+        } else {
+            let handoff = snap
+                .facts
+                .planning
+                .as_deref()
                 .map(|plan| check.draft.handoff(plan, true));
             let Some(Ok((version, content))) = handoff else {
                 composer.say(REVIEW);
-                self.plan_read(&key);
                 return;
             };
             Attempt {

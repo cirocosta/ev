@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 pub mod barrier;
+pub mod plan;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

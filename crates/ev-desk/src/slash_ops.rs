@@ -24,7 +24,6 @@ enum Then {
     Nothing,
     Run(Action),
     ShowFiles,
-    ImplementPlan,
 }
 
 /// The goal change a `/goal` choice means.
@@ -102,10 +101,9 @@ fn unbuilt(command: Command) -> Option<&'static str> {
 }
 
 /// What a control-taking command asks to do, for the notice.
-fn what(command: Command, value: Option<&str>) -> &'static str {
+fn what(command: Command) -> &'static str {
     match command {
         Command::Goal => "change the goal",
-        Command::Plan if value.is_some_and(|v| v.starts_with("implement")) => "implement the plan",
         Command::Plan => "change Plan mode",
         Command::Voice => "start voice",
         Command::Compact => "compact earlier messages",
@@ -128,6 +126,17 @@ impl Desk {
             (snap.running, snap.facts.planning_busy.clone())
         };
         let composer = &mut tab.data.composer;
+        // handing a plan over checks the reader's own work before it asks
+        // for control, and asks in its own words
+        if command == Command::Plan
+            && value
+                .as_deref()
+                .is_some_and(|v| matches!(v.trim(), "implement" | "implement goal"))
+        {
+            self.implement_plan(false);
+            self.again = true;
+            return;
+        }
         // another client's control: the first Enter arms, the second runs
         if command.needs_control()
             && let Some(client) = composer.other_controller().map(str::to_owned)
@@ -143,7 +152,7 @@ impl Desk {
             composer.say(format!(
                 "{} has control. {hint} to take control and {}.",
                 capitalized(composer::who(&client)),
-                what(command, value.as_deref()),
+                what(command),
             ));
             self.again = true;
             return;
@@ -176,12 +185,6 @@ impl Desk {
                     let id = hub.request(&key, Cmd::Goal(goal_change(&value)));
                     composer.slash_request(id, "change the goal");
                 }
-                // the Plan line's "Implement until verified"
-                (Command::Plan, Some(value))
-                    if matches!(value.trim(), "implement" | "implement goal") =>
-                {
-                    then = Then::ImplementPlan;
-                }
                 (Command::Plan, value) => match value.as_deref().map(str::trim) {
                     None | Some("" | "on") => {
                         change_planning(composer, hub, &key, busy.as_deref(), true);
@@ -211,13 +214,12 @@ impl Desk {
             Then::Nothing => {}
             Then::Run(action) => self.run(action),
             Then::ShowFiles => self.open_files_panel(),
-            Then::ImplementPlan => self.implement_plan(),
         }
     }
 }
 
 /// `text` with its first letter in capitals.
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
