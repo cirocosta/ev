@@ -6,6 +6,7 @@
 pub mod answer;
 pub mod composer;
 pub mod controls;
+pub mod details;
 pub mod empty;
 pub mod header;
 pub mod inspector;

@@ -1,0 +1,808 @@
+//! The right panel's Details tab, as the old viewer's inspector lays it
+//! out (`ev-view/src/inspector.rs`): the session's title and where it
+//! stands, then its facts, then collapsible sections.
+//!
+//! Everything shown is read from the published snapshot
+//! (`SessionSnap::facts`, `summary`, `totals`). The text of a fact is
+//! formatted when the `Arc` it came from changes (or, for the running
+//! state's elapsed time, when the second does) and kept in [`Texts`], so
+//! a steady frame formats and allocates nothing.
+//!
+//! Layout: the body column has 12 points at its sides. A block adds 8 so
+//! that text sits 20 points in, as the old `px_5`; a row that hovers (a
+//! section header, the title) starts 8 points to the left of its text,
+//! which is the old viewer's negative margin.
+
+use std::sync::{Arc, OnceLock};
+
+use ev_draw::color::Paint;
+use ev_draw::text::TextStyle;
+use ev_live::status::Tone;
+use ev_live::{SessionKey, SessionSnap};
+use ev_protocol::Time;
+use ev_ui::{
+    Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Truncate, Ui, slot,
+};
+
+use crate::icons::{Icon, Mark};
+use crate::theme::{Styles, slots};
+
+/// What a person edits in place.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    Title,
+    Description,
+}
+
+/// The editor in the panel.
+pub struct Edit {
+    pub field: Field,
+    pub state: TextFieldState,
+    /// The save was sent and has not come back.
+    pub saving: bool,
+    pub error: Option<String>,
+    focus: bool,
+}
+
+/// What the reader did in the tab.
+#[derive(Default)]
+pub struct Out {
+    /// Text for the clipboard.
+    pub copy: Option<String>,
+    /// The id was clicked: show where the journal is.
+    pub journal: bool,
+    /// A field's new text to save (`""` resets it to automatic).
+    pub save: Option<(Field, String)>,
+    /// The first palette mark the tab declared and the node that clips
+    /// the marks: icons are drawn outside the toolkit's clipping.
+    pub marks: Option<(usize, Id)>,
+}
+
+/// The state of the tab for one session, kept in memory only.
+#[derive(Default)]
+pub struct Details {
+    pub edit: Option<Edit>,
+    texts: Texts,
+    /// The directory listing's `cwd` of the session, and the listing it
+    /// was read from: the snapshot of the session does not carry it.
+    listed: (u64, Arc<str>),
+}
+
+impl Details {
+    /// Reads the session's directory from the listing `dir` when that is
+    /// a newer one than the last read.
+    pub fn list(&mut self, dir: &ev_live::DirectorySnap, key: &SessionKey) {
+        if self.listed.0 == dir.generation && dir.generation != 0 {
+            return;
+        }
+        let cwd = dir
+            .rows
+            .iter()
+            .find(|s| s.key == *key)
+            .map(|s| Arc::clone(&s.cwd))
+            .unwrap_or_default();
+        self.listed = (dir.generation, cwd);
+    }
+}
+
+/// What the text depends on: the identity of what it was built from.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Key {
+    facts: usize,
+    listed: usize,
+    model: usize,
+    effort: usize,
+    activity: usize,
+    turns: u32,
+    input: i64,
+    output: i64,
+    /// Running, closed, an approval, a question: one bit each.
+    flags: u8,
+    status: u8,
+    /// The clock in the unit the state line changes by.
+    tick: i64,
+}
+
+/// The formatted text of the tab.
+#[derive(Default)]
+struct Texts {
+    key: Option<Key>,
+    tone: Option<Tone>,
+    word: &'static str,
+    detail: String,
+    /// The workspace, `~`-shortened, and the whole path.
+    workspace: String,
+    cwd: String,
+    settings: String,
+    permissions: String,
+    started: String,
+    id: String,
+    usage: String,
+    companion: Vec<String>,
+}
+
+fn address<T: ?Sized>(arc: &Arc<T>) -> usize {
+    Arc::as_ptr(arc).cast::<()>() as usize
+}
+
+/// What `snap` is built from, at `now`.
+fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
+    let listed = address(listed);
+    let running = snap.facts.can_stop;
+    Key {
+        facts: address(&snap.facts),
+        listed,
+        model: address(&snap.model),
+        effort: address(&snap.effort),
+        activity: address(&snap.activity),
+        turns: snap.totals.turns,
+        input: snap.totals.input_tokens,
+        output: snap.totals.output_tokens,
+        flags: u8::from(running)
+            | u8::from(snap.closed) << 1
+            | u8::from(snap.approval.is_some()) << 2
+            | u8::from(snap.question.is_some()) << 3,
+        status: match snap.status {
+            ev_live::Status::Connecting => 0,
+            ev_live::Status::Replaying => 1,
+            ev_live::Status::Live => 2,
+            ev_live::Status::Lost(_) => 3,
+            ev_live::Status::Missing => 4,
+        },
+        // a running turn counts seconds; an idle one names a day
+        tick: if running {
+            now.timestamp()
+        } else {
+            now.timestamp() / 600
+        },
+    }
+}
+
+/// Tokens in the fewest characters: `840`, `12.5k`, `2.0M`.
+#[allow(clippy::cast_precision_loss)] // one decimal of a count
+pub fn tokens(count: i64) -> String {
+    match count {
+        ..1000 => count.to_string(),
+        1000..1_000_000 => format!("{:.1}k", count as f64 / 1e3),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
+}
+
+/// A provider-reported cost: `$0.0042`, `$1.27`; none when unreported.
+pub fn cost(usd: f64) -> Option<String> {
+    match usd {
+        x if x.is_nan() || x <= 0.0 => None,
+        x if x < 0.0001 => Some("<$0.0001".into()),
+        x if x < 1.0 => Some(format!("${x:.4}")),
+        x => Some(format!("${x:.2}")),
+    }
+}
+
+/// A path under the home directory, written from `~`.
+pub fn tilde(path: &str) -> String {
+    static HOME: OnceLock<String> = OnceLock::new();
+    let home = HOME.get_or_init(|| std::env::var("HOME").unwrap_or_default());
+    tilde_in(path, home)
+}
+
+fn tilde_in(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if home.starts_with('/') && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
+        _ => path.to_string(),
+    }
+}
+
+/// The session's directory: the pod's workspace for a session that runs
+/// in a pod, else the `Setup` row's, which is the log's first.
+fn directory(snap: &SessionSnap, listed: &str) -> String {
+    if let Some(pod) = &snap.facts.pod_workspace {
+        return pod.to_string();
+    }
+    snap.rows
+        .iter()
+        .take(4)
+        .find_map(|row| match &*row.body {
+            ev_live::RowBody::Setup(setup) => Some(setup.cwd.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| listed.to_owned())
+}
+
+impl Texts {
+    /// Builds the text again when what it reads changed.
+    fn update(&mut self, snap: &SessionSnap, id: &str, listed: &Arc<str>, now: Time) {
+        let key = key_of(snap, listed, now);
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        let status = snap.state_line(now);
+        self.tone = Some(status.tone);
+        self.word = status.word;
+        self.detail = status.detail;
+        self.cwd = directory(snap, listed);
+        self.workspace = tilde(&self.cwd);
+        let facts = &*snap.facts;
+        self.settings = [&*facts.provider, &*snap.model, &*snap.effort]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        // an empty provider is codex, as the old inspector shows it
+        if facts.provider.is_empty() && !self.settings.is_empty() {
+            self.settings.insert_str(0, "codex ");
+        }
+        self.permissions = format!("Permissions: {}", facts.permissions);
+        let short: String = id.chars().take(12).collect();
+        self.started = match facts.created {
+            Some(created) => format!(
+                "Started {} \u{b7} ",
+                crate::zone::local(created, "%b %-d, %H:%M")
+            ),
+            None => String::new(),
+        };
+        self.id = short;
+        let totals = &snap.totals;
+        self.usage.clear();
+        if totals.turns > 0 {
+            self.usage = format!(
+                "{} {} \u{b7} {} in \u{b7} {} out",
+                totals.turns,
+                if totals.turns == 1 { "turn" } else { "turns" },
+                tokens(totals.input_tokens),
+                tokens(totals.output_tokens),
+            );
+            if let Some(cost) = totals.cost_usd.and_then(cost) {
+                self.usage.push_str(" \u{b7} ");
+                self.usage.push_str(&cost);
+            }
+        }
+        self.companion.clear();
+        if let Some(usage) = &facts.companion_usage {
+            companion_lines(usage, &mut self.companion);
+        }
+    }
+}
+
+/// What the label routine's calls used, one note per line, as the old
+/// `cards::companion_usage` words it.
+fn companion_lines(figure: &ev_protocol::CompanionUsage, out: &mut Vec<String>) {
+    let part = |calls: u64, usage: &ev_protocol::model::Usage| {
+        let mut part = format!(
+            "{calls} {} \u{b7} {} in \u{b7} {} out",
+            if calls == 1 { "call" } else { "calls" },
+            tokens(usage.input_tokens),
+            tokens(usage.output_tokens)
+        );
+        if let Some(cost) = cost(usage.cost_usd) {
+            part = format!("{part} \u{b7} {cost}");
+        }
+        part
+    };
+    if figure.is_empty() {
+        return;
+    }
+    let total = part(figure.calls, &figure.usage);
+    match figure.models.as_slice() {
+        [only] if !only.model.is_empty() => {
+            out.push(format!(
+                "Companion usage \u{b7} {} \u{b7} {total}",
+                only.model
+            ));
+        }
+        [_] => out.push(format!("Companion usage \u{b7} {total}")),
+        models => {
+            out.push(format!("Companion usage \u{b7} {total}"));
+            out.extend(models.iter().map(|m| {
+                let model = if m.model.is_empty() {
+                    "unnamed model"
+                } else {
+                    &m.model
+                };
+                format!("{model} \u{b7} {}", part(m.calls, &m.usage))
+            }));
+        }
+    }
+}
+
+/// The text styles of the tab, from the window's.
+struct Look {
+    /// 13 points, the full ink.
+    text: TextStyle,
+    /// 13 points, muted.
+    muted: TextStyle,
+    /// 13 points, medium.
+    medium: TextStyle,
+    /// 12 points, faint: the old `note`.
+    note: TextStyle,
+}
+
+impl Look {
+    fn new(styles: &Styles) -> Self {
+        let text = styles.row_title;
+        Self {
+            text,
+            muted: ink(&text, slot::TEXT_DIM),
+            medium: TextStyle {
+                font: styles.turn_title.font,
+                ..text
+            },
+            note: styles.faint,
+        }
+    }
+}
+
+fn ink(style: &TextStyle, slot: u8) -> TextStyle {
+    TextStyle {
+        paint: Paint::indexed(slot),
+        ..*style
+    }
+}
+
+/// An icon in a square of its own size, noted for the paint.
+fn glyph(ui: &mut Ui, marks: &mut Vec<Mark>, id: Id, icon: Icon, size: f32, ink: u8) {
+    let at = ui.scoped(id);
+    marks.push(Mark {
+        id: at,
+        icon,
+        size,
+        slot: ink,
+    });
+    let style = Style::row().size(Sizing::Fixed(size), Sizing::Fixed(size));
+    ui.container(id, &style, |_| {});
+}
+
+/// The palette slots of a state's dot and word.
+fn tone_slots(tone: Tone) -> (Option<u8>, u8) {
+    match tone {
+        Tone::Running => (Some(slot::TEXT_DIM), slot::TEXT),
+        Tone::Waiting => (Some(slots::QUESTION), slots::QUESTION),
+        Tone::Idle => (None, slot::TEXT_DIM),
+        Tone::Blocked => (Some(slots::FAILED), slot::TEXT_DIM),
+        Tone::Failed => (Some(slots::FAILED), slots::FAILED),
+        Tone::Closed => (None, slots::FAINT),
+    }
+}
+
+/// What the tab needs of the window.
+pub struct Context<'a> {
+    pub key: &'a SessionKey,
+    pub now: Time,
+}
+
+/// Declares the tab for `snap`.
+pub fn show(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    details: &mut Details,
+    snap: &SessionSnap,
+    cx: &Context,
+) -> Out {
+    let look = Look::new(styles);
+    let listed = Arc::clone(&details.listed.1);
+    details.texts.update(snap, &cx.key.id, &listed, cx.now);
+    let first = marks.len();
+    let mut out = Out::default();
+    let viewport = ui.scoped(Id::new("details"));
+    let scroll = Style::column()
+        .size(Sizing::GROW, Sizing::GROW)
+        .padding(Edges {
+            top: 12.0,
+            ..Edges::default()
+        });
+    ui.scroll(Id::new("details"), &scroll, |ui| {
+        let body = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges {
+                left: 12.0,
+                right: 12.0,
+                top: 0.0,
+                bottom: 32.0,
+            })
+            .gap(20.0);
+        ui.container(Id::new("body"), &body, |ui| {
+            overview(ui, &look, marks, details, snap, cx, &mut out);
+        });
+    });
+    out.marks = Some((first, viewport));
+    out
+}
+
+/// The title and the session's facts.
+fn overview(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    details: &mut Details,
+    snap: &SessionSnap,
+    cx: &Context,
+    out: &mut Out,
+) {
+    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+    ui.container(Id::new("overview"), &column, |ui| {
+        title(ui, look, details, snap, out);
+        state(ui, look, &details.texts);
+        fact(
+            ui,
+            look,
+            marks,
+            Id::new("machine"),
+            Icon::Server,
+            &cx.key.machine,
+            false,
+        );
+        workspace(ui, look, marks, &details.texts, &cx.key.machine, out);
+        notes(ui, look, &details.texts, out);
+    });
+}
+
+/// The title, which a click turns into its editor, and its origin.
+fn title(ui: &mut Ui, look: &Look, details: &mut Details, snap: &SessionSnap, out: &mut Out) {
+    let editing = details
+        .edit
+        .as_ref()
+        .is_some_and(|edit| edit.field == Field::Title);
+    if editing {
+        edit_box(ui, look, details, "Name this session", out);
+        return;
+    }
+    let outer = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(2.0, 0.0));
+    ui.container(Id::new("title-row"), &outer, |ui| {
+        let style = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(6.0, 2.0))
+            .radius(6.0)
+            .cursor(ev_host::Cursor::IBeam);
+        let title = snap.display_title();
+        let clicked = ui
+            .clickable(Id::new("title"), Role::Button, title, &style, |ui, _| {
+                ui.label(Id::new("t"), title, &look.text, true);
+            })
+            .clicked();
+        if clicked {
+            let mut state = TextFieldState::new();
+            state.set_text(title);
+            details.edit = Some(Edit {
+                field: Field::Title,
+                state,
+                saving: false,
+                error: None,
+                focus: true,
+            });
+        }
+    });
+    let inset = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(0.0, 0.0));
+    ui.container(Id::new("origin"), &inset, |ui| {
+        origin(
+            ui,
+            look,
+            snap.facts.title_edited,
+            "Automatic",
+            Field::Title,
+            out,
+        );
+    });
+}
+
+/// "Automatic", or "Edited · Reset to auto".
+fn origin(ui: &mut Ui, look: &Look, edited: bool, auto: &str, field: Field, out: &mut Out) {
+    let pad = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(8.0, 0.0));
+    ui.container(Id::new("note"), &pad, |ui| {
+        if !edited {
+            ui.label(Id::new("auto"), auto, &look.note, false);
+            return;
+        }
+        ui.label(Id::new("edited"), "Edited \u{b7} ", &look.note, false);
+        let reset = ui
+            .clickable(
+                Id::new("reset"),
+                Role::Button,
+                "Reset to auto",
+                &Style::row(),
+                |ui, _| ui.label(Id::new("l"), "Reset to auto", &look.note, false),
+            )
+            .clicked();
+        if reset {
+            out.save = Some((field, String::new()));
+        }
+    });
+}
+
+/// The in-place editor of a field: its box, what Enter and Esc do, and
+/// how a save stands.
+fn edit_box(ui: &mut Ui, look: &Look, details: &mut Details, placeholder: &str, out: &mut Out) {
+    let Some(edit) = details.edit.as_mut() else {
+        return;
+    };
+    let theme = ui.theme();
+    let (raised, border, accent) = (theme.raised, theme.border, theme.accent);
+    let danger = Paint::indexed(slots::FAILED);
+    let line = if edit.error.is_some() { danger } else { border };
+    let mut field = TextFieldStyle::from_theme(theme);
+    field.text = look.text;
+    field.placeholder = ink(&look.text, slots::FAINT);
+    field.fill = Some(raised);
+    field.border = Some((1.0, line));
+    field.focus_border = Some((1.0, if edit.error.is_some() { danger } else { accent }));
+    field.padding = Edges::xy(6.0, 4.0);
+    field.radius = 6.0;
+    field.min_lines = 1;
+    field.max_lines = 6;
+    field.caret = Paint::indexed(slot::TEXT);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(4.0)
+        .padding(Edges::xy(2.0, 0.0));
+    let mut done = None;
+    ui.container(Id::new("editor"), &column, |ui| {
+        if std::mem::take(&mut edit.focus) {
+            ui.focus(Id::new("field"));
+        }
+        let response = ui.text_field(Id::new("field"), &mut edit.state, placeholder, &field);
+        if response.submitted && !edit.saving {
+            done = Some(true);
+        } else if response.escaped {
+            done = Some(false);
+        }
+        let pad = Style::row().padding(Edges::xy(6.0, 0.0));
+        ui.container(Id::new("hint"), &pad, |ui| {
+            let text = if edit.saving {
+                "Saving"
+            } else {
+                "Enter to save \u{b7} Esc to cancel"
+            };
+            ui.label(Id::new("h"), text, &look.note, false);
+        });
+        if let Some(error) = &edit.error {
+            let pad = Style::row().padding(Edges::xy(6.0, 0.0));
+            ui.container(Id::new("error"), &pad, |ui| {
+                let style = ink(&look.note, slots::FAILED);
+                ui.label(Id::new("e"), error, &style, true);
+            });
+        }
+    });
+    match done {
+        Some(true) => {
+            edit.saving = true;
+            edit.error = None;
+            out.save = Some((edit.field, edit.state.text().trim().to_owned()));
+        }
+        Some(false) => details.edit = None,
+        None => {}
+    }
+}
+
+/// The state: its dot in a 13-point column, the word in its tone, then
+/// the detail.
+fn state(ui: &mut Ui, look: &Look, texts: &Texts) {
+    let Some(tone) = texts.tone else {
+        return;
+    };
+    let (dot, word) = tone_slots(tone);
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(8.0, 0.0));
+    ui.container(Id::new("state"), &row, |ui| {
+        let column = Style::row()
+            .size(Sizing::Fixed(13.0), Sizing::Fixed(18.2))
+            .align(Align::Center, Align::Center);
+        ui.container(Id::new("dot-column"), &column, |ui| {
+            let mut mark = Style::row()
+                .size(Sizing::Fixed(7.0), Sizing::Fixed(7.0))
+                .radius(3.5);
+            mark = match dot {
+                Some(paint) => mark.fill(Paint::indexed(paint)),
+                None => mark.border(1.0, Paint::indexed(slots::FAINT)),
+            };
+            ui.container(Id::new("dot"), &mark, |_| {});
+        });
+        ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+        let text = Style::row().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+        ui.container(Id::new("line"), &text, |ui| {
+            let style = ink(&look.medium, word);
+            ui.label(Id::new("word"), texts.word, &style, false);
+            if !texts.detail.is_empty() {
+                let rest = Style::row().size(Sizing::GROW, Sizing::FIT);
+                ui.container(Id::new("rest"), &rest, |ui| {
+                    ui.label(Id::new("detail"), &texts.detail, &look.muted, true);
+                });
+            }
+        });
+    });
+}
+
+/// A row with a 13-point icon and its text.
+fn fact(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    id: Id,
+    icon: Icon,
+    text: &str,
+    dim: bool,
+) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(8.0, 0.0))
+        .align(Align::Start, Align::Center);
+    ui.container(id, &row, |ui| fact_inner(ui, look, marks, icon, text, dim));
+}
+
+fn fact_inner(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, icon: Icon, text: &str, dim: bool) {
+    glyph(ui, marks, Id::new("i"), icon, 13.0, slots::FAINT);
+    ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+    let style = if dim {
+        ink(&look.muted, slots::FAINT)
+    } else {
+        look.muted
+    };
+    ui.label_truncating(Id::new("t"), text, &style, Truncate::End);
+}
+
+/// The directory; a click copies it.
+fn workspace(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    texts: &Texts,
+    machine: &str,
+    out: &mut Out,
+) {
+    let available = !texts.cwd.is_empty();
+    let label = if available {
+        "Copy the session directory"
+    } else {
+        "Session directory unavailable"
+    };
+    let _ = machine;
+    let outer = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(8.0, 0.0));
+    ui.container(Id::new("workspace-row"), &outer, |ui| {
+        let style = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .radius(6.0)
+            .align(Align::Start, Align::Center);
+        let text = if available {
+            texts.workspace.as_str()
+        } else {
+            "Directory unavailable"
+        };
+        if available {
+            let clicked = ui
+                .clickable(
+                    Id::new("workspace"),
+                    Role::Button,
+                    label,
+                    &style,
+                    |ui, _| {
+                        fact_inner(ui, look, marks, Icon::Folder, text, false);
+                    },
+                )
+                .clicked();
+            if clicked {
+                out.copy = Some(texts.cwd.clone());
+            }
+        } else {
+            ui.group(Id::new("workspace"), Role::None, label, &style, |ui| {
+                fact_inner(ui, look, marks, Icon::Folder, text, true);
+            });
+        }
+    });
+}
+
+/// The settings, permissions, start, usage and the label routine's use:
+/// 12-point faint notes.
+fn notes(ui: &mut Ui, look: &Look, texts: &Texts, out: &mut Out) {
+    let note = |ui: &mut Ui, id: Id, text: &str| {
+        let pad = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(8.0, 0.0));
+        ui.container(id, &pad, |ui| {
+            ui.label(Id::new("t"), text, &look.note, true);
+        });
+    };
+    if !texts.settings.is_empty() {
+        note(ui, Id::new("settings"), &texts.settings);
+    }
+    note(ui, Id::new("permissions"), &texts.permissions);
+    let pad = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(8.0, 0.0));
+    ui.container(Id::new("started"), &pad, |ui| {
+        if !texts.started.is_empty() {
+            ui.label(Id::new("when"), &texts.started, &look.note, false);
+        }
+        let id = ink(&look.note, slot::TEXT_DIM);
+        let clicked = ui
+            .clickable(
+                Id::new("id"),
+                Role::Button,
+                "Show the session journal",
+                &Style::row(),
+                |ui, _| ui.label(Id::new("l"), &texts.id, &id, false),
+            )
+            .clicked();
+        if clicked {
+            out.journal = true;
+        }
+    });
+    if !texts.usage.is_empty() {
+        note(ui, Id::new("usage"), &texts.usage);
+    }
+    for (at, line) in texts.companion.iter().enumerate() {
+        note(ui, Id::new("companion").with(at as u64), line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> Time {
+        chrono::DateTime::parse_from_rfc3339(text).expect("a time")
+    }
+
+    #[test]
+    fn the_text_is_built_once_for_the_same_snapshot() {
+        let mut snap = SessionSnap::connecting("0123456789abcdef".into());
+        snap.status = ev_live::Status::Live;
+        snap.totals.turns = 2;
+        snap.totals.input_tokens = 36_900;
+        snap.totals.output_tokens = 1800;
+        snap.facts = Arc::new(ev_live::SessionFacts {
+            permissions: "full-access".into(),
+            created: Some(at("2026-10-18T10:00:00Z")),
+            ..ev_live::SessionFacts::default()
+        });
+        let listed: Arc<str> = "/tmp/work".into();
+        let mut texts = Texts::default();
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:30:00Z"));
+        assert_eq!(texts.word, "Idle");
+        assert_eq!(texts.detail, "no turns yet");
+        assert_eq!(texts.usage, "2 turns \u{b7} 36.9k in \u{b7} 1.8k out");
+        assert_eq!(texts.permissions, "Permissions: full-access");
+        assert_eq!(texts.id, "0123456789ab");
+        assert_eq!(texts.cwd, "/tmp/work");
+        // the same facts a minute later keep the same text: nothing is
+        // formatted again while the clock stays in its unit
+        let built = texts.detail.as_ptr();
+        texts.update(&snap, &snap.id, &listed, at("2026-10-18T10:31:00Z"));
+        assert_eq!(texts.detail.as_ptr(), built);
+    }
+
+    #[test]
+    fn tokens_take_the_fewest_characters() {
+        assert_eq!(tokens(840), "840");
+        assert_eq!(tokens(12_500), "12.5k");
+        assert_eq!(tokens(36_900), "36.9k");
+        assert_eq!(tokens(2_000_000), "2.0M");
+    }
+
+    #[test]
+    fn a_cost_is_absent_when_unreported() {
+        assert_eq!(cost(0.0), None);
+        assert_eq!(cost(f64::NAN), None);
+        assert_eq!(cost(0.00001).as_deref(), Some("<$0.0001"));
+        assert_eq!(cost(0.0042).as_deref(), Some("$0.0042"));
+        assert_eq!(cost(1.27).as_deref(), Some("$1.27"));
+    }
+
+    #[test]
+    fn home_is_written_as_a_tilde_at_a_directory_boundary() {
+        assert_eq!(tilde_in("/Users/a/work", "/Users/a"), "~/work");
+        assert_eq!(tilde_in("/Users/a", "/Users/a/"), "~");
+        assert_eq!(tilde_in("/Users/ab/work", "/Users/a"), "/Users/ab/work");
+        assert_eq!(tilde_in("/x", ""), "/x");
+    }
+}

@@ -230,6 +230,29 @@ impl Icons {
         slot_of(&self.atlas, icon, px)
     }
 
+    /// Draws the marks like [`Icons::paint`], those from index `from` on
+    /// only while their node's center is inside the rectangle of `clip`:
+    /// a scrolled list's icons are not clipped by the toolkit.
+    pub fn paint_clipped(&mut self, cx: &mut PaintCx, marks: &[Mark], clip: Option<(usize, Id)>) {
+        let Some((from, area)) = clip else {
+            return self.paint(cx, marks);
+        };
+        let from = from.min(marks.len());
+        self.paint(cx, &marks[..from]);
+        let Some(area) = cx.rect(area) else {
+            return;
+        };
+        for mark in &marks[from..] {
+            let Some(r) = cx.rect(mark.id) else {
+                continue;
+            };
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            if x >= area.x && x <= area.x + area.w && y >= area.y && y <= area.y + area.h {
+                self.paint(cx, std::slice::from_ref(mark));
+            }
+        }
+    }
+
     /// Draws the marks, each centered in its node, on whole device pixels.
     pub fn paint(&mut self, cx: &mut PaintCx, marks: &[Mark]) {
         if marks.is_empty() {

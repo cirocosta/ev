@@ -23,6 +23,14 @@ pub fn local(time: DateTime<FixedOffset>, format: &str) -> String {
     text_in(time, &Local, format)
 }
 
+/// The instant `millis` after the epoch, in the reader's local zone.
+pub fn now(millis: i64) -> DateTime<FixedOffset> {
+    DateTime::from_timestamp_millis(millis)
+        .unwrap_or_default()
+        .with_timezone(&Local)
+        .fixed_offset()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

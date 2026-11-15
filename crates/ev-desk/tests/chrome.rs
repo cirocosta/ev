@@ -139,7 +139,10 @@ fn the_tab_strip_shows_for_more_than_one_tab_only() {
         let geometry = rig.script.handler().geometry();
         (0..geometry.len())
             .filter_map(|i| geometry.node(i))
-            .any(|n| n.label() == label && n.rect().y >= 46.0 && n.rect().y < 80.0)
+            // the right panel repeats the session's title: not a tab
+            .any(|n| {
+                n.label() == label && n.rect().y >= 46.0 && n.rect().y < 80.0 && n.rect().x < 900.0
+            })
     };
     assert!(!in_strip(&rig, &one), "one tab: no strip");
     rig.desk().open_session(&b);
@@ -232,7 +235,7 @@ fn the_right_panel_is_280_wide_switches_tabs_and_folds() {
     let mut rig = rig_with_session();
     assert!(rig.desk().inspector_open());
     assert_eq!(rig.desk().inspector_width(), 280.0);
-    let empty = node(&rig, "Details are not built yet").expect("its body says so");
+    let empty = node(&rig, "Automatic").expect("its body says so");
     assert!(empty.x >= 1200.0 - 280.0, "{empty:?}");
     // Files switches the body
     let files = node(&rig, "Files").expect("the Files header");
@@ -283,7 +286,7 @@ fn the_panel_collapses_when_the_session_would_lose_its_minimum() {
         rig.script.resize(rig.window, (width, 900.0), 2.0);
         rig.pump();
         assert_eq!(
-            node(&rig, "Details are not built yet").is_some(),
+            node(&rig, "Automatic").is_some(),
             docked,
             "{width}: the panel's body"
         );
@@ -322,21 +325,21 @@ fn the_collapsed_toggle_can_be_reached_by_keyboard_and_opens_the_panel_over_the_
     let toggle = node(&rig, label).expect("toggle");
     rig.click(toggle.x + 5.0, toggle.y + 5.0);
     // over the right of the session, at its own width: the session keeps its width
-    let body = node(&rig, "Details are not built yet").expect("the panel is open");
+    let body = node(&rig, "Automatic").expect("the panel is open");
     assert!(body.x >= 820.0 - 280.0, "{body:?}");
     let after = node(&rig, &title).expect("the title");
     assert!(near(before.w, after.w), "{before:?} {after:?}");
     assert!(rig.desk().inspector_open(), "the saved choice is not asked");
     // Escape puts it away
     rig.key(ev_host::Key::Escape, Modifiers::NONE, ev_host::code::ESCAPE);
-    assert!(node(&rig, "Details are not built yet").is_none());
+    assert!(node(&rig, "Automatic").is_none());
     // and the panel's own close does too
     let toggle = node(&rig, label).expect("toggle");
     rig.click(toggle.x + 5.0, toggle.y + 5.0);
-    assert!(node(&rig, "Details are not built yet").is_some());
+    assert!(node(&rig, "Automatic").is_some());
     let close = node(&rig, label).expect("the panel's close");
     rig.click(close.x + 5.0, close.y + 5.0);
-    assert!(node(&rig, "Details are not built yet").is_none());
+    assert!(node(&rig, "Automatic").is_none());
 }
 
 #[test]

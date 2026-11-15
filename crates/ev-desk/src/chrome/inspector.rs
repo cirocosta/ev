@@ -84,7 +84,7 @@ pub fn mode(fits: bool, open: bool, overlay: bool) -> Mode {
 }
 
 /// What the reader did in the panel.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[derive(Default)]
 pub struct Out {
     /// The tab chosen.
     pub tab: Option<Tab>,
@@ -93,6 +93,21 @@ pub struct Out {
     /// The edge was dragged: how far it moved (negative widens), and
     /// whether the drag ended.
     pub drag: Option<(f32, bool)>,
+    /// What the reader did in the Details tab.
+    pub details: super::details::Out,
+}
+
+/// What the Prompt and Details tabs show.
+pub struct Pages<'a> {
+    pub prompt: Option<&'a mut super::prompt::Page>,
+    pub body: Option<Body<'a>>,
+}
+
+/// The session the Details tab shows.
+pub struct Body<'a> {
+    pub details: &'a mut super::details::Details,
+    pub snap: &'a ev_live::SessionSnap,
+    pub context: super::details::Context<'a>,
 }
 
 /// Declares the panel, `width` points wide.
@@ -103,8 +118,9 @@ pub fn panel(
     width: f32,
     overlay: bool,
     marks: &mut Vec<Mark>,
-    prompt: Option<&mut super::prompt::Page>,
+    pages: Pages,
 ) -> Out {
+    let Pages { prompt, mut body } = pages;
     let t = ui.theme();
     let (surface, border) = (t.surface, t.border);
     let mut out = Out::default();
@@ -170,16 +186,21 @@ pub fn panel(
                 .size(Sizing::GROW, Sizing::Fixed(1.0))
                 .fill(border);
             ui.container(Id::new("line"), &line, |_| {});
-            let body =
-                Style::column()
-                    .size(Sizing::GROW, Sizing::GROW)
-                    .padding(if tab == Tab::Prompt {
-                        Edges::default()
-                    } else {
-                        Edges::all(16.0)
-                    });
-            ui.container(Id::new("body"), &body, |ui| match (tab, prompt) {
+            let frame = Style::column().size(Sizing::GROW, Sizing::GROW).padding(
+                if matches!(tab, Tab::Prompt | Tab::Details) {
+                    Edges::default()
+                } else {
+                    Edges::all(16.0)
+                },
+            );
+            ui.container(Id::new("body"), &frame, |ui| match (tab, prompt) {
                 (Tab::Prompt, Some(page)) => super::prompt::show(ui, styles, page),
+                (Tab::Details, _) if body.is_some() => {
+                    if let Some(b) = body.as_mut() {
+                        out.details =
+                            super::details::show(ui, styles, marks, b.details, b.snap, &b.context);
+                    }
+                }
                 _ => ui.label(Id::new("empty"), tab.empty(), &styles.control_muted, true),
             });
         });
