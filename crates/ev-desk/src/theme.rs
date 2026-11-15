@@ -50,6 +50,8 @@ pub mod slots {
     pub const CODE_TINT: u8 = 32;
     /// The ink of code in a block: the old `code`.
     pub const CODE_TEXT: u8 = 33;
+    /// The fill of a diff's hunk header: the muted ink at 4 percent.
+    pub const HUNK: u8 = 34;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -101,20 +103,21 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 11] {
+fn more(dark: bool) -> [(u8, u32); 12] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
             (slots::SELECTED, 0x312f_2cff),
             (slots::LINK, 0x8ab4_f8ff),
             (slots::ON_ACCENT, 0x1b1a_19ff),
-            (slots::ADDED, 0x86c7_9a29),
-            (slots::REMOVED, 0xee8f_8629),
+            (slots::ADDED, 0x86c7_9a17),
+            (slots::REMOVED, 0xee8f_8617),
             (slots::MATCH, 0xdca5_5c59),
             (slots::MATCH_CURRENT, 0xdca5_5cd9),
             (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::CODE_TINT, 0xe8e6_e112),
             (slots::CODE_TEXT, 0xe2dd_d0ff),
+            (slots::HUNK, 0x9d99_900a),
         ]
     } else {
         [
@@ -122,13 +125,14 @@ fn more(dark: bool) -> [(u8, u32); 11] {
             (slots::SELECTED, 0xe2e0_d9ff),
             (slots::LINK, 0x3567_adff),
             (slots::ON_ACCENT, 0xffff_ffff),
-            (slots::ADDED, 0x2d8a_4e26),
-            (slots::REMOVED, 0xc04a_3e26),
+            (slots::ADDED, 0x2d8a_4e17),
+            (slots::REMOVED, 0xc04a_3e17),
             (slots::MATCH, 0xe3b8_4f8c),
             (slots::MATCH_CURRENT, 0xf0a0_2ae0),
             (slots::ON_ATTENTION, 0xffff_ffff),
             (slots::CODE_TINT, 0x2a29_2612),
             (slots::CODE_TEXT, 0x3634_30ff),
+            (slots::HUNK, 0x726f_680a),
         ]
     }
 }

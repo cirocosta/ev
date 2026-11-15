@@ -14,22 +14,34 @@ use ev_live::row::{
 };
 use ev_ui::slot;
 
-use super::{Canvas, chevron, fmt, lines_guess, tint};
+use super::{Canvas, LABEL, chevron, fmt, lines_guess, tint};
 use crate::chrome::thousands;
 use crate::feed::hit::Hit;
 use crate::feed::model::Next;
-use crate::theme::{MONO_LINE, slots};
+use crate::icons::Icon;
+use crate::theme::{CODE_LINE, slots};
 
 /// Lines of a preview chunk that has more after it.
 const FULL_PREVIEW: u32 = 15;
-/// Space inside a block, left and right.
-const PAD: f32 = 10.0;
+/// What the old viewer indents a result and a diff by, past the call's
+/// own text: its `ml` of 34 less the 20 of the activity's own indent.
+const BLOCK_X: f32 = 14.0;
+/// Space inside an output block, right of its rule (`pl_3`).
+const PAD: f32 = 12.0;
 /// The height of a block's footer line ("Show full output").
 const FOOTER: f32 = 24.0;
-/// The height of a diff's header line (the file's path).
-const DIFF_HEADER: f32 = 26.0;
 /// The height of a test row.
 const TEST_LINE: f32 = 26.0;
+/// A diff's line, and the old viewer's lines before its cut.
+const DIFF_LINE: f32 = 20.0;
+const DIFF_SHOWN: usize = 10;
+/// A diff's width of a character of code, for its number columns.
+const CHAR_WIDTH: f32 = 7.2;
+/// Space above a block's first row and below its last (`my_1`, and a
+/// diff's `mt_1` and `mb_2`).
+const OUTPUT_MARGIN: f32 = 4.0;
+const DIFF_TOP: f32 = 4.0;
+const DIFF_BOTTOM: f32 = 8.0;
 
 /// The footer of a terminal surface's preview: how much the preview
 /// leaves out. A surface that is no longer than its preview has none.
@@ -42,7 +54,7 @@ pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
     let lines = if matches!(chunk.kind, OutputKind::Truncated | OutputKind::Omitted) {
         1.0
     } else {
-        lines_guess(chunk.text(), width - 2.0 * PAD, 7.2)
+        lines_guess(chunk.text(), width - BLOCK_X - PAD - 1.0, 7.2)
     };
     let footer =
         if chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk) || chunk.more {
@@ -50,13 +62,12 @@ pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
         } else {
             0.0
         };
-    lines * MONO_LINE + 18.0 + footer
+    lines * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0) + footer
 }
 
 /// A diff chunk's height.
 pub fn estimate_diff(chunk: &DiffChunk) -> f32 {
-    let header = if chunk.more { 0.0 } else { DIFF_HEADER };
-    header + chunk.lines.len() as f32 * MONO_LINE + 12.0
+    DIFF_TOP + chunk.lines.len() as f32 * DIFF_LINE + DIFF_BOTTOM
 }
 
 /// A test case's height from its message.
@@ -69,10 +80,13 @@ pub fn estimate_case(case: &TestCaseRow, width: f32) -> f32 {
     TEST_LINE + message
 }
 
-/// A chunk of a tool result, or the line that says how much was cut.
+/// A chunk of a tool result, or the line that says how much was cut: as
+/// the old viewer sets it, with no fill, a 1 pt rule at its left and the
+/// text 12 points in, muted.
 pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     let st = c.st;
-    let (x, w) = (c.left, c.w);
+    let (rule_x, w) = (c.left + BLOCK_X, c.w - BLOCK_X);
+    let x = rule_x + 1.0 + PAD;
     let open = c.row.open();
     let first = !chunk.more;
     let has_more = chunk.preview && chunk.lines >= FULL_PREVIEW || terminal_hidden(chunk);
@@ -90,52 +104,67 @@ pub fn output(c: &mut Canvas, chunk: &OutputChunk) -> f32 {
     } else {
         None
     };
-    let top_margin = if first { 2.0 } else { 0.0 };
-    let top_pad = if first { 8.0 } else { 0.0 };
-    let style = super::lined(st.mono, MONO_LINE);
-    let origin = Point::new(x + PAD, top_margin + top_pad);
+    let top_margin = if first { OUTPUT_MARGIN } else { 0.0 };
+    let top_pad = if first { 4.0 } else { 0.0 };
+    let style = super::lined(tint(st.mono, slot::TEXT_DIM), CODE_LINE);
+    let origin = Point::new(x, top_margin + top_pad);
+    let room = (w - 1.0 - PAD).max(40.0);
     let text_h = if chunk.kind == OutputKind::Omitted {
         c.put(
             "Earlier output omitted",
-            tint(st.mono_dim, slots::FAINT),
+            lined_faint(&st),
             origin,
-            Some(w - 2.0 * PAD),
+            Some(room),
         )
     } else if chunk.kind == OutputKind::Truncated {
         let mut count = String::new();
         thousands(chunk.remaining, &mut count);
         let line = format!("\u{2026} {count} more characters not shown");
-        c.put(
-            &line,
-            tint(st.mono_dim, slots::FAINT),
-            origin,
-            Some(w - 2.0 * PAD),
-        )
+        c.put(&line, lined_faint(&st), origin, Some(room))
     } else {
         let text = chunk.text();
         match c.row.found() {
             Some(found) => {
                 let runs = super::mark(vec![crate::text::run(text, style)], 0, found);
-                c.put_runs((text, &runs), origin, Some(w - 2.0 * PAD), None)
-                    .height
+                c.put_runs((text, &runs), origin, Some(room), None).height
             }
-            None => c.put(text, style, origin, Some(w - 2.0 * PAD)),
+            None => c.put(text, style, origin, Some(room)),
         }
     };
-    let bottom_pad = if joined { 0.0 } else { 8.0 };
+    let bottom_pad = if joined { 0.0 } else { 4.0 };
     let footer_h = if footer.is_some() { FOOTER } else { 0.0 };
     let block_h = top_pad + text_h + footer_h + bottom_pad;
-    let rect = Rect::new(x, top_margin, w, block_h);
-    c.block_bg(rect, slots::CODE_BG, 6.0, first, !joined);
+    // the rule runs down the whole block
+    c.quad(
+        Rect::new(rule_x, top_margin, 1.0, block_h),
+        slot::BORDER,
+        0.0,
+    );
     if let Some(text) = footer {
-        let y = top_margin + top_pad + text_h + 3.0;
-        let width = c.label(&text, tint(st.small, slots::LINK), x + PAD, y);
-        c.hit(
-            Rect::new(x, y - 3.0, width + 2.0 * PAD, FOOTER),
-            Hit::ShowMore,
-        );
+        let y = top_margin + top_pad + text_h;
+        let (width, _) = footer_line(c, &text, (x, y), slot::TEXT_DIM);
+        c.hit(Rect::new(rule_x, y, width + PAD, FOOTER), Hit::ShowMore);
     }
-    top_margin + block_h + if joined { 0.0 } else { 4.0 }
+    top_margin + block_h + if joined { 0.0 } else { OUTPUT_MARGIN }
+}
+
+/// Faint monospace for the notes of a result.
+fn lined_faint(st: &crate::theme::Styles) -> TextStyle {
+    super::lined(tint(st.mono, slots::FAINT), CODE_LINE)
+}
+
+/// A footer line of a block: the chevron icon, 4 points, the words in 12
+/// point sans. Returns the width it took and its height.
+fn footer_line(c: &mut Canvas, text: &str, (x, y): (f32, f32), ink: u8) -> (f32, f32) {
+    c.icon(
+        Icon::ChevronDown,
+        Point::new(x, y + (FOOTER - 12.0) / 2.0),
+        12.0,
+        ink,
+    );
+    let style = tint(c.st.faint, ink);
+    let width = c.label(text, style, x + 16.0, y + (FOOTER - LABEL) / 2.0);
+    (16.0 + width, FOOTER)
 }
 
 /// How many characters of the monospace font fit in `room`.
@@ -156,144 +185,201 @@ fn clip(text: &str, max: usize, out: &mut String) {
     }
 }
 
-/// A chunk of a file change: a gutter of old and new line numbers, the
-/// added and removed lines tinted, hunk headers muted, and on the first
-/// chunk the file's path.
+/// The digits of the largest line number of the chunk; none when its
+/// lines have none (a diff the server recorded without numbers).
+fn digits(chunk: &DiffChunk) -> usize {
+    let largest = chunk
+        .lines
+        .iter()
+        .map(|l| l.old.max(l.new))
+        .max()
+        .unwrap_or(0);
+    if largest == 0 {
+        0
+    } else {
+        largest.ilog10() as usize + 1
+    }
+}
+
+/// A chunk of a file change, as the old viewer sets it: no box, a 1 pt
+/// rule at the left, 20 point lines tinted by the color of the change
+/// (9 percent) with a bar at their left edge (solid for an added line,
+/// dashed for a removed one), the number columns when the lines have
+/// numbers, the marker, then the code. A diff that has more chunks shows
+/// 10 lines of the first until it is opened.
 pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
     let st = c.st;
-    let (x, w) = (c.left, c.w);
+    let (x, w) = (c.left + BLOCK_X, c.w - BLOCK_X);
     let open = c.row.open();
     let first = !chunk.more;
-    let joined = c.row.next() == Next::DiffMore && (open || chunk.more);
-    let footer = if first && c.row.next() == Next::DiffMore && !open {
+    let more_after = c.row.next() == Next::DiffMore;
+    let joined = more_after && (open || chunk.more);
+    // a long diff's first chunk shows 10 lines and the control while closed
+    let cut = first && more_after && !open && chunk.lines.len() > DIFF_SHOWN + 1;
+    let shown = if cut { DIFF_SHOWN } else { chunk.lines.len() };
+    let footer = if first && more_after && !open {
         Some("Show more lines")
     } else if chunk.more && !joined {
         Some("Show less")
     } else {
         None
     };
-    let top_margin = if first { 2.0 } else { 0.0 };
-    let header = if first { DIFF_HEADER } else { 0.0 };
-    let advance = c.mono_advance();
-    let digits = 4.0;
-    let numbers = 2.0 * digits + 1.0 + 2.0;
-    let gutter = numbers * advance;
-    let text_x = x + PAD + gutter + 6.0;
-    let max = columns(x + w - PAD - text_x, advance);
-    let lines_top = top_margin + header;
+    let top = if first { DIFF_TOP } else { 0.0 };
+    let digits = digits(chunk);
+    let gutter_w = digits as f32 * CHAR_WIDTH + 14.0;
+    let numbers = if digits > 0 { 2.0 * gutter_w } else { 0.0 };
+    // a 3 point bar, the numbers, then 16 for the marker
+    // measured against the old viewer's captures: its code sits 1 point
+    // right of the marker's column, which itself sits 1 right (the
+    // frame's rule)
+    let marker_x = x + 1.0 + 3.0 + numbers + 4.0;
+    let text_x = x + 1.0 + 3.0 + numbers + 16.0 + 1.0;
+    let advance = CHAR_WIDTH;
+    let max = columns(x + w - 12.0 - text_x, advance);
 
-    // the three texts of the lines, one shaping each
-    let mono = super::lined(st.mono, MONO_LINE);
-    let dim = super::lined(tint(st.mono, slots::FAINT), MONO_LINE);
-    let add = super::lined(tint(st.mono, slots::RUNNING), MONO_LINE);
-    let del = super::lined(tint(st.mono, slots::FAILED), MONO_LINE);
-    let count = chunk.lines.len();
+    // the texts of the lines, one shaping each, on 20 point lines
+    let mono = super::lined(tint(st.mono, slots::CODE_TEXT), DIFF_LINE);
+    let dim = super::lined(tint(st.mono, slots::FAINT), DIFF_LINE);
+    let add = super::lined(tint(st.mono, slots::RUNNING), DIFF_LINE);
+    let del = super::lined(tint(st.mono, slots::FAILED), DIFF_LINE);
+    let faint = super::lined(tint(st.mono, slots::FAINT), DIFF_LINE);
+    let lines = &chunk.lines[..shown];
+    let count = lines.len();
     let mut code = String::with_capacity(chunk.text.len() + count);
     let mut code_runs: Vec<StyleRun> = Vec::with_capacity(count);
-    let mut gutter_text = String::with_capacity(count * 12);
-    let mut gutter_runs: Vec<StyleRun> = Vec::with_capacity(count * 2);
-    let number = |n: u32| {
-        if n == 0 {
-            "    ".to_owned()
-        } else {
-            format!("{n:>4}")
-        }
-    };
-    for (index, line) in chunk.lines.iter().enumerate() {
+    let mut marks = String::with_capacity(count * 2);
+    let mut mark_runs: Vec<StyleRun> = Vec::with_capacity(count);
+    // the old and the new numbers, a text each
+    let mut gutter: [(String, Vec<StyleRun>); 2] = Default::default();
+    for (index, line) in lines.iter().enumerate() {
         let before = code.len();
         clip(chunk.line_text(line), max, &mut code);
         if index + 1 < count {
             code.push('\n');
         }
-        let style = if line.kind == DiffKind::Hunk {
-            dim
-        } else {
-            mono
-        };
         code_runs.push(StyleRun {
             len: u32::try_from(code.len() - before).unwrap_or(u32::MAX),
-            style,
-        });
-        let before = gutter_text.len();
-        gutter_text.push_str(&number(line.old));
-        gutter_text.push(' ');
-        gutter_text.push_str(&number(line.new));
-        gutter_text.push(' ');
-        gutter_runs.push(StyleRun {
-            len: u32::try_from(gutter_text.len() - before).unwrap_or(u32::MAX),
-            style: dim,
+            style: if line.kind == DiffKind::Hunk {
+                dim
+            } else {
+                mono
+            },
         });
         let (sign, sign_style) = match line.kind {
             DiffKind::Added => ("+", add),
-            DiffKind::Removed => ("\u{2212}", del),
+            DiffKind::Removed => ("-", del),
             _ => (" ", dim),
         };
-        let before = gutter_text.len();
-        gutter_text.push_str(sign);
+        let before = marks.len();
+        marks.push_str(sign);
         if index + 1 < count {
-            gutter_text.push('\n');
+            marks.push('\n');
         }
-        gutter_runs.push(StyleRun {
-            len: u32::try_from(gutter_text.len() - before).unwrap_or(u32::MAX),
+        mark_runs.push(StyleRun {
+            len: u32::try_from(marks.len() - before).unwrap_or(u32::MAX),
             style: sign_style,
         });
+        if digits > 0 {
+            for (column, n) in [line.old, line.new].into_iter().enumerate() {
+                let cell = if n == 0 {
+                    String::new()
+                } else {
+                    format!("{n:>digits$}")
+                };
+                let (text, runs) = &mut gutter[column];
+                let before = text.len();
+                text.push_str(&cell);
+                if index + 1 < count {
+                    text.push('\n');
+                }
+                runs.push(StyleRun {
+                    len: u32::try_from(text.len() - before).unwrap_or(u32::MAX),
+                    style: faint,
+                });
+            }
+        }
     }
-    for (index, line) in chunk.lines.iter().enumerate() {
-        let slot = match line.kind {
-            DiffKind::Added => slots::ADDED,
-            DiffKind::Removed => slots::REMOVED,
-            _ => continue,
+    for (index, line) in lines.iter().enumerate() {
+        let y = top + index as f32 * DIFF_LINE;
+        let (tint_slot, bar) = match line.kind {
+            DiffKind::Added => (slots::ADDED, Some(slots::RUNNING)),
+            DiffKind::Removed => (slots::REMOVED, Some(slots::FAILED)),
+            DiffKind::Hunk => (slots::HUNK, None),
+            DiffKind::Context => continue,
         };
-        let y = lines_top + index as f32 * MONO_LINE;
-        c.quad(Rect::new(x, y, w, MONO_LINE), slot, 0.0);
+        c.quad(Rect::new(x, y, w, DIFF_LINE), tint_slot, 0.0);
+        match (line.kind, bar) {
+            (DiffKind::Added, Some(ink)) => c.quad(Rect::new(x, y, 3.0, DIFF_LINE), ink, 0.0),
+            (DiffKind::Removed, Some(ink)) => {
+                // dashed: 2 points wide, 2 on and 2 off
+                let mut at = 0.0;
+                while at < DIFF_LINE {
+                    let len = (DIFF_LINE - at).min(2.0);
+                    c.quad(Rect::new(x, y + at, 2.0, len), ink, 0.0);
+                    at += 4.0;
+                }
+            }
+            _ => {}
+        }
     }
     if count > 0 {
+        let text_top = top;
         c.put_runs(
-            (&gutter_text, &gutter_runs),
-            Point::new(x + PAD, lines_top),
+            (&marks, &mark_runs),
+            Point::new(marker_x, text_top),
             None,
             None,
         );
+        // each number ends 8 points before the right edge of its column
+        for (column, (text, runs)) in gutter.iter().enumerate() {
+            if digits > 0 {
+                let at = x + 3.0 + column as f32 * gutter_w + 6.0;
+                c.put_runs((text, runs), Point::new(at, text_top), None, None);
+            }
+        }
         c.put_runs(
             (&code, &code_runs),
-            Point::new(text_x, lines_top),
+            Point::new(text_x, text_top),
             None,
             None,
         );
     }
-    let mut y = lines_top + count as f32 * MONO_LINE;
-    if chunk.omitted > 0 {
+    let mut y = top + count as f32 * DIFF_LINE;
+    if chunk.omitted > 0 && !cut {
         let text = format!(
             "\u{2026} {} left out",
             fmt::count(chunk.omitted, "line", "lines")
         );
-        c.label(&text, tint(st.small, slots::FAINT), x + PAD, y + 4.0);
+        c.label(&text, tint(st.faint, slots::FAINT), text_x, y + 3.0);
         y += FOOTER;
     }
-    if let Some(text) = footer {
-        let width = c.label(text, tint(st.small, slots::LINK), x + PAD, y + 4.0);
-        c.hit(Rect::new(x, y, width + 2.0 * PAD, FOOTER), Hit::ShowMore);
-        y += FOOTER;
-    }
-    let bottom_pad = if joined { 0.0 } else { 6.0 };
-    let block = Rect::new(x, top_margin, w, y + bottom_pad - top_margin);
-    c.block_bg(block, slots::CODE_BG, 6.0, first, !joined);
-    if first {
-        // the file's path, link styled, above the lines
-        let room = w - 2.0 * PAD;
-        let path = c.fit(&chunk.path, st.mono, room);
-        let style = TextStyle {
-            underline: true,
-            ..tint(st.mono, slots::LINK)
+    if let Some(words) = footer {
+        // the old control: 24 high, its chevron under the bar and the
+        // numbers, its words in 13 point muted
+        let words = if cut {
+            format!("Show {} more lines", chunk.lines.len() - shown)
+        } else {
+            words.to_owned()
         };
-        let width = c.label(&path, style, x + PAD, top_margin + 5.0);
-        c.hit(
-            Rect::new(x, top_margin, width + 2.0 * PAD, DIFF_HEADER),
-            Hit::OpenFile,
+        let at = x + 3.0 + numbers;
+        c.icon(
+            Icon::ChevronDown,
+            Point::new(at, y + (FOOTER - 12.0) / 2.0),
+            12.0,
+            slot::TEXT_DIM,
         );
-        c.rule(x, top_margin + DIFF_HEADER - 1.0, w);
+        let width = c.label(
+            &words,
+            tint(st.thought, slot::TEXT_DIM),
+            at + 16.0,
+            y + (FOOTER - LABEL) / 2.0,
+        );
+        c.hit(Rect::new(x, y, 16.0 + width + 24.0, FOOTER), Hit::ShowMore);
+        y += FOOTER;
     }
-    y + bottom_pad + if joined { 0.0 } else { 4.0 }
+    // the rule hangs from the box's top to its bottom
+    c.quad(Rect::new(x, top, 1.0, y - top), slot::BORDER, 0.0);
+    y + if joined { 0.0 } else { DIFF_BOTTOM }
 }
 
 /// "Ran 12 tests, 1 failed": the head of a test run.
