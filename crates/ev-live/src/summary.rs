@@ -100,6 +100,37 @@ pub struct ChildLink {
     pub status: Arc<str>,
 }
 
+/// Lines added and removed by a session's file edits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditTotals {
+    pub added: u64,
+    pub removed: u64,
+}
+
+impl EditTotals {
+    fn take(&mut self, added: u64, removed: u64) {
+        self.added += added;
+        self.removed += removed;
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            added: self.added + other.added,
+            removed: self.removed + other.removed,
+        }
+    }
+
+    /// The toolbar's label as the old viewer words it: `+10,-12`, and
+    /// `+10,0` when nothing was removed (so `+0,0` with no edits).
+    pub fn label(self) -> String {
+        if self.removed == 0 {
+            format!("+{},0", self.added)
+        } else {
+            format!("+{},-{}", self.added, self.removed)
+        }
+    }
+}
+
 /// The activity bar: its segments, and the time spent on each kind.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bar {
@@ -126,6 +157,11 @@ pub struct SessionSummary {
     pub files: Files,
     /// Subagent sessions, in the order of their calls.
     pub children: Arc<[ChildLink]>,
+    /// Lines added and removed, summed over every file edit of the
+    /// session: each successful edit tool call, and each human save.
+    /// Repeated edits of one file all count, as in the old toolbar.
+    /// Children's edits are not included.
+    pub edits: EditTotals,
     /// Successful reads of the finished turns, by path lexically relative
     /// to the workspace, shared with the memo.
     reads: Arc<FxHashMap<Arc<str>, ReadActivity>>,
@@ -139,6 +175,7 @@ impl PartialEq for SessionSummary {
             && self.tools == other.tools
             && self.files == other.files
             && self.children == other.children
+            && self.edits == other.edits
             && self.reads == other.reads
             && self.running_reads == other.running_reads
     }
@@ -182,6 +219,7 @@ struct Acc {
     files: Vec<(Arc<str>, Touch)>,
     file_at: FxHashMap<Arc<str>, usize>,
     children: Vec<ChildLink>,
+    edits: EditTotals,
 }
 
 /// What is kept of the leading finished turns, which never change.
@@ -267,7 +305,18 @@ impl Summarizer {
         let mut items = 0;
         let mut finishing = true;
         let mut number = self.memo.turns;
+        // human saves between turns: they join the memo with the next
+        // finished turn, so the walk that stops short counts them once.
+        let mut notes = EditTotals::default();
         for (at, entry) in t.entries.iter().enumerate().skip(self.memo.cursor) {
+            if let Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) = entry {
+                let sink = if finishing {
+                    &mut notes
+                } else {
+                    &mut open.edits
+                };
+                sink.take(edit.edit.added, edit.edit.removed);
+            }
             let Entry::Turn(turn) = entry else { continue };
             number += 1;
             if finishing && turn.end.is_some() {
@@ -284,6 +333,7 @@ impl Summarizer {
                     now,
                     &mut busy,
                 );
+                memo.acc.edits = memo.acc.edits.plus(std::mem::take(&mut notes));
                 memo.files = None;
                 memo.children = None;
                 memo.turns += 1;
@@ -330,11 +380,7 @@ impl Summarizer {
                 .cloned()
                 .collect()
         };
-        let mut tools = memo.acc.tools.clone();
-        for (name, n) in &open.tools {
-            count(&mut tools, name, *n);
-        }
-        tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let tools = ranked(&memo.acc.tools, &open.tools);
         let parts = [&memo.acc.line, &open.line];
         let (model_ms, tools_ms) = (
             parts[0].model_ms() + parts[1].model_ms(),
@@ -349,6 +395,7 @@ impl Summarizer {
             tools: tools.into(),
             files,
             children,
+            edits: memo.acc.edits.plus(open.edits).plus(notes),
             reads: Arc::clone(&memo.reads),
             running_reads: Arc::new(running_reads),
         }
@@ -505,11 +552,17 @@ fn add(
     let end = turn.end.as_ref().map_or(now, |(time, _)| *time);
     busy.clear();
     for item in &turn.items {
+        if let Item::Note(ev_protocol::Note::FileEdit { edit, .. }) = item {
+            acc.edits.take(edit.edit.added, edit.edit.removed);
+        }
         let Item::Tool(tool) = item else { continue };
         let finished = tool.result.as_ref().map_or(end, |r| r.time);
         busy.push((tool.time, finished.min(end)));
         count(&mut acc.tools, &tool.call.name, 1);
         touch(acc, &tool.call);
+        if let Some((added, removed)) = tool_edit(tool) {
+            acc.edits.take(added, removed);
+        }
         add_read(reads, tool, number, cwd);
         if let Some(child) = &tool.child {
             acc.children.push(ChildLink {
@@ -520,6 +573,26 @@ fn add(
         }
     }
     stretches(&mut acc.line, turn.start, end, busy);
+}
+
+/// The tools of the memo and of the open turns, most used first.
+fn ranked(memo: &[(Arc<str>, u32)], open: &[(Arc<str>, u32)]) -> Vec<(Arc<str>, u32)> {
+    let mut tools = memo.to_vec();
+    for (name, n) in open {
+        count(&mut tools, name, *n);
+    }
+    tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    tools
+}
+
+/// The lines a successful edit tool call added and removed.
+fn tool_edit(tool: &ToolCallItem) -> Option<(u64, u64)> {
+    let result = tool.result.as_ref()?;
+    if result.failed || result.interrupted || result.skipped {
+        return None;
+    }
+    let edit = result.facts.as_ref()?.edit.as_ref()?;
+    Some((edit.added, edit.removed))
 }
 
 /// How a subagent call stands, as the old viewer's tool status says it.
@@ -784,6 +857,108 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The old toolbar's sum, from scratch: every successful edit call
+    /// and every human save, repeats of a file included.
+    fn old_totals(t: &Transcript) -> (u64, u64) {
+        let mut sum = (0, 0);
+        let mut add = |a: u64, r: u64| {
+            sum.0 += a;
+            sum.1 += r;
+        };
+        for entry in &t.entries {
+            match entry {
+                Entry::Note(ev_protocol::Note::FileEdit { edit, .. }) => {
+                    add(edit.edit.added, edit.edit.removed);
+                }
+                Entry::Turn(turn) => {
+                    for item in &turn.items {
+                        match item {
+                            Item::Note(ev_protocol::Note::FileEdit { edit, .. }) => {
+                                add(edit.edit.added, edit.edit.removed);
+                            }
+                            Item::Tool(tool) => {
+                                let ok = tool
+                                    .result
+                                    .as_ref()
+                                    .filter(|r| !r.failed && !r.interrupted && !r.skipped);
+                                if let Some(edit) = ok
+                                    .and_then(|r| r.facts.as_ref())
+                                    .and_then(|f| f.edit.as_ref())
+                                {
+                                    add(edit.added, edit.removed);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn edit_totals_are_the_old_sum_at_every_event() {
+        let mut seen = false;
+        for name in ["multiturn", "timeline-study", "facts", "plan"] {
+            let mut follow = Follow::new();
+            let mut last = 0;
+            for e in fixture(name) {
+                let got = follow.push(&e);
+                let want = old_totals(&follow.t);
+                assert_eq!(
+                    (got.edits.added, got.edits.removed),
+                    want,
+                    "{name} {}",
+                    e.seq
+                );
+                last = e.seq;
+                seen |= want.0 > 0;
+            }
+            // a human save after the last turn, then one between turns
+            let save = |seq: u64, added: u64| -> Event {
+                serde_json::from_value(json!({
+                    "seq": seq, "time": "2026-10-18T18:30:00Z", "type": "file.edit",
+                    "file_edit": {"client": "person", "edit": {"path": "/w/a.rs",
+                        "added": added, "removed": 2,
+                        "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}
+                }))
+                .unwrap()
+            };
+            for (n, added) in [(1, 5), (2, 7)] {
+                let got = follow.push(&save(last + n, added));
+                assert_eq!(
+                    (got.edits.added, got.edits.removed),
+                    old_totals(&follow.t),
+                    "{name} save {n}"
+                );
+            }
+        }
+        assert!(seen, "no fixture had an edit");
+    }
+
+    #[test]
+    fn no_edits_read_as_plus_zero_zero() {
+        assert_eq!(EditTotals::default().label(), "+0,0");
+        assert_eq!(
+            EditTotals {
+                added: 10,
+                removed: 0
+            }
+            .label(),
+            "+10,0"
+        );
+        assert_eq!(
+            EditTotals {
+                added: 10,
+                removed: 12
+            }
+            .label(),
+            "+10,-12"
+        );
     }
 
     #[test]
