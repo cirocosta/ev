@@ -96,8 +96,12 @@ pub trait App {
         false
     }
 
-    /// A menu item, a timer, or a system request.
-    fn command(&mut self, _command: Command) {}
+    /// A menu item (`Command::Menu(id)`), a timer, or a system request
+    /// (`QuitRequested`, `Reopen`, `OpenUrls`). The context reaches the
+    /// host, so a quit request can flush state and then call
+    /// `cx.host().quit()`. A command asks for a frame unless the handler
+    /// leaves it be; the driver's own frame timer is not delivered.
+    fn command(&mut self, _cx: &mut EventCx, _command: Command) {}
 
     /// The pixels of a frame that `Ui::capture` or `PaintCx::capture`
     /// asked for, with the tag given there. Called after the frame was
@@ -105,7 +109,8 @@ pub trait App {
     fn captured(&mut self, _tag: u64, _capture: &Capture) {}
 }
 
-/// What `App::event` can do besides reading the event.
+/// What `App::event` and `App::command` can do besides reading what they
+/// were given.
 pub struct EventCx<'a> {
     host: &'a mut dyn Host,
     window: WindowId,
@@ -122,7 +127,7 @@ impl EventCx<'_> {
         self.host
     }
 
-    /// The window the event is for.
+    /// The window the call is for: the driver's only window.
     pub fn window(&self) -> WindowId {
         self.window
     }
@@ -399,10 +404,15 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
-    fn deliver(&mut self, host: &mut dyn Host, target: Option<Id>, event: &Event) -> bool {
-        let Some(window) = self.window else {
-            return false;
-        };
+    /// Runs `call` with a context for the window and applies what it
+    /// asked for; returns whether it said `handled`. A call asks for a
+    /// frame by default.
+    fn with_cx(
+        &mut self,
+        host: &mut dyn Host,
+        window: WindowId,
+        call: impl FnOnce(&mut A, &mut EventCx),
+    ) -> bool {
         let mut cx = EventCx {
             host,
             window,
@@ -412,7 +422,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
             theme: None,
             focus: None,
         };
-        self.app.event(&mut cx, target, event);
+        call(&mut self.app, &mut cx);
         let EventCx {
             request,
             request_at,
@@ -434,6 +444,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
             self.want(host);
         }
         handled
+    }
+
+    fn deliver(&mut self, host: &mut dyn Host, target: Option<Id>, event: &Event) -> bool {
+        let Some(window) = self.window else {
+            return false;
+        };
+        self.with_cx(host, window, |app, cx| app.event(cx, target, event))
     }
 
     /// Hands the application what nobody consumed, and empties the queue.
@@ -859,9 +876,9 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
     fn command(&mut self, host: &mut dyn Host, command: Command) {
         if command == Command::Timer(FRAME_TIMER) {
             self.timer = None;
-        } else {
-            self.app.command(command);
+            self.want(host);
+        } else if let Some(window) = self.window {
+            self.with_cx(host, window, |app, cx| app.command(cx, command));
         }
-        self.want(host);
     }
 }

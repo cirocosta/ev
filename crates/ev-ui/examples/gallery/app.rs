@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ev_draw::color::Palette;
 use ev_draw::geom::{Point, Size};
-use ev_host::{Command, Event, Time};
+use ev_host::{Event, Time};
 use ev_ui::surface::{Anchor, Change, RowList, Surface};
 use ev_ui::{
     Align, App, Capture, Context, EventCx, FrameStats, Id, PaintCx, Role, Sizing, Style,
@@ -579,8 +579,6 @@ impl App for Gallery {
             }
         }
     }
-
-    fn command(&mut self, _command: Command) {}
 
     fn captured(&mut self, tag: u64, capture: &Capture) {
         if let Some(sink) = &mut self.sink {
