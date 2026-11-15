@@ -94,7 +94,7 @@ fn a_column_is_numeric_when_its_body_cells_are_numbers_or_blank() {
             Align::Right
         ]
     );
-    assert_eq!(&*shape.heads[0], "name");
+    assert_eq!(&*shape.heads[0].text, "name");
     assert_eq!(&*shape.widest[0], "a", "ties keep the first");
     assert_eq!(&*shape.widest[1], "12");
 }
@@ -327,4 +327,18 @@ fn only_the_last_row_of_a_table_is_marked_last() {
     assert_eq!(shapes[2].columns, shapes[3].columns);
     // a table of a header alone ends at the header
     assert!(self::shapes("| a |\n|--|\n")[0].last);
+}
+
+#[test]
+fn a_header_keeps_its_spans_beside_its_text() {
+    let shape = &shapes("| `iiiiiiiiiiii` | **b** | plain |\n|--|--|--|\n| x | y | z |\n")[0];
+    let code = &shape.heads[0];
+    assert_eq!(&*code.text, "iiiiiiiiiiii");
+    assert_eq!(code.spans.len(), 1);
+    assert_eq!(code.spans[0].range, 0..12);
+    assert!(code.spans[0].style.has(SpanStyle::CODE));
+    let bold = &shape.heads[1];
+    assert_eq!(bold.spans[0].range, 0..1);
+    assert!(bold.spans[0].style.has(SpanStyle::BOLD));
+    assert!(shape.heads[2].spans.is_empty());
 }

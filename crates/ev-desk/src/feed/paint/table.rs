@@ -105,7 +105,7 @@ pub fn natural(
             let head = shape
                 .heads
                 .get(n)
-                .map_or_else(Natural::default, |t| measure(t, &[], true));
+                .map_or_else(Natural::default, |h| measure(&h.text, &h.spans, true));
             let widest = body.max(head);
             let neighbors = f32::from(u8::from(n > 0)) + f32::from(u8::from(n + 1 < count));
             let slack = |w: f32| (w * 1.02 + 2.0).ceil() + neighbors * GAP / 2.0;
@@ -253,6 +253,7 @@ mod tests {
     use std::sync::Arc;
 
     use ev_live::row::model::TableColumn;
+    use ev_live::row::{Candidate, SpanStyle};
 
     use super::*;
 
@@ -268,7 +269,13 @@ mod tests {
                 })
                 .collect(),
             widest: widest.iter().map(|t| Arc::from(*t)).collect(),
-            heads: heads.iter().map(|t| Arc::from(*t)).collect(),
+            heads: heads
+                .iter()
+                .map(|t| Candidate {
+                    text: Arc::from(*t),
+                    spans: Arc::from([]),
+                })
+                .collect(),
             candidates: Vec::new(),
             rows: 3,
             last: false,
@@ -347,7 +354,6 @@ mod tests {
 
     #[test]
     fn a_shorter_cell_of_code_that_is_wider_in_points_sets_the_column() {
-        use ev_live::row::{Candidate, SpanStyle};
         let plain = "local, production dump";
         let code = "make dump-prod now";
         let mut s = shape(&["a"], &[plain], &[false]);
@@ -381,6 +387,48 @@ mod tests {
         s.candidates.clear();
         let alone = natural(&s, face);
         assert!(alone[0].line < sizes[0].line);
+    }
+
+    /// The table of `src` as the parser shapes it.
+    fn parsed(src: &str) -> Arc<TableShape> {
+        use ev_live::row::internals::parse;
+        use ev_live::row::{BlockKind, Role};
+        parse(src, Role::Answer)
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::TableRow { shape, .. } => Some(Arc::clone(shape)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Three points a character; code and bold take three more.
+    fn styled(text: &str, spans: &[Span], head: bool) -> Natural {
+        let marked: u32 = spans
+            .iter()
+            .filter(|s| s.style.has(SpanStyle::CODE) || s.style.has(SpanStyle::BOLD))
+            .map(|s| s.range.end - s.range.start)
+            .sum();
+        let line = text.chars().count() as f32 * 3.0 + marked as f32 * 3.0;
+        let _ = head;
+        Natural { line, word: line }
+    }
+
+    #[test]
+    fn an_inline_code_header_is_measured_in_the_face_it_is_drawn() {
+        let s = parsed("| `iiiiiiiiiiii` |\n|--|\n| x |\n");
+        let sizes = natural(&s, styled);
+        // twelve characters of code: 72 points, not the 36 of plain text
+        assert_eq!(sizes[0].line, (72.0f32 * 1.02 + 2.0).ceil());
+        assert!(fit(&sizes, 860.0)[0] < MAX_COLUMN);
+    }
+
+    #[test]
+    fn a_bold_header_is_measured_in_the_face_it_is_drawn() {
+        let s = parsed("| **iiiiiiiiiiii** |\n|--|\n| x |\n");
+        let sizes = natural(&s, styled);
+        assert_eq!(sizes[0].line, (72.0f32 * 1.02 + 2.0).ceil());
     }
 
     #[test]
