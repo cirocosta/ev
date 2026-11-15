@@ -193,3 +193,122 @@ fn next_session_needing_you_says_so_when_none_does() {
     rig.cmd('j', code::J);
     assert_eq!(rig.desk().notice(), Some("Nothing needs you"));
 }
+
+// -- the message box's own commands ------------------------------------
+
+fn calm_session() -> String {
+    common::journal(&[("hi", "hello")])
+}
+
+fn box_text(rig: &mut Rig) -> String {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .text()
+        .to_owned()
+}
+
+fn submits(bus: &common::Bus) -> Vec<(String, ev_live::SubmitMode)> {
+    bus.sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            ev_live::Command::Submit { text, mode, .. } => Some((text, mode)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_changed_send_key_sends_and_enter_inserts_a_newline() {
+    let keymap = Keymap::defaults()
+        .with(
+            "composer.send",
+            Some(Chord::parse("ctrl-enter").expect("chord")),
+        )
+        .expect("valid");
+    let (mut rig, bus) = Rig::with_keys(&calm_session(), Keys::new(keymap));
+    rig.cmd('l', code::L);
+    rig.type_text("one");
+    rig.enter(false);
+    rig.type_text("two");
+    assert_eq!(box_text(&mut rig), "one\ntwo", "Enter no longer sends");
+    rig.key(Key::Enter, Modifiers::CTRL, code::RETURN);
+    rig.settle("the message arrives", |_| !submits(&bus).is_empty());
+    assert_eq!(submits(&bus)[0].0, "one\ntwo");
+}
+
+#[test]
+fn a_changed_queue_key_queues_and_the_old_one_does_not() {
+    let keymap = Keymap::defaults()
+        .with("app.next", None)
+        .expect("valid")
+        .with(
+            "composer.queue",
+            Some(Chord::parse("cmd-j").expect("chord")),
+        )
+        .expect("valid");
+    let (mut rig, bus) = Rig::with_keys(&calm_session(), Keys::new(keymap));
+    rig.cmd('l', code::L);
+    rig.type_text("later");
+    rig.key(Key::Enter, Modifiers::META, code::RETURN);
+    assert!(
+        !rig.desk().feed().expect("feed").composer.sending(),
+        "the old key queues nothing"
+    );
+    rig.cmd('j', code::J);
+    rig.settle("the message arrives", |_| !submits(&bus).is_empty());
+    assert_eq!(
+        submits(&bus),
+        [("later".to_owned(), ev_live::SubmitMode::Queue)]
+    );
+}
+
+#[test]
+fn a_changed_newline_key_inserts_a_newline_where_shift_enter_still_does() {
+    let keymap = Keymap::defaults()
+        .with(
+            "composer.newline",
+            Some(Chord::parse("ctrl-j").expect("chord")),
+        )
+        .expect("valid");
+    let (mut rig, _bus) = Rig::with_keys(&calm_session(), Keys::new(keymap));
+    rig.cmd('l', code::L);
+    rig.type_text("a");
+    rig.key(Key::char('j'), Modifiers::CTRL, code::J);
+    rig.type_text("b");
+    assert_eq!(box_text(&mut rig), "a\nb");
+}
+
+#[test]
+fn a_changed_stop_key_stops_the_turn_and_esc_only_leaves_the_box() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/idle.jsonl"
+    ))
+    .expect("fixture");
+    // the first four events leave a turn running
+    let running = text.lines().take(4).collect::<Vec<_>>().join("\n");
+    let keymap = Keymap::defaults()
+        .with(
+            "composer.interrupt",
+            Some(Chord::parse("ctrl-c").expect("chord")),
+        )
+        .expect("valid");
+    let (mut rig, bus) = Rig::with_keys(&running, Keys::new(keymap));
+    rig.cmd('l', code::L);
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    assert!(rig.desk().feed().expect("feed").snapshot().running);
+    assert!(
+        !rig.desk().feed().expect("feed").composer.is_stopping(),
+        "Esc no longer stops"
+    );
+    rig.cmd('l', code::L);
+    rig.key(Key::char('c'), Modifiers::CTRL, code::C);
+    rig.settle("the stop arrives", |_| {
+        bus.sent()
+            .iter()
+            .any(|c| matches!(c, ev_live::Command::Interrupt { .. }))
+    });
+}
