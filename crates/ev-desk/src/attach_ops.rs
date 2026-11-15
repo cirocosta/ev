@@ -107,6 +107,10 @@ impl Desk {
     /// Files were dropped on the window: the images among them attach to
     /// the active session; the rest are skipped, and the box says so.
     pub(crate) fn attach_files(&mut self, paths: &[PathBuf]) {
+        // Home, a new-session page or Settings hides the session's box
+        if self.covered() {
+            return;
+        }
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
