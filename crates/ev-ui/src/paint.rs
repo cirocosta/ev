@@ -382,7 +382,7 @@ impl Painter {
         let focused = inter
             .focus
             .and_then(|id| table.find(id))
-            .filter(|&i| mine(i));
+            .filter(|&i| mine(i) && !table.has(i, flag::NO_RING));
         if let Some(i) = focused {
             let Some((rect, slot)) = self.local(env, i) else {
                 return;

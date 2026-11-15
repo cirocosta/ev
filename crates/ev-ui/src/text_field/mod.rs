@@ -123,6 +123,10 @@ pub struct TextFieldStyle {
     pub border: Option<(f32, Paint)>,
     /// Corner radius.
     pub radius: f32,
+    /// The border while the field has focus, in place of `border` and of
+    /// the toolkit's focus ring: a field that shows focus in its own
+    /// border (width and paint) draws no ring around it.
+    pub focus_border: Option<(f32, Paint)>,
     /// What selected text is drawn on.
     pub selection: Paint,
     /// The caret.
@@ -155,6 +159,7 @@ impl TextFieldStyle {
             fill: Some(theme.surface),
             border: Some((1.0, theme.border)),
             radius: theme.radius,
+            focus_border: None,
             selection,
             caret: theme.body.paint,
             single_line: false,
@@ -589,7 +594,12 @@ impl Ui<'_> {
         lh: f32,
     ) {
         let single = style.single_line;
+        // the text does not move when focus changes the border
         let border = style.border.map_or(0.0, |(w, _)| w);
+        let drawn = match style.focus_border {
+            Some(own) if state.focused => Some(own),
+            _ => style.border,
+        };
         let pad = Edges {
             left: style.padding.left + border,
             top: style.padding.top + border,
@@ -603,14 +613,18 @@ impl Ui<'_> {
             padding: pad,
             fill: style.fill,
             radius: style.radius,
-            border: style.border,
+            border: drawn,
             cursor: Some(Cursor::IBeam),
             ..Style::default()
         };
         self.core.open(&Spec {
             id,
             role: Role::TextField,
-            flags: flag::HIT | flag::FOCUS,
+            flags: if style.focus_border.is_some() {
+                flag::HIT | flag::FOCUS | flag::NO_RING
+            } else {
+                flag::HIT | flag::FOCUS
+            },
             style: &outer,
             label: placeholder,
             anchor: None,

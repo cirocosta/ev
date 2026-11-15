@@ -458,3 +458,26 @@ fn an_idle_field_draws_nothing() {
     );
     let _ = (Id::new("x"), text_commit("x"));
 }
+
+#[test]
+fn a_field_with_its_own_focus_border_draws_no_ring() {
+    // the toolkit's ring surrounds a focused field ...
+    let mut plain = Field::with(style(), 1.0, false);
+    assert_eq!(plain.drawn.borrow().rings, 0, "not focused: no ring");
+    plain.focus();
+    assert_eq!(plain.drawn.borrow().rings, 1, "focused: the ring");
+    // ... unless the field shows focus in its border
+    let own = ev_ui::TextFieldStyle {
+        border: Some((1.0, ev_draw::color::Paint::indexed(6))),
+        focus_border: Some((1.0, ev_draw::color::Paint::indexed(4))),
+        ..style()
+    };
+    let mut f = Field::with(own, 1.0, false);
+    f.focus();
+    assert!(f.seen.borrow().response.is_some_and(|r| r.focused));
+    assert_eq!(f.drawn.borrow().rings, 0, "no ring around its own border");
+    // focus does not move the text
+    f.set("hi", 0, 0);
+    let c = f.drawn.borrow().caret[0];
+    assert!((c[0] - (PAD + 1.0)).abs() < 1.0, "{c:?}");
+}

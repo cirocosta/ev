@@ -46,6 +46,8 @@ pub(crate) mod flag {
     pub const HIGHLIGHT: u16 = 1 << 7;
     /// A label: it has an entry in the table's `labels`.
     pub const TEXT: u16 = 1 << 8;
+    /// Draws no focus ring: the node shows focus itself.
+    pub const NO_RING: u16 = 1 << 9;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
