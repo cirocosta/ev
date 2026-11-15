@@ -134,6 +134,10 @@ pub struct Providers {
     /// The revision of the field when Set key sent it: the answer clears
     /// the field only if no edit came since.
     pub key_sent: Option<u64>,
+    /// The ID of the connection the key was being typed for, noted at
+    /// its first edit: the key is dropped when another connection takes
+    /// the selection, and a key goes only to this one.
+    pub key_for: Option<String>,
     /// The next frame puts the keyboard in the key field.
     pub focus_key: bool,
     /// Each role's fields: model, effort, budget, voice.
@@ -235,6 +239,7 @@ impl Providers {
         self.key.clear();
         self.reveal = false;
         self.key_sent = None;
+        self.key_for = None;
     }
 
     /// Takes the answer of a call.
@@ -266,11 +271,22 @@ impl Providers {
             Err(error) if error.conflict => CONFLICT.clone_into(&mut self.status),
             // the server may have acted: a plain failure would be a lie,
             // and the next Save would conflict with what it did
+            // a key's failure never shows the server's own words: they
+            // could echo the key in a form no replacement finds
             Err(error) if error.uncertain && kind == Kind::Key => {
-                self.status = format!(
-                    "{}. The key may have been saved; Reload to see whether this connection is configured. It is not sent again unless you click Set key.",
-                    error.message
-                );
+                self.status = "The answer was lost. The key may have been saved; Reload to see whether this connection is configured. It is not sent again unless you click Set key.".into();
+            }
+            Err(error) if kind == Kind::Key => {
+                let code = &*error.code;
+                let plain = code.len() <= 40
+                    && code
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+                self.status = if code.is_empty() || !plain {
+                    "The server refused the key.".into()
+                } else {
+                    format!("The server refused the key ({code}).")
+                };
             }
             Err(error) if error.uncertain => {
                 self.status = format!(
@@ -297,6 +313,18 @@ impl Providers {
             self.connection = None;
         }
         self.fill_connection();
+        // the connection at the same place may be another one now
+        let selected = self
+            .connection
+            .and_then(|i| self.draft.connections.get(i))
+            .map(|c| c.id.as_str());
+        if self
+            .key_for
+            .as_deref()
+            .is_some_and(|id| Some(id) != selected)
+        {
+            self.dismiss_key();
+        }
         self.dirty = false;
         self.invalid_budget = false;
         self.relabel();

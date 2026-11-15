@@ -128,6 +128,13 @@ fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> 
         let style = super::super::start::field_style(ui, styles);
         let response = ui.text_field(Id::new("input"), &mut s.key, "Paste a key", &style);
         out.changed |= response.changed;
+        // the connection the key is being typed for, noted once
+        if response.changed && s.key_for.is_none() {
+            s.key_for = s
+                .connection
+                .and_then(|i| s.draft.connections.get(i))
+                .map(|c| c.id.clone());
+        }
         submitted = response.submitted;
     });
     submitted

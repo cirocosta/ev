@@ -196,11 +196,13 @@ fn a_refusal_keeps_the_typed_key_masked_says_why_and_never_echoes_it() {
     open(rig);
     // a careless server repeats what it was given
     rig.firehose
-        .refuse_provider_keys(Some("rejected {key}: not a valid key"));
+        .refuse_provider_keys(Some("rejected {key} / {rev}: not a valid key"));
     rig.type_text(KEY);
     wait_for_answer(rig, "the refusal", |rig| rig.click_label("Set key"));
     let status = rig.desk().providers_status().to_owned();
-    assert!(status.contains("not a valid key"), "{status}");
+    // the server's words are never shown for a key: no echo can pass
+    assert_eq!(status, "The server refused the key (invalid_key).");
+    assert!(!status.contains("not a valid key"), "{status}");
     for piece in PIECES {
         assert!(
             !status.contains(piece),
@@ -337,7 +339,7 @@ fn a_refusal_or_a_lost_answer_keeps_what_was_typed_meanwhile_too() {
         if lost {
             rig.firehose.lose_provider_answers(true);
         } else {
-            rig.firehose.refuse_provider_keys(Some("no: {key}"));
+            rig.firehose.refuse_provider_keys(Some("no: {key} {rev}"));
         }
         send_and_hold(rig);
         focus_key(rig);
@@ -347,7 +349,7 @@ fn a_refusal_or_a_lost_answer_keeps_what_was_typed_meanwhile_too() {
         if lost {
             assert!(status.contains("The key may have been saved"), "{status}");
         } else {
-            assert!(status.starts_with("no: <key>"), "{status}");
+            assert_eq!(status, "The server refused the key (invalid_key).");
         }
         assert_eq!(rig.desk().providers_key().0, KEY.len() + "second".len());
         assert_eq!(rig.firehose.provider_keys().len(), 1, "nothing resent");
@@ -405,4 +407,113 @@ fn a_revealed_key_is_hidden_when_the_window_stops_being_active() {
     rig.pump();
     assert!(rig.rect_of("Reveal").is_some(), "hidden again");
     assert_eq!(rig.desk().providers_key().0, KEY.len(), "the key stays");
+}
+
+#[test]
+fn a_pasted_newline_is_not_part_of_the_key() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    // a single-line field turns the newline into a space
+    rig.type_text(&format!("{KEY}\n"));
+    assert_eq!(rig.desk().providers_key().0, KEY.len() + 1);
+    wait_for_answer(rig, "the key answered", |rig| rig.click_label("Set key"));
+    assert_eq!(rig.firehose.provider_keys(), vec![KEY.to_owned()]);
+}
+
+#[test]
+fn a_key_of_spaces_is_refused_on_the_client_without_a_request() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    rig.type_text("   ");
+    bring(rig, "Set key");
+    rig.click_label("Set key");
+    rig.pump();
+    assert_eq!(
+        rig.desk().providers_status(),
+        "Type the key first: the field is empty or holds only spaces."
+    );
+    assert!(rig.firehose.provider_keys().is_empty(), "nothing was sent");
+    assert!(!rig.desk().providers_busy());
+}
+
+#[test]
+fn text_still_being_composed_is_not_sent_with_the_key() {
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    rig.type_text(KEY);
+    rig.send(Event::Text(
+        ev_host::TextEvent::Compose {
+            text: "x".to_owned(),
+            selection: (1, 1),
+            replacement: None,
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    // a click would end the composition by moving the keyboard (the
+    // toolkit takes marked text as typed then); Enter keeps it
+    rig.enter(false);
+    assert!(
+        rig.desk().providers_status().starts_with("Finish the text"),
+        "{}",
+        rig.desk().providers_status()
+    );
+    assert_eq!(rig.firehose.provider_keys(), Vec::<String>::new());
+}
+
+#[test]
+fn a_key_typed_for_one_connection_is_dropped_when_another_takes_its_place() {
+    use ev_live::providers::Config;
+    use ev_live::{ProviderRequest, Source};
+    use ev_protocol::providers::Connection;
+    let mut w = world();
+    let rig = &mut w.rig;
+    open(rig);
+    rig.type_text(KEY);
+    // the server's list changes behind the page's back: the connection
+    // at the selected place is another one, and the revision moves on
+    let other = |id: &str| Connection {
+        id: id.into(),
+        name: id.into(),
+        adapter: "chat".into(),
+        base_url: "https://other.example/v1".into(),
+        models: vec!["m".into()],
+    };
+    let codex = Connection {
+        id: "codex".into(),
+        name: "Codex".into(),
+        adapter: "codex".into(),
+        ..Connection::default()
+    };
+    let config = Config {
+        connections: vec![codex, other("other")],
+        ..Config::default()
+    };
+    drop(rig.firehose.providers(
+        "alpha".into(),
+        ProviderRequest::Settings {
+            revision: "r1".into(),
+            config,
+        },
+    ));
+    wait_for_answer(rig, "the stale write", |rig| {
+        bring(rig, "Set key");
+        rig.click_label("Set key");
+    });
+    assert!(
+        rig.desk().providers_status().contains("changed"),
+        "a conflict"
+    );
+    assert_eq!(
+        rig.desk().providers_key().0,
+        KEY.len(),
+        "kept after a conflict"
+    );
+    bring(rig, "Reload");
+    wait_for_answer(rig, "the reload", |rig| rig.click_label("Reload"));
+    assert_eq!(rig.desk().providers_key(), (0, 0), "another connection now");
+    assert!(rig.firehose.provider_keys().is_empty(), "nothing was sent");
 }

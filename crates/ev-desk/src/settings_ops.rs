@@ -586,25 +586,47 @@ impl Desk {
                 "Set the key you typed, or clear it, before changing the login.".into();
             return;
         }
-        self.send_auth(source, String::new(), Kind::Auth);
+        self.send_auth(source, String::new(), Kind::Auth, None);
     }
 
-    /// Set key: sends what the masked field holds. The field keeps it
-    /// until the server says it was saved.
+    /// Set key: sends what the secret field holds, without the spaces
+    /// around it (a pasted newline is one). The field keeps the text until
+    /// the server says it was saved. Text still being composed by an input
+    /// method is not part of the key: Set key refuses until it is
+    /// committed, rather than finalize it on the reader's behalf.
     fn set_key(&mut self) {
-        let key = self.settings.providers.key.text().to_owned();
+        let state = &mut self.settings.providers;
+        if state.key.composition().is_some() {
+            "Finish the text being composed in the key field, then set the key."
+                .clone_into(&mut state.status);
+            return;
+        }
+        let key = state.key.text().trim().to_owned();
         if key.is_empty() {
+            "Type the key first: the field is empty or holds only spaces."
+                .clone_into(&mut state.status);
             return;
         }
         // an edit after this is another key
-        self.settings.providers.key_sent = Some(self.settings.providers.key.revision());
-        self.send_auth(ev_protocol::providers::AuthSource::Key, key, Kind::Key);
+        let sent = state.key.revision();
+        self.send_auth(
+            ev_protocol::providers::AuthSource::Key,
+            key,
+            Kind::Key,
+            Some(sent),
+        );
     }
 
     /// Asks the machine's server to change the login of the selected
     /// connection. `key` goes to the request and to the closure that
     /// removes it from an error's words; the page keeps no copy.
-    fn send_auth(&mut self, source: ev_protocol::providers::AuthSource, key: String, kind: Kind) {
+    fn send_auth(
+        &mut self,
+        source: ev_protocol::providers::AuthSource,
+        key: String,
+        kind: Kind,
+        sent: Option<u64>,
+    ) {
         let state = &mut self.settings.providers;
         if !state.manage() {
             return;
@@ -623,9 +645,18 @@ impl Desk {
         else {
             return;
         };
+        // a key goes only to the connection it was typed for: the list
+        // may have changed under the selection since
+        if kind == Kind::Key && state.key_for.as_deref() != Some(id.as_str()) {
+            "The key was typed for another connection. Clear it and type it again."
+                .clone_into(&mut state.status);
+            return;
+        }
         let Some(ticket) = state.begin_call() else {
             return;
         };
+        // an edit after the call began is another key
+        state.key_sent = sent;
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let secret = key.clone();
         self.wiring.hub().set_provider_auth(
