@@ -5,19 +5,21 @@
 //! column is as wide as its widest cell or its header, whichever is
 //! wider, times 1.02 plus 2, plus the half gap (8) it holds on each side
 //! that has a neighbor, and at most 240; no column is narrower than its
-//! longest word. The widest body cell and the header come from the
-//! table's shared shape (`TableShape::widest`, `heads`), so every row of
-//! the table agrees on the edges; they are measured here, shaped in the
-//! styles they are drawn in (the header is medium). When the columns
+//! longest word. The widest body cells and the header come from the
+//! table's shared shape (`TableShape::candidates`, `heads`), so every
+//! row of the table agrees on the edges; they are measured here, shaped
+//! in the styles they are drawn in (the header is medium, inline code is
+//! monospaced). A cell of fewer characters that is wider in points sets
+//! the width, as in the old viewer, which measures every cell. When the columns
 //! together are wider than 860 points, or than the room the row has, the
 //! widest shrink evenly down to 160. A column whose cells are all
 //! numbers and that has no alignment of its own is set right. Header
 //! text is 12 points, medium and muted; cells are 12.5; the header's
 //! rule is the full border and the rows' are fainter.
 //!
-//! Not as the old table: its rule after the last row stays, because a
-//! row cannot tell that it is the last (see `Next` in `feed/model.rs`),
-//! and a table that still does not fit its room shrinks past the floors
+//! The rule after a table's last row is dropped, as the old table does
+//! (the last row's shape says so: `TableShape::last`). Not as the old
+//! table: one that still does not fit its room shrinks past the floors
 //! instead of scrolling sideways.
 
 use std::ops::Range;
@@ -26,10 +28,10 @@ use ev_draw::color::{Paint, PaletteIndex};
 use ev_draw::geom::{Point, Rect};
 use ev_draw::instance::Instance;
 use ev_draw::text::{Align as TextAlign, TextStyle};
-use ev_live::row::model::{Align, TableShape, TextBlock};
+use ev_live::row::model::{Align, Span, TableShape, TextBlock};
 use ev_ui::slot;
 
-use super::text::inline;
+use super::text::{inline, runs};
 use super::{Canvas, tint};
 
 /// The widest a column grows, about 32 characters.
@@ -77,22 +79,33 @@ impl Natural {
 }
 
 /// The natural sizes of the columns of `shape`: each the larger of its
-/// widest body cell and its header, which `measure` sizes (`true` for
-/// a header, which is set in a heavier face), with the old viewer's
+/// widest body candidate and its header, which `measure` sizes (given the
+/// text, its spans, and `true` for a header, which is set in a heavier
+/// face), with the old viewer's
 /// slack (1.02 and 2) and the gaps the column holds on each side that
 /// has a neighbor.
-pub fn natural(shape: &TableShape, mut measure: impl FnMut(&str, bool) -> Natural) -> Vec<Natural> {
+pub fn natural(
+    shape: &TableShape,
+    mut measure: impl FnMut(&str, &[Span], bool) -> Natural,
+) -> Vec<Natural> {
     let count = shape.columns.len();
     (0..count)
         .map(|n| {
-            let body = shape
-                .widest
-                .get(n)
-                .map_or_else(Natural::default, |t| measure(t, false));
+            // a shape with no candidates names its widest cell, plain
+            let body = match shape.candidates.get(n).filter(|c| !c.is_empty()) {
+                Some(cells) => cells
+                    .iter()
+                    .map(|cell| measure(&cell.text, &cell.spans, false))
+                    .fold(Natural::default(), Natural::max),
+                None => shape
+                    .widest
+                    .get(n)
+                    .map_or_else(Natural::default, |t| measure(t, &[], false)),
+            };
             let head = shape
                 .heads
                 .get(n)
-                .map_or_else(Natural::default, |t| measure(t, true));
+                .map_or_else(Natural::default, |t| measure(t, &[], true));
             let widest = body.max(head);
             let neighbors = f32::from(u8::from(n > 0)) + f32::from(u8::from(n + 1 < count));
             let slack = |w: f32| (w * 1.02 + 2.0).ceil() + neighbors * GAP / 2.0;
@@ -176,13 +189,25 @@ pub fn row(
         line_height: (HEAD_TEXT * 1.5).round(),
         ..tint(st.row_title_new, slot::TEXT_DIM)
     };
-    let sizes = natural(shape, |text, head| {
+    let sizes = natural(shape, |text, spans, head| {
         let style = if head { head_style } else { cell };
+        // each piece in the face its spans give it: code is mono
+        let width = |range: Range<usize>| {
+            let piece = &text[range.clone()];
+            if piece.is_empty() {
+                return 0.0;
+            }
+            c.shape(piece, &runs(&c.st, style, text, spans, range))
+                .width()
+        };
         Natural {
-            line: c.width(text, style),
+            line: width(0..text.len()),
             word: text
                 .split_whitespace()
-                .map(|w| c.width(w, style))
+                .map(|w| {
+                    let start = w.as_ptr().addr() - text.as_ptr().addr();
+                    width(start..start + w.len())
+                })
                 .fold(0.0, f32::max),
         }
     });
@@ -213,10 +238,13 @@ pub fn row(
         index: PaletteIndex(slot::BORDER),
         alpha,
     };
-    c.cx.builder.back(Instance::quad(
-        Rect::new(left, top_of_row + height - 1.0, (at - left).max(1.0), 1.0),
-        rule,
-    ));
+    // the old table has no rule after its last row
+    if header || !shape.last {
+        c.cx.builder.back(Instance::quad(
+            Rect::new(left, top_of_row + height - 1.0, (at - left).max(1.0), 1.0),
+            rule,
+        ));
+    }
     height
 }
 
@@ -264,7 +292,7 @@ mod tests {
         // "Worker" is 48 points in the header's face; its cells are one
         // character, 7 points: the column is the header's, not the cell's
         let s = shape(&["Worker", "n"], &["s", "12"], &[false, true]);
-        let sizes = natural(&s, measure);
+        let sizes = natural(&s, |t, _, h| measure(t, h));
         // 48 * 1.02 + 2 = 50.96 -> 51, plus the 8 the first column holds
         // next to its neighbor
         assert_eq!(sizes[0].line, 59.0);
@@ -279,7 +307,7 @@ mod tests {
     fn a_cell_wider_than_its_header_sets_the_column_up_to_240() {
         let long = "x ".repeat(30);
         let s = shape(&["a"], &[&long], &[false]);
-        let widths = fit(&natural(&s, measure), 860.0);
+        let widths = fit(&natural(&s, |t, _, h| measure(t, h)), 860.0);
         assert_eq!(widths, [240.0]);
     }
 
@@ -307,7 +335,7 @@ mod tests {
     fn wide_columns_share_the_room_down_to_the_floor() {
         let long = "x ".repeat(60);
         let s = shape(&["a", "b", "c"], &[&long, &long, "z"], &[false; 3]);
-        let widths = fit(&natural(&s, measure), 500.0);
+        let widths = fit(&natural(&s, |t, _, h| measure(t, h)), 500.0);
         assert!(widths.iter().sum::<f32>() <= 500.0, "{widths:?}");
         assert!(
             widths[0] >= MIN_COLUMN && widths[1] >= MIN_COLUMN,
@@ -315,6 +343,44 @@ mod tests {
         );
         // the narrow one keeps what it needs
         assert!(widths[2] < 40.0);
+    }
+
+    #[test]
+    fn a_shorter_cell_of_code_that_is_wider_in_points_sets_the_column() {
+        use ev_live::row::{Candidate, SpanStyle};
+        let plain = "local, production dump";
+        let code = "make dump-prod now";
+        let mut s = shape(&["a"], &[plain], &[false]);
+        let span = Span {
+            range: 0..u32::try_from(code.len()).unwrap(),
+            style: SpanStyle(SpanStyle::CODE),
+            link: None,
+            target: None,
+        };
+        s.candidates = vec![Arc::from([
+            Candidate {
+                text: plain.into(),
+                spans: Arc::from([]),
+            },
+            Candidate {
+                text: code.into(),
+                spans: Arc::from([span]),
+            },
+        ])];
+        // prose takes 7 points a character, code 9: 154 against 162
+        let face = |text: &str, spans: &[Span], head: bool| {
+            let mut n = measure(text, head);
+            let code: u32 = spans.iter().map(|s| s.range.end - s.range.start).sum();
+            n.line += f32::from(u16::try_from(code).unwrap()) * 2.0;
+            n
+        };
+        assert!(plain.chars().count() > code.chars().count());
+        let sizes = natural(&s, face);
+        assert_eq!(sizes[0].line, (18.0f32 * 9.0 * 1.02 + 2.0).ceil());
+        // and measuring the widest cell alone, as before, misses it
+        s.candidates.clear();
+        let alone = natural(&s, face);
+        assert!(alone[0].line < sizes[0].line);
     }
 
     #[test]

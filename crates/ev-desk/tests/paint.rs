@@ -2127,3 +2127,22 @@ fn a_finished_edit_names_the_line_where_its_change_starts() {
     let read = find(|r| matches!(r.body(), RowBody::Tool(t) if &*t.name == "read_file"));
     assert_eq!(read.edit_line(), None);
 }
+
+#[test]
+fn a_table_draws_no_rule_after_its_last_row() {
+    let bench = Bench::new();
+    let list = markdown("| a | b |\n|--|--|\n| 1 | x |\n| 2 | y |\n", Role::Answer);
+    let rows = painted_rows(&list, &bench, 780.0);
+    assert_eq!(rows.len(), 3, "a header and two rows");
+    // a rule is a quad 1 point tall and as wide as the table
+    let rules: Vec<usize> = rows
+        .iter()
+        .map(|(_, p)| {
+            p.back
+                .iter()
+                .filter(|q| (q.rect().h - 1.0).abs() < 0.01 && q.rect().w > 20.0)
+                .count()
+        })
+        .collect();
+    assert_eq!(rules, [1, 1, 0], "the header's and the first row's");
+}
