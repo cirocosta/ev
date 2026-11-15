@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use ev_host::{Key, KeyEvent, TextEvent, Time};
 
-use crate::buffer::{Buffer, Eol};
+use crate::buffer::{Buffer, Eol, SaveToken};
 use crate::find::Find;
 use crate::grid::LineMap;
 
@@ -306,12 +306,12 @@ impl Document {
     }
 
     /// Names the text for a save; see [`Buffer::save_token`].
-    pub fn save_token(&self) -> u64 {
+    pub fn save_token(&self) -> SaveToken {
         self.buf.save_token()
     }
 
     /// Records that the file holds the text `token` named.
-    pub fn mark_saved_token(&mut self, token: u64) {
+    pub fn mark_saved_token(&mut self, token: SaveToken) {
         self.buf.mark_saved_token(token);
     }
 

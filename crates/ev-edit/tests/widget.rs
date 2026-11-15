@@ -318,3 +318,121 @@ fn an_idle_editor_draws_no_frames() {
     let drawn = rig.idle(Duration::from_secs(2), true);
     assert_eq!(drawn, 0, "an idle editor drew {drawn} frames");
 }
+
+// --- saving while INSERT keeps its undo step open ---
+
+fn take_save(rig: &mut Rig) -> ev_edit::session::SaveRequest {
+    rig.editor_mut()
+        .take_events()
+        .into_iter()
+        .find_map(|e| match e {
+            EditorEvent::Save(r) => Some(r),
+            _ => None,
+        })
+        .expect("a save request")
+}
+
+fn insert_typed(text: &str) -> Rig {
+    let mut rig = Rig::new("a.txt", "x\n", 800.0, 400.0);
+    rig.press('i');
+    rig.commit(text);
+    assert_eq!(rig.editor().mode(), Mode::Insert);
+    rig
+}
+
+#[test]
+fn saving_in_insert_is_clean_once_the_save_succeeds() {
+    let mut rig = insert_typed("abc");
+    assert!(rig.editor().dirty());
+    rig.key(Key::char('s'), Modifiers::META);
+    let save = take_save(&mut rig);
+    assert_eq!(save.text, "abcx\n");
+    assert!(!rig.editor_mut().save_succeeded(&save, Some("v2".into())));
+    // still typing, and nothing has changed since the snapshot
+    assert_eq!(rig.editor().mode(), Mode::Insert);
+    assert!(!rig.editor().dirty());
+    // leaving INSERT commits the step; the file stays clean
+    rig.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(rig.editor().mode(), Mode::Normal);
+    assert!(!rig.editor().dirty());
+    // the response may also arrive after the step was committed
+    let mut rig = insert_typed("abc");
+    rig.key(Key::char('s'), Modifiers::META);
+    let save = take_save(&mut rig);
+    rig.key(Key::Escape, Modifiers::NONE);
+    assert!(rig.editor().dirty());
+    rig.editor_mut().save_succeeded(&save, None);
+    assert!(!rig.editor().dirty());
+}
+
+#[test]
+fn save_and_close_in_insert_closes_without_leaving_insert() {
+    use ev_edit::session::{Control, Outcome};
+    let mut rig = insert_typed("abc");
+    assert_eq!(rig.editor_mut().request_close(), Outcome::Asked);
+    rig.editor_mut().apply(Control::SaveAndClose);
+    let save = take_save(&mut rig);
+    assert!(save.close);
+    assert!(rig.editor_mut().save_succeeded(&save, Some("v2".into())));
+    assert!(rig.editor_mut().take_events().contains(&EditorEvent::Close));
+}
+
+#[test]
+fn an_edit_during_the_save_stays_dirty_and_save_and_close_asks_again() {
+    use ev_edit::session::{Control, Outcome};
+    let mut rig = insert_typed("abc");
+    assert_eq!(rig.editor_mut().request_close(), Outcome::Asked);
+    rig.editor_mut().apply(Control::SaveAndClose);
+    let save = take_save(&mut rig);
+    // the reader types while the write is in flight
+    rig.commit("d");
+    assert!(!rig.editor_mut().save_succeeded(&save, Some("v2".into())));
+    assert!(rig.editor().dirty());
+    assert!(!rig.editor_mut().take_events().contains(&EditorEvent::Close));
+    assert!(rig.editor().files.notice.contains("newer edits remain"));
+    // committing the step does not make the newer text look saved
+    rig.key(Key::Escape, Modifiers::NONE);
+    assert!(rig.editor().dirty());
+    assert_eq!(rig.editor_mut().request_close(), Outcome::Asked);
+    rig.editor_mut().apply(Control::SaveAndClose);
+    let again = take_save(&mut rig);
+    assert_eq!(again.text, "abcdx\n");
+    assert!(rig.editor_mut().save_succeeded(&again, Some("v3".into())));
+    assert!(!rig.editor().dirty());
+}
+
+#[test]
+fn a_save_in_insert_does_not_split_the_undo_step() {
+    let mut rig = insert_typed("abc");
+    rig.key(Key::char('s'), Modifiers::META);
+    let save = take_save(&mut rig);
+    rig.editor_mut().save_succeeded(&save, None);
+    rig.commit("def");
+    assert!(rig.editor().dirty());
+    rig.key(Key::Escape, Modifiers::NONE);
+    assert!(rig.editor().dirty());
+    // one undo reverts the whole insert, as before the save
+    rig.press('u');
+    assert_eq!(rig.editor().text(), "x\n");
+    assert!(rig.editor().dirty());
+    rig.key(Key::char('r'), Modifiers::CTRL);
+    assert_eq!(rig.editor().text(), "abcdefx\n");
+    // that text was never written
+    assert!(rig.editor().dirty());
+}
+
+#[test]
+fn undo_and_redo_around_a_committed_save_follow_the_saved_text() {
+    let mut rig = insert_typed("abc");
+    rig.key(Key::char('s'), Modifiers::META);
+    let save = take_save(&mut rig);
+    rig.editor_mut().save_succeeded(&save, None);
+    rig.key(Key::Escape, Modifiers::NONE);
+    assert!(!rig.editor().dirty());
+    rig.press('u');
+    assert_eq!(rig.editor().text(), "x\n");
+    assert!(rig.editor().dirty());
+    rig.key(Key::char('r'), Modifiers::CTRL);
+    assert_eq!(rig.editor().text(), "abcx\n");
+    assert!(!rig.editor().dirty());
+}
