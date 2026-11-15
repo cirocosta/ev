@@ -281,3 +281,29 @@ pub(super) async fn journal_path(
         session.id
     ))
 }
+
+/// One directory of the session's workspace.
+pub(super) async fn list_dir(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+) -> Result<ev_protocol::DirectoryListing, RequestError> {
+    transport_of(&inner, &session.machine)
+        .await?
+        .files(&session.id, &path)
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))
+}
+
+/// The git status of the names of one directory.
+pub(super) async fn file_status(
+    inner: Arc<Inner>,
+    session: SessionKey,
+    path: String,
+) -> Result<ev_protocol::DirectoryStatus, RequestError> {
+    transport_of(&inner, &session.machine)
+        .await?
+        .file_status(&session.id, &path)
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))
+}

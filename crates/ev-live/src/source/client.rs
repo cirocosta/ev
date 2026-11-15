@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Models, Transport};
+use ev_protocol::{DirectoryListing, DirectoryStatus};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -205,6 +206,26 @@ impl Source for ClientSource {
             Arc::clone(&self.inner),
             session,
             replace_title,
+        ))
+    }
+
+    fn list_dir(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<DirectoryListing, RequestError>> {
+        Box::pin(requests::list_dir(Arc::clone(&self.inner), session, path))
+    }
+
+    fn file_status(
+        &self,
+        session: SessionKey,
+        path: String,
+    ) -> BoxFuture<'static, Result<DirectoryStatus, RequestError>> {
+        Box::pin(requests::file_status(
+            Arc::clone(&self.inner),
+            session,
+            path,
         ))
     }
 
