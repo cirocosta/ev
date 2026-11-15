@@ -47,6 +47,11 @@ pub struct Form {
     pub message_mode: bool,
     /// Give the first option the keyboard at the next frame.
     focus_options: bool,
+    /// The header's words for the step and count they were made for.
+    head: (usize, usize, String),
+    /// The titles of the suggested options, with their suffix, by step
+    /// and option: made once, shared by `Arc`.
+    suggested: rustc_hash::FxHashMap<(usize, usize), std::sync::Arc<str>>,
 }
 
 impl Form {
@@ -220,8 +225,14 @@ pub fn show(ui: &mut Ui, styles: &Styles, form: &mut Form, view: &View) -> Out {
             .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("head"), &head, |ui| {
-            let title = format!("Answering question \u{b7} {} of {count}", form.step + 1);
-            ui.label(Id::new("title"), &title, &in_link, false);
+            if (form.head.0, form.head.1) != (form.step, count) || form.head.2.is_empty() {
+                form.head = (
+                    form.step,
+                    count,
+                    format!("Answering question \u{b7} {} of {count}", form.step + 1),
+                );
+            }
+            ui.label(Id::new("title"), &form.head.2, &in_link, false);
             let fill = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
             ui.container(Id::new("fill"), &fill, |_| {});
             let r = ui.clickable(
@@ -379,20 +390,24 @@ fn option_row(
     if picked {
         style = style.fill(link(20));
     }
-    let title = if option.recommended {
-        format!("{} \u{b7} Suggested", option.title.trim())
-    } else {
-        option.title.trim().to_owned()
-    };
+    let step = form.step;
+    let suggested = option.recommended.then(|| {
+        std::sync::Arc::clone(
+            form.suggested
+                .entry((step, index))
+                .or_insert_with(|| format!("{} \u{b7} Suggested", option.title.trim()).into()),
+        )
+    });
+    let title: &str = suggested.as_deref().unwrap_or_else(|| option.title.trim());
     let id = Id::new("option").with(index as u64);
     if form.focus_options && index == 0 {
         form.focus_options = false;
         ui.focus(id);
     }
-    ui.clickable(id, Role::Button, &title, &style, |ui, _| {
+    ui.clickable(id, Role::Button, title, &style, |ui, _| {
         let text = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("text"), &text, |ui| {
-            ui.label(Id::new("title"), &title, &styles.body, true);
+            ui.label(Id::new("title"), title, &styles.body, true);
             if !option.description.trim().is_empty() {
                 let faint = TextStyle {
                     paint: Paint::indexed(slots::FAINT),
@@ -420,7 +435,13 @@ fn option_row(
             ..caption
         };
         ui.container(Id::new("key"), &key, |ui| {
-            ui.label(Id::new("letter"), &letter(index).to_string(), &small, false);
+            let mut letter_buf = [0u8; 4];
+            ui.label(
+                Id::new("letter"),
+                letter(index).encode_utf8(&mut letter_buf),
+                &small,
+                false,
+            );
         });
     })
     .clicked()
