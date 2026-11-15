@@ -133,6 +133,7 @@ impl Desk {
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
             ui.container(Id::new("body"), &body, |ui| {
+                self.resize_panels(ui);
                 if self.sidebar_open {
                     self.sidebar_column(ui);
                 }
@@ -271,24 +272,13 @@ impl Desk {
             .size(Sizing::Fixed(size::GRIP), Sizing::Fixed(height))
             .cursor(Cursor::ResizeHorizontal);
         ui.floating(Id::new("grip-float"), at, &grip, |ui| {
-            let response = ui.clickable(
+            ui.clickable(
                 Id::new("grip"),
                 Role::None,
                 "Resize Sidebar",
                 &Style::row().size(Sizing::GROW, Sizing::GROW),
                 |_, _| {},
             );
-            if let Some(drag) = response.drag() {
-                let (from, wanted) = self
-                    .sidebar_drag
-                    .unwrap_or((self.sidebar_width, self.sidebar_width));
-                let wanted = wanted + drag.delta.x;
-                self.drag_sidebar_to(wanted, from);
-                self.sidebar_drag = (!drag.ended).then_some((from, wanted));
-                if drag.ended {
-                    self.remember_layout();
-                }
-            }
         });
         if let Some(index) = clicked {
             self.click_row(index);
@@ -393,12 +383,11 @@ impl Desk {
             self.details_out(ui, key, &mut out.details);
             self.files_out(key, &mut out);
         }
-        self.panel_acts(ui, &out);
+        self.panel_acts(&out);
     }
 
-    /// What the reader did in the panel's chrome: its tab, its toggle and
-    /// the drag of its edge.
-    fn panel_acts(&mut self, ui: &Ui, out: &inspector::Out) {
+    /// What the reader did in the panel's tabs and toggle.
+    fn panel_acts(&mut self, out: &inspector::Out) {
         if let Some(tab) = out.tab {
             self.inspector_tab = tab;
             self.again = true;
@@ -406,7 +395,39 @@ impl Desk {
         if out.toggle {
             self.toggle_inspector();
         }
-        if let Some((delta, ended)) = out.drag {
+    }
+
+    /// Apply drags before declaring the geometry that depends on them.
+    fn resize_panels(&mut self, ui: &mut Ui) {
+        if self.sidebar_open {
+            ui.scope(Id::new("grip-float"), |ui| {
+                if let Some(drag) = ui.response(Id::new("grip")).drag() {
+                    let (from, wanted) = self
+                        .sidebar_drag
+                        .unwrap_or((self.sidebar_width, self.sidebar_width));
+                    let wanted = wanted + drag.delta.x;
+                    self.drag_sidebar_to(wanted, from);
+                    self.sidebar_drag = (!drag.ended).then_some((from, wanted));
+                    if drag.ended {
+                        self.remember_layout();
+                    }
+                }
+            });
+        }
+        if self.covered() || self.tabs.active().is_none() {
+            return;
+        }
+        let mut drag = None;
+        let mut read = |ui: &mut Ui| {
+            ui.scope(Id::new("inspector-grip-float"), |ui| {
+                drag = drag.or(ui.response(Id::new("grip")).drag());
+            });
+        };
+        // either path may own the pointer in the last presented frame.
+        read(ui);
+        ui.scope(Id::new("inspector-overlay"), read);
+        if let Some(drag) = drag {
+            let (delta, ended) = (drag.delta.x, drag.ended);
             // the width the pointer asks for, from where the drag began;
             // the panel is on the right, so dragging left widens it
             let (from, wanted) = self

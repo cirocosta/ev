@@ -80,6 +80,24 @@ impl Draft {
         }
     }
 
+    /// Apply the divider input before declaring the split's height.
+    fn resize(&mut self, ui: &mut Ui, room: f32) {
+        ui.scope(Id::new("draft"), |ui| {
+            let response = ui.response(Id::new("draft-divider"));
+            if response.double_clicked() {
+                self.fraction = FRACTION;
+            } else if let Some(drag) = response.drag()
+                    // a held press that does not move leaves the size alone:
+                    // recomputing it each frame would drift by rounding
+                    && drag.delta.y != 0.0
+                    && room > 0.0
+            {
+                let wanted = (self.fraction * room - drag.delta.y) / room;
+                self.fraction = wanted.clamp(FRACTION_RANGE.0, FRACTION_RANGE.1);
+            }
+        });
+    }
+
     /// Whether closing now would lose the reader's edits: unsaved text, an
     /// input method's marked text, or a save whose outcome is not known.
     pub fn blocks(&self) -> bool {
@@ -299,6 +317,7 @@ impl Desk {
             let t = ui.theme();
             let (surface, background, border, caption) =
                 (t.surface, t.background, t.border, t.caption);
+            draft.resize(ui, room);
             let height = (draft.fraction * room).max(0.0);
             let style = Style::column()
                 .size(Sizing::GROW, Sizing::Fixed(height))
@@ -310,7 +329,7 @@ impl Desk {
                     .align(Align::Center, Align::Center)
                     .cursor(Cursor::ResizeVertical)
                     .fill(surface);
-                let response = ui.clickable(
+                ui.clickable(
                     Id::new("draft-divider"),
                     Role::None,
                     "Resize Draft Editor",
@@ -322,17 +341,6 @@ impl Desk {
                         ui.container(Id::new("bar"), &bar, |_| {});
                     },
                 );
-                if response.double_clicked() {
-                    draft.fraction = FRACTION;
-                } else if let Some(drag) = response.drag()
-                    // a held press that does not move leaves the size alone:
-                    // recomputing it each frame would drift by rounding
-                    && drag.delta.y != 0.0
-                    && room > 0.0
-                {
-                    let wanted = (height - drag.delta.y) / room;
-                    draft.fraction = wanted.clamp(FRACTION_RANGE.0, FRACTION_RANGE.1);
-                }
                 let head = Style::row()
                     .size(Sizing::GROW, Sizing::Fixed(32.0))
                     .align(Align::Start, Align::Center)

@@ -93,9 +93,6 @@ pub struct Out {
     pub tab: Option<Tab>,
     /// The toggle was clicked.
     pub toggle: bool,
-    /// The edge was dragged: how far it moved (negative widens), and
-    /// whether the drag ended.
-    pub drag: Option<(f32, bool)>,
     /// What the reader did in the Details tab.
     pub details: super::details::Out,
     /// What the reader did in the Files tab, and whether it asks for a
@@ -231,12 +228,12 @@ pub fn panel(
             });
         });
     });
-    out.drag = edge_drag(ui);
+    edge_drag(ui);
     out
 }
 
 /// The strip over the panel's left edge, 6 points wide, that resizes it.
-fn edge_drag(ui: &mut Ui) -> Option<(f32, bool)> {
+fn edge_drag(ui: &mut Ui) {
     let height = ui.rect(Id::new("inspector")).map_or(0.0, |r| r.h);
     let at = ev_ui::Anchor::Node {
         id: Id::new("inspector"),
@@ -247,20 +244,15 @@ fn edge_drag(ui: &mut Ui) -> Option<(f32, bool)> {
     let strip = Style::row()
         .size(Sizing::Fixed(size::GRIP), Sizing::Fixed(height))
         .cursor(ev_host::Cursor::ResizeHorizontal);
-    let mut drag = None;
     ui.floating(Id::new("inspector-grip-float"), at, &strip, |ui| {
-        let response = ui.clickable(
+        ui.clickable(
             Id::new("grip"),
             Role::None,
             "Resize Panel",
             &Style::row().size(Sizing::GROW, Sizing::GROW),
             |_, _| {},
         );
-        if let Some(d) = response.drag() {
-            drag = Some((d.delta.x, d.ended));
-        }
     });
-    drag
 }
 
 /// A tab's header: 12 points of text, in the full ink while it is the

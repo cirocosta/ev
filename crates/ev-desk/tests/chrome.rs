@@ -456,3 +456,40 @@ fn back_and_forward_walk_the_tabs_visited() {
     rig.cmd(']', ev_host::code::RIGHT_BRACKET);
     assert_eq!(rig.desk().active_key(), Some(&b));
 }
+
+// advance exactly one frame: pumping to idle hides an extra frame of drag lag.
+fn drag_one_frame(rig: &mut Rig, label: &str, dx: f32) {
+    let rect = node(rig, label).expect("grip");
+    let from = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    for (kind, at) in [
+        (PointerKind::Moved, from),
+        (PointerKind::Down, from),
+        (PointerKind::Moved, (from.0 + dx, from.1)),
+    ] {
+        rig.send(Event::Pointer(Pointer {
+            kind,
+            position: at,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        }));
+        assert!(rig.script.frame(rig.window));
+    }
+    let moved = node(rig, label).expect("moved grip");
+    assert!(near(moved.x, rect.x + dx), "{label}: {rect:?} -> {moved:?}");
+    rig.nudge();
+    assert_eq!(node(rig, label), Some(moved), "a delta applies only once");
+}
+
+#[test]
+fn sidebar_drag_reaches_geometry_in_the_input_frame() {
+    let mut rig = rig_with_session();
+    drag_one_frame(&mut rig, "Resize Sidebar", 40.0);
+}
+
+#[test]
+fn inspector_drag_reaches_geometry_in_the_input_frame() {
+    let mut rig = rig_with_session();
+    drag_one_frame(&mut rig, "Resize Panel", -40.0);
+}

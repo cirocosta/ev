@@ -366,6 +366,15 @@ impl Ui<'_> {
         self.core.scoped(id)
     }
 
+    /// Reads this frame's input for a node before declaring it. Uses the
+    /// last presented rectangle and creates no node. Repeated reads return
+    /// the same response; apply a drag only once per frame. The node must
+    /// still be declared for interaction to continue in the next frame.
+    pub fn response(&self, id: Id) -> Response {
+        let full = self.core.scoped(id);
+        self.core.inter.response(full, self.core.prev.rect_of(full))
+    }
+
     /// The rectangle of a node in the frame on screen (the last frame).
     pub fn rect(&self, id: Id) -> Option<Rect> {
         self.core.prev.rect_of(self.core.scoped(id))

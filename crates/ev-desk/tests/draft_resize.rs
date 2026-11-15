@@ -138,3 +138,30 @@ fn the_size_lasts_while_the_editor_is_open_and_a_new_editor_starts_at_half() {
     rig.key(Key::char('g'), Modifiers::CTRL, code::G);
     assert_eq!(fraction(&mut rig), Some(0.5));
 }
+
+#[test]
+fn draft_drag_reaches_geometry_in_the_input_frame() {
+    let (mut rig, _bus) = session();
+    open_draft(&mut rig);
+    let from = rig.center_of(DIVIDER).expect("divider");
+    let before = divider_y(&rig);
+    for (kind, at) in [
+        (PointerKind::Moved, (from.x, from.y)),
+        (PointerKind::Down, (from.x, from.y)),
+        (PointerKind::Moved, (from.x, from.y - 40.0)),
+    ] {
+        rig.send(Event::Pointer(Pointer {
+            kind,
+            position: at,
+            button: Some(Button::Left),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        }));
+        assert!(rig.script.frame(rig.window));
+    }
+    let after = divider_y(&rig);
+    assert!((after - (before - 40.0)).abs() < 1.0, "{before} -> {after}");
+    rig.nudge();
+    assert_eq!(divider_y(&rig), after, "a delta applies only once");
+}
