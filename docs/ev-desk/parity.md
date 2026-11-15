@@ -66,8 +66,11 @@ paired capture can prove many rows: each of those rows names that
 scenario's test and capture. Do not write a test for a row that a
 scenario already drives.
 
-No row is done today. No visual comparison has been made, so Capture is
-`None` everywhere.
+One row is done today (a click on a tool call's line shows or hides its
+result): it is the only `Implemented` row with an `interaction:` test and
+a capture. Captures exist for the feed's looks (`dense-answer`,
+`dense-feed`, `composer-empty`, `recorded-multiturn`) and for some
+workspace rows; every other row has `None`.
 
 The summary counts a `data:`, `toolkit:` or `unit:` test as tested and
 counts `interaction:` tests apart. A row with only the first three
@@ -100,14 +103,14 @@ capture and rows that meet the rule above.
 
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Feed](parity-feed.md) | 116 | 34 | 57 | 2 | 23 | 81 | 4 | 0 | 0 |
+| [Feed](parity-feed.md) | 117 | 40 | 51 | 4 | 22 | 83 | 5 | 5 | 1 |
 | [Composer](parity-composer.md) | 72 | 13 | 6 | 4 | 49 | 21 | 12 | 0 | 0 |
-| [Workspace](parity-workspace.md) | 86 | 19 | 8 | 25 | 34 | 32 | 0 | 0 | 0 |
+| [Workspace](parity-workspace.md) | 87 | 31 | 7 | 21 | 28 | 43 | 0 | 9 | 0 |
 | [Commands](parity-commands.md) | 75 | 21 | 3 | 0 | 51 | 24 | 0 | 0 | 0 |
 | [Documents](parity-documents.md) | 70 | 34 | 6 | 1 | 29 | 41 | 10 | 0 | 0 |
 | Panels (four pages, below) | 250 | 3 | 11 | 0 | 236 | 8 | 0 | 0 | 0 |
 | [Launch](parity-launch.md) | 63 | 29 | 3 | 4 | 27 | 33 | 0 | 0 | 0 |
-| Total | 732 | 153 | 94 | 36 | 449 | 240 | 26 | 0 | 0 |
+| Total | 734 | 171 | 87 | 34 | 442 | 253 | 27 | 14 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
@@ -119,12 +122,14 @@ line limit:
 | [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 63 | 2 | 9 | 0 | 52 | 5 |
 | [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |
 
-Read the counts as follows. The `Implemented` rows are services without a
-window: records, the shortcuts catalog, the command line, the instance,
+Read the counts as follows. The `Implemented` rows are services without
+a window (records, the shortcuts catalog, the command line, the instance,
 the panic log, the text field, and the file editor's buffer, keys and
-save rules (`ev-edit`, not yet hosted by the application). The `Model only` rows are the feed's
-data. The window, the cards and everything in the panels area are not
-there, and the first visual comparison has not started.
+save rules in `ev-edit`, not yet hosted by the application) and the
+screens that exist: the window frame, the sidebar, the feed's cards and
+the composer's core. The `Model only` rows are data that nothing draws
+yet. Most of the panels area is not there. The first visual comparisons
+are the feed's looks and the workspace frame.
 
 ## The adoption gate
 
