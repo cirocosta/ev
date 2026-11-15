@@ -130,14 +130,37 @@ impl Desk {
         let mut host = Host::new(DraftAdapter::default(), Id::new("draft-editor"), env, post);
         host.editor_mut().use_draft_words();
         host.start();
-        let mut draft = Draft {
+        // the box is local: the load is answered now, so the editor is
+        // ready and takes the keyboard in the frame that follows, not two
+        // later (keys typed in between would reach the box and make the
+        // first save conflict). The ticket path is the same.
+        let ticket = host.newest_ticket();
+        host.adapter_mut().discard();
+        let loaded = crate::draft_doc::snapshot(&composer.field);
+        host.answer(ticket, Answer::Loaded(Ok(loaded)));
+        composer.draft = Some(Draft {
             host,
             focus: true,
             fraction: FRACTION,
-        };
-        draft.serve(&mut composer.field);
-        composer.draft = Some(draft);
+        });
         self.again = true;
+    }
+
+    /// Opens the editor in the frame whose events hold Ctrl-G for the
+    /// box, before the split is declared: the editor then takes the
+    /// keyboard in this very frame, and the next key goes to it.
+    pub(crate) fn take_edit_key(&mut self, ui: &Ui) {
+        let Some(field) = self.focused.composer else {
+            return;
+        };
+        let asked = ui.events().any(|e| {
+            e.target == Some(field)
+                && matches!(&e.event, Event::Key(key)
+                    if self.keys.composer_action(key) == Some(crate::keys::ComposerAction::Edit))
+        });
+        if asked {
+            self.open_draft();
+        }
     }
 
     /// Closes the active session's draft editor as the reader asked (Cmd-W

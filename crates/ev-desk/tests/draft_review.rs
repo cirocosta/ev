@@ -166,3 +166,33 @@ fn d2_a_question_that_arrives_does_not_take_the_keyboard_from_the_editor() {
     assert!(!rig.desk().keyboard_in_draft());
     assert!(!rig.desk().keyboard_in_composer());
 }
+
+#[test]
+fn d4_keys_typed_one_frame_after_ctrl_g_go_to_the_editor_and_the_first_save_does_not_conflict() {
+    let (mut rig, _bus) = session();
+    rig.cmd('l', code::L);
+    rig.type_text("abc");
+    rig.send(Event::Key(
+        KeyEvent::new(KeyState::Down, Key::char('g'))
+            .with_modifiers(Modifiers::CTRL)
+            .with_code(code::G),
+    ));
+    // exactly one frame: what the reader's next keys meet
+    rig.script.frame(rig.window);
+    let event = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
+    rig.send(Event::Key(event));
+    rig.type_text("x");
+    rig.pump();
+    ready(&mut rig);
+    assert_eq!(
+        composer_text(&mut rig),
+        "abc",
+        "the box did not get the typing"
+    );
+    assert_eq!(draft_text(&mut rig).as_deref(), Some("xabc"));
+    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
+    let before = rig.desk().documents_consumed();
+    command(&mut rig, "w");
+    rig.settle("the save is consumed", |d| d.documents_consumed() > before);
+    assert_eq!(composer_text(&mut rig), "xabc", "the save did not conflict");
+}

@@ -57,6 +57,11 @@ impl DraftAdapter {
         !self.asks.is_empty()
     }
 
+    /// Drops what the host asked: the caller answered the load itself.
+    pub fn discard(&mut self) {
+        self.asks.clear();
+    }
+
     /// Answers what the host asked, in order, from the composer's field.
     pub fn serve(&mut self, field: &mut TextFieldState) {
         for ask in self.asks.drain(..) {
@@ -82,7 +87,8 @@ impl DraftAdapter {
     }
 }
 
-fn snapshot(field: &TextFieldState) -> Loaded {
+/// The composer's text and revision, as a load answers them.
+pub fn snapshot(field: &TextFieldState) -> Loaded {
     Loaded {
         text: field.text().to_owned(),
         version: Some(field.revision().to_string()),

@@ -573,6 +573,7 @@ impl Desk {
             self.feed_click(&click);
         }
         self.feed_keys(keys, ui);
+        self.take_edit_key(ui);
         self.draft_page(ui);
         self.composer_page(ui);
     }
