@@ -187,11 +187,18 @@ pub const UPLOADS: usize = 4;
 pub enum Retired {
     Session(Arc<SessionSnap>),
     Directory(Arc<DirectorySnap>),
+    Archives(Arc<crate::archives::ArchiveSnap>),
 }
 
 impl From<Arc<SessionSnap>> for Retired {
     fn from(snap: Arc<SessionSnap>) -> Self {
         Self::Session(snap)
+    }
+}
+
+impl From<Arc<crate::archives::ArchiveSnap>> for Retired {
+    fn from(snap: Arc<crate::archives::ArchiveSnap>) -> Self {
+        Self::Archives(snap)
     }
 }
 

@@ -397,3 +397,28 @@ fn a_deletion_checks_the_plan_against_the_directory_again() {
     );
     assert_eq!(rig.calls(), Vec::<String>::new(), "nothing was deleted");
 }
+
+#[test]
+fn a_damaged_journal_is_refused_with_the_old_words() {
+    let mut damaged = session("bad", SessionStatus::Closed, None);
+    damaged.extra = Some(Arc::new(ev_live::Extra {
+        archive: Some(Arc::new(ev_live::ArchiveLine {
+            damaged: Some("line 3 does not decode".into()),
+            ..ev_live::ArchiveLine::default()
+        })),
+        ..ev_live::Extra::default()
+    }));
+    let rig = rig(
+        vec![damaged, session("ok", SessionStatus::Closed, None)],
+        Vec::new(),
+        false,
+    );
+    rig.directory("the sessions", |d| d.total == 2);
+    let plan = rig.plan(&["bad", "ok"]).expect("a plan");
+    assert_eq!(ids(&plan.targets), ["ok"]);
+    let skipped: Vec<&str> = plan.skipped.iter().map(|s| &**s).collect();
+    assert_eq!(
+        skipped,
+        ["title bad: Its journal is damaged; repair or remove the file on the server"]
+    );
+}
