@@ -373,7 +373,7 @@ fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
 }
 
 #[test]
-fn a_closed_session_sends_nothing_and_says_so() {
+fn a_closed_session_says_so_in_place_of_the_composer_and_sends_nothing() {
     // the next event of the calm session (it ends at seq 10): a close, as
     // the protocol's fixtures write one
     let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
@@ -382,12 +382,13 @@ fn a_closed_session_sends_nothing_and_says_so() {
         rig.desk().feed().expect("feed").snapshot().closed,
         "the journal's close event closes the session"
     );
-    type_and_send(&mut rig, "hello");
-    assert_eq!(
-        rig.desk().feed().expect("feed").composer.error(),
-        Some("This session is closed")
+    assert!(
+        rig.center_of("This session is closed").is_some(),
+        "the line takes the composer's place"
     );
-    // a command would arrive through the runtime: give it the time it needs
+    assert!(rig.center_of("Send a message").is_none(), "no field");
+    // typing goes nowhere and Enter sends nothing
+    type_and_send(&mut rig, "hello");
     for _ in 0..20 {
         rig.pump();
         std::thread::sleep(std::time::Duration::from_millis(5));

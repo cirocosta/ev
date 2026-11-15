@@ -160,7 +160,7 @@ fn failure_text(error: &RequestError) -> String {
         Failure::Control => {
             "Another client took control first; your message is back in the box".to_owned()
         }
-        Failure::Closed => "This session is closed".to_owned(),
+        Failure::Closed => CLOSED.to_owned(),
         Failure::Other => format!("Could not send: {error}. Your message is back in the box."),
     }
 }
@@ -591,6 +591,9 @@ pub struct Outcome {
     pub refresh: bool,
 }
 
+/// What a closed session says where the composer was.
+pub const CLOSED: &str = "This session is closed";
+
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
@@ -624,6 +627,18 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View) -> Outcome {
         .padding(Edges::xy(size::INSET, 12.0))
         .align(Align::Center, Align::Start);
     let mut out = Outcome::default();
+    if view.closed {
+        // a closed session accepts no input: the line takes the field's
+        // place, as in the old viewer (the draft stays with the tab)
+        let faint = TextStyle {
+            paint: Paint::indexed(slots::FAINT),
+            ..caption
+        };
+        ui.container(Id::new("composer"), &outer, |ui| {
+            ui.label(Id::new("closed"), CLOSED, &faint, false);
+        });
+        return out;
+    }
     ui.container(Id::new("composer"), &outer, |ui| {
         let column = Style::column()
             .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
