@@ -311,6 +311,25 @@ impl<T> HeightIndex<T> {
         Some(self.tree.prefix(leaf).1 + at)
     }
 
+    /// Points the ids of the rows in `range` at their chunks again. A
+    /// splice that removes a row forgets its id, even while a row that a
+    /// splice before it inserted holds the same id (a row that moves up
+    /// is inserted at its new place before its old place goes): after a
+    /// series of splices, the rows they inserted claim their ids back.
+    /// O(rows in `range`).
+    pub fn claim_ids(&mut self, range: Range<usize>) {
+        let range = range.start..range.end.min(self.len);
+        if range.is_empty() {
+            return;
+        }
+        let mut cursor = self.cursor(range.start);
+        for _ in range {
+            let chunk = &self.chunks[cursor.chunk];
+            self.ids.insert(chunk.core[cursor.at].id, chunk.uid);
+            self.step(&mut cursor);
+        }
+    }
+
     /// The row at `cursor`.
     pub fn row(&self, cursor: &Cursor) -> RowRef<'_, T> {
         let chunk = &self.chunks[cursor.chunk];

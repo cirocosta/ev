@@ -364,6 +364,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         for change in changes {
             self.apply_change(&rows, change, &mut removed);
         }
+        if changes.len() > 1 {
+            // a row that moved up was inserted by one change and its old
+            // place removed by a later one, which forgot its id: found by
+            // id no longer, its prepared revisions were dropped as stale
+            // and the layout waited for them for ever
+            for change in changes {
+                self.index.claim_ids(change.new.clone());
+            }
+        }
         self.removed = removed;
         self.rows = Some(rows);
         // the rows were fetched with the row before as the row above;

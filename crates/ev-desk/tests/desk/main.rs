@@ -104,6 +104,7 @@ mod settings_recording;
 mod settings_shortcuts;
 mod shortcut_catalog;
 mod sidebar;
+mod sidebar_moved_row;
 mod slash;
 mod slash_chips;
 mod start;

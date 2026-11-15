@@ -5,7 +5,9 @@
 #![allow(dead_code)]
 
 pub mod barrier;
+pub mod listed;
 pub mod plan;
+pub mod rest;
 pub mod views;
 
 use std::sync::Arc;
