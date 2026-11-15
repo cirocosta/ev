@@ -178,6 +178,14 @@ fn clicking_a_thumbnail_opens_the_preview_and_escape_a_click_outside_or_close_di
         rig.center_of("Close").is_some(),
         "the preview shows its Close button"
     );
+    // the frame drew the panel and, inside it, the picture at the size
+    // that fits: 640x480 pixels at two to a point
+    rig.pump();
+    let (drawn_panel, drawn_picture) = rig.desk().preview_drawn().expect("the preview was drawn");
+    assert_eq!((drawn_picture.w, drawn_picture.h), (320.0, 240.0));
+    assert!(drawn_panel.x <= drawn_picture.x && drawn_panel.y < drawn_picture.y);
+    assert!(drawn_panel.x + drawn_panel.w >= drawn_picture.x + drawn_picture.w);
+    assert!(drawn_panel.y + drawn_panel.h >= drawn_picture.y + drawn_picture.h);
     // a click on the panel does not dismiss it
     let panel = rig.center_of("Preview").expect("the panel");
     rig.click(panel.x, panel.y);
@@ -197,4 +205,9 @@ fn clicking_a_thumbnail_opens_the_preview_and_escape_a_click_outside_or_close_di
     assert!(rig.desk().preview().is_some());
     rig.click(4.0, 4.0);
     assert!(rig.desk().preview().is_none(), "a click outside closed it");
+    rig.pump();
+    assert!(
+        rig.desk().preview_drawn().is_none(),
+        "nothing is drawn once closed"
+    );
 }

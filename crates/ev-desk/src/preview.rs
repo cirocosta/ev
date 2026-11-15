@@ -64,6 +64,15 @@ pub fn fitted(pixels: (u32, u32), window: (f32, f32)) -> (f32, f32) {
     ((w * scale).max(1.0), (h * scale).max(1.0))
 }
 
+/// The preview in the last frame: what was declared, and what was drawn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Placed {
+    /// The nodes of the panel and the picture, and the window's size.
+    pub nodes: Option<(Id, Id, (f32, f32))>,
+    /// The rectangles the panel and the picture were drawn in.
+    pub drawn: Option<(Rect, Rect)>,
+}
+
 impl Desk {
     /// Opens the preview of an image of `session`.
     pub fn open_preview(&mut self, preview: Preview) {
@@ -86,6 +95,12 @@ impl Desk {
         self.preview.as_ref()
     }
 
+    /// The rectangles the last frame drew the preview's panel and picture
+    /// in; `None` when it drew no preview.
+    pub fn preview_drawn(&self) -> Option<(Rect, Rect)> {
+        self.preview_frame.drawn
+    }
+
     /// The size of the picture in the preview: from the attachment, else
     /// from what the store learned loading it, else a stand-in.
     fn preview_pixels(&self, p: &Preview) -> (u32, u32) {
@@ -105,7 +120,7 @@ impl Desk {
         let window = (ui.input().size.w, ui.input().size.h);
         let (w, h) = fitted(self.preview_pixels(&preview), window);
         let t = ui.theme();
-        let (caption, body, border) = (t.caption, t.body, t.border);
+        let (caption, body) = (t.caption, t.body);
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let failed = match self.pictures.store().peek(key) {
             ImageState::Failed(reason) => Some(reason),
@@ -140,68 +155,78 @@ impl Desk {
                             .gap(12.0)
                             .align(Align::Start, Align::Center);
                         // the panel absorbs its own clicks
-                        ui.clickable(Id::new("panel"), Role::Group, "Preview", &panel, |ui, _| {
-                            let line = Style::row()
-                                .size(Sizing::GROW, Sizing::FIT)
-                                .gap(12.0)
-                                .align(Align::Start, Align::Center);
-                            ui.container(Id::new("caption"), &line, |ui| {
-                                let text = format!(
-                                    "{} \u{b7} {}\u{d7}{} \u{b7} {}",
-                                    preview.name,
-                                    preview.width,
-                                    preview.height,
-                                    fmt::bytes(preview.size)
+                        let mut picture = None;
+                        let shown = ui.clickable(
+                            Id::new("panel"),
+                            Role::Group,
+                            "Preview",
+                            &panel,
+                            |ui, _| {
+                                let line = Style::row()
+                                    .size(Sizing::GROW, Sizing::FIT)
+                                    .gap(12.0)
+                                    .align(Align::Start, Align::Center);
+                                ui.container(Id::new("caption"), &line, |ui| {
+                                    let text = format!(
+                                        "{} \u{b7} {}\u{d7}{} \u{b7} {}",
+                                        preview.name,
+                                        preview.width,
+                                        preview.height,
+                                        fmt::bytes(preview.size)
+                                    );
+                                    ui.label_truncated(Id::new("text"), &text, &body);
+                                    ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+                                    let closer = ui.button(Id::new("close"), "Close");
+                                    close |= closer.clicked();
+                                });
+                                // the id as the panel's scope makes it
+                                picture = Some(ui.scoped(Id::new("picture")));
+                                ui.reserve(
+                                    Id::new("picture"),
+                                    Role::Image,
+                                    Sizing::Fixed(w),
+                                    Sizing::Fixed(h),
                                 );
-                                ui.label_truncated(Id::new("text"), &text, &body);
-                                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-                                let closer = ui.button(Id::new("close"), "Close");
-                                close |= closer.clicked();
-                            });
-                            // the ids as the modal's scope makes them
-                            nodes =
-                                Some((ui.scoped(Id::new("panel")), ui.scoped(Id::new("picture"))));
-                            ui.reserve(
-                                Id::new("picture"),
-                                Role::Image,
-                                Sizing::Fixed(w),
-                                Sizing::Fixed(h),
-                            );
-                            if let Some(reason) = &failed {
-                                let error = ev_draw::text::TextStyle {
-                                    paint: Paint::indexed(slots::FAILED),
-                                    ..caption
-                                };
-                                ui.label(Id::new("error"), reason, &error, true);
-                            }
-                        });
+                                if let Some(reason) = &failed {
+                                    let error = ev_draw::text::TextStyle {
+                                        paint: Paint::indexed(slots::FAILED),
+                                        ..caption
+                                    };
+                                    ui.label(Id::new("error"), reason, &error, true);
+                                }
+                            },
+                        );
+                        // the panel's own id: asked for inside the panel it
+                        // would name a child of the panel
+                        nodes = picture.map(|picture| (shown.id(), picture));
                     },
                 );
                 close |= scrim.clicked();
             },
         );
-        let _ = border;
         close |= ui.dismissed(modal);
         if close {
             self.close_preview();
         } else {
             // the nodes `paint` draws in
-            self.preview_nodes = nodes.map(|(panel, picture)| (panel, picture, window));
+            self.preview_frame.nodes = nodes.map(|(panel, picture)| (panel, picture, window));
         }
     }
 
     /// Draws the scrim, the panel and the picture of the preview, each in
     /// a layer of its own above the feed.
     pub(crate) fn paint_preview(&mut self, cx: &mut PaintCx) {
+        self.preview_frame.drawn = None;
         let Some(preview) = &self.preview else {
             return;
         };
-        let Some((panel, picture, window)) = self.preview_nodes else {
+        let Some((panel, picture, window)) = self.preview_frame.nodes else {
             return;
         };
         let (Some(panel), Some(picture)) = (cx.rect(panel), cx.rect(picture)) else {
             return;
         };
+        self.preview_frame.drawn = Some((panel, picture));
         let full = Rect::new(0.0, 0.0, window.0, window.1);
         let key = crate::pictures::Pictures::key(&preview.blob, Variant::Full);
         let thumb = crate::pictures::Pictures::key(&preview.blob, Variant::Thumb);
