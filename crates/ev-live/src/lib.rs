@@ -41,7 +41,7 @@ pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
-pub use ev_client::{FactChange, FactDraft, MemoryList, Models, Proposal, Provider};
+pub use ev_client::{Create, FactChange, FactDraft, MemoryList, Models, Proposal, Provider};
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileEntry};
 pub use ev_protocol::{Fact, Version};
 pub use source::{ClientConfig, ClientSource};

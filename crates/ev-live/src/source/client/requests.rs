@@ -239,6 +239,27 @@ async fn transport_of(inner: &Inner, machine: &Arc<str>) -> Result<Transport, Re
         .ok_or_else(|| RequestError::new(&format!("machine {machine} is not known")))
 }
 
+/// Starts a session on `machine`. Asking again with the same id answers
+/// the session the first ask made, so a retry after a lost answer is safe.
+pub(super) async fn create_session(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+    create: ev_client::Create,
+) -> Result<SessionKey, RequestError> {
+    let transport = transport_of(&inner, &machine).await?;
+    let info = transport
+        .create(&create)
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))?;
+    // the new session shows in the directory without waiting for the
+    // next listing.
+    inner.wake_listings();
+    Ok(SessionKey {
+        machine,
+        id: info.id.as_str().into(),
+    })
+}
+
 /// Regenerates the label of `session`, and clears the custom title that
 /// the caller asked to replace once the label is new.
 pub(super) async fn refresh_label(

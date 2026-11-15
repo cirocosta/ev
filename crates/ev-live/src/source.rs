@@ -12,7 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ev_client::Models;
+use ev_client::{Create, Models};
 use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Event};
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -135,6 +135,19 @@ pub trait Source: Send + Sync + 'static {
     fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {
         let _ = machine;
         Box::pin(async { Err(RequestError::new("this source lists no models")) })
+    }
+
+    /// Starts a session on `machine`, or answers the one that `create`'s
+    /// id already started, and names it. The directory lists it with its
+    /// next listing. A source that starts no sessions keeps this
+    /// default, which refuses.
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: Create,
+    ) -> BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let _ = (machine, create);
+        Box::pin(async { Err(RequestError::new("this source starts no sessions")) })
     }
 
     /// Regenerates the AI title and summary of `session` (a call that
