@@ -88,6 +88,8 @@ pub enum Mail {
     Copy(Result<String, String>),
     /// Where the session's journal file is, or why it cannot be said.
     Journal(Result<String, String>),
+    /// The memory store's answer to a fact added from the details panel.
+    Remembered(SessionKey, Result<(), String>),
 }
 
 /// Mail for the UI thread, from any thread.

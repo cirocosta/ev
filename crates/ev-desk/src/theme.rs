@@ -60,6 +60,10 @@ pub mod slots {
     pub const ADDED_WORD: u8 = 36;
     /// The words that changed in a removed line, likewise.
     pub const REMOVED_WORD: u8 = 37;
+    /// The activity bar's model stretches.
+    pub const MODEL: u8 = 38;
+    /// The activity bar's tool stretches.
+    pub const TOOL: u8 = 39;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -111,7 +115,7 @@ fn colors(dark: bool) -> [(u8, u32); 17] {
 }
 
 /// The slots of the second group: states, selection, links.
-fn more(dark: bool) -> [(u8, u32); 15] {
+fn more(dark: bool) -> [(u8, u32); 17] {
     if dark {
         [
             (slots::IDLE, 0x6b68_62ff),
@@ -129,6 +133,8 @@ fn more(dark: bool) -> [(u8, u32); 15] {
             (slots::JUMP_EDGE, 0x9d99_902e),
             (slots::ADDED_WORD, 0x86c7_9a40),
             (slots::REMOVED_WORD, 0xee8f_8640),
+            (slots::MODEL, 0x5561_78ff),
+            (slots::TOOL, 0xc993_50ff),
         ]
     } else {
         [
@@ -147,6 +153,8 @@ fn more(dark: bool) -> [(u8, u32); 15] {
             (slots::JUMP_EDGE, 0x726f_682e),
             (slots::ADDED_WORD, 0x2d8a_4e40),
             (slots::REMOVED_WORD, 0xc04a_3e40),
+            (slots::MODEL, 0xa9b3_c6ff),
+            (slots::TOOL, 0xddab_68ff),
         ]
     }
 }

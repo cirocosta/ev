@@ -16,6 +16,7 @@ pub mod pending;
 pub mod picker;
 pub mod prompt;
 pub mod search;
+pub mod sections;
 pub mod side;
 pub mod statusbar;
 pub mod titlebar;

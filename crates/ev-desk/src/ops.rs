@@ -340,6 +340,7 @@ impl Desk {
                 Mail::Copy(Ok(text)) => ui.clipboard_set(&text),
                 Mail::Copy(Err(why)) => self.notify(format!("Could not copy: {why}")),
                 Mail::Journal(answer) => self.journal_answer(answer),
+                Mail::Remembered(key, answer) => self.remembered(&key, answer),
                 Mail::Prompt(key, turn, answer) => {
                     if let Some(page) = &mut self.prompt
                         && page.session == key
