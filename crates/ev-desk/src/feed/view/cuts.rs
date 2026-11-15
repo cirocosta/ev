@@ -168,11 +168,12 @@ impl FeedTab {
             let cut = if Some(head) == self.latest {
                 None
             } else {
-                message::answer_cut(
-                    ids()
-                        .take(SCAN)
-                        .map(|id| surface.row_rect(id).map_or(0.0, |r| r.h)),
-                )
+                message::answer_cut(self.list.rows().range(message.clone()).take(SCAN).map(|r| {
+                    (
+                        surface.row_rect(r.id.0).map_or(0.0, |rect| rect.h),
+                        message::Table::of(&r.body),
+                    )
+                }))
             };
             let entries =
                 message::answer_clips(head, ids(), message.len(), cut, self.sticky.contains(&head));

@@ -118,6 +118,7 @@ mod slash_chips;
 mod start;
 mod strip_overflow;
 mod strip_resize;
+mod table_cut;
 mod tabs;
 mod tabs_mixed;
 mod terminal_cost;

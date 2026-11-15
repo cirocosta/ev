@@ -138,24 +138,114 @@ pub fn prompt_clips(rows: &Tree<LiveRow>, range: Range<usize>) -> Vec<(u64, Opti
         .collect()
 }
 
-/// Where the preview of an answer made of rows `heights` tall ends: the
-/// index of the row in which the cap falls, when rows follow it. `None`
-/// when the answer is not taller than the cap, or the cap falls in its
-/// last row, which leaves nothing to hide.
-pub fn answer_cut(heights: impl Iterator<Item = f32>) -> Option<usize> {
-    let mut sum = 0.0;
-    let mut cut = None;
-    for (index, height) in heights.enumerate() {
-        if cut.is_some() {
-            // a row follows the one the cap fell in
-            return cut;
-        }
-        sum += height;
-        if sum >= ANSWER_CAP {
-            cut = Some(index);
+/// What a row of an answer is to a table.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// Not a row of a table.
+    No,
+    /// A table's header row.
+    Header,
+    /// A row of a table's body.
+    Body,
+}
+
+impl Table {
+    /// What the row's body is to a table.
+    pub fn of(body: &RowBody) -> Self {
+        match body {
+            RowBody::Text(block) => match block.kind {
+                BlockKind::TableRow { header: true, .. } => Self::Header,
+                BlockKind::TableRow { .. } => Self::Body,
+                _ => Self::No,
+            },
+            _ => Self::No,
         }
     }
-    None
+}
+
+/// How far a cut is from the cap, for choosing between two.
+fn off(sum: f32) -> f32 {
+    (sum - ANSWER_CAP).abs()
+}
+
+/// The closer to the cap of the cut before a table (its index and the
+/// height up to it) and the one after it.
+fn closer(before: Option<(usize, f32)>, after: (usize, f32)) -> usize {
+    match before {
+        Some((index, sum)) if off(sum) <= off(after.1) => index,
+        _ => after.0,
+    }
+}
+
+/// Where the preview of an answer made of `rows`, their heights and what
+/// each is to a table, ends: the index of the row in which the cap falls,
+/// when rows follow it. `None` when the answer is not taller than the
+/// cap, or the cap falls in its last row, which leaves nothing to hide.
+/// A cut never leaves a table with its header and fewer than two body
+/// rows above it: it moves to before the table or to after two body rows
+/// (after the table when it has fewer), whichever is closer to the cap.
+pub fn answer_cut(rows: impl Iterator<Item = (f32, Table)>) -> Option<usize> {
+    /// Where the scan is.
+    enum Stage {
+        Scanning,
+        /// The cap fell in the row: a row that follows confirms it.
+        Cap(usize),
+        /// The cap fell in a table with fewer than two body rows above:
+        /// the cut before the table, if there is one.
+        Waiting(Option<(usize, f32)>),
+        /// Two body rows are in: a row that follows confirms the cut
+        /// after them.
+        Decide(Option<(usize, f32)>, (usize, f32)),
+    }
+    let mut sum = 0.0_f32;
+    // the header of the table the scan is in, and the height before it
+    let mut table: Option<(usize, f32)> = None;
+    let mut bodies = 0usize;
+    let mut stage = Stage::Scanning;
+    for (index, (height, kind)) in rows.enumerate() {
+        match stage {
+            Stage::Cap(at) => return Some(at),
+            Stage::Decide(before, after) => return Some(closer(before, after)),
+            Stage::Waiting(before) if kind != Table::Body => {
+                // the table ended: the cut after it, the row before this one
+                return Some(closer(before, (index - 1, sum)));
+            }
+            _ => {}
+        }
+        match kind {
+            Table::Header => {
+                table = Some((index, sum));
+                bodies = 0;
+            }
+            Table::Body => bodies += 1,
+            Table::No => table = None,
+        }
+        sum += height;
+        match stage {
+            Stage::Scanning if sum >= ANSWER_CAP => {
+                let early = match kind {
+                    Table::Header => true,
+                    Table::Body => bodies < 2,
+                    Table::No => false,
+                };
+                stage = if early {
+                    let before =
+                        table.and_then(|(head, up_to)| Some((head.checked_sub(1)?, up_to)));
+                    Stage::Waiting(before)
+                } else {
+                    Stage::Cap(index)
+                };
+            }
+            Stage::Waiting(before) if bodies >= 2 => stage = Stage::Decide(before, (index, sum)),
+            _ => {}
+        }
+    }
+    match stage {
+        // nothing follows the row the cap fell in
+        Stage::Scanning | Stage::Cap(_) => None,
+        // the table runs to the end: only the cut before it leaves rows
+        Stage::Waiting(before) | Stage::Decide(before, _) => before.map(|(index, _)| index),
+    }
 }
 
 /// The clips of the answer made of the `len` rows `ids`, the first of
@@ -380,5 +470,74 @@ fn inline(block: &TextBlock, range: Range<usize>, out: &mut String) {
     }
     if at < range.end {
         out.push_str(&block.text[at..range.end]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Table::{Body, Header, No};
+    use super::*;
+
+    fn rows(spec: &[(f32, Table)]) -> impl Iterator<Item = (f32, Table)> + '_ {
+        spec.iter().copied()
+    }
+
+    #[test]
+    fn a_cut_without_a_table_is_where_the_cap_falls() {
+        let spec = [(100.0, No), (100.0, No), (100.0, No), (50.0, No)];
+        assert_eq!(answer_cut(rows(&spec)), Some(2));
+        // nothing to hide: the cap falls in the last row
+        let spec = [(100.0, No), (100.0, No), (100.0, No)];
+        assert_eq!(answer_cut(rows(&spec)), None);
+    }
+
+    #[test]
+    fn a_cut_never_strands_a_tables_header() {
+        // the pose that cut after "file  lines": prose to 220, the header
+        // crossing the cap, the body after it
+        let spec = [
+            (110.0, No),
+            (110.0, No),
+            (28.0, Header),
+            (28.0, Body),
+            (28.0, Body),
+            (28.0, Body),
+            (40.0, No),
+        ];
+        // before the table: 220, 20 off the cap; after two body rows:
+        // 332, 92 off: the cut goes before the table (after row 1)
+        assert_eq!(answer_cut(rows(&spec)), Some(1));
+        // a shorter prose: the cap falls in the first body row; before the
+        // table is 50 off, two body rows in is 34 off: after them
+        let spec = [
+            (95.0, No),
+            (95.0, No),
+            (28.0, Header),
+            (28.0, Body),
+            (28.0, Body),
+            (28.0, Body),
+            (40.0, No),
+        ];
+        assert_eq!(answer_cut(rows(&spec)), Some(4));
+    }
+
+    #[test]
+    fn a_short_table_is_cut_before_or_after_as_a_whole() {
+        // a header and one body row: after them (the row after follows)
+        let spec = [
+            (100.0, No),
+            (100.0, No),
+            (28.0, Header),
+            (28.0, Body),
+            (30.0, No),
+        ];
+        // before: 200 (40 off); after the table: 256 (16 off)
+        assert_eq!(answer_cut(rows(&spec)), Some(3));
+        // a table at the end leaves rows only for the cut before it
+        let spec = [(100.0, No), (100.0, No), (28.0, Header), (28.0, Body)];
+        assert_eq!(answer_cut(rows(&spec)), Some(1));
+        // and one that starts the answer has no cut before it
+        let spec = [(150.0, Header), (60.0, Body), (60.0, Body), (28.0, Body)];
+        assert_eq!(answer_cut(rows(&spec)), Some(2));
     }
 }
