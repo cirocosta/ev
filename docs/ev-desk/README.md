@@ -64,12 +64,13 @@ flowchart TD
 | `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
-| `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | all of the above, `ev-fonts`, `ev-mermaid`, `ev-visuals` |
+| `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | any crate (it has no rule; its tests start the real `ev-server`) |
 
 `ev-live` has no drawing dependency, so another client can use it, and
 its tests run on Linux. `ev-draw` and `ev-host` do not know each other;
 `ev-ui` joins a host window to a renderer.
-[check-crates.sh](../../scripts/check-crates.sh) enforces the table.
+[check-crates.sh](../../scripts/check-crates.sh) enforces the table
+for every crate but `ev-desk`.
 
 Unsafe code is denied in the workspace except in these bindings to the
 OS, each behind a safe interface: `ev_host::mac`, `ev_draw::metal`,
