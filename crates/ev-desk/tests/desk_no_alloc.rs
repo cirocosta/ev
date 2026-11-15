@@ -40,10 +40,12 @@ fn a_steady_frame_allocates_nothing() {
     let mut worst = 0;
     for n in 0..200 {
         rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
         let allocs = allocations(|| {
-            rig.script.frame(window);
+            drew = rig.script.frame(window);
         });
         if n >= 20 {
+            assert!(drew, "frame {n} was not drawn: nothing was measured");
             worst = worst.max(allocs);
         }
     }
@@ -84,10 +86,12 @@ fn a_scroll_frame_allocates_nothing() {
             .surface_mut()
             .scroll_by(-40.0);
         rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
         let allocs = allocations(|| {
-            rig.script.frame(window);
+            drew = rig.script.frame(window);
         });
         if n >= 5 {
+            assert!(drew, "frame {n} was not drawn: nothing was measured");
             worst = worst.max(allocs);
             total += allocs;
         }

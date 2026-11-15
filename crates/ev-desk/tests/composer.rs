@@ -306,18 +306,25 @@ fn a_refusal_for_control_puts_the_text_back_and_asks_to_take_it() {
 
 #[test]
 fn a_closed_session_sends_nothing_and_says_so() {
-    let closed = r#"{"seq":99,"time":"2026-10-18T12:00:00+02:00","type":"close","close":{}}"#;
+    // the next event of the calm session (it ends at seq 10): a close, as
+    // the protocol's fixtures write one
+    let closed = r#"{"seq":11,"time":"2026-10-18T10:07:00Z","type":"close"}"#;
     let (mut rig, bus) = Rig::with_bus(&format!("{}\n{closed}", calm_session()));
-    if !rig.desk().feed().expect("feed").snapshot().closed {
-        // the fixture format of a close differs: nothing to test
-        return;
-    }
+    assert!(
+        rig.desk().feed().expect("feed").snapshot().closed,
+        "the journal's close event closes the session"
+    );
     type_and_send(&mut rig, "hello");
     assert_eq!(
         rig.desk().feed().expect("feed").composer.error(),
         Some("This session is closed")
     );
-    assert_eq!(bus.sent(), []);
+    // a command would arrive through the runtime: give it the time it needs
+    for _ in 0..20 {
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(bus.sent(), [], "Enter sent nothing to a closed session");
 }
 
 #[test]
