@@ -50,7 +50,7 @@ use crate::pace::Pace;
 use crate::row::{EntryIndex, Row, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
-use crate::tree::Tree;
+use crate::tree::{Change, Tree};
 
 /// How often a replay that runs long publishes.
 const REPLAY_INTERVAL: Duration = Duration::from_millis(50);
@@ -95,6 +95,7 @@ pub struct Controller {
 
 /// Everything a frame needs of one session, immutable.
 #[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)] // independent facts a frame reads
 pub struct SessionSnap {
     pub id: Arc<str>,
     pub rows: Tree<Row>,
@@ -129,9 +130,39 @@ pub struct SessionSnap {
     pub parent: Option<Arc<SessionKey>>,
     /// Rises by one on every `Reset`: rows and ids may all be new.
     pub reset_epoch: u64,
+    /// Counts the snapshots this follow built, so a reader can tell two
+    /// apart.
+    pub generation: u64,
+    /// The row regions that turn the rows of snapshot `prev_generation`
+    /// into these: ascending, coalesced, found by the folder as it edited
+    /// them. Empty when `full`. Read it through
+    /// [`SessionSnap::changes_since`].
+    pub changes: Arc<[Change]>,
+    /// The snapshot `changes` are relative to.
+    pub prev_generation: u64,
+    /// The folder has no list: the rows were rebuilt, or more than
+    /// [`crate::MAX_REGIONS`] regions changed. A reader diffs.
+    pub full: bool,
 }
 
 impl SessionSnap {
+    /// Puts into `out` the regions that turn `old_rows`, the rows of the
+    /// snapshot the reader last applied (generation `seen_generation`),
+    /// into these rows. A reader that last applied `prev_generation` gets
+    /// the folder's list, copied without allocating while `out` has room;
+    /// any other reader, and a `full` snapshot, gets a diff, which is
+    /// right after skipped generations. `old_rows` must be the rows of
+    /// the snapshot `seen_generation` names.
+    pub fn changes_since(&self, seen_generation: u64, old_rows: &Tree<Row>, out: &mut Vec<Change>) {
+        if seen_generation == self.generation {
+            out.clear();
+            return;
+        }
+        let recorded =
+            (!self.full && seen_generation == self.prev_generation).then_some(&*self.changes);
+        self.rows.changes_from(old_rows, recorded, Row::same, out);
+    }
+
     /// What `open` returns before the first publish.
     pub fn connecting(id: Arc<str>) -> Self {
         let empty: Arc<str> = "".into();
@@ -159,6 +190,10 @@ impl SessionSnap {
             effort: empty,
             parent: None,
             reset_epoch: 0,
+            generation: 0,
+            changes: Arc::from([]),
+            prev_generation: 0,
+            full: false,
         }
     }
 }
@@ -209,6 +244,12 @@ pub struct Folder {
     controller: Arc<str>,
     activity: Arc<str>,
     reset_epoch: u64,
+    /// Counts the snapshots built.
+    generation: u64,
+    /// Scratch for the regions `rows` recorded, and the empty list that
+    /// snapshots without any share.
+    changed: Vec<Change>,
+    no_changes: Arc<[Change]>,
 }
 
 impl Folder {
@@ -249,6 +290,9 @@ impl Folder {
             controller: "".into(),
             activity: "".into(),
             reset_epoch: 0,
+            generation: 0,
+            changed: Vec::new(),
+            no_changes: Arc::from([]),
         }
     }
 
@@ -454,6 +498,12 @@ impl Folder {
             snap.status = self.status.clone();
             snap.lag = lag;
             snap.reset_epoch = self.reset_epoch;
+            // the rows are the ones shown: nothing changed in them.
+            snap.prev_generation = self.generation;
+            self.generation += 1;
+            snap.generation = self.generation;
+            snap.changes = Arc::clone(&self.no_changes);
+            snap.full = false;
             self.pending.news = false;
             return snap;
         }
@@ -471,6 +521,14 @@ impl Folder {
             self.transcript.entries.last(),
             Some(Entry::Turn(turn)) if turn.end.is_none()
         );
+        let prev_generation = self.generation;
+        self.generation += 1;
+        let full = !self.rows.take_changes(&mut self.changed);
+        let changes = if self.changed.is_empty() {
+            Arc::clone(&self.no_changes)
+        } else {
+            Arc::from(&self.changed[..])
+        };
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -510,6 +568,10 @@ impl Folder {
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
             reset_epoch: self.reset_epoch,
+            generation: self.generation,
+            changes,
+            prev_generation,
+            full,
         };
         self.shown = Some(snap.clone());
         snap

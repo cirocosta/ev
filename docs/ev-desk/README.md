@@ -112,6 +112,12 @@ plan, totals, connection state), so the UI never reads a transcript.
 `Arc`s, each with a count. A new snapshot shares every node that did not
 change, and `diff(old, new)` walks only nodes that differ by pointer, so
 a consumer that skipped ten snapshots still pays only for what changed.
+The publisher also records the regions it edited and publishes them with
+the snapshot (`changes`, relative to `prev_generation`, at most 256, else
+`full`). A reader goes through `changes_since(seen_generation, old_rows,
+out)`: it copies that list when it last applied `prev_generation` and
+diffs otherwise, so the UI thread does not walk trees for what the
+publisher knows.
 A row has a stable `RowId`, a revision, a depth, and its content. The
 tree holds folded rows too: folding is the UI's own projection, so a
 click folds in the same frame with no round trip to the runtime.
