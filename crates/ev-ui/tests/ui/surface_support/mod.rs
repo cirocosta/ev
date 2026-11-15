@@ -145,6 +145,9 @@ pub struct TextPrepare {
     /// Advanced by a millisecond-ish step per prepare, for budget tests.
     pub clock: Arc<AtomicU64>,
     pub step: Duration,
+    /// Added to every estimate, for tests where estimates and prepared
+    /// heights must differ everywhere.
+    pub estimate_extra: f32,
 }
 
 impl TextPrepare {
@@ -153,6 +156,7 @@ impl TextPrepare {
             log: Mutex::new(Vec::new()),
             clock: Arc::new(AtomicU64::new(0)),
             step: Duration::ZERO,
+            estimate_extra: 0.0,
         }
     }
 
@@ -166,7 +170,7 @@ impl Prepare for TextPrepare {
 
     fn estimate(&self, row: &R, width: f32) -> f32 {
         let lines = (row.words as f32 * 30.0 / width.max(1.0)).ceil().max(1.0);
-        lines * LINE + 2.0 * PAD
+        lines * LINE + 2.0 * PAD + self.estimate_extra
     }
 
     fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {

@@ -66,8 +66,20 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             Anchor::Row { id, .. } => self.index.find(id).map(|i| (id, i)),
             Anchor::Tail => None,
         };
-        let scroll_before = self.resolve_scroll();
+        let mut scroll_before = self.resolve_scroll();
         let carried = self.take_carried(scroll_before);
+        // a row whose top is known in both indices: the first carried one,
+        // at the top of the window, else the anchor's. The rows above the
+        // window stand on estimates in the new index, so the old scroll
+        // position is in other coordinates there; moved by what that
+        // row's top moved, it names the same place, and the hand-over to
+        // a fold that now hides the anchor (`fix_anchor`) sees the rows
+        // between that row and the view as they are now
+        let reference = carried
+            .first()
+            .and_then(|row| Some((row.id, self.index.find(row.id)?)))
+            .or(before)
+            .map(|(id, at)| (id, self.index.top(at)));
         std::mem::swap(&mut self.index, &mut built.index);
         std::mem::swap(&mut self.folded, &mut built.folded);
         std::mem::swap(&mut self.rows, &mut built.rows);
@@ -85,6 +97,11 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             // a row whose revision moved keeps drawing its chunk until it
             // prepares again, as after `set_rows`
             self.index.edit(&cursor, Some(row.height), Some(true)).held = Some(row.held);
+        }
+        if let Some((id, old_top)) = reference
+            && let Some(at) = self.index.find(id)
+        {
+            scroll_before += self.index.top(at) - old_top;
         }
         self.bounds.clear();
         self.sweep.restart();
