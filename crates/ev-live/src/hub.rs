@@ -33,7 +33,7 @@ use tokio_util::task::TaskTracker;
 use crate::directory::{Directory, DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::pace::Pace;
 use crate::request::{self, Command, Note, Queued, RequestError, RequestId, Requests};
-use crate::session::{self, Folder, SessionSnap};
+use crate::session::{self, Folder, Local, SessionSnap};
 use crate::slot::{Slot, Wakes};
 use crate::source::Source;
 use crate::supervise::{CHANNEL, supervise};
@@ -103,6 +103,8 @@ struct Entry {
     cancel: CancellationToken,
     /// The queue of the session's commands, made with the first.
     queue: Option<Sender<Queued>>,
+    /// What the hub tells the follow of this client's commands.
+    locals: UnboundedSender<Local>,
     /// How many opens are not yet closed.
     opened: u32,
 }
@@ -266,6 +268,7 @@ impl Hub {
         );
         let cancel = inner.cancel.child_token();
         let (tx, rx) = mpsc::channel(CHANNEL);
+        let (locals, local_rx) = mpsc::unbounded_channel();
         inner.tasks.spawn_on(
             supervise(
                 Arc::clone(&inner.source),
@@ -279,6 +282,7 @@ impl Hub {
             session::follow_counting(
                 Folder::for_session(&session, Arc::clone(&inner.config.client)),
                 rx,
+                local_rx,
                 slot.clone(),
                 cancel.clone(),
                 inner.config.publish_interval,
@@ -292,6 +296,7 @@ impl Hub {
                 slot: slot.clone(),
                 cancel,
                 queue: None,
+                locals,
                 opened: 1,
             },
         );
@@ -331,6 +336,25 @@ impl Hub {
         };
         let cancel = entry.cancel.clone();
         let slot = entry.slot.clone();
+        let locals = entry.locals.clone();
+        match &command {
+            Command::Submit { id, text, mode } => {
+                let _ = locals.send(Local::Sent {
+                    id: id.clone(),
+                    text: text.clone(),
+                    mode: *mode,
+                });
+            }
+            Command::Discard { input } => {
+                if let Err(why) = discardable(&slot.load(), input) {
+                    drop(follows);
+                    refuse(false, why);
+                    return id;
+                }
+                let _ = locals.send(Local::Removing(input.clone()));
+            }
+            _ => {}
+        }
         let queue = entry.queue.get_or_insert_with(|| {
             let (queue, waiting) = mpsc::channel(request::QUEUE);
             inner.tasks.spawn_on(
@@ -341,6 +365,7 @@ impl Hub {
                     waiting,
                     cancel,
                     inner.notes.clone(),
+                    locals.clone(),
                 ),
                 &inner.handle,
             );
@@ -351,6 +376,15 @@ impl Hub {
         let sent = queue.try_send(Queued { id, command });
         drop(follows);
         if let Err(error) = sent {
+            // the follow shows no input that never left.
+            let undone = match &error {
+                mpsc::error::TrySendError::Full(q) | mpsc::error::TrySendError::Closed(q) => {
+                    request::undo(&q.command)
+                }
+            };
+            if let Some(local) = undone {
+                let _ = locals.send(local);
+            }
             refuse(
                 true,
                 match error {
@@ -487,6 +521,18 @@ impl Drop for Hub {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+/// Whether a discard of `input` may be sent for the session `snap` shows.
+fn discardable(snap: &SessionSnap, input: &str) -> Result<(), &'static str> {
+    if snap.closed {
+        return Err("this session is closed");
+    }
+    match snap.pending.iter().find(|p| *p.id == *input) {
+        Some(p) if p.removing => Err("that input is already being removed"),
+        Some(p) if p.recorded => Ok(()),
+        _ => Err("that input is not recorded"),
     }
 }
 

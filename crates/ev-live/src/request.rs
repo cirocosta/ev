@@ -33,7 +33,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
-use crate::session::SessionSnap;
+use crate::session::{Local, SessionSnap};
 use crate::slot::Slot;
 use crate::source::Source;
 
@@ -67,6 +67,14 @@ pub enum Command {
     },
     /// Cancels the running turn (`turn` empty: whichever runs).
     Interrupt { turn: String },
+    /// Removes an input the server recorded and no turn has read yet (a
+    /// [`PendingInput`](crate::PendingInput) that is `recorded`). It
+    /// never takes control: another client's control fails it as
+    /// [`RequestError::NotController`]. An input that is not recorded is
+    /// refused at once, without reaching the source, and so is one
+    /// already being removed. The row leaves the snapshot when the
+    /// server's `discard` event arrives, never before.
+    Discard { input: String },
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with
     /// [`RequestError::NotController`] is never claimed and sent again
@@ -383,6 +391,16 @@ fn forget_old_errors(state: &mut FxHashMap<SessionKey, SessionRequests>) {
     }
 }
 
+/// What the follow forgets when `command` fails: the input of a submit,
+/// the removal of a discard.
+pub(crate) fn undo(command: &Command) -> Option<Local> {
+    match command {
+        Command::Submit { id, .. } => Some(Local::Unsent(id.clone())),
+        Command::Discard { input } => Some(Local::Kept(input.clone())),
+        _ => None,
+    }
+}
+
 /// A refusal for another client's control, with the client the session's
 /// snapshot names: the server's refusal does not.
 fn named(error: RequestError, snap: &Slot<SessionSnap>) -> RequestError {
@@ -405,6 +423,7 @@ pub(crate) async fn worker(
     mut queue: Receiver<Queued>,
     cancel: CancellationToken,
     notes: UnboundedSender<Note>,
+    locals: UnboundedSender<Local>,
 ) {
     let closed = || RequestError::new("the session was closed");
     loop {
@@ -416,10 +435,17 @@ pub(crate) async fn worker(
         let Some(Queued { id, command }) = queued else {
             break;
         };
+        let undo = undo(&command);
         let outcome = tokio::select! {
             () = cancel.cancelled() => Err(closed()),
             outcome = source.request(session.clone(), command) => outcome,
         };
+        if outcome.is_err() {
+            // the follow shows no input that the server does not hold.
+            if let Some(local) = undo {
+                let _ = locals.send(local);
+            }
+        }
         let note = match outcome {
             Ok(()) => Note::Done(session.clone(), id),
             Err(error) => Note::Failed {
@@ -433,7 +459,10 @@ pub(crate) async fn worker(
     }
     // what is still queued will never be sent.
     queue.close();
-    while let Ok(Queued { id, .. }) = queue.try_recv() {
+    while let Ok(Queued { id, command }) = queue.try_recv() {
+        if let Some(local) = undo(&command) {
+            let _ = locals.send(local);
+        }
         let _ = notes.send(Note::Failed {
             session: session.clone(),
             id,

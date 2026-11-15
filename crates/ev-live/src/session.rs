@@ -45,12 +45,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ev_protocol::{Approval, Entry, Event, Item, Plan, Question, Streamed, Touched, Transcript};
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
 use crate::pace::Pace;
+use crate::request::SubmitMode;
 use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
@@ -97,6 +98,60 @@ pub struct Controller {
     pub ours: bool,
 }
 
+/// An input that has not run yet: one the server queued for a turn, or
+/// one this client sent that the server has not recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingInput {
+    /// The input's id, which `Command::Discard` names.
+    pub id: Arc<str>,
+    /// The first lines of what the input says (at most [`LINES`] lines
+    /// and [`LABEL_BYTES`] bytes, cut with `...`); a compaction request
+    /// reads `/compact`, a voice delegation what the person said, and an
+    /// input of images only their count.
+    pub text: Arc<str>,
+    pub mode: SubmitMode,
+    /// This client sent it: the hub saw its `Command::Submit`.
+    pub mine: bool,
+    /// The server recorded it (it is in the session's queue). A row that
+    /// is not recorded yet shows as "Sending" and cannot be discarded.
+    pub recorded: bool,
+    /// A `Command::Discard` of it is on its way. The row stays until the
+    /// server's `discard` event arrives.
+    pub removing: bool,
+}
+
+/// Lines of an input a [`PendingInput`] keeps.
+pub const LINES: usize = 3;
+/// Bytes of an input a [`PendingInput`] keeps.
+pub const LABEL_BYTES: usize = 240;
+/// Inputs this client sent that a folder follows at once.
+const OWN: usize = 64;
+
+/// Something the hub knows of this client's own commands that a
+/// transcript cannot: the follow takes it into the snapshot.
+#[derive(Debug)]
+pub(crate) enum Local {
+    /// An input was submitted.
+    Sent {
+        id: String,
+        text: String,
+        mode: SubmitMode,
+    },
+    /// The submit failed: the server holds no such input.
+    Unsent(String),
+    /// A discard of the input was sent.
+    Removing(String),
+    /// The discard failed: the input stays.
+    Kept(String),
+}
+
+/// An input this client sent.
+struct Own {
+    id: Arc<str>,
+    text: Arc<str>,
+    mode: SubmitMode,
+}
+
 /// Everything a frame needs of one session, immutable.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)] // independent facts a frame reads
@@ -127,6 +182,10 @@ pub struct SessionSnap {
     pub plan: Option<Arc<Plan>>,
     pub totals: Totals,
     pub controller: Controller,
+    /// The inputs that have not run yet, the server's queue first (oldest
+    /// first), then this client's inputs the server has not recorded.
+    /// Shared between snapshots while unchanged.
+    pub pending: Arc<[PendingInput]>,
     /// A streamed frame was missed: the text stays as it was until the
     /// message replaces it.
     pub gap: bool,
@@ -199,6 +258,7 @@ impl SessionSnap {
                 client: Arc::clone(&empty),
                 ours: false,
             },
+            pending: Arc::from([]),
             gap: false,
             activity: Arc::clone(&empty),
             model: Arc::clone(&empty),
@@ -260,6 +320,11 @@ pub struct Folder {
     controller: Arc<str>,
     activity: Arc<str>,
     reset_epoch: u64,
+    /// The inputs this client sent that are not known to have run.
+    own: Vec<Own>,
+    /// The inputs a discard was sent for and the server's `discard` event
+    /// has not answered.
+    removing: Vec<Arc<str>>,
     /// Counts the snapshots built.
     generation: u64,
     /// How long each snapshot waits before it is built; only a test sets
@@ -309,6 +374,8 @@ impl Folder {
             controller: "".into(),
             activity: "".into(),
             reset_epoch: 0,
+            own: Vec::new(),
+            removing: Vec::new(),
             generation: 0,
             slow: Duration::ZERO,
             changed: Vec::new(),
@@ -455,6 +522,100 @@ impl Folder {
         }
     }
 
+    /// Notes an input this client submitted, so that the snapshot shows
+    /// it as sending until the server records it, and as this client's
+    /// after. Only the newest [`OWN`] are kept.
+    pub fn sent(&mut self, id: &str, text: &str, mode: SubmitMode) {
+        if self.own.iter().any(|own| *own.id == *id) {
+            return;
+        }
+        if self.own.len() == OWN {
+            self.own.remove(0);
+        }
+        self.own.push(Own {
+            id: id.into(),
+            text: text.into(),
+            mode,
+        });
+        self.pending.news = true;
+    }
+
+    /// Notes that a submit failed: the server does not hold the input.
+    pub fn unsent(&mut self, id: &str) {
+        let before = self.own.len();
+        self.own.retain(|own| *own.id != *id);
+        self.pending.news |= self.own.len() != before;
+    }
+
+    /// Notes that a discard of input `id` was sent.
+    pub fn removing(&mut self, id: &str) {
+        if !self.removing.iter().any(|r| **r == *id) {
+            self.removing.push(id.into());
+            self.pending.news = true;
+        }
+    }
+
+    /// Notes that a discard of input `id` failed.
+    pub fn kept(&mut self, id: &str) {
+        let before = self.removing.len();
+        self.removing.retain(|r| **r != *id);
+        self.pending.news |= self.removing.len() != before;
+    }
+
+    /// Applies what the hub reports of this client's commands.
+    pub(crate) fn local(&mut self, local: Local) {
+        match local {
+            Local::Sent { id, text, mode } => self.sent(&id, &text, mode),
+            Local::Unsent(id) => self.unsent(&id),
+            Local::Removing(id) => self.removing(&id),
+            Local::Kept(id) => self.kept(&id),
+        }
+    }
+
+    /// The inputs that have not run yet, shared with `prev` while equal.
+    fn pending_inputs(&mut self, prev: Option<&Arc<[PendingInput]>>) -> Arc<[PendingInput]> {
+        let state = &self.transcript.state;
+        // an input the server recorded and no longer queues has run, or
+        // was discarded: it is not this client's concern any more.
+        self.own
+            .retain(|own| !state.seen(&own.id) || state.queue().iter().any(|i| *i.id == *own.id));
+        self.removing
+            .retain(|id| state.queue().iter().any(|i| *i.id == **id));
+        if state.queue().is_empty() && self.own.is_empty() {
+            return prev
+                .filter(|p| p.is_empty())
+                .map_or_else(|| Arc::from([]), Arc::clone);
+        }
+        let mut list: Vec<PendingInput> = state
+            .queue()
+            .iter()
+            .map(|input| PendingInput {
+                id: input.id.as_str().into(),
+                text: label(input).into(),
+                mode: mode_of(&input.mode),
+                mine: self.own.iter().any(|own| *own.id == *input.id),
+                recorded: true,
+                removing: self.removing.iter().any(|id| **id == *input.id),
+            })
+            .collect();
+        for own in &self.own {
+            if !state.seen(&own.id) {
+                list.push(PendingInput {
+                    id: Arc::clone(&own.id),
+                    text: Arc::clone(&own.text),
+                    mode: own.mode,
+                    mine: true,
+                    recorded: false,
+                    removing: false,
+                });
+            }
+        }
+        match prev {
+            Some(prev) if **prev == *list => Arc::clone(prev),
+            _ => list.into(),
+        }
+    }
+
     /// The session that started this one, shared with `prev` while equal.
     fn parent(&self, prev: Option<&Arc<SessionKey>>) -> Option<Arc<SessionKey>> {
         let parent = self.transcript.state.session.parent.as_ref()?;
@@ -560,6 +721,8 @@ impl Folder {
         } else {
             Arc::from(&self.changed[..])
         };
+        let shown_pending = self.shown.as_ref().map(|p| Arc::clone(&p.pending));
+        let pending = self.pending_inputs(shown_pending.as_ref());
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -594,6 +757,7 @@ impl Folder {
                 client: Arc::clone(&self.controller),
                 ours: !self.client.is_empty() && *self.controller == *self.client,
             },
+            pending,
             gap: self.streamed.gap,
             activity: Arc::clone(&self.activity),
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
@@ -608,6 +772,54 @@ impl Folder {
         };
         self.shown = Some(snap.clone());
         snap
+    }
+}
+
+/// What an input says, for a pending row: its first [`LINES`] lines, at
+/// most [`LABEL_BYTES`] bytes.
+fn label(input: &ev_protocol::Input) -> String {
+    let text = if input.compact {
+        ev_protocol::COMPACT_LABEL
+    } else if let Some(voice) = input.voice.as_ref().filter(|v| !v.human.is_empty()) {
+        &voice.human
+    } else if input.text.is_empty() {
+        let n = input.attachments.len();
+        return format!("{n} image{}", if n == 1 { "" } else { "s" });
+    } else {
+        &input.text
+    };
+    let mut out = String::new();
+    let mut cut = false;
+    for (at, line) in text.lines().enumerate() {
+        if at == LINES || out.len() + line.len() > LABEL_BYTES {
+            cut = true;
+            if at < LINES && out.is_empty() {
+                // one long line: keep its start.
+                let end = (0..=LABEL_BYTES.min(line.len()))
+                    .rev()
+                    .find(|&i| line.is_char_boundary(i))
+                    .unwrap_or(0);
+                out.push_str(&line[..end]);
+            }
+            break;
+        }
+        if at > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    if cut {
+        out.push_str("...");
+    }
+    out
+}
+
+/// The mode of a recorded input.
+fn mode_of(mode: &str) -> SubmitMode {
+    if mode == ev_protocol::STEER {
+        SubmitMode::Steer
+    } else {
+        SubmitMode::Queue
     }
 }
 
@@ -698,7 +910,8 @@ pub async fn follow(
     interval: Duration,
 ) {
     let yields = Arc::new(AtomicU64::new(0));
-    follow_counting(folder, batches, slot, cancel, interval, yields).await;
+    let (_, locals) = tokio::sync::mpsc::unbounded_channel();
+    follow_counting(folder, batches, locals, slot, cancel, interval, yields).await;
 }
 
 /// [`follow`], adding to `yields` each time the task gave the worker up
@@ -707,6 +920,7 @@ pub async fn follow(
 pub(crate) async fn follow_counting(
     folder: Folder,
     mut batches: Receiver<Batch>,
+    mut locals: UnboundedReceiver<Local>,
     slot: Slot<SessionSnap>,
     cancel: CancellationToken,
     interval: Duration,
@@ -746,6 +960,13 @@ pub(crate) async fn follow_counting(
                     yields.fetch_add(1, Ordering::Relaxed);
                     tokio::task::yield_now().await;
                 }
+            }
+            Some(local) = locals.recv() => {
+                // what this client did shows at once: it is rare and the
+                // reader waits for it.
+                let was_pending = state.folder.has_pending();
+                state.folder.local(local);
+                state.settled(was_pending, Instant::now());
             }
             () = state.pace.fired() => {
                 if state.folder.has_pending() {
