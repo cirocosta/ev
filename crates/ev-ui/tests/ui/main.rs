@@ -35,6 +35,7 @@ mod retention;
 mod scheduling;
 mod surface_above;
 mod surface_anchor;
+mod surface_fold_pin;
 mod surface_folds;
 mod surface_memory;
 mod surface_sched;

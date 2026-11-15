@@ -1,7 +1,7 @@
 //! The palette opens with its first row selected, and keeps it there
 //! while lists arrive and reorder, until the reader moves the selection.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm};
 use ev_host::{Key, Modifiers, code};

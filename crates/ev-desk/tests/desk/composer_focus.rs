@@ -2,7 +2,7 @@
 //! nothing else on the page had it: after a session starts and when the
 //! reader comes back to a session tab.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 

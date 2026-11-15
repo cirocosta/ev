@@ -1,7 +1,7 @@
 //! A child-session link names a machine: its session is looked up on that
 //! machine only, never on another that lists an id with the same prefix.
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

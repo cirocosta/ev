@@ -1,7 +1,7 @@
 //! A file's final newline survives an edit and a save: the editor shows no
 //! last empty line, and the bus receives the bytes Vim would write.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig, journal_titled};
 use ev_draw::geom::Rect;

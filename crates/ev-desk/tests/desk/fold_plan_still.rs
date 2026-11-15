@@ -1,7 +1,7 @@
 //! A turn that ends folds its plan. The rows the reader is looking at
 //! stay where they are: the plan may be above the window or inside it.
 
-mod common;
+use crate::common;
 
 use common::{Bus, Rig};
 use ev_live::{Fold, RowBody};

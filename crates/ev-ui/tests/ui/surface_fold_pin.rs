@@ -2,8 +2,7 @@
 //! screen, also when the view sits at the end of the list, where the
 //! content would otherwise grow upward.
 
-#[path = "surface_support/mod.rs"]
-mod common;
+use crate::common;
 
 use common::*;
 use ev_ui::surface::Anchor;

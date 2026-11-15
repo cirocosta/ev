@@ -1,7 +1,7 @@
 //! A tab closed and reopened in the same run has the draft the reader left
 //! in it, not the one the records held when the window started.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, key_of};
 

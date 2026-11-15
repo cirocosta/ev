@@ -1,7 +1,7 @@
 //! A tab whose draft editor holds unsaved text cannot be closed; once the
 //! text is saved back to the box, a reopen in the same run restores it.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, key_of};
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};

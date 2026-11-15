@@ -1,7 +1,7 @@
 //! After a conflicting save, cancelling the reload keeps the conflict on
 //! screen, and reloading keeps the cursor's line.
 
-mod common;
+use crate::common;
 
 use common::{Rig, journal_titled};
 use ev_host::{Event, Key, KeyEvent, KeyState, Modifiers, code};

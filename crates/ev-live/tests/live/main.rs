@@ -49,6 +49,7 @@ mod pending;
 mod pickers;
 mod planning;
 mod process;
+mod process_approval;
 mod providers;
 mod queries;
 mod requests;

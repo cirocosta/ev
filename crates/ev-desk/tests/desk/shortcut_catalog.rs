@@ -3,7 +3,7 @@
 //! command that does neither fails silently, which the transition page
 //! promises never to do.
 
-mod common;
+use crate::common;
 
 use common::{Rig, calm, key_of};
 use ev_desk::keys::Keys;
