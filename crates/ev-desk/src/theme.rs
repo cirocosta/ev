@@ -173,7 +173,7 @@ fn colors(dark: bool) -> [(u8, u32); 15] {
             (SURFACE, 0x1615_14ff),
             (RAISED, 0x2423_21ff),
             (TEXT, 0xe8e6_e1ff),
-            (TEXT_DIM, 0x9d99_90ff),
+            (TEXT_DIM, 0xa6a2_99ff),
             (ACCENT, 0xdca5_5cff),
             (BORDER, 0x2f2d_2aff),
             (HOVER, 0xe8e6_e112),
@@ -191,7 +191,7 @@ fn colors(dark: bool) -> [(u8, u32); 15] {
             (SURFACE, 0xefee_e9ff),
             (RAISED, 0xffff_ffff),
             (TEXT, 0x2a29_26ff),
-            (TEXT_DIM, 0x6b68_61ff),
+            (TEXT_DIM, 0x605d_56ff),
             (ACCENT, 0x9a62_18ff),
             (BORDER, 0xe2df_d8ff),
             (HOVER, 0x2a29_260f),
@@ -841,6 +841,33 @@ mod tests {
                 ));
             }
         }
+        // a row that is selected or has the keyboard sits on a fill over
+        // its list's tone: the second ink must still read there
+        for (base, on) in [
+            (role::BG_SIDE, "bg_side"),
+            (role::BG, "bg"),
+            (role::BG_RAISED, "bg_raised"),
+        ] {
+            for (fill, what, floor) in [
+                (role::FILL_2, "selected", 4.5),
+                // selected and focused: one step stronger, a transient
+                // state of the lists on the sidebar's tone
+                (role::FILL_3, "selected and focused", 4.0),
+            ] {
+                if fill == role::FILL_3 && base != role::BG_SIDE {
+                    continue;
+                }
+                let surface = over(at(fill), at(base));
+                for (ink, name) in [(role::TEXT, "text"), (role::TEXT_2, "text_2")] {
+                    let floor = if ink == role::TEXT { 4.5 } else { floor };
+                    out.push((
+                        format!("{name} on a {what} row over {on}"),
+                        contrast(at(ink), surface),
+                        floor,
+                    ));
+                }
+            }
+        }
         // a primary button is an ink fill with the background as its label
         out.push((
             "bg on the ink button".into(),
@@ -875,6 +902,24 @@ mod tests {
             }
         }
         assert!(misses.is_empty(), "{misses:#?}");
+    }
+
+    #[test]
+    fn a_selected_sidebar_row_is_clearly_distinct_from_an_unselected_one() {
+        for dark in [false, true] {
+            let p = palette(dark);
+            let at = |slot: u8| p.get(PaletteIndex(slot));
+            let side = at(role::BG_SIDE);
+            let selected = over(at(role::FILL_2), side);
+            let ratio = contrast(selected, side);
+            println!("dark={dark}: selected over bg_side {ratio:.3}:1");
+            assert!(ratio >= 1.1, "dark={dark}: {ratio:.3}");
+            // and a focused one differs from a selected one
+            let focused = over(at(role::FILL_3), side);
+            let step = contrast(focused, selected);
+            println!("dark={dark}: selected and focused over selected {step:.3}:1");
+            assert!(step >= 1.05, "dark={dark}: {step:.3}");
+        }
     }
 
     #[test]
