@@ -1012,8 +1012,6 @@ fn the_same_row_at_the_same_width_is_the_same_chunk() {
         a.back.iter().map(Instance::rect).collect::<Vec<_>>(),
         b.back.iter().map(Instance::rect).collect::<Vec<_>>()
     );
-    let list = fixtures().remove(0).1;
-    let _ = opened(&list, &row);
 }
 
 /// `list` with the rows of `cuts` (id, kind) cut, all of one message
