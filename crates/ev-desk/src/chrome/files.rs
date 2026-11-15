@@ -1,0 +1,529 @@
+//! The right panel's Files tab: the session's workspace as a lazy tree
+//! with git badges, as the old explorer (`ev-view/src/session/exploring.rs`)
+//! shows it.
+//!
+//! Folders load when they are opened, through `Hub::list_dir`; a listing
+//! that says `git_deferred` is followed by `Hub::file_status`. The rows
+//! are the flattened open tree, rebuilt when an answer or a click changes
+//! it and not per frame.
+//!
+//! Not built: the right-click menu, the keyboard (Up, Down, Left, Right,
+//! Enter), the read-count colors and the tooltips, which need the
+//! summary's reads and a tooltip widget.
+
+use std::sync::Arc;
+
+use ev_live::DirectoryListing;
+use ev_protocol::FileEntry;
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui, slot};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::details::{Look, glyph, ink};
+use crate::icons::{Icon, Mark};
+use crate::theme::slots;
+
+/// The rows the tab declares before it says the list is cut.
+const ROW_LIMIT: usize = 2000;
+
+/// One folder's state.
+enum Dir {
+    Loading,
+    Failed(String),
+    Loaded {
+        entries: Arc<DirectoryListing>,
+        /// Git status by name, from `file_status` when the listing had
+        /// none.
+        status: FxHashMap<String, String>,
+    },
+}
+
+/// What a row is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Kind {
+    Folder {
+        open: bool,
+    },
+    File,
+    /// A line in the list that says something: loading, empty, failed.
+    Note,
+    /// A note that a click turns into a retry of this folder.
+    Retry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    depth: u8,
+    name: String,
+    path: String,
+    kind: Kind,
+    git: &'static str,
+}
+
+/// The tree of one session's workspace.
+#[derive(Default)]
+pub struct Tree {
+    dirs: FxHashMap<String, Dir>,
+    open: FxHashSet<String>,
+    rows: Vec<Row>,
+    dirty: bool,
+    started: bool,
+    was_running: bool,
+}
+
+/// What the reader did in the tab.
+#[derive(Default)]
+pub struct Out {
+    /// Folders to list: the data plane is asked for each.
+    pub load: Vec<String>,
+    /// A file was chosen: its path from the workspace.
+    pub file: Option<String>,
+    /// The first palette mark and the node that clips them.
+    pub marks: Option<(usize, Id)>,
+}
+
+/// The badge of a git status and its palette slot.
+fn badge(status: &str) -> Option<(&'static str, u8)> {
+    match status {
+        "M" => Some(("M", slot::ACCENT)),
+        "A" => Some(("A", slots::RUNNING)),
+        "?" => Some(("?", slots::RUNNING)),
+        "D" => Some(("D", slots::FAILED)),
+        "U" => Some(("U", slots::FAILED)),
+        _ => None,
+    }
+}
+
+fn join(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+impl Tree {
+    /// The listing `path` came back with, or why it did not.
+    pub fn set_listing(&mut self, path: &str, answer: Result<Arc<DirectoryListing>, String>) {
+        let dir = match answer {
+            Ok(listing) => Dir::Loaded {
+                entries: listing,
+                status: FxHashMap::default(),
+            },
+            Err(why) => Dir::Failed(why),
+        };
+        self.dirs.insert(path.to_owned(), dir);
+        self.dirty = true;
+    }
+
+    /// The git status of the names of `path`.
+    pub fn set_status(&mut self, path: &str, status: &ev_live::DirectoryStatus) {
+        if let Some(Dir::Loaded { status: have, .. }) = self.dirs.get_mut(path) {
+            have.clone_from(
+                &status
+                    .entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the listing of `path` asked for a git status.
+    pub fn wants_status(&self, path: &str) -> bool {
+        matches!(self.dirs.get(path), Some(Dir::Loaded { entries, .. }) if entries.git_deferred)
+    }
+
+    /// The folders that show: the root and the open ones. A Refresh asks
+    /// for them again, keeping what is on screen until they answer.
+    pub fn visible(&self) -> Vec<String> {
+        let mut paths = vec![String::new()];
+        paths.extend(
+            self.open
+                .iter()
+                .filter(|p| self.dirs.contains_key(*p))
+                .cloned(),
+        );
+        paths
+    }
+
+    /// Opens the folders along `path` (`["crates", "app"]` opens
+    /// `crates` and `crates/app`), marking them as loading: the paths to
+    /// list.
+    pub fn open_along(&mut self, path: &[&str]) -> Vec<String> {
+        let mut at = String::new();
+        let mut paths = Vec::new();
+        for part in path {
+            at = join(&at, part);
+            self.open.insert(at.clone());
+            self.dirs.insert(at.clone(), Dir::Loading);
+            paths.push(at.clone());
+        }
+        paths
+    }
+
+    /// The root is being listed by the caller: the tab asks no more.
+    pub fn mark_started(&mut self) {
+        self.started = true;
+        self.dirs.entry(String::new()).or_insert(Dir::Loading);
+        self.dirty = true;
+    }
+
+    /// Notes that a turn ended while the tab could be seen: the listing
+    /// is old.
+    pub fn turn_ended(&mut self, running: bool) -> bool {
+        let ended = self.was_running && !running;
+        self.was_running = running;
+        ended && self.started
+    }
+
+    fn entry_git(entry: &FileEntry, status: &FxHashMap<String, String>) -> &'static str {
+        let text = status
+            .get(&entry.name)
+            .map_or(entry.git_status.as_str(), String::as_str);
+        badge(text).map_or("", |(b, _)| b)
+    }
+
+    /// Flattens the open tree.
+    fn build(&mut self) {
+        let mut rows = Vec::new();
+        self.walk("", 0, &mut rows);
+        self.rows = rows;
+        self.dirty = false;
+    }
+
+    fn walk(&self, path: &str, depth: u8, rows: &mut Vec<Row>) {
+        let note = |text: &str, kind: Kind| Row {
+            depth,
+            name: text.to_owned(),
+            path: path.to_owned(),
+            kind,
+            git: "",
+        };
+        match self.dirs.get(path) {
+            None => rows.push(note("Click to load folder", Kind::Retry)),
+            Some(Dir::Loading) => rows.push(note("Loading...", Kind::Note)),
+            Some(Dir::Failed(why)) => {
+                rows.push(note(&format!("{why} - click to retry"), Kind::Retry));
+            }
+            Some(Dir::Loaded { entries, status }) => {
+                if entries.entries.is_empty() {
+                    rows.push(note("Empty folder", Kind::Note));
+                }
+                for entry in &entries.entries {
+                    if rows.len() >= ROW_LIMIT {
+                        rows.push(note(
+                            "Row limit reached. Collapse folders to see more.",
+                            Kind::Note,
+                        ));
+                        return;
+                    }
+                    let child = join(path, &entry.name);
+                    let open = entry.directory && self.open.contains(&child);
+                    rows.push(Row {
+                        depth,
+                        name: entry.name.clone(),
+                        path: child.clone(),
+                        kind: if entry.directory {
+                            Kind::Folder { open }
+                        } else {
+                            Kind::File
+                        },
+                        git: Self::entry_git(entry, status),
+                    });
+                    if open {
+                        self.walk(&child, depth.saturating_add(1), rows);
+                    }
+                }
+                if entries.truncated {
+                    rows.push(note(
+                        "Listing incomplete (server limit). Refresh to rescan.",
+                        Kind::Note,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// A row was chosen: opens or closes a folder (asking for its
+    /// listing the first time), or reports the file or the retry.
+    fn activate(&mut self, at: usize, out: &mut Out) {
+        let Some(row) = self.rows.get(at).cloned() else {
+            return;
+        };
+        match row.kind {
+            Kind::Folder { open: true } => {
+                self.open.remove(&row.path);
+            }
+            Kind::Folder { open: false } => {
+                self.open.insert(row.path.clone());
+                if !self.dirs.contains_key(&row.path) {
+                    self.dirs.insert(row.path.clone(), Dir::Loading);
+                    out.load.push(row.path);
+                }
+            }
+            Kind::File => out.file = Some(row.path),
+            Kind::Retry => {
+                self.dirs.insert(row.path.clone(), Dir::Loading);
+                out.load.push(row.path);
+            }
+            Kind::Note => {}
+        }
+        self.dirty = true;
+    }
+}
+
+/// Declares the tab: the machine, the root and Refresh, then the rows.
+pub(super) fn show(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    tree: &mut Tree,
+    machine: &str,
+    running: bool,
+) -> (Out, bool) {
+    let mut out = Out::default();
+    let mut refresh = false;
+    if !tree.started {
+        tree.started = true;
+        tree.dirs.insert(String::new(), Dir::Loading);
+        out.load.push(String::new());
+        tree.dirty = true;
+    }
+    if tree.dirty {
+        tree.build();
+    }
+    let mut first = 0;
+    let mut viewport = Id::new("files-list");
+    let column = Style::column().size(Sizing::GROW, Sizing::GROW);
+    ui.container(Id::new("files"), &column, |ui| {
+        refresh = header(ui, look, marks, machine);
+        first = marks.len();
+        viewport = ui.scoped(Id::new("files-list"));
+        let list = Style::column()
+            .size(Sizing::GROW, Sizing::GROW)
+            .padding(Edges::xy(8.0, 0.0));
+        ui.scroll(Id::new("files-list"), &list, |ui| {
+            let mut chosen = None;
+            for (at, row) in tree.rows.iter().enumerate() {
+                if line(ui, look, marks, row, at) {
+                    chosen = Some(at);
+                }
+            }
+            if let Some(at) = chosen {
+                tree.activate(at, &mut out);
+                ui.request_frame();
+            }
+        });
+    });
+    if tree.turn_ended(running) {
+        refresh = true;
+    }
+    out.marks = Some((first, viewport));
+    (out, refresh)
+}
+
+/// The machine's name, the root button and Refresh.
+fn header(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, machine: &str) -> bool {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(12.0, 8.0))
+        .gap(8.0);
+    let mut refresh = false;
+    ui.container(Id::new("header"), &row, |ui| {
+        let stack = Style::column().size(Sizing::GROW, Sizing::FIT).gap(2.0);
+        ui.container(Id::new("where"), &stack, |ui| {
+            ui.label_truncating(Id::new("machine"), machine, &look.note, Truncate::End);
+            let root = Style::row()
+                .size(Sizing::FIT, Sizing::FIT)
+                .gap(6.0)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("root"), &root, |ui| {
+                glyph(ui, marks, Id::new("i"), Icon::Folder, 12.0, slots::FAINT);
+                ui.label(Id::new("l"), ".", &look.small, false);
+            });
+        });
+        let button = Style::row()
+            .size(Sizing::FIT, Sizing::FIT)
+            .padding(Edges::xy(6.0, 2.0))
+            .radius(6.0);
+        let label = "Reload files and Git working-tree status";
+        refresh = ui
+            .clickable(Id::new("refresh"), Role::Button, label, &button, |ui, _| {
+                ui.label(Id::new("l"), "Refresh", &look.small, false);
+            })
+            .clicked();
+    });
+    refresh
+}
+
+/// One row of the list; whether it was clicked.
+fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, at: usize) -> bool {
+    let left = 6.0 + f32::from(row.depth) * 14.0;
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(26.0))
+        .padding(Edges {
+            left,
+            right: 8.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .radius(6.0)
+        .align(Align::Start, Align::Center);
+    let id = Id::new("row").with(at as u64);
+    let git = badge(row.git);
+    let name_ink = match git {
+        Some((_, paint)) => paint,
+        None => slot::TEXT_DIM,
+    };
+    let text = ink(&look.small, name_ink);
+    let draw = |ui: &mut Ui, marks: &mut Vec<Mark>| {
+        match &row.kind {
+            Kind::Folder { open } => {
+                let chevron = if *open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                };
+                glyph(ui, marks, Id::new("c"), chevron, 11.0, slots::FAINT);
+                ui.spacer(Sizing::Fixed(3.0), Sizing::Fixed(1.0));
+                glyph(ui, marks, Id::new("i"), Icon::Folder, 13.0, slots::FAINT);
+            }
+            Kind::File => {
+                ui.spacer(Sizing::Fixed(14.0), Sizing::Fixed(1.0));
+                glyph(ui, marks, Id::new("i"), Icon::FileText, 13.0, slots::FAINT);
+            }
+            Kind::Note | Kind::Retry => {
+                ui.spacer(Sizing::Fixed(14.0), Sizing::Fixed(1.0));
+                glyph(
+                    ui,
+                    marks,
+                    Id::new("i"),
+                    Icon::CircleAlert,
+                    13.0,
+                    slots::FAINT,
+                );
+            }
+        }
+        ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+        ui.label_truncating(Id::new("n"), &row.name, &text, Truncate::End);
+        if let Some((badge, paint)) = git {
+            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+            ui.label(Id::new("g"), badge, &ink(&look.note, paint), false);
+        }
+    };
+    if matches!(row.kind, Kind::Note) {
+        ui.group(id, Role::None, &row.name, &style, |ui| draw(ui, marks));
+        false
+    } else {
+        ui.clickable(id, Role::Button, &row.name, &style, |ui, _| draw(ui, marks))
+            .clicked()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing(entries: &[(&str, bool, &str)], truncated: bool) -> Arc<DirectoryListing> {
+        Arc::new(DirectoryListing {
+            path: String::new(),
+            entries: entries
+                .iter()
+                .map(|(name, directory, git)| FileEntry {
+                    name: (*name).into(),
+                    directory: *directory,
+                    git_status: (*git).into(),
+                })
+                .collect(),
+            truncated,
+            git_deferred: false,
+        })
+    }
+
+    fn names(tree: &Tree) -> Vec<String> {
+        tree.rows
+            .iter()
+            .map(|r| format!("{}{}", " ".repeat(r.depth as usize), r.name))
+            .collect()
+    }
+
+    #[test]
+    fn folders_load_when_opened_and_nest_their_rows() {
+        let mut tree = Tree::default();
+        tree.set_listing(
+            "",
+            Ok(listing(&[("src", true, ""), ("a.md", false, "M")], false)),
+        );
+        tree.build();
+        assert_eq!(names(&tree), ["src", "a.md"]);
+        assert_eq!(tree.rows[1].git, "M");
+        // opening asks for the listing once and shows "Loading..."
+        let mut out = Out::default();
+        tree.activate(0, &mut out);
+        assert_eq!(out.load, ["src"]);
+        tree.build();
+        assert_eq!(names(&tree), ["src", " Loading...", "a.md"]);
+        tree.set_listing("src", Ok(listing(&[("main.rs", false, "?")], false)));
+        tree.build();
+        assert_eq!(names(&tree), ["src", " main.rs", "a.md"]);
+        assert_eq!(tree.rows[1].path, "src/main.rs");
+        // closing and opening again does not ask again
+        let mut out = Out::default();
+        tree.activate(0, &mut out);
+        tree.build();
+        assert_eq!(names(&tree), ["src", "a.md"]);
+        tree.activate(0, &mut out);
+        assert_eq!(out.load.len(), 0);
+    }
+
+    #[test]
+    fn a_failed_folder_says_why_and_a_click_retries() {
+        let mut tree = Tree::default();
+        tree.set_listing("", Err("denied".into()));
+        tree.build();
+        assert_eq!(names(&tree), ["denied - click to retry"]);
+        let mut out = Out::default();
+        tree.activate(0, &mut out);
+        assert_eq!(out.load, [""]);
+        tree.set_listing("", Ok(listing(&[], false)));
+        tree.build();
+        assert_eq!(names(&tree), ["Empty folder"]);
+    }
+
+    #[test]
+    fn a_cut_listing_says_so_and_a_file_is_reported() {
+        let mut tree = Tree::default();
+        tree.set_listing("", Ok(listing(&[("a", false, "")], true)));
+        tree.build();
+        assert_eq!(tree.rows.len(), 2);
+        assert!(tree.rows[1].name.starts_with("Listing incomplete"));
+        let mut out = Out::default();
+        tree.activate(0, &mut out);
+        assert_eq!(out.file.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_deferred_status_decorates_the_names() {
+        let mut tree = Tree::default();
+        let mut l = (*listing(&[("a", false, "")], false)).clone();
+        l.git_deferred = true;
+        tree.set_listing("", Ok(Arc::new(l)));
+        assert!(tree.wants_status(""));
+        let status = ev_live::DirectoryStatus {
+            path: String::new(),
+            entries: [("a".to_owned(), "D".to_owned())].into_iter().collect(),
+        };
+        tree.set_status("", &status);
+        tree.build();
+        assert_eq!(tree.rows[0].git, "D");
+    }
+
+    #[test]
+    fn badges_follow_the_old_colors() {
+        assert_eq!(badge("M").map(|b| b.0), Some("M"));
+        assert_eq!(badge("U").map(|b| b.1), Some(slots::FAILED));
+        assert_eq!(badge("x"), None);
+    }
+}

@@ -186,6 +186,8 @@ pub struct Desk {
     /// The Details tab's state of each session: folds and the editor, in
     /// memory only.
     pub(crate) details: rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
+    /// The Files tab's tree of each session, in memory only.
+    pub(crate) files: rustc_hash::FxHashMap<SessionKey, crate::chrome::files::Tree>,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     /// Where the Details tab's marks start and what clips them.
@@ -378,6 +380,7 @@ fn inbox_of(cx: &Context, owner: Option<&mut Owner>) -> Arc<Inbox> {
 impl Desk {
     /// The window, with the data plane started, the records applied, and
     /// the command line handled.
+    #[allow(clippy::too_many_lines)] // one literal of the window's fields
     pub fn new(cx: &Context, setup: Setup) -> Desk {
         let Setup {
             source,
@@ -419,6 +422,7 @@ impl Desk {
             details: rustc_hash::FxHashMap::default(),
             details_clip: None,
             details_saves: Vec::new(),
+            files: rustc_hash::FxHashMap::default(),
             prompt: None,
             inspector_drag: None,
             sidebar_drag: None,

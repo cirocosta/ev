@@ -1,0 +1,79 @@
+//! What the Files tab asks of the data plane and how the answers reach
+//! its tree: folders are listed when they are opened, a listing that has
+//! no git status is followed by a status request, and a click on a file
+//! says what cannot open yet.
+
+use std::sync::Arc;
+
+use ev_live::{DirectoryListing, DirectoryStatus, SessionKey};
+
+use crate::app::Desk;
+use crate::chrome::inspector::Out;
+use crate::wiring::Mail;
+
+impl Desk {
+    /// Applies what the reader did in the Files tab of the session `key`.
+    pub(crate) fn files_out(&mut self, key: &SessionKey, out: &mut Out) {
+        let mut paths = std::mem::take(&mut out.files.load);
+        if out.files_refresh
+            && let Some(tree) = self.files.get(key)
+        {
+            // the root and the open folders again: what is on screen
+            // stays until their answers come
+            paths = tree.visible();
+        }
+        for path in paths {
+            self.list_folder(key, &path);
+        }
+        if let Some(path) = out.files.file.take() {
+            // the file editor is not built yet: nothing opens
+            self.notify(format!("Cannot open {path}: file tabs are not built yet"));
+        }
+    }
+
+    /// Asks for one folder's listing.
+    pub(crate) fn list_folder(&mut self, key: &SessionKey, path: &str) {
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let (reply, at) = (key.clone(), path.to_owned());
+        self.wiring.hub().list_dir(key, path, move |answer| {
+            let answer = answer.map_err(|e| e.to_string());
+            inbox.push(Mail::Listing(reply, at, answer), &waker);
+        });
+    }
+
+    /// A folder's listing came back.
+    pub(crate) fn listing(
+        &mut self,
+        key: &SessionKey,
+        path: &str,
+        answer: Result<Arc<DirectoryListing>, String>,
+    ) {
+        let Some(tree) = self.files.get_mut(key) else {
+            return;
+        };
+        tree.set_listing(path, answer);
+        if tree.wants_status(path) {
+            let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+            let (reply, at) = (key.clone(), path.to_owned());
+            self.wiring.hub().file_status(key, path, move |answer| {
+                let answer = answer.map_err(|e| e.to_string());
+                inbox.push(Mail::Status(reply, at, answer), &waker);
+            });
+        }
+        self.again = true;
+    }
+
+    /// The git status of a folder's names came back: a failure leaves
+    /// the names without badges.
+    pub(crate) fn git_status(
+        &mut self,
+        key: &SessionKey,
+        path: &str,
+        answer: &Result<Arc<DirectoryStatus>, String>,
+    ) {
+        if let (Some(tree), Ok(status)) = (self.files.get_mut(key), answer) {
+            tree.set_status(path, status);
+            self.again = true;
+        }
+    }
+}

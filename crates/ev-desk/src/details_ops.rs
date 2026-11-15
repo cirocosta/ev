@@ -218,6 +218,23 @@ impl Desk {
         self.again = true;
     }
 
+    /// Shows the panel on its Files tab and opens the folders along
+    /// `path`: a screenshot's pose. Their listings are asked for.
+    pub fn show_files(&mut self, path: &[&str]) {
+        self.show_details();
+        self.inspector_tab = crate::chrome::inspector::Tab::Files;
+        let Some(key) = self.tabs.active_tab().map(|t| t.key.clone()) else {
+            return;
+        };
+        let tree = self.files.entry(key.clone()).or_default();
+        let mut paths = tree.open_along(path);
+        paths.insert(0, String::new());
+        tree.mark_started();
+        for p in paths {
+            self.list_folder(&key, &p);
+        }
+    }
+
     /// Opens the sections of the active session's Details: a
     /// screenshot's pose.
     pub fn unfold_details(&mut self, titles: &[&str]) {

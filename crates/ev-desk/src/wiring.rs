@@ -92,6 +92,19 @@ pub enum Mail {
     Remembered(SessionKey, Result<(), String>),
     /// The server's answer to a refresh of the AI title and summary.
     Refreshed(SessionKey, Result<(), String>),
+    /// The listing of a folder of a session's workspace, or why there
+    /// is none.
+    Listing(
+        SessionKey,
+        String,
+        Result<Arc<ev_live::DirectoryListing>, String>,
+    ),
+    /// The git status of the names of a folder.
+    Status(
+        SessionKey,
+        String,
+        Result<Arc<ev_live::DirectoryStatus>, String>,
+    ),
 }
 
 /// Mail for the UI thread, from any thread.
