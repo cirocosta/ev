@@ -95,7 +95,7 @@ impl Desk {
     }
 
     /// Carries out what the composer reported in a frame.
-    pub(crate) fn composer_outcome(&mut self, out: &Outcome) {
+    pub fn composer_outcome(&mut self, out: &Outcome) {
         let generation = self.requests_seen;
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;

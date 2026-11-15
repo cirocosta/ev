@@ -367,3 +367,75 @@ fn drafts_belong_to_the_session_and_survive_switching_tabs_and_relaunching() {
     assert_eq!(drafts, vec!["draft one".to_owned(), "draft two".to_owned()]);
     let _: SessionKey = common::key_of(&rig, 0);
 }
+
+#[test]
+fn editing_the_draft_drops_the_takeover_confirmation() {
+    let (mut rig, bus) = Rig::with_control(&calm_session(), "terminal-1");
+    rig.settle("the control frame", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.other_controller().is_some())
+    });
+    type_and_send(&mut rig, "a");
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+    // an edit invalidates it: the next Enter asks again
+    rig.type_text("b");
+    assert!(!rig.desk().feed().expect("feed").composer.confirming());
+    rig.enter(false);
+    assert!(rig.desk().feed().expect("feed").composer.confirming());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(bus.sent(), [], "nothing took control or sent");
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    assert_eq!(bus.sent()[0], Command::Claim);
+    assert!(matches!(&bus.sent()[1], Command::Submit { text, .. } if text == "ab"));
+}
+
+#[test]
+fn text_typed_while_a_send_is_outstanding_stays_after_it_is_accepted() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    type_and_send(&mut rig, "first");
+    rig.settle("the send is outstanding", |desk| {
+        desk.feed().is_some_and(|f| f.composer.sending())
+    });
+    rig.type_text(" second");
+    assert_eq!(composer_text(&mut rig), "first second");
+    bus.hold(false);
+    rig.settle("accepted", |desk| {
+        desk.feed().is_some_and(|f| !f.composer.sending())
+    });
+    // only the accepted submission left the box
+    assert_eq!(composer_text(&mut rig), "second");
+    let Command::Submit { text, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    assert_eq!(text, "first");
+}
+
+#[test]
+fn a_failed_send_keeps_what_was_typed_meanwhile_and_the_failed_text() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold(true);
+    bus.refuse("boom");
+    type_and_send(&mut rig, "first");
+    rig.settle("the send is outstanding", |desk| {
+        desk.feed().is_some_and(|f| f.composer.sending())
+    });
+    rig.type_text(" more");
+    bus.hold(false);
+    rig.settle("failed", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    assert_eq!(composer_text(&mut rig), "first more");
+    // the box now holds more than was sent, so it is a new message
+    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 2);
+    let Command::Submit { id: again, text } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_eq!(text, "first more");
+    assert_ne!(failed, again, "the payload changed, so the id did");
+}

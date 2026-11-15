@@ -179,6 +179,7 @@ impl Desk {
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
+        self.remember_draft();
         self.remember_layout();
         if let Some(persist) = self.persist.take()
             && let Err(error) = persist.flush()

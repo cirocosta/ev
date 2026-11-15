@@ -315,6 +315,8 @@ pub struct Fixture {
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     /// The client that controls the session, as the live frame says.
     pub controller: String,
+    /// While set, commands wait before they are answered.
+    pub hold: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Fixture {
@@ -328,6 +330,7 @@ impl Fixture {
             commands: Arc::default(),
             refusals: Arc::default(),
             controller: String::new(),
+            hold: Arc::default(),
         }
     }
 }
@@ -365,7 +368,11 @@ impl ev_live::Source for Fixture {
         command: ev_live::Command,
     ) -> ev_live::BoxFuture<'static, Result<(), ev_live::RequestError>> {
         let (commands, refusals) = (Arc::clone(&self.commands), Arc::clone(&self.refusals));
+        let hold = Arc::clone(&self.hold);
         Box::pin(async move {
+            while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
             commands.lock().expect("commands").push(command);
             match refusals.lock().expect("refusals").pop_front() {
                 Some(why) => Err(ev_live::RequestError::new(&why)),
@@ -385,6 +392,7 @@ impl ev_live::Source for Fixture {
 
 /// The handles of a fixture's recorded commands and refusals.
 pub struct Bus {
+    pub hold: Arc<std::sync::atomic::AtomicBool>,
     pub commands: Arc<std::sync::Mutex<Vec<ev_live::Command>>>,
     pub refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
@@ -393,6 +401,11 @@ impl Bus {
     /// The commands received so far.
     pub fn sent(&self) -> Vec<ev_live::Command> {
         self.commands.lock().expect("commands").clone()
+    }
+
+    /// Makes commands wait (`true`) or answer (`false`).
+    pub fn hold(&self, on: bool) {
+        self.hold.store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Refuses the next command with `why`.
@@ -424,6 +437,7 @@ impl Rig {
         let mut fixture = Fixture::parse(journal);
         controller.clone_into(&mut fixture.controller);
         let bus = Bus {
+            hold: Arc::clone(&fixture.hold),
             commands: Arc::clone(&fixture.commands),
             refusals: Arc::clone(&fixture.refusals),
         };

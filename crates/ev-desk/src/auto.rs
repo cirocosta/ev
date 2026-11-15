@@ -23,11 +23,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ev_host::Time;
+use ev_live::RowBody;
+use ev_live::row::model::BlockKind;
 use ev_live::{Firehose, Params, SessionKey, Status};
 use ev_ui::Ui;
 use ev_ui::surface::Anchor;
 
 use crate::app::{Desk, Setup};
+use crate::chrome::composer::Outcome;
 use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
 use crate::showcase;
@@ -44,6 +47,7 @@ struct World {
     /// Live events are paused: only the replay arrives.
     paused: bool,
     approval_every: u32,
+    question_every: u32,
 }
 
 impl World {
@@ -55,7 +59,7 @@ impl World {
             replay_events: self.replay,
             events_per_sec: self.events,
             approval_every: self.approval_every,
-            question_every: 0,
+            question_every: self.question_every,
             client: "firehose".into(),
             rich: true,
         }
@@ -82,6 +86,7 @@ const STILL: World = World {
     replay: 20_000,
     paused: true,
     approval_every: 0,
+    question_every: 0,
 };
 /// Traffic everywhere: the directory churns and four follows stream.
 const BUSY: World = World {
@@ -126,6 +131,16 @@ const ASKING: World = World {
     replay: 60,
     paused: false,
     approval_every: 2,
+    ..STILL
+};
+/// A session that asks questions.
+const QUESTIONING: World = World {
+    sessions: 60,
+    follows: 1,
+    events: 60.0,
+    replay: 60,
+    paused: false,
+    question_every: 2,
     ..STILL
 };
 /// Many tabs.
@@ -231,14 +246,20 @@ const PHASES: [Def; 10] = [
 /// How a screenshot is arranged.
 #[derive(Copy, Clone)]
 enum Pose {
-    /// As the world opens.
+    /// As the world opens: the view is at the latest message.
     Plain,
-    /// The first foldable tool output opened and shown.
-    Folded,
-    /// Scrolled up from the tail, so the jump button shows.
+    /// An answer with a list and a code block.
+    Markdown,
+    /// A tool group open, with a call's output under it.
+    Group,
+    /// A file change.
+    Diff,
+    /// Scrolled up from the end, so the jump button shows.
     ScrolledUp,
     /// The approval that waits.
     Approval,
+    /// The question that waits.
+    Question,
     /// The sidebar hidden.
     NoSidebar,
     /// The Settings page.
@@ -252,73 +273,33 @@ struct Shot {
     pose: Pose,
 }
 
-const SHOTS: [Shot; 11] = [
+const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot {
     Shot {
-        name: "01-feed-light",
-        world: CALM,
-        dark: false,
-        pose: Pose::Plain,
-    },
-    Shot {
-        name: "02-feed-dark",
-        world: CALM,
-        dark: true,
-        pose: Pose::Plain,
-    },
-    Shot {
-        name: "03-tool-output-light",
-        world: CALM,
-        dark: false,
-        pose: Pose::Folded,
-    },
-    Shot {
-        name: "04-tool-output-dark",
-        world: CALM,
-        dark: true,
-        pose: Pose::Folded,
-    },
-    Shot {
-        name: "05-scrolled-up-light",
-        world: CALM,
-        dark: false,
-        pose: Pose::ScrolledUp,
-    },
-    Shot {
-        name: "06-scrolled-up-dark",
-        world: CALM,
-        dark: true,
-        pose: Pose::ScrolledUp,
-    },
-    Shot {
-        name: "07-approval-light",
-        world: ASKING,
-        dark: false,
-        pose: Pose::Approval,
-    },
-    Shot {
-        name: "08-approval-dark",
-        world: ASKING,
-        dark: true,
-        pose: Pose::Approval,
-    },
-    Shot {
-        name: "09-sidebar-hidden-dark",
-        world: CALM,
-        dark: true,
-        pose: Pose::NoSidebar,
-    },
-    Shot {
-        name: "10-settings-light",
-        world: CALM,
-        dark: false,
-        pose: Pose::Settings,
-    },
-    Shot {
-        name: "11-twelve-tabs-dark",
-        world: TABS,
-        dark: true,
-        pose: Pose::Plain,
-    },
+        name,
+        world,
+        dark,
+        pose,
+    }
+}
+
+const SHOTS: [Shot; 17] = [
+    shot("01-feed-light", CALM, false, Pose::Plain),
+    shot("02-feed-dark", CALM, true, Pose::Plain),
+    shot("03-markdown-light", CALM, false, Pose::Markdown),
+    shot("04-markdown-dark", CALM, true, Pose::Markdown),
+    shot("05-tool-group-light", CALM, false, Pose::Group),
+    shot("06-tool-group-dark", CALM, true, Pose::Group),
+    shot("07-diff-light", CALM, false, Pose::Diff),
+    shot("08-diff-dark", CALM, true, Pose::Diff),
+    shot("09-approval-light", ASKING, false, Pose::Approval),
+    shot("10-approval-dark", ASKING, true, Pose::Approval),
+    shot("11-question-light", QUESTIONING, false, Pose::Question),
+    shot("12-question-dark", QUESTIONING, true, Pose::Question),
+    shot("13-scrolled-up-dark", CALM, true, Pose::ScrolledUp),
+    shot("14-sidebar-hidden-dark", CALM, true, Pose::NoSidebar),
+    shot("15-settings-light", CALM, false, Pose::Settings),
+    shot("16-twelve-tabs-dark", TABS, true, Pose::Plain),
+    shot("17-scrolled-up-light", CALM, false, Pose::ScrolledUp),
 ];
 
 #[derive(Default)]
@@ -427,7 +408,12 @@ impl Auto {
             return sidebar_ok;
         };
         let live = matches!(feed.snapshot().status, Status::Live);
-        let asked = !matches!(pose, Some(Pose::Approval)) || feed.snapshot().approval.is_some();
+        let snap = feed.snapshot();
+        let asked = match pose {
+            Some(Pose::Approval) => snap.approval.is_some(),
+            Some(Pose::Question) => snap.question.is_some(),
+            _ => true,
+        };
         let view = feed
             .view()
             .layout()
@@ -614,27 +600,59 @@ impl Auto {
     /// Poses the window for a screenshot.
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
-            Pose::Plain | Pose::Approval => {}
-            Pose::Folded => {
-                if let Some(feed) = desk.feed() {
-                    let found = feed
-                        .snapshot()
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .find_map(|(at, row)| {
-                            (row.fold == ev_live::Fold::Closed
-                                && matches!(*row.body, ev_live::RowBody::Tool(_)))
-                            .then_some((at, row.id.0))
-                        });
-                    if let Some((at, id)) = found {
-                        feed.toggle(at);
-                        feed.view()
-                            .surface_mut()
-                            .scroll_to(Anchor::Row { id, offset: 140.0 });
-                    }
-                }
-            }
+            Pose::Plain => {}
+            Pose::Approval | Pose::Question => Self::show(desk, |rows| {
+                // the request that waits, a few rows below the top
+                (0..rows.len())
+                    .rev()
+                    .find(|&i| {
+                        rows.get(i).is_some_and(|r| match &*r.body {
+                            RowBody::Approval(a) => {
+                                a.decision == ev_live::row::model::Decision::Pending
+                            }
+                            RowBody::Question(q) => {
+                                q.state == ev_live::row::model::QuestionState::Pending
+                            }
+                            _ => false,
+                        })
+                    })
+                    .map(|i| (i, i.saturating_sub(4)))
+            }),
+            Pose::Markdown => Self::show(desk, |rows| {
+                // a code block with a list before it, when there is one
+                let code = |row: &ev_live::Row| {
+                    matches!(&*row.body, RowBody::Text(t)
+                        if matches!(&t.kind, BlockKind::Code { first_line: 1, .. }))
+                };
+                let list = |row: &ev_live::Row| {
+                    matches!(&*row.body, RowBody::Text(t)
+                        if matches!(&t.kind, BlockKind::ListItem { .. }))
+                };
+                let near_list = (0..rows.len()).find(|&i| {
+                    rows.get(i).is_some_and(code)
+                        && (i.saturating_sub(6)..i).any(|k| rows.get(k).is_some_and(list))
+                });
+                near_list
+                    .or_else(|| (0..rows.len()).find(|&i| rows.get(i).is_some_and(code)))
+                    .map(|i| (i, i.saturating_sub(6)))
+            }),
+            Pose::Group => Self::show(desk, |rows| {
+                // a group whose first call has output
+                (0..rows.len())
+                    .find(|&i| {
+                        rows.get(i)
+                            .is_some_and(|r| matches!(&*r.body, RowBody::Group(_)))
+                    })
+                    .map(|i| (i, i))
+            }),
+            Pose::Diff => Self::show(desk, |rows| {
+                (0..rows.len())
+                    .find(|&i| {
+                        rows.get(i)
+                            .is_some_and(|r| matches!(&*r.body, RowBody::Diff(d) if !d.more))
+                    })
+                    .map(|i| (i, i.saturating_sub(1)))
+            }),
             Pose::ScrolledUp => {
                 if let Some(feed) = desk.feed() {
                     feed.view().surface_mut().scroll_by(-1400.0);
@@ -642,6 +660,44 @@ impl Auto {
             }
             Pose::NoSidebar => desk.set_sidebar_open(false),
             Pose::Settings => desk.set_settings_open(true),
+        }
+    }
+
+    /// Opens what hides the row `find` picks and puts the view at the row
+    /// `find` names as the top: `find` returns (the row to show, the row
+    /// to put at the top).
+    fn show(
+        desk: &mut Desk,
+        find: impl Fn(&ev_live::Tree<ev_live::Row>) -> Option<(usize, usize)>,
+    ) {
+        let Some(feed) = desk.feed() else {
+            return;
+        };
+        let rows = feed.snapshot().rows.clone();
+        let Some((target, top)) = find(&rows) else {
+            return;
+        };
+        feed.open_to(target);
+        // a group shows its first call open, so its output is on screen
+        if let Some(row) = rows.get(target)
+            && matches!(&*row.body, RowBody::Group(_))
+        {
+            if row.fold == ev_live::Fold::Closed {
+                feed.toggle(target);
+            }
+            let call = (target + 1..rows.len()).find(|&i| {
+                rows.get(i).is_some_and(|r| {
+                    matches!(&*r.body, RowBody::Tool(_)) && r.fold == ev_live::Fold::Closed
+                })
+            });
+            if let Some(call) = call {
+                feed.toggle(call);
+            }
+        }
+        if let Some(id) = rows.get(top).map(|r| r.id.0) {
+            feed.view()
+                .surface_mut()
+                .scroll_to(Anchor::Row { id, offset: 8.0 });
         }
     }
 }
@@ -808,9 +864,18 @@ pub fn run(args: &Showcase) -> u8 {
     crate::window::run(setup, Some(Box::new(Auto::new(shots))), sink)
 }
 
+/// What `--auto-real` sends through the composer.
+const REAL_INPUT: &str = "Say hello in one short sentence.";
+
 /// `--auto-real`: opens the first session the server lists, waits for it
-/// to be live, takes a screenshot into `dir` and exits 0; exits 1 when
-/// that does not happen within a minute.
+/// to be live, writes [`REAL_INPUT`] in the composer and presses Enter
+/// (the window's own send path: the field, `Composer::submit`,
+/// `Hub::request`, the server), waits for the message and the end of the
+/// turn to show in the feed, takes a screenshot into `dir` and exits 0;
+/// exits 1 when that does not happen within a minute. The keystrokes
+/// cannot be scripted in a real window (the scripted host exists only
+/// headless), so the text goes into the field and the submit goes through
+/// the same call Enter makes; the headless tests press the keys.
 pub fn run_real(setup: Setup, dir: &str) -> u8 {
     let dir = PathBuf::from(dir);
     if let Err(error) = std::fs::create_dir_all(&dir) {
@@ -841,6 +906,8 @@ struct Real {
     settled: u32,
     captured: bool,
     after: u32,
+    /// The input was sent.
+    sent: bool,
 }
 
 impl Script for Real {
@@ -872,7 +939,12 @@ impl Script for Real {
             return;
         }
         if now.since(started) > Duration::from_secs(60) {
-            eprintln!("ev-desk: no live session within 60 s");
+            let (user, end, error) = Self::arrived(desk);
+            eprintln!(
+                "ev-desk: no live session within 60 s (message shown {user}, turn end shown {end}, composer error {error:?}, sent {}, sending {})",
+                self.sent,
+                desk.feed().is_some_and(|f| f.composer.sending())
+            );
             std::process::exit(1);
         }
         if !self.opened {
@@ -886,15 +958,54 @@ impl Script for Real {
         let total = desk.sidebar().snapshot().total;
         let ready = Self::live(desk);
         self.settled = if ready { self.settled + 1 } else { 0 };
-        if self.settled >= 30 {
+        if self.settled >= 30 && !self.sent {
             println!("sessions listed: {total}");
-            ui.capture(0);
-            self.captured = true;
+            desk.focus_composer();
+            if let Some(feed) = desk.feed() {
+                feed.composer.field.set_text(REAL_INPUT);
+            }
+            let enter = Outcome {
+                submitted: Some(false),
+                ..Outcome::default()
+            };
+            desk.composer_outcome(&enter);
+            // another client (the `ev ask` that made the session) may
+            // still control it: the first Enter asks, the second takes
+            // control and sends
+            if desk.feed().is_some_and(|f| f.composer.confirming()) {
+                println!("another client controls the session: Enter again to take control");
+                desk.composer_outcome(&enter);
+            }
+            self.sent = true;
+            self.settled = 0;
+            println!("sent: {REAL_INPUT}");
+        } else if self.sent && self.settled >= 30 {
+            let (user, end, error) = Self::arrived(desk);
+            if user && end {
+                println!("the message and the end of the turn are in the feed (error: {error:?})");
+                ui.capture(0);
+                self.captured = true;
+            }
         }
     }
 }
 
 impl Real {
+    /// Whether the feed shows the message sent and the end of a turn, and
+    /// the composer's error if it has one.
+    fn arrived(desk: &mut Desk) -> (bool, bool, Option<String>) {
+        let Some(feed) = desk.feed() else {
+            return (false, false, None);
+        };
+        let rows = &feed.snapshot().rows;
+        let user = rows.iter().any(|r| {
+            matches!(&*r.body, RowBody::Text(t)
+                if t.role == ev_live::row::model::Role::User && t.text.contains(REAL_INPUT))
+        });
+        let end = rows.iter().any(|r| matches!(&*r.body, RowBody::TurnEnd(_)));
+        (user, end, feed.composer.error().map(str::to_owned))
+    }
+
     fn live(desk: &mut Desk) -> bool {
         let Some(feed) = desk.feed() else {
             return false;
