@@ -1963,6 +1963,61 @@ fn the_gap_above_an_answer_block_follows_the_kind_of_the_row_before() {
     assert_eq!(list.get(2).expect("item").before(), Before::Item);
 }
 
+/// What the surface of a feed tab shows `list` as: the folds mirrored
+/// into it, so it knows which rows are hidden.
+struct Shown {
+    surface: ev_ui::surface::Surface<FeedList, Unpainted>,
+}
+
+struct Unpainted;
+
+impl Prepare for Unpainted {
+    type Row = FeedRow;
+
+    fn estimate(&self, _: &FeedRow, _: f32) -> f32 {
+        20.0
+    }
+
+    fn prepare(&self, _: &FeedRow, cx: &mut PrepareCx<'_>) -> ev_ui::surface::Prepared {
+        ev_ui::surface::Prepared {
+            height: 20.0,
+            chunk: cx
+                .builder
+                .finish(ev_draw::geom::Size::new(cx.width, 20.0), cx.arena),
+        }
+    }
+}
+
+impl Shown {
+    fn new(list: &FeedList) -> Self {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap, 1 << 16);
+        let pool = ev_ui::surface::Pool::inline(Arc::new(FixedShaper), Atlas::default(), arena);
+        let mut surface = ev_ui::surface::Surface::new(Arc::new(Unpainted), &pool);
+        surface.set_rows(
+            list.clone(),
+            &[ev_ui::surface::Change {
+                old: 0..0,
+                new: 0..list.len(),
+            }],
+        );
+        for index in 0..list.len() {
+            if let Some(fold) = list.fold_at(index)
+                && !fold.open
+            {
+                surface.set_folded(fold.id, true);
+            }
+        }
+        Self { surface }
+    }
+
+    /// The row at `index` as the surface fetches it.
+    fn row(&self, list: &FeedList, index: usize) -> FeedRow {
+        list.get_at(index, self.surface.shown_above(index))
+            .expect("row")
+    }
+}
+
 #[test]
 fn the_row_above_is_the_call_when_its_result_is_folded_away() {
     use ev_desk::feed::Before;
@@ -1980,7 +2035,7 @@ fn the_row_above_is_the_call_when_its_result_is_folded_away() {
             if !after_result {
                 continue;
             }
-            let closed = list.get(i).expect("row").before() == Before::Closed;
+            let closed = Shown::new(&list).row(&list, i).before() == Before::Closed;
             // open every fold above: the result shows, and is the row above
             let mut folds = (**list.folds()).clone();
             for k in 0..i {
@@ -1996,7 +2051,7 @@ fn the_row_above_is_the_call_when_its_result_is_folded_away() {
             let opened = list.with_folds(folds);
             if closed {
                 assert_eq!(
-                    opened.get(i).expect("row").before(),
+                    Shown::new(&opened).row(&opened, i).before(),
                     Before::Activity,
                     "{name}"
                 );

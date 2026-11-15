@@ -319,6 +319,26 @@ fn mirror(list: &FeedList, surface: &mut Surface<FeedList, Stub>) {
     }
 }
 
+/// The row above row `i` found by walking back one row at a time: the
+/// outermost closed row that ends at `i`, else the row before.
+fn walked_above(list: &FeedList, i: usize) -> Option<usize> {
+    let depth = |k: usize| list.rows().get(k).expect("row").depth;
+    let prev = i.checked_sub(1)?;
+    let (mut shown, mut level) = (prev, depth(prev));
+    for j in (0..prev).rev() {
+        if depth(j) < level {
+            level = depth(j);
+            if level < depth(i) {
+                break;
+            }
+            if list.fold_at(j).is_some_and(|f| !f.open) {
+                shown = j;
+            }
+        }
+    }
+    Some(shown)
+}
+
 #[test]
 fn the_row_a_surface_finds_above_agrees_with_walking_back_to_it() {
     // random feeds of answers and calls with results, calls open or
@@ -375,7 +395,7 @@ fn the_row_a_surface_finds_above_agrees_with_walking_back_to_it() {
         for index in 0..list.len() {
             let above = rig.surface.shown_above(index);
             let fast = list.get_at(index, above).expect("row");
-            let walked = list.get(index).expect("row");
+            let walked = list.get_at(index, walked_above(&list, index)).expect("row");
             assert_eq!(fast.before(), walked.before(), "round {round} row {index}");
             checked += 1;
             under_a_call += usize::from(above.is_some_and(|a| a + 1 != index));
@@ -391,9 +411,10 @@ fn the_row_a_surface_finds_above_agrees_with_walking_back_to_it() {
         assert!(!seen.is_empty());
         for (id, before) in seen.iter() {
             let index = list_index(&list, *id);
+            let walked = list.get_at(index, walked_above(&list, index));
             assert_eq!(
                 *before,
-                list.get(index).expect("row").before(),
+                walked.expect("row").before(),
                 "round {round} id {id}"
             );
         }
