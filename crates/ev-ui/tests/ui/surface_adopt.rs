@@ -279,3 +279,59 @@ fn adopted_rows_end_where_set_rows_ends_in_a_list_longer_than_the_window() {
         assert_eq!(swapped.shown_above(at), inline.shown_above(at), "row {id}");
     }
 }
+
+#[test]
+fn a_row_moved_up_in_the_adopted_list_is_found_and_takes_its_next_revision() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let list = rows(300);
+    let mut surface = rig.surface(&pool);
+    surface.set_rows(list.clone(), &everything(&list));
+    surface.scroll_to(Anchor::Row {
+        id: 40,
+        offset: 0.0,
+    });
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    // row 60 moves up to index 30: an insert there and a removal of its
+    // old place, as a snapshot reports it
+    let mut moved = (*list.0).clone();
+    let row = moved.remove(59);
+    moved.insert(30, row);
+    let next = TestList(Arc::new(moved));
+    let changes = vec![
+        Change {
+            old: 30..30,
+            new: 30..31,
+        },
+        Change {
+            old: 59..60,
+            new: 60..60,
+        },
+    ];
+    let mut built = rig.surface(&pool);
+    built.fill(next.clone(), std::iter::empty(), surface.estimate_width());
+    surface.adopt(&mut built, &changes);
+    for (at, row) in next.0.iter().enumerate() {
+        assert_eq!(
+            surface.row_index(row.id),
+            Some(at),
+            "row {} is found",
+            row.id
+        );
+    }
+    settle(&mut rig, &mut surface, &pool, VIEW);
+    // its next revision is prepared and installed, and the surface rests
+    let (later, changes) = grow(&next, 30, 9);
+    surface.set_rows(later, &changes);
+    let layout = settle(&mut rig, &mut surface, &pool, VIEW);
+    assert!(!layout.needs_frame, "the surface rests");
+    assert!(
+        rig.prepare
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|&(id, rev, _)| id == 60 && rev == 1),
+        "the moved row's new revision was prepared"
+    );
+}
