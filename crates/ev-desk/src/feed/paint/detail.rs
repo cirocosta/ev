@@ -65,8 +65,11 @@ pub fn estimate_output(chunk: &OutputChunk, width: f32) -> f32 {
     lines * CODE_LINE + 2.0 * (OUTPUT_MARGIN + 4.0) + footer
 }
 
-/// A diff chunk's height.
-pub fn estimate_diff(chunk: &DiffChunk) -> f32 {
+/// A diff chunk's height, `shown` when its fold is open (or it has none).
+pub fn estimate_diff(chunk: &DiffChunk, shown: bool) -> f32 {
+    if chunk.hidden > 0 && !shown {
+        return DIFF_TOP + DIFF_SHOWN as f32 * DIFF_LINE + FOOTER + DIFF_BOTTOM;
+    }
     DIFF_TOP + chunk.lines.len() as f32 * DIFF_LINE + DIFF_BOTTOM
 }
 
@@ -214,11 +217,13 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
     let first = !chunk.more;
     let more_after = c.row.next() == Next::DiffMore;
     let joined = more_after && (open || chunk.more);
-    // a long diff's first chunk shows 10 lines and the control while closed
-    let cut = first && more_after && !open && chunk.lines.len() > DIFF_SHOWN + 1;
+    // a long diff's first chunk shows 10 lines and the control while
+    // closed; once opened a single chunk has no control, as in the old
+    // viewer, and a longer diff ends in "Show less"
+    let cut = first && chunk.hidden > 0 && !open;
     let shown = if cut { DIFF_SHOWN } else { chunk.lines.len() };
-    let footer = if first && more_after && !open {
-        Some("Show more lines")
+    let footer = if cut {
+        Some("")
     } else if chunk.more && !joined {
         Some("Show less")
     } else {
@@ -357,7 +362,7 @@ pub fn diff(c: &mut Canvas, chunk: &DiffChunk) -> f32 {
         // the old control: 24 high, its chevron under the bar and the
         // numbers, its words in 13 point muted
         let words = if cut {
-            format!("Show {} more lines", chunk.lines.len() - shown)
+            format!("Show {} more lines", chunk.hidden)
         } else {
             words.to_owned()
         };

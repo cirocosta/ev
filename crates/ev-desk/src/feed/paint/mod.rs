@@ -500,7 +500,7 @@ impl Prepare for FeedPrepare {
             RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
             RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) => tool::height(row),
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),
-            RowBody::Diff(chunk) => detail::estimate_diff(chunk),
+            RowBody::Diff(chunk) => detail::estimate_diff(chunk, shown),
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
             RowBody::TestCase(case) => detail::estimate_case(case, w),
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
