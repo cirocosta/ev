@@ -9,68 +9,84 @@
 //! indent guide is drawn by them. A click anywhere on the header toggles
 //! the fold.
 
-use ev_draw::geom::Rect;
+use ev_draw::geom::{Point, Rect};
 use ev_live::row::GroupHead;
 use ev_ui::slot;
 
-use super::tool::{HEIGHT, right_meta};
-use super::{Canvas, chevron, fmt, tint};
+use super::tool::{margins, right_side};
+use super::{Canvas, LABEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
+use crate::icons::Icon;
 use crate::theme::slots;
 
-const TOP: f32 = 6.0;
-
-/// The group's header line.
+/// The group's header line, as the old viewer's: a chevron, the gantt
+/// icon, the label and the tally in 12 point text, then at the right how
+/// many calls failed, the lines changed and the time.
 pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
-    c.label(
-        chevron(c.row.open()),
-        tint(st.mono_dim, slots::FAINT),
-        x,
-        TOP,
-    );
-    let (glyph, color) = if head.running {
-        ("\u{25CF}", slots::RUNNING)
-    } else if head.failed > 0 {
-        ("\u{2715}", slots::FAILED)
+    let (top, bottom) = margins(c.row);
+    c.rule_top = top;
+    c.rule_bottom = bottom;
+    let text = top + (LINE - LABEL) / 2.0;
+    let chevron = if c.row.open() {
+        Icon::ChevronDown
     } else {
-        ("\u{2713}", slots::FAINT)
+        Icon::ChevronRight
     };
-    c.label(glyph, tint(st.small, color), x + 15.0, TOP);
-    let mut at = x + 32.0;
-    at += c.label(&head.label, tint(st.title, slot::TEXT_DIM), at, TOP) + 8.0;
+    c.icon(
+        chevron,
+        Point::new(x, top + (LINE - 12.0) / 2.0),
+        12.0,
+        slots::FAINT,
+    );
+    let ink = if head.running {
+        slot::ACCENT
+    } else if head.failed > 0 {
+        slots::FAILED
+    } else {
+        slots::FAINT
+    };
+    c.icon(
+        Icon::ChartGantt,
+        Point::new(x + 14.0, top + (LINE - 14.0) / 2.0),
+        14.0,
+        ink,
+    );
+    let mut at = x + 34.0;
+    at += c.label(&head.label, tint(st.faint, slot::TEXT_DIM), at, text) + 8.0;
     if head.thoughts > 0 && head.calls > 0 {
-        let text = format!(
-            "\u{b7} {}",
-            fmt::count(u64::from(head.thoughts), "thought", "thoughts")
-        );
-        at += c.label(&text, st.faint, at, TOP) + 10.0;
+        let words = fmt::count(u64::from(head.thoughts), "thought", "thoughts");
+        at += c.label(&words, st.faint, at, text) + 8.0;
     }
-    let meta = head.elapsed_ms.map(fmt::duration).unwrap_or_default();
-    let edge = right_meta(c, &meta, (head.added, head.removed), right, None);
-    if head.failed > 0 {
-        let text = if head.failed == 1 {
-            "1 call failed".to_owned()
-        } else {
-            format!("{} calls failed", head.failed)
-        };
-        let width = c.width(&text, st.error) + 12.0;
-        if at + width < edge {
-            c.label(&text, st.error, at, TOP);
-            at += width;
-        }
+    let failed = match head.failed {
+        0 => String::new(),
+        1 => "1 call failed".to_owned(),
+        n => format!("{n} calls failed"),
+    };
+    let timing = head.elapsed_ms.map(fmt::duration).unwrap_or_default();
+    // the failures sit left of the lines changed here, unlike a call's
+    // status, which is the last thing on its line
+    let mut edge = right_side(
+        c,
+        ("", slots::FAINT),
+        &timing,
+        (head.added, head.removed),
+        (right, text),
+    );
+    if !failed.is_empty() {
+        edge -= c.label_right(&failed, tint(st.faint, slots::FAILED), edge, text) + 12.0;
     }
-    // the preview while it runs, the tally once it is done
-    let (text, style) = match (&head.preview, head.running) {
+    // the live command while it runs, the tally once it is done
+    let (words, style) = match (&head.preview, head.running) {
         (Some(preview), true) => (preview.as_ref(), st.mono_dim),
         _ => (head.tally.as_ref(), st.faint),
     };
     let room = edge - at - 8.0;
-    if room > 24.0 && !text.is_empty() {
-        let shown = c.fit(text, style, room);
-        c.label(&shown, style, at, TOP);
+    if room > 24.0 && !words.is_empty() {
+        let shown = c.fit(words, style, room);
+        c.label(&shown, style, at, text);
     }
-    c.hit(Rect::new(x - 4.0, 0.0, c.w + 8.0, HEIGHT), Hit::Fold);
-    HEIGHT
+    c.hit(Rect::new(x - 4.0, top, c.w + 8.0, LINE), Hit::Fold);
+    top + LINE + bottom
 }

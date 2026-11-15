@@ -7,57 +7,100 @@
 //! right the duration and counts. A click anywhere on the line toggles
 //! its detail.
 
-use ev_draw::geom::Rect;
+use ev_draw::geom::{Point, Rect};
 use ev_live::row::{ChildRef, ProcessStatus, ToolLine, ToolState};
 use ev_ui::slot;
 
-use super::{Canvas, chevron, fmt, tint};
+use super::{ACTIVITY_BOTTOM, ACTIVITY_TOP, Canvas, LABEL, LINE, fmt, tint};
 use crate::feed::hit::Hit;
+use crate::feed::model::FeedRow;
+use crate::icons::Icon;
 use crate::theme::slots;
 
-/// The tool line's height.
-pub const HEIGHT: f32 = 30.0;
-/// Where the label's top is, to center it in the line.
-const TOP: f32 = 6.0;
-/// The width of the chevron and of the mark columns.
-const COLUMN: f32 = 15.0;
-
-/// The glyph and palette slot that mark a call's state.
-pub fn mark(state: ToolState) -> (&'static str, u8) {
-    match state {
-        ToolState::Running => ("\u{25CF}", slots::RUNNING),
-        ToolState::Background => ("\u{25D0}", slots::RUNNING),
-        ToolState::Done => ("\u{2713}", slots::FAINT),
-        ToolState::Failed => ("\u{2715}", slots::FAILED),
-        ToolState::Interrupted => ("\u{25A0}", slots::WAITING),
-        ToolState::Skipped => ("\u{2013}", slots::FAINT),
+/// The space above a call's line and below it: an activity that does not
+/// sit in a group has the old viewer's gaps to the prose around it, and
+/// an open one has the rows of its detail below it instead.
+pub fn margins(row: &FeedRow) -> (f32, f32) {
+    if row.nesting() > 1 {
+        (0.0, 0.0)
+    } else {
+        (ACTIVITY_TOP, if row.open() { 0.0 } else { ACTIVITY_BOTTOM })
     }
 }
 
-/// Writes the facts at the right end of a line: `meta` faint, and the
-/// lines added and removed before it in their colors. Returns the left
-/// edge of what it wrote.
-pub fn right_meta(
+/// A call's or a group's row height with the space around it.
+pub fn height(row: &FeedRow) -> f32 {
+    let (top, bottom) = margins(row);
+    top + LINE + bottom
+}
+
+/// The width of the chevron's and the mark's columns: a 12 point icon
+/// and 2, a 14 point icon and 6.
+const CHEVRON: f32 = 14.0;
+const MARK: f32 = 20.0;
+/// The old viewer's icon sizes.
+const CHEVRON_ICON: f32 = 12.0;
+const MARK_ICON: f32 = 14.0;
+/// Between the groups at the right of a line (`ml_3`).
+const GAP: f32 = 12.0;
+
+/// The icon of a tool, by name.
+fn icon_of(name: &str) -> Icon {
+    match name {
+        "shell" | "experiment" => Icon::Terminal,
+        "read_file" => Icon::FileText,
+        "write_file" | "edit_file" => Icon::FilePen,
+        "glob_files" => Icon::Folder,
+        "grep_files" | "mcp_search" => Icon::Search,
+        "subagent" => Icon::Users,
+        "machines" => Icon::Server,
+        "memory" | "skill" => Icon::Bookmark,
+        "browser" => Icon::Globe,
+        other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
+        _ => Icon::CircleCheck,
+    }
+}
+
+/// A call's icon and its ink: faint once it ran, the accent while it runs
+/// (the old viewer's spinner), the failure color when it failed.
+pub fn mark(name: &str, state: ToolState) -> (Icon, u8) {
+    match state {
+        ToolState::Running => (Icon::Loader, slot::ACCENT),
+        ToolState::Failed | ToolState::Interrupted => (icon_of(name), slots::FAILED),
+        ToolState::Background | ToolState::Done | ToolState::Skipped => {
+            (icon_of(name), slots::FAINT)
+        }
+    }
+}
+
+/// What sits at the right of a line, from the right edge in: the status
+/// words, the time, then the lines added and removed. Returns the left
+/// edge of what it wrote. A part that is empty leaves no gap.
+pub fn right_side(
     c: &mut Canvas,
-    meta: &str,
+    (status, tone): (&str, u8),
+    timing: &str,
     (added, removed): (u64, u64),
-    right: f32,
-    tone: Option<u8>,
+    (right, y): (f32, f32),
 ) -> f32 {
     let st = c.st;
     let mut edge = right;
-    let style = tone.map_or(st.faint, |slot| tint(st.faint, slot));
-    edge -= c.label_right(meta, style, edge, TOP);
-    if !meta.is_empty() {
-        edge -= 12.0;
+    if !status.is_empty() {
+        edge -= c.label_right(status, tint(st.faint, tone), edge, y) + GAP;
     }
-    if removed > 0 {
-        let text = format!("\u{2212}{removed}");
-        edge -= c.label_right(&text, tint(st.small, slots::FAILED), edge, TOP) + 8.0;
+    if !timing.is_empty() {
+        edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
     }
-    if added > 0 {
-        let text = format!("+{added}");
-        edge -= c.label_right(&text, tint(st.small, slots::RUNNING), edge, TOP) + 8.0;
+    if added > 0 || removed > 0 {
+        // "+2 -11": one text each, 4 apart
+        if removed > 0 {
+            let text = format!("-{removed}");
+            edge -= c.label_right(&text, tint(st.faint, slots::FAILED), edge, y) + 4.0;
+        }
+        if added > 0 {
+            let text = format!("+{added}");
+            edge -= c.label_right(&text, tint(st.faint, slots::RUNNING), edge, y) + GAP;
+        }
     }
     edge
 }
@@ -66,76 +109,100 @@ pub fn right_meta(
 pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
+    let (top, bottom) = margins(c.row);
+    c.rule_top = top;
+    c.rule_bottom = bottom;
+    let text = top + (LINE - LABEL) / 2.0;
     if c.row.foldable() {
-        c.label(
-            chevron(c.row.open()),
-            tint(st.mono_dim, slots::FAINT),
-            x,
-            TOP,
+        let chevron = if c.row.open() {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        c.icon(
+            chevron,
+            Point::new(x, top + (LINE - CHEVRON_ICON) / 2.0),
+            CHEVRON_ICON,
+            slots::FAINT,
         );
     }
-    let (glyph, color) = mark(line.state);
-    c.label(glyph, tint(st.small, color), x + COLUMN, TOP);
-    let mut at = x + 2.0 * COLUMN + 2.0;
+    let (icon, ink) = mark(&line.name, line.state);
+    c.icon(
+        icon,
+        Point::new(x + CHEVRON, top + (LINE - MARK_ICON) / 2.0),
+        MARK_ICON,
+        ink,
+    );
+    let at = x + CHEVRON + MARK;
 
-    // what sits at the right: counts, then the duration and the rest
-    let mut meta = Vec::with_capacity(4);
+    // the words at the right: how it ended, the time, the lines changed
+    let mut timing = Vec::with_capacity(2);
     if let Some(ms) = line.duration_ms {
-        meta.push(fmt::duration(ms));
-    }
-    if let Some(lines) = line.output_lines.filter(|&n| n > 0) {
-        meta.push(fmt::count(lines, "line", "lines"));
+        timing.push(fmt::duration(ms));
     }
     if let Some((total, failed)) = line.tests {
-        let text = if failed > 0 {
+        timing.push(if failed > 0 {
             format!(
                 "{} \u{b7} {failed} failed",
                 fmt::count(total, "test", "tests")
             )
         } else {
             fmt::count(total, "test", "tests")
-        };
-        meta.push(text);
+        });
     }
-    // a process surface says where the process stands, in the product's
-    // words; a failure shows in the failure color
-    let status = line.process.map(|status| (status, status.label()));
-    let failed_exit = matches!(status, Some((ProcessStatus::Failed(_), _)));
-    if let Some((_, label)) = &status {
-        meta.insert(0, label.to_string());
-    }
-    let meta = meta.join(" \u{b7} ");
-    let edge = right_meta(
+    let timing = timing.join(" \u{b7} ");
+    // a process surface says where the process stands in the product's
+    // words; any other failure says why
+    let failed = line.state == ToolState::Failed;
+    let reason = line.reason.as_deref().filter(|r| !r.is_empty());
+    let (status, tone) = match (line.process, reason) {
+        (Some(process), _) => (
+            process.label().into_owned(),
+            if matches!(process, ProcessStatus::Failed(_)) {
+                slots::FAILED
+            } else {
+                slots::FAINT
+            },
+        ),
+        (None, Some(reason)) => (
+            c.fit(reason, st.faint, (right - at) * 0.4).into_owned(),
+            if failed { slots::FAILED } else { slots::FAINT },
+        ),
+        (None, None) => (String::new(), slots::FAINT),
+    };
+    let edge = right_side(
         c,
-        &meta,
+        (&status, tone),
+        &timing,
         (line.added, line.removed),
-        right,
-        failed_exit.then_some(slots::FAILED),
+        (right, text),
     );
 
-    // the verb, the hint, and why it failed
-    let verb_style = tint(st.muted, slot::TEXT_DIM);
-    at += c.label(&line.verb, verb_style, at, TOP) + 8.0;
-    // "Failed \u{b7} exit 101" already says what the reason would
-    let reason = line
-        .reason
-        .as_deref()
-        .filter(|r| !r.is_empty() && !failed_exit);
-    let reason_text = reason.map(|r| c.fit(r, st.error, ((edge - at) * 0.45).max(60.0)));
-    let reason_w = reason_text
-        .as_deref()
-        .map_or(0.0, |r| c.width(r, st.error) + 12.0);
-    let room = (edge - at - reason_w).max(20.0);
-    let hint = c.fit(&line.hint, st.mono_dim, room);
-    let hint_w = c.label(&hint, st.mono_dim, at, TOP);
-    if let Some(reason) = reason_text {
-        c.label(&reason, st.error, at + hint_w + 12.0, TOP);
-    }
+    // the verb in muted ink (the failure color when it failed), then the
+    // hint, one space after it: a path in monospace, the rest in sans
+    let verb_style = tint(
+        st.faint,
+        if failed {
+            slots::FAILED
+        } else {
+            slot::TEXT_DIM
+        },
+    );
+    let space = c.width(" ", verb_style);
+    let verb_w = c.label(&line.verb, verb_style, at, text);
+    let hint_at = at + verb_w + space;
+    let hint_style = if matches!(&*line.name, "read_file" | "write_file" | "edit_file") {
+        st.mono_dim
+    } else {
+        st.faint
+    };
+    let hint = c.fit(&line.hint, hint_style, (edge - hint_at - GAP).max(20.0));
+    c.label(&hint, hint_style, hint_at, text);
     if c.row.foldable() {
-        let rect = Rect::new(x - 6.0, 0.0, c.w + 12.0, HEIGHT);
+        let rect = Rect::new(x - 6.0, top, c.w + 12.0, LINE);
         c.hit(rect, Hit::Fold);
     }
-    HEIGHT
+    top + LINE + bottom
 }
 
 /// A subagent's child session: its task, its status, and an "Open"
@@ -143,6 +210,10 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
 pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     let st = c.st;
     let (x, right) = (c.left, c.right());
+    let (top, bottom) = margins(c.row);
+    c.rule_top = top;
+    c.rule_bottom = bottom;
+    let y = top + (LINE - LABEL) / 2.0;
     let (glyph, color) = match &*child.status {
         "running" => ("\u{25CF}", slots::RUNNING),
         "done" | "completed" => ("\u{2713}", slots::FAINT),
@@ -150,13 +221,13 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
         "interrupted" | "cancelled" => ("\u{25A0}", slots::WAITING),
         _ => ("\u{25CB}", slots::FAINT),
     };
-    c.label(glyph, tint(st.small, color), x, TOP);
+    c.label(glyph, tint(st.small, color), x, y);
     let pill_w = c.width("Open", st.small) + 20.0;
-    let pill = Rect::new(right - pill_w, 3.0, pill_w, 24.0);
+    let pill = Rect::new(right - pill_w, top, pill_w, LINE);
     c.framed(pill, slot::SURFACE, slot::BORDER, 6.0);
-    c.label("Open", tint(st.small, slots::LINK), pill.x + 10.0, TOP);
+    c.label("Open", tint(st.small, slots::LINK), pill.x + 10.0, y);
     c.hit(pill, Hit::OpenChild);
-    let mut at = x + COLUMN + 2.0;
+    let mut at = x + CHEVRON + 2.0;
     let status = if child.machine.is_empty() {
         child.status.to_string()
     } else {
@@ -165,7 +236,7 @@ pub fn child(c: &mut Canvas, child: &ChildRef) -> f32 {
     let status_w = c.width(&status, st.faint);
     let room = (pill.x - at - status_w - 24.0).max(40.0);
     let task = c.fit(&child.task, st.muted, room);
-    at += c.label(&task, tint(st.muted, slot::TEXT_DIM), at, TOP) + 12.0;
-    c.label(&status, st.faint, at, TOP);
-    HEIGHT + 2.0
+    at += c.label(&task, tint(st.muted, slot::TEXT_DIM), at, y) + 12.0;
+    c.label(&status, st.faint, at, y);
+    top + LINE + bottom
 }

@@ -66,8 +66,18 @@ use crate::theme::{Styles, size};
 
 /// Indentation of one nesting level, in logical pixels.
 pub const INDENT: f32 = 16.0;
-/// The height of the one-line rows (a tool call, a group header).
-pub const LINE: f32 = 28.0;
+/// What the old viewer indents an activity by: 20 points for the gutter
+/// rule of the column and for each level of a group.
+pub const ACTIVITY_INDENT: f32 = 20.0;
+/// The height of the one-line rows of an activity (a tool call, a group
+/// header): the old viewer's `call_line`.
+pub const LINE: f32 = 24.0;
+/// The old gap above an activity that follows prose is 18; the prose
+/// above keeps 5 of it, so the first activity row adds 13.
+pub const ACTIVITY_TOP: f32 = 13.0;
+/// The old gap below an activity that is followed by prose is 24; the
+/// prose below keeps 5 of it.
+pub const ACTIVITY_BOTTOM: f32 = 19.0;
 /// The line height of single-line labels, so mixed sizes share a baseline.
 pub const LABEL: f32 = 18.0;
 
@@ -203,6 +213,10 @@ pub struct Canvas<'a, 'b> {
     /// Quads that go over the block's own background, which a painter
     /// puts down last (see [`Canvas::quad_over`]).
     over: Vec<(Rect, u8, f32)>,
+    /// Where the gutter rule of an activity starts and how much of the
+    /// row's end it leaves out.
+    pub rule_top: f32,
+    pub rule_bottom: f32,
 }
 
 impl<'a, 'b> Canvas<'a, 'b> {
@@ -221,6 +235,8 @@ impl<'a, 'b> Canvas<'a, 'b> {
             col_left,
             col_w,
             over: Vec::new(),
+            rule_top: 0.0,
+            rule_bottom: 0.0,
         }
     }
 
@@ -403,13 +419,17 @@ impl<'a, 'b> Canvas<'a, 'b> {
     /// would drift from it).
     pub fn finish(self, height: f32) -> Prepared {
         let height = self.snap(height).max(1.0);
-        let n = self.row.nesting();
-        // a guide for each level the row sits inside, from the group or
-        // call that opened it down the whole row
-        for level in 1..n {
-            let x = self.col_left + f32::from(level - 1) * INDENT + 5.0;
+        // the old viewer hangs every activity from one rule at the left
+        // edge of the column
+        if is_activity(self.row.body()) {
+            let top = self.rule_top.min(height);
             self.cx.builder.back(Instance::quad(
-                Rect::new(x, 0.0, 1.0, height),
+                Rect::new(
+                    self.col_left,
+                    top,
+                    1.0,
+                    (height - top - self.rule_bottom).max(0.0),
+                ),
                 Paint::indexed(slot::BORDER),
             ));
         }
@@ -424,7 +444,29 @@ impl<'a, 'b> Canvas<'a, 'b> {
 /// The indentation of a row: nothing for the turn and its items, one
 /// step for each level below.
 pub fn indent_of(row: &FeedRow) -> f32 {
-    f32::from(row.nesting().saturating_sub(1)) * INDENT
+    if is_activity(row.body()) {
+        f32::from(row.nesting().max(1)) * ACTIVITY_INDENT
+    } else {
+        f32::from(row.nesting().saturating_sub(1)) * INDENT
+    }
+}
+
+/// Whether the old viewer draws the row as part of an activity: under a
+/// rule at the left of the column.
+pub fn is_activity(body: &RowBody) -> bool {
+    matches!(
+        body,
+        RowBody::Tool(_)
+            | RowBody::Child(_)
+            | RowBody::Group(_)
+            | RowBody::Output(_)
+            | RowBody::Diff(_)
+            | RowBody::Tests(_)
+            | RowBody::TestFile(_)
+            | RowBody::TestCase(_)
+            | RowBody::Thinking(_)
+            | RowBody::Memory(_)
+    )
 }
 
 /// The chevron of a row that folds.
@@ -456,12 +498,11 @@ impl Prepare for FeedPrepare {
             RowBody::Turn(_) => turn::ESTIMATE_TURN,
             RowBody::TurnEnd(end) => turn::estimate_end(end, w),
             RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
-            RowBody::Tool(_) | RowBody::Child(_) => LINE + 2.0,
+            RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) => tool::height(row),
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),
             RowBody::Diff(chunk) => detail::estimate_diff(chunk),
             RowBody::Tests(_) | RowBody::TestFile(_) => 26.0,
             RowBody::TestCase(case) => detail::estimate_case(case, w),
-            RowBody::Group(_) => LINE + 4.0,
             RowBody::Approval(a) => ask::estimate_approval(row, a, w),
             RowBody::Question(q) => ask::estimate_question(q, w),
             RowBody::Plan(plan) => ask::estimate_plan(plan, w, shown),

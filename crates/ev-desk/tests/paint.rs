@@ -673,6 +673,34 @@ fn code_chunks_join_and_fit_their_text_with_no_language_label() {
 }
 
 #[test]
+fn a_call_is_a_24_point_line_with_svg_icons_under_the_activity_rule() {
+    let bench = Bench::new();
+    let nested = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 2);
+    let painted = bench.paint(&nested, 780.0, 1.0);
+    // the old `call_line` is 24 points, with no space around it in a group
+    assert!((painted.height - 24.0).abs() < 0.01, "{}", painted.height);
+    // a chevron or a mark are vector icons: 12 and 14 points square
+    let sides: Vec<f32> = painted
+        .fore
+        .iter()
+        .filter(|i| i.glyph_slot().is_some() && i.rect().w >= 12.0 && i.rect().w <= 14.0)
+        .map(|i| i.rect().w)
+        .collect();
+    assert!(sides.contains(&14.0), "the tool's mark: {sides:?}");
+    // the rule of the activity hangs from the column's left edge, and the
+    // line starts 20 points per level in
+    let rule = painted
+        .back
+        .iter()
+        .find(|q| (q.rect().w - 1.0).abs() < 0.01 && q.rect().h > 20.0)
+        .expect("the activity's rule");
+    assert!((rule.rect().x - 48.0).abs() < 0.01, "{:?}", rule.rect());
+    let top = find(|r| matches!(r.body(), RowBody::Tool(_)) && r.nesting() == 1 && !r.open());
+    // a lone call has the old gaps to the prose around it: 13 above, 19 below
+    assert!((bench.paint(&top, 780.0, 1.0).height - (13.0 + 24.0 + 19.0)).abs() < 0.01);
+}
+
+#[test]
 fn a_tool_line_shows_its_verb_hint_reason_and_facts() {
     let bench = Bench::new();
     let row = find(

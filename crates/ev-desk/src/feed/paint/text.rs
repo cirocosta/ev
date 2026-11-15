@@ -34,7 +34,7 @@ use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::feed::search::Found;
 use crate::text::run;
-use crate::theme::{CODE_LINE, Styles, slots};
+use crate::theme::{BUBBLE_LINE, CODE_LINE, Styles, slots};
 
 /// Space inside a user's bubble, left and right.
 const BUBBLE_PAD: f32 = 14.0;
@@ -418,7 +418,7 @@ pub fn estimate(
             BUBBLE_TOP + 10.0
         };
         let bottom = if row.next() == Next::User {
-            3.0
+            BUBBLE_LINE / 2.0
         } else {
             BUBBLE_BOTTOM + 10.0
         };
@@ -479,7 +479,9 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let (x, w) = (c.left + inset, reach - 2.0 * inset);
     let base = base_style(&st, b.role);
     let top_edge = margin_top;
-    let pad_in = |edge: bool| if edge { 10.0 } else { 3.0 };
+    // the old viewer keeps a prompt's blank line as a line of its own,
+    // which the two rows share between them
+    let pad_in = |edge: bool| if edge { 10.0 } else { BUBBLE_LINE / 2.0 };
     let (top_pad, bottom_pad) = if bubble {
         (pad_in(first), pad_in(last))
     } else {
