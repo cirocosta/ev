@@ -184,7 +184,8 @@ impl Document {
             t => (t, ""),
         };
         Self {
-            buf: Buffer::new(body),
+            // the ending is the file's, read before its final newline goes
+            buf: Buffer::with_eol(body, Eol::of(text)),
             final_eol,
             cursor: 0,
             mode: Mode::Normal,

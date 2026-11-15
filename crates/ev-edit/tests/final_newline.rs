@@ -52,3 +52,10 @@ fn a_reload_keeps_the_rule() {
     d.load("x\ny", 1);
     assert_eq!(d.text(), "x\ny");
 }
+
+#[test]
+fn a_one_line_crlf_file_keeps_its_ending_for_the_lines_added() {
+    let mut d = Document::new("a\r\n");
+    d.vim_keys("Gox<esc>");
+    assert_eq!(d.text(), "a\r\nx\r\n");
+}
