@@ -452,6 +452,7 @@ impl Desk {
     /// state belongs to the session.
     fn composer_page(&mut self, ui: &mut Ui) {
         let requests = std::sync::Arc::clone(&self.requests);
+        self.fetch_models(ui);
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
@@ -472,6 +473,7 @@ impl Desk {
         tab.data
             .composer
             .set_controller(&snap.controller.client, snap.controller.ours);
+        tab.data.composer.set_settings(&snap.model, &snap.effort);
         // what answering the approval on the feed's row asks of the reader
         let mut note = String::new();
         if let Some(client) = tab.data.composer.other_controller() {
@@ -494,9 +496,9 @@ impl Desk {
         };
         let mut out = Outcome::default();
         let composer = &mut tab.data.composer;
-        let marks = &mut self.marks;
+        let (marks, styles) = (&mut self.marks, &self.styles);
         ui.scope(Id::new("tab").with(tab.serial), |ui| {
-            out = show(ui, composer, &view, marks);
+            out = show(ui, styles, composer, &view, marks);
         });
         if out != Outcome::default() {
             self.composer_outcome(&out);

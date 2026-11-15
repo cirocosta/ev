@@ -48,20 +48,22 @@
 //! review comments, the draft editor, and voice.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_host::{Event, Key, KeyState, Modifiers};
+use ev_host::{Event, Key, KeyState, Modifiers, Time};
 use ev_live::Outcome as Answer;
 use ev_live::{
-    Command, Hub, PendingInput, RequestError, RequestId, Requests, SessionKey, SubmitMode,
+    Command, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey, SubmitMode,
 };
 use ev_protocol::{Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use crate::chrome::pending;
+use crate::chrome::picker::{self, Staged, Which};
 use crate::icons::Mark;
-use crate::theme::{size, slots};
+use crate::theme::{Styles, size, slots};
 
 /// The most lines the field grows to before it scrolls.
 pub const MAX_LINES: u32 = 10;
@@ -184,6 +186,12 @@ struct Sent {
     /// box, and a failure puts back.
     text: String,
     mode: Send,
+    /// The request is the `Configure` that comes before the submit: the
+    /// submit goes when it is accepted, and never when it fails.
+    configuring: bool,
+    /// The picks the send carried: an acceptance clears them unless the
+    /// reader picked again meanwhile.
+    staged: Staged,
 }
 
 /// Where the reader is in answering a pending question.
@@ -228,6 +236,16 @@ pub struct Composer {
     /// "Sending" on the approval's row, and is acknowledged when it
     /// finishes.
     deciding: Option<RequestId>,
+    /// What the reader picked for the next message: sent with it.
+    pub staged: Staged,
+    /// The models and efforts the server offers; none until it answers.
+    pub models: Option<Arc<Models>>,
+    /// The picker that is open.
+    pub open: Option<Which>,
+    /// When the lists were last asked for.
+    pub models_asked: Option<Time>,
+    /// The session's own model and effort, from its snapshot.
+    now: (String, String),
     /// Focus the field in the next frame.
     focus: bool,
     /// The revision of the field the records last saw.
@@ -378,14 +396,94 @@ impl Composer {
         };
         self.claim_if_needed(hub, session);
         let text_sent = text.clone();
-        let request = hub.request(session, command(text, input.clone(), mode));
+        // a pick goes first, and the message only when it is accepted
+        let provider = picker::provider_of(self.models.as_deref(), &self.now.0);
+        let configure = picker::change(&self.staged, &provider, &self.now.0, &self.now.1);
+        let configuring = configure.is_some();
+        let request = hub.request(
+            session,
+            configure.unwrap_or_else(|| command(text, input.clone(), mode)),
+        );
         self.error = None;
         self.sent = Some(Sent {
             request,
             input,
             text: text_sent,
             mode,
+            configuring,
+            staged: self.staged.clone(),
         });
+    }
+
+    /// Takes the session's own model and effort from its snapshot.
+    pub fn set_settings(&mut self, model: &str, effort: &str) {
+        if self.now.0 != model || self.now.1 != effort {
+            self.now = (model.to_owned(), effort.to_owned());
+        }
+    }
+
+    /// Applies what the reader picked: staged, nothing is sent.
+    pub fn apply_pick(&mut self, pick: picker::Out) {
+        if let Some((provider, model)) = pick.model
+            && let Some(models) = self.models.clone()
+        {
+            self.staged
+                .pick_model(&models, &provider, &model, &self.now.1);
+        }
+        if let Some(effort) = pick.effort {
+            self.staged.effort = effort;
+        }
+    }
+
+    /// The outcome of the `Configure` that goes before a message: its
+    /// acceptance sends the message, its failure keeps the draft and says
+    /// why, and the message is not sent.
+    fn observe_configure(
+        &mut self,
+        hub: &Hub,
+        requests: &Requests,
+        session: &SessionKey,
+        sent: Sent,
+    ) {
+        match requests.outcome(session, sent.request) {
+            Some(Answer::Accepted) => {
+                hub.acknowledge(session, sent.request);
+                let request = hub.request(
+                    session,
+                    command(sent.text.clone(), sent.input.clone(), sent.mode),
+                );
+                self.sent = Some(Sent {
+                    request,
+                    configuring: false,
+                    ..sent
+                });
+            }
+            Some(Answer::Failed(error)) => {
+                if let RequestError::NotController { controller } = error {
+                    self.confirm = Some(sent.mode);
+                    if !controller.is_empty() {
+                        self.refused_by = Some(controller.to_string());
+                    }
+                }
+                self.error = Some(match classify(error) {
+                    Failure::Control => {
+                        "Another client took control first; your message is back in the box"
+                            .to_owned()
+                    }
+                    Failure::Closed => CLOSED.to_owned(),
+                    Failure::Other => format!(
+                        "Could not switch the model: {error}. Your message is back in the box."
+                    ),
+                });
+                self.sent = None;
+                hub.acknowledge(session, sent.request);
+            }
+            None if requests.evicted(session, sent.request) => {
+                self.error = Some(UNKNOWN.to_owned());
+                self.sent = None;
+            }
+            Some(Answer::Pending) | None => {}
+        }
     }
 
     /// Asks to discard a pending input. `recorded` holds the ids the
@@ -479,7 +577,9 @@ impl Composer {
                 Some(Answer::Pending) | None => {}
             }
         }
-        if let Some(sent) = self.sent.clone() {
+        if let Some(sent) = self.sent.clone().filter(|s| s.configuring) {
+            self.observe_configure(hub, requests, session, sent);
+        } else if let Some(sent) = self.sent.clone() {
             match requests.outcome(session, sent.request) {
                 Some(Answer::Failed(error)) => {
                     if let RequestError::NotController { controller } = error {
@@ -512,6 +612,9 @@ impl Composer {
                     self.error = None;
                     self.retry = None;
                     self.sent = None;
+                    if self.staged == sent.staged {
+                        self.staged = Staged::default();
+                    }
                     hub.acknowledge(session, sent.request);
                 }
                 None if requests.evicted(session, sent.request) => {
@@ -659,6 +762,8 @@ pub struct Outcome {
     pub discard: Option<String>,
     /// Escape was pressed in the field.
     pub escape: bool,
+    /// A model or an effort was picked.
+    pub pick: picker::Out,
 }
 
 /// What a closed session says where the composer was.
@@ -667,7 +772,13 @@ pub const CLOSED: &str = "This session is closed";
 /// Declares the composer and returns what the reader did.
 // the panels of one frame, in order
 #[allow(clippy::too_many_lines)]
-pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View, marks: &mut Vec<Mark>) -> Outcome {
+pub fn show(
+    ui: &mut Ui,
+    styles: &Styles,
+    composer: &mut Composer,
+    view: &View,
+    marks: &mut Vec<Mark>,
+) -> Outcome {
     composer.track(view.question);
     let t = ui.theme();
     let (surface, caption) = (t.surface, t.caption);
@@ -757,9 +868,22 @@ pub fn show(ui: &mut Ui, composer: &mut Composer, view: &View, marks: &mut Vec<M
                     }
                 }
             });
-            if !composer.control_text.is_empty() {
-                ui.label(Id::new("control"), &composer.control_text, &caption, false);
-            }
+            let controls = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("controls"), &controls, |ui| {
+                let facts = picker::Facts {
+                    models: composer.models.as_deref(),
+                    staged: &composer.staged,
+                    model: &composer.now.0,
+                    effort: &composer.now.1,
+                };
+                out.pick = picker::show(ui, styles, &mut composer.open, &facts, marks);
+                if !composer.control_text.is_empty() {
+                    ui.spacer(Sizing::Fixed(12.0), Sizing::Fixed(1.0));
+                    ui.label(Id::new("control"), &composer.control_text, &caption, false);
+                }
+            });
             if view.pending > 0 && composer.sending() {
                 ui.label(Id::new("sending"), "Sending\u{2026}", &caption, false);
             }

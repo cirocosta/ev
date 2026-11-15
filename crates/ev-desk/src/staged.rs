@@ -110,6 +110,39 @@ impl Source for Staged {
             cancel.cancelled().await;
         })
     }
+
+    fn models(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_live::Models, ev_live::RequestError>> {
+        Box::pin(async { Ok(models()) })
+    }
+}
+
+/// What the staged server offers the pickers.
+fn models() -> ev_live::Models {
+    let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    ev_live::Models {
+        models: list(&["gpt-6.1-sol", "gpt-6.1-terra"]),
+        efforts: list(&["minimal", "low", "medium", "high"]),
+        providers: vec![
+            ev_live::Provider {
+                name: "codex".into(),
+                models: list(&["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1-luna"]),
+                efforts: None,
+            },
+            ev_live::Provider {
+                name: "claude".into(),
+                models: list(&["claude-sonnet-5-5", "claude-opus-5"]),
+                efforts: Some(list(&["low", "medium", "high"])),
+            },
+            ev_live::Provider {
+                name: "openrouter".into(),
+                models: list(&["deepseek-r2"]),
+                efforts: None,
+            },
+        ],
+    }
 }
 
 /// The events of a journal of `turns` (prompt, answer), as the server

@@ -764,3 +764,116 @@ fn another_clients_control_turns_the_remove_button_off() {
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert_eq!(bus.sent(), [], "a discard never takes control");
 }
+
+fn staged(rig: &mut Rig) -> ev_desk::chrome::picker::Staged {
+    rig.desk().feed().expect("feed").composer.staged.clone()
+}
+
+fn pick_effort(rig: &mut Rig, effort: &str) {
+    rig.settle("the lists arrived", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.pump();
+    rig.click_label("Default effort");
+    rig.pump();
+    rig.click_label(effort);
+    rig.pump();
+}
+
+#[test]
+fn a_pick_sends_nothing_and_the_next_send_carries_configure_then_submit_once() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    pick_effort(&mut rig, "high");
+    assert_eq!(staged(&mut rig).effort, "high");
+    assert!(
+        rig.center_of("high").is_some(),
+        "the picker shows the pick at once"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(bus.sent(), [], "a pick sends nothing");
+    type_and_send(&mut rig, "with a new effort");
+    settle_sent(&mut rig, &bus, 2);
+    let sent = bus.sent();
+    assert_eq!(
+        sent[0],
+        Command::Configure {
+            provider: String::new(),
+            model: String::new(),
+            effort: "high".into()
+        }
+    );
+    assert!(matches!(&sent[1], Command::Submit { text, .. } if text == "with a new effort"));
+    rig.settle("the pick is spent", |desk| {
+        desk.feed().is_some_and(|f| f.composer.staged.is_empty())
+    });
+    // the next message carries no configure
+    type_and_send(&mut rig, "and again");
+    settle_sent(&mut rig, &bus, 3);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let sent = bus.sent();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(matches!(&sent[2], Command::Submit { .. }));
+}
+
+#[test]
+fn a_model_pick_names_its_provider_and_fixes_an_effort_it_lacks() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    rig.settle("the lists arrived", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.pump();
+    rig.click_label("m");
+    rig.pump();
+    rig.click_label("opus");
+    rig.pump();
+    let pick = staged(&mut rig);
+    assert_eq!(
+        (pick.provider.as_str(), pick.model.as_str()),
+        ("claude", "opus")
+    );
+    assert_eq!(
+        pick.effort, "low",
+        "the session has no effort claude offers"
+    );
+    assert_eq!(bus.sent(), []);
+    type_and_send(&mut rig, "hello");
+    settle_sent(&mut rig, &bus, 2);
+    assert_eq!(
+        bus.sent()[0],
+        Command::Configure {
+            provider: "claude".into(),
+            model: "opus".into(),
+            effort: "low".into()
+        }
+    );
+}
+
+#[test]
+fn a_failed_configure_does_not_submit_and_keeps_the_draft_and_the_pick() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    pick_effort(&mut rig, "medium");
+    bus.refuse("that effort is not allowed");
+    type_and_send(&mut rig, "keep me");
+    settle_sent(&mut rig, &bus, 1);
+    rig.settle("the error shows", |desk| {
+        desk.feed().is_some_and(|f| f.composer.error().is_some())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let sent = bus.sent();
+    assert_eq!(sent.len(), 1, "no submit followed: {sent:?}");
+    assert!(matches!(sent[0], Command::Configure { .. }));
+    let feed = rig.desk().feed().expect("feed");
+    assert_eq!(feed.composer.field.text(), "keep me");
+    assert_eq!(feed.composer.staged.effort, "medium", "the pick stays");
+    assert!(
+        feed.composer
+            .error()
+            .is_some_and(|e| e.contains("that effort is not allowed")),
+        "{:?}",
+        feed.composer.error()
+    );
+    // the retry configures again, then sends
+    rig.enter(false);
+    settle_sent(&mut rig, &bus, 3);
+    assert!(matches!(bus.sent()[2], Command::Submit { .. }));
+}

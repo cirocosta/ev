@@ -571,6 +571,34 @@ impl ev_live::Source for Fixture {
     ) -> ev_live::BoxFuture<'static, ()> {
         Box::pin(async move { cancel.cancelled().await })
     }
+
+    fn models(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::Models, ev_live::RequestError>> {
+        Box::pin(async { Ok(models()) })
+    }
+}
+
+/// What the fixture's server offers the pickers.
+pub fn models() -> ev_live::Models {
+    let list = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    ev_live::Models {
+        models: list(&["gpt-a", "gpt-b"]),
+        efforts: list(&["minimal", "low", "medium", "high"]),
+        providers: vec![
+            ev_live::Provider {
+                name: "codex".into(),
+                models: list(&["gpt-a", "gpt-b"]),
+                efforts: None,
+            },
+            ev_live::Provider {
+                name: "claude".into(),
+                models: list(&["opus"]),
+                efforts: Some(list(&["low", "medium", "high"])),
+            },
+        ],
+    }
 }
 
 /// The handles of a fixture's recorded commands and refusals.

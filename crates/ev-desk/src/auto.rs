@@ -412,6 +412,10 @@ enum Pose {
     Links,
     /// As it opens, once the inputs that wait have lines.
     Waiting,
+    /// The model picker open, once the server's lists came.
+    ModelMenu,
+    /// The effort picker open, with a model and an effort staged.
+    EffortMenu,
 }
 
 struct Shot {
@@ -430,7 +434,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 51] = [
+const SHOTS: [Shot; 53] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -512,6 +516,8 @@ const SHOTS: [Shot; 51] = [
     ),
     shot("50-pending-inputs-light", WAITING, false, Pose::Waiting),
     shot("51-pending-inputs-dark", WAITING, true, Pose::Waiting),
+    shot("52-model-menu-light", RUNNING, false, Pose::ModelMenu),
+    shot("53-effort-menu-dark", RUNNING, true, Pose::EffortMenu),
 ];
 
 #[derive(Default)]
@@ -632,6 +638,7 @@ impl Auto {
             Some(Pose::Approval) => snap.approval.is_some(),
             Some(Pose::Question) => snap.question.is_some(),
             Some(Pose::Waiting) => !snap.pending.is_empty(),
+            Some(Pose::ModelMenu | Pose::EffortMenu) => feed.composer.models.is_some(),
             // the control frame reached the composer
             Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
             _ => true,
@@ -823,6 +830,16 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting => {}
+            Pose::ModelMenu | Pose::EffortMenu => {
+                if let Some(feed) = desk.feed() {
+                    use crate::chrome::picker::Which;
+                    feed.composer.open = Some(if matches!(pose, Pose::ModelMenu) {
+                        Which::Model
+                    } else {
+                        Which::Effort
+                    });
+                }
+            }
             Pose::Approval | Pose::Question => Self::show(desk, |rows| {
                 // the request that waits, a few rows below the top
                 (0..rows.len())
