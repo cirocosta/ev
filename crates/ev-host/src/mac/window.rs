@@ -218,12 +218,11 @@ impl MacWindow {
         layer.setFramebufferOnly(true);
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setOpaque(true);
-        // two drawables, not the default three: a third one queues a
-        // frame behind the others, which costs a refresh of latency and
-        // makes a late latch (`frame_lead`) miss its refresh. Measured on
-        // an M4 Pro at 120 Hz: with three, frames delivered 4 ms before the
-        // refresh presented 25 ms after it; with two, 16.7 ms.
-        layer.setMaximumDrawableCount(2);
+        // two drawables by default, not the system's three: a third one
+        // queues a frame behind the others, which costs latency. Measured
+        // with wheel events on an M4 Pro at 120 Hz: about 4 ms more than
+        // with two (docs/ev-desk/README.md).
+        layer.setMaximumDrawableCount(usize::from(options.drawable_count.clamp(2, 3)));
         // old contents stay put during a resize instead of stretching.
         layer.setContentsGravity(&NSString::from_str("topLeft"));
         let shared = WindowShared::new(id, layer);
