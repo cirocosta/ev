@@ -87,6 +87,17 @@ fn words(error: &Error) -> Arc<str> {
     }
 }
 
+/// The codes a server answers with before it acted: a refusal with one
+/// of them proves nothing was done. Anything else (`unavailable` is what
+/// an I/O error after the journal record maps to, an unknown code may be
+/// a newer server's) may hide an action that happened.
+fn proves_nothing_happened(code: &str) -> bool {
+    matches!(
+        code,
+        "conflict" | "not_found" | "not_controller" | "invalid" | "forbidden"
+    )
+}
+
 /// The typed reason a close failed.
 pub(crate) fn archive_error(error: &Error) -> ArchiveError {
     let message = words(error);
@@ -105,10 +116,17 @@ pub(crate) fn archive_error(error: &Error) -> ArchiveError {
                 .as_str()
                 .into(),
         ),
-        (Error::Refused { code, .. }, _) => ArchiveError::Refused {
-            code: code.as_str().into(),
-            message,
-        },
+        (Error::Refused { code, .. }, _) if proves_nothing_happened(code) => {
+            ArchiveError::Refused {
+                code: code.as_str().into(),
+                message,
+            }
+        }
+        (Error::Refused { .. }, _) => ArchiveError::Uncertain(
+            format!("{message}; the archive may have completed")
+                .as_str()
+                .into(),
+        ),
         _ => ArchiveError::Failed(RequestError::Failed(message)),
     }
 }
@@ -365,10 +383,15 @@ pub(crate) fn delete_error(error: &Error) -> DeleteError {
                 .as_str()
                 .into(),
         ),
-        Error::Refused { code, .. } => DeleteError::Refused {
+        Error::Refused { code, .. } if proves_nothing_happened(code) => DeleteError::Refused {
             code: code.as_str().into(),
             message,
         },
+        Error::Refused { .. } => DeleteError::Uncertain(
+            format!("{message}; the session may have been deleted")
+                .as_str()
+                .into(),
+        ),
         Error::Invalid(_) => DeleteError::Failed(RequestError::Failed(message)),
     }
 }
@@ -623,10 +646,37 @@ mod tests {
             archive_error(&refused("workspace_dirty", "x")),
             ArchiveError::WorkspaceDirty(_)
         ));
-        assert!(matches!(
-            delete_error(&refused("not_archived", "x")),
-            DeleteError::Refused { .. }
-        ));
+        // the codes a server sends before it acts mean it did nothing
+        for code in [
+            "conflict",
+            "not_found",
+            "not_controller",
+            "invalid",
+            "forbidden",
+        ] {
+            assert!(
+                matches!(
+                    delete_error(&refused(code, "x")),
+                    DeleteError::Refused { .. }
+                ),
+                "{code}"
+            );
+        }
+        // `unavailable` is what an I/O error after the journal record maps
+        // to, and an unknown code proves nothing: both are uncertain
+        for code in ["unavailable", "something_new"] {
+            assert!(
+                matches!(delete_error(&refused(code, "x")), DeleteError::Uncertain(_)),
+                "{code}"
+            );
+            assert!(
+                matches!(
+                    archive_error(&refused(code, "x")),
+                    ArchiveError::Uncertain(_)
+                ),
+                "{code}"
+            );
+        }
         // a claim that fails archived nothing
         assert!(matches!(claim_error(&lost), ArchiveError::Failed(_)));
     }
