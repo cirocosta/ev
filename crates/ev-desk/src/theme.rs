@@ -129,6 +129,12 @@ pub mod role {
     pub const CHART_1: u8 = slots::MODEL;
     /// The activity bar's tool stretches.
     pub const CHART_2: u8 = slots::TOOL;
+    /// Plan mode: its line, its box and its footer. Violet for now;
+    /// whether modes keep a hue of their own is a decision of the color
+    /// pass.
+    pub const MODE_PLAN: u8 = slots::PLANNING;
+    /// A goal's mode, likewise teal for now.
+    pub const MODE_GOAL: u8 = slots::GOAL;
 }
 
 /// The colors of a palette: `(slot, 0xRRGGBBAA)`.

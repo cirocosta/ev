@@ -12,7 +12,7 @@ use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
 use crate::icons::{Icon, Mark};
-use crate::theme::slots;
+use crate::theme::{role, slots};
 
 /// What the line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +67,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
         .align(Align::Start, Align::Center);
     ui.container(Id::new("plan-line"), &row, |ui| {
         let label = ink(if view.lit {
-            slots::PLANNING
+            role::MODE_PLAN
         } else {
             slots::FAINT
         });
@@ -99,14 +99,16 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
         }
         if view.changed {
             let note = "Plan changed; review and present it again";
-            ui.label(Id::new("plan-changed"), note, &ink(slots::WAITING), false);
+            // second ink: the old viewer's muted. Amber means "this waits for
+            // you" and nothing else
+            ui.label(Id::new("plan-changed"), note, &ink(role::TEXT_2), false);
         }
         if let Some(label) = view.implement {
             let style = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(24.0))
                 .padding(Edges::xy(10.0, 0.0))
                 .radius(12.0)
-                .border(1.0, Paint::indexed(slots::PLANNING))
+                .border(1.0, Paint::indexed(role::MODE_PLAN))
                 .align(Align::Center, Align::Center);
             let r = ui.clickable(
                 Id::new("plan-implement"),
@@ -114,7 +116,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
                 label,
                 &style,
                 |ui, _| {
-                    ui.label(Id::new("l"), label, &ink(slots::PLANNING), false);
+                    ui.label(Id::new("l"), label, &ink(role::MODE_PLAN), false);
                 },
             );
             if r.clicked() {
