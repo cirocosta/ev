@@ -257,6 +257,9 @@ pub struct Desk {
     pub(crate) start: Option<crate::start::Start>,
     /// The context menu of a sidebar row, when one is open.
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
+    /// The view menu, while it is open: its rows.
+    pub(crate) view_menu: Option<Vec<crate::chrome::viewmenu::Item>>,
+
     pub(crate) styles: Styles,
     pub(crate) palettes: Palettes,
     pub(crate) dark: bool,
@@ -504,6 +507,7 @@ impl Desk {
             settings: crate::settings::State::new(files),
             start: None,
             row_menu: None,
+            view_menu: None,
             styles,
             palettes: Palettes::default(),
             dark,
@@ -1114,6 +1118,7 @@ impl Desk {
                 TabAction::ActivateView(serial) => self.show_view(serial),
                 TabAction::CloseView(serial) => self.close_view(serial),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
+                TabAction::ViewMenu => self.toggle_view_menu(),
             }
         }
         self.actions = actions;
@@ -1460,6 +1465,12 @@ impl App for Desk {
                     if self.quit_requested {
                         cx.host().quit();
                     }
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.view_menu.is_some()
+                {
+                    self.view_menu = None;
+                    cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
                     && self.row_menu.is_some()

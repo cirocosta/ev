@@ -630,6 +630,15 @@ fn overflowing_strip() -> Rig {
     rig
 }
 
+/// The strip's view menu, open over a conversation.
+fn view_menu_open() -> Rig {
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
+    rig.click_label("Open view");
+    // the menu is placed in the frame after the one that opens it
+    rig.pump();
+    rig
+}
+
 /// One test per state: each is measured the same way and must not
 /// allocate.
 macro_rules! states {
@@ -646,6 +655,7 @@ macro_rules! states {
 }
 
 states! {
+    the_view_menu_open_allocates_nothing => view_menu_open();
     the_slash_menu_on_a_slash_allocates_nothing => slash("/");
     a_slash_query_with_no_match_allocates_nothing => slash("/zzzz");
     the_model_picker_open_allocates_nothing => model_picker();

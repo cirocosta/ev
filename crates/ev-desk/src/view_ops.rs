@@ -15,6 +15,7 @@ use ev_ui::{Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::chrome::details::{self, Context};
 use crate::chrome::files;
+use crate::chrome::viewmenu::{self, Item};
 use crate::views::{Body, FilesView, View};
 
 impl Desk {
@@ -289,5 +290,68 @@ impl Desk {
                 crate::chrome::prompt::show(ui, styles, page);
             });
         });
+    }
+
+    /// Whether a view can be opened now: a conversation is open and no
+    /// page covers it.
+    pub(crate) fn can_open_view(&self) -> bool {
+        !self.covered() && self.tabs.active().is_some()
+    }
+
+    /// The "+" of the strip: opens the menu, or closes it.
+    pub(crate) fn toggle_view_menu(&mut self) {
+        self.again = true;
+        if self.view_menu.take().is_some() {
+            return;
+        }
+        if !self.can_open_view() {
+            return;
+        }
+        let key = |id: &str| self.keys.key_of(id).unwrap_or_default();
+        let enabled = true;
+        self.view_menu = Some(vec![
+            Item {
+                label: "Files",
+                key: key("app.explorer"),
+                enabled,
+            },
+            Item {
+                label: "Details",
+                key: key("app.inspector"),
+                enabled,
+            },
+            Item {
+                label: "Terminal",
+                key: key("app.terminal"),
+                enabled,
+            },
+        ]);
+    }
+
+    /// What the reader did in the view menu this frame.
+    pub(crate) fn view_menu_out(&mut self, ui: &mut Ui, out: viewmenu::Out) {
+        if self.view_menu.is_none() {
+            return;
+        }
+        // the menu is placed by where its button was laid out: the first
+        // frame of a menu that was not there knows nothing of it yet
+        if ui.rect(Id::new("view-menu-float")).is_none() {
+            ui.request_frame();
+        }
+        if out.dismissed {
+            self.view_menu = None;
+            self.again = true;
+            return;
+        }
+        let Some(pick) = out.pick else {
+            return;
+        };
+        self.view_menu = None;
+        self.again = true;
+        match pick {
+            0 => self.open_files_view(),
+            1 => self.open_details_view(),
+            _ => self.open_terminal(),
+        }
     }
 }

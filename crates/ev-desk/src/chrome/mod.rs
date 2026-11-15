@@ -28,6 +28,7 @@ pub mod start;
 pub mod statusbar;
 pub mod titlebar;
 pub mod toolbar;
+pub mod viewmenu;
 
 use ev_live::{SessionSnap, Status};
 

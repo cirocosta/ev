@@ -30,7 +30,7 @@ use crate::chrome::composer::{self, Outcome, View, show};
 use crate::chrome::message;
 use crate::chrome::search as search_bar;
 use crate::chrome::statusbar::{StatusText, status_bar};
-use crate::chrome::titlebar::tab_bar;
+use crate::chrome::titlebar::{MenuButton, tab_bar};
 use crate::chrome::{empty, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{Icon, Mark};
@@ -346,7 +346,12 @@ impl Desk {
                 }
                 return;
             }
-            tab_bar(
+            let enabled = self.can_open_view();
+            let menu = MenuButton {
+                enabled,
+                items: self.view_menu.as_deref().filter(|_| enabled),
+            };
+            let picked = tab_bar(
                 ui,
                 &self.styles,
                 &self.tabs,
@@ -354,7 +359,9 @@ impl Desk {
                 &mut self.marks,
                 &mut self.mark_clips,
                 &mut self.actions,
+                &menu,
             );
+            self.view_menu_out(ui, picked);
             if self.views.file_shown() {
                 self.file_page(ui);
             } else if self.views.term_shown() {
