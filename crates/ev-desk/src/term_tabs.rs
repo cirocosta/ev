@@ -80,6 +80,11 @@ impl TermTab {
         &self.snap.title
     }
 
+    /// What the status line says besides where the shell runs.
+    pub fn note(&self) -> Option<&str> {
+        self.refused.as_ref().or(self.note.as_ref()).map(|n| &**n)
+    }
+
     /// The terminal's id on its server.
     pub fn id(&self) -> &Arc<str> {
         self.handle.id()
@@ -287,12 +292,30 @@ impl TermTabs {
 
     /// Closes the tab `serial`: it leaves the strip now and the shell
     /// ends in the background. A tab that was not shown stays unshown.
-    pub fn close(&mut self, serial: u64) {
+    ///
+    /// # Errors
+    /// The data plane refused the close (its queue is full or its task is
+    /// over): nothing was sent, so the tab stays where it is, says why,
+    /// and closing again retries.
+    pub fn close(&mut self, serial: u64) -> Result<(), ev_live::terminal::InputRefused> {
         let Some(at) = self.list.iter().position(|tab| tab.serial == serial) else {
-            return;
+            return Ok(());
         };
+        // the close is queued before the tab leaves: a refused close must
+        // not leave a shell running with no tab and no retry
+        if let Err(why) = self.list[at].handle.close() {
+            self.list[at].refused =
+                Some(format!("could not close the terminal: {why}; try again").into());
+            return Err(why);
+        }
+        self.retire(at);
+        Ok(())
+    }
+
+    /// Moves the tab at `at` to the closes in flight.
+    fn retire(&mut self, at: usize) {
         let tab = self.list.remove(at);
-        let _ = tab.handle.close();
+        let serial = tab.serial;
         if self.shown == Some(serial) {
             self.shown = None;
         }
@@ -350,7 +373,7 @@ impl TermTabs {
             .map(|tab| tab.serial)
             .collect();
         for serial in ended {
-            self.close(serial);
+            let _ = self.close(serial);
             changed.ids = true;
         }
         let mut at = 0;

@@ -94,7 +94,8 @@ impl Desk {
     /// Closes the terminal tab `serial`: it goes at once and the shell
     /// ends in the background.
     pub fn close_terminal(&mut self, serial: u64) {
-        self.terms.close(serial);
+        // a refused close leaves the tab, with the reason on its line
+        let _ = self.terms.close(serial);
         self.terminals_changed();
         self.sync_watches();
         self.again = true;
