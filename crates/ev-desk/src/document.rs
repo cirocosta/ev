@@ -1,0 +1,712 @@
+//! The document host: one `ev-edit` editor and what it needs from outside,
+//! behind an [`Adapter`] that supplies the document.
+//!
+//! A file tab hosts the editor of a workspace file; the composer's draft
+//! (issue 855) will host the same editor with another adapter. The host
+//! never assumes a file: it knows a name (for the language and the title),
+//! a load, a save and, for a session's file, a claim of control.
+//!
+//! ```mermaid
+//! sequenceDiagram
+//!     participant UI as UI thread (Host)
+//!     participant A as Adapter
+//!     participant W as worker (data plane)
+//!     UI->>A: load(Port{ticket})
+//!     A->>W: request
+//!     W-->>UI: Poster(ticket, Answer) via the inbox
+//!     UI->>UI: Host::answer(ticket, ..): stale tickets are dropped
+//! ```
+//!
+//! # Rules
+//!
+//! - The host does no I/O: the adapter starts a request and returns, and
+//!   the answer comes back as `Poster(ticket, Answer)`, which the
+//!   application queues for the UI thread and hands to [`Host::answer`].
+//! - An answer is tied to the state that asked: a load answer to the load
+//!   ticket, a save or claim answer to the ticket of its request. A
+//!   superseded answer (an older load, a reply after the host was
+//!   replaced) is dropped and [`Host::answer`] says so.
+//! - A failed load or save never clears the buffer. A refused save keeps
+//!   the text and the editor's notice says why; a version conflict also
+//!   keeps the server's file, which "Reload from disk" then shows without
+//!   asking again.
+//! - Highlighting, decoding and the rope stay in `ev-edit`'s own threads.
+
+use std::sync::Arc;
+
+use ev_edit::editor::{EditEnv, Editor, EditorEvent};
+use ev_edit::session::{Operation, SaveRequest};
+use ev_ui::{Id, Ui};
+
+/// A document as the adapter read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    /// The text.
+    pub text: String,
+    /// The token a later save names, so that a change in between is
+    /// refused.
+    pub version: Option<String>,
+    /// The text of the document at its baseline (Git `HEAD`), for the
+    /// change marks.
+    pub head: Option<String>,
+}
+
+/// Why a document is not shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadFailure {
+    /// The adapter will not give it as text (binary, too large): not an
+    /// error to retry. The words are the reader's.
+    Unsupported(String),
+    /// The request failed; a retry may work.
+    Failed(String),
+}
+
+/// Why a save did not happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveFailure {
+    /// The document changed under the saved version. Nothing was written.
+    /// `now` is what the document holds now, when it could be read.
+    Conflict { now: Option<Loaded> },
+    /// Another client controls the session.
+    Control,
+    /// The save may have happened; it was not sent again.
+    Uncertain(String),
+    /// Refused, or not sent, with the server's code if it gave one.
+    Refused {
+        code: Option<String>,
+        message: String,
+    },
+}
+
+/// What an adapter answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// A load ended.
+    Loaded(Result<Loaded, LoadFailure>),
+    /// A save ended: the new version or why not.
+    Saved(Result<Option<String>, SaveFailure>),
+    /// Control was claimed, or why not.
+    Claimed(Result<(), String>),
+}
+
+/// Where an adapter's answers go: given the request's ticket and the
+/// answer, from any thread. The application's closure queues it for the
+/// UI thread together with the identity of the host.
+pub type Poster = Arc<dyn Fn(u64, Answer) + Send + Sync>;
+
+/// The way back for one request.
+pub struct Port {
+    ticket: u64,
+    post: Poster,
+}
+
+impl Port {
+    /// Answers the request, once.
+    pub fn send(self, answer: Answer) {
+        (self.post)(self.ticket, answer);
+    }
+}
+
+/// What supplies and takes the document.
+pub trait Adapter {
+    /// The document's name: a path for a file (it picks the language and
+    /// titles the tab).
+    fn name(&self) -> &str;
+
+    /// Starts reading the document and returns; the answer is
+    /// `port.send(Answer::Loaded(..))`.
+    fn load(&mut self, port: Port);
+
+    /// Starts saving `text` if the document still has `version`, and
+    /// returns; the answer is `port.send(Answer::Saved(..))`.
+    fn save(&mut self, port: Port, text: String, version: Option<String>);
+
+    /// Starts claiming control of what the document belongs to. A
+    /// document that has no control keeps this default, which refuses.
+    fn claim(&mut self, port: Port) {
+        port.send(Answer::Claimed(Err("there is no control to claim".into())));
+    }
+}
+
+/// Where the document is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The first read is out.
+    Loading,
+    /// The adapter does not give the document as text.
+    Unsupported(String),
+    /// The first read failed.
+    Failed(String),
+    /// The editor holds the document.
+    Ready,
+}
+
+/// What the application does after the host handled something.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing.
+    Stay,
+    /// The reader or the editor closed the document: drop the host.
+    Close,
+}
+
+/// Whether an answer counted.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// It matched the state that asked and was applied.
+    Applied(Step),
+    /// It was for an older request and was dropped.
+    Stale,
+}
+
+/// One document in one editor.
+pub struct Host<A: Adapter> {
+    adapter: A,
+    editor: Editor,
+    post: Poster,
+    phase: Phase,
+    /// Names the load in flight (0: none), and the newest ever asked.
+    load: u64,
+    tickets: u64,
+    /// The save and the claim in flight, by ticket.
+    saving: Option<(u64, SaveRequest)>,
+    claiming: Option<u64>,
+    /// The server's file after a conflict, for "Reload from disk".
+    conflict: Option<Loaded>,
+    line: usize,
+}
+
+impl<A: Adapter> Host<A> {
+    /// A host that has not loaded anything; call [`Host::start`].
+    pub fn new(adapter: A, id: Id, env: EditEnv, post: Poster) -> Self {
+        Self {
+            adapter,
+            editor: Editor::new(id, env),
+            post,
+            phase: Phase::Loading,
+            load: 0,
+            tickets: 0,
+            saving: None,
+            claiming: None,
+            conflict: None,
+            line: 1,
+        }
+    }
+
+    /// The adapter.
+    pub fn adapter(&self) -> &A {
+        &self.adapter
+    }
+
+    /// The adapter, to change.
+    pub fn adapter_mut(&mut self) -> &mut A {
+        &mut self.adapter
+    }
+
+    /// The editor.
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    /// The editor, to change.
+    pub fn editor_mut(&mut self) -> &mut Editor {
+        &mut self.editor
+    }
+
+    /// Where the document is.
+    pub fn phase(&self) -> &Phase {
+        &self.phase
+    }
+
+    /// Whether the document has unsaved edits.
+    pub fn dirty(&self) -> bool {
+        self.phase == Phase::Ready && self.editor.dirty()
+    }
+
+    /// Whether a save is in flight.
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// The line the document opens on (from 1).
+    pub fn set_line(&mut self, line: usize) {
+        self.line = line.max(1);
+    }
+
+    fn port(&mut self) -> Port {
+        self.tickets += 1;
+        Port {
+            ticket: self.tickets,
+            post: Arc::clone(&self.post),
+        }
+    }
+
+    /// Reads the document: the first time, a retry after a failure, or a
+    /// reload. The load in flight, if any, is superseded.
+    pub fn start(&mut self) {
+        let port = self.port();
+        self.load = port.ticket;
+        self.conflict = None;
+        if self.phase == Phase::Ready {
+            self.editor.files.begin_load();
+        } else {
+            self.phase = Phase::Loading;
+        }
+        self.adapter.load(port);
+    }
+
+    /// Applies an answer to the request `ticket`.
+    pub fn answer(&mut self, ticket: u64, answer: Answer) -> Answered {
+        match answer {
+            Answer::Loaded(result) => {
+                if ticket != self.load {
+                    return Answered::Stale;
+                }
+                self.load = 0;
+                self.loaded(result);
+                Answered::Applied(Step::Stay)
+            }
+            Answer::Saved(result) => {
+                let Some((asked, request)) = self.saving.take_if(|(asked, _)| *asked == ticket)
+                else {
+                    return Answered::Stale;
+                };
+                debug_assert_eq!(asked, ticket);
+                Answered::Applied(self.saved(&request, result))
+            }
+            Answer::Claimed(result) => {
+                if self.claiming != Some(ticket) {
+                    return Answered::Stale;
+                }
+                self.claiming = None;
+                match result {
+                    Ok(()) => self.editor.claimed(),
+                    Err(error) => {
+                        self.editor.files.operation = Operation::Idle;
+                        self.editor.files.notice = error;
+                    }
+                }
+                Answered::Applied(Step::Stay)
+            }
+        }
+    }
+
+    fn loaded(&mut self, result: Result<Loaded, LoadFailure>) {
+        match result {
+            Ok(file) => {
+                self.apply(&file);
+                self.phase = Phase::Ready;
+            }
+            Err(failure) if self.phase == Phase::Ready => {
+                // the buffer stays; the notice says why the reload failed
+                let name = self.adapter.name().to_owned();
+                let words = match failure {
+                    LoadFailure::Unsupported(words) | LoadFailure::Failed(words) => words,
+                };
+                self.editor.files.load_failed(&name, &words);
+            }
+            Err(LoadFailure::Unsupported(words)) => self.phase = Phase::Unsupported(words),
+            Err(LoadFailure::Failed(words)) => self.phase = Phase::Failed(words),
+        }
+    }
+
+    fn apply(&mut self, file: &Loaded) {
+        self.editor.open(
+            self.adapter.name(),
+            &file.text,
+            file.version.clone(),
+            self.line,
+        );
+        self.editor.set_git_head(file.head.as_deref());
+        self.line = 1;
+    }
+
+    fn saved(
+        &mut self,
+        request: &SaveRequest,
+        result: Result<Option<String>, SaveFailure>,
+    ) -> Step {
+        match result {
+            Ok(version) => {
+                if self.editor.save_succeeded(request, version) {
+                    return Step::Close;
+                }
+            }
+            Err(failure) => {
+                let (code, message) = match failure {
+                    SaveFailure::Conflict { now } => {
+                        self.conflict = now;
+                        (
+                            Some("conflict".to_owned()),
+                            "the file changed on the server".to_owned(),
+                        )
+                    }
+                    SaveFailure::Control => (
+                        Some("not_controller".to_owned()),
+                        "another client controls this session".to_owned(),
+                    ),
+                    SaveFailure::Uncertain(message) => {
+                        (Some("saved_uncertain".to_owned()), message)
+                    }
+                    SaveFailure::Refused { code, message } => (code, message),
+                };
+                self.editor.save_failed(request, code.as_deref(), &message);
+            }
+        }
+        Step::Stay
+    }
+
+    /// Carries out what the editor asked since the last call: a save, a
+    /// reload, a claim, a close. Call it after the editor handled input.
+    pub fn pump(&mut self) -> Step {
+        let mut step = Step::Stay;
+        for event in self.editor.take_events() {
+            match event {
+                EditorEvent::Changed => {}
+                EditorEvent::Save(request) => self.send(request),
+                EditorEvent::Close => step = Step::Close,
+                EditorEvent::Reload => match self.conflict.take() {
+                    // the server's file is already in hand
+                    Some(file) => {
+                        self.load = 0;
+                        self.apply(&file);
+                    }
+                    None => self.start(),
+                },
+                EditorEvent::TakeControl => {
+                    let port = self.port();
+                    self.claiming = Some(port.ticket);
+                    self.editor.files.operation = Operation::Claim;
+                    self.adapter.claim(port);
+                }
+            }
+        }
+        step
+    }
+
+    fn send(&mut self, request: SaveRequest) {
+        // the editor starts one save at a time; a second `:w` while one is
+        // out never reaches here, and this keeps it so.
+        if self.saving.is_some() {
+            return;
+        }
+        let port = self.port();
+        self.saving = Some((port.ticket, request.clone()));
+        self.adapter.save(port, request.text, request.version);
+    }
+
+    /// Declares the editor in the frame and carries out what it asks.
+    pub fn show(&mut self, ui: &mut Ui) -> Step {
+        self.editor.show(ui);
+        self.pump()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::atlas::Atlas;
+    use ev_draw::text::{FixedShaper, Shaper};
+    use ev_edit::doc::Cx;
+    use ev_edit::session::Control;
+    use ev_host::{Key, KeyEvent, KeyState, TextEvent};
+    use std::sync::Mutex;
+
+    /// What a test adapter was asked, and what it keeps to answer later.
+    #[derive(Default)]
+    struct Log {
+        loads: Vec<Port>,
+        saves: Vec<(Port, String, Option<String>)>,
+        claims: Vec<Port>,
+    }
+
+    struct Test(Arc<Mutex<Log>>);
+
+    impl Adapter for Test {
+        fn name(&self) -> &'static str {
+            "notes.txt"
+        }
+        fn load(&mut self, port: Port) {
+            self.0.lock().unwrap().loads.push(port);
+        }
+        fn save(&mut self, port: Port, text: String, version: Option<String>) {
+            self.0.lock().unwrap().saves.push((port, text, version));
+        }
+        fn claim(&mut self, port: Port) {
+            self.0.lock().unwrap().claims.push(port);
+        }
+    }
+
+    type Posted = Arc<Mutex<Vec<(u64, Answer)>>>;
+
+    fn host() -> (Host<Test>, Arc<Mutex<Log>>, Posted) {
+        let heap = Arc::new(HeapBlocks::new());
+        let env = EditEnv {
+            shaper: Arc::new(FixedShaper) as Arc<dyn Shaper>,
+            atlas: Atlas::default(),
+            arena: Arena::new(heap, 1 << 16),
+            waker: None,
+        };
+        let log = Arc::new(Mutex::new(Log::default()));
+        let posted: Posted = Arc::default();
+        let sink = Arc::clone(&posted);
+        let post: Poster =
+            Arc::new(move |ticket, answer| sink.lock().unwrap().push((ticket, answer)));
+        let mut host = Host::new(Test(Arc::clone(&log)), Id::new("doc"), env, post);
+        host.start();
+        (host, log, posted)
+    }
+
+    fn text(host: &Host<Test>) -> String {
+        host.editor().text()
+    }
+
+    fn file(text: &str, version: &str) -> Loaded {
+        Loaded {
+            text: text.into(),
+            version: Some(version.into()),
+            head: None,
+        }
+    }
+
+    /// Answers the newest load.
+    fn loaded(log: &Arc<Mutex<Log>>, answer: Result<Loaded, LoadFailure>) {
+        let port = log.lock().unwrap().loads.pop().expect("a load was asked");
+        port.send(Answer::Loaded(answer));
+    }
+
+    /// Types `typed` at the start of the document, in insert mode.
+    fn type_text(host: &mut Host<Test>, typed: &str) {
+        let cx = Cx::default();
+        let key = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
+        host.editor_mut().document_mut().key(&key, &cx);
+        host.editor_mut()
+            .document_mut()
+            .text_event(&TextEvent::Commit(typed.into()), &cx);
+    }
+
+    fn deliver(host: &mut Host<Test>, posted: &Posted) -> Vec<Answered> {
+        let all: Vec<_> = posted.lock().unwrap().drain(..).collect();
+        all.into_iter()
+            .map(|(ticket, answer)| host.answer(ticket, answer))
+            .collect()
+    }
+
+    fn ready(text: &str) -> (Host<Test>, Arc<Mutex<Log>>, Posted) {
+        let (mut host, log, posted) = host();
+        loaded(&log, Ok(file(text, "v1")));
+        assert_eq!(deliver(&mut host, &posted), [Answered::Applied(Step::Stay)]);
+        (host, log, posted)
+    }
+
+    #[test]
+    fn a_load_shows_the_document_and_a_failed_one_says_why() {
+        let (mut host, log, posted) = host();
+        assert_eq!(host.phase(), &Phase::Loading);
+        loaded(&log, Err(LoadFailure::Failed("no route".into())));
+        deliver(&mut host, &posted);
+        assert_eq!(host.phase(), &Phase::Failed("no route".into()));
+        host.start();
+        loaded(&log, Ok(file("hello\n", "v1")));
+        deliver(&mut host, &posted);
+        assert_eq!(host.phase(), &Phase::Ready);
+        assert_eq!(text(&host), "hello\n");
+        assert!(!host.dirty());
+        assert_eq!(host.editor().files.version.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn a_text_the_adapter_will_not_give_is_not_a_failure_to_retry() {
+        let (mut host, log, posted) = host();
+        loaded(&log, Err(LoadFailure::Unsupported("binary".into())));
+        deliver(&mut host, &posted);
+        assert_eq!(host.phase(), &Phase::Unsupported("binary".into()));
+    }
+
+    #[test]
+    fn a_superseded_load_answer_is_dropped() {
+        let (mut host, log, posted) = host();
+        host.start();
+        let (old, new) = {
+            let mut log = log.lock().unwrap();
+            let new = log.loads.pop().unwrap();
+            (log.loads.pop().unwrap(), new)
+        };
+        old.send(Answer::Loaded(Ok(file("old", "v0"))));
+        assert_eq!(deliver(&mut host, &posted), [Answered::Stale]);
+        assert_eq!(
+            host.phase(),
+            &Phase::Loading,
+            "the old answer changed nothing"
+        );
+        new.send(Answer::Loaded(Ok(file("new", "v2"))));
+        assert_eq!(deliver(&mut host, &posted), [Answered::Applied(Step::Stay)]);
+        assert_eq!(text(&host), "new");
+    }
+
+    #[test]
+    fn typing_makes_it_dirty_and_a_save_sends_the_text_with_the_version() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        assert!(host.dirty());
+        host.editor_mut().apply(Control::SaveAndClose);
+        assert_eq!(host.pump(), Step::Stay);
+        assert!(host.saving());
+        {
+            let log = log.lock().unwrap();
+            assert_eq!(log.saves.len(), 1);
+            assert_eq!(log.saves[0].1, "Xabc\n");
+            assert_eq!(log.saves[0].2.as_deref(), Some("v1"));
+        }
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Ok(Some("v2".into()))));
+        assert_eq!(
+            deliver(&mut host, &posted),
+            [Answered::Applied(Step::Close)]
+        );
+        assert!(!host.dirty());
+        assert_eq!(host.editor().files.version.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn a_second_save_while_one_is_out_sends_nothing() {
+        let (mut host, log, _posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        assert_eq!(log.lock().unwrap().saves.len(), 1);
+    }
+
+    #[test]
+    fn typing_while_a_save_is_out_stays_dirty_and_the_next_save_has_the_new_base() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        // typed after the save was sent
+        let cx = Cx::default();
+        host.editor_mut()
+            .document_mut()
+            .text_event(&TextEvent::Commit("Y".into()), &cx);
+        let (port, sent, _) = log.lock().unwrap().saves.pop().unwrap();
+        assert_eq!(sent, "Xabc\n", "the save carries the text of its moment");
+        port.send(Answer::Saved(Ok(Some("v2".into()))));
+        // not a save-and-close with nothing newer: the document stays open
+        assert_eq!(deliver(&mut host, &posted), [Answered::Applied(Step::Stay)]);
+        assert!(host.dirty(), "the saved text is not the buffer's");
+        assert_eq!(text(&host), "XYabc\n", "nothing typed was lost");
+        assert_eq!(host.editor().files.version.as_deref(), Some("v2"));
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let log = log.lock().unwrap();
+        assert_eq!(log.saves.len(), 1);
+        assert_eq!(log.saves[0].1, "XYabc\n");
+        assert_eq!(log.saves[0].2.as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn a_refused_save_keeps_the_text_and_says_why() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Err(SaveFailure::Refused {
+            code: Some("invalid".into()),
+            message: "file content must be UTF-8 text".into(),
+        })));
+        deliver(&mut host, &posted);
+        assert_eq!(text(&host), "Xabc\n");
+        assert!(host.dirty());
+        assert!(!host.saving());
+        let notice = &host.editor().files.notice;
+        assert!(notice.contains("must be UTF-8 text"), "{notice}");
+        assert!(host.editor().files.recovery_buttons().len() >= 2);
+    }
+
+    #[test]
+    fn a_conflict_keeps_the_draft_and_reload_shows_the_servers_file() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        port.send(Answer::Saved(Err(SaveFailure::Conflict {
+            now: Some(file("agent\n", "v9")),
+        })));
+        deliver(&mut host, &posted);
+        assert_eq!(text(&host), "Xabc\n", "the draft is never lost");
+        assert!(host.dirty());
+        // "Reload from disk" asks before it discards the draft
+        host.editor_mut().apply(Control::ReloadFromDisk);
+        assert_eq!(text(&host), "Xabc\n");
+        host.editor_mut().apply(Control::KeepEditing);
+        assert_eq!(text(&host), "Xabc\n");
+        host.editor_mut().apply(Control::ReloadFromDisk);
+        host.editor_mut().apply(Control::Discard);
+        host.pump();
+        assert_eq!(text(&host), "agent\n");
+        assert_eq!(host.editor().files.version.as_deref(), Some("v9"));
+        assert!(log.lock().unwrap().loads.is_empty(), "no second read");
+    }
+
+    #[test]
+    fn a_save_answer_for_a_replaced_document_is_dropped() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::SaveAndClose);
+        host.pump();
+        let (port, ..) = log.lock().unwrap().saves.pop().unwrap();
+        // a reload supersedes the file and the save's generation
+        host.start();
+        loaded(&log, Ok(file("other\n", "v5")));
+        deliver(&mut host, &posted);
+        port.send(Answer::Saved(Ok(Some("v6".into()))));
+        let answered = deliver(&mut host, &posted);
+        assert_eq!(answered, [Answered::Applied(Step::Stay)]);
+        assert_eq!(text(&host), "other\n");
+        assert_eq!(host.editor().files.version.as_deref(), Some("v5"));
+    }
+
+    #[test]
+    fn a_failed_reload_leaves_the_buffer() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.start();
+        loaded(&log, Err(LoadFailure::Failed("offline".into())));
+        deliver(&mut host, &posted);
+        assert_eq!(host.phase(), &Phase::Ready);
+        assert_eq!(text(&host), "Xabc\n");
+        assert!(host.editor().files.notice.contains("offline"));
+    }
+
+    #[test]
+    fn taking_control_claims_through_the_adapter() {
+        let (mut host, log, posted) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().apply(Control::TakeControl);
+        host.pump();
+        let port = log.lock().unwrap().claims.pop().expect("a claim");
+        port.send(Answer::Claimed(Ok(())));
+        deliver(&mut host, &posted);
+        assert_eq!(host.editor().files.operation, Operation::Idle);
+        assert_eq!(text(&host), "Xabc\n");
+    }
+
+    #[test]
+    fn closing_a_clean_document_proceeds_and_a_dirty_one_asks() {
+        let (mut host, ..) = ready("abc\n");
+        host.editor_mut().request_close();
+        assert_eq!(host.pump(), Step::Close);
+        let (mut host, ..) = ready("abc\n");
+        type_text(&mut host, "X");
+        host.editor_mut().request_close();
+        assert_eq!(host.pump(), Step::Stay);
+        assert!(host.editor().dialog().is_some());
+        host.editor_mut().apply(Control::Discard);
+        assert_eq!(host.pump(), Step::Close);
+    }
+}

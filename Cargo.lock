@@ -1235,6 +1235,7 @@ dependencies = [
  "ev-client",
  "ev-desk",
  "ev-draw",
+ "ev-edit",
  "ev-fonts",
  "ev-gauge",
  "ev-host",

@@ -26,6 +26,8 @@ probe = ["ev-live/probe", "ev-ui/probe"]
 chrono.workspace = true
 ev-client.workspace = true
 ev-draw.workspace = true
+# the editor of the file tabs; the composer's draft editor will reuse it.
+ev-edit = { path = "../ev-edit" }
 # IBM Plex, the old viewer's faces, registered with the text backend.
 ev-fonts = { path = "../ev-fonts" }
 # the counting allocator reports allocations per frame in `showcase --auto`
