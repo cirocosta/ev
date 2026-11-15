@@ -307,6 +307,30 @@ impl Icons {
         self.paint(cx, &marks[run..]);
     }
 
+    /// Draws `icon`, `size` points square, centered in `area`, in the
+    /// palette slot `ink`, in the frame slot `at`: for an icon over a
+    /// list's row, which has no node of its own.
+    pub fn paint_in(
+        &mut self,
+        cx: &mut PaintCx,
+        icon: Icon,
+        size: f32,
+        area: Rect,
+        ink: u8,
+        at: ev_draw::frame::SlotId,
+    ) {
+        let scale = cx.scale().0;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = (size * scale).round().max(1.0) as u32;
+        let glyph = self.slot(icon, px);
+        #[allow(clippy::cast_precision_loss)] // a few dozen pixels
+        let side = px as f32 / scale;
+        let x = ((area.x + (area.w - side) / 2.0) * scale).round() / scale;
+        let y = ((area.y + (area.h - side) / 2.0) * scale).round() / scale;
+        let instance = Instance::glyph(Rect::new(x, y, side, side), glyph, Paint::indexed(ink));
+        cx.frame().mid(instance, at);
+    }
+
     /// Draws the marks, each centered in its node, on whole device pixels.
     pub fn paint(&mut self, cx: &mut PaintCx, marks: &[Mark]) {
         if marks.is_empty() {

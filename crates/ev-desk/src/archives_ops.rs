@@ -23,8 +23,9 @@ use std::fmt::Write as _;
 use crate::app::Desk;
 use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Stage};
 use crate::chrome::archives::{self, Out};
+use crate::icons::Icon;
 use crate::sidebar::row_id;
-use crate::theme::slots;
+use crate::theme::{icon, slots};
 use crate::wiring::Mail;
 
 /// What the data plane answered a request of the page.
@@ -253,9 +254,12 @@ impl Desk {
                 Instance::quad(outer, Paint::indexed(ev_ui::slot::TEXT)).radius(3.0),
                 at,
             );
-            let inner = Rect::new(outer.x + 4.0, outer.y + 4.0, BOX - 8.0, BOX - 8.0);
-            cx.frame().mid(
-                Instance::quad(inner, Paint::indexed(ev_ui::slot::BACKGROUND)).radius(1.5),
+            self.icons.paint_in(
+                cx,
+                Icon::Check,
+                icon::SMALL,
+                outer,
+                ev_ui::slot::BACKGROUND,
                 at,
             );
         }
