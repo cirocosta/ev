@@ -665,6 +665,7 @@ fn build_tool(
             skipped,
         );
         contrib.failed = tools::failed(state);
+        contrib.run = result.and_then(tools::run_span);
         contrib.live = matches!(state, ToolState::Running | ToolState::Background);
         contrib.added = added;
         contrib.removed = removed;

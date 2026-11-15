@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use ev_protocol::{Facts, ToolCall, ToolCallItem, ToolResult};
+use ev_protocol::{Facts, Time, ToolCall, ToolCallItem, ToolResult};
 
 use super::hints::atom;
 use super::model::ToolState;
@@ -385,18 +385,26 @@ fn first_line(text: &str, fallback: &str) -> String {
     line.chars().take(200).collect()
 }
 
-/// How long a finished call ran: the server's measure, else the time
-/// between the call and its result.
+/// When a call ran, as the server measured it: the result's own run, not
+/// a skipped call's, never a negative one. Nothing else counts: the time
+/// between a call and its result includes approval and queueing, which the
+/// old viewer does not show as the call's duration either.
+pub fn run_span(result: &ToolResult) -> Option<(Time, Time)> {
+    if result.skipped {
+        return None;
+    }
+    let run = result.run?;
+    if run.duration_ms < 0 {
+        return None;
+    }
+    let delta = chrono::Duration::try_milliseconds(run.duration_ms)?;
+    Some((run.start, run.start.checked_add_signed(delta)?))
+}
+
+/// How long a finished call ran, when the server measured it.
 pub fn duration_ms(tool: &ToolCallItem) -> Option<u64> {
-    tool.result.as_ref().map(|r| {
-        r.run
-            .map_or_else(
-                || (r.time - tool.time).num_milliseconds(),
-                |run| run.duration_ms,
-            )
-            .max(0)
-            .cast_unsigned()
-    })
+    let (start, end) = run_span(tool.result.as_ref()?)?;
+    Some((end - start).num_milliseconds().cast_unsigned())
 }
 
 /// Whether a call failed, for a group's count: a nonzero exit counts.

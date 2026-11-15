@@ -3,12 +3,12 @@ f7f1ab15bd3f  using subagents, tell me, how many files do we have here? use 3 lu
 
 v [turn] Turn 1  done  16:45:24  "using subagents, tell me, how many files do we have here? use 3 luna subagents"
     [user p] using subagents, tell me, how many files do we have here? use 3 luna subagents
-  > [tool] Ran pwd; command -v luna || true; ls -a  0.0s  22 lines  [Completed]
+  > [tool] Ran pwd; command -v luna || true; ls -a  22 lines  [Completed]
       [cmd 1+1 preview] pwd; command -v luna || true; ls -a
       [term 1+12 preview 88 bytes hidden] /Users/user/workspace/user/gx ...
       [term 13+10 more] doc.go ...
     [ans p] I don’t have a subagent tool or a `luna` executable available here, so I can’t launch three Luna subagents. I can count the files directly, including hidden files, and report the total both with and without `.git`.
-  > [tool] Ran python3 · embedded script  0.7s  2 lines  [Completed]
+  > [tool] Ran python3 · embedded script  2 lines  [Completed]
       [cmd 1+11 preview] python3 - <<'PY' ...
       [term 1+2 preview] Files excluding .git: 23200 ...
     [ans p] There are **23,200 files** in this directory recursively, excluding `.git`, or **23,450 including ****`.git`**. These counts include hidden files and generated files.

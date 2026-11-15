@@ -1,6 +1,6 @@
 v [turn] Turn 1  done  10:00:00  "first"
     [user p] first
-  > [tool] Ran make test  26s  4 lines  [Completed]
+  > [tool] Ran make test  4 lines  [Completed]
       [cmd 1+1 preview] make test
       [term 1+4 preview]  ...
     [approval] shell: runs make test  approved  call c1 (row)  subject make test
@@ -8,7 +8,7 @@ v [turn] Turn 1  done  10:00:00  "first"
     [end] done  Worked for 32s  100 in / 10 out
 v [turn] Turn 2  done  10:06:32  "second"
     [user p] second
-  > [tool] Read ./a.go  1.0s  1 lines
+  > [tool] Read ./a.go  1 lines
       [out 1+1 preview] package a
     [ans p] Done.
     [end] done  Worked for 8.0s  200 in / 20 out

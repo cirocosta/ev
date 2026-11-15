@@ -615,7 +615,8 @@ fn groups_form_grow_and_end() {
     feed.result("c2", "ok");
     let done = feed.snap();
     let head = group(&done, 2);
-    assert!(!head.running && head.preview.is_none() && head.elapsed_ms.is_some());
+    // the results carry no run: the server measured nothing, so no total
+    assert!(!head.running && head.preview.is_none() && head.elapsed_ms.is_none());
     assert_eq!(rows(&done)[2].fold, Fold::Open, "the turn has not moved on");
 
     // a third call touches the head and its own rows only.
@@ -848,6 +849,49 @@ fn group_labels_name_memory_actions_and_mixed_calls() {
     let head = group(&snap, 2);
     assert_eq!(head.label.as_ref(), "3 tool calls");
     assert_eq!(head.tally.as_ref(), "2 memory actions · 1 file read");
+}
+
+/// A finished command, with the server's measure of its run unless `run`
+/// is none.
+fn timed(feed: &mut Feed, id: &str, run: Option<(&str, i64)>) {
+    feed.call(id, "shell", json!({"command": id}));
+    let mut result = json!({"role": "tool", "tool_call_id": id, "text": "ok",
+        "facts": {"shell": {"id": "", "exit_code": 0}}});
+    if let Some((start, ms)) = run {
+        result["run"] = json!({"start": start, "duration_ms": ms});
+    }
+    feed.push("message", result);
+}
+
+#[test]
+fn a_call_shows_a_duration_only_when_the_server_measured_its_run() {
+    let mut feed = Feed::new();
+    timed(&mut feed, "a", Some(("2026-11-01T12:00:10Z", 2000)));
+    timed(&mut feed, "b", None);
+    let snap = feed.snap();
+    let lines: Vec<Option<u64>> = rows(&snap)
+        .iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Tool(t) => Some(t.duration_ms),
+            _ => None,
+        })
+        .collect();
+    // the call without a run has timestamps (a call and its result) but
+    // no duration: the old viewer shows none either
+    assert_eq!(lines, [Some(2000), None]);
+}
+
+#[test]
+fn a_group_has_a_total_only_when_every_call_has_a_measured_run() {
+    let mut feed = Feed::new();
+    timed(&mut feed, "a", Some(("2026-11-01T12:00:10Z", 2000)));
+    timed(&mut feed, "b", Some(("2026-11-01T12:00:11Z", 4000)));
+    let all = feed.snap();
+    // from the first start to the last end, the runs overlapping
+    assert_eq!(group(&all, 2).elapsed_ms, Some(5000));
+    timed(&mut feed, "c", None);
+    let one_short = feed.snap();
+    assert_eq!(group(&one_short, 2).elapsed_ms, None);
 }
 
 #[test]

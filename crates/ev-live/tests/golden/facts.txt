@@ -1,17 +1,17 @@
 v [turn] Turn 1  done  21:41:58  "Create hello.txt with two lines (hello, world). Then edit the second line to say 'there'. Then read it back, grep for 'hello' in the directory, and run `wc -l h..."
     [user p] Create hello.txt with two lines (hello, world). Then edit the second line to say 'there'. Then read it back, grep for 'hello' in the directory, and run `wc -l hello.txt`. Be brief.
-  v [group] 6 tool calls  2 edits · 2 files read · 2 other calls  +3 -1  6.2s
-    > [tool] Created ./hello.txt  0.0s  +2 -0  1 lines
+  v [group] 6 tool calls  2 edits · 2 files read · 2 other calls  +3 -1
+    > [tool] Created ./hello.txt  +2 -0  1 lines
         [out 1+1 preview] wrote 12 bytes to /tmp/ev-tf-work/hello.txt
-    > [tool] Read ./hello.txt  0.0s  2 lines
+    > [tool] Read ./hello.txt  2 lines
         [out 1+2 preview] 1: hello ...
-    v [tool] Edited ./hello.txt  0.0s  +1 -1
+    v [tool] Edited ./hello.txt  +1 -1
         [diff] 3 lines +1 -1  0/0 hello  0/0-world  0/0+there
-    > [tool] Read ./hello.txt  0.0s  2 lines
+    > [tool] Read ./hello.txt  2 lines
         [out 1+2 preview] 1: hello ...
-    > [tool] Searched hello in .  0.0s  1 lines
+    > [tool] Searched hello in .  1 lines
         [out 1+1 preview] hello.txt:1: hello
-    > [tool] Ran wc -l hello.txt  0.0s  1 lines  [Completed]
+    > [tool] Ran wc -l hello.txt  1 lines  [Completed]
         [cmd 1+1 preview] wc -l hello.txt
         [term 1+1 preview]        2 hello.txt
     [ans p] Created and edited `hello.txt`, then read it back:

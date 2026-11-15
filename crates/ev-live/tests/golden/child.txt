@@ -1,13 +1,13 @@
 v [turn] Turn 1  done  18:09:01  "Run `nproc` on this machine and report the output. Do not change files."
     [user p] Run `nproc` on this machine and report the output. Do not change files.
-  v [group] 3 commands  2.0s
-    > [tool] Ran nproc  0.0s  1 lines  [Completed]
+  v [group] 3 commands
+    > [tool] Ran nproc  1 lines  [Completed]
         [cmd 1+1 preview] nproc
         [term 1+1 preview] 16
-    > [tool] Ran uname -m  0.0s  1 lines  [Completed]
+    > [tool] Ran uname -m  1 lines  [Completed]
         [cmd 1+1 preview] uname -m
         [term 1+1 preview] x86_64
-    > [tool] Ran uptime  0.0s  1 lines  [Completed]
+    > [tool] Ran uptime  1 lines  [Completed]
         [cmd 1+1 preview] uptime
         [term 1+1 preview] load average: 0.20
     [ans p] `nproc` output: `16`
