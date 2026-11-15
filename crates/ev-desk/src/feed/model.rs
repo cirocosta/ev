@@ -981,8 +981,7 @@ mod tests {
             path: "f.go".into(),
             text: text.into(),
             lines: lines.into(),
-            more: false,
-            omitted: 0,
+            ..DiffChunk::default()
         }
     }
 

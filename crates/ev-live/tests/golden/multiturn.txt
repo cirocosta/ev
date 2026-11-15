@@ -51,7 +51,7 @@ v [turn] Turn 3  done  22:22:17  "Top breaks ties by map order, which is random.
     v [tool] Edited ./wordcount.go  0.0s  +1 -0
         [diff] 3 lines +2 -1  0/0-// Top returns the most frequent word, or "" for empty text.  0/0+// Top returns the most frequent word, or "" for empty text.  0/0+// Ties favor the word that reached the highest count first.
     v [tool] Edited ./wordcount_test.go  0.0s  +7 -0
-        [diff] 17 lines +12 -5  0/0-func TestTop(t *testing.T) {  0/0-	if got := Top("a b A c"); got != "a" {  0/0-		t.Errorf("Top = %q, want a", got)  0/0-	}
+        [diff] 17 lines +12 -5 folds 7  0/0-func TestTop(t *testing.T) {  0/0-	if got := Top("a b A c"); got != "a" {  0/0-		t.Errorf("Top = %q, want a", got)  0/0-	}
     > [tool] Ran go test -v ./...  0.4s  8 lines  [Completed]
         [cmd 1+1 preview] go test -v ./...
         [term 1+8 preview] === RUN   TestCount ...

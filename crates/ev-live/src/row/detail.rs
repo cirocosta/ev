@@ -24,6 +24,9 @@ pub const CAP: usize = 20_000;
 /// Lines of the preview chunk, and of every later one.
 pub const PREVIEW_LINES: usize = 15;
 pub const CHUNK_LINES: usize = 40;
+/// Lines of a diff its preview shows before the control that shows the
+/// rest (the old viewer's `SHOWN`).
+pub(crate) const DIFF_SHOWN: usize = 10;
 /// A case that ran this long shows how long it took.
 const SLOW_CASE_MS: i64 = 100;
 
@@ -306,22 +309,22 @@ pub fn diff(path: &str, facts: &DiffFacts, depth: u8, out: &mut Vec<Piece>) {
                 hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines, hunk.section
             )
         };
-        chunk.line(DiffKind::Hunk, 0, 0, &header, out, depth);
+        chunk.line(DiffKind::Hunk, 0, 0, &header);
         // a range starts at its first line; an empty side is not read.
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
         for line in &hunk.lines {
             let (marker, rest) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
             match marker {
                 "-" => {
-                    chunk.line(DiffKind::Removed, old, 0, rest, out, depth);
+                    chunk.line(DiffKind::Removed, old, 0, rest);
                     old += 1;
                 }
                 "+" => {
-                    chunk.line(DiffKind::Added, 0, new, rest, out, depth);
+                    chunk.line(DiffKind::Added, 0, new, rest);
                     new += 1;
                 }
                 _ => {
-                    chunk.line(DiffKind::Context, old, new, rest, out, depth);
+                    chunk.line(DiffKind::Context, old, new, rest);
                     old += 1;
                     new += 1;
                 }
@@ -337,19 +340,21 @@ pub fn replacement_diff(path: &str, old: &str, new: &str, depth: u8, out: &mut V
     let path: Arc<str> = path.into();
     let mut chunk = ChunkBuilder::new(&path);
     for line in old.lines() {
-        chunk.line(DiffKind::Removed, 0, 0, line, out, depth);
+        chunk.line(DiffKind::Removed, 0, 0, line);
     }
     for line in new.lines() {
-        chunk.line(DiffKind::Added, 0, 0, line, out, depth);
+        chunk.line(DiffKind::Added, 0, 0, line);
     }
     chunk.finish(0, out, depth);
 }
 
+/// Collects the lines of a diff, then cuts them into chunks of at most
+/// 40 lines. The cut waits for the last line so that what reads across
+/// lines (the count a preview hides) sees the whole diff.
 struct ChunkBuilder<'a> {
     path: &'a Arc<str>,
     text: String,
     lines: Vec<DiffLine>,
-    index: u64,
 }
 
 impl<'a> ChunkBuilder<'a> {
@@ -358,22 +363,10 @@ impl<'a> ChunkBuilder<'a> {
             path,
             text: String::new(),
             lines: Vec::new(),
-            index: 0,
         }
     }
 
-    fn line(
-        &mut self,
-        kind: DiffKind,
-        old: u64,
-        new: u64,
-        text: &str,
-        out: &mut Vec<Piece>,
-        depth: u8,
-    ) {
-        if self.lines.len() == CHUNK_LINES {
-            self.finish(0, out, depth);
-        }
+    fn line(&mut self, kind: DiffKind, old: u64, new: u64, text: &str) {
         let start = self.text.len() as u32;
         self.text.push_str(text);
         self.lines.push(DiffLine {
@@ -385,18 +378,52 @@ impl<'a> ChunkBuilder<'a> {
     }
 
     fn finish(&mut self, omitted: u64, out: &mut Vec<Piece>, depth: u8) {
-        if self.lines.is_empty() && self.index > 0 {
-            return;
+        let hidden = hidden_lines(self.lines.len() + usize::from(omitted > 0));
+        let total = self.lines.len();
+        let mut index = 0u64;
+        let mut from = 0usize;
+        loop {
+            let to = (from + CHUNK_LINES).min(total);
+            let slice = &self.lines[from..to];
+            let base = slice.first().map_or(0, |l| l.range.start);
+            let end = slice.last().map_or(base, |l| l.range.end);
+            let lines: Vec<DiffLine> = slice
+                .iter()
+                .map(|l| DiffLine {
+                    range: l.range.start - base..l.range.end - base,
+                    ..l.clone()
+                })
+                .collect();
+            let last = to >= total;
+            out.push(text_piece(
+                DIFF + index,
+                depth,
+                RowBody::Diff(DiffChunk {
+                    path: Arc::clone(self.path),
+                    text: self.text[base as usize..end as usize].into(),
+                    lines: lines.into(),
+                    more: index > 0,
+                    omitted: if last { omitted } else { 0 },
+                    hidden: if index == 0 { hidden } else { 0 },
+                }),
+            ));
+            if last {
+                break;
+            }
+            index += 1;
+            from = to;
         }
-        let chunk = DiffChunk {
-            path: Arc::clone(self.path),
-            text: std::mem::take(&mut self.text).into(),
-            lines: std::mem::take(&mut self.lines).into(),
-            more: self.index > 0,
-            omitted,
-        };
-        out.push(text_piece(DIFF + self.index, depth, RowBody::Diff(chunk)));
-        self.index += 1;
+    }
+}
+
+/// How many of `total` lines of a diff its preview leaves out: none for
+/// a diff of at most one line more than the preview, as the old viewer's
+/// rule is.
+fn hidden_lines(total: usize) -> u32 {
+    if total <= DIFF_SHOWN + 1 {
+        0
+    } else {
+        u32::try_from(total - DIFF_SHOWN).unwrap_or(u32::MAX)
     }
 }
 
@@ -476,4 +503,68 @@ fn case_message(case: &ev_protocol::TestCase) -> String {
         _ => text,
     };
     text.trim_start().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_protocol::Hunk;
+
+    use super::*;
+
+    fn facts(lines: usize, more: u64) -> DiffFacts {
+        DiffFacts {
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_lines: lines as u64,
+                new_start: 1,
+                new_lines: lines as u64,
+                section: String::new(),
+                lines: (0..lines).map(|n| format!("+line {n}")).collect(),
+            }],
+            more,
+            ..DiffFacts::default()
+        }
+    }
+
+    fn chunks(facts: &DiffFacts) -> Vec<DiffChunk> {
+        let mut out = Vec::new();
+        diff("a.rs", facts, 1, &mut out);
+        out.into_iter()
+            .map(|p| match p.body {
+                RowBody::Diff(d) => d,
+                _ => panic!("a diff row"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_diff_of_eleven_lines_or_fewer_does_not_fold() {
+        // the hunk header counts as a line, as in the old viewer
+        assert_eq!(chunks(&facts(10, 0))[0].hidden, 0);
+        assert_eq!(chunks(&facts(9, 0))[0].hidden, 0);
+    }
+
+    #[test]
+    fn a_longer_diff_says_how_many_lines_the_preview_leaves_out() {
+        // 11 lines and a header: 12 in all, 10 shown, "Show 2 more lines"
+        assert_eq!(chunks(&facts(11, 0))[0].hidden, 2);
+        // the note of omitted lines is one more line
+        assert_eq!(chunks(&facts(10, 5))[0].hidden, 2);
+        assert_eq!(chunks(&facts(9, 5))[0].hidden, 0);
+    }
+
+    #[test]
+    fn a_diff_cut_in_chunks_counts_all_of_them_in_the_first() {
+        let all = chunks(&facts(100, 3));
+        let sizes: Vec<usize> = all.iter().map(|c| c.lines.len()).collect();
+        assert_eq!(sizes, [40, 40, 21]);
+        // 101 lines and the note: 102, less the 10 shown
+        let hidden: Vec<u32> = all.iter().map(|c| c.hidden).collect();
+        assert_eq!(hidden, [92, 0, 0]);
+        let omitted: Vec<u64> = all.iter().map(|c| c.omitted).collect();
+        assert_eq!(omitted, [0, 0, 3]);
+        // a line's text is read from its own chunk
+        let last = &all[2];
+        assert_eq!(last.line_text(&last.lines[20]), "line 99");
+    }
 }

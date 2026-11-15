@@ -488,7 +488,7 @@ pub struct DiffLine {
 }
 
 /// Up to 40 lines of a file change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffChunk {
     pub path: Arc<str>,
     pub text: Arc<str>,
@@ -497,6 +497,12 @@ pub struct DiffChunk {
     pub more: bool,
     /// Lines the server left out past its limit (on the last chunk).
     pub omitted: u64,
+    /// On the first chunk of a long diff: how many lines the preview
+    /// leaves out, counting the note of omitted lines as one, so the
+    /// control can say "Show N more lines". Zero for a diff of at most
+    /// 11 lines (one more than the preview, which the control would
+    /// take a row to hide) and for later chunks.
+    pub hidden: u32,
 }
 
 impl DiffChunk {
