@@ -65,6 +65,18 @@ enum Staging {
     AskCommand,
     /// An approval for an edit of a file with a long path.
     AskEdit,
+    /// A shell process followed over turns: one merged surface.
+    Shell,
+    /// Messages with image attachments and a file chip.
+    Attachments,
+    /// An answer with Mermaid diagrams and an SVG picture.
+    Diagrams,
+    /// A session whose turn runs.
+    Running,
+    /// A session whose turn runs, controlled by a terminal.
+    Controlled,
+    /// An answer whose links the server marked.
+    Refs,
 }
 
 impl World {
@@ -100,6 +112,12 @@ impl World {
                     let (source, key) = crate::staged::approval(self.staged == Staging::AskEdit);
                     (Arc::new(source), idle, vec![key])
                 }
+                Staging::Shell => one(crate::staged::shell(), idle),
+                Staging::Attachments => one(crate::staged::attachments(), idle),
+                Staging::Diagrams => one(crate::staged::diagrams(), idle),
+                Staging::Running => one(crate::staged::running(""), idle),
+                Staging::Controlled => one(crate::staged::running("terminal-1"), idle),
+                Staging::Refs => one(crate::staged::refs(), idle),
                 _ => (Arc::new(crate::staged::roster()), idle, Vec::new()),
             };
         }
@@ -110,6 +128,14 @@ impl World {
         let keys = showcase::follows(&firehose, self.follows);
         (firehose.clone(), firehose, keys)
     }
+}
+
+/// A staged source, the idle firehose, and the one session to open.
+fn one(
+    (source, key): (crate::staged::Staged, SessionKey),
+    idle: Arc<Firehose>,
+) -> (Arc<dyn Source>, Arc<Firehose>, Vec<SessionKey>) {
+    (Arc::new(source), idle, vec![key])
 }
 
 /// Nothing changes in view: a still world.
@@ -168,6 +194,36 @@ const ASK_COMMAND: World = World {
 /// A session that waits for an approval of an edit of a long path.
 const ASK_EDIT: World = World {
     staged: Staging::AskEdit,
+    ..MESSAGES
+};
+/// A shell process followed over two turns.
+const SHELL: World = World {
+    staged: Staging::Shell,
+    ..MESSAGES
+};
+/// Images and a file attached to messages.
+const ATTACHMENTS: World = World {
+    staged: Staging::Attachments,
+    ..MESSAGES
+};
+/// An answer with diagrams.
+const DIAGRAMS: World = World {
+    staged: Staging::Diagrams,
+    ..MESSAGES
+};
+/// A turn that runs.
+const RUNNING: World = World {
+    staged: Staging::Running,
+    ..MESSAGES
+};
+/// A turn that runs under another client's control.
+const CONTROLLED: World = World {
+    staged: Staging::Controlled,
+    ..MESSAGES
+};
+/// An answer with marked links.
+const REFS: World = World {
+    staged: Staging::Refs,
     ..MESSAGES
 };
 /// The sidebar with a mark of every kind.
@@ -327,6 +383,25 @@ enum Pose {
     Search,
     /// Compact on, over the tool group.
     Compact,
+    /// The merged shell surface of the first process opened: its status,
+    /// its command and the preview of its output.
+    ShellOpen,
+    /// The surface open with its original observations open too.
+    ShellOriginals,
+    /// The image preview over the window, on the first thumbnail.
+    Preview,
+    /// The `n`th Mermaid diagram of the answer, as a drawing.
+    Diagram(usize),
+    /// The same diagram showing its source.
+    DiagramSource(usize),
+    /// The SVG picture of the answer.
+    Svg,
+    /// Text in the field of the composer.
+    Typed,
+    /// Enter pressed once while another client controls the session.
+    Takeover,
+    /// The links of the answer followed: the shell run it cites, a file.
+    Links,
 }
 
 struct Shot {
@@ -345,7 +420,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-const SHOTS: [Shot; 30] = [
+const SHOTS: [Shot; 49] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -391,6 +466,40 @@ const SHOTS: [Shot; 30] = [
     shot("28-sidebar-marks-light", ROSTER, false, Pose::Plain),
     shot("29-approval-edit-light", ASK_EDIT, false, Pose::Approval),
     shot("30-approval-edit-dark", ASK_EDIT, true, Pose::Approval),
+    shot("31-shell-folded-light", SHELL, false, Pose::Top),
+    shot("32-shell-folded-dark", SHELL, true, Pose::Top),
+    shot("33-shell-open-light", SHELL, false, Pose::ShellOpen),
+    shot("34-shell-open-dark", SHELL, true, Pose::ShellOpen),
+    shot("35-shell-originals-dark", SHELL, true, Pose::ShellOriginals),
+    shot("36-attachments-light", ATTACHMENTS, false, Pose::Top),
+    shot("37-attachments-dark", ATTACHMENTS, true, Pose::Top),
+    shot("38-preview-dark", ATTACHMENTS, true, Pose::Preview),
+    shot("39-preview-light", ATTACHMENTS, false, Pose::Preview),
+    shot("40-diagram-light", DIAGRAMS, false, Pose::Diagram(0)),
+    shot("41-diagram-dark", DIAGRAMS, true, Pose::Diagram(0)),
+    shot(
+        "42-diagram-source-dark",
+        DIAGRAMS,
+        true,
+        Pose::DiagramSource(0),
+    ),
+    shot("43-diagram-wide-light", DIAGRAMS, false, Pose::Diagram(1)),
+    shot("44-svg-dark", DIAGRAMS, true, Pose::Svg),
+    shot("45-refs-links-dark", REFS, true, Pose::Links),
+    shot(
+        "46-running-steer-placeholder-dark",
+        RUNNING,
+        true,
+        Pose::Plain,
+    ),
+    shot("47-running-typed-light", RUNNING, false, Pose::Typed),
+    shot("48-takeover-prompt-dark", CONTROLLED, true, Pose::Takeover),
+    shot(
+        "49-takeover-prompt-light",
+        CONTROLLED,
+        false,
+        Pose::Takeover,
+    ),
 ];
 
 #[derive(Default)]
@@ -510,13 +619,15 @@ impl Auto {
         let asked = match pose {
             Some(Pose::Approval) => snap.approval.is_some(),
             Some(Pose::Question) => snap.question.is_some(),
+            // the control frame reached the composer
+            Some(Pose::Takeover) => feed.composer.other_controller().is_some(),
             _ => true,
         };
         let view = feed
             .view()
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0 && !l.rows_in_view.is_empty());
-        sidebar_ok && live && asked && view
+        sidebar_ok && live && asked && view && desk.pictures_pending() == 0
     }
 
     fn events(desk: &Desk) -> u64 {
@@ -799,6 +910,78 @@ impl Auto {
                     feed.view().surface_mut().scroll_to_top();
                 }
             }
+            Pose::ShellOpen | Pose::ShellOriginals => Self::open_shell(desk, pose),
+            Pose::Preview => {
+                let item = desk.feed().and_then(|feed| {
+                    let key = feed.key().clone();
+                    feed.snapshot().rows.iter().find_map(|r| match &*r.body {
+                        RowBody::Attachments(a) => {
+                            a.items.first().map(|i| (key.clone(), i.clone()))
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some((session, item)) = item {
+                    desk.open_preview(crate::preview::Preview {
+                        session,
+                        blob: item.blob,
+                        name: item.name,
+                        size: item.size,
+                        width: item.width,
+                        height: item.height,
+                    });
+                }
+            }
+            Pose::Diagram(n) | Pose::DiagramSource(n) => {
+                let target = Self::visual_row(
+                    desk,
+                    |r| matches!(&*r.body, RowBody::Text(t) if matches!(t.kind, BlockKind::Diagram { .. })),
+                    n,
+                );
+                if let Some(at) = target {
+                    Self::show(desk, |_| Some((at, at.saturating_sub(2))));
+                    if matches!(pose, Pose::DiagramSource(_))
+                        && let Some(feed) = desk.feed()
+                    {
+                        feed.toggle_source(at);
+                    }
+                }
+            }
+            Pose::Svg => {
+                let target = Self::visual_row(
+                    desk,
+                    |r| {
+                        matches!(&*r.body, RowBody::Text(t)
+                        if matches!(&t.kind, BlockKind::Code { lang, .. } if &**lang == "svg"))
+                    },
+                    0,
+                );
+                if let Some(at) = target {
+                    Self::show(desk, |_| Some((at, at.saturating_sub(2))));
+                }
+            }
+            Pose::Typed => {
+                desk.focus_composer();
+                if let Some(feed) = desk.feed() {
+                    feed.composer
+                        .field
+                        .set_text("Also check that the retry path keeps the same input id");
+                }
+            }
+            Pose::Takeover => {
+                desk.focus_composer();
+                if let Some(feed) = desk.feed() {
+                    feed.composer
+                        .field
+                        .set_text("Take over and tell me what failed");
+                }
+                // the first Enter only asks
+                desk.composer_outcome(&Outcome {
+                    submitted: Some(false),
+                    ..Outcome::default()
+                });
+            }
+            Pose::Links => Self::follow_links(desk),
             Pose::Compact => {
                 desk.set_compact(true);
                 // the view goes to a group without opening it
@@ -816,6 +999,114 @@ impl Auto {
                     }
                 }
             }
+        }
+    }
+
+    /// The index of the `n`th row `pick` likes.
+    fn visual_row(
+        desk: &mut Desk,
+        pick: impl Fn(&ev_live::Row) -> bool,
+        n: usize,
+    ) -> Option<usize> {
+        let feed = desk.feed()?;
+        let rows = feed.snapshot().rows.clone();
+        (0..rows.len())
+            .filter(|&i| rows.get(i).is_some_and(&pick))
+            .nth(n)
+    }
+
+    /// Opens the first shell surface (a call that started a process), and
+    /// for the second pose its original observations too, and puts the
+    /// view on the turn.
+    fn open_shell(desk: &mut Desk, pose: Pose) {
+        let Some(feed) = desk.feed() else {
+            return;
+        };
+        let rows = feed.snapshot().rows.clone();
+        let call = (0..rows.len()).find(|&i| {
+            rows.get(i)
+                .is_some_and(|r| matches!(&*r.body, RowBody::Tool(t) if t.process.is_some()))
+        });
+        let Some(call) = call else {
+            return;
+        };
+        if feed.fold_open(call) == Some(false) {
+            feed.toggle(call);
+        }
+        if matches!(pose, Pose::ShellOriginals) {
+            let head = (call..rows.len()).find(|&i| {
+                rows.get(i)
+                    .is_some_and(|r| matches!(&*r.body, RowBody::Originals(_)))
+            });
+            if let Some(head) = head {
+                if feed.fold_open(head) == Some(false) {
+                    feed.toggle(head);
+                }
+                // the second observation (the first is the call itself)
+                // opens too, with its output
+                let poll = (head + 1..rows.len()).find(|&i| {
+                    rows.get(i).is_some_and(|r| {
+                        r.fold == ev_live::Fold::Closed
+                            && matches!(&*r.body, RowBody::Tool(_))
+                            && r.depth > rows.get(head).map_or(0, |h| h.depth)
+                    })
+                });
+                if let Some(poll) = poll
+                    && feed.fold_open(poll) == Some(false)
+                {
+                    feed.toggle(poll);
+                }
+            }
+        }
+        let top = call.saturating_sub(2);
+        if let Some(id) = rows.get(top).map(|r| r.id.0) {
+            feed.view()
+                .surface_mut()
+                .scroll_to(Anchor::Row { id, offset: 8.0 });
+        }
+    }
+
+    /// Follows the answer's links as a click would: the shell run it
+    /// cites (the view goes to its call) and the file (the status bar
+    /// says file tabs are not built).
+    fn follow_links(desk: &mut Desk) {
+        let found = desk.feed().and_then(|feed| {
+            feed.snapshot()
+                .rows
+                .iter()
+                .enumerate()
+                .find_map(|(at, r)| match &*r.body {
+                    RowBody::Text(t) if t.spans.iter().any(|s| s.target.is_some()) => {
+                        let spans = |pick: fn(&ev_live::row::model::LinkTarget) -> bool| {
+                            t.spans
+                                .iter()
+                                .position(|s| s.target.as_deref().is_some_and(pick))
+                        };
+                        Some((
+                            at,
+                            r.id.0,
+                            spans(|t| matches!(t, ev_live::row::model::LinkTarget::Shell { .. })),
+                            spans(|t| matches!(t, ev_live::row::model::LinkTarget::File { .. })),
+                        ))
+                    }
+                    _ => None,
+                })
+        });
+        let Some((index, id, shell, file)) = found else {
+            return;
+        };
+        for span in [shell, file].into_iter().flatten() {
+            let click = ev_ui::Click {
+                hit: ev_ui::surface::SurfaceHit {
+                    index,
+                    id,
+                    present: true,
+                    hit: Some(crate::feed::hit::Hit::Link(u32::try_from(span).unwrap_or(0)).id()),
+                    local: ev_draw::geom::Point::default(),
+                },
+                double: false,
+            };
+            desk.feed_click(&click);
         }
     }
 
@@ -924,7 +1215,10 @@ impl Script for Auto {
                     Some(frames) => Some(frames + 1),
                 };
                 // the pose needs a few frames to be prepared and drawn
-                if posed == Some(12) {
+                // pictures that load on workers get a few more frames
+                let settled =
+                    posed >= Some(12) && (desk.pictures_pending() == 0 || posed >= Some(240));
+                if settled {
                     ui.capture(n as u64);
                     self.stage = Stage::ShotWorld(n + 1);
                 } else if ft.now.since(self.started) > SETTLE && posed.is_none() {

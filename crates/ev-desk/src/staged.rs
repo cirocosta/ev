@@ -22,6 +22,10 @@ pub const MESSAGES_ID: &str = "0123456789abcdef0123456789abcdef";
 pub struct Staged {
     updates: Vec<DirectoryUpdate>,
     journals: HashMap<String, Vec<ev_protocol::Event>>,
+    /// The client that controls every session, as the live frame says.
+    controller: String,
+    /// The blobs the sessions keep, by reference.
+    blobs: HashMap<String, Arc<[u8]>>,
 }
 
 impl Staged {
@@ -30,7 +34,29 @@ impl Staged {
         updates: Vec<DirectoryUpdate>,
         journals: HashMap<String, Vec<ev_protocol::Event>>,
     ) -> Self {
-        Self { updates, journals }
+        Self {
+            updates,
+            journals,
+            controller: String::new(),
+            blobs: HashMap::new(),
+        }
+    }
+
+    /// The same source with `client` controlling its sessions.
+    #[must_use]
+    pub fn controlled_by(mut self, client: &str) -> Self {
+        client.clone_into(&mut self.controller);
+        self
+    }
+
+    /// The same source keeping `blobs` (reference, bytes).
+    #[must_use]
+    pub fn with_blobs(mut self, blobs: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
+        self.blobs = blobs
+            .into_iter()
+            .map(|(reference, bytes)| (reference, Arc::from(bytes)))
+            .collect();
+        self
     }
 }
 
@@ -43,6 +69,7 @@ impl Source for Staged {
         out: Sender<ev_live::Batch>,
     ) -> BoxFuture<'static, ()> {
         let events = self.journals.get(&*session.id).cloned();
+        let controller = self.controller.clone();
         Box::pin(async move {
             let Some(events) = events else {
                 let _ = out.send(ev_live::Batch::now(vec![Signal::Missing])).await;
@@ -53,12 +80,21 @@ impl Source for Staged {
             signals.extend(events.into_iter().map(|e| Signal::Event(Box::new(e))));
             let live = serde_json::from_value(json!({
                 "seq": 0, "time": "2026-10-18T12:00:00+02:00", "type": "live",
-                "live": {"status": {"activity": ""}, "controller": "", "text": ""}}))
+                "live": {"status": {"activity": ""}, "controller": controller, "text": ""}}))
             .expect("a live frame");
             signals.push(Signal::Event(Box::new(live)));
             let _ = out.send(ev_live::Batch::now(signals)).await;
             cancel.cancelled().await;
         })
+    }
+
+    fn blob(
+        &self,
+        _session: SessionKey,
+        reference: Arc<str>,
+    ) -> BoxFuture<'static, Result<Arc<[u8]>, ev_live::RequestError>> {
+        let held = self.blobs.get(&*reference).cloned();
+        Box::pin(async move { held.ok_or_else(|| ev_live::RequestError::new("no such blob")) })
     }
 
     fn watch(
@@ -79,9 +115,18 @@ impl Source for Staged {
 /// The events of a journal of `turns` (prompt, answer), as the server
 /// writes them.
 fn journal(turns: &[(String, String)]) -> Vec<ev_protocol::Event> {
+    lines_to_events(journal_lines(
+        MESSAGES_ID,
+        "Review the deploy script",
+        turns,
+    ))
+}
+
+/// The lines of a journal of `turns` for session `id`.
+fn journal_lines(id: &str, title: &str, turns: &[(String, String)]) -> Vec<serde_json::Value> {
     let mut lines = vec![
         json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
-        "id": MESSAGES_ID, "cwd": "/work/deploy", "title": "Review the deploy script",
+        "id": id, "cwd": "/work/deploy", "title": title,
         "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
     ];
     let mut seq = 1;
@@ -111,9 +156,6 @@ fn journal(turns: &[(String, String)]) -> Vec<ev_protocol::Event> {
         );
     }
     lines
-        .into_iter()
-        .map(|line| serde_json::from_value(line).expect("an event"))
-        .collect()
 }
 
 fn summary(
@@ -352,4 +394,231 @@ pub fn approval(edit: bool) -> (Staged, SessionKey) {
     let mut journals = HashMap::new();
     journals.insert(ASK_ID.to_owned(), events);
     (Staged::new(vec![listing], journals), key)
+}
+
+// ---- worlds for the pictures, the shell surfaces and the composer ----
+
+/// The events of the JSON lines `text`, and the id of the session they
+/// are of.
+fn read(text: &str) -> (String, Vec<ev_protocol::Event>) {
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("a line of JSON"))
+        .collect();
+    let id = lines[0]["session"]["id"]
+        .as_str()
+        .expect("a session event first")
+        .to_owned();
+    (id, lines_to_events(lines))
+}
+
+fn lines_to_events(lines: Vec<serde_json::Value>) -> Vec<ev_protocol::Event> {
+    lines
+        .into_iter()
+        .map(|line| serde_json::from_value(line).expect("an event"))
+        .collect()
+}
+
+/// One session of `events`, listed under `title` on machine `alpha`.
+fn single(
+    (id, events): (String, Vec<ev_protocol::Event>),
+    title: &str,
+    status: SessionStatus,
+) -> (Staged, SessionKey) {
+    let key = SessionKey::new("alpha", &id);
+    let listing = DirectoryUpdate::Listing {
+        machine: "alpha".into(),
+        sessions: vec![summary(
+            "alpha",
+            &id,
+            title,
+            status,
+            crate::showcase::NOW_MS - 60_000,
+        )],
+    };
+    let mut journals = HashMap::new();
+    journals.insert(id, events);
+    (Staged::new(vec![listing], journals), key)
+}
+
+/// A shell process followed over several turns: one surface, its
+/// observations folded under it, and a failure with test results.
+pub fn shell() -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-protocol/tests/fixtures/continuous-shell.jsonl"
+    ));
+    single(read(text), "Follow the terminal study", SessionStatus::Idle)
+}
+
+/// The references of the images of [`attachments`] and their sizes.
+const PICTURES: [(&str, u32, u32); 4] = [
+    (
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        640,
+        480,
+    ),
+    (
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        800,
+        600,
+    ),
+    (
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+        1280,
+        720,
+    ),
+    (
+        "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        300,
+        200,
+    ),
+];
+
+/// A picture of `width` by `height` pixels that is not a flat color: a
+/// sky, a hill and a few rectangles, tinted by `seed`, so a thumbnail
+/// shows that it is cropped from something.
+fn picture(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a png header");
+    let tint = u8::try_from(seed % 120).unwrap_or(0);
+    let data: Vec<u8> = (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| {
+                let (fx, fy) = (x * 255 / width, y * 255 / height);
+                let horizon = height * 3 / 5 + ((x * 7 / 5) % 23);
+                let window = (x / 40 + y / 40) % 7 == 0 && y > height / 4;
+                let byte = |v: u32| u8::try_from(v.min(255)).unwrap_or(255);
+                if y > horizon {
+                    // the ground
+                    [byte(40 + u32::from(tint) / 2), byte(120 + fy / 3), byte(70)]
+                } else if window {
+                    [byte(240), byte(200), byte(90 + u32::from(tint))]
+                } else {
+                    [
+                        byte(60 + fx / 3),
+                        byte(110 + fy / 2),
+                        byte(170 + u32::from(tint)),
+                    ]
+                }
+            })
+        })
+        .collect();
+    writer.write_image_data(&data).expect("png data");
+    drop(writer);
+    out
+}
+
+/// Two messages with images, a tool result with one, and a file chip,
+/// with the images the blobs hold.
+pub fn attachments() -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-live/tests/fixtures/attachments.jsonl"
+    ));
+    let mut lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("a line of JSON"))
+        .collect();
+    lines[2]["message"]["attachments"]
+        .as_array_mut()
+        .expect("attachments")
+        .push(
+            json!({"ref": "1111111111111111111111111111111111111111111111111111111111111111",
+            "name": "notes.txt", "mime": "text/plain", "size": 1536}),
+        );
+    let id = lines[0]["session"]["id"].as_str().expect("id").to_owned();
+    let (staged, key) = single(
+        (id, lines_to_events(lines)),
+        "Compare the screenshots",
+        SessionStatus::Idle,
+    );
+    let blobs = PICTURES
+        .iter()
+        .enumerate()
+        .map(|(n, (reference, w, h))| {
+            (
+                (*reference).to_owned(),
+                picture(*w, *h, u32::try_from(n).unwrap_or(0) * 40),
+            )
+        })
+        .collect::<Vec<_>>();
+    (staged.with_blobs(blobs), key)
+}
+
+/// The id of the session of [`diagrams`].
+pub const DIAGRAMS_ID: &str = "dddddddddddddddddddddddddddddddd";
+
+/// An answer with a Mermaid diagram, a wide one, and an SVG picture.
+pub fn diagrams() -> (Staged, SessionKey) {
+    let answer = "## How a request travels\n\nThe gateway checks the token, then the router picks a worker:\n\n\
+```mermaid\nflowchart LR\n  C[Client] --> G{Gateway}\n  G -->|valid| R[Router]\n  G -->|expired| E[Refuse]\n  R --> W1[Worker A]\n  R --> W2[Worker B]\n```\n\n\
+A slower path, with every stage named:\n\n\
+```mermaid\nflowchart LR\n  A[Receive the request] --> B[Check the token] --> C[Find the tenant] --> D[Pick a worker] --> E[Run the handler] --> F[Write the audit entry] --> G[Send the response]\n```\n\n\
+And the load, as a picture:\n\n\
+```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"360\" height=\"120\"><rect width=\"360\" height=\"120\" rx=\"10\" fill=\"#243b55\"/><rect x=\"24\" y=\"60\" width=\"40\" height=\"40\" fill=\"#4aa3a2\"/><rect x=\"84\" y=\"40\" width=\"40\" height=\"60\" fill=\"#4aa3a2\"/><rect x=\"144\" y=\"24\" width=\"40\" height=\"76\" fill=\"#e8b04a\"/><rect x=\"204\" y=\"50\" width=\"40\" height=\"50\" fill=\"#4aa3a2\"/><rect x=\"264\" y=\"70\" width=\"40\" height=\"30\" fill=\"#4aa3a2\"/></svg>\n```\n";
+    let turns = vec![("Draw the request path".to_owned(), answer.to_owned())];
+    let events = lines_to_events(journal_lines(DIAGRAMS_ID, "Draw the request path", &turns));
+    single(
+        (DIAGRAMS_ID.to_owned(), events),
+        "Draw the request path",
+        SessionStatus::Idle,
+    )
+}
+
+/// The id of the session of [`running`].
+pub const RUNNING_ID: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+/// A session whose turn runs, controlled by `controller` (empty: nobody).
+pub fn running(controller: &str) -> (Staged, SessionKey) {
+    let lines = vec![
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+            "id": RUNNING_ID, "cwd": "/work/deploy", "title": "Check the rollback path",
+            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+        json!({"seq":2,"time":"2026-10-18T10:00:00Z","type":"input","input":{"id":"i0","text":"Check that the rollback path restores the previous image.","mode":"queue"}}),
+        json!({"seq":3,"time":"2026-10-18T10:00:00Z","type":"turn.start","turn_start":{"id":"t0"}}),
+        json!({"seq":4,"time":"2026-10-18T10:00:00Z","type":"message","message":{"role":"user","text":"Check that the rollback path restores the previous image.","input":"i0"}}),
+        json!({"seq":5,"time":"2026-10-18T10:00:08Z","type":"message","message":{"role":"assistant","text":"I am reading the deploy script and the rollback function now."}}),
+    ];
+    let (staged, key) = single(
+        (RUNNING_ID.to_owned(), lines_to_events(lines)),
+        "Check the rollback path",
+        SessionStatus::Running,
+    );
+    (staged.controlled_by(controller), key)
+}
+
+/// An answer whose links the server marked: a shell run far above it, a
+/// file, a session, and a reference it could not resolve.
+pub fn refs() -> (Staged, SessionKey) {
+    let text = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ev-live/tests/fixtures/refs.jsonl"
+    ));
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("a line of JSON"))
+        .collect();
+    let id = lines[0]["session"]["id"].as_str().expect("id").to_owned();
+    let mut out: Vec<serde_json::Value> = lines[..5].to_vec();
+    for n in 0..14 {
+        out.push(json!({"type": "message", "time": "2026-10-20T12:00:02Z",
+            "message": {"role": "assistant",
+                "text": format!("While that ran I read part {n} of the module and found nothing else that fails.")}}));
+    }
+    out.extend(lines[5..].iter().cloned());
+    for (n, line) in out.iter_mut().enumerate() {
+        line["seq"] = (n + 1).into();
+    }
+    single(
+        (id, lines_to_events(out)),
+        "Run the tests",
+        SessionStatus::Idle,
+    )
 }

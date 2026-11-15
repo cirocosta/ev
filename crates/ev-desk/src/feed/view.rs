@@ -520,6 +520,11 @@ impl FeedTab {
         Some(id)
     }
 
+    /// Whether the row at `index` is open (`None`: it does not fold).
+    pub fn fold_open(&self, index: usize) -> Option<bool> {
+        self.list.fold_at(index).map(|f| f.open)
+    }
+
     /// The row at `index` of the snapshot the view shows.
     pub fn row(&self, index: usize) -> Option<ev_live::Row> {
         self.list.rows().get(index).cloned()
