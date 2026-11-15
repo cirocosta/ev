@@ -67,3 +67,17 @@ fn a_save_that_is_out_holds_back_the_mode_switch_and_the_text_stays() {
     // nothing was sent before the marker
     common::barrier::nothing_was_sent(&mut rig, &bus);
 }
+
+#[test]
+fn a_word_that_is_no_mode_is_answered_with_the_usage_and_sends_nothing() {
+    let (mut rig, bus) = Rig::with_bus(&head(10));
+    rig.cmd('l', code::L);
+    rig.type_text("/plan foo");
+    rig.enter(false);
+    assert_eq!(
+        composer(&mut rig).notice(),
+        Some("Use /plan, /plan on, /plan off, or /plan implement")
+    );
+    assert_eq!(composer(&mut rig).field.text(), "/plan foo");
+    common::barrier::nothing_was_sent(&mut rig, &bus);
+}
