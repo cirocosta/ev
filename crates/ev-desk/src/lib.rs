@@ -19,6 +19,7 @@ pub mod chrome;
 pub mod cli;
 mod details_ops;
 pub mod document;
+pub mod draft_doc;
 pub mod dump;
 pub mod entry;
 pub mod feed;

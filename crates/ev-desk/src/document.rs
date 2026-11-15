@@ -185,6 +185,12 @@ pub trait Adapter {
         Actions::default()
     }
 
+    /// What a conflicting save tells the reader. The default is the file
+    /// editor's advice; the composer's draft has its own words.
+    fn conflict_notice(&self) -> &str {
+        CONFLICT_NOTICE
+    }
+
     /// Starts claiming control of what the document belongs to. A
     /// document that has no control keeps this default, which refuses.
     fn claim(&mut self, port: Port) {
@@ -489,7 +495,7 @@ impl<A: Adapter> Host<A> {
                 {
                     // the editor's text would say it twice: what the
                     // server found, then the same advice
-                    self.editor.files.notice = CONFLICT_NOTICE.into();
+                    self.editor.files.notice = self.adapter.conflict_notice().into();
                 }
                 if !self.adapter.actions().claim && self.editor.files.recovery == Recovery::Control
                 {
