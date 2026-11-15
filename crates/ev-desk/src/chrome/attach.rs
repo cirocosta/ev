@@ -1,0 +1,437 @@
+//! The images attached to the next message: the chips above the box.
+//!
+//! Follows `docs/ev-view/composer.md#attachments` and the old viewer's
+//! `144c5067:crates/ev-view/src/session/attaching.rs`. An image comes
+//! from a paste (named `Screenshot 1`, `Screenshot 2`, ...) or from a
+//! dropped file. It is prepared (decoded, scaled to 2048 pixels on its
+//! longer side, encoded to fit 8 MiB: `ev_raster::prepare`), then
+//! uploaded to the session's server with its progress, and is ready.
+//!
+//! This is a model with no thread and no hub: it says what work to do
+//! ([`Work`]) and takes the answers ([`Attachments::prepared`],
+//! [`Attachments::progress`], [`Attachments::uploaded`]). The window
+//! runs the work off the UI thread (`crate::attach_ops`).
+//!
+//! **Tickets.** Every step of a chip that waits for another thread has a
+//! ticket, unique in the process. An answer carries the ticket of the
+//! step that asked; a chip that was removed, or that asked again (a
+//! retry), no longer has that ticket, and the answer is dropped.
+//!
+//! **Sending.** [`Attachments::ready`] is the old `ready()`: the
+//! attachments of the next message, or why it cannot go yet, in the old
+//! viewer's words.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use ev_live::UploadError;
+use ev_protocol::Attachment;
+use ev_raster::prepare::{self, Prepared};
+
+use crate::feed::paint::fmt;
+
+/// What the box says for a file that is not an image
+/// (`144c5067:crates/ev-view/src/session/attaching.rs:519`).
+pub const NOT_IMAGES: &str = "Only images can be attached";
+
+/// The largest file read for an image. The old viewer read any size; a
+/// file past this is refused instead of read whole into memory.
+pub const MAX_FILE: u64 = 64 << 20;
+
+/// A ticket no other step of any chip has.
+fn ticket() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Where an image comes from, kept for a retry.
+#[derive(Clone, Debug)]
+pub enum Source {
+    Bytes(Arc<Vec<u8>>),
+    Path(PathBuf),
+}
+
+/// How far a chip is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Read, decoded and scaled on a worker.
+    Preparing,
+    /// The percent sent.
+    Uploading(u8),
+    /// The server holds it.
+    Ready(Attachment),
+    /// Why it is not going.
+    Failed(String),
+}
+
+/// One image above the box.
+#[derive(Debug)]
+pub struct Chip {
+    /// Names the chip for the window's controls; fixed for its life.
+    pub id: u64,
+    pub name: String,
+    pub state: State,
+    /// What the chip says besides the name: `Preparing`, `37%`, the size,
+    /// or `Failed`. Made when the state changes, not every frame.
+    pub detail: String,
+    /// The chip has a thumbnail in the image store, under `icon_key`.
+    pub icon: bool,
+    /// The ticket of the step in flight.
+    ticket: u64,
+    source: Source,
+    prepared: Option<Arc<Prepared>>,
+    /// Set when the chip goes: a worker that has not begun skips it.
+    cancel: Arc<AtomicBool>,
+}
+
+/// What the window must do off the UI thread.
+pub enum Work {
+    /// Read, decode, scale and encode `source`, then answer with
+    /// [`Attachments::prepared`].
+    Prepare {
+        ticket: u64,
+        source: Source,
+        cancel: Arc<AtomicBool>,
+    },
+    /// Upload `prepared`, then answer with [`Attachments::progress`] and
+    /// [`Attachments::uploaded`].
+    Upload {
+        ticket: u64,
+        name: String,
+        prepared: Arc<Prepared>,
+    },
+}
+
+/// What an answer changed besides the chip.
+#[derive(Default)]
+pub struct Reply {
+    /// The upload to start now.
+    pub work: Option<Work>,
+    /// The thumbnail the chip now has: its id and pixels.
+    pub icon: Option<(u64, ev_raster::Raster)>,
+    /// A line for the box.
+    pub say: Option<String>,
+}
+
+/// The chips of one composer.
+#[derive(Default, Debug)]
+pub struct Attachments {
+    chips: Vec<Chip>,
+    /// Counts pasted images: `Screenshot N`.
+    pasted: u32,
+    /// Chips that went, whose thumbnails the window forgets.
+    gone: Vec<u64>,
+    /// Rises with every change: what is painted from the chips is made
+    /// again when it does.
+    revision: u64,
+}
+
+impl Attachments {
+    pub fn chips(&self) -> &[Chip] {
+        &self.chips
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chips.is_empty()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The ids of chips removed since the last call: their thumbnails
+    /// leave the image store.
+    pub fn take_gone(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.gone)
+    }
+
+    fn add(&mut self, name: String, source: Source) -> Work {
+        let (id, ticket) = (ticket(), ticket());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.chips.push(Chip {
+            id,
+            name,
+            state: State::Preparing,
+            detail: "Preparing".to_owned(),
+            icon: false,
+            ticket,
+            source: source.clone(),
+            prepared: None,
+            cancel: Arc::clone(&cancel),
+        });
+        self.revision += 1;
+        Work::Prepare {
+            ticket,
+            source,
+            cancel,
+        }
+    }
+
+    /// An image from the clipboard: a chip named `Screenshot N`.
+    pub fn paste(&mut self, bytes: Vec<u8>) -> Work {
+        self.pasted += 1;
+        let name = format!("Screenshot {}", self.pasted);
+        self.add(name, Source::Bytes(Arc::new(bytes)))
+    }
+
+    /// Image files dropped: a chip for each, and whether any was skipped
+    /// because it is not an image.
+    pub fn drop_files(&mut self, paths: &[PathBuf]) -> (Vec<Work>, bool) {
+        let mut skipped = false;
+        let mut work = Vec::new();
+        for path in paths {
+            if !prepare::is_image_path(path) {
+                skipped = true;
+                continue;
+            }
+            let name = path
+                .file_name()
+                .map_or_else(|| "image".to_owned(), |n| n.to_string_lossy().into_owned());
+            work.push(self.add(name, Source::Path(path.clone())));
+        }
+        (work, skipped)
+    }
+
+    fn by_ticket(&mut self, ticket: u64) -> Option<&mut Chip> {
+        self.chips.iter_mut().find(|c| c.ticket == ticket)
+    }
+
+    fn change(&mut self) {
+        self.revision += 1;
+    }
+
+    /// The worker prepared the image of the step `ticket`, or could not.
+    pub fn prepared(&mut self, ticket: u64, answer: Result<Arc<Prepared>, String>) -> Reply {
+        let mut reply = Reply::default();
+        let Some(chip) = self.by_ticket(ticket) else {
+            return reply;
+        };
+        match answer {
+            Ok(prepared) => {
+                chip.icon = true;
+                reply.icon = Some((chip.id, prepared.icon.clone()));
+                chip.prepared = Some(Arc::clone(&prepared));
+                reply.work = Some(chip.upload(prepared));
+            }
+            Err(why) => {
+                chip.fail(why.clone());
+                reply.say = Some(why);
+            }
+        }
+        self.change();
+        reply
+    }
+
+    /// The upload of the step `ticket` sent `percent` of the image.
+    pub fn progress(&mut self, ticket: u64, percent: u8) {
+        if let Some(chip) = self.by_ticket(ticket)
+            && matches!(chip.state, State::Uploading(_))
+            && chip.state != State::Uploading(percent)
+        {
+            chip.state = State::Uploading(percent);
+            chip.detail = format!("{percent}%");
+            self.change();
+        }
+    }
+
+    /// The upload of the step `ticket` ended. Returns the line for the
+    /// box when it failed.
+    pub fn uploaded(&mut self, ticket: u64, answer: Result<Attachment, UploadError>) -> Reply {
+        let mut reply = Reply::default();
+        let Some(chip) = self.by_ticket(ticket) else {
+            return reply;
+        };
+        match answer {
+            Ok(mut attachment) => {
+                attachment.name.clone_from(&chip.name);
+                chip.detail = fmt::bytes(attachment.size);
+                chip.state = State::Ready(attachment);
+            }
+            Err(error) => {
+                // the old viewer's words (`attaching.rs:640`)
+                let why = match &error {
+                    UploadError::Unsupported { .. } => {
+                        "this server takes no images; update ev there".to_owned()
+                    }
+                    UploadError::Failed { reason, .. } => reason.to_string(),
+                };
+                reply.say = Some(format!("Could not upload {}: {why}", chip.name));
+                chip.fail(why);
+            }
+        }
+        self.change();
+        reply
+    }
+
+    /// Tries a failed chip again: from the upload when it was prepared,
+    /// else from the start.
+    pub fn retry(&mut self, id: u64) -> Option<Work> {
+        let chip = self.chips.iter_mut().find(|c| c.id == id)?;
+        if !matches!(chip.state, State::Failed(_)) {
+            return None;
+        }
+        let work = if let Some(prepared) = chip.prepared.clone() {
+            chip.upload(prepared)
+        } else {
+            chip.ticket = ticket();
+            chip.state = State::Preparing;
+            "Preparing".clone_into(&mut chip.detail);
+            chip.cancel = Arc::new(AtomicBool::new(false));
+            Work::Prepare {
+                ticket: chip.ticket,
+                source: chip.source.clone(),
+                cancel: Arc::clone(&chip.cancel),
+            }
+        };
+        self.change();
+        Some(work)
+    }
+
+    /// Removes a chip; what it waits for is dropped when it answers.
+    pub fn remove(&mut self, id: u64) {
+        if let Some(at) = self.chips.iter().position(|c| c.id == id) {
+            let chip = self.chips.remove(at);
+            chip.cancel.store(true, Ordering::Relaxed);
+            self.gone.push(chip.id);
+            self.change();
+        }
+    }
+
+    /// Removes the chips of a message the server accepted. Chips added
+    /// since stay.
+    pub fn remove_sent(&mut self, ids: &[u64]) {
+        for id in ids {
+            self.remove(*id);
+        }
+    }
+
+    /// The attachments of the next message, or why it cannot go yet, in
+    /// the old viewer's words (`attaching.rs:246`).
+    pub fn ready(&self) -> Result<Vec<Attachment>, String> {
+        let mut ready = Vec::new();
+        for chip in &self.chips {
+            match &chip.state {
+                State::Ready(attachment) => ready.push(attachment.clone()),
+                State::Failed(_) => {
+                    return Err(format!(
+                        "{} did not upload. Retry it or remove it.",
+                        chip.name
+                    ));
+                }
+                State::Preparing | State::Uploading(_) => {
+                    return Err(format!("{} is still uploading", chip.name));
+                }
+            }
+        }
+        Ok(ready)
+    }
+
+    /// The ids of the chips `ready` would send.
+    pub fn ready_ids(&self) -> Vec<u64> {
+        self.chips.iter().map(|c| c.id).collect()
+    }
+}
+
+impl Chip {
+    fn upload(&mut self, prepared: Arc<Prepared>) -> Work {
+        self.ticket = ticket();
+        self.state = State::Uploading(0);
+        "0%".clone_into(&mut self.detail);
+        Work::Upload {
+            ticket: self.ticket,
+            name: self.name.clone(),
+            prepared,
+        }
+    }
+
+    fn fail(&mut self, why: String) {
+        self.state = State::Failed(why);
+        "Failed".clone_into(&mut self.detail);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prepared() -> Arc<Prepared> {
+        Arc::new(Prepared {
+            bytes: vec![1; 10].into(),
+            mime: "image/png",
+            icon: ev_raster::Raster {
+                width: 1,
+                height: 1,
+                rgba: vec![0; 4],
+                premultiplied: false,
+            },
+            width: 4,
+            height: 3,
+        })
+    }
+
+    fn attachment(size: u64) -> Attachment {
+        Attachment {
+            reference: "r".into(),
+            name: "stored".into(),
+            mime: "image/png".into(),
+            size,
+            width: 4,
+            height: 3,
+        }
+    }
+
+    fn ticket_of(work: &Work) -> u64 {
+        match work {
+            Work::Prepare { ticket, .. } | Work::Upload { ticket, .. } => *ticket,
+        }
+    }
+
+    #[test]
+    fn a_retry_supersedes_the_answer_of_the_step_before_it() {
+        let mut chips = Attachments::default();
+        let first = chips.paste(vec![0]);
+        let reply = chips.prepared(ticket_of(&first), Ok(prepared()));
+        let upload = reply.work.expect("an upload");
+        chips.uploaded(
+            ticket_of(&upload),
+            Err(UploadError::Failed {
+                name: "x".into(),
+                reason: "down".into(),
+            }),
+        );
+        let retried = chips.retry(chips.chips()[0].id).expect("work");
+        assert_ne!(ticket_of(&retried), ticket_of(&upload));
+        // the first attempt answers late: it is not the step in flight
+        chips.uploaded(ticket_of(&upload), Ok(attachment(10)));
+        assert_eq!(chips.chips()[0].state, State::Uploading(0));
+        chips.uploaded(ticket_of(&retried), Ok(attachment(10)));
+        assert!(matches!(chips.chips()[0].state, State::Ready(_)));
+    }
+
+    #[test]
+    fn what_is_not_ready_names_the_chip_in_the_old_words() {
+        let mut chips = Attachments::default();
+        let work = chips.paste(vec![0]);
+        assert_eq!(
+            chips.ready().unwrap_err(),
+            "Screenshot 1 is still uploading"
+        );
+        chips.prepared(ticket_of(&work), Err("This is not an image".into()));
+        assert_eq!(
+            chips.ready().unwrap_err(),
+            "Screenshot 1 did not upload. Retry it or remove it."
+        );
+    }
+
+    #[test]
+    fn pasted_images_count_up_and_dropped_files_keep_their_names() {
+        let mut chips = Attachments::default();
+        chips.paste(vec![0]);
+        chips.paste(vec![0]);
+        let (work, skipped) = chips.drop_files(&["/x/a.png".into(), "/x/b.txt".into()]);
+        assert_eq!((work.len(), skipped), (1, true));
+        let names: Vec<_> = chips.chips().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Screenshot 1", "Screenshot 2", "a.png"]);
+    }
+}

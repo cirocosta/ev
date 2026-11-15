@@ -61,10 +61,11 @@ use ev_live::{
     Command, Fate, Hub, Models, PendingInput, RequestError, RequestId, Requests, SessionKey,
     SubmitMode,
 };
-use ev_protocol::{Question, Reply};
+use ev_protocol::{Attachment, Question, Reply};
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Submit, TextFieldState, TextFieldStyle, Ui};
 
 use crate::chrome::answer;
+use crate::chrome::attach::Attachments;
 use crate::chrome::metrics;
 use crate::chrome::pending;
 use crate::chrome::picker::{self, Staged, Which};
@@ -88,6 +89,12 @@ pub enum Send {
 
 /// The request that carries `text` as input `id` in `mode`.
 pub fn command(text: String, id: String, mode: Send) -> Command {
+    command_with(text, id, mode, Vec::new())
+}
+
+/// The request that carries `text` and the images the server holds as
+/// input `id` in `mode`.
+pub fn command_with(text: String, id: String, mode: Send, attachments: Vec<Attachment>) -> Command {
     let mode = match mode {
         Send::Steer => SubmitMode::Steer,
         Send::Queue => SubmitMode::Queue,
@@ -96,7 +103,7 @@ pub fn command(text: String, id: String, mode: Send) -> Command {
         text,
         id,
         mode,
-        attachments: Vec::new(),
+        attachments,
     }
 }
 
@@ -150,6 +157,17 @@ fn remainder(now: &str, sent: &str) -> String {
     }
 }
 
+/// What a send carries, for telling a retry of it from a new message:
+/// the text and the images it names.
+fn fingerprint(text: &str, attachments: &[Attachment]) -> String {
+    let mut print = text.to_owned();
+    for attachment in attachments {
+        print.push('\u{0}');
+        print.push_str(&attachment.reference);
+    }
+    print
+}
+
 /// How a failed request reads to the composer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -198,6 +216,10 @@ struct Sent {
     /// The text the request carries: what an acceptance takes out of the
     /// box, and a failure puts back.
     text: String,
+    /// The images it carries, and the chips they came from: an acceptance
+    /// takes those chips away, a failure leaves them.
+    attachments: Vec<Attachment>,
+    chips: Vec<u64>,
     mode: Send,
     /// The request is the `Configure` that comes before the submit: the
     /// submit goes when it is accepted, and never when it fails.
@@ -237,8 +259,11 @@ pub struct Composer {
     /// The text field's state: the draft.
     pub field: TextFieldState,
     sent: Option<Sent>,
-    /// The input id of the last failed send, with the text it carried.
+    /// The input id of the last failed send, with what it carried (see
+    /// [`fingerprint`]).
     retry: Option<(String, String)>,
+    /// The images above the box.
+    pub attach: Attachments,
     error: Option<String>,
     /// What the reader chose for the question that waits.
     pub form: answer::Form,
@@ -449,9 +474,17 @@ impl Composer {
         (mode, closed): (Send, bool),
     ) -> bool {
         let text = self.field.text().trim_end().to_owned();
-        if text.trim().is_empty() || self.sent.is_some() {
+        if (text.trim().is_empty() && self.attach.is_empty()) || self.sent.is_some() {
             return false;
         }
+        // an image that is not ready holds the message back, and says which
+        let attachments = match self.attach.ready() {
+            Ok(attachments) => attachments,
+            Err(why) => {
+                self.notice = Some(why);
+                return false;
+            }
+        };
         if closed {
             self.error = Some(failure_text(&RequestError::new("session is closed")));
             return false;
@@ -461,7 +494,7 @@ impl Composer {
             return false;
         }
         self.confirm = None;
-        self.send(hub, session, (mode, text));
+        self.send(hub, session, (mode, text, attachments));
         true
     }
 
@@ -471,13 +504,21 @@ impl Composer {
         self.submit(hub, session, (mode, false))
     }
 
-    fn send(&mut self, hub: &Hub, session: &SessionKey, (mode, text): (Send, String)) {
-        // the text of a failed send goes out under its old id: the server
-        // knows whether it ever arrived
+    fn send(
+        &mut self,
+        hub: &Hub,
+        session: &SessionKey,
+        (mode, text, attachments): (Send, String, Vec<Attachment>),
+    ) {
+        // what a failed send carried goes out under its old id: the server
+        // knows whether it ever arrived; other text or other images are a
+        // new message
+        let print = fingerprint(&text, &attachments);
         let input = match self.retry.take() {
-            Some((id, was)) if was == text => id,
+            Some((id, was)) if was == print => id,
             _ => ev_client::new_input_id(),
         };
+        let chips = self.attach.ready_ids();
         self.claim_if_needed(hub, session);
         let text_sent = text.clone();
         // a pick goes first, and the message only when it is accepted
@@ -486,13 +527,16 @@ impl Composer {
         let configuring = configure.is_some();
         let request = hub.request(
             session,
-            configure.unwrap_or_else(|| command(text, input.clone(), mode)),
+            configure
+                .unwrap_or_else(|| command_with(text, input.clone(), mode, attachments.clone())),
         );
         self.error = None;
         self.sent = Some(Sent {
             request,
             input,
             text: text_sent,
+            attachments,
+            chips,
             mode,
             configuring,
             staged: self.staged.clone(),
@@ -668,7 +712,12 @@ impl Composer {
                 hub.acknowledge(session, sent.request);
                 let request = hub.request(
                     session,
-                    command(sent.text.clone(), sent.input.clone(), sent.mode),
+                    command_with(
+                        sent.text.clone(),
+                        sent.input.clone(),
+                        sent.mode,
+                        sent.attachments.clone(),
+                    ),
                 );
                 self.sent = Some(Sent {
                     request,
@@ -833,7 +882,7 @@ impl Composer {
                     if merged != self.field.text() {
                         self.field.set_text(&merged);
                     }
-                    self.retry = Some((sent.input, sent.text));
+                    self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
                     self.sent = None;
                     hub.acknowledge(session, sent.request);
                 }
@@ -844,6 +893,7 @@ impl Composer {
                     if left != self.field.text() {
                         self.field.set_text(&left);
                     }
+                    self.attach.remove_sent(&sent.chips);
                     self.error = None;
                     self.retry = None;
                     self.sent = None;
@@ -863,7 +913,7 @@ impl Composer {
                     if merged != self.field.text() {
                         self.field.set_text(&merged);
                     }
-                    self.retry = Some((sent.input, sent.text));
+                    self.retry = Some((sent.input, fingerprint(&sent.text, &sent.attachments)));
                     self.sent = None;
                 }
                 Fate::Waiting => {}
@@ -1055,6 +1105,8 @@ pub struct Outcome {
     pub command: Option<(Slashed, Option<String>)>,
     /// The box changed its own text or highlight: another frame shows it.
     pub redraw: bool,
+    /// An image was pasted into the box: its encoded bytes.
+    pub pasted: Option<Vec<u8>>,
 }
 
 /// What a closed session says where the composer was.
@@ -1242,7 +1294,8 @@ pub fn show(
                 Submit::Never
             };
             let field = ui.text_field(Id::new("field"), &mut composer.field, placeholder, &style);
-            let has_text = !composer.field.text().trim().is_empty();
+            // images alone are a message too
+            let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
             let asked = asked_of(ui, field_id, view.keys);
             // a command runs from a chip, never as a message
             if !slash_on {
@@ -1251,6 +1304,10 @@ pub fn show(
                 } else if asked.queue && has_text {
                     out.submitted = Some(true);
                 }
+            }
+            // a copied image pasted while the box has the keyboard
+            if ui.focused() == Some(field_id) {
+                out.pasted = ui.take_pasted_image();
             }
             if asked.newline && !view.keys.composer_rules().newline_is_native {
                 composer.field.insert("\n");
@@ -1368,7 +1425,7 @@ fn controls(
             }
             ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
         }
-        let has_text = !composer.field.text().trim().is_empty();
+        let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
         let enabled = has_text && !composer.sending();
         let label = if other {
             "Take control and send"

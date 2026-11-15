@@ -609,6 +609,7 @@ impl Desk {
                 Mail::Document(serial, ticket, answer) => {
                     self.document_answer(serial, ticket, answer);
                 }
+                Mail::Attach(asked, step) => self.attached(&asked, step),
                 Mail::Found(keys) => {
                     self.scanning = false;
                     for key in keys {

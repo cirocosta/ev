@@ -1,0 +1,397 @@
+//! Images above the composer's box, headless: a pasted or dropped image
+//! becomes a chip that is prepared off the UI thread, uploaded with its
+//! progress, and carried by the message. A chip that failed retries, a
+//! chip that was removed ignores its late answer, a message does not go
+//! while a chip is not ready, and a send that fails keeps the text and
+//! the chips.
+
+mod common;
+
+use common::{Bus, Rig, png};
+use ev_desk::chrome::attach::State;
+use ev_host::{Event, code};
+use ev_live::{Command, SessionKey};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+
+fn calm_session() -> String {
+    // a finished turn: nothing runs, nothing waits
+    let text = std::fs::read_to_string(format!("{FIXTURES}/idle.jsonl")).expect("fixture");
+    text.lines().take(10).collect::<Vec<_>>().join("\n")
+}
+
+fn paste(rig: &mut Rig, bytes: Vec<u8>) {
+    rig.script.host_mut().clipboard_image = Some(bytes);
+    rig.cmd('l', code::L);
+    rig.cmd('v', code::V);
+}
+
+fn chips(rig: &mut Rig) -> Vec<(String, State)> {
+    let feed = rig.desk().feed().expect("feed");
+    let chips = feed.composer.attach.chips();
+    chips
+        .iter()
+        .map(|c| (c.name.clone(), c.state.clone()))
+        .collect()
+}
+
+fn details(rig: &mut Rig) -> Vec<String> {
+    let feed = rig.desk().feed().expect("feed");
+    let chips = feed.composer.attach.chips();
+    chips.iter().map(|c| c.detail.clone()).collect()
+}
+
+fn settle_chips(rig: &mut Rig, what: &str, done: impl Fn(&[(String, State)]) -> bool) {
+    rig.settle(what, |desk| {
+        desk.feed().is_some_and(|f| {
+            let chips: Vec<_> = f
+                .composer
+                .attach
+                .chips()
+                .iter()
+                .map(|c| (c.name.clone(), c.state.clone()))
+                .collect();
+            done(&chips)
+        })
+    });
+}
+
+fn all_ready(chips: &[(String, State)]) -> bool {
+    !chips.is_empty() && chips.iter().all(|(_, s)| matches!(s, State::Ready(_)))
+}
+
+/// Pumps until `n` uploads reached the source: the worker prepared the
+/// image and a frame started its upload.
+fn entered(rig: &mut Rig, bus: &Bus, n: usize) {
+    rig.settle(&format!("{n} uploads entered"), |_| {
+        bus.uploads_entered() >= n
+    });
+}
+
+fn the_chip(rig: &mut Rig) -> u64 {
+    rig.desk().feed().expect("feed").composer.attach.chips()[0].id
+}
+
+fn notice(rig: &mut Rig) -> Option<String> {
+    let feed = rig.desk().feed().expect("feed");
+    feed.composer.notice().map(str::to_owned)
+}
+
+fn text(rig: &mut Rig) -> String {
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .field
+        .text()
+        .to_owned()
+}
+
+/// Types `words` and presses Enter.
+fn send(rig: &mut Rig, words: &str) {
+    rig.type_text(words);
+    rig.enter(false);
+}
+
+fn submits(bus: &Bus) -> Vec<(String, Vec<String>)> {
+    bus.sent()
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::Submit {
+                text, attachments, ..
+            } => Some((text, attachments.into_iter().map(|a| a.reference).collect())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pasted_image_becomes_a_chip_that_uploads_and_is_ready() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let raw = png(64, 32);
+    paste(&mut rig, raw.clone());
+    // the chip exists at once, before the worker has answered
+    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(chips(&mut rig)[0].0, "Screenshot 1");
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    // a small PNG goes as it is
+    assert_eq!(
+        bus.uploads(),
+        vec![("Screenshot 1".to_owned(), "image/png".to_owned(), raw.len())]
+    );
+    assert_eq!(details(&mut rig), vec![format!("{} B", raw.len())]);
+    // the next paste is the next number
+    paste(&mut rig, png(8, 8));
+    assert_eq!(chips(&mut rig)[1].0, "Screenshot 2");
+}
+
+#[test]
+fn a_large_image_goes_scaled_to_2048_pixels() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(4096, 1024));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    let State::Ready(attachment) = chips(&mut rig).remove(0).1 else {
+        panic!("ready");
+    };
+    assert_eq!(bus.uploads().len(), 1);
+    assert_eq!(
+        usize::try_from(attachment.size).expect("a size"),
+        bus.uploads()[0].2
+    );
+    assert!(bus.uploads()[0].2 < (8 << 20));
+}
+
+#[test]
+fn dropped_files_attach_when_they_are_images_and_the_rest_say_why_not() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    let dir = tempfile::tempdir().expect("dir");
+    let (image, other) = (dir.path().join("shot.png"), dir.path().join("notes.txt"));
+    std::fs::write(&image, png(32, 32)).expect("image");
+    std::fs::write(&other, "words").expect("text");
+    rig.send(Event::FilesDropped {
+        position: (600.0, 700.0),
+        paths: vec![image, other],
+    });
+    rig.pump();
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Only images can be attached")
+    );
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    assert_eq!(chips(&mut rig).len(), 1);
+    assert_eq!(chips(&mut rig)[0].0, "shot.png");
+    assert_eq!(bus.uploads()[0].0, "shot.png");
+}
+
+#[test]
+fn a_chip_shows_the_progress_of_its_upload() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold_uploads(true);
+    paste(&mut rig, png(64, 64));
+    // the source took half of the bytes and waits
+    settle_chips(&mut rig, "half is sent", |c| {
+        c.first().is_some_and(|(_, s)| *s == State::Uploading(50))
+    });
+    assert_eq!(details(&mut rig), vec!["50%"]);
+    bus.hold_uploads(false);
+    settle_chips(&mut rig, "the image is ready", all_ready);
+}
+
+#[test]
+fn a_failed_upload_says_why_refuses_the_message_and_goes_through_on_retry() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.refuse_upload("disk full");
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the upload failed", |c| {
+        c.first()
+            .is_some_and(|(_, s)| matches!(s, State::Failed(_)))
+    });
+    assert_eq!(chips(&mut rig)[0].1, State::Failed("disk full".into()));
+    assert_eq!(details(&mut rig), vec!["Failed"]);
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Could not upload Screenshot 1: disk full")
+    );
+    // the message waits, and says which image
+    send(&mut rig, "look");
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Screenshot 1 did not upload. Retry it or remove it.")
+    );
+    assert_eq!(text(&mut rig), "look");
+    assert_eq!(submits(&bus).len(), 0);
+    // the retry uploads the prepared image again
+    let id = the_chip(&mut rig);
+    rig.desk().retry_attachment(id);
+    settle_chips(&mut rig, "the retry is ready", all_ready);
+    assert_eq!(bus.uploads().len(), 1);
+    rig.enter(false);
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+    assert_eq!(
+        submits(&bus)[0],
+        ("look".to_owned(), vec!["blob-1".to_owned()])
+    );
+}
+
+#[test]
+fn an_image_that_cannot_be_read_fails_with_the_reason_and_retries_from_the_start() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, b"not a picture".to_vec());
+    settle_chips(&mut rig, "the preparation failed", |c| {
+        c.first()
+            .is_some_and(|(_, s)| matches!(s, State::Failed(_)))
+    });
+    assert_eq!(
+        chips(&mut rig)[0].1,
+        State::Failed("This is not an image".into())
+    );
+    assert_eq!(notice(&mut rig).as_deref(), Some("This is not an image"));
+    assert_eq!(bus.uploads().len(), 0);
+    // a retry prepares again: the same words, and still no upload
+    let id = the_chip(&mut rig);
+    let before = rig.desk().attachments_consumed();
+    rig.desk().retry_attachment(id);
+    rig.settle("the retry was answered", |desk| {
+        desk.attachments_consumed() > before
+    });
+    assert!(matches!(chips(&mut rig)[0].1, State::Failed(_)));
+    // removing it leaves the box free to send
+    rig.desk().remove_attachment(id);
+    assert_eq!(chips(&mut rig).len(), 0);
+}
+
+#[test]
+fn the_late_answer_of_a_removed_chip_changes_nothing() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold_uploads(true);
+    paste(&mut rig, png(64, 64));
+    entered(&mut rig, &bus, 1);
+    let first = the_chip(&mut rig);
+    rig.desk().remove_attachment(first);
+    assert_eq!(chips(&mut rig).len(), 0);
+    // another image takes the place; the removed one's answer is still coming
+    paste(&mut rig, png(48, 48));
+    entered(&mut rig, &bus, 2);
+    let consumed = rig.desk().attachments_consumed();
+    bus.hold_uploads(false);
+    // both uploads answer: the progress and the end of each is mail
+    rig.settle("the answers were consumed", |desk| {
+        desk.attachments_consumed() >= consumed + 2
+    });
+    settle_chips(&mut rig, "the new image is ready", all_ready);
+    let now = chips(&mut rig);
+    assert_eq!(now.len(), 1);
+    assert_eq!(now[0].0, "Screenshot 2");
+}
+
+#[test]
+fn a_message_waits_for_an_image_that_is_still_uploading() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    bus.hold_uploads(true);
+    paste(&mut rig, png(64, 64));
+    entered(&mut rig, &bus, 1);
+    send(&mut rig, "hold on");
+    assert_eq!(
+        notice(&mut rig).as_deref(),
+        Some("Screenshot 1 is still uploading")
+    );
+    assert_eq!(text(&mut rig), "hold on");
+    assert_eq!(submits(&bus).len(), 0);
+    bus.hold_uploads(false);
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.enter(false);
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+}
+
+#[test]
+fn an_accepted_message_carries_its_images_and_takes_them_from_the_box() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    send(&mut rig, "what is this");
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+    assert_eq!(
+        submits(&bus)[0],
+        ("what is this".to_owned(), vec!["blob-1".to_owned()])
+    );
+    rig.settle("the box is empty", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.field.is_empty() && f.composer.attach.is_empty())
+    });
+}
+
+#[test]
+fn images_attached_while_a_send_waits_stay_after_it_is_accepted() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    bus.hold(true);
+    send(&mut rig, "first");
+    bus.await_entered(1);
+    paste(&mut rig, png(32, 32));
+    bus.hold(false);
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+    rig.settle("the sent image left", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.attach.chips().len() == 1 && !f.composer.sending())
+    });
+    assert_eq!(chips(&mut rig)[0].0, "Screenshot 2");
+}
+
+#[test]
+fn a_failed_send_keeps_the_text_and_the_images_and_the_retry_carries_them() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    bus.refuse("the server is down");
+    send(&mut rig, "keep me");
+    rig.settle("the send failed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.composer.error().is_some() && !f.composer.sending())
+    });
+    assert_eq!(text(&mut rig), "keep me");
+    assert!(all_ready(&chips(&mut rig)));
+    let first = bus.sent().len();
+    assert_eq!(first, 1);
+    let Command::Submit { id: failed, .. } = bus.sent().remove(0) else {
+        panic!("a submit");
+    };
+    // unchanged, the retry reuses the input id; with another image it is
+    // a new message
+    rig.enter(false);
+    rig.settle("the retry went", |_| bus.sent().len() == 2);
+    let Command::Submit { id: again, .. } = bus.sent().remove(1) else {
+        panic!("a submit");
+    };
+    assert_eq!(again, failed);
+}
+
+#[test]
+fn a_send_whose_outcome_is_unknown_keeps_the_text_and_the_images() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    bus.hold(true);
+    bus.refuse("the server is down");
+    send(&mut rig, "maybe");
+    bus.await_entered(1);
+    // 64 later commands finish first: the hub drops the send's outcome
+    let key = SessionKey::new("alpha", "fixture");
+    for _ in 0..64 {
+        rig.desk().hub().request(
+            &key,
+            Command::Interrupt {
+                turn: String::new(),
+            },
+        );
+    }
+    bus.hold(false);
+    let requests = rig.desk().hub().requests();
+    while requests.load().pending(&key) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    rig.settle("the send is decided", |desk| {
+        desk.feed().is_some_and(|f| !f.composer.sending())
+    });
+    let error = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .composer
+        .error()
+        .map(str::to_owned)
+        .expect("an error");
+    assert!(error.contains("unknown"), "{error}");
+    assert_eq!(text(&mut rig), "maybe");
+    assert!(all_ready(&chips(&mut rig)));
+}
+
+#[test]
+fn an_image_alone_is_a_message() {
+    let (mut rig, bus) = Rig::with_bus(&calm_session());
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.enter(false);
+    rig.settle("the message went", |_| submits(&bus).len() == 1);
+    assert_eq!(submits(&bus)[0], (String::new(), vec!["blob-1".to_owned()]));
+}

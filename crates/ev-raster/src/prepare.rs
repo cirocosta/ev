@@ -10,6 +10,7 @@
 
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Arc;
 
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
@@ -34,7 +35,8 @@ pub const TOO_LARGE: &str = "This image is too large to send";
 /// An image ready to upload, with what a chip draws of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prepared {
-    pub bytes: Vec<u8>,
+    /// Shared, so the upload takes them without a copy.
+    pub bytes: Arc<[u8]>,
     /// The content type of `bytes`.
     pub mime: &'static str,
     /// A square from the middle of the image, `ICON_SIDE` pixels a side.
@@ -71,7 +73,7 @@ pub fn prepare(raw: &[u8]) -> Result<Prepared, String> {
     };
     let icon = image.resize_to_fill(ICON_SIDE, ICON_SIDE, FilterType::Triangle);
     Ok(Prepared {
-        bytes,
+        bytes: bytes.into(),
         mime,
         icon: Raster {
             width: icon.width(),
@@ -143,7 +145,7 @@ mod tests {
     fn a_small_png_uploads_as_it_is_with_an_icon() {
         let raw = png(64, 32);
         let made = prepare(&raw).expect("prepared");
-        assert_eq!((made.bytes.clone(), made.mime), (raw, "image/png"));
+        assert_eq!((&*made.bytes, made.mime), (raw.as_slice(), "image/png"));
         assert_eq!((made.width, made.height), (64, 32));
         assert_eq!((made.icon.width, made.icon.height), (ICON_SIDE, ICON_SIDE));
         assert_eq!(made.icon.rgba.len(), (ICON_SIDE * ICON_SIDE * 4) as usize);

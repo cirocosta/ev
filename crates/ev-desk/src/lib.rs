@@ -11,6 +11,7 @@
 //! See `docs/ev-desk/README.md` for where this crate sits.
 
 pub mod app;
+mod attach_ops;
 #[cfg(target_os = "macos")]
 pub mod auto;
 pub mod chrome;

@@ -489,6 +489,14 @@ pub struct Fixture {
     /// The file reads and saves asked for, each waiting for
     /// `Bus::answer_read` or `Bus::answer_save`.
     pub files: Files,
+    /// The images the source took: name, content type, length.
+    pub uploaded: Arc<std::sync::Mutex<Vec<(String, String, usize)>>>,
+    /// How many uploads reached the source, held ones included.
+    pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
+    /// While set, an upload has sent half of its bytes and waits.
+    pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
+    /// Reasons for the next uploads to fail, front first.
+    pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 /// One file request the source received.
@@ -531,6 +539,10 @@ impl Fixture {
             facts: Arc::default(),
             dirs: Arc::default(),
             files: Arc::default(),
+            uploaded: Arc::default(),
+            upload_entered: Arc::default(),
+            upload_hold: Arc::default(),
+            upload_refusals: Arc::default(),
         }
     }
 }
@@ -603,6 +615,46 @@ impl ev_live::Source for Fixture {
                 Some(error) => Err(error),
                 None => Ok(()),
             }
+        })
+    }
+
+    /// An upload reports half of its bytes, waits while the test holds
+    /// uploads, then fails with the next refusal or is kept as
+    /// `blob-N`.
+    fn upload(
+        &self,
+        _session: SessionKey,
+        image: ev_live::Image,
+        progress: Arc<dyn Fn(usize) + Send + Sync>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_protocol::Attachment, ev_live::UploadError>> {
+        let (uploaded, entered) = (Arc::clone(&self.uploaded), Arc::clone(&self.upload_entered));
+        let (hold, refusals) = (
+            Arc::clone(&self.upload_hold),
+            Arc::clone(&self.upload_refusals),
+        );
+        Box::pin(async move {
+            entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            progress(image.bytes.len() / 2);
+            while hold.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            if let Some(reason) = refusals.lock().expect("refusals").pop_front() {
+                return Err(ev_live::UploadError::Failed {
+                    name: image.name.into(),
+                    reason: reason.into(),
+                });
+            }
+            progress(image.bytes.len());
+            let mut kept = uploaded.lock().expect("uploaded");
+            kept.push((image.name.clone(), image.mime.clone(), image.bytes.len()));
+            Ok(ev_protocol::Attachment {
+                reference: format!("blob-{}", kept.len()),
+                name: String::new(),
+                mime: image.mime,
+                size: image.bytes.len() as u64,
+                width: 0,
+                height: 0,
+            })
         })
     }
 
@@ -758,6 +810,10 @@ pub struct Bus {
     pub facts: Arc<std::sync::Mutex<Vec<String>>>,
     pub dirs: Dirs,
     pub files: Files,
+    pub uploaded: Arc<std::sync::Mutex<Vec<(String, String, usize)>>>,
+    pub upload_entered: Arc<std::sync::atomic::AtomicUsize>,
+    pub upload_hold: Arc<std::sync::atomic::AtomicBool>,
+    pub upload_refusals: Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
 
 impl Bus {
@@ -798,6 +854,31 @@ impl Bus {
             version: version.to_owned(),
             git_head: None,
         }));
+    }
+
+    /// The images the source took, in order: name, content type, length.
+    pub fn uploads(&self) -> Vec<(String, String, usize)> {
+        self.uploaded.lock().expect("uploaded").clone()
+    }
+
+    /// Makes uploads wait (`true`) after half their bytes, or finish.
+    pub fn hold_uploads(&self, on: bool) {
+        self.upload_hold
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Fails the next upload with `why`.
+    pub fn refuse_upload(&self, why: &str) {
+        self.upload_refusals
+            .lock()
+            .expect("refusals")
+            .push_back(why.to_owned());
+    }
+
+    /// How many uploads have reached the source, held or not.
+    pub fn uploads_entered(&self) -> usize {
+        self.upload_entered
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The folders asked for so far, in order.
@@ -1020,6 +1101,10 @@ impl Rig {
             facts: Arc::clone(&fixture.facts),
             dirs: Arc::clone(&fixture.dirs),
             files: Arc::clone(&fixture.files),
+            uploaded: Arc::clone(&fixture.uploaded),
+            upload_entered: Arc::clone(&fixture.upload_entered),
+            upload_hold: Arc::clone(&fixture.upload_hold),
+            upload_refusals: Arc::clone(&fixture.upload_refusals),
         };
         let mut setup = Setup::new(Arc::new(fixture));
         if let Some(dir) = records {

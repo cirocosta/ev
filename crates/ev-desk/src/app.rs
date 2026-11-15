@@ -201,6 +201,11 @@ pub struct Desk {
     /// dropped as stale: a reader that waits for an answer expected to
     /// change nothing waits on this.
     pub(crate) documents_consumed: u64,
+    /// The thread that prepares the composer's images; started with the
+    /// first one.
+    pub(crate) attach_worker: Option<std::sync::mpsc::Sender<crate::attach_ops::Job>>,
+    /// How many answers of attachments the window took.
+    pub(crate) attach_consumed: u64,
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
@@ -463,6 +468,8 @@ impl Desk {
             files_consumed: (0, 0),
             file_tabs: crate::file_tabs::FileTabs::default(),
             documents_consumed: 0,
+            attach_worker: None,
+            attach_consumed: 0,
             prompt: None,
             inspector_drag: None,
             sidebar_drag: None,
@@ -817,6 +824,8 @@ impl Desk {
                 tab.data.composer.observe(hub, &self.requests, &tab.key);
             }
             self.settle_file_claims();
+            // chips an accepted message took with it
+            self.forget_icons();
         }
         let hub = self.wiring.hub();
         let shown = self.shown_tab();
@@ -1415,6 +1424,10 @@ impl App for Desk {
                 } else {
                     self.shutdown();
                 }
+            }
+            Event::FilesDropped { paths, .. } => {
+                self.attach_files(paths);
+                cx.request_frame();
             }
             _ => {}
         }
