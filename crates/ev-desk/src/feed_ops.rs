@@ -15,6 +15,9 @@ use crate::chrome::composer::{self, Action, Outcome, Send};
 use crate::feed::hit::Hit;
 use crate::ops::find;
 
+/// How far one click of an arrow scrolls a wide diagram, in points.
+const PAN_STEP: f32 = 240.0;
+
 impl Desk {
     /// Carries out a click on the active feed.
     pub fn feed_click(&mut self, click: &Click) {
@@ -84,6 +87,9 @@ impl Desk {
                 }
             }
             Hit::Source => tab.data.toggle_source(index),
+            Hit::Pan(right) => tab
+                .data
+                .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
             Hit::OpenSettings => self.settings_open = true,
             Hit::Composer => {
                 tab.data.composer.focus();

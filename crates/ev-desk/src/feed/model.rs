@@ -128,6 +128,9 @@ pub struct FeedRow {
     bump: u32,
     /// The row shows its source instead of its drawing (a diagram).
     source: bool,
+    /// How far a diagram wider than its column is scrolled sideways, in
+    /// points.
+    pan: f32,
 }
 
 impl FeedRow {
@@ -211,6 +214,7 @@ impl FeedRow {
             call: None,
             bump: 0,
             source: false,
+            pan: 0.0,
         }
     }
 
@@ -219,6 +223,18 @@ impl FeedRow {
     #[must_use]
     pub fn showing_source(mut self) -> Self {
         self.source = true;
+        self
+    }
+
+    /// How far a wide diagram of the row is scrolled sideways.
+    pub fn pan(&self) -> f32 {
+        self.pan
+    }
+
+    /// A row whose diagram is scrolled `pan` points, for painters' tests.
+    #[must_use]
+    pub fn panned(mut self, pan: f32) -> Self {
+        self.pan = pan;
         self
     }
 
@@ -324,7 +340,8 @@ impl Row for FeedRow {
         };
         let rev = rev.wrapping_mul(0x1656_67B1)
             ^ self.bump.wrapping_mul(0x9E37_79B9)
-            ^ (u32::from(self.source) << 7);
+            ^ (u32::from(self.source) << 7)
+            ^ self.pan.to_bits().rotate_left(11);
         let rev = match &self.found {
             Some(found) => rev.wrapping_mul(0xC2B2_AE35) ^ found.print(),
             None => rev,
@@ -382,6 +399,8 @@ pub struct FeedList {
     bumps: Arc<FxHashMap<u64, u32>>,
     /// The rows that show their source instead of their drawing.
     sources: Arc<FxHashSet<u64>>,
+    /// How far each wide diagram is scrolled sideways, by row id.
+    pans: Arc<FxHashMap<u64, f32>>,
 }
 
 impl FeedList {
@@ -395,6 +414,7 @@ impl FeedList {
             look: None,
             bumps: Arc::default(),
             sources: Arc::default(),
+            pans: Arc::default(),
         }
     }
 
@@ -419,6 +439,20 @@ impl FeedList {
             sources,
             ..self.clone()
         }
+    }
+
+    /// The same rows with the sideways scrolls of `pans`.
+    #[must_use]
+    pub fn with_pans(&self, pans: Arc<FxHashMap<u64, f32>>) -> Self {
+        Self {
+            pans,
+            ..self.clone()
+        }
+    }
+
+    /// How far each diagram is scrolled sideways.
+    pub fn pans(&self) -> &Arc<FxHashMap<u64, f32>> {
+        &self.pans
     }
 
     /// The rows that show their source.
@@ -539,6 +573,7 @@ impl FeedList {
             call,
             bump: self.bumps.get(&row.id.0).copied().unwrap_or(0),
             source: self.sources.contains(&row.id.0),
+            pan: self.pans.get(&row.id.0).copied().unwrap_or(0.0),
             row: row.clone(),
         })
     }

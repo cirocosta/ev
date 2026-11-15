@@ -6,11 +6,12 @@ is in [Parity](parity.md). Paths are relative to `crates/`.
 
 What exists: the Markdown to blocks step in `ev-live/src/row/markdown.rs`
 (blocks, spans, tables, code, images as alt text, a `Diagram` block for a
-closed `mermaid` fence). Nothing draws a block, nothing renders a diagram
-or an SVG, no file is loaded or saved, and `ev-desk` does not yet depend
-on `ev-mermaid` or `ev-visuals`. The text field in `ev-ui` is a plain
-editor with no Vim grammar. `ev-edit` holds the file editor (a rope buffer,
-the Vim grammar, find, tree-sitter colors, the save and close rules) and a
+closed `mermaid` fence), and in `ev-desk` the painters of the feed:
+diagrams and SVG pictures on panels with a source switch, tiles in the
+theme on screen, and alt text for images. No file is loaded or saved and
+there is no file preview. The text field in `ev-ui` is a plain editor with
+no Vim grammar. `ev-edit` holds the file editor (a rope buffer, the Vim
+grammar, find, tree-sitter colors, the save and close rules) and a
 read-only source preview; nothing hosts them yet, so rows that need the
 application stay `Missing`.
 
@@ -22,15 +23,17 @@ application stay `Missing`.
 | Bold, italic, strikethrough and inline code draw as styled text | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`SpanStyle`) | data: same test | None | |
 | Tables draw sized to the column, with links in cells | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::TableRow`) | data: same test | None | One row per table row; alignment kept |
 | Fenced code draws as a code block; known languages are highlighted in the file preview | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Code`) | data: `markdown.rs` `a_long_code_block_is_rows_of_at_most_40_lines` | None | `ev_edit::highlight::highlight_block` colors a block; no painter calls it yet |
-| A closed `mermaid` fence draws as a diagram | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Diagram`) | data: `markdown.rs` `blocks_and_spans_of_a_table_of_inputs` | None | The source is never split; nothing lays it out |
-| A closed `svg` fence draws as a picture | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | No SVG block exists |
+| A closed `mermaid` fence draws as a diagram | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev-desk/src/feed/paint/visual.rs`, `pictures.rs`) | `ev-desk/tests/paint.rs` `a_mermaid_diagram_guesses_a_height_then_draws_tiles_in_the_current_theme`; interaction: `ev-desk/tests/visuals.rs` `a_diagram_is_laid_out_on_a_worker_drawn_in_tiles_and_redrawn_in_the_other_theme` | None | In a feed answer. The layout runs on the image store's workers; the drawing is tiles of `ev_raster::diagram` |
+| A closed `svg` fence draws as a picture | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev-desk/src/feed/paint/visual.rs`) | `ev-desk/tests/paint.rs` `an_svg_fence_is_a_picture_with_its_label_and_a_source_switch` | None | The data plane keeps an `svg` fence as code: a fence of one row (up to 40 lines) is a picture here, a longer one stays code |
 | YAML front matter at the top of a file shows as a metadata block (preview only) | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
-| `![alt](source)` shows the image in the file preview and its alt text in a feed message | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`BlockKind::Image`) | data: same test | None | The alt text is the row's text |
-| A diagram or picture sits on a panel with a label (`mermaid` or `svg`) and a Source switch; Diagram switches back | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
+| `![alt](source)` shows the image in the file preview and its alt text in a feed message | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev-desk/src/feed/paint/text.rs` `image`) | `ev-desk/tests/paint.rs` `an_image_in_an_answer_shows_its_alt_text_and_never_fetches_its_source` | None | In a feed message: the alt text only, the source is neither shown nor fetched; the file preview does not exist |
+| A diagram or picture sits on a panel with a label (`mermaid` or `svg`) and a Source switch; Diagram switches back | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`visual.rs`, `feed/view/pictures.rs` `toggle_source`) | `ev-desk/tests/paint.rs` `the_source_switch_shows_the_fence_text_and_diagram_brings_the_drawing_back` | None | The switch reads Source, then Diagram for both kinds |
 | A click on a diagram expands it over the window; Esc or a click outside closes it | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
-| A picture shows at most 600 points tall | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
+| A picture shows at most 600 points tall | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev_raster::svg::display_size`) | `ev-desk/tests/paint.rs` `an_svg_fence_is_a_picture_with_its_label_and_a_source_switch` | None |  |
 | While an answer streams, a `mermaid` or `svg` fence stays a code block until its closing fence arrives | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`ev-live/src/row/stream.rs`) | data: `ev-live/src/row/stream.rs` `a_closed_or_long_fence_is_left_to_the_parser` | None | `svg` has no special case |
-| A Mermaid fence that does not parse shows its source with the reason | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
+| A Mermaid fence that does not parse shows its source with the reason | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`visual.rs`) | `ev-desk/tests/paint.rs` `a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it`, `an_svg_that_cannot_be_drawn_shows_its_source_and_the_reason` | None | The reason reads `mermaid: <error>` or `svg: <reason>` |
+| A diagram wider than the column is scaled down to no less than 75 percent, and past that it scrolls sideways | [Diagrams](../diagrams.md) | Implemented (`visual.rs`) | `ev-desk/tests/paint.rs` `a_wide_diagram_scales_to_three_quarters_then_scrolls_sideways` | None | Differs: two arrows in the panel's header scroll it (`Hit::Pan`); there is no wheel or drag scroll yet |
+| A theme switch draws diagrams again in the new colors, and the old tiles stay until the new ones are ready | [Diagrams](../diagrams.md) | Implemented (`ev-desk/src/app.rs` `set_dark`, `pictures.rs`) | interaction: `ev-desk/tests/visuals.rs` `a_diagram_is_laid_out_on_a_worker_drawn_in_tiles_and_redrawn_in_the_other_theme` | None | - |
 | The Markdown of a plan document and a README renders through the same code as an answer | [Documents](../ev-view/documents.md) | Missing | None | None | Only the answer path exists |
 
 ## Links

@@ -370,6 +370,7 @@ impl Desk {
             None => ImageStore::process(),
         };
         let pictures = Arc::new(Pictures::new(store, fetch_of(&wiring)));
+        pictures.set_dark(dark);
         let inbox = Arc::new(Inbox::default());
         if let Some(owner) = owner.as_mut() {
             let (inbox, waker) = (Arc::clone(&inbox), cx.waker.clone());
@@ -513,6 +514,15 @@ impl Desk {
     pub fn set_dark(&mut self, ui: &mut Ui, dark: bool) {
         self.dark = dark;
         ui.set_palette(self.palettes.get(dark).clone());
+        // diagrams draw in the colors of the theme: their rows prepare
+        // again, and the other theme's tiles stay until the new ones are
+        // ready
+        if self.pictures.set_dark(dark) {
+            for tab in self.tabs.iter_mut() {
+                let rows = tab.data.diagram_rows();
+                tab.data.theme_changed(&rows);
+            }
+        }
     }
 
     /// Whether the dark palette is in use.

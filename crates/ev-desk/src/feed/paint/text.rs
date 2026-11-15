@@ -32,6 +32,7 @@ use ev_live::row::model::{Align, BlockKind, Role, Span, SpanStyle, TextBlock};
 use ev_ui::slot;
 
 use super::message::lines_end;
+use super::visual;
 use super::{Canvas, LABEL, lined, lines_guess, tint};
 use crate::feed::clip::ClipKind;
 use crate::feed::hit::Hit;
@@ -46,8 +47,6 @@ const BUBBLE_PAD: f32 = 14.0;
 const LIST_INDENT: f32 = 18.0;
 /// The width of a list marker's column.
 const MARKER: f32 = 20.0;
-/// The most lines of a diagram's source that a row draws.
-const DIAGRAM_LINES: usize = 60;
 /// The height of the control that opens or closes a cut message.
 const CONTROL: f32 = 24.0;
 
@@ -177,7 +176,12 @@ fn base_style(st: &Styles, role: Role) -> TextStyle {
 }
 
 /// A block's height from its bytes, without shaping.
-pub fn estimate(st: &Styles, row: &FeedRow, b: &TextBlock, width: f32) -> f32 {
+pub fn estimate(
+    (st, pictures): (&Styles, &crate::pictures::Pictures),
+    row: &FeedRow,
+    b: &TextBlock,
+    width: f32,
+) -> f32 {
     let user = b.role == Role::User;
     let w = (width - if user { 2.0 * BUBBLE_PAD } else { 0.0 }).max(60.0);
     let body = base_style(st, b.role);
@@ -195,6 +199,15 @@ pub fn estimate(st: &Styles, row: &FeedRow, b: &TextBlock, width: f32) -> f32 {
                 ) * line
         }
         BlockKind::Heading(_) => 34.0,
+        BlockKind::Code { lang, first_line }
+            if visual::is_svg(lang) && *first_line == 1 && row.next() != Next::CodeMore =>
+        {
+            if row.source() {
+                36.0 + lines_guess(&b.text, w - 24.0, 7.2) * MONO_LINE
+            } else {
+                visual::estimate_svg(b, w)
+            }
+        }
         BlockKind::Code { first_line, .. } => {
             let lines = lines_guess(&b.text, w - 24.0, 7.2);
             lines * MONO_LINE + if *first_line == 1 { 44.0 } else { 6.0 }
@@ -218,11 +231,12 @@ pub fn estimate(st: &Styles, row: &FeedRow, b: &TextBlock, width: f32) -> f32 {
                 * line
         }
         BlockKind::Rule => 18.0,
-        BlockKind::Image { .. } => 60.0,
-        BlockKind::Diagram { .. } => {
-            let lines = b.text.lines().count().min(DIAGRAM_LINES) as f32;
+        BlockKind::Image { .. } => lines_guess(&b.text, w, per) * line + 8.0,
+        BlockKind::Diagram { .. } if row.source() => {
+            let lines = b.text.lines().count().min(visual::SOURCE_LINES) as f32;
             36.0 + lines * MONO_LINE
         }
+        BlockKind::Diagram { .. } => visual::estimate_mermaid(pictures, b, w),
     };
     // a user's bubble: margins and padding at its two ends, a little
     // between its rows
@@ -299,6 +313,11 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
     let used = match &b.kind {
         BlockKind::Paragraph => paragraph(c, b, base, &mut body),
         BlockKind::Heading(level) => heading(c, b, base, *level, &mut body),
+        BlockKind::Code { lang, first_line }
+            if visual::is_svg(lang) && *first_line == 1 && c.row.next() != Next::CodeMore =>
+        {
+            visual::svg_picture(c, b, (body.x, body.y, body.w))
+        }
         BlockKind::Code { lang, first_line } => code(c, b, lang, *first_line, &mut body),
         BlockKind::ListItem {
             ordered,
@@ -312,8 +331,8 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             aligns,
         } => table_row(c, b, base, (*header, cells, aligns), &mut body),
         BlockKind::Rule => rule(c, &body),
-        BlockKind::Image { url } => image(c, b, url, &body),
-        BlockKind::Diagram { lang } => diagram(c, b, lang, &body),
+        BlockKind::Image { .. } => image(c, b, &body),
+        BlockKind::Diagram { .. } => visual::mermaid(c, b, (body.x, body.y, body.w)),
     };
     let mut used = used;
     if let Some(words) = control(c.row) {
@@ -548,63 +567,16 @@ fn rule(c: &mut Canvas, body: &Body) -> f32 {
     18.0
 }
 
-/// An image is a box with its alt text and URL until images load.
-fn image(c: &mut Canvas, b: &TextBlock, url: &str, body: &Body) -> f32 {
+/// An image in an answer shows its alt text: the product draws the
+/// picture in the file preview and only its alt text in a feed message,
+/// so no source is fetched here, a remote one least of all.
+fn image(c: &mut Canvas, b: &TextBlock, body: &Body) -> f32 {
     let st = c.st;
-    let rect = Rect::new(body.x, body.y + 4.0, body.w, 52.0);
-    c.framed(rect, slots::CODE_BG, slot::BORDER, 8.0);
     let alt = if b.text.is_empty() { "Image" } else { &b.text };
-    let room = body.w - 36.0;
-    let alt = c.fit(alt, st.body, room);
-    c.label(
-        "\u{25A3}",
-        tint(st.body, slots::FAINT),
-        body.x + 12.0,
-        rect.y + 8.0,
-    );
-    c.label(&alt, st.body, body.x + 32.0, rect.y + 8.0);
-    let url = c.fit(url, st.mono_dim, room);
-    c.label(&url, st.mono_dim, body.x + 32.0, rect.y + 28.0);
-    60.0
-}
-
-/// A diagram is a tinted box with its source until diagrams render.
-fn diagram(c: &mut Canvas, b: &TextBlock, lang: &str, body: &Body) -> f32 {
-    let st = c.st;
-    let mut source = String::with_capacity(b.text.len().min(4096));
-    let mut shown = 0;
-    for line in b.text.lines().take(DIAGRAM_LINES) {
-        if shown > 0 {
-            source.push('\n');
-        }
-        source.push_str(line);
-        shown += 1;
-    }
-    if b.text.lines().count() > shown {
-        source.push_str("\n\u{2026}");
-        shown += 1;
-    }
-    let _ = shown;
-    let top = body.y + 4.0;
-    let style = lined(st.mono, MONO_LINE);
-    let h = c.put(
-        &source,
-        style,
-        Point::new(body.x + 12.0, top + 26.0),
-        Some(body.w - 24.0),
-    );
-    c.framed(
-        Rect::new(body.x, top, body.w, 36.0 + h),
-        slots::CODE_BG,
-        slot::BORDER,
-        8.0,
-    );
-    let label = if lang.is_empty() { "diagram" } else { lang };
-    c.label(
-        label,
-        tint(st.small, slots::FAINT),
-        body.x + 12.0,
-        top + 6.0,
-    );
-    44.0 + h
+    4.0 + c.put(
+        alt,
+        tint(st.muted, slot::TEXT_DIM),
+        Point::new(body.x, body.y + 4.0),
+        Some(body.w),
+    ) + 4.0
 }
