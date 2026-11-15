@@ -30,6 +30,9 @@ fn summary(machine: &str, id: &str, status: SessionStatus, updated_ms: i64) -> S
         depth: 0,
         cwd: "".into(),
         activity: "".into(),
+        last_turn: None,
+        project: None,
+        extra: None,
     }
 }
 

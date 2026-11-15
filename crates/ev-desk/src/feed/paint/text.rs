@@ -329,6 +329,7 @@ pub fn block(c: &mut Canvas, b: &TextBlock) -> f32 {
             header,
             cells,
             aligns,
+            ..
         } => table_row(c, b, base, (*header, cells, aligns), &mut body),
         BlockKind::Rule => rule(c, &body),
         BlockKind::Image { .. } => image(c, b, &body),
