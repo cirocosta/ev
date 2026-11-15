@@ -161,11 +161,17 @@ impl Providers {
         if self.busy {
             return None;
         }
+        // no read lands over a draft: Reload asks its own question first
+        // and clears the draft when the reader confirmed
+        if self.dirty {
+            self.status = if self.machine.as_deref() == Some(machine) {
+                "Save or discard changes before reloading.".into()
+            } else {
+                "Save or discard changes before switching machines.".into()
+            };
+            return None;
+        }
         if self.machine.as_deref() != Some(machine) {
-            if self.dirty {
-                self.status = "Save or discard changes before switching machines.".into();
-                return None;
-            }
             // the first machine keeps a connection chosen before it was read
             if self.machine.is_some() {
                 self.connection = None;

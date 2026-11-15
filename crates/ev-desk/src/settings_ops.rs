@@ -102,6 +102,11 @@ impl Desk {
         &self.settings.providers.status
     }
 
+    /// Whether a read or write of the machine's configuration is out.
+    pub fn providers_busy(&self) -> bool {
+        self.settings.providers.busy
+    }
+
     /// Whether those tabs hold edits the machine's server does not.
     pub fn providers_dirty(&self) -> bool {
         self.settings.providers.dirty
@@ -421,7 +426,10 @@ impl Desk {
         };
         match act {
             Act::Machine(at) => {
-                if let Some((name, _)) = self.side_machines.get(at).cloned() {
+                // the chip that is already selected asks for nothing
+                if let Some((name, _)) = self.side_machines.get(at).cloned()
+                    && self.settings.providers.machine.as_deref() != Some(name.as_str())
+                {
                     self.load_providers(&name);
                 }
                 return;
