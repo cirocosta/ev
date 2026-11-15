@@ -549,6 +549,14 @@ impl Desk {
             self.notify(QUIT_BLOCKED.to_owned());
             return true;
         }
+        // unsaved Settings edits too: the page shows with its question,
+        // as the old viewer's settings window did
+        if self.settings.blocks_close() {
+            self.settings_open = true;
+            self.settings.general.confirming = true;
+            self.again = true;
+            return true;
+        }
         false
     }
 

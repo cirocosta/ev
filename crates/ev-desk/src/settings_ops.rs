@@ -152,7 +152,11 @@ impl Desk {
             settings::Parts {
                 top: |ui: &mut Ui, page: &mut Page| {
                     if page.state.general.confirming {
-                        page.banner = general::banner(ui, styles, page.state.busy);
+                        page.banner = general::banner(
+                            ui,
+                            styles,
+                            page.state.busy || page.state.shortcuts.writing,
+                        );
                     }
                 },
                 body: |ui: &mut Ui, page: &mut Page| match tab {
@@ -271,7 +275,7 @@ impl Desk {
         if out.keep {
             self.settings.general.confirming = false;
         }
-        if out.discard && !self.settings.busy {
+        if out.discard && !self.settings.busy && !self.settings.shortcuts.writing {
             self.discard_settings();
             self.close_settings();
         }

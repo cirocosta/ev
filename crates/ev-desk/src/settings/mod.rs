@@ -212,7 +212,7 @@ impl State {
     /// Whether closing would lose something: a write is out or an edit
     /// was not saved.
     pub fn blocks_close(&self) -> bool {
-        self.busy || self.general.dirty || self.providers.blocks_close()
+        self.busy || self.general.dirty || self.shortcuts.writing || self.providers.blocks_close()
     }
 
     /// Starts a write of the edits: the ticket the answer must carry, the
@@ -276,6 +276,7 @@ impl State {
             return None;
         };
         tab.busy = true;
+        tab.writing = true;
         tab.ticket += 1;
         Some((tab.ticket, snap, keymap))
     }
@@ -295,6 +296,7 @@ impl State {
             return None;
         }
         tab.busy = false;
+        tab.writing = false;
         match result {
             Ok(snap) => {
                 let keymap = snap.keymap.clone();

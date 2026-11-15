@@ -195,6 +195,8 @@ pub struct Shortcuts {
     pub error: Option<String>,
     /// A read or write is out.
     pub busy: bool,
+    /// The call that is out is a write: closing would not wait for it.
+    pub writing: bool,
     /// The key being recorded.
     pub recording: Option<Recording>,
     /// The search field.
