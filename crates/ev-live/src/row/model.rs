@@ -201,7 +201,31 @@ pub struct Span {
     /// Bytes of the block's `text`.
     pub range: Range<u32>,
     pub style: SpanStyle,
+    /// The destination of a link, as the text wrote it.
     pub link: Option<Arc<str>>,
+    /// What the server's annotation marks resolved the link to, for an
+    /// answer that has marks; see [`LinkTarget`].
+    pub target: Option<Arc<LinkTarget>>,
+}
+
+/// What a link of an answer opens, from the message's annotation marks.
+/// A link the server did not mark, or marked invalid, has no target and
+/// the application treats its destination as any link's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// A file of the session's workspace; `line` and `end_line` are 0 when
+    /// the link names none. The path is relative to the workspace.
+    File {
+        path: Arc<str>,
+        line: u32,
+        end_line: u32,
+    },
+    /// Another session, by its id.
+    Session { id: Arc<str> },
+    /// A shell run the answer cites (`ev:ref/sh1`): the process id, and
+    /// the row of the call that shows how it ended, so a click can scroll
+    /// there. `None` while the session holds no such call.
+    Shell { id: Arc<str>, row: Option<RowId> },
 }
 
 /// One block of Markdown or plain text, at most 40 lines.

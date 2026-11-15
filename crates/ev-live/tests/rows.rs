@@ -507,6 +507,95 @@ fn attachments_follow_the_text_and_open_under_a_result() {
     assert!(matches!(&*rows[6].body, RowBody::Attachments(a) if a.items.len() == 1));
 }
 
+/// The targets of the links of the answer in `events`, in order.
+fn link_targets(
+    events: &[Event],
+) -> (
+    Vec<Option<ev_live::row::LinkTarget>>,
+    Option<ev_live::RowId>,
+) {
+    let snap = fold_at_once(events);
+    let tool = snap
+        .rows
+        .iter()
+        .find(|r| matches!(&*r.body, RowBody::Tool(_)))
+        .map(|r| r.id);
+    let targets = snap
+        .rows
+        .iter()
+        .filter_map(|r| match &*r.body {
+            RowBody::Text(b) if b.role == Role::Answer => Some(b),
+            _ => None,
+        })
+        .flat_map(|b| b.spans.iter())
+        .filter(|s| s.link.is_some())
+        .map(|s| s.target.as_deref().cloned())
+        .collect();
+    (targets, tool)
+}
+
+/// Marks give link spans a file target with its line, a session target and
+/// a shell target that names the row of the cited call; an invalid mark
+/// and a ref to a call the session does not hold leave nothing to open.
+#[test]
+fn marks_resolve_links_to_files_sessions_and_rows() {
+    use ev_live::row::LinkTarget;
+    let events = local("refs");
+    let (targets, tool) = link_targets(&events);
+    assert_eq!(
+        targets,
+        [
+            Some(LinkTarget::Shell {
+                id: "sh1".into(),
+                row: tool,
+            }),
+            Some(LinkTarget::File {
+                path: "x.go".into(),
+                line: 2,
+                end_line: 0
+            }),
+            None,
+            Some(LinkTarget::Session {
+                id: "abc123".into()
+            }),
+        ]
+    );
+    assert!(tool.is_some());
+
+    // the same answer with a ref to a call the session lacks.
+    let missing: Vec<Event> = events
+        .iter()
+        .map(|e| {
+            let mut value = serde_json::to_value(e).expect("event");
+            if let Some(calls) = value.pointer_mut("/message/marks/0/calls") {
+                *calls = json!(["nope"]);
+            }
+            serde_json::from_value(value).expect("event")
+        })
+        .collect();
+    let (targets, _) = link_targets(&missing);
+    assert_eq!(
+        targets[0],
+        Some(LinkTarget::Shell {
+            id: "sh1".into(),
+            row: None
+        })
+    );
+
+    // a journal with no marks has no targets.
+    let plain: Vec<Event> = events
+        .iter()
+        .map(|e| {
+            let mut value = serde_json::to_value(e).expect("event");
+            if let Some(message) = value.get_mut("message").and_then(|m| m.as_object_mut()) {
+                message.remove("marks");
+            }
+            serde_json::from_value(value).expect("event")
+        })
+        .collect();
+    assert!(link_targets(&plain).0.iter().all(Option::is_none));
+}
+
 /// "When you open a session, the viewer opens every turn once. Later it
 /// opens only each new turn as it starts." The model carries the default
 /// the application applies the first time it sees a turn's id: every turn

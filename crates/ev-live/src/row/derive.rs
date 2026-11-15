@@ -119,7 +119,7 @@ impl EntryIndex {
 
 /// The key of a turn's rows: its id and its place, so two turns with the
 /// same (or no) id still differ.
-fn turn_key(turn_id: &str, entry: usize) -> u64 {
+pub(super) fn turn_key(turn_id: &str, entry: usize) -> u64 {
     let mut hasher = FxHasher::default();
     hasher.write(turn_id.as_bytes());
     hasher.write_usize(entry);

@@ -28,6 +28,7 @@ mod groups;
 mod hints;
 mod items;
 mod layout;
+mod links;
 mod markdown;
 pub mod model;
 mod shell;

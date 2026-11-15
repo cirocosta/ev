@@ -156,6 +156,7 @@ pub(super) fn split_into(
                     ..(s.range.end as usize).min(end) as u32 - from as u32,
                 style: s.style,
                 link: s.link.clone(),
+                target: s.target.clone(),
             })
             .collect();
         out.push(block(role, kind.clone(), indent, &text[from..end], piece));

@@ -252,6 +252,7 @@ impl Builder {
             } else {
                 self.link.clone()
             },
+            target: None,
         });
     }
 
