@@ -422,6 +422,7 @@ fn the_inline_budget_is_respected_with_an_injected_clock() {
     let layout = rig.frame(&mut other, VIEW, Duration::ZERO);
     assert_eq!(other.stats().prepares_inline, 0);
     assert_eq!(layout.placeholders as usize, layout.rows_in_view.len());
+    assert_eq!(layout.stale_geometry, 0);
     let layout = rig.frame(&mut other, VIEW, Duration::from_secs(10));
     assert_eq!(layout.placeholders, 0);
     assert!(!layout.needs_frame);
@@ -462,6 +463,10 @@ fn a_new_revision_keeps_the_old_chunk_and_height_until_it_arrives() {
     surface.set_rows(grown.clone(), &changes);
     let layout = rig.frame(&mut surface, VIEW, Duration::ZERO);
     assert_eq!(layout.placeholders, 0, "the old chunk is still drawn");
+    assert_eq!(
+        layout.stale_geometry, 0,
+        "only the content revision changed"
+    );
     assert!(layout.needs_frame);
     assert_eq!(surface.row_top(6).unwrap(), next_top, "at the old height");
     pool.run_pending(usize::MAX);
@@ -552,12 +557,14 @@ fn a_resize_shows_old_chunks_and_prepares_the_view_first() {
     // no budget: nothing is ready at the new width, yet nothing is blank
     let layout = rig.frame(&mut surface, view, Duration::ZERO);
     assert_eq!(layout.placeholders, 0);
+    assert_eq!(layout.stale_geometry, layout.visible_rows);
     assert!(layout.needs_frame);
     assert_ne!(rig.frame.back().len(), 0);
     assert!(layout.content_height > 0.0 && first.content_height > 0.0);
     // inline within budget re-prepares the rows in view
     let layout = rig.frame(&mut surface, view, Duration::from_secs(10));
     assert!(!layout.needs_frame);
+    assert_eq!(layout.stale_geometry, 0);
     assert!(surface.stats().prepares_inline >= layout.rows_in_view.len() as u64);
     // rows far from the view were not touched
     pool.run_pending(usize::MAX);

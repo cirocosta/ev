@@ -80,7 +80,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             self.moving_down = scroll > self.prev_scroll;
             self.prev_scroll = scroll;
         }
-        let (visible, placeholders, unready) = self.survey();
+        let (visible, placeholders, unready, stale_geometry) = self.survey();
         self.present();
         #[cfg(feature = "perf")]
         let started = std::time::Instant::now();
@@ -103,6 +103,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             rows_in_view: self.view.cursor.map_or(0..0, |c| c.index()..self.view.end),
             visible_rows: visible,
             placeholders,
+            stale_geometry,
         };
         // rows that wait for a prepare are tried again on the next frame
         self.dirty = unready > 0;
@@ -128,6 +129,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             rows_in_view: 0..0,
             visible_rows: 0,
             placeholders: 0,
+            stale_geometry: 0,
         };
         self.last.clone()
     }
@@ -321,23 +323,29 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Counts the rows drawn in view, those that draw a placeholder and
     /// those that are not ready.
-    fn survey(&self) -> (u32, u32, u32) {
+    fn survey(&self) -> (u32, u32, u32, u32) {
         let (width, scale) = self.keys();
         let epoch = self.atlas_epoch();
-        let (mut visible, mut placeholders, mut unready) = (0, 0, 0);
+        let (mut visible, mut placeholders, mut unready, mut stale_geometry) = (0, 0, 0, 0);
         let Some(mut cursor) = self.view.cursor else {
-            return (0, 0, 0);
+            return (0, 0, 0, 0);
         };
         while cursor.index() < self.view.end {
             let row = self.index.row(&cursor);
             visible += 1;
             placeholders += u32::from(row.data.held.is_none());
             unready += u32::from(!row.data.ready(width, scale, epoch));
+            stale_geometry += u32::from(
+                row.data
+                    .held
+                    .as_ref()
+                    .is_some_and(|h| h.width != width || h.scale != scale),
+            );
             if !self.index.skip(&mut cursor) {
                 break;
             }
         }
-        (visible, placeholders, unready)
+        (visible, placeholders, unready, stale_geometry)
     }
 
     /// Hands the chunk references of the table `old` to the pool, except

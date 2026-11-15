@@ -100,6 +100,8 @@ enum Staging {
     DetailedGoal,
     /// An answer with tables.
     Tabled,
+    /// A large recalled-memory block.
+    Recalled,
 }
 
 impl World {
@@ -127,6 +129,7 @@ impl World {
                 ..self.params()
             }));
             return match self.staged {
+                Staging::Recalled => one(crate::staged::recalled(), idle),
                 Staging::Messages => {
                     let (source, key) = crate::staged::messages();
                     (Arc::new(source), idle, vec![key])
@@ -358,6 +361,8 @@ enum Kind {
     Tabs,
     /// Scrolling the sidebar.
     Sidebar,
+    /// Resizing the inspector beside the feed.
+    Resize,
     /// Opening a session.
     Open,
     /// Everything at once.
@@ -372,7 +377,7 @@ struct Def {
     seconds: f64,
 }
 
-const PHASES: [Def; 10] = [
+const PHASES: [Def; 12] = [
     Def {
         name: "idle (paused follows, still directory)",
         world: Some(STILL),
@@ -395,6 +400,12 @@ const PHASES: [Def; 10] = [
         name: "scroll up 2000 px/s",
         world: Some(LONG),
         kind: Kind::Scroll(2000.0),
+        seconds: 3.0,
+    },
+    Def {
+        name: "inspector resize beside a long session",
+        world: None,
+        kind: Kind::Resize,
         seconds: 3.0,
     },
     Def {
@@ -432,6 +443,15 @@ const PHASES: [Def; 10] = [
         world: None,
         kind: Kind::Steady,
         seconds: 2.0,
+    },
+    Def {
+        name: "inspector resize beside 22 recalled notes",
+        world: Some(World {
+            staged: Staging::Recalled,
+            ..STILL
+        }),
+        kind: Kind::Resize,
+        seconds: 3.0,
     },
 ];
 
@@ -860,6 +880,7 @@ struct Samples {
     gpu: Vec<u64>,
     allocs: Vec<u64>,
     placeholders: Vec<u64>,
+    stale_geometry: Vec<u64>,
     missed: u32,
     frames: u32,
 }
@@ -872,6 +893,7 @@ impl Samples {
             gpu: Vec::with_capacity(room),
             allocs: Vec::with_capacity(room),
             placeholders: Vec::with_capacity(room),
+            stale_geometry: Vec::with_capacity(room),
             missed: 0,
             frames: 0,
         }
@@ -1032,6 +1054,11 @@ impl Auto {
             .and_then(|f| f.view().layout().map(|l| l.placeholders))
             .unwrap_or(0);
         s.placeholders.push(u64::from(placeholders));
+        let stale_geometry = desk
+            .feed()
+            .and_then(|f| f.view().layout().map(|l| l.stale_geometry))
+            .unwrap_or(0);
+        s.stale_geometry.push(u64::from(stale_geometry));
         // the first two frames of a phase follow a change of rhythm
         let continuous = !matches!(PHASES[self.index].kind, Kind::Idle | Kind::IdleHidden);
         if s.frames > 2 && continuous && sample.interval > self.display * 3 / 2 {
@@ -1058,6 +1085,17 @@ impl Auto {
                 }
             }
             Kind::Sidebar => desk.sidebar().view().surface_mut().scroll_to_top(),
+            Kind::Resize => {
+                let room = ui.input().size.w - desk.sidebar_width();
+                if room < crate::theme::size::FEED_MIN + crate::record::layout::INSPECTOR_RANGE.0 {
+                    self.failures
+                        .push("inspector resize needs room for a docked panel".into());
+                    self.finish();
+                }
+                if let Some(feed) = desk.feed() {
+                    feed.view().surface_mut().scroll_to_top();
+                }
+            }
             Kind::Idle | Kind::IdleHidden | Kind::Scroll(_) | Kind::Tabs | Kind::Open => {}
         }
         self.drive(desk, ui, Duration::ZERO, 0.0);
@@ -1088,7 +1126,7 @@ impl Auto {
             .map(|d| format!("  first frame {:.0} ms", d.as_secs_f64() * 1e3))
             .unwrap_or_default();
         let line = format!(
-            "{:<42} frames {:>4}  missed {:>3}  cpu us p50/p95/p99/max {}  allocs p50/max {}/{}  gpu us p50 {}  placeholders mean/max {}  {hub}{first}",
+            "{:<42} frames {:>4}  missed {:>3}  cpu us p50/p95/p99/max {}  allocs p50/max {}/{}  gpu us p50 {}  placeholders mean/max {}  stale geometry mean/max {}  {hub}{first}",
             def.name,
             s.frames,
             s.missed,
@@ -1097,6 +1135,7 @@ impl Auto {
             percentile(&mut s.allocs, 100),
             percentile(&mut s.gpu, 50) / 1000,
             mean_max(&s.placeholders),
+            mean_max(&s.stale_geometry),
         );
         self.report.push(line);
     }
@@ -1131,6 +1170,16 @@ impl Auto {
                         .surface_mut()
                         .scroll_by(-(f64::from(speed) * dt) as f32);
                 }
+                ui.request_frame();
+            }
+            Kind::Resize => {
+                // keep the sweep docked even with a smaller test window.
+                let room = ui.input().size.w - desk.sidebar_width();
+                let max = (room - crate::theme::size::FEED_MIN).min(500.0);
+                let min = crate::record::layout::INSPECTOR_RANGE.0;
+                let phase = elapsed.as_secs_f32() % 1.0;
+                let width = min + (max - min) * (1.0 - (2.0 * phase - 1.0).abs());
+                desk.drag_inspector_to(width, room, 280.0);
                 ui.request_frame();
             }
             Kind::Tabs => {

@@ -291,6 +291,13 @@ make desk-perf-baseline    # record a new baseline
 make desk-check desk-test  # format, clippy, tests
 ```
 
+`ev-view showcase --auto` also measures native inspector-width sweeps beside
+a long session and a synthetic recall of 22 notes. Alongside missed refreshes,
+it reports the mean and maximum number of visible chunks prepared for an old
+width or scale. These stale-geometry counts exclude placeholders and
+revision-only updates. A smooth frame cadence can still show stale geometry;
+the sweeps measure layout freshness, not pointer-to-screen latency.
+
 The cases that state the goal:
 
 | Case | Load | Measures |

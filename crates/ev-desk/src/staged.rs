@@ -462,6 +462,25 @@ pub fn messages() -> (Staged, SessionKey) {
     (Staged::new(vec![listing], journals), key)
 }
 
+/// A large memory recall, for measuring reflow during an inspector resize.
+pub fn recalled() -> (Staged, SessionKey) {
+    let title = "Review recalled notes";
+    let turns = [(title.to_owned(), "Ready to review the notes.".to_owned())];
+    let mut lines = journal_lines(MESSAGES_ID, title, &turns);
+    let facts: Vec<_> = (0..22)
+        .map(|n| json!({
+            "id": format!("m{n}"), "level": "machine",
+            "text": format!("Note {n}: keep rendering responsive during window and panel resizing. Text wrapping and retained drawing chunks must follow the current width while input continues at the display refresh rate.")
+        }))
+        .collect();
+    lines[3]["message"]["memory"] = json!({"facts": facts});
+    single(
+        (MESSAGES_ID.to_owned(), lines_to_events(lines)),
+        title,
+        SessionStatus::Idle,
+    )
+}
+
 /// The roster world: sessions in every mark of the sidebar, on a machine
 /// that answers and one that does not.
 pub fn roster() -> Staged {

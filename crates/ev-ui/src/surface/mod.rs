@@ -177,6 +177,9 @@ pub struct SurfaceLayout {
     pub visible_rows: u32,
     /// Rows in view that draw a placeholder: those without any chunk.
     pub placeholders: u32,
+    /// Visible retained chunks prepared for a different width or scale.
+    /// Unlike placeholders, these draw old geometry while preparing.
+    pub stale_geometry: u32,
 }
 
 /// What is under a window point.

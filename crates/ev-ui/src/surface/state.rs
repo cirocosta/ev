@@ -226,6 +226,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
                 rows_in_view: 0..0,
                 visible_rows: 0,
                 placeholders: 0,
+                stale_geometry: 0,
             },
             dirty: true,
             warm_dirty: true,
