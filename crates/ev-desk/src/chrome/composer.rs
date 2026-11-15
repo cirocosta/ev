@@ -1234,7 +1234,9 @@ pub fn show(
             ui.container(Id::new("column"), &answer::column(), |ui| {
                 let panel = answer::View {
                     question,
-                    message_saved: !composer.field.text().trim().is_empty(),
+                    // images are a saved message too
+                    message_saved: !composer.field.text().trim().is_empty()
+                        || !composer.attach.is_empty(),
                     error: composer.error.as_deref(),
                     controller: composer.other.as_deref(),
                     height: ui.input().size.h,

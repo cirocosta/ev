@@ -494,3 +494,18 @@ fn a_pasted_image_past_the_size_cap_fails_with_the_old_words() {
     );
     assert_eq!(bus.uploads().len(), 0);
 }
+
+#[test]
+fn the_answer_form_says_the_images_are_kept() {
+    let text = std::fs::read_to_string(format!("{FIXTURES}/question.jsonl")).expect("fixture");
+    let journal = text.lines().take(6).collect::<Vec<_>>().join("\n");
+    let (mut rig, _bus) = Rig::with_bus(&journal);
+    rig.click_label("Message mode");
+    paste(&mut rig, png(64, 64));
+    settle_chips(&mut rig, "the image is ready", all_ready);
+    rig.click_label("Question waiting \u{b7} Resume answering");
+    assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());
+    // no text, one image: the form still says the message is kept
+    assert!(rig.center_of("Message draft preserved").is_some());
+    assert_eq!(chips(&mut rig).len(), 1);
+}
