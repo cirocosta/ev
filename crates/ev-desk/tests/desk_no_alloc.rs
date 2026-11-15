@@ -442,3 +442,58 @@ states! {
     the_palette_with_an_empty_query_allocates_nothing => palette("");
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle");
 }
+
+/// What taking in the progress of an upload costs the UI thread. A mail
+/// that changes nothing (the same percent again, or the late answer of a
+/// chip that is gone) allocates nothing. One that changes the chip's text
+/// allocates only where the toolkit shapes the new label: the chip writes
+/// the text into the buffer it has, and nothing is cloned or recorded.
+#[test]
+fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
+    use ev_desk::Step;
+    use ev_desk::wiring::{Asked, Mail};
+    let mut rig = chips();
+    let key = ev_live::SessionKey::new("alpha", "fixture");
+    let ticket = rig.desk().feed().expect("feed").composer.attach.chips()[1].ticket();
+    let waker = ev_host::Waker::new(std::sync::Arc::default(), std::sync::Arc::new(|| {}));
+    let inbox = std::sync::Arc::clone(rig.desk().inbox());
+    let window = rig.window;
+    let take = |rig: &mut Rig, ticket: u64, percent: u8| -> (u64, String) {
+        let asked = Asked {
+            key: key.clone(),
+            ticket,
+        };
+        inbox.push(Mail::Attach(asked, Step::Progress(percent)), &waker);
+        rig.script.send(window, Event::Visibility(true));
+        let taken = rig.desk().attachments_consumed();
+        let mut drew = false;
+        let allocs = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "progress {percent}: nothing was drawn");
+        assert_eq!(rig.desk().attachments_consumed(), taken + 1, "taken in");
+        (allocs, where_it_was())
+    };
+    // settle the frames after the chips appeared
+    for _ in 0..30 {
+        rig.nudge();
+    }
+    take(&mut rig, ticket, 70);
+    let shows = |rig: &mut Rig| {
+        rig.desk().feed().expect("feed").composer.attach.chips()[1]
+            .detail
+            .clone()
+    };
+    assert_eq!(shows(&mut rig), "70%");
+    // the same percent again, and a chip that is not there
+    for _ in 0..3 {
+        assert_eq!(take(&mut rig, ticket, 70).0, 0, "the same percent");
+        assert_eq!(take(&mut rig, ticket + 1_000_000, 80).0, 0, "a late answer");
+    }
+    assert_eq!(shows(&mut rig), "70%");
+    // a new percent changes the label: the toolkit shapes it, and that is
+    // the only allocation
+    let (allocs, at) = take(&mut rig, ticket, 75);
+    assert_eq!(shows(&mut rig), "75%");
+    assert!(allocs == 0 || at.contains("reshape"), "allocated at:\n{at}");
+}

@@ -376,7 +376,7 @@ impl Composer {
             return;
         }
         let lost = self.attach.restore(chips, std::path::Path::is_file);
-        self.saved_chips = self.attach.revision();
+        self.saved_chips = self.attach.saved_revision();
         if !lost.is_empty() {
             self.notice = Some(lost);
         }
@@ -406,7 +406,7 @@ impl Composer {
     /// What the record keeps of the images when they changed since the
     /// last call.
     pub fn changed_chips(&mut self) -> Option<Vec<SavedChip>> {
-        let revision = self.attach.revision();
+        let revision = self.attach.saved_revision();
         (revision != std::mem::replace(&mut self.saved_chips, revision))
             .then(|| self.attach.saved())
     }

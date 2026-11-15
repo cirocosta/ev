@@ -21,6 +21,7 @@
 //! attachments of the next message, or why it cannot go yet, in the old
 //! viewer's words.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -128,9 +129,10 @@ pub struct Attachments {
     pasted: u32,
     /// Chips that went, whose thumbnails the window forgets.
     gone: Vec<u64>,
-    /// Rises with every change: what is painted from the chips is made
-    /// again when it does.
-    revision: u64,
+    /// Rises when what the record keeps of the chips changes (a chip
+    /// added, removed or ready): not with progress or a failure, which
+    /// the record does not hold.
+    saved_revision: u64,
 }
 
 impl Attachments {
@@ -142,8 +144,9 @@ impl Attachments {
         self.chips.is_empty()
     }
 
-    pub fn revision(&self) -> u64 {
-        self.revision
+    /// See `saved_revision`.
+    pub fn saved_revision(&self) -> u64 {
+        self.saved_revision
     }
 
     /// Adds a chip in `state` with no work behind it: a pose of the
@@ -167,7 +170,7 @@ impl Attachments {
             prepared: None,
             cancel: Arc::default(),
         });
-        self.revision += 1;
+        self.saved_revision += 1;
         id
     }
 
@@ -266,7 +269,7 @@ impl Attachments {
             prepared: None,
             cancel: Arc::clone(&cancel),
         });
-        self.revision += 1;
+        self.saved_revision += 1;
         Work::Prepare {
             ticket,
             source,
@@ -303,10 +306,6 @@ impl Attachments {
         self.chips.iter_mut().find(|c| c.ticket == ticket)
     }
 
-    fn change(&mut self) {
-        self.revision += 1;
-    }
-
     /// The worker prepared the image of the step `ticket`, or could not.
     pub fn prepared(&mut self, ticket: u64, answer: Result<Arc<Prepared>, String>) -> Reply {
         let mut reply = Reply::default();
@@ -330,7 +329,6 @@ impl Attachments {
                 reply.say = Some(why);
             }
         }
-        self.change();
         reply
     }
 
@@ -341,8 +339,9 @@ impl Attachments {
             && chip.state != State::Uploading(percent)
         {
             chip.state = State::Uploading(percent);
-            chip.detail = format!("{percent}%");
-            self.change();
+            // written into the text the chip has: no new string
+            chip.detail.clear();
+            let _ = write!(chip.detail, "{percent}%");
         }
     }
 
@@ -353,6 +352,7 @@ impl Attachments {
         let Some(chip) = self.by_ticket(ticket) else {
             return reply;
         };
+        let ready = answer.is_ok();
         match answer {
             Ok(mut attachment) => {
                 attachment.name.clone_from(&chip.name);
@@ -373,7 +373,10 @@ impl Attachments {
                 chip.fail(why);
             }
         }
-        self.change();
+        if ready {
+            // the record keeps the attachment of a ready chip
+            self.saved_revision += 1;
+        }
         reply
     }
 
@@ -397,7 +400,6 @@ impl Attachments {
                 cancel: Arc::clone(&chip.cancel),
             }
         };
-        self.change();
         Some(work)
     }
 
@@ -407,7 +409,7 @@ impl Attachments {
             let chip = self.chips.remove(at);
             chip.cancel.store(true, Ordering::Relaxed);
             self.gone.push(chip.id);
-            self.change();
+            self.saved_revision += 1;
         }
     }
 
@@ -419,7 +421,7 @@ impl Attachments {
             chip.cancel.store(true, Ordering::Relaxed);
             self.gone.push(chip.id);
         }
-        self.revision += 1;
+        self.saved_revision += 1;
     }
 
     /// Removes the chips of a message the server accepted. Chips added
@@ -458,6 +460,11 @@ impl Attachments {
 }
 
 impl Chip {
+    /// The ticket of the step in flight: the answer to it carries this.
+    pub fn ticket(&self) -> u64 {
+        self.ticket
+    }
+
     /// Whether trying again has anything to read from.
     pub fn can_retry(&self) -> bool {
         self.prepared.is_some() || !matches!(self.source, Source::Lost)
@@ -574,6 +581,30 @@ mod tests {
         assert!(matches!(chips.chips()[0].state, State::Ready(_)));
         assert!(dropped.load(Ordering::Relaxed), "the raw image is gone");
         assert!(weak.upgrade().is_none(), "the prepared bytes are gone");
+    }
+
+    #[test]
+    fn only_a_change_of_what_the_record_keeps_moves_its_revision() {
+        let mut chips = Attachments::default();
+        let work = chips.paste(ev_host::ClipboardImage::from_bytes(vec![0]));
+        let added = chips.saved_revision();
+        let upload = chips
+            .prepared(ticket_of(&work), Ok(prepared()))
+            .work
+            .unwrap();
+        chips.progress(ticket_of(&upload), 40);
+        chips.uploaded(
+            ticket_of(&upload),
+            Err(UploadError::Failed {
+                name: "x".into(),
+                reason: "down".into(),
+            }),
+        );
+        assert_eq!(chips.saved_revision(), added, "progress and failure");
+        let again = chips.retry(chips.chips()[0].id).unwrap();
+        assert_eq!(chips.saved_revision(), added, "a retry");
+        chips.uploaded(ticket_of(&again), Ok(attachment(10)));
+        assert_ne!(chips.saved_revision(), added, "ready is kept");
     }
 
     #[test]
