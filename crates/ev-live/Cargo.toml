@@ -10,6 +10,9 @@ doctest = false
 
 [features]
 perf = ["dep:ev-gauge"]
+# delay injection for the folder, for the tests of what a slow derivation
+# shows; the crate's own tests enable it through the dev-dependency below.
+probe = []
 
 [dependencies]
 # a slot is read on the UI thread every frame while a runtime thread
@@ -34,6 +37,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
+ev-live = { path = ".", features = ["probe"] }
 ev-gauge.workspace = true
 # a paused clock makes the time-sensitive tests deterministic.
 tokio = { version = "1", features = ["test-util", "net", "io-util", "signal"] }
