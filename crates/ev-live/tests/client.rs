@@ -739,6 +739,7 @@ fn commands_reach_the_server_with_their_bodies() {
         Command::Submit {
             text: "hello".into(),
             id: input.into(),
+            mode: ev_live::SubmitMode::Steer,
         },
         Command::Decide {
             approval: "a1".into(),
@@ -769,6 +770,7 @@ fn commands_reach_the_server_with_their_bodies() {
     );
     assert_eq!(bodies[0]["id"], input);
     assert_eq!(bodies[0]["text"], "hello");
+    assert_eq!(bodies[0]["mode"], "steer");
     assert_eq!(bodies[1]["approval"], "a1");
     assert_eq!(bodies[1]["approved"], true);
     assert_eq!(bodies[1]["reason"], "fine");
@@ -825,12 +827,15 @@ fn a_cut_submit_is_sent_again_with_the_same_input_id() {
         Command::Submit {
             text: "again".into(),
             id: input.into(),
+            mode: ev_live::SubmitMode::Queue,
         },
     );
     let bodies = server.commands(&id(1));
     assert_eq!(bodies.len(), 2, "{bodies:?}");
     assert_eq!(bodies[0]["id"], input);
     assert_eq!(bodies[1]["id"], input);
+    assert_eq!(bodies[0]["mode"], "queue");
+    assert_eq!(bodies[1]["mode"], "queue");
     assert!(rig.hub.requests().load().last_error(&key).is_none());
     rig.hub.shutdown();
 }

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ev_client::{Error, Transport};
-use ev_protocol::{Answer, Decision, Input, QUEUE};
+use ev_protocol::{Answer, Decision, Input};
 
 use super::Inner;
 use crate::directory::SessionKey;
@@ -56,13 +56,11 @@ pub(super) async fn run(
 
 async fn send(transport: &Transport, session: &str, command: &Command) -> Result<(), Error> {
     match command {
-        Command::Submit { text, id } => {
+        Command::Submit { text, id, mode } => {
             let input = Input {
                 id: id.clone(),
                 text: text.clone(),
-                // queued behind a running turn: a steer would skip the
-                // tool calls it has not started.
-                mode: QUEUE.into(),
+                mode: mode.name().into(),
                 ..Input::default()
             };
             transport.submit(session, &input).await

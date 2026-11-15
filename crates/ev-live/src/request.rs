@@ -36,7 +36,11 @@ const KEPT_ERRORS: usize = 256;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// Sends input; the server accepts an input `id` once.
-    Submit { text: String, id: String },
+    Submit {
+        text: String,
+        id: String,
+        mode: SubmitMode,
+    },
     /// Decides the approval that waits.
     Decide {
         approval: String,
@@ -52,6 +56,29 @@ pub enum Command {
     Interrupt { turn: String },
     /// Takes control of the session from whoever has it.
     Claim,
+}
+
+/// How a submitted input meets a turn that runs: the composer's Enter
+/// steers and Cmd-Enter queues. With no turn running both start one.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum SubmitMode {
+    /// The model reads it at its next step, and tool calls of that step
+    /// that have not started are skipped (the protocol's `steer`).
+    Steer,
+    /// It waits for the turn to end and runs as a turn of its own (the
+    /// protocol's `queue`).
+    #[default]
+    Queue,
+}
+
+impl SubmitMode {
+    /// The protocol's name for the mode.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Steer => ev_protocol::STEER,
+            Self::Queue => ev_protocol::QUEUE,
+        }
+    }
 }
 
 /// Names one command, to match its outcome.

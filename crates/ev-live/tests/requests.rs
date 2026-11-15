@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ev_live::{
     Batch, BoxFuture, Command, Config, DirectoryUpdate, Hub, RequestError, SessionKey, Signal,
-    Source, Wakes,
+    Source, SubmitMode, Wakes,
 };
 use parking_lot::Mutex;
 use tokio::sync::mpsc::Sender;
@@ -28,6 +28,8 @@ struct Scripted {
     log: Arc<Mutex<Vec<Seen>>>,
     in_flight: Arc<AtomicUsize>,
     most_in_flight: Arc<AtomicUsize>,
+    /// Every command, as the source received it.
+    commands: Arc<Mutex<Vec<Command>>>,
 }
 
 fn text_of(command: &Command) -> String {
@@ -68,6 +70,7 @@ impl Source for Scripted {
         command: Command,
     ) -> BoxFuture<'static, Result<(), RequestError>> {
         let log = Arc::clone(&self.log);
+        self.commands.lock().push(command.clone());
         let (in_flight, most) = (
             Arc::clone(&self.in_flight),
             Arc::clone(&self.most_in_flight),
@@ -127,6 +130,7 @@ fn submit(text: &str) -> Command {
     Command::Submit {
         text: text.into(),
         id: format!("id-{text}"),
+        mode: ev_live::SubmitMode::Queue,
     }
 }
 
@@ -167,6 +171,45 @@ fn one_sessions_commands_are_sent_in_order_one_at_a_time() {
     assert_eq!(finished, ["slow-1", "2", "3", "4", "5"], "in order");
     assert_eq!(most.load(Ordering::SeqCst), 1, "never two at once");
     assert!(requests.load().last_error(&key("a")).is_none());
+    hub.shutdown();
+}
+
+#[test]
+fn a_submit_reaches_the_source_with_the_mode_it_was_made_with() {
+    let source = Scripted::default();
+    let commands = Arc::clone(&source.commands);
+    let (hub, log, _) = hub(source);
+    let _slot = hub.open(key("a"));
+    for (text, mode) in [
+        ("steered", SubmitMode::Steer),
+        ("queued", SubmitMode::Queue),
+    ] {
+        hub.request(
+            &key("a"),
+            Command::Submit {
+                text: text.into(),
+                id: format!("id-{text}"),
+                mode,
+            },
+        );
+    }
+    wait_for("both are sent", || started(&log, "a").len() == 2);
+    let modes: Vec<(String, SubmitMode)> = commands
+        .lock()
+        .iter()
+        .filter_map(|command| match command {
+            Command::Submit { text, mode, .. } => Some((text.clone(), *mode)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("steered".to_owned(), SubmitMode::Steer),
+            ("queued".to_owned(), SubmitMode::Queue)
+        ]
+    );
+    assert_eq!(SubmitMode::default(), SubmitMode::Queue);
     hub.shutdown();
 }
 

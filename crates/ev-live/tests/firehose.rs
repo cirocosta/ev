@@ -306,6 +306,7 @@ mod commands {
         f.request(Command::Submit {
             text: "hello from the viewer".into(),
             id: "in-1".into(),
+            mode: ev_live::SubmitMode::Queue,
         })
         .await
         .expect("accepted");
@@ -333,6 +334,62 @@ mod commands {
             .find_map(|e| e.input.as_ref().filter(|i| i.id == "in-1"))
             .expect("the submitted input became an event");
         assert_eq!(input.text, "hello from the viewer");
+        assert_eq!(input.mode, "queue", "the mode it was sent with");
+        f.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steer_reaches_the_open_turn_and_a_queued_input_waits() {
+        let mut f = follow(Params {
+            approval_every: 1,
+            ..params()
+        });
+        // a turn is open, blocked on its approval.
+        f.until_quiet().await;
+        f.request(Command::Submit {
+            text: "steer now".into(),
+            id: "in-steer".into(),
+            mode: ev_live::SubmitMode::Steer,
+        })
+        .await
+        .expect("accepted");
+        f.request(Command::Submit {
+            text: "after the turn".into(),
+            id: "in-queued".into(),
+            mode: ev_live::SubmitMode::Queue,
+        })
+        .await
+        .expect("accepted");
+        f.until_quiet().await;
+        let input = f
+            .seen
+            .iter()
+            .find_map(|e| e.input.as_ref().filter(|i| i.id == "in-steer"))
+            .expect("the steer is recorded at once");
+        assert_eq!(
+            (input.mode.as_str(), input.text.as_str()),
+            ("steer", "steer now")
+        );
+        // the turn reads it: a user message in the turn that is open.
+        let at = f
+            .seen
+            .iter()
+            .position(|e| {
+                e.message
+                    .as_ref()
+                    .is_some_and(|m| m.role == "user" && m.input == "in-steer")
+            })
+            .expect("the turn reads the steered input");
+        assert!(
+            !f.seen[at..].iter().any(|e| e.kind == "turn.end"),
+            "the same turn is still open"
+        );
+        // the queued one is not recorded while the turn runs.
+        assert!(
+            !f.seen
+                .iter()
+                .any(|e| e.input.as_ref().is_some_and(|i| i.id == "in-queued"))
+        );
         f.stop().await;
     }
 
