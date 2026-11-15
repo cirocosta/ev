@@ -101,3 +101,37 @@ fn escape_gives_the_keyboard_back_to_the_box() {
         .to_owned();
     assert_eq!(text, "ab", "typing goes on where it was");
 }
+
+fn right_click(rig: &mut Rig, x: f32, y: f32) {
+    use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+    let at = |kind| {
+        Event::Pointer(Pointer {
+            kind,
+            position: (x, y),
+            button: Some(Button::Right),
+            clicks: 1,
+            modifiers: Modifiers::NONE,
+            time: ev_host::Time::default(),
+        })
+    };
+    rig.send(Event::Pointer(Pointer::new(PointerKind::Moved, (x, y))));
+    rig.pump();
+    rig.send(at(PointerKind::Down));
+    rig.pump();
+    rig.send(at(PointerKind::Up));
+    rig.pump();
+}
+
+#[test]
+fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
+    let mut rig = rig();
+    right_click(&mut rig, 300.0, 18.0);
+    rig.pump();
+    // the full title as the menu's first line, then where the session is
+    assert!(shown(&rig, "Unassigned - alpha"), "project and machine");
+    // the menu's row, not the selected tab's own close button
+    let row = common::views::tree_node(&rig, "Close Tab").expect("the menu's Close Tab");
+    rig.click(row.x + row.w / 2.0, row.y + row.h / 2.0);
+    rig.pump();
+    assert!(rig.desk().tabs().is_empty(), "the tab closed");
+}

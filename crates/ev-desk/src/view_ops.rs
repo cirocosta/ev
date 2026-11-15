@@ -488,4 +488,90 @@ impl Desk {
             Was::None => {}
         }
     }
+
+    /// Opens the context menu of the tab at `entry`, at `at`: its full
+    /// title, where it is, and Close.
+    fn open_tab_menu(&mut self, entry: crate::views::Entry, at: ev_draw::geom::Point) {
+        use crate::chrome::titlebar::TabAction;
+        use crate::views::Entry;
+        let (title, place, close) = match entry {
+            Entry::Tab(index) => {
+                let Some(tab) = self.tabs.get(index) else {
+                    return;
+                };
+                let key = tab.key.clone();
+                let title = tab.data.label().to_owned();
+                let place = format!("{} - {}", self.project_name(&key), key.machine);
+                (title, place, TabAction::Close(index))
+            }
+            Entry::View(serial) => {
+                let Some(view) = self.views.get(serial) else {
+                    return;
+                };
+                let close = match view.body {
+                    Body::File(_) => TabAction::CloseFile(serial),
+                    Body::Terminal(_) => TabAction::CloseTerm(serial),
+                    _ => TabAction::CloseView(serial),
+                };
+                (
+                    view.label().to_owned(),
+                    view.owner.machine.to_string(),
+                    close,
+                )
+            }
+        };
+        self.tab_menu = Some(crate::chrome::tabmenu::TabMenu {
+            title,
+            place,
+            close,
+            at,
+        });
+        self.again = true;
+    }
+
+    /// The name of the project of `key`: its own, or the nearest
+    /// ancestor's, "Unassigned" for none.
+    fn project_name(&self, key: &SessionKey) -> String {
+        let snap = self.sidebar.snapshot();
+        let mut at = snap.session(key);
+        for _ in 0..=u32::from(at.map_or(0, |s| s.depth)) {
+            let Some(summary) = at else { break };
+            if let Some(id) = &summary.project {
+                return self
+                    .filters
+                    .names
+                    .binary_search_by(|(k, _)| (**k).cmp(&**id))
+                    .map_or_else(
+                        |_| "Project unavailable".to_owned(),
+                        |n| self.filters.names[n].1.to_string(),
+                    );
+            }
+            at = summary.parent.as_ref().and_then(|p| snap.session(p));
+        }
+        crate::sidebar::PROJECT.to_owned()
+    }
+
+    /// Takes a right click on a tab, and declares the open menu.
+    pub(crate) fn tab_menu_frame(&mut self, ui: &mut Ui) {
+        use crate::chrome::titlebar::TabAction;
+        if let Some(at) = self
+            .actions
+            .iter()
+            .position(|a| matches!(a, TabAction::Context(_)))
+            && let TabAction::Context(entry) = self.actions.remove(at)
+            && let Some(pointer) = ui.input().pointer
+        {
+            self.open_tab_menu(entry, pointer);
+        }
+        let Some(menu) = self.tab_menu.take() else {
+            return;
+        };
+        let out = crate::chrome::tabmenu::menu(ui, &self.styles, &menu);
+        if out.close {
+            self.actions.push(menu.close);
+            self.again = true;
+        } else if !out.dismissed {
+            self.tab_menu = Some(menu);
+        }
+    }
 }

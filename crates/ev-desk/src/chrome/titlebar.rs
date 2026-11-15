@@ -57,6 +57,8 @@ pub enum TabAction {
     ToggleSidebar,
     /// Open or close the view menu.
     ViewMenu,
+    /// A right click on the tab at this place of the strip: its menu.
+    Context(Entry),
 }
 
 /// The view menu's button: whether a view can be opened now, and the
@@ -143,6 +145,7 @@ struct One<'a> {
     selected: bool,
     activate: TabAction,
     close: TabAction,
+    entry: Entry,
 }
 
 /// The side of a status dot.
@@ -178,6 +181,7 @@ fn one_of<'a>(
                 selected: selected == Some(entry),
                 activate: TabAction::Activate(index),
                 close: TabAction::Close(index),
+                entry,
             })
         }
         Entry::View(serial) => {
@@ -197,6 +201,7 @@ fn one_of<'a>(
                     selected,
                     activate: TabAction::ActivateFile(serial),
                     close: TabAction::CloseFile(serial),
+                    entry,
                 },
                 Body::Terminal(tab) => One {
                     id: Id::new("term-tab").with(serial),
@@ -205,6 +210,7 @@ fn one_of<'a>(
                     selected,
                     activate: TabAction::ActivateTerm(serial),
                     close: TabAction::CloseTerm(serial),
+                    entry,
                 },
                 Body::Files(_) | Body::Details | Body::Prompt(_) => One {
                     id: Id::new("view-tab").with(serial),
@@ -217,6 +223,7 @@ fn one_of<'a>(
                     selected,
                     activate: TabAction::ActivateView(serial),
                     close: TabAction::CloseView(serial),
+                    entry,
                 },
             })
         }
@@ -510,5 +517,8 @@ fn one_tab(
     }
     if r.middle_clicked() {
         out.push(tab.close);
+    }
+    if r.secondary_clicked() {
+        out.push(TabAction::Context(tab.entry));
     }
 }

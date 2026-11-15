@@ -269,6 +269,8 @@ pub struct Desk {
     pub(crate) view_menu_cursor: std::cell::Cell<usize>,
     /// Where the keyboard was before the view menu took it.
     pub(crate) focus_was: crate::view_ops::Was,
+    /// The context menu of a tab, while it is open.
+    pub(crate) tab_menu: Option<crate::chrome::tabmenu::TabMenu>,
     /// The view menu, while it is open: its rows.
     pub(crate) view_menu: Option<Vec<crate::chrome::viewmenu::Item>>,
 
@@ -521,6 +523,7 @@ impl Desk {
             buttons_gallery: false,
             start: None,
             row_menu: None,
+            tab_menu: None,
             view_menu: None,
             focus_view: false,
             view_menu_cursor: std::cell::Cell::new(0),
@@ -1127,6 +1130,8 @@ impl Desk {
                 TabAction::CloseView(serial) => self.close_view(serial),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
                 TabAction::ViewMenu => self.toggle_view_menu(),
+                // taken where the pointer is known, in the declaration
+                TabAction::Context(_) => {}
             }
         }
         self.actions = actions;
@@ -1492,6 +1497,12 @@ impl App for Desk {
                     if self.quit_requested {
                         cx.host().quit();
                     }
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.tab_menu.is_some()
+                {
+                    self.tab_menu = None;
+                    cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape
                     && self.view_menu.is_some()

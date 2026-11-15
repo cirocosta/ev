@@ -26,6 +26,7 @@ pub mod settings;
 pub mod side;
 pub mod start;
 pub mod statusbar;
+pub mod tabmenu;
 pub mod titlebar;
 pub mod toolbar;
 pub mod viewmenu;

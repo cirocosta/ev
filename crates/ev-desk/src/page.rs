@@ -332,6 +332,7 @@ impl Desk {
                 &mut self.actions,
             );
             self.view_menu_out(picked);
+            self.tab_menu_frame(ui);
             if self.buttons_gallery {
                 gallery::buttons(ui, &self.styles, &mut self.marks);
                 return;
