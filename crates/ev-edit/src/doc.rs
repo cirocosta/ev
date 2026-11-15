@@ -425,11 +425,21 @@ impl Document {
         LineMap::build(&self.buf, line).col_at_byte(&self.buf, offset)
     }
 
-    /// The offset in `line` at display column `col`, on a character.
+    /// The offset in `line` at display column `col`, on a cluster: the one
+    /// that covers the column, or the next when the column is past a mark.
     pub(crate) fn offset_at_col(&self, line: usize, col: usize) -> usize {
-        LineMap::build(&self.buf, line)
-            .byte_at_col(&self.buf, col)
-            .0
+        let map = LineMap::build(&self.buf, line);
+        let at = map.byte_at_col(&self.buf, col).0;
+        if self.buf.is_boundary(at) {
+            return at;
+        }
+        let first = self.buf.floor_boundary(at);
+        let next = self.buf.next_boundary(first).min(map.end);
+        if map.col_at_byte(&self.buf, next) > col {
+            first
+        } else {
+            next
+        }
     }
 
     /// The offset of the `n`th cluster after `from`, not past the line.

@@ -472,3 +472,102 @@ fn search_prompt_previews_cancels_and_steps() {
     d.vim_keys(" ");
     assert!(d.find().matches(d.buffer().revision()).is_empty());
 }
+
+// --- grapheme clusters: motions, operators and blocks never split one ---
+
+const ACUTE: &str = "e\u{301} next";
+const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+const FLAG: &str = "\u{1f1fa}\u{1f1f8}";
+
+#[test]
+fn word_motions_step_over_a_combining_mark() {
+    let mut d = doc(ACUTE);
+    d.vim_keys("w");
+    assert_eq!(d.cursor(), 4, "w reaches next");
+    d.vim_keys("w");
+    assert_eq!(d.cursor(), 7, "w reaches the end");
+    d.vim_keys("b");
+    assert_eq!(d.cursor(), 4);
+    d.vim_keys("b");
+    assert_eq!(d.cursor(), 0, "b lands on the whole cluster");
+    d.vim_keys("e");
+    assert_eq!(d.cursor(), 7, "e skips to the end of next");
+    d.vim_keys("0e");
+    assert_eq!(d.cursor(), 7);
+    // a word that ends in a cluster: e stops on the cluster, not its mark
+    let mut d = doc("ab e\u{301} x");
+    d.vim_keys("we");
+    assert_eq!(d.cursor(), 7);
+    d.vim_keys("0e");
+    assert_eq!(d.cursor(), 1);
+    d.vim_keys("e");
+    assert_eq!(d.cursor(), 3, "the cluster is a word of its own");
+}
+
+#[test]
+fn dw_and_cw_take_the_whole_cluster_and_undo_restores_it() {
+    let mut d = doc(ACUTE);
+    d.vim_keys("dw");
+    assert_eq!(d.text(), "next");
+    d.vim_keys("u");
+    assert_eq!(d.text(), ACUTE);
+    d.vim_keys("<c-r>");
+    assert_eq!(d.text(), "next");
+    d.vim_keys("u");
+    assert_eq!(run(ACUTE, "cwX<esc>"), "X next");
+    assert_eq!(run(ACUTE, "wdb"), "next");
+    assert_eq!(run(ACUTE, "de"), "");
+}
+
+#[test]
+fn a_one_column_block_takes_the_whole_cluster() {
+    let mut d = doc("e\u{301}x");
+    d.vim_keys("<c-v>d");
+    assert_eq!(d.text(), "x");
+    d.vim_keys("u");
+    assert_eq!(d.text(), "e\u{301}x");
+    d.vim_keys("<c-r>u");
+    assert_eq!(d.text(), "e\u{301}x");
+    // over several lines, with a plain line below
+    let mut d = doc("e\u{301}a\nbcd");
+    d.vim_keys("<c-v>jd");
+    assert_eq!(d.text(), "a\ncd");
+    d.vim_keys("u");
+    assert_eq!(d.text(), "e\u{301}a\nbcd");
+    // the selected ranges end on cluster boundaries
+    let mut d = doc("e\u{301}a");
+    d.vim_keys("<c-v>");
+    assert_eq!(d.selection_ranges(), vec![0..3]);
+}
+
+#[test]
+fn vertical_motion_lands_on_a_cluster_start() {
+    let mut d = doc("abc\ne\u{301}xz");
+    d.vim_keys("lj");
+    // column 1 is x: the mark has no column of its own
+    assert_eq!(d.cursor(), 4 + 3);
+    let mut d = doc(&format!("abcdefg\n{FAMILY}z"));
+    d.vim_keys("lllj");
+    assert_eq!(d.cursor(), 8, "a column inside a cluster picks the cluster");
+}
+
+#[test]
+fn an_emoji_sequence_and_a_flag_are_one_cell() {
+    for cluster in [FAMILY, FLAG] {
+        let text = format!("{cluster}a");
+        assert_eq!(run(&text, "x"), "a");
+        assert_eq!(run(&text, "rZ"), "Za");
+        assert_eq!(run(&text, "<c-v>d"), "a");
+        assert_eq!(run(&text, "vd"), "a");
+        let mut d = doc(&text);
+        d.vim_keys("<c-v>d");
+        d.vim_keys("u");
+        assert_eq!(d.text(), text);
+        // two lines: the block is as wide as the cluster
+        let two = format!("{cluster}a\nbcdefgh");
+        let mut d = doc(&two);
+        d.vim_keys("<c-v>jd");
+        let width = if cluster == FAMILY { 6 } else { 2 };
+        assert_eq!(d.text(), format!("a\n{}", &"bcdefgh"[width..]));
+    }
+}
