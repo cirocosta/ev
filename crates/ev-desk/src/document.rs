@@ -222,6 +222,9 @@ pub struct Host<A: Adapter> {
     /// The save and the claim in flight, by ticket.
     saving: Option<(u64, SaveRequest)>,
     claiming: Option<u64>,
+    /// After a refusal for control: whether the save that was refused
+    /// closes the tab, for the save a claim that held sends again.
+    retry: Option<bool>,
     /// The server's file after a conflict, for "Reload from disk".
     conflict: Option<Loaded>,
     line: usize,
@@ -239,6 +242,7 @@ impl<A: Adapter> Host<A> {
             tickets: 0,
             saving: None,
             claiming: None,
+            retry: None,
             conflict: None,
             line: 1,
         }
@@ -336,7 +340,14 @@ impl<A: Adapter> Host<A> {
                 }
                 self.claiming = None;
                 match result {
-                    Ok(()) => self.editor.claimed(),
+                    Ok(()) => {
+                        self.editor.claimed();
+                        // the refused save goes again with the buffer and
+                        // the version it had
+                        if let Some(close) = self.retry.take() {
+                            self.editor.save(close);
+                        }
+                    }
                     Err(error) => {
                         self.editor.files.operation = Operation::Idle;
                         self.editor.files.notice = error;
@@ -373,6 +384,7 @@ impl<A: Adapter> Host<A> {
     }
 
     fn apply(&mut self, file: &Loaded) {
+        self.retry = None;
         self.editor.open(
             self.adapter.name(),
             &file.text,
@@ -420,6 +432,7 @@ impl<A: Adapter> Host<A> {
                     }
                     SaveFailure::Refused { code, message } => (code, message),
                 };
+                self.retry = (code.as_deref() == Some("not_controller")).then_some(request.close);
                 self.editor.save_failed(request, code.as_deref(), &message);
                 if !self.adapter.actions().claim && self.editor.files.recovery == Recovery::Control
                 {

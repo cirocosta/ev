@@ -24,13 +24,16 @@
 use std::sync::Arc;
 
 use ev_edit::editor::EditEnv;
-use ev_live::SessionKey;
+use ev_live::{Fate, SessionKey};
 use ev_ui::{Align, Id, Sizing, Style, Ui};
 
 use crate::app::Desk;
 use crate::document::{Answered, Host, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
 use crate::wiring::Mail;
+
+/// What a claim says when the hub dropped its outcome unread.
+const UNKNOWN_CLAIM: &str = "Could not tell whether control was taken: the server's answer was lost. Your draft is kept; check the session's control and try again.";
 
 /// Which file a tab shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +285,28 @@ impl Desk {
             self.file_tabs.shown = Some(serial);
         }
         self.again = true;
+    }
+
+    /// Follows the claims of control that file tabs sent: each ends as
+    /// the hub's outcome of its request says, and the tab hears of it as
+    /// an answer to its claim. Unknown is neither success nor failure:
+    /// the draft stays and the tab says the answer was lost.
+    pub(crate) fn settle_file_claims(&mut self) {
+        let hub = self.wiring.hub();
+        let requests = Arc::clone(&self.requests);
+        for tab in &mut self.file_tabs.list {
+            let Some(id) = tab.host.adapter().claim_request() else {
+                continue;
+            };
+            let outcome = match requests.fate(&tab.session, id) {
+                Fate::Waiting => continue,
+                Fate::Accepted => Ok(()),
+                Fate::Failed(error) => Err(error.to_string()),
+                Fate::Unknown => Err(UNKNOWN_CLAIM.to_owned()),
+            };
+            hub.acknowledge(&tab.session, id);
+            tab.host.adapter_mut().end_claim(outcome);
+        }
     }
 
     /// Removes the tabs that closed this frame.

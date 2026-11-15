@@ -610,7 +610,9 @@ impl Editor {
         }
     }
 
-    fn save(&mut self, close: bool) {
+    /// Asks to save the buffer as it is now, as `:w` (or `:wq` with
+    /// `close`) does; it does nothing while an operation is out.
+    pub fn save(&mut self, close: bool) {
         if self.doc.read_only() {
             return;
         }

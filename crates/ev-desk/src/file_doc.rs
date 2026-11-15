@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use ev_live::{FileContent, FileReadError, FileRequests, SaveError, SessionKey};
+use ev_live::{FileContent, FileReadError, FileRequests, RequestId, SaveError, SessionKey};
 
 use crate::document::{Adapter, Answer, LoadFailure, Loaded, Port, SaveFailure};
 
@@ -18,6 +18,9 @@ pub struct FileAdapter {
     files: FileRequests,
     session: SessionKey,
     path: String,
+    /// The claim of control in flight: its id, whose fate the window
+    /// reads, and the way back for its answer.
+    claim: Option<(RequestId, Port)>,
 }
 
 impl FileAdapter {
@@ -27,6 +30,19 @@ impl FileAdapter {
             files,
             session,
             path: path.to_owned(),
+            claim: None,
+        }
+    }
+
+    /// The claim of control that waits for its outcome.
+    pub fn claim_request(&self) -> Option<RequestId> {
+        self.claim.as_ref().map(|(id, _)| *id)
+    }
+
+    /// Answers the claim in flight, once: control was taken, or why not.
+    pub fn end_claim(&mut self, outcome: Result<(), String>) {
+        if let Some((_, port)) = self.claim.take() {
+            port.send(Answer::Claimed(outcome));
         }
     }
 
@@ -67,6 +83,14 @@ impl Adapter for FileAdapter {
         self.files.save_file(&self.session, file, move |answer| {
             port.send(Answer::Saved(saved(answer)));
         });
+    }
+
+    fn claim(&mut self, port: Port) {
+        // the outcome is the hub's request outcome, which the window
+        // reads (`Desk::settle_file_claims`); a second claim cannot start
+        // while one waits, because the editor is busy with it
+        let id = self.files.claim(&self.session);
+        self.claim = Some((id, port));
     }
 }
 

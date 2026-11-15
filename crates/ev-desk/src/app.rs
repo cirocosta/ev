@@ -805,6 +805,7 @@ impl Desk {
             for tab in self.tabs.iter_mut() {
                 tab.data.composer.observe(hub, &self.requests, &tab.key);
             }
+            self.settle_file_claims();
         }
         let hub = self.wiring.hub();
         let shown = self.shown_tab();

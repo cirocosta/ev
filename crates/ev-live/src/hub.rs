@@ -1319,6 +1319,13 @@ impl FileRequests {
         let future = self.inner.source.save_file(session.clone(), file);
         run_files(&self.inner, future, done);
     }
+
+    /// As [`Hub::request`] with [`Command::Claim`]: the outcome is read
+    /// from [`Hub::requests`] by the returned id, and acknowledged with
+    /// [`Hub::acknowledge`] once acted on.
+    pub fn claim(&self, session: &SessionKey) -> RequestId {
+        request_in(&self.inner, session, Command::Claim)
+    }
 }
 
 /// Loads blobs for any thread; see [`Hub::blobs`].
