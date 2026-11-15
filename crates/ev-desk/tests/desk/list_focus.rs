@@ -23,7 +23,8 @@ fn rows(rig: &Rig, slot: u8, within: Rect) -> Vec<Rect> {
         .map(|i| i.rect())
         .filter(|r| {
             r.w >= 100.0
-                && r.h >= 24.0
+                // a row of a list, not a 28-point tab pill of the strip
+                && r.h >= 30.0
                 && r.x >= within.x
                 && r.x + r.w <= within.x + within.w + 1.0
                 && r.y >= within.y
