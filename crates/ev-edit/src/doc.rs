@@ -271,6 +271,71 @@ impl Document {
         }
     }
 
+    /// The native selection's anchor, if one is active.
+    pub fn sel_anchor(&self) -> Option<usize> {
+        self.sel
+    }
+
+    /// The word around `at`: the run of word characters, of punctuation or of
+    /// spaces that contains it, as a double click selects.
+    pub fn word_range(&self, at: usize) -> Range<usize> {
+        let at = self.buf.floor_boundary(at);
+        let class = self
+            .buf
+            .char_at(at)
+            .or_else(|| self.buf.prev_char(at).map(|(_, c)| c))
+            .map_or(0, char_class);
+        let mut start = at;
+        while let Some((s, c)) = self.buf.prev_char(start) {
+            if c == '\n' || char_class(c) != class {
+                break;
+            }
+            start = s;
+        }
+        let mut end = at;
+        while let Some(c) = self.buf.char_at(end) {
+            if c == '\n' || char_class(c) != class {
+                break;
+            }
+            end += c.len_utf8();
+        }
+        start..end
+    }
+
+    /// Names the text for a save; see [`Buffer::save_token`].
+    pub fn save_token(&self) -> u64 {
+        self.buf.save_token()
+    }
+
+    /// Records that the file holds the text `token` named.
+    pub fn mark_saved_token(&mut self, token: u64) {
+        self.buf.mark_saved_token(token);
+    }
+
+    /// Numbers that change whenever the footer's text would: the revision,
+    /// the cursor, the mode, a pending command, the search.
+    pub fn status_key(&self) -> [usize; 9] {
+        let mode = match self.mode {
+            Mode::Normal => 0,
+            Mode::Insert => 1,
+            Mode::Visual(VisualKind::Char) => 2,
+            Mode::Visual(VisualKind::Line) => 3,
+            Mode::Visual(VisualKind::Block) => 4,
+        };
+        [
+            usize::try_from(self.buf.revision()).unwrap_or(usize::MAX),
+            self.cursor,
+            mode,
+            usize::from(self.buf.dirty()),
+            self.pending.len(),
+            self.find.prompt_text().map_or(usize::MAX, str::len),
+            self.find.query().len(),
+            self.find.active().unwrap_or(usize::MAX),
+            usize::from(self.find.visible)
+                | usize::from(self.find.results_ready(self.buf.revision())) << 1,
+        ]
+    }
+
     /// Whether the input method should be on: INSERT mode, or text is
     /// selected, so typing replaces it.
     pub fn wants_text(&self) -> bool {

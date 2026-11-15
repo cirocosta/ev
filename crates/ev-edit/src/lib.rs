@@ -3,9 +3,14 @@
 pub mod buffer;
 pub mod changes;
 pub mod doc;
+pub mod editor;
 pub mod find;
 pub mod grid;
 pub mod highlight;
+mod paint;
+pub mod palette;
 pub mod session;
+pub mod testing;
+mod view;
 mod vim;
 mod worker;

@@ -1,0 +1,533 @@
+//! The editor's view state: which lines are on screen, where, and what was
+//! built for them.
+//!
+//! # Scrolling
+//!
+//! The scroll position is an *anchor*: the first line in view and how many
+//! pixels of it are scrolled off ([`View::top_line`], [`View::top_px`]), not
+//! an offset from the top of the text. A frame walks lines from the anchor
+//! until the view is full, so its cost grows with the lines in view, never
+//! with the length of the file or of a line, and an edit above the view
+//! moves the anchor by the lines it added or removed instead of moving what
+//! the reader sees. Lines get a height the first time they are walked (rows
+//! at the wrap width), and the walk keeps them while they are near.
+//!
+//! # Retained work
+//!
+//! A [`LineEntry`] holds what was built for one line: its column map, a
+//! chunk for each *cell* in view, and its line-number chunk. A cell is a
+//! soft-wrapped row, or without wrap a block of [`BLOCK`] columns, so a
+//! 1 MiB line shapes only the rows or blocks near the view. An edit goes to
+//! [`Lines::apply`], which drops the lines it touched and renumbers the rest,
+//! so typing rebuilds one line and a steady frame rebuilds none.
+//!
+//! # Coordinates
+//!
+//! Everything is in window logical pixels. Text starts at
+//! `text.x + PAD_X`, columns are [`View::cw`] wide, rows [`View::lh`] tall.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss
+)]
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use ev_draw::chunk::Chunk;
+use ev_draw::geom::{Point, Rect};
+
+use crate::buffer::{Buffer, Change};
+use crate::grid::{BLOCK, LineMap};
+
+/// Space left of the text, inside the text area.
+pub const PAD_X: f32 = 10.0;
+/// The width kept clear of text at the right edge, for the scroll thumb.
+const THUMB_ROOM: f32 = 10.0;
+/// The room left of the line numbers.
+const GUTTER_LEFT: f32 = 10.0;
+/// The room right of the line numbers, with the change markers in it.
+const GUTTER_RIGHT: f32 = 12.0;
+/// Fewest columns a wrapped row has.
+const MIN_WRAP: usize = 8;
+
+/// What the view needs to know about the font.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Metrics {
+    /// A column's width.
+    pub cw: f32,
+    /// A row's height.
+    pub lh: f32,
+}
+
+/// What was built for one cell: a row, or a block of columns.
+pub(crate) struct Cell {
+    pub chunk: Option<Chunk>,
+    /// The line's span stamp it was built with.
+    pub stamp: u64,
+    /// The column the first character starts at.
+    pub col: usize,
+}
+
+/// What was built for one line.
+pub(crate) struct LineEntry {
+    pub map: LineMap,
+    /// (cell index, cell). The index is the row, or the block.
+    pub cells: Vec<(usize, Cell)>,
+    /// The line-number chunk and the number it shows.
+    pub gutter: Option<(usize, Chunk)>,
+    /// The line's text changed: the map and the cells are out of date, the
+    /// line number is not.
+    pub stale: bool,
+}
+
+/// The lines the view keeps something for.
+#[derive(Default)]
+pub(crate) struct Lines {
+    map: BTreeMap<usize, LineEntry>,
+    wrap: Option<usize>,
+    /// Maps built since the last `take_built`.
+    pub built: u32,
+}
+
+impl Lines {
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
+    /// Sets the wrap width; a change drops every cell.
+    pub fn set_wrap(&mut self, wrap: Option<usize>) {
+        if self.wrap != wrap {
+            self.wrap = wrap;
+            for e in self.map.values_mut() {
+                e.cells.clear();
+            }
+        }
+    }
+
+    /// Shifts what is kept through an edit: lines the edit touched are
+    /// dropped, later lines move by the lines added or removed.
+    pub fn apply(&mut self, ch: &Change) {
+        let l0 = ch.line;
+        let l1 = l0 + ch.removed_lines;
+        if ch.removed_lines == 0 && ch.inserted_lines == 0 {
+            // typing inside a line keeps its number's chunk
+            if let Some(e) = self.map.get_mut(&l0) {
+                e.cells.clear();
+                e.stale = true;
+            }
+            self.shift_after(l0, 0, ch.inserted as isize - ch.removed as isize);
+            return;
+        }
+        let mut tail = self.map.split_off(&l0);
+        let after = tail.split_off(&(l1 + 1));
+        drop(tail);
+        let lines = ch.inserted_lines as isize - ch.removed_lines as isize;
+        let bytes = ch.inserted as isize - ch.removed as isize;
+        for (k, mut e) in after {
+            e.map.shift(bytes);
+            let k = k.saturating_add_signed(lines);
+            self.map.insert(k, e);
+        }
+    }
+
+    /// Moves the byte offsets of the lines after `line` by `bytes`, and the
+    /// lines themselves by `lines`.
+    fn shift_after(&mut self, line: usize, lines: isize, bytes: isize) {
+        if bytes == 0 && lines == 0 {
+            return;
+        }
+        let after = self.map.split_off(&(line + 1));
+        for (k, mut e) in after {
+            e.map.shift(bytes);
+            self.map.insert(k.saturating_add_signed(lines), e);
+        }
+    }
+
+    /// The entry of `line`, mapping the line if it has none or its text
+    /// changed.
+    pub fn entry(&mut self, buf: &Buffer, line: usize) -> &mut LineEntry {
+        let built = &mut self.built;
+        let e = self.map.entry(line).or_insert_with(|| {
+            *built += 1;
+            LineEntry {
+                map: LineMap::build(buf, line),
+                cells: Vec::new(),
+                gutter: None,
+                stale: false,
+            }
+        });
+        if e.stale {
+            *built += 1;
+            e.map = LineMap::build(buf, line);
+            e.stale = false;
+        }
+        e
+    }
+
+    /// The entry of `line` if it has one.
+    pub fn get(&self, line: usize) -> Option<&LineEntry> {
+        self.map.get(&line)
+    }
+
+    /// Drops what is kept for lines outside `keep`.
+    pub fn retain(&mut self, keep: Range<usize>) {
+        if self
+            .map
+            .first_key_value()
+            .is_some_and(|(k, _)| *k >= keep.start)
+            && self
+                .map
+                .last_key_value()
+                .is_some_and(|(k, _)| *k < keep.end)
+        {
+            return;
+        }
+        self.map.retain(|k, _| keep.contains(k));
+    }
+}
+
+/// A line in view.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct VisLine {
+    pub line: usize,
+    /// Its top, from the top of the view; negative when partly scrolled off.
+    pub y: f32,
+    pub rows: usize,
+}
+
+/// The view of one editor.
+#[derive(Default)]
+pub(crate) struct View {
+    pub top_line: usize,
+    pub top_px: f32,
+    pub scroll_x: f32,
+    pub lines: Lines,
+    pub vis: Vec<VisLine>,
+    /// The reserved rectangle.
+    pub rect: Rect,
+    /// The text area: the rectangle less the gutter.
+    pub text: Rect,
+    pub gutter_w: f32,
+    pub wrap: Option<usize>,
+    pub cw: f32,
+    pub lh: f32,
+    /// The widest line in view, in columns.
+    pub widest: usize,
+}
+
+impl View {
+    /// Whether the view has been laid out.
+    pub fn ready(&self) -> bool {
+        self.cw > 0.0 && self.rect.w > 0.0
+    }
+
+    /// Lays out for `rect`: the gutter, the wrap width, and the lines in
+    /// view. `wrap_on` says whether lines wrap.
+    pub fn layout(&mut self, buf: &Buffer, rect: Rect, wrap_on: bool, m: Metrics) {
+        self.rect = rect;
+        self.cw = m.cw;
+        self.lh = m.lh;
+        let digits = buf.line_count().to_string().len().max(3);
+        // digit counts are tiny
+        #[allow(clippy::cast_precision_loss)]
+        let numbers = digits as f32 * m.cw;
+        self.gutter_w = GUTTER_LEFT + numbers + GUTTER_RIGHT;
+        self.text = Rect::new(
+            rect.x + self.gutter_w,
+            rect.y,
+            (rect.w - self.gutter_w).max(0.0),
+            rect.h,
+        );
+        let room = (self.text.w - PAD_X - THUMB_ROOM).max(0.0);
+        self.wrap = wrap_on.then(|| ((room / m.cw).floor() as usize).max(MIN_WRAP));
+        self.lines.set_wrap(self.wrap);
+        let n = buf.line_count();
+        self.top_line = self.top_line.min(n - 1);
+        if self.wrap.is_some() {
+            self.scroll_x = 0.0;
+        }
+        let end = self.fill(buf);
+        // blank space under the last line, with text above: pull the view down
+        if end < rect.h && self.vis.last().is_some_and(|v| v.line == n - 1) {
+            self.scroll_by(buf, -(rect.h - end));
+            self.fill(buf);
+        }
+        self.clamp_scroll_x();
+        let keep = self.top_line.saturating_sub(60)
+            ..self
+                .vis
+                .last()
+                .map_or(self.top_line, |v| v.line)
+                .saturating_add(60);
+        self.lines.retain(keep);
+    }
+
+    /// Fills `vis` from the anchor; returns where the last line ends.
+    fn fill(&mut self, buf: &Buffer) -> f32 {
+        self.vis.clear();
+        let n = buf.line_count();
+        let mut y = -self.top_px;
+        let mut line = self.top_line;
+        self.widest = 0;
+        while line < n && y < self.rect.h {
+            let wrap = self.wrap;
+            let e = self.lines.entry(buf, line);
+            let rows = e.map.rows(wrap);
+            self.widest = self.widest.max(e.map.cols);
+            self.vis.push(VisLine { line, y, rows });
+            #[allow(clippy::cast_precision_loss)]
+            {
+                y += rows as f32 * self.lh;
+            }
+            line += 1;
+        }
+        y
+    }
+
+    fn rows_of(&mut self, buf: &Buffer, line: usize) -> usize {
+        let wrap = self.wrap;
+        self.lines.entry(buf, line).map.rows(wrap)
+    }
+
+    /// Scrolls by `dy` pixels (positive moves down the text).
+    pub fn scroll_by(&mut self, buf: &Buffer, dy: f32) {
+        let n = buf.line_count();
+        self.top_px += dy;
+        loop {
+            let h = self.line_px(buf, self.top_line);
+            if self.top_px >= h && self.top_line + 1 < n {
+                self.top_px -= h;
+                self.top_line += 1;
+            } else {
+                if self.top_line + 1 >= n {
+                    // the last line may scroll until its last row is at the top
+                    self.top_px = self.top_px.min((h - self.lh).max(0.0));
+                }
+                break;
+            }
+        }
+        while self.top_px < 0.0 {
+            if self.top_line == 0 {
+                self.top_px = 0.0;
+                break;
+            }
+            self.top_line -= 1;
+            self.top_px += self.line_px(buf, self.top_line);
+        }
+    }
+
+    fn line_px(&mut self, buf: &Buffer, line: usize) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        {
+            self.rows_of(buf, line) as f32 * self.lh
+        }
+    }
+
+    /// Scrolls sideways by `dx` pixels; no effect with wrap.
+    pub fn scroll_x_by(&mut self, dx: f32) {
+        if self.wrap.is_none() {
+            self.scroll_x += dx;
+            self.clamp_scroll_x();
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn clamp_scroll_x(&mut self) {
+        let room = (self.text.w - PAD_X - THUMB_ROOM).max(0.0);
+        let max = ((self.widest as f32 + 1.0) * self.cw - room).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max);
+    }
+
+    /// Puts line `line` at the top.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        self.top_line = line;
+        self.top_px = 0.0;
+    }
+
+    /// Where the anchor goes when `ch` edits the text: a change above the
+    /// view moves it with the lines.
+    pub fn apply(&mut self, ch: &Change) {
+        let l1 = ch.line + ch.removed_lines;
+        if l1 < self.top_line {
+            self.top_line = self.top_line + ch.inserted_lines - ch.removed_lines;
+        } else if ch.line < self.top_line {
+            self.top_line = ch.line;
+            self.top_px = 0.0;
+        }
+        self.lines.apply(ch);
+    }
+
+    /// Scrolls the least that shows `offset`.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn reveal(&mut self, buf: &Buffer, offset: usize) {
+        if !self.ready() {
+            return;
+        }
+        let line = buf.line_of(offset);
+        let wrap = self.wrap;
+        let (col, row) = {
+            let e = self.lines.entry(buf, line);
+            let col = e.map.col_at_byte(buf, offset);
+            (col, e.map.row_col(col, wrap).0)
+        };
+        let row_top = row as f32 * self.lh;
+        let height = self.rect.h;
+        if line < self.top_line || (line == self.top_line && row_top < self.top_px) {
+            self.top_line = line;
+            self.top_px = row_top;
+        } else {
+            let mut y = -self.top_px;
+            let mut l = self.top_line;
+            while l < line && y <= height + self.lh {
+                y += self.line_px(buf, l);
+                l += 1;
+            }
+            if l == line {
+                let bottom = y + row_top + self.lh;
+                if bottom > height {
+                    self.scroll_by(buf, bottom - height);
+                }
+            } else {
+                // far below: the cursor's row goes to the bottom
+                self.top_line = line;
+                self.top_px = row_top + self.lh - height;
+                self.scroll_by(buf, 0.0);
+            }
+        }
+        if self.wrap.is_none() {
+            let x = col as f32 * self.cw;
+            let room = (self.text.w - PAD_X - THUMB_ROOM).max(self.cw);
+            if x < self.scroll_x {
+                self.scroll_x = x;
+            } else if x + self.cw > self.scroll_x + room {
+                self.scroll_x = x + self.cw - room;
+            }
+            self.scroll_x = self.scroll_x.max(0.0);
+        }
+    }
+
+    /// The window position of the top-left of the cell at `offset`: its
+    /// column and row. `None` when the line is not in view.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn pos_of(&self, buf: &Buffer, offset: usize) -> Option<Point> {
+        let line = buf.line_of(offset);
+        let v = self.vis.iter().find(|v| v.line == line)?;
+        let e = self.lines.get(line)?;
+        let col = e.map.col_at_byte(buf, offset);
+        let (row, in_row) = e.map.row_col(col, self.wrap);
+        Some(Point::new(
+            self.text.x + PAD_X + in_row as f32 * self.cw - self.scroll_x,
+            self.rect.y + v.y + row as f32 * self.lh,
+        ))
+    }
+
+    /// The offset a click at `p` means; `None` before the first layout.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn hit(&self, buf: &Buffer, at: Point) -> Option<usize> {
+        let first = self.vis.first()?;
+        let local = at.y - self.rect.y;
+        let line = if local < first.y {
+            first
+        } else {
+            self.vis
+                .iter()
+                .find(|l| local < l.y + l.rows as f32 * self.lh)
+                .or(self.vis.last())?
+        };
+        let entry = self.lines.get(line.line)?;
+        if local >= line.y + line.rows as f32 * self.lh {
+            // below the last line: the end of it
+            return Some(entry.map.end);
+        }
+        if at.x < self.text.x {
+            return Some(entry.map.start);
+        }
+        let row = (((local - line.y) / self.lh).floor().max(0.0) as usize).min(line.rows - 1);
+        let across = at.x - self.text.x - PAD_X + self.scroll_x;
+        let in_row = (across / self.cw).round().max(0.0) as usize;
+        let col = match self.wrap {
+            Some(w) => row * w + in_row,
+            None => in_row,
+        };
+        Some(entry.map.byte_at_col(buf, col).0)
+    }
+
+    /// The rectangles that cover `range` in the lines in view, one per
+    /// visual row; a range that reaches past a line's end covers one more
+    /// column, to show the newline.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn range_rects(&self, buf: &Buffer, range: &Range<usize>, mut push: impl FnMut(Rect)) {
+        for v in &self.vis {
+            let Some(e) = self.lines.get(v.line) else {
+                continue;
+            };
+            let (start, end) = (e.map.start, e.map.end);
+            if range.end < start {
+                break;
+            }
+            if range.start > end {
+                continue;
+            }
+            let a = range.start.clamp(start, end);
+            let b = range.end.clamp(start, end);
+            let ca = e.map.col_at_byte(buf, a);
+            let mut cb = e.map.col_at_byte(buf, b);
+            if range.end > end {
+                cb += 1;
+            }
+            if cb <= ca {
+                continue;
+            }
+            let top = self.rect.y + v.y;
+            let x0 = self.text.x + PAD_X - self.scroll_x;
+            match self.wrap {
+                None => push(Rect::new(
+                    x0 + ca as f32 * self.cw,
+                    top,
+                    (cb - ca) as f32 * self.cw,
+                    self.lh,
+                )),
+                Some(w) => {
+                    for r in ca / w..=(cb - 1) / w {
+                        let from = ca.max(r * w) - r * w;
+                        let to = cb.min((r + 1) * w) - r * w;
+                        push(Rect::new(
+                            x0 + from as f32 * self.cw,
+                            top + r as f32 * self.lh,
+                            (to - from) as f32 * self.cw,
+                            self.lh,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The cells of a line that the view shows: indices of rows, or of
+    /// blocks of columns when lines do not wrap.
+    pub fn cell_range(&self, rows: usize) -> Range<usize> {
+        if self.wrap.is_some() {
+            return 0..rows;
+        }
+        let first_col = (self.scroll_x / self.cw).floor().max(0.0);
+        let cols = (self.text.w / self.cw).ceil() + 2.0;
+        // whole blocks cover the margin, so scrolling a column rebuilds nothing
+        let (from, to) = (first_col as usize, (first_col + cols) as usize);
+        (from / BLOCK)..(to / BLOCK + 1)
+    }
+}
+
+impl LineMap {
+    /// Moves the map by `delta` bytes, after an edit above its line.
+    pub(crate) fn shift(&mut self, delta: isize) {
+        self.start = self.start.saturating_add_signed(delta);
+        self.end = self.end.saturating_add_signed(delta);
+    }
+}
