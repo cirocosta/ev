@@ -15,7 +15,10 @@ use crate::request::RequestError;
 /// known yet.
 const KNOWN_WITHIN: Duration = Duration::from_secs(10);
 
-async fn transport_of(inner: &Inner, machine: &Arc<str>) -> Result<Transport, RequestError> {
+pub(super) async fn transport_of(
+    inner: &Inner,
+    machine: &Arc<str>,
+) -> Result<Transport, RequestError> {
     if let Some(transport) = inner.registry.transport(machine) {
         return Ok(transport);
     }

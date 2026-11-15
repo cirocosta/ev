@@ -10,6 +10,7 @@ pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
 pub mod perf;
+pub mod projects;
 mod query;
 pub mod request;
 pub mod row;
@@ -35,6 +36,7 @@ pub use hub::{
     Retired, UPLOADS,
 };
 pub use notifications::{Entry as NotificationEntry, Notifications};
+pub use projects::{Project, Projects};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, GoalCommand, Image, MemoryAnswer, MemoryEvent, MemoryRequest, OUTCOMES, Outcome,
@@ -52,7 +54,7 @@ pub use ev_client::{
     Provider,
 };
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileEntry};
-pub use ev_protocol::{Fact, Version};
+pub use ev_protocol::{Fact, Version, WorkProject};
 pub use source::{ClientConfig, ClientSource};
 
 pub use terminal::{

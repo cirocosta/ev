@@ -51,6 +51,7 @@ use crate::request::{
 mod directory;
 mod follow;
 mod notify;
+mod projects;
 mod registry;
 mod requests;
 
@@ -258,6 +259,13 @@ impl Source for ClientSource {
             after,
             out,
         ))
+    }
+
+    fn work_projects(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, RequestError>> {
+        Box::pin(projects::catalog(Arc::clone(&self.inner), machine))
     }
 
     fn watch_notifications(
