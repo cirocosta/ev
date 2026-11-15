@@ -36,15 +36,15 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 750 rows: 316 implemented, 76 with data but no screen,
-54 in progress and 304 missing. One row is done by the matrix's own
+The matrix has 750 rows: 320 implemented, 71 with data but no screen,
+56 in progress and 303 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
 | Changes tab, file preview | Not built. `ev-edit` has a source preview; the application does not use it |
-| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Not built: Cmd-E, `/files`, Edit in Changes, a recovery copy |
+| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Cmd-E and `/files` show the Files tree, which opens a file in a tab. Not built: Edit in Changes, a Markdown file as a preview, a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
 | Composer mentions | Not built |
 | Changes tab, file preview, file editor | Not built. `ev-edit` exists; the application does not use it |
