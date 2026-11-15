@@ -6,14 +6,14 @@ use std::time::{Duration, Instant};
 
 use ev_gauge::{Run, Sample, measure};
 
-use crate::directory::{DirectorySnap, SessionKey};
+use crate::directory::{DirectorySnap, DirectoryUpdate, SessionKey};
 use crate::firehose::journal::Journal;
 use crate::firehose::{Firehose, Params};
 use crate::hub::{Config, Hub};
 use crate::row::Row;
 use crate::session::{Folder, SessionSnap, Status};
 use crate::slot::{Slot, Wakes};
-use crate::source::Signal;
+use crate::source::{Batch, BoxFuture, Signal, Source};
 
 /// Events a second, from a count and the nanoseconds it took.
 #[allow(clippy::cast_precision_loss)] // counts here stay far below 2^52.
@@ -265,5 +265,103 @@ pub(super) fn hub_firehose(run: &mut Run) {
         reader.lag_sum.as_secs_f64() * 1e6 / f64::from(reader.lag_count.max(1)),
     );
     run.note("lag_max_us", reader.lag_max.as_secs_f64() * 1e6);
+    hub.shutdown();
+}
+
+/// Session `long` replays through `heavy`, every other through `light`.
+struct Mixed {
+    long: SessionKey,
+    heavy: Firehose,
+    light: Firehose,
+}
+
+impl Source for Mixed {
+    fn follow(
+        &self,
+        session: SessionKey,
+        after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<Batch>,
+    ) -> BoxFuture<'static, ()> {
+        if session == self.long {
+            self.heavy.follow(session, after, cancel, out)
+        } else {
+            self.light.follow(session, after, cancel, out)
+        }
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> BoxFuture<'static, ()> {
+        self.light.watch(cancel, out)
+    }
+}
+
+/// How long another follow's news waits while a 300,000-event replay
+/// runs next to it: the property `a_long_replay_yields_between_chunks...`
+/// checks by counting, measured here in time. A publish's `lag` holds the
+/// pacing interval by design (events wait for the next publish), so a
+/// sample is the lag of one publish of the other follow past that
+/// interval: what the replay added. The p95 is what a reader sees most of
+/// the time and the max, which the gauge reports, is the worst stall.
+/// Under load the lags grow and the gauge only warns.
+pub(super) fn replay_lag(run: &mut Run) {
+    const REPLAY: usize = 300_000;
+    let params = |replay_events| Params {
+        seed: 9,
+        sessions: 4,
+        summary_changes_per_sec: 0.0,
+        replay_events,
+        events_per_sec: 2000.0,
+        ..Params::default()
+    };
+    let (heavy, light) = (Firehose::new(params(REPLAY)), Firehose::new(params(500)));
+    let (Some(long), Some(quick)) = (heavy.key(0).cloned(), heavy.key(1).cloned()) else {
+        return;
+    };
+    let source = Arc::new(Mixed {
+        long: long.clone(),
+        heavy,
+        light,
+    });
+    let config = Config {
+        workers: 4,
+        publish_interval: Duration::from_millis(8),
+        ..Config::default()
+    };
+    let interval = config.publish_interval;
+    let hub = Hub::new(source, Wakes::new(|| {}), config);
+    let live = hub.open(quick);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while live.load().status != Status::Live {
+        if Instant::now() > deadline {
+            hub.shutdown();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let yields = hub.chunk_yields();
+    let long_slot = hub.open(long);
+    let started = Instant::now();
+    let (mut seen, mut max_lag, mut publishes) = (live.generation(), Duration::ZERO, 0u64);
+    while long_slot.load().status != Status::Live && started.elapsed() < Duration::from_secs(300) {
+        std::thread::sleep(Duration::from_micros(500));
+        if live.generation() != seen {
+            seen = live.generation();
+            let lag = live.load().lag.saturating_sub(interval);
+            max_lag = max_lag.max(lag);
+            publishes += 1;
+            run.record(Sample {
+                nanos: u64::try_from(lag.as_nanos()).unwrap_or(u64::MAX),
+                ..Sample::default()
+            });
+        }
+    }
+    run.note("replay_ms", started.elapsed().as_secs_f64() * 1e3);
+    run.note("worst_excess_lag_us", max_lag.as_secs_f64() * 1e6);
+    run.note("publishes", float(publishes));
+    run.note("yields", float(hub.chunk_yields() - yields));
     hub.shutdown();
 }
