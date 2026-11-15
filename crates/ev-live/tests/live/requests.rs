@@ -594,8 +594,12 @@ fn a_handoff_cut_off_in_flight_is_uncertain_and_one_that_never_left_is_not() {
     let _slot = hub.open(key("a"));
     let handoff = |id: &str| Command::ImplementPlan {
         id: id.into(),
-        version: "v1".into(),
-        content: "# Plan".into(),
+        plan: Arc::new(ev_protocol::FileContent {
+            path: "plan.md".into(),
+            version: "v1".into(),
+            content: "# Plan".into(),
+            git_head: None,
+        }),
     };
     let sent = hub.request(&key("a"), handoff("hang-1"));
     wait_for("the handoff to be in flight", || {

@@ -69,8 +69,12 @@ fn outcome(hub: &Hub, key: &SessionKey, id: RequestId) -> Outcome {
 fn implement(id: &str) -> Command {
     Command::ImplementPlan {
         id: id.into(),
-        version: "v7".into(),
-        content: "# Plan\nDo it.".into(),
+        plan: Arc::new(ev_protocol::FileContent {
+            path: ".ev.local/plans/s1.md".into(),
+            version: "v7".into(),
+            content: "# Plan\nDo it.".into(),
+            git_head: None,
+        }),
     }
 }
 
@@ -275,13 +279,7 @@ fn the_snapshot_names_the_mode_the_path_and_what_would_refuse_a_switch() {
     ]);
     let busy = snap(&mut folder);
     assert_eq!(
-        busy.facts.planning_busy.as_deref(),
+        busy.facts.planning_busy,
         Some("Plan mode requires an idle, open session; stop or finish pending work first")
     );
-    // while nothing changes the words are shared, not rebuilt
-    let again = snap(&mut folder);
-    assert!(Arc::ptr_eq(
-        busy.facts.planning_busy.as_ref().unwrap(),
-        again.facts.planning_busy.as_ref().unwrap()
-    ));
 }

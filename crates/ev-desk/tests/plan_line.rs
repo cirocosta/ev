@@ -162,13 +162,13 @@ fn implementing_sends_the_exact_version_and_text_the_reader_saw() {
     until_shown(&mut rig, "Implementing\u{2026}");
     bus.hold(false);
     rig.settle("sent", |_| !bus.sent().is_empty());
-    let Command::ImplementPlan {
-        version, content, ..
-    } = bus.sent()[0].clone()
-    else {
+    let Command::ImplementPlan { plan, .. } = bus.sent()[0].clone() else {
         panic!("an implementation, got {:?}", bus.sent());
     };
-    assert_eq!((version.as_str(), &*content), ("v1", "# Plan\nDo it."));
+    assert_eq!(
+        (plan.version.as_str(), plan.content.as_str()),
+        ("v1", "# Plan\nDo it.")
+    );
     assert_eq!(bus.sent().len(), 1);
 }
 

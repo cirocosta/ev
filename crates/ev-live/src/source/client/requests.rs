@@ -149,19 +149,15 @@ async fn send(transport: &Transport, session: &str, command: Command) -> Result<
             .command(session, &Wire::Planning(command::Planning { enabled }))
             .await
             .map(drop),
-        Command::ImplementPlan {
-            id,
-            version,
-            content,
-        } => {
+        Command::ImplementPlan { id, plan } => {
             let input = Input {
                 id,
                 text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                 mode: ev_protocol::STEER.into(),
                 implementation: Some(ev_protocol::PlanImplementation {
                     goal: true,
-                    version,
-                    content: content.to_string(),
+                    version: plan.version.clone(),
+                    content: plan.content.clone(),
                 }),
                 ..Input::default()
             };

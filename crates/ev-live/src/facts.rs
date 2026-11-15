@@ -80,7 +80,7 @@ pub struct SessionFacts {
     /// closed session, a working goal), in its words; `None` when it
     /// would not. This is the rule of `planning_switch_ready`, kept so
     /// that the viewer says it before sending.
-    pub planning_busy: Option<Arc<str>>,
+    pub planning_busy: Option<&'static str>,
     /// What the state line shows of a waiting approval or question: the
     /// call in one line, the tool's name, or the first question.
     pub waiting: Arc<str>,
@@ -138,10 +138,7 @@ impl SessionFacts {
                 state.planning.as_ref(),
                 prev.and_then(|p| p.planning.as_ref()),
             ),
-            planning_busy: state
-                .planning_switch_ready()
-                .err()
-                .map(|why| str_of(&why, prev.and_then(|p| p.planning_busy.as_ref()))),
+            planning_busy: state.planning_switch_blocker(),
             waiting: str_of(&waiting(transcript), prev.map(|p| &p.waiting)),
             started: last
                 .filter(|turn| turn.end.is_none())

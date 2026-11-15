@@ -115,15 +115,16 @@ pub enum Command {
     Planning { enabled: bool },
     /// Accepts the presented plan for implementation as a goal: one
     /// steer input with the fixed text and the exact `version` and
-    /// `content` of the plan the reader reviewed. The server answers
+    /// `content` of the plan the reader reviewed (`plan`). The server answers
     /// `saved plan changed; reload, review and present it again` when the
     /// file moved on. Like a submit it carries an input `id`, so a repeat
     /// starts no second run, and it shows as a pending input until the
     /// server's event arrives or the request fails.
     ImplementPlan {
         id: String,
-        version: String,
-        content: Arc<str>,
+        /// The draft as the reader reviewed it: its version and text,
+        /// shared with the read that produced it, not copied.
+        plan: Arc<ev_protocol::FileContent>,
     },
     /// Takes control of the session from whoever has it. It is the only
     /// command that takes control: a command refused with

@@ -125,7 +125,7 @@ impl Desk {
         let key = tab.key.clone();
         let (running, busy) = {
             let snap = tab.data.snapshot();
-            (snap.running, snap.facts.planning_busy.clone())
+            (snap.running, snap.facts.planning_busy)
         };
         let composer = &mut tab.data.composer;
         // handing a plan over checks the reader's own work before it asks
@@ -189,10 +189,10 @@ impl Desk {
                 }
                 (Command::Plan, value) => match value.as_deref().map(str::trim) {
                     None | Some("" | "on") => {
-                        change_planning(composer, hub, &key, busy.as_deref(), saving, true);
+                        change_planning(composer, hub, &key, busy, saving, true);
                     }
                     Some("off") => {
-                        change_planning(composer, hub, &key, busy.as_deref(), saving, false);
+                        change_planning(composer, hub, &key, busy, saving, false);
                     }
                     Some(_) => composer.say(USAGE),
                 },

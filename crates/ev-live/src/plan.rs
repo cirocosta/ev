@@ -80,20 +80,22 @@ impl PlanDraft {
         }
     }
 
-    /// The text and version to accept, when the plan may be implemented
-    /// now: ready by [`PlanDraft::state`]. The request fails when it
-    /// does not hold, so a caller does not repeat the rule.
+    /// The draft to hand over, when the plan may be implemented now:
+    /// ready by [`PlanDraft::state`]. It is the file the read produced,
+    /// shared and not copied (a draft is up to a file's size). The
+    /// request fails when the rule does not hold, so a caller does not
+    /// repeat it.
     pub fn handoff(
         &self,
         plan: &PlanningState,
         idle: bool,
-    ) -> Result<(String, Arc<str>), RequestError> {
+    ) -> Result<Arc<FileContent>, RequestError> {
         let (Self::Available(file), true) = (self, self.matches(plan) && idle) else {
             return Err(RequestError::new(
                 "Review the saved plan and have the model present it again before implementing.",
             ));
         };
-        Ok((file.version.clone(), file.content.as_str().into()))
+        Ok(Arc::clone(file))
     }
 }
 
@@ -152,8 +154,15 @@ mod tests {
     #[test]
     fn only_a_ready_plan_has_a_handoff() {
         let draft = file("v1", "# Plan");
-        let (version, text) = draft.handoff(&plan(true, Some("v1")), true).unwrap();
-        assert_eq!((version.as_str(), &*text), ("v1", "# Plan"));
+        let file = draft.handoff(&plan(true, Some("v1")), true).unwrap();
+        assert_eq!(
+            (file.version.as_str(), file.content.as_str()),
+            ("v1", "# Plan")
+        );
+        let PlanDraft::Available(read) = &draft else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(&file, read), "the read's file, not a copy");
         assert!(draft.handoff(&plan(true, Some("v1")), false).is_err());
         assert!(draft.handoff(&plan(true, Some("v0")), true).is_err());
         assert!(

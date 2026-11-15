@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use ev_live::{Command as Cmd, Fate, PlanDraft, PlanState, RequestId, SessionKey, SessionSnap};
-use ev_protocol::PlanningState;
+use ev_protocol::{FileContent, PlanningState};
 
 use crate::app::Desk;
 use crate::chrome::composer;
@@ -47,8 +47,8 @@ pub(crate) struct Attempt {
     /// id for a plan the server already took.
     accepted: bool,
     id: String,
-    version: String,
-    content: Arc<str>,
+    /// The draft the reader reviewed, shared with the read.
+    plan: Arc<FileContent>,
 }
 
 /// The state of one session's Plan line.
@@ -80,7 +80,7 @@ impl PlanCheck {
                     || plan
                         .proposal
                         .as_ref()
-                        .is_none_or(|proposal| proposal.version != a.version))
+                        .is_none_or(|proposal| proposal.version != a.plan.version))
         });
         if moved {
             self.attempt = None;
@@ -287,7 +287,7 @@ impl Desk {
         }
         if check.attempt.is_none() {
             if let Some(why) = &snap.facts.planning_busy {
-                composer.say(&**why);
+                composer.say(*why);
                 return;
             }
             let ready = snap
@@ -327,7 +327,7 @@ impl Desk {
                 .planning
                 .as_deref()
                 .map(|plan| check.draft.handoff(plan, true));
-            let Some(Ok((version, content))) = handoff else {
+            let Some(Ok(plan)) = handoff else {
                 composer.say(REVIEW);
                 return;
             };
@@ -335,8 +335,7 @@ impl Desk {
                 request: None,
                 accepted: false,
                 id: ev_client::new_input_id(),
-                version,
-                content,
+                plan,
             }
         };
         composer.claim_if_needed(hub, &key);
@@ -344,8 +343,7 @@ impl Desk {
             &key,
             Cmd::ImplementPlan {
                 id: attempt.id.clone(),
-                version: attempt.version.clone(),
-                content: Arc::clone(&attempt.content),
+                plan: Arc::clone(&attempt.plan),
             },
         );
         composer.dismiss();
