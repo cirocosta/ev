@@ -189,6 +189,10 @@ pub struct Desk {
     pub(crate) details: rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
     /// The Files tab's tree of each session, in memory only.
     pub(crate) files: rustc_hash::FxHashMap<SessionKey, crate::chrome::files::Tree>,
+    /// The listing and git status answers the Files tab has consumed,
+    /// applied or refused as stale: a reader of the window that waits for
+    /// an answer it expects to change nothing waits on these.
+    pub(crate) files_consumed: (u64, u64),
     /// Saves of a title or description the server has not answered.
     pub(crate) details_saves: Vec<crate::details_ops::Save>,
     pub(crate) goal_sent: Vec<crate::details_ops::GoalSent>,
@@ -432,6 +436,7 @@ impl Desk {
             details_saves: Vec::new(),
             goal_sent: Vec::new(),
             files: rustc_hash::FxHashMap::default(),
+            files_consumed: (0, 0),
             prompt: None,
             inspector_drag: None,
             sidebar_drag: None,
@@ -622,6 +627,18 @@ impl Desk {
     pub fn set_inspector_tab(&mut self, tab: crate::chrome::inspector::Tab) {
         self.inspector_tab = tab;
         self.again = true;
+    }
+
+    /// How many folder listings the Files tab has consumed, whether it
+    /// applied them or refused them as older than a newer request.
+    pub fn listings_consumed(&self) -> u64 {
+        self.files_consumed.0
+    }
+
+    /// How many git status answers the Files tab has consumed, applied or
+    /// refused.
+    pub fn statuses_consumed(&self) -> u64 {
+        self.files_consumed.1
     }
 
     /// The right panel's width.
