@@ -377,8 +377,8 @@ impl Desk {
             Action::Minimize => self.minimize = true,
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
-            // only a Markdown file has a preview, and no file tab exists
-            Action::ToggleFilePreview => {}
+            // the file tabs have no Markdown preview yet
+            Action::ToggleFilePreview => self.unbuilt("app.file_preview"),
             Action::FocusComposer => {
                 if self.conversation_shown() {
                     self.focus_composer();
@@ -390,11 +390,14 @@ impl Desk {
             Action::EditDraft => self.open_draft(),
             Action::Palette => self.toggle_palette(crate::palette::Scope::All),
             Action::Files => self.toggle_palette(crate::palette::Scope::Files),
-            Action::Unbuilt(id) => {
-                let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
-                self.notify(format!("{name} is not built yet"));
-            }
+            Action::Unbuilt(id) => self.unbuilt(id),
         }
+    }
+
+    /// Says that the catalog command `id` is not built, in the status bar.
+    fn unbuilt(&mut self, id: &'static str) {
+        let name = crate::shortcuts::catalog::find(id).map_or(id, |entry| entry.name);
+        self.notify(format!("{name} is not built yet"));
     }
 
     /// Toggle Files: the right panel opens on Files, docked when it fits
