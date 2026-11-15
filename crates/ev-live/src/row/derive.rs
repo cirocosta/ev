@@ -111,6 +111,16 @@ impl EntryIndex {
         self.stream.reset();
     }
 
+    /// The id of the first row of the newest user message, from the last
+    /// turn that has one: a read of the last turns' summaries and one row,
+    /// whatever the length of the feed.
+    pub(crate) fn latest_user_row(&self, rows: &Tree<Row>) -> Option<RowId> {
+        self.entries.iter().rev().find_map(|entry| {
+            let item = entry.turn.items.get(entry.turn.last_user? as usize)?;
+            rows.get(entry.start + item.off as usize).map(|row| row.id)
+        })
+    }
+
     /// One past the last entry's last row.
     pub(super) fn rows_end(&self) -> usize {
         self.entries.last().map_or(0, |e| e.start + e.len)

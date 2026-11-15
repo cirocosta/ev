@@ -51,7 +51,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::directory::SessionKey;
 use crate::pace::Pace;
-use crate::row::{EntryIndex, Row, derive};
+use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
 use crate::tree::{Change, Tree};
@@ -136,6 +136,12 @@ pub struct SessionSnap {
     pub effort: Arc<str>,
     /// The session that started this one, for a subagent.
     pub parent: Option<Arc<SessionKey>>,
+    /// The id of the first row of the newest user message, kept as the
+    /// rows are derived so that a reader places the reader's latest
+    /// message without walking the feed. `None` while no message has
+    /// rows. A `Reset` keeps the previous rows, and this with them, until
+    /// the replay shows something.
+    pub latest_user_row: Option<RowId>,
     /// Rises by one on every `Reset`: rows and ids may all be new.
     pub reset_epoch: u64,
     /// Counts the snapshots this follow built, so a reader can tell two
@@ -198,6 +204,7 @@ impl SessionSnap {
             model: Arc::clone(&empty),
             effort: empty,
             parent: None,
+            latest_user_row: None,
             reset_epoch: 0,
             generation: 0,
             changes: Arc::from([]),
@@ -592,6 +599,7 @@ impl Folder {
             model: shared_str(&settings.model, prev.map(|p| &p.model)),
             effort: shared_str(&settings.effort, prev.map(|p| &p.effort)),
             parent: self.parent(prev.and_then(|p| p.parent.as_ref())),
+            latest_user_row: self.index.latest_user_row(&self.rows),
             reset_epoch: self.reset_epoch,
             generation: self.generation,
             changes,

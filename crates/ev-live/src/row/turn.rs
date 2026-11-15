@@ -70,6 +70,9 @@ impl Deriver<'_> {
                 Class::Hidden => {}
                 Class::Barrier => current = None,
             }
+            if built.user {
+                st.last_user = Some(i as u32);
+            }
             st.items.push(ItemRows {
                 off: 0,
                 len: 0,
@@ -271,6 +274,9 @@ impl Deriver<'_> {
             let call = built.call as u32;
             if built.plan {
                 st.plan = i as u32;
+            }
+            if built.user {
+                st.last_user = Some(i as u32);
             }
             // the group the item joins, and whether it forms one.
             let mut group = NONE;
@@ -477,6 +483,9 @@ impl Deriver<'_> {
         st.items[item].hint.clone_from(&built.hint);
         if built.plan {
             st.plan = item as u32;
+        }
+        if built.user {
+            st.last_user = st.last_user.max(Some(item as u32));
         }
         let mut rows = Vec::with_capacity(old.len() + 1);
         materialize(

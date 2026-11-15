@@ -146,6 +146,68 @@ pub(super) fn replay_300k(run: &mut Run) {
     run.note("events_per_sec", per_sec(EVENTS, total.nanos));
 }
 
+/// A replay of one early user message and then one tool-heavy turn of
+/// more than 200,000 output rows, published every 16 batches as a long
+/// replay does. `Snapshot::latest_user_row` is kept as the rows derive,
+/// so a publish does not walk the feed to place the reader's latest
+/// message: the idle snapshots at the end, each of which reads it, show
+/// what a publish of a settled 200,000-row feed costs in all.
+pub(super) fn replay_long_turn(run: &mut Run) {
+    const ROUNDS: u32 = 36_000;
+    let mut journal = Journal::new(17, "long", "/work").shaped(ROUNDS, 400);
+    let mut folder = Folder::new("long".into());
+    let mut total = Sample::default();
+    let mut chunk = 0u64;
+    folder.apply(vec![Signal::Connected]);
+    let events = 4 + 2 * u64::from(ROUNDS);
+    let mut published = 0u64;
+    while journal.seq() < events {
+        let mut batch = Vec::with_capacity(1100);
+        while batch.len() < 1024 && journal.seq() < events {
+            journal.step(&mut batch, false);
+        }
+        chunk += 1;
+        let last = journal.seq() >= events;
+        let (snapshot, sample) = measure(|| {
+            folder.apply(batch);
+            (last || chunk.is_multiple_of(16)).then(|| folder.snapshot(Duration::ZERO))
+        });
+        published += u64::from(snapshot.is_some());
+        total.nanos += sample.nanos;
+        total.allocs += sample.allocs;
+        total.alloc_bytes += sample.alloc_bytes;
+        total.instructions += sample.instructions;
+        drop(snapshot);
+    }
+    run.record(total);
+    let snap = folder.snapshot(Duration::ZERO);
+    let outputs = snap
+        .rows
+        .iter()
+        .filter(|row| matches!(&*row.body, crate::row::RowBody::Output(_)))
+        .count();
+    assert!(outputs > 200_000, "{outputs} output rows");
+    let prompt = snap
+        .rows
+        .iter()
+        .find(|row| matches!(&*row.body, crate::row::RowBody::Text(b) if b.role == crate::row::Role::User))
+        .map(|row| row.id);
+    assert_eq!(
+        snap.latest_user_row, prompt,
+        "the early user message, kept through the whole turn"
+    );
+    let started = Instant::now();
+    for _ in 0..200 {
+        drop(folder.snapshot(Duration::ZERO));
+    }
+    run.note("output_rows", float(outputs as u64));
+    run.note("publishes", float(published));
+    run.note(
+        "idle_snapshot_us",
+        started.elapsed().as_secs_f64() * 1e6 / 200.0,
+    );
+}
+
 /// What the UI thread keeps between frames to diff against.
 struct Reader {
     wakes: Wakes,

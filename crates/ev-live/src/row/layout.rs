@@ -97,6 +97,8 @@ pub(super) struct TurnRows {
     pub(super) prompted: bool,
     /// The item that shows the turn's plan.
     pub(super) plan: u32,
+    /// The last item that is a user message with rows.
+    pub(super) last_user: Option<u32>,
 }
 
 /// Where one entry's rows are.
