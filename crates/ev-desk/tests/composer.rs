@@ -41,6 +41,21 @@ fn composer_text(rig: &mut Rig) -> String {
         .to_owned()
 }
 
+/// Waits until the window shows "Sending..." for a send that is held: it
+/// adds a line to the composer, so the buttons move, and a click must not
+/// aim at where the Stop button was a frame ago.
+fn await_sending_label(rig: &mut Rig) {
+    let started = std::time::Instant::now();
+    while rig.center_of("Sending\u{2026}").is_none() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the window never showed that the send waits"
+        );
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 fn settle_sent(rig: &mut Rig, bus: &Bus, count: usize) {
     rig.settle(
         &format!("{count} commands arrived, have {:?}", bus.sent()),
@@ -513,6 +528,7 @@ fn two_failed_commands_finishing_before_the_ui_looks_do_not_clear_the_draft() {
     bus.refuse("boom one");
     bus.refuse("boom two");
     type_and_send(&mut rig, "important");
+    await_sending_label(&mut rig);
     rig.click_label("Stop");
     // both commands finish while the window does not run a frame
     bus.hold(false);
@@ -542,6 +558,7 @@ fn a_successful_send_does_not_wait_for_an_unrelated_command_that_is_pending() {
     let (mut rig, bus) = Rig::with_bus(&head("idle", 4));
     bus.hold(true);
     type_and_send(&mut rig, "go on");
+    await_sending_label(&mut rig);
     rig.click_label("Stop");
     // the send gets through; the stop stays pending
     bus.stall_stops(true);
