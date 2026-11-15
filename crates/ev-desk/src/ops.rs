@@ -314,6 +314,21 @@ impl Desk {
         }
         self.terminals_changed();
         if let Some(mut tab) = self.tabs.close(index) {
+            // what the box held goes to the records and stays for a reopen
+            // in this run, which would read the launch's copy otherwise
+            if let Some(persist) = &self.persist {
+                if let Some(text) = tab.data.composer.changed_draft() {
+                    persist.draft(&tab.key, text);
+                }
+                if let Some(chips) = tab.data.composer.changed_chips() {
+                    persist.chips(&tab.key, chips);
+                }
+            }
+            self.restored.leave(
+                &tab.key,
+                tab.data.composer.field.text(),
+                tab.data.composer.attach.saved(),
+            );
             self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
             self.tabs_changed();

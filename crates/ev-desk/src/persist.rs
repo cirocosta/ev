@@ -96,6 +96,15 @@ impl Restored {
         }
     }
 
+    /// Keeps what the reader left in the box of `key` when its tab closed,
+    /// so that a reopen in this run starts from it and not from what the
+    /// records held at launch.
+    pub fn leave(&mut self, key: &SessionKey, draft: &str, chips: Vec<SavedChip>) {
+        let entry = self.sessions.entry(key.clone()).or_default();
+        draft.clone_into(&mut entry.draft);
+        entry.attachments = chips;
+    }
+
     /// Where to put the reader of `key`, and what they had opened.
     pub fn session(&self, key: &SessionKey) -> Restore {
         self.sessions.get(key).cloned().unwrap_or_default()
