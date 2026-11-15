@@ -10,20 +10,22 @@
 //! What the swap keeps of the old rows: the anchor (its row, or the row
 //! the changes put in its place), and the height and chunk of every
 //! visible row that holds a chunk within the retention window around the
-//! view, at most [`CARRY`] of them. The other rows of the old index leave
-//! with it, to be dropped by the caller on another thread; their measured
-//! heights give way to estimates, which moves nothing on screen because
-//! the scroll position is derived from the anchor.
+//! view, visiting at most [`CARRY`] rows of it around the view. The
+//! other rows of the old index leave with it, to be dropped by the
+//! caller on another thread; their measured heights give way to
+//! estimates, which moves nothing on screen because the scroll position
+//! is derived from the anchor.
 
 use super::index::HeightIndex;
 use super::state::{Entry, HeldBox, Surface};
 use super::{Anchor, Change, Prepare, RowList};
 
-/// The most rows whose chunk an adoption carries over: twice what the
-/// retention window holds at the feed's smallest rows (21 views of 800
-/// points over rows of 16 points is about 1,050), so the bound matters
-/// only for rows of no height or a very tall window, which then lose
-/// the chunks farthest down.
+/// The most visible rows an adoption visits to carry their chunks over,
+/// with a chunk or not: about twice what the retention window holds at
+/// the feed's smallest rows (21 views of 800 points over rows of 16
+/// points is about 1,050), so the bound matters only for rows of no
+/// height or a very tall window, which then lose the chunks farthest
+/// from the view.
 pub const CARRY: usize = 2048;
 
 /// A row the swap carries from the old index into the new one.
@@ -110,7 +112,8 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     /// Takes the chunks of the visible rows within the retention window
-    /// around the view, at most [`CARRY`], with their heights.
+    /// around the view, with their heights, visiting at most [`CARRY`]
+    /// visible rows, starting no more than half of them above the view.
     fn take_carried(&mut self, scroll: f64) -> Vec<Carried> {
         let mut carried = Vec::new();
         let index = &mut self.index;
@@ -125,10 +128,17 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         ) else {
             return carried;
         };
+        // at most half the cap above the view, so the walk reaches the
+        // rows in view however many rows the window holds
+        let lo = index
+            .row_at(scroll)
+            .map_or(lo, |top| lo.max(top.saturating_sub(CARRY / 2)));
         let mut cursor = index.cursor(lo);
-        loop {
+        // the walk is what costs: the cap counts the rows it visits, with
+        // a chunk or not
+        for _ in 0..CARRY {
             take_one(index, &cursor, &mut carried);
-            if cursor.index() >= hi || carried.len() >= CARRY || !index.skip(&mut cursor) {
+            if cursor.index() >= hi || !index.skip(&mut cursor) {
                 break;
             }
         }
