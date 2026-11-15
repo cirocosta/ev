@@ -1819,6 +1819,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-fonts"
+version = "0.1.0"
+
+[[package]]
 name = "ev-gauge"
 version = "0.1.0"
 dependencies = [

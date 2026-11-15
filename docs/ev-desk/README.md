@@ -58,12 +58,13 @@ flowchart TD
 | Crate | Owns | May depend on (ev crates) |
 | --- | --- | --- |
 | `ev-gauge` | Perf cases, samples, counting allocator, instruction counters, baseline comparison | none |
+| `ev-fonts` | The bundled IBM Plex Sans and Mono files as bytes, with their license; the old viewer and the diagram code include the same files | none |
 | `ev-draw` | Geometry, color, fonts, shaping, line breaking, glyph atlas, display chunks, frames, the Metal and headless renderers | `ev-gauge` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
 | `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
-| `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | all of the above, `ev-mermaid`, `ev-visuals` |
+| `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | all of the above, `ev-fonts`, `ev-mermaid`, `ev-visuals` |
 
 `ev-live` has no drawing dependency, so another client can use it, and
 its tests run on Linux. `ev-draw` and `ev-host` do not know each other;
