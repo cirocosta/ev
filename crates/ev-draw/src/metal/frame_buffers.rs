@@ -10,6 +10,7 @@
 
 use super::blocks::Mapped;
 use super::{Device, MetalError};
+use crate::arena::Range;
 use crate::frame::{Frame, Span};
 
 /// Offsets in a frame buffer are 256-byte aligned, the widest alignment
@@ -36,6 +37,9 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(slots: usize, transients: usize) -> Self {
+        // at least one slot, so that a transient clamped to slot 0 reads
+        // inside the buffer when the frame has no slots at all
+        let slots = slots.max(1);
         let index = align(SLOTS_OFFSET + slots * 32);
         let instances = align(index + transients * 8);
         Self {
@@ -123,6 +127,9 @@ pub(super) struct IndexLists {
     built_fore: Vec<Span>,
     // and how many spans of each kind a layer held
     built_layers: Vec<[u32; 2]>,
+    // and what they were checked against: a block that opens later makes a
+    // span valid that was not
+    built_bounds: Option<(usize, usize)>,
     /// Every segment's runs, in list order; `layers` says which are whose.
     pub runs: Vec<Run>,
     pub layers: Vec<LayerRuns>,
@@ -135,12 +142,45 @@ fn layer_counts(layer: crate::frame::Layer<'_>) -> [u32; 2] {
     ]
 }
 
+/// What a span must stay inside: the instances of each arena block the
+/// renderer has bound, and the frame's slot table. A frame can name spans
+/// outside them (a chunk of another arena, a `SlotId` made by hand), and
+/// the GPU does not check what it reads, so the renderer does: a span
+/// outside draws nothing.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) struct Bounds<'a> {
+    /// Instances in each block buffer, by block id.
+    pub blocks: &'a [u32],
+    /// Entries in the frame's slot table.
+    pub slots: usize,
+}
+
+impl Bounds<'_> {
+    /// The instances of `span` to draw: all of them when the span lies
+    /// inside its block and names a slot of the table, none otherwise.
+    pub(super) fn count(&self, span: &Span) -> u32 {
+        let Range { block, start, len } = span.range;
+        let inside = self
+            .blocks
+            .get(usize::from(block))
+            .is_some_and(|&capacity| start.checked_add(len).is_some_and(|end| end <= capacity));
+        if inside && (span.slot.0 as usize) < self.slots {
+            len
+        } else {
+            0
+        }
+    }
+}
+
 /// Appends the runs of one segment; a run never spans two segments, which
 /// the transients of a layer may separate in draw order.
-fn push_runs(runs: &mut Vec<Run>, spans: &[Span], first: &mut u32) {
+fn push_runs(runs: &mut Vec<Run>, spans: &[Span], first: &mut u32, bounds: Bounds<'_>) {
     let start = runs.len();
     for span in spans {
-        let (block, count) = (span.range.block, span.range.len);
+        let (block, count) = (span.range.block, bounds.count(span));
+        if count == 0 {
+            continue;
+        }
         let open = runs.len() > start;
         match runs.last_mut() {
             Some(run) if open && run.block == block => run.count += count,
@@ -163,9 +203,12 @@ impl IndexLists {
         frame: &Frame,
         completed: u64,
         serial: u64,
+        bounds: Bounds<'_>,
     ) -> Result<(bool, usize), MetalError> {
         let signature = frame.spans_signature();
+        let checked = (bounds.blocks.len(), bounds.slots);
         if self.signature == Some(signature)
+            && self.built_bounds == Some(checked)
             && self.built_back == frame.back()
             && self.built_fore == frame.fore()
             && self
@@ -185,9 +228,9 @@ impl IndexLists {
         self.built_layers.clear();
         for layer in frame.layers() {
             let begin = self.runs.len();
-            push_runs(&mut self.runs, layer.back, &mut first);
+            push_runs(&mut self.runs, layer.back, &mut first, bounds);
             let middle = self.runs.len();
-            push_runs(&mut self.runs, layer.fore, &mut first);
+            push_runs(&mut self.runs, layer.fore, &mut first, bounds);
             self.layers.push(LayerRuns {
                 back: begin..middle,
                 fore: middle..self.runs.len(),
@@ -195,6 +238,7 @@ impl IndexLists {
             self.built_layers.push(layer_counts(layer));
         }
         self.signature = Some(signature);
+        self.built_bounds = Some(checked);
         self.built_back.clear();
         self.built_back.extend_from_slice(frame.back());
         self.built_fore.clear();
@@ -226,7 +270,8 @@ impl IndexLists {
             let slot = span.slot.0;
             let range = span.range;
             // the range goes first: `zip` would drop a pair when it ends
-            for (index, pair) in (range.start..range.start + range.len).zip(pairs.by_ref()) {
+            let count = bounds.count(span);
+            for (index, pair) in (range.start..range.start + count).zip(pairs.by_ref()) {
                 *pair = [index, slot];
             }
         }

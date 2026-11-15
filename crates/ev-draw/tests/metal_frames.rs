@@ -267,3 +267,50 @@ fn a_big_block_commits_memory_only_for_what_is_written() {
     );
     assert!(after_big.saturating_sub(before) < 32 << 20);
 }
+
+/// A range cannot be forged into a frame (`Frame::draw` takes a `Chunk`),
+/// but a chunk of another arena can be: its ranges name blocks the renderer
+/// knows, at offsets past their end, and `SlotId` has a public field. The
+/// renderer must draw nothing for them (wrong pixels at worst, never a read
+/// outside a block or the slot table).
+#[test]
+fn spans_outside_their_block_or_slot_table_are_not_drawn() {
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::frame::SlotId;
+    let Some(mut env) = env(64, 256) else { return };
+    let valid = env.quads(&[(Rect::new(0.0, 0.0, 5.0, 5.0), RED)]);
+
+    // blocks of 4096 here, 64 in the renderer's arena
+    let other = Arena::new(std::sync::Arc::new(HeapBlocks::new()), 1 << 12);
+    let quad = Instance::quad(Rect::new(10.0, 0.0, 5.0, 5.0), BLUE.into());
+    let build = |count: usize| {
+        let mut builder = ChunkBuilder::new();
+        (0..count).for_each(|_| builder.back(quad));
+        builder.finish(Size::new(100.0, 100.0), &other)
+    };
+    let too_long = build(200);
+    let filler = build(100);
+    let past_the_end = build(10);
+    assert_eq!(past_the_end.back().start, 300);
+    assert_eq!(past_the_end.back().block, 0);
+
+    env.begin(40.0, 10.0, 1.0, WHITE);
+    let slot = env.slot(0.0, 0.0);
+    env.frame.draw(&valid, slot);
+    env.frame.draw(&too_long, slot);
+    env.frame.draw(&past_the_end, slot);
+    env.frame.draw(&valid, SlotId(1000));
+    let (pixels, stats) = env.render(&Palette::default());
+    drop(filler);
+    assert_eq!(stats.instances, 1, "only the valid span is drawn");
+    assert_eq!(rgba(pixels.at(2, 2)), rgba(RED));
+    assert_eq!(rgba(pixels.at(12, 2)), rgba(WHITE));
+
+    // a transient with a forged slot draws somewhere, never outside the table
+    env.begin(40.0, 10.0, 1.0, WHITE);
+    let slot = env.slot(0.0, 0.0);
+    env.frame.draw(&valid, slot);
+    env.frame.mid(quad, SlotId(u32::MAX));
+    let (_, stats) = env.render(&Palette::default());
+    assert_eq!(stats.instances, 2);
+}

@@ -396,7 +396,7 @@ impl crate::arena::Block for NullBlock {
         self.0
     }
 
-    fn write(&self, _: u32, _: &[Instance]) {}
+    fn write(&self, _: crate::arena::Grant, _: &[Instance]) {}
 }
 
 impl crate::arena::Blocks for NullBlocks {
@@ -434,7 +434,7 @@ fn arena_churn(run: &mut Run) {
     // not the random numbers
     let sizes: Vec<usize> = (0..4096).map(|_| rng.chunk_len()).collect();
     let victims: Vec<u64> = (0..4096).map(|_| rng.next()).collect();
-    let mut live: Vec<crate::arena::Range> = Vec::with_capacity(LIVE + 100);
+    let mut live: Vec<crate::arena::Lease> = Vec::with_capacity(LIVE + 100);
     let mut doomed = Vec::new();
     for i in 0..LIVE * 2 {
         let range = arena.upload(&data[..sizes[i % sizes.len()]]);
@@ -444,9 +444,7 @@ fn arena_churn(run: &mut Run) {
             doomed.push(range);
         }
     }
-    for range in doomed {
-        arena.release(range);
-    }
+    drop(doomed);
     let serial = arena.begin_frame();
     arena.collect(serial);
     let holes = arena.stats().free_ranges;
@@ -456,7 +454,7 @@ fn arena_churn(run: &mut Run) {
             step = (step + 1) % sizes.len();
             live.push(arena.upload(&data[..sizes[step]]));
             let at = (victims[step] % live.len() as u64) as usize;
-            arena.release(live.swap_remove(at));
+            drop(live.swap_remove(at));
         }
         let serial = arena.begin_frame();
         arena.collect(serial);

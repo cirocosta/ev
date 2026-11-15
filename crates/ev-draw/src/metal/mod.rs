@@ -54,7 +54,7 @@ use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLoadAction, MTLPixelFormat,
     MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor,
     MTLRenderPassDescriptor, MTLStoreAction, MTLTexture,
@@ -65,7 +65,7 @@ use self::atlas_pages::AtlasPages;
 pub use self::blocks::MetalBlocks;
 use self::blocks::{Buffer, Mapped};
 use self::frame_buffers::{
-    IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
+    Bounds, IndexLists, Layout, PALETTE_OFFSET, Ring, Run, SLOTS_OFFSET, UNIFORMS_OFFSET,
 };
 pub use self::offscreen::{create_target, read_target};
 use self::pipeline::Pipeline;
@@ -162,6 +162,8 @@ pub struct MetalRenderer {
     blocks: Arc<MetalBlocks>,
     /// Block buffers in id order, synced from `blocks` when it grows.
     block_buffers: Vec<Buffer>,
+    /// Instances each of `block_buffers` holds, for bounds checks.
+    block_instances: Vec<u32>,
     atlas: Atlas,
     updates: AtlasUpdates,
     pages: AtlasPages,
@@ -283,6 +285,7 @@ impl MetalRenderer {
             arena,
             blocks,
             block_buffers: Vec::new(),
+            block_instances: Vec::new(),
             atlas,
             updates: AtlasUpdates::default(),
             pages: AtlasPages::new(&device)?,
@@ -416,10 +419,31 @@ impl MetalRenderer {
         while self.block_buffers.len() < count {
             let id = u32::try_from(self.block_buffers.len()).unwrap_or(u32::MAX);
             match self.blocks.buffer(id) {
-                Some(buffer) => self.block_buffers.push(buffer),
+                Some(buffer) => {
+                    let instances = buffer.length() / size_of::<Instance>();
+                    self.block_instances
+                        .push(u32::try_from(instances).unwrap_or(u32::MAX));
+                    self.block_buffers.push(buffer);
+                }
                 None => break,
             }
         }
+    }
+
+    /// Brings the index list up to date, checking every span against the
+    /// blocks and slots that exist.
+    fn update_lists(
+        &mut self,
+        frame: &Frame,
+        completed: u64,
+        serial: u64,
+    ) -> Result<(bool, usize), MetalError> {
+        let bounds = Bounds {
+            blocks: &self.block_instances,
+            slots: frame.slots().len(),
+        };
+        self.lists
+            .update(&self.device, frame, completed, serial, bounds)
     }
 
     fn encode(
@@ -437,7 +461,7 @@ impl MetalRenderer {
 
         self.atlas.take_updates(&mut self.updates);
         self.pages.apply(&self.updates)?;
-        let (reused, index_written) = self.lists.update(&self.device, frame, completed, serial)?;
+        let (reused, index_written) = self.update_lists(frame, completed, serial)?;
 
         // the per-frame buffer: palette, uniforms, slots, transient entries
         let (mid, over) = (frame.mid_instances(), frame.over_instances());
@@ -648,6 +672,7 @@ impl MetalRenderer {
 
 /// Writes the transient entries and instances after the slot table.
 fn fill_transients(buffer: &mut Mapped, layout: &Layout, frame: &Frame) {
+    let slots = frame.slots().len();
     let count = frame.mid_instances().len() + frame.over_instances().len();
     if count == 0 {
         return;
@@ -659,7 +684,9 @@ fn fill_transients(buffer: &mut Mapped, layout: &Layout, frame: &Frame) {
     }
     let pairs = buffer.pairs_mut(layout.index, count);
     for (n, (pair, (_, slot))) in pairs.iter_mut().zip(ordered()).enumerate() {
-        *pair = [u32::try_from(n).unwrap_or(u32::MAX), slot.0];
+        // a slot id the frame never made reads slot 0: wrong place, in bounds
+        let slot = if (slot.0 as usize) < slots { slot.0 } else { 0 };
+        *pair = [u32::try_from(n).unwrap_or(u32::MAX), slot];
     }
 }
 

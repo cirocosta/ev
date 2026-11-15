@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ev_draw::arena::{Arena, HeapBlocks, Range};
+use ev_draw::arena::{Arena, HeapBlocks, Lease, Range};
 use ev_draw::instance::Instance;
 
 fn arena(capacity: u32) -> (Arena, Arc<HeapBlocks>) {
@@ -37,13 +37,13 @@ impl XorShift {
 /// `count` two-instance holes between live two-instance chunks: the shape
 /// that made a first-fit list O(holes) per operation. Returns the live
 /// chunks.
-fn holes(arena: &Arena, count: usize) -> Vec<Range> {
+fn holes(arena: &Arena, count: usize) -> Vec<Lease> {
     let pair = marked(2, 1.0);
-    let all: Vec<Range> = (0..count * 2).map(|_| arena.upload(&pair)).collect();
+    let all: Vec<Lease> = (0..count * 2).map(|_| arena.upload(&pair)).collect();
     let mut live = Vec::new();
     for (i, range) in all.into_iter().enumerate() {
         if i % 2 == 0 {
-            arena.release(range);
+            drop(range);
         } else {
             live.push(range);
         }
@@ -63,11 +63,9 @@ fn a_hundred_thousand_holes_cost_the_same_as_none() {
     // each upload fills one hole: no scan, no new block
     let started = Instant::now();
     let pair = marked(2, 2.0);
-    let refill: Vec<Range> = (0..10_000).map(|_| arena.upload(&pair)).collect();
+    let refill: Vec<Lease> = (0..10_000).map(|_| arena.upload(&pair)).collect();
     assert_eq!(arena.stats().free_ranges, tail - 10_000);
-    for range in &refill {
-        arena.release(*range);
-    }
+    drop(refill);
     let frame = arena.begin_frame();
     arena.collect(frame);
     let elapsed = started.elapsed();
@@ -86,10 +84,8 @@ fn a_big_collect_does_not_hold_the_lock_for_long() {
     let (arena, _) = arena(1 << 16);
     let _live = holes(&arena, 100_000);
     let pair = marked(2, 2.0);
-    let refill: Vec<Range> = (0..40_000).map(|_| arena.upload(&pair)).collect();
-    for range in &refill {
-        arena.release(*range);
-    }
+    let refill: Vec<Lease> = (0..40_000).map(|_| arena.upload(&pair)).collect();
+    drop(refill);
     let frame = arena.begin_frame();
     // another thread takes the lock all the time; its longest wait bounds
     // how long one batch of the collect holds it
@@ -121,7 +117,7 @@ fn random_sizes_never_overlap_and_merge_back_to_whole_blocks() {
     const CAPACITY: u32 = 1 << 14;
     let (arena, heap) = arena(CAPACITY);
     let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
-    let mut live: Vec<(Range, f32)> = Vec::new();
+    let mut live: Vec<(Lease, f32)> = Vec::new();
     for op in 0..20_000u32 {
         if live.len() < 400 && !rng.next().is_multiple_of(2) {
             let len = 1 + usize::try_from(rng.next() % 300).unwrap();
@@ -129,14 +125,14 @@ fn random_sizes_never_overlap_and_merge_back_to_whole_blocks() {
             live.push((arena.upload(&marked(len, mark)), mark));
         } else if !live.is_empty() {
             let i = usize::try_from(rng.next() % live.len() as u64).unwrap();
-            arena.release(live.swap_remove(i).0);
+            drop(live.swap_remove(i).0);
         }
         if op % 7 == 0 {
             let frame = arena.begin_frame();
             arena.collect(frame);
         }
     }
-    let mut sorted = live.clone();
+    let mut sorted: Vec<(Range, f32)> = live.iter().map(|(l, m)| (l.range(), *m)).collect();
     sorted.sort_by_key(|(r, _)| (r.block, r.start));
     for pair in sorted.windows(2) {
         let (a, b) = (pair[0].0, pair[1].0);
@@ -145,12 +141,11 @@ fn random_sizes_never_overlap_and_merge_back_to_whole_blocks() {
             "{a:?} overlaps {b:?}"
         );
     }
-    for (range, mark) in &live {
-        assert_eq!(heap.read(*range), marked(range.len as usize, *mark));
+    for (lease, mark) in &live {
+        let range = lease.range();
+        assert_eq!(heap.read(range), marked(range.len as usize, *mark));
     }
-    for (range, _) in &live {
-        arena.release(*range);
-    }
+    drop(live);
     let frame = arena.begin_frame();
     arena.collect(frame);
     let stats = arena.stats();

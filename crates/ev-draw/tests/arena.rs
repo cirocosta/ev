@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ev_draw::arena::{Arena, HeapBlocks, Range};
+use ev_draw::arena::{Arena, HeapBlocks, Lease, Range};
 use ev_draw::instance::Instance;
 
 fn arena(capacity: u32) -> (Arena, Arc<HeapBlocks>) {
@@ -24,12 +24,12 @@ fn a_collected_range_is_reused_and_split() {
     let a = arena.upload(&marked(30, 1.0));
     let _b = arena.upload(&marked(30, 2.0));
     let _c = arena.upload(&marked(30, 3.0));
-    arena.release(a);
+    drop(a);
     assert_eq!(arena.begin_frame(), 1);
     arena.collect(1);
     let d = arena.upload(&marked(20, 4.0));
     assert_eq!(
-        d,
+        d.range(),
         Range {
             block: 0,
             start: 0,
@@ -38,16 +38,17 @@ fn a_collected_range_is_reused_and_split() {
         "the hole fits"
     );
     let e = arena.upload(&marked(10, 5.0));
-    assert_eq!(e.start, 20, "the rest of the hole is next");
+    assert_eq!(e.range().start, 20, "the rest of the hole is next");
     let f = arena.upload(&marked(10, 6.0));
-    assert_eq!(f.start, 90, "then the tail of the block");
+    assert_eq!(f.range().start, 90, "then the tail of the block");
 }
 
 #[test]
 fn no_reuse_before_the_frame_that_may_read_it_completes() {
     let (arena, heap) = arena(100);
     let a = arena.upload(&marked(60, 1.0));
-    arena.release(a);
+    let a_range = a.range();
+    drop(a);
     assert_eq!(arena.begin_frame(), 1);
     // frame 1 is still in flight: collecting 0 frees nothing
     arena.collect(0);
@@ -55,27 +56,37 @@ fn no_reuse_before_the_frame_that_may_read_it_completes() {
     assert_eq!((stats.live, stats.pending, stats.free), (0, 60, 40));
     let b = arena.upload(&marked(60, 2.0));
     assert_eq!(
-        b.block, 1,
+        b.range().block,
+        1,
         "the pending range is not reused: a new block opens"
     );
-    assert_eq!(heap.read(a), marked(60, 1.0), "and its data is intact");
+    assert_eq!(
+        heap.read(a_range),
+        marked(60, 1.0),
+        "and its data is intact"
+    );
     arena.collect(1);
     assert_eq!(arena.stats().pending, 0);
     let c = arena.upload(&marked(60, 3.0));
-    assert_eq!(c, a, "after the frame completes it is reusable");
+    assert_eq!(
+        c.range(),
+        a_range,
+        "after the frame completes it is reusable"
+    );
 }
 
 #[test]
 fn a_release_waits_for_the_next_frame_even_before_any_frame() {
     let (arena, _) = arena(10);
     let a = arena.upload(&marked(10, 1.0));
-    arena.release(a);
+    let a_range = a.range();
+    drop(a);
     // the frame being assembled may already name the range
     arena.collect(0);
     assert_eq!(arena.stats().pending, 10);
     assert_eq!(arena.begin_frame(), 1);
     arena.collect(1);
-    assert_eq!(arena.upload(&marked(10, 2.0)), a);
+    assert_eq!(arena.upload(&marked(10, 2.0)).range(), a_range);
     assert_eq!(arena.stats().blocks, 1);
 }
 
@@ -84,7 +95,7 @@ fn a_release_after_a_frame_began_waits_for_the_following_one() {
     let (arena, _) = arena(10);
     let a = arena.upload(&marked(10, 1.0));
     assert_eq!(arena.begin_frame(), 1);
-    arena.release(a);
+    drop(a);
     // frame 1 began before the release, but frame 2 may still draw it
     arena.collect(1);
     assert_eq!(arena.stats().pending, 10);
@@ -96,18 +107,18 @@ fn a_release_after_a_frame_began_waits_for_the_following_one() {
 #[test]
 fn adjacent_free_ranges_coalesce() {
     let (arena, _) = arena(30);
-    let ranges: Vec<Range> = (0u8..3)
-        .map(|i| arena.upload(&marked(10, f32::from(i))))
+    let mut ranges: Vec<Option<Lease>> = (0u8..3)
+        .map(|i| Some(arena.upload(&marked(10, f32::from(i)))))
         .collect();
     // release out of order so merging happens on both sides
     for i in [0, 2, 1] {
-        arena.release(ranges[i]);
+        drop(ranges[i].take());
     }
     let frame = arena.begin_frame();
     arena.collect(frame);
     let whole = arena.upload(&marked(30, 9.0));
     assert_eq!(
-        whole,
+        whole.range(),
         Range {
             block: 0,
             start: 0,
@@ -121,8 +132,8 @@ fn adjacent_free_ranges_coalesce() {
 fn stats_add_up() {
     let (arena, _) = arena(50);
     let a = arena.upload(&marked(20, 1.0));
-    arena.upload(&marked(10, 2.0));
-    arena.release(a);
+    let _b = arena.upload(&marked(10, 2.0));
+    drop(a);
     let stats = arena.stats();
     assert_eq!(
         (stats.blocks, stats.live, stats.pending, stats.free),
@@ -151,19 +162,19 @@ fn eight_threads_upload_and_release_without_overlap() {
             let (arena, heap) = (arena.clone(), heap.clone());
             std::thread::spawn(move || {
                 let mut rng = XorShift(0x2545_F491_4F6C_DD1D ^ (t + 1));
-                let mut live: Vec<(Range, f32)> = Vec::new();
+                let mut live: Vec<(Lease, f32)> = Vec::new();
                 for op in 0..OPS {
                     let r = rng.next();
                     if live.len() < 24 && !r.is_multiple_of(3) {
                         let len = 1 + usize::try_from(rng.next() % 64).unwrap();
                         let mark = f32::from(u16::try_from(t * OPS + op).unwrap());
-                        let range = arena.upload(&marked(len, mark));
-                        live.push((range, mark));
+                        live.push((arena.upload(&marked(len, mark)), mark));
                     } else if !live.is_empty() {
                         let i = usize::try_from(rng.next() % live.len() as u64).unwrap();
-                        let (range, mark) = live.swap_remove(i);
+                        let (lease, mark) = live.swap_remove(i);
+                        let range = lease.range();
                         assert_eq!(heap.read(range), marked(range.len as usize, mark));
-                        arena.release(range);
+                        drop(lease);
                     }
                     if op % 50 == 0 {
                         let frame = arena.begin_frame();
@@ -174,24 +185,25 @@ fn eight_threads_upload_and_release_without_overlap() {
             })
         })
         .collect();
-    let mut live: Vec<(Range, f32)> = workers
+    let mut live: Vec<(Lease, f32)> = workers
         .into_iter()
         .flat_map(|w| w.join().unwrap())
         .collect();
 
     // live ranges are disjoint and still hold what their owner wrote
-    live.sort_by_key(|(r, _)| (r.block, r.start));
+    live.sort_by_key(|(l, _)| (l.range().block, l.range().start));
     for pair in live.windows(2) {
-        let (a, b) = (pair[0].0, pair[1].0);
+        let (a, b) = (pair[0].0.range(), pair[1].0.range());
         assert!(
             a.block != b.block || a.start + a.len <= b.start,
             "{a:?} overlaps {b:?}"
         );
     }
-    for (range, mark) in &live {
-        assert_eq!(heap.read(*range), marked(range.len as usize, *mark));
+    for (lease, mark) in &live {
+        let range = lease.range();
+        assert_eq!(heap.read(range), marked(range.len as usize, *mark));
     }
-    let sum: u64 = live.iter().map(|(r, _)| u64::from(r.len)).sum();
+    let sum: u64 = live.iter().map(|(l, _)| u64::from(l.range().len)).sum();
     let stats = arena.stats();
     assert_eq!(stats.live, sum);
     assert_eq!(
@@ -200,17 +212,15 @@ fn eight_threads_upload_and_release_without_overlap() {
     );
 
     // releasing everything and collecting merges each block back to one run
-    for (range, _) in &live {
-        arena.release(*range);
-    }
+    drop(live);
     let frame = arena.begin_frame();
     arena.collect(frame);
     let stats = arena.stats();
     assert_eq!((stats.live, stats.pending), (0, 0));
     assert_eq!(stats.free, u64::from(stats.blocks) * 512);
-    for _ in 0..stats.blocks {
-        arena.upload(&marked(512, 1.0));
-    }
+    let _held: Vec<Lease> = (0..stats.blocks)
+        .map(|_| arena.upload(&marked(512, 1.0)))
+        .collect();
     assert_eq!(
         arena.stats().blocks,
         stats.blocks,

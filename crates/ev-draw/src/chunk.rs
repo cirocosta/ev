@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 
-use crate::arena::{Arena, Range};
+use crate::arena::{Arena, Lease, Range};
 use crate::atlas::{Atlas, GlyphKey};
 use crate::geom::{Point, Rect, Scale, Size};
 use crate::instance::Instance;
@@ -44,22 +44,22 @@ pub struct PlacedText {
 
 /// An immutable run of instances in local coordinates.
 pub struct Chunk {
-    back: Range,
-    fore: Range,
+    // each lease releases its range when the chunk drops
+    back: Lease,
+    fore: Lease,
     size: Size,
     hits: Box<[Hit]>,
     texts: Box<[PlacedText]>,
     epoch: Option<u64>,
-    arena: Arena,
 }
 
 impl Chunk {
     pub fn back(&self) -> Range {
-        self.back
+        self.back.range()
     }
 
     pub fn fore(&self) -> Range {
-        self.fore
+        self.fore.range()
     }
 
     pub fn size(&self) -> Size {
@@ -93,14 +93,7 @@ impl Chunk {
 
     /// Instances in both sublayers.
     pub fn instance_count(&self) -> u32 {
-        self.back.len + self.fore.len
-    }
-}
-
-impl Drop for Chunk {
-    fn drop(&mut self) {
-        self.arena.release(self.back);
-        self.arena.release(self.fore);
+        self.back.range().len + self.fore.range().len
     }
 }
 
@@ -315,7 +308,6 @@ impl ChunkBuilder {
             hits,
             texts,
             epoch: self.epoch.take(),
-            arena: arena.clone(),
         }
     }
 }
