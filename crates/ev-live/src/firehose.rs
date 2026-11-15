@@ -262,6 +262,20 @@ impl Source for Firehose {
         Box::pin(async move { Ok(Arc::from(png::picture(&reference))) })
     }
 
+    fn models(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_client::Models, RequestError>> {
+        let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        Box::pin(async move {
+            Ok(ev_client::Models {
+                models: names(&["synthetic", "synthetic-large"]),
+                efforts: names(&["low", "medium", "high"]),
+                providers: Vec::new(),
+            })
+        })
+    }
+
     fn watch(
         &self,
         cancel: CancellationToken,

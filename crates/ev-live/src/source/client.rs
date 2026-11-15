@@ -36,7 +36,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ev_client::{Client, Endpoint, Transport};
+use ev_client::{Client, Endpoint, Models, Transport};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -190,6 +190,10 @@ impl Source for ClientSource {
         reference: Arc<str>,
     ) -> BoxFuture<'static, Result<Arc<[u8]>, RequestError>> {
         Box::pin(requests::blob(Arc::clone(&self.inner), session, reference))
+    }
+
+    fn models(&self, machine: Arc<str>) -> BoxFuture<'static, Result<Models, RequestError>> {
+        Box::pin(requests::models(Arc::clone(&self.inner), machine))
     }
 
     fn watch(

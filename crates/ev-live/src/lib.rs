@@ -35,6 +35,7 @@ pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Signal, Source};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
+pub use ev_client::{Models, Provider};
 pub use source::{ClientConfig, ClientSource};
 
 pub use terminal::{

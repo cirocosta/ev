@@ -196,6 +196,8 @@ pub(crate) struct Journal {
     /// event), oldest first; each starts a turn of its own, or goes when
     /// a client discards it.
     queued: std::collections::VecDeque<(String, String)>,
+    /// The provider, model and effort a client configured.
+    settings: (String, String, String),
     /// The text of the turn's prompt.
     prompt: String,
     /// The last call's approval was denied: its result says so.
@@ -233,6 +235,7 @@ impl Journal {
             resolution: None,
             next_input: None,
             queued: std::collections::VecDeque::new(),
+            settings: (String::new(), "synthetic".into(), String::new()),
             prompt: String::new(),
             denied: false,
             streamed: String::new(),
@@ -369,6 +372,29 @@ impl Journal {
                 self.emit_now(out);
             }
             Command::Submit { text, id, mode } => self.submit(id, text, mode, out),
+            Command::Configure {
+                provider,
+                model,
+                effort,
+            } => {
+                // an empty field keeps its value.
+                for (kept, new) in [
+                    (&mut self.settings.0, provider),
+                    (&mut self.settings.1, model),
+                    (&mut self.settings.2, effort),
+                ] {
+                    if !new.is_empty() {
+                        *kept = new;
+                    }
+                }
+                let (provider, model, effort) = &self.settings;
+                let mut event = template(json!({"seq": 1, "time": "2026-10-18T12:00:00+02:00",
+                    "type": "settings", "settings": {"provider": provider, "model": model,
+                        "effort": effort, "permissions": "ask"}}));
+                self.seq += 1;
+                self.stamp(&mut event);
+                out.push(Signal::Event(Box::new(event)));
+            }
             Command::Discard { input } => {
                 // the server succeeds for an input already gone.
                 if let Some(at) = self.queued.iter().position(|(id, _)| *id == input) {
