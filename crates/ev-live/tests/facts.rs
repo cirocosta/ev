@@ -56,6 +56,7 @@ fn a_session_event_gives_provider_permissions_pod_skills_and_sources() {
     assert_eq!(&*snap.model, "m");
     assert_eq!(&*snap.effort, "high");
     assert_eq!(facts.pod_workspace.as_deref(), Some("/pod/w"));
+    assert_eq!(&*facts.cwd, "/w", "the directory the log records");
     assert_eq!(facts.instruction_sources, 2);
     assert_eq!(&*facts.skills.root, "/w");
     assert_eq!(facts.skills.skills.len(), 1);
@@ -278,4 +279,16 @@ fn an_observation_gives_the_label_and_the_companions_usage() {
     assert_eq!(snap.display_title(), "Auto title");
     let described = snap.description().expect("description");
     assert_eq!((described.text, described.edited), ("About", false));
+}
+
+#[test]
+fn a_tool_is_named_as_people_read_it() {
+    use ev_live::row::tool_label;
+    assert_eq!(tool_label("shell"), "shell");
+    assert_eq!(tool_label("mcp_search"), "MCP search");
+    assert_eq!(tool_label("mcp_select_tool"), "MCP selection");
+    assert_eq!(
+        tool_label("mcp__github__create_issue"),
+        "create_issue on github"
+    );
 }

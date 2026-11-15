@@ -49,6 +49,9 @@ pub struct SessionFacts {
     /// The workspace inside the pod that runs the session's tools, for a
     /// session that has one.
     pub pod_workspace: Option<Arc<str>>,
+    /// The session's working directory as its log records it, empty
+    /// before the log says. A session in a pod runs in `pod_workspace`.
+    pub cwd: Arc<str>,
     /// A turn is open or a delegation still runs: Stop does something.
     pub can_stop: bool,
     /// A person set the title (so it can be reset to automatic), and the
@@ -95,6 +98,7 @@ impl SessionFacts {
             provider: str_of(&settings.provider, prev.map(|p| &p.provider)),
             permissions: str_of(&settings.permissions, prev.map(|p| &p.permissions)),
             created: session.created,
+            cwd: str_of(&session.cwd, prev.map(|p| &p.cwd)),
             pod_workspace: session.pod.as_ref().map(|pod| {
                 str_of(
                     pod.workspace(&session.cwd),
