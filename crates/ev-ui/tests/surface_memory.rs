@@ -69,6 +69,61 @@ fn chunks_beyond_the_retention_window_are_dropped_and_rebuilt() {
     assert_eq!(surface.row_top(100), Some(0.0));
 }
 
+/// A snapshot arrives every frame, as a stream gives them (the last row
+/// gets a new revision, and rows are appended): the retention sweep must
+/// still get through the whole list, because a layout visits only a few
+/// chunks and a snapshot must not send it back to the start.
+#[test]
+fn the_retention_sweep_keeps_its_place_when_a_snapshot_arrives_every_frame() {
+    let mut rig = Rig::new();
+    let pool = rig.inline_pool();
+    let mut surface = rig.surface(&pool);
+    let mut list = rows(30_000);
+    surface.set_rows(list.clone(), &everything(&list));
+    // prepare rows deep in the list, then walk to the end
+    for id in (1..=6000u64).step_by(100) {
+        jump(&mut rig, &mut surface, &pool, id);
+    }
+    let walked = surface.stats().chunks_retained;
+    let walked_live = rig.arena.stats().live;
+    assert!(walked > 800, "{walked} chunks retained in the walk");
+    surface.scroll_to(Anchor::Tail);
+    for n in 0..600u64 {
+        let len = list.len();
+        let (grown, mut changes) = grow(&list, len - 1, 1);
+        let next = if n % 5 == 0 {
+            let (next, more) = insert(&grown, len, vec![row(100_000 + n, 0)]);
+            changes.extend(more);
+            next
+        } else {
+            grown
+        };
+        list = next.clone();
+        surface.set_rows(next, &changes);
+        pool.run_pending(usize::MAX);
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    // the rows far from the tail are gone, as they are with no snapshots
+    let retained = surface.stats().chunks_retained;
+    assert!(retained < 400, "retained {retained} of {walked} chunks");
+    // no more snapshots: the sweep finishes its lap, the workers free what
+    // it retired, and the renderer lets go of what frames used
+    for _ in 0..100 {
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+        pool.run_pending(usize::MAX);
+    }
+    for _ in 0..3 {
+        rig.frame(&mut surface, VIEW, Duration::ZERO);
+    }
+    let arena = rig.arena.stats();
+    assert_eq!(arena.live * 32, surface.stats().bytes_retained);
+    assert!(
+        arena.live < walked_live / 2,
+        "{} of {walked_live} instances still live",
+        arena.live
+    );
+}
+
 #[test]
 fn arena_ranges_are_released_with_the_chunks() {
     let mut rig = Rig::new();

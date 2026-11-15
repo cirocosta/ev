@@ -146,6 +146,16 @@ impl Cursor {
     pub fn index(&self) -> usize {
         self.index
     }
+
+    /// The index chunk the row is in.
+    pub fn chunk(&self) -> usize {
+        self.chunk
+    }
+
+    /// The rows before that chunk.
+    pub fn chunk_start(&self) -> usize {
+        self.start
+    }
 }
 
 /// A read-only view of one row.

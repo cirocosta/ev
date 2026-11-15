@@ -162,10 +162,21 @@ pub(super) struct Sweep {
 }
 
 impl Sweep {
-    /// Starts over at the first chunk, as after a change of shape.
+    /// Starts over at the first chunk.
     pub fn restart(&mut self) {
         self.chunk = 0;
         self.start = 0;
+    }
+
+    /// The row where the next chunk to visit begins.
+    pub fn row(&self) -> usize {
+        self.start
+    }
+
+    /// Continues at `chunk`, which has `start` rows before it.
+    pub fn move_to(&mut self, chunk: usize, start: usize) {
+        self.chunk = chunk;
+        self.start = start;
     }
 }
 
