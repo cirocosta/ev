@@ -101,9 +101,15 @@ impl State {
         }
     }
 
-    /// Leaves the call index.
+    /// Leaves the call index. An answer that came while the list was not
+    /// shown is dropped, so that it does not ask for frames; the next ask
+    /// reads the rows again.
     pub(super) fn leave_calls(&mut self) {
         self.watch = None;
+        if self.ask.shelf.take().is_some() {
+            self.ask.sent = None;
+            self.ask.dirty = true;
+        }
     }
 
     /// Whether the call index is watched.
@@ -111,33 +117,45 @@ impl State {
         self.watch.is_some()
     }
 
-    /// Takes the answers of the data plane to the rows of the calls
+    /// Takes the answer of the data plane to the rows of the calls
     /// listed, reads each line from its row, and asks again when what was
     /// listed or the session moved since the last ask. One ask is out at
-    /// a time; an answer that is not the last ask's is dropped.
+    /// a time, so the answer is always the one for the list that was
+    /// asked: a list that changed meanwhile leaves the panel dirty, and
+    /// the next ask is for the new one.
     pub(super) fn poll_calls(&mut self, hub: &Hub, key: &SessionKey, waker: &Waker) {
-        let answers = self.ask.shelf.take();
-        for (ticket, answer) in answers {
-            let Some((_, asked)) = self.ask.sent.take_if(|(sent, _)| *sent == ticket) else {
-                continue;
-            };
-            if let Ok(rows) = answer {
-                self.read_hints(&asked, rows);
-            }
-        }
-        if self.ask.sent.is_some() || !self.ask.dirty || self.rows.wanted.is_empty() {
+        self.take_answer();
+        let Some(at) = self.next_ask() else {
             return;
+        };
+        let (mailbox, waker) = (Arc::clone(&self.ask.shelf), waker.clone());
+        hub.call_rows(key, at, move |answer| mailbox.put(answer.ok(), &waker));
+    }
+
+    /// Reads the lines of the answer that came back, for the list it was
+    /// asked for, and frees the ask.
+    fn take_answer(&mut self) {
+        let Some(answer) = self.ask.shelf.take() else {
+            return;
+        };
+        if let Some(asked) = self.ask.sent.take()
+            && let Some(rows) = answer
+        {
+            self.read_hints(&asked, rows);
+        }
+    }
+
+    /// The calls to ask the rows of, when one is due and none is out; the
+    /// ask is then out.
+    fn next_ask(&mut self) -> Option<Vec<ev_live::summary::CallAt>> {
+        if self.ask.sent.is_some() || !self.ask.dirty || self.rows.wanted.is_empty() {
+            return None;
         }
         self.ask.dirty = false;
-        self.ask.ticket += 1;
-        let (number, mailbox) = (self.ask.ticket, Arc::clone(&self.ask.shelf));
         let wanted = self.rows.wanted.clone();
         let at = wanted.iter().map(|w| w.at).collect();
-        self.ask.sent = Some((number, wanted));
-        let waker = waker.clone();
-        hub.call_rows(key, at, move |answer| {
-            mailbox.put(number, answer.map_err(|e| e.to_string()), &waker);
-        });
+        self.ask.sent = Some(wanted);
+        Some(at)
     }
 
     /// Formats the line of each row once: a row whose revision the cache
@@ -259,35 +277,38 @@ struct Ask {
     dirty: bool,
     /// The last session snapshot `dirty` was judged on.
     seq: u64,
-    ticket: u64,
-    sent: Option<(u64, Vec<Wanted>)>,
+    /// The calls of the ask that is out: the panel asks again only when
+    /// it has come back.
+    sent: Option<Vec<Wanted>>,
     shelf: Arc<Shelf>,
 }
 
-type Answer = Result<Vec<Option<ev_live::Row>>, String>;
+/// The rows of the calls asked, or `None` when the data plane refused.
+type Answer = Option<Vec<Option<ev_live::Row>>>;
 
-/// The answers of the data plane, which come from a runtime thread.
+/// Where the answer of the one ask that is out is left, from a runtime
+/// thread.
 #[derive(Default)]
 struct Shelf {
     ready: AtomicBool,
-    answers: Mutex<Vec<(u64, Answer)>>,
+    answer: Mutex<Option<Answer>>,
 }
 
 impl Shelf {
-    fn put(&self, ticket: u64, answer: Answer, waker: &Waker) {
-        self.answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((ticket, answer));
+    fn put(&self, answer: Answer, waker: &Waker) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
         self.ready.store(true, Ordering::Release);
         waker.wake();
     }
 
-    fn take(&self) -> Vec<(u64, Answer)> {
+    fn take(&self) -> Option<Answer> {
         if !self.ready.swap(false, Ordering::Acquire) {
-            return Vec::new();
+            return None;
         }
-        std::mem::take(&mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner))
+        self.answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 }
 
@@ -1486,6 +1507,112 @@ fn skills(ui: &mut Ui, look: &Look, rows: &Rows, out: &mut Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use ev_live::summary::CallAt;
+
+    fn wanted(row: u64) -> Wanted {
+        Wanted {
+            at: CallAt {
+                entry: 0,
+                item: 0,
+                row: ev_live::RowId(row),
+            },
+            tool: "read_file".into(),
+            own: None,
+            scope: None,
+        }
+    }
+
+    fn rows_of(state: &State) -> Vec<u64> {
+        state.rows.wanted.iter().map(|w| w.at.row.0).collect()
+    }
+
+    /// A waker that counts how many times it signals.
+    fn counting() -> (Waker, Arc<std::sync::atomic::AtomicUsize>) {
+        let signals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&signals);
+        let waker = Waker::new(
+            Arc::default(),
+            Arc::new(move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        (waker, signals)
+    }
+
+    #[test]
+    fn a_list_that_changes_while_an_ask_is_out_is_asked_again_once_it_returns() {
+        let (waker, _) = counting();
+        let mut state = State::default();
+        state.rows.wanted = vec![wanted(1)];
+        state.ask.dirty = true;
+        let first = state.next_ask().expect("the first ask");
+        assert_eq!(first.len(), 1);
+        // the list grows and the session moves while the ask is out: one
+        // ask at a time, so nothing is sent yet
+        state.rows.wanted = vec![wanted(1), wanted(2)];
+        state.ask.dirty = true;
+        assert!(state.next_ask().is_none(), "the ask is still out");
+        // the answer is the first list's: it frees the ask and nothing
+        // else, and the panel is still dirty for the list it shows now
+        state.ask.shelf.put(Some(vec![None]), &waker);
+        assert!(state.answers_waiting());
+        state.take_answer();
+        assert!(!state.answers_waiting() && state.ask.sent.is_none());
+        assert!(state.ask.dirty);
+        let second = state.next_ask().expect("the new list is asked");
+        assert_eq!(second.len(), 2, "for the list as it is now");
+        assert_eq!(rows_of(&state), [1, 2]);
+    }
+
+    #[test]
+    fn a_refused_answer_frees_the_ask_and_reads_no_line() {
+        let (waker, _) = counting();
+        let mut state = State::default();
+        state.rows.wanted = vec![wanted(1)];
+        state.ask.dirty = true;
+        assert!(state.next_ask().is_some());
+        let moves = state.moves();
+        state.ask.shelf.put(None, &waker);
+        state.take_answer();
+        assert!(state.ask.sent.is_none() && state.hints.is_empty());
+        assert_eq!(state.moves(), moves);
+    }
+
+    #[test]
+    fn an_answer_after_the_list_was_left_is_dropped_and_asks_no_frame() {
+        let (waker, signals) = counting();
+        let mut state = State::default();
+        state.rows.wanted = vec![wanted(1)];
+        state.ask.dirty = true;
+        assert!(state.next_ask().is_some());
+        // the panel hides or the tab is not shown: the ask is still out
+        state.leave_calls();
+        assert!(state.ask.sent.is_some(), "nothing came back yet");
+        state.ask.shelf.put(Some(vec![None]), &waker);
+        assert_eq!(signals.load(Ordering::SeqCst), 1, "the one wake of the put");
+        assert!(state.answers_waiting());
+        // the next frame leaves the list again: the answer is dropped, so
+        // that no later frame is asked for, and it is asked again when the
+        // list shows
+        state.leave_calls();
+        assert!(!state.answers_waiting() && state.ask.sent.is_none());
+        assert!(state.hints.is_empty());
+        assert!(state.next_ask().is_some());
+    }
+
+    #[test]
+    fn an_answer_for_a_state_that_is_gone_is_dropped_without_a_panic() {
+        let (waker, _) = counting();
+        let mut state = State::default();
+        state.rows.wanted = vec![wanted(1)];
+        state.ask.dirty = true;
+        assert!(state.next_ask().is_some());
+        let shelf = Arc::clone(&state.ask.shelf);
+        drop(state);
+        shelf.put(Some(vec![None]), &waker);
+        assert!(shelf.take().is_some());
+    }
 
     #[test]
     fn durations_take_the_fewest_characters() {
