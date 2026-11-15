@@ -28,8 +28,8 @@ mod window_test {
     use ev_gauge::alloc::{Counting, thread_counts};
     use ev_host::mac::{metal_layer, run};
     use ev_host::{
-        Command, Event, FrameKind, FrameTime, Handler, Host, Rect, TextInput, Waker, WindowId,
-        WindowOptions,
+        Appearance, Command, Event, FrameKind, FrameTime, Handler, Host, Rect, TextInput, Waker,
+        WindowId, WindowOptions,
     };
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSScreen};
@@ -528,6 +528,22 @@ mod window_test {
                         return;
                     }
                     check(up, || "activate left the window hidden or not key".into());
+                    if let Some(w) = self.window_of(host) {
+                        w.set_traffic_lights((20.0, 24.0));
+                        w.set_appearance(Appearance::Dark);
+                    }
+                    Self::probe(host, probes::traffic_lights_stay);
+                }
+                25 => {
+                    Self::probe(host, |env| probes::appearance_is_forced(env, true));
+                }
+                26 => {
+                    if let Some(w) = self.window_of(host) {
+                        w.set_appearance(Appearance::Light);
+                    }
+                    Self::probe(host, |env| probes::appearance_is_forced(env, false));
+                }
+                27 => {
                     Self::probe(host, probes::terminate_later);
                 }
                 _ => {

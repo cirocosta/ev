@@ -407,6 +407,7 @@ impl EvView {
     /// tells the handler and delivers a `FrameKind::Resize` frame. Called
     /// on every resize and scale change, also during a live resize.
     pub(super) fn sync_layer(&self) {
+        self.keep_traffic_lights();
         let shared = self.ivars();
         // before the view joins a window its scale is a guess; the sync
         // that follows the attach reports the real one.
@@ -444,6 +445,14 @@ impl EvView {
             if !shared.programmatic.get() {
                 shared.post_resize_frame();
             }
+        }
+    }
+
+    /// The system lays the title bar's buttons out again when the window
+    /// changes size: put them back where the program placed them.
+    fn keep_traffic_lights(&self) {
+        if let (Some(at), Some(window)) = (self.ivars().traffic_lights.get(), self.window()) {
+            super::window::place_traffic_lights(&window, at);
         }
     }
 

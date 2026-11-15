@@ -60,6 +60,9 @@ pub struct ScriptWindow {
     display_sync: bool,
     frame_lead: Option<Duration>,
     drags: u32,
+    double_clicks: u32,
+    traffic_lights: Option<(f32, f32)>,
+    window_appearance: Option<Appearance>,
     frames: u64,
     /// Events the window caused through the `Window` trait, which has no
     /// access to the host's queue; the script collects them after each
@@ -121,6 +124,21 @@ impl ScriptWindow {
     /// How many times the handler called `start_drag`.
     pub fn drags_started(&self) -> u32 {
         self.drags
+    }
+
+    /// How many times the handler called `titlebar_double_click`.
+    pub fn double_clicks(&self) -> u32 {
+        self.double_clicks
+    }
+
+    /// Where the handler put the traffic lights, if it did.
+    pub fn traffic_lights(&self) -> Option<(f32, f32)> {
+        self.traffic_lights
+    }
+
+    /// The appearance the handler forced on the window, if it did.
+    pub fn window_appearance(&self) -> Option<Appearance> {
+        self.window_appearance
     }
 }
 
@@ -205,6 +223,18 @@ impl Window for ScriptWindow {
 
     fn start_drag(&mut self) {
         self.drags += 1;
+    }
+
+    fn titlebar_double_click(&mut self) {
+        self.double_clicks += 1;
+    }
+
+    fn set_traffic_lights(&mut self, position: (f32, f32)) {
+        self.traffic_lights = Some(position);
+    }
+
+    fn set_appearance(&mut self, appearance: Appearance) {
+        self.window_appearance = Some(appearance);
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
@@ -324,6 +354,9 @@ impl Host for ScriptHost {
             display_sync: true,
             frame_lead: options.frame_lead,
             drags: 0,
+            double_clicks: 0,
+            traffic_lights: None,
+            window_appearance: None,
             frames: 0,
             outbox: Vec::new(),
         };

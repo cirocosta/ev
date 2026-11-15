@@ -411,9 +411,17 @@ fn window_state_is_observable() {
         w.set_cursor(Cursor::IBeam);
         w.set_text_input(Some(input.clone()));
         w.start_drag();
+        w.titlebar_double_click();
+        w.set_traffic_lights((16.0, 16.0));
+        w.set_appearance(Appearance::Dark);
         w.toggle_fullscreen();
     }
     let w = script.window(id).expect("open");
+    assert_eq!(
+        (w.double_clicks(), w.traffic_lights()),
+        (1, Some((16.0, 16.0)))
+    );
+    assert_eq!(w.window_appearance(), Some(Appearance::Dark));
     assert_eq!((w.title(), w.cursor()), ("renamed", Cursor::IBeam));
     assert_eq!(w.text_input(), Some(&input));
     assert!(w.is_fullscreen());
