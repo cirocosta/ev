@@ -144,6 +144,11 @@ pub enum Mail {
     /// What a read of a session's plan draft found: the session, the
     /// generation that asked, and the draft.
     Plan(SessionKey, u64, ev_live::PlanDraft),
+    /// The data plane's answer to a request of the Archives page: the
+    /// ticket of the deletion that asked, and the answer.
+    Archives(u64, crate::archives_ops::Answer),
+    /// How an archive of a session ended.
+    Archived(SessionKey, ev_live::ArchiveReport),
 }
 
 /// Mail for the UI thread, from any thread.

@@ -4,6 +4,7 @@
 //! none of them keeps state of its own beyond cached text.
 
 pub mod answer;
+pub mod archives;
 pub mod attach;
 pub mod chips;
 pub mod composer;

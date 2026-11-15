@@ -1,0 +1,639 @@
+//! What the window does for the Archives page and for archiving: opening
+//! and closing the page, taking the data plane's snapshot, acting on what
+//! the reader did, and following the answers of the data plane.
+//!
+//! The answers (`Mail::Archives`, `Mail::Archived`) come back from a
+//! runtime thread. A deletion's answers carry the ticket of the
+//! deletion that asked; one that is not the current is dropped, and a
+//! page that closed meanwhile drops them all. Archiving starts at once,
+//! with no confirmation and no undo, as the old viewer does; an answer
+//! that says the server may have acted (`Uncertain`) is told as such.
+
+use ev_draw::color::Paint;
+use ev_draw::frame::Slot as DrawSlot;
+use ev_draw::geom::{Point, Rect};
+use ev_draw::instance::Instance;
+use ev_live::{
+    ArchiveError, ArchiveMode, ArchiveReport, DeletePlan, DeleteReport, PlanRefusal, Selection,
+    SessionKey,
+};
+use ev_ui::{PaintCx, Ui};
+use std::fmt::Write as _;
+
+use crate::app::Desk;
+use crate::archives::{BOX, BOX_LEFT, Banner, Deletion, Library, Stage};
+use crate::chrome::archives::{self, Out};
+use crate::sidebar::row_id;
+use crate::theme::slots;
+use crate::wiring::Mail;
+
+/// What the data plane answered a request of the page.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Planned(Result<DeletePlan, PlanRefusal>),
+    Deleted(DeleteReport),
+}
+
+/// What the old viewer says when another client controls the session.
+pub const CONTROL: &str =
+    "Another client has control. Click the archive button again to take control and archive.";
+
+impl Desk {
+    /// Shows the Archives page (More > Archives, the sidebar's Archive
+    /// row). A page that is open keeps its words and takes the focus.
+    pub fn open_archives(&mut self) {
+        self.settings_open = false;
+        self.start = None;
+        if let Some(page) = &mut self.archives {
+            page.focus = true;
+        } else {
+            self.archives = Some(Box::new(Library::new(&self.cx, &self.styles)));
+            let hub = self.wiring.hub();
+            hub.archives().watch(true);
+            hub.set_archives(true, "");
+        }
+        self.leave_page();
+    }
+
+    /// Puts the page away: the data plane stops building it and drops
+    /// what it held, and the conversation shows again.
+    pub fn close_archives(&mut self) {
+        if self.archives.take().is_some() {
+            let hub = self.wiring.hub();
+            hub.set_archives(false, "");
+            hub.archives().watch(false);
+            self.leave_page();
+        }
+    }
+
+    /// Whether the Archives page shows.
+    pub fn archives_open(&self) -> bool {
+        self.archives.is_some()
+    }
+
+    /// The records the page lists, whatever the search keeps: the total
+    /// of the snapshot it shows.
+    pub fn archive_records(&self) -> Option<usize> {
+        self.archives.as_ref().map(|a| a.snap.rows.len())
+    }
+
+    /// The title and the second line of the row at `index`, as the list
+    /// paints them.
+    pub fn archive_row(&mut self, index: usize) -> Option<(String, String)> {
+        let row = self.archives.as_mut()?.row(index)?;
+        let mut line = String::new();
+        crate::archives::meta(&row, &mut line);
+        Some((crate::archives::title_of(&row.record).to_owned(), line))
+    }
+
+    /// Where the row at `index` is drawn, as the window's points `(x, y,
+    /// w, h)`, when it is in view.
+    pub fn archive_rect(&mut self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let page = self.archives.as_mut()?;
+        let id = ev_ui::surface::Row::id(&page.row(index)?);
+        let rect = page.view.surface().row_rect(id)?;
+        Some((rect.x, rect.y, rect.w, rect.h))
+    }
+
+    /// Whether the page's rows in view are prepared and no frame waits.
+    pub fn archive_ready(&mut self) -> bool {
+        self.archives.as_mut().is_some_and(|a| {
+            a.view.layout().is_some_and(|l| {
+                !l.rows_in_view.is_empty() && !l.needs_frame && l.placeholders == 0
+            })
+        })
+    }
+
+    /// Scrolls the page's list by `dy` points, as a wheel step does.
+    pub fn archive_scroll(&mut self, dy: f32) {
+        if let Some(page) = &mut self.archives {
+            page.view.surface_mut().scroll_by(dy);
+        }
+    }
+
+    /// For the showcase: checks the first `n` records, and asks to
+    /// delete them when `delete`.
+    pub fn archive_pose(&mut self, n: usize, delete: bool) {
+        if let Some(page) = &mut self.archives {
+            for at in 0..n {
+                if let Some(key) = page.record(at).map(|r| r.summary.key.clone()) {
+                    page.checked.check(&key);
+                }
+            }
+            let selection = page.checked.selection();
+            if delete {
+                self.begin_delete(selection);
+            }
+        }
+    }
+
+    /// The record the page shows in detail.
+    pub fn archive_selected(&self) -> Option<&SessionKey> {
+        self.archives.as_ref()?.selected.as_ref()
+    }
+
+    /// How many records are checked.
+    pub fn archive_checked(&self) -> usize {
+        self.archives
+            .as_ref()
+            .map_or(0, |a| a.checked.count(a.snap.rows.len()))
+    }
+
+    /// The snapshot generations the page has taken, to wait on.
+    pub fn archive_built(&self) -> u64 {
+        self.archives.as_ref().map_or(0, |a| a.snap.built)
+    }
+
+    /// Whether the page took a deletion's answers: its dialog shows or
+    /// it ended.
+    pub fn archive_dialog(&self) -> Option<&'static str> {
+        let deletion = self.archives.as_ref()?.deletion.as_ref()?;
+        Some(match deletion.stage {
+            Stage::Planning => "planning",
+            Stage::Asking { .. } => "asking",
+            Stage::Running(_) => "running",
+        })
+    }
+
+    /// What the banner of the page says, when it has one.
+    pub fn archive_banner(&self) -> Option<(&str, &str)> {
+        let banner = self.archives.as_ref()?.banner.as_ref()?;
+        Some((&banner.title, &banner.detail))
+    }
+
+    /// Paints the page's list and what lies over its rows: the selected
+    /// record's card, the row under the pointer, and the checked
+    /// boxes. They are transient instances over the rows' chunks, so a
+    /// check prepares nothing again.
+    pub(crate) fn paint_archives(&mut self, cx: &mut PaintCx) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        page.view.paint(cx);
+        let Some(list) = page.view.rect(cx) else {
+            return;
+        };
+        let range = page
+            .view
+            .layout()
+            .map(|l| l.rows_in_view.clone())
+            .unwrap_or_default();
+        let selected = page.selected.as_ref().map(row_id);
+        let hovered = page
+            .view
+            .hover()
+            .filter(|h| h.present)
+            .map(|h| h.id)
+            .filter(|id| Some(*id) != selected);
+        let slot = |cx: &mut PaintCx, clip: Rect| {
+            cx.frame().slot(DrawSlot::new(Point::default(), clip, 1.0))
+        };
+        for (id, paint) in [
+            (selected, Paint::indexed(slots::SELECTED)),
+            (hovered, Paint::indexed(ev_ui::slot::HOVER)),
+        ] {
+            let Some(row) = id.and_then(|id| page.view.surface().row_rect(id)) else {
+                continue;
+            };
+            let clip = row.intersect(list);
+            if clip.w <= 0.0 || clip.h <= 0.0 {
+                continue;
+            }
+            let at = slot(cx, clip);
+            let card = Rect::new(row.x + 6.0, row.y + 2.0, row.w - 12.0, row.h - 4.0);
+            cx.frame().mid(Instance::quad(card, paint).radius(6.0), at);
+        }
+        for index in range {
+            let Some(record) = page.record(index) else {
+                continue;
+            };
+            if !page.checked.contains(&record.summary.key) {
+                continue;
+            }
+            let Some(row) = page.view.surface().row_rect(row_id(&record.summary.key)) else {
+                continue;
+            };
+            let clip = row.intersect(list);
+            if clip.w <= 0.0 || clip.h <= 0.0 {
+                continue;
+            }
+            let at = slot(cx, clip);
+            let top = row.y + (row.h - BOX) / 2.0;
+            let outer = Rect::new(row.x + BOX_LEFT, top, BOX, BOX);
+            cx.frame().mid(
+                Instance::quad(outer, Paint::indexed(ev_ui::slot::TEXT)).radius(3.0),
+                at,
+            );
+            let inner = Rect::new(outer.x + 4.0, outer.y + 4.0, BOX - 8.0, BOX - 8.0);
+            cx.frame().mid(
+                Instance::quad(inner, Paint::indexed(ev_ui::slot::BACKGROUND)).radius(1.5),
+                at,
+            );
+        }
+    }
+
+    /// Takes the data plane's newest snapshot, when the page is open.
+    pub(crate) fn sync_archives(&mut self) {
+        if self.archives.is_none() {
+            return;
+        }
+        // another page took the window: this one is closed
+        if self.settings_open || self.start.is_some() {
+            self.close_archives();
+            return;
+        }
+        let slot = self.wiring.hub().archives();
+        let generation = slot.generation();
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        if page.stale(generation) {
+            let next = slot.load();
+            page.apply(next, generation, self.wiring.hub());
+        }
+        // the search the data plane was asked for follows the field
+        if page.search.text() != page.asked {
+            page.search.text().clone_into(&mut page.asked);
+            page.checked.clear();
+            self.wiring.hub().set_archives(true, &page.asked);
+        }
+    }
+
+    /// Whether the data plane published something the page shows.
+    pub(crate) fn archives_want_frame(&self) -> bool {
+        let Some(page) = &self.archives else {
+            return false;
+        };
+        page.stale(self.wiring.hub().archives().generation())
+    }
+
+    /// Declares the page in the main column.
+    pub(crate) fn declare_archives(&mut self, ui: &mut Ui) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        let out = archives::declare(ui, &self.styles, page);
+        self.archives_acts(&out, ui);
+    }
+
+    /// What the reader did in the page.
+    fn archives_acts(&mut self, out: &Out, ui: &mut Ui) {
+        use ev_host::Modifiers;
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        if let Some((index, on_box, mods)) = out.click {
+            self.again = true;
+            let key = page.record(index).map(|r| r.summary.key.clone());
+            let shift = mods.contains(Modifiers::SHIFT);
+            let command = mods.contains(Modifiers::META);
+            if let Some(key) = key {
+                if shift {
+                    page.check_range(index);
+                } else if on_box || command {
+                    page.checked.toggle(&key);
+                    page.anchor = Some(index);
+                } else {
+                    page.select(index, ui);
+                    page.anchor = Some(index);
+                }
+            }
+        }
+        if out.changed {
+            // the next frame's sync sends the search to the data plane
+            self.again = true;
+        }
+        if out.step != 0 {
+            page.step(out.step, ui);
+            self.again = true;
+        }
+        if out.select_all || out.select_all_key {
+            page.checked.all();
+            self.again = true;
+        }
+        if out.clear {
+            page.checked.clear();
+            self.again = true;
+        }
+        if out.details {
+            page.details_open = !page.details_open;
+            self.again = true;
+        }
+        if out.dismiss {
+            page.banner = None;
+            self.again = true;
+        }
+        let selected = page.selected.clone();
+        let record = page.selected_record().cloned();
+        if out.delete {
+            let selection = page.checked.selection();
+            self.begin_delete(selection);
+        }
+        if out.confirm {
+            self.confirm_delete();
+        }
+        if out.cancel {
+            self.cancel_delete();
+        }
+        if (out.open || out.full_record)
+            && let Some(key) = selected.clone()
+        {
+            self.open_record(&key);
+        }
+        if out.timeline {
+            self.notify("The timeline is not built yet".to_owned());
+        }
+        if out.context
+            && let Some(record) = record.as_ref()
+        {
+            let text = crate::archives::context(record);
+            self.open_home();
+            if let Some(start) = &mut self.start {
+                start.message.set_text(&text);
+            }
+        }
+        if out.review
+            && let Some(record) = record
+        {
+            if record.reviewed() {
+                // "Finish archive cleanup": the archive again, with the
+                // summary it has
+                self.archive(&record.summary.key);
+            } else {
+                self.notify("Reviewing an archive is not built yet".to_owned());
+            }
+        }
+        if out.back {
+            self.close_archives();
+        }
+    }
+
+    /// Esc: the dialog first, then the checks, then the page.
+    pub(crate) fn archives_escape(&mut self) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        self.again = true;
+        if let Some(deletion) = &page.deletion {
+            // a deletion that runs is not undone by a key
+            if !matches!(deletion.stage, Stage::Running(_)) {
+                page.deletion = None;
+            }
+        } else if page.checked.count(page.snap.rows.len()) > 0 {
+            page.checked.clear();
+        } else {
+            self.close_archives();
+        }
+    }
+
+    /// Opens an archived session's full record: its conversation in a
+    /// tab, which a closed session keeps read-only.
+    fn open_record(&mut self, key: &SessionKey) {
+        self.open_session(key);
+    }
+
+    // -- deleting ---------------------------------------------------------
+
+    fn begin_delete(&mut self, selection: Selection) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        if page.deletion.is_some() {
+            return;
+        }
+        page.banner = None;
+        let ticket = page.ticket();
+        page.deletion = Some(Deletion {
+            ticket,
+            stage: Stage::Planning,
+        });
+        let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring
+            .hub()
+            .plan_delete(std::sync::Arc::clone(&page.snap), selection, move |plan| {
+                inbox.push(Mail::Archives(ticket, Answer::Planned(plan)), &waker);
+            });
+        self.again = true;
+    }
+
+    fn confirm_delete(&mut self) {
+        let Some(page) = self.archives.as_mut() else {
+            return;
+        };
+        let Some(deletion) = &mut page.deletion else {
+            return;
+        };
+        let Stage::Asking { plan, .. } = &deletion.stage else {
+            return;
+        };
+        let plan = std::sync::Arc::clone(plan);
+        let ticket = deletion.ticket;
+        deletion.stage = Stage::Running(std::sync::Arc::clone(&plan));
+        let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
+        self.wiring.hub().delete_sessions(plan, move |report| {
+            inbox.push(Mail::Archives(ticket, Answer::Deleted(report)), &waker);
+        });
+        self.again = true;
+    }
+
+    fn cancel_delete(&mut self) {
+        if let Some(page) = &mut self.archives
+            && page
+                .deletion
+                .as_ref()
+                .is_some_and(|d| !matches!(d.stage, Stage::Running(_)))
+        {
+            page.deletion = None;
+            self.again = true;
+        }
+    }
+
+    /// Whether a file tab or an unsent message of one of `plan`'s
+    /// sessions holds text that deleting would discard.
+    fn drafts_in(&self, plan: &DeletePlan) -> bool {
+        let planned = |key: &SessionKey| plan.targets.contains(key);
+        self.file_tabs()
+            .iter()
+            .any(|tab| tab.dirty() && planned(&tab.session))
+            || self
+                .tabs
+                .iter()
+                .any(|tab| planned(&tab.key) && !tab.data.composer.field.text().is_empty())
+    }
+
+    /// An answer of the data plane to the page's request.
+    pub(crate) fn archives_answer(&mut self, ticket: u64, answer: Answer) {
+        let current = self
+            .archives
+            .as_ref()
+            .and_then(|a| a.deletion.as_ref())
+            .map(|d| d.ticket);
+        if current != Some(ticket) {
+            return;
+        }
+        self.again = true;
+        match answer {
+            Answer::Planned(Ok(plan)) => {
+                let drafts = self.drafts_in(&plan);
+                if let Some(page) = &mut self.archives
+                    && let Some(deletion) = &mut page.deletion
+                {
+                    if plan.targets.is_empty() {
+                        // every tree was refused: say why, delete nothing
+                        deletion_ends(
+                            page,
+                            "Could not delete sessions",
+                            plan.skipped.join("\n"),
+                            true,
+                        );
+                    } else {
+                        deletion.stage = Stage::Asking {
+                            plan: std::sync::Arc::new(plan),
+                            drafts,
+                        };
+                    }
+                }
+            }
+            Answer::Planned(Err(why)) => {
+                if let Some(page) = &mut self.archives {
+                    deletion_ends(page, "Could not delete sessions", why.to_string(), true);
+                }
+            }
+            Answer::Deleted(report) => self.deleted(&report),
+        }
+    }
+
+    /// What the page and the window do once the deletions ended.
+    fn deleted(&mut self, report: &DeleteReport) {
+        let plan = match self
+            .archives
+            .as_ref()
+            .and_then(|a| a.deletion.as_ref())
+            .map(|d| &d.stage)
+        {
+            Some(Stage::Running(plan)) => std::sync::Arc::clone(plan),
+            _ => return,
+        };
+        // the sessions that are gone leave the window: their tabs close
+        // (with any unsaved text, as the dialog said)
+        let page = self.archives.take();
+        for key in &report.removed {
+            let serials: Vec<u64> = self
+                .file_tabs()
+                .iter()
+                .filter(|t| t.session == *key)
+                .map(|t| t.serial)
+                .collect();
+            for serial in serials {
+                self.close_file(serial);
+            }
+            let at = self.tabs.iter().position(|t| t.key == *key);
+            if let Some(at) = at {
+                self.close_tab(at);
+            }
+        }
+        self.archives = page;
+        let kept = plan.targets.len() - report.removed.len();
+        let mut detail = format!("Deleted {}", plural(report.removed.len()));
+        if kept > 0 {
+            let _ = write!(detail, "; kept {}", plural(kept));
+        }
+        if !plan.skipped.is_empty() {
+            let _ = write!(
+                detail,
+                "; skipped {}.\n{}",
+                crate::archives::trees(plan.skipped.len()),
+                plan.skipped.join("\n")
+            );
+        }
+        if let Some(why) = &report.refused {
+            detail = why.to_string();
+        } else if let Some((key, error)) = report.failed.first() {
+            let _ = write!(detail, ". {} / {}: {error}", key.machine, key.id);
+        }
+        let failed = report.refused.is_some()
+            || !report.failed.is_empty()
+            || !plan.skipped.is_empty()
+            || kept > 0;
+        if let Some(page) = &mut self.archives {
+            page.checked.clear();
+            deletion_ends(page, "Session deletion", detail, failed);
+        }
+    }
+
+    // -- archiving --------------------------------------------------------
+
+    /// Archives `key` and the subagents under it that are not archived
+    /// yet. It starts at once, with no confirmation and no undo. A first
+    /// attempt that another client's control refused arms the session:
+    /// archiving it again takes control.
+    pub fn archive(&mut self, key: &SessionKey) {
+        let claim = self.archive_armed.as_ref() == Some(key);
+        self.archive_armed = None;
+        let mode = ArchiveMode {
+            claim,
+            discard: None,
+        };
+        let (inbox, waker) = (std::sync::Arc::clone(&self.inbox), self.cx.waker.clone());
+        let asked = key.clone();
+        self.wiring.hub().archive_session(key, mode, move |report| {
+            inbox.push(Mail::Archived(asked, report), &waker);
+        });
+        self.notify(format!("Archiving {}...", key.id));
+    }
+
+    /// How an archive ended: the sessions it closed leave their tabs, and
+    /// a step that stopped says why in the old viewer's words.
+    pub(crate) fn archived(&mut self, key: &SessionKey, report: &ArchiveReport) {
+        self.again = true;
+        let page = self.archives.take();
+        for done in &report.archived {
+            let at = self.tabs.iter().position(|t| t.key == *done);
+            if let Some(at) = at {
+                self.close_tab(at);
+            }
+        }
+        self.archives = page;
+        let Some((stopped, error)) = &report.stopped else {
+            self.notify(format!("Archived {}", crate::archives::short(&key.id)));
+            return;
+        };
+        match error {
+            ArchiveError::NotController => {
+                self.archive_armed = Some(key.clone());
+                self.notify(CONTROL.to_owned());
+            }
+            ArchiveError::WorkspaceDirty(_) => {
+                // the session is closed and its workspace is kept: the
+                // library shows the record with its cleanup pending
+                self.notify(error.to_string());
+                self.open_archives();
+            }
+            ArchiveError::Uncertain(_) | ArchiveError::Refused { .. } | ArchiveError::Failed(_) => {
+                self.notify(format!(
+                    "Could not archive {}: {error}",
+                    crate::archives::short(&stopped.id)
+                ));
+            }
+        }
+    }
+}
+
+/// Ends a deletion that did not run or ran: the dialog goes and the page
+/// says how it went.
+fn deletion_ends(page: &mut Library, title: &str, detail: String, failed: bool) {
+    page.deletion = None;
+    page.banner = Some(Banner {
+        title: title.to_owned(),
+        detail,
+        failed,
+    });
+}
+
+fn plural(n: usize) -> String {
+    if n == 1 {
+        "1 session".to_owned()
+    } else {
+        format!("{n} sessions")
+    }
+}

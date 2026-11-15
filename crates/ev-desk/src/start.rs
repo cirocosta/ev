@@ -211,7 +211,7 @@ impl Desk {
     /// Whether a page covers the conversation: Settings, or a page that
     /// starts a session.
     pub(crate) fn covered(&self) -> bool {
-        self.settings_open || self.start.is_some()
+        self.settings_open || self.start.is_some() || self.archives.is_some()
     }
 
     /// Whether the active conversation's feed is what the page shows:
@@ -286,6 +286,11 @@ impl Desk {
         self.again = true;
     }
 
+    /// What the Home page's box holds, when Home shows.
+    pub fn start_message(&self) -> Option<&str> {
+        Some(self.start.as_ref()?.message.text())
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {
@@ -301,6 +306,7 @@ impl Desk {
 
     fn show_start(&mut self, kind: Kind) {
         self.settings_open = false;
+        self.close_archives();
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {
             self.drop_start();
@@ -360,7 +366,7 @@ impl Desk {
         }
     }
 
-    fn leave_page(&mut self) {
+    pub(crate) fn leave_page(&mut self) {
         self.again = true;
         self.sync_watches();
     }

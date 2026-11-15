@@ -195,6 +195,7 @@ impl Desk {
         let mut acts = std::mem::take(&mut self.toolbar_acts);
         let mut marks = std::mem::take(&mut self.marks);
         let mut side_out = side::Out::default();
+        let mut footer = false;
         let mut panel_out = crate::inbox::Out::default();
         ui.container(Id::new("side"), &outer, |ui| {
             let inner = Style::column().size(Sizing::GROW, Sizing::GROW);
@@ -244,12 +245,15 @@ impl Desk {
                     ui.rect(Id::new("sidebar-list"))
                         .is_some_and(|r| l.content_height - l.scroll > r.h + 0.5)
                 });
-                archive_footer(ui, &self.styles, under);
+                footer = archive_footer(ui, &self.styles, under);
             });
         });
         self.marks = marks;
         self.toolbar_acts = acts;
         self.notices.bell = panel_out.bell.or(self.notices.bell);
+        if footer {
+            self.open_archives();
+        }
         self.notices.out = panel_out;
         self.side_outcome(side_out);
         // the order of the rows holds still while the pointer is on the
@@ -350,6 +354,10 @@ impl Desk {
             );
             self.view_menu_out(picked);
             self.tab_menu_frame(ui);
+            if self.archives.is_some() {
+                self.declare_archives(ui);
+                return;
+            }
             if self.buttons_gallery {
                 gallery::buttons(ui, &self.styles, &mut self.marks);
                 return;
@@ -570,6 +578,7 @@ impl Desk {
             self.paint_selection(cx);
             self.paint_cursor(cx);
         }
+        self.paint_archives(cx);
         self.paint_marks(cx);
         if !self.covered() && self.paint_file(cx) {
             // a file is on screen, not the feed
@@ -691,9 +700,14 @@ impl Desk {
                 .tabs
                 .active_tab_mut()
                 .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
+        let archives = self
+            .archives
+            .as_mut()
+            .is_some_and(|a| a.view.layout().is_some_and(|l| l.needs_frame));
         match (side, feed) {
             (true, _) => Some("sidebar-rows"),
             (false, true) => Some("feed-rows"),
+            (false, false) if archives => Some("archives-rows"),
             (false, false) => None,
         }
     }
@@ -726,8 +740,9 @@ fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sid
 /// The "Archive" footer: a control-tall row in the `label` role, its text
 /// on the sidebar's text edge. A hairline shows above it only while rows
 /// lie under it (`under`), as a scroll edge; at rest the tone is enough.
-/// The archive page does not exist yet, so the row is drawn and inert.
-fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) {
+/// A click opens the Archives page; returns whether it was clicked.
+fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) -> bool {
+    let mut clicked = false;
     use crate::theme::{height, radius, role, side, space};
     let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
     ui.container(Id::new("archive-footer"), &outer, |ui| {
@@ -745,11 +760,20 @@ fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) {
                 .padding(Edges::xy(side::TEXT - side::FILL, 0.0))
                 .radius(radius::CONTROL)
                 .align(Align::Start, Align::Center);
-            ui.group(Id::new("archive"), Role::Button, "Archive", &row, |ui| {
-                ui.label(Id::new("l"), "Archive", &styles.label, false);
-            });
+            clicked = ui
+                .clickable(
+                    Id::new("archive"),
+                    Role::Button,
+                    "Archive",
+                    &row,
+                    |ui, _| {
+                        ui.label(Id::new("l"), "Archive", &styles.label, false);
+                    },
+                )
+                .clicked();
         });
     });
+    clicked
 }
 
 /// What the reader did with the keyboard or the wheel over the feed in

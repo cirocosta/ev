@@ -73,6 +73,8 @@ pub enum Pick {
     CopyId,
     CopyDirectory,
     Toggle(Toggle),
+    /// "Archive": starts at once, with no confirmation.
+    Archive,
 }
 
 /// What a frame of the menu says.
@@ -170,6 +172,9 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
             && item(ui, styles, 3, label, true)
         {
             out.pick = Some(Pick::Toggle(toggle));
+        }
+        if item(ui, styles, 4, "Archive", true) {
+            out.pick = Some(Pick::Archive);
         }
     });
     out

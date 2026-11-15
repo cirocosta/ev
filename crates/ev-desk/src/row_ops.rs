@@ -37,6 +37,7 @@ impl Desk {
             Pick::Open => self.open_session(&state.key),
             Pick::CopyId => ui.clipboard_set(&state.key.id),
             Pick::CopyDirectory => ui.clipboard_set(&state.cwd),
+            Pick::Archive => self.archive(&state.key),
             Pick::Toggle(Toggle::Read) => {
                 let index = self.sidebar.seen_index().with(&state.key, state.updated_ms);
                 self.sidebar.set_seen(index);

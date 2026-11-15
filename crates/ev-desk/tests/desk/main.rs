@@ -11,12 +11,14 @@
 //! `terminal_real_server.rs` (it re-runs the test binary by test name).
 
 // support modules
+mod archive_rig;
 mod common;
 mod inbox_rig;
 mod terminal_support;
 
 // tests, alphabetical
 mod approval;
+mod archives_page;
 mod attachments;
 mod bubble_inset;
 mod button_states;

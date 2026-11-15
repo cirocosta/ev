@@ -11,7 +11,7 @@
 //! yet` where the old viewer's notices show, and keeps the box as it was
 //! when the old one does.
 
-use ev_live::{Command as Cmd, GoalCommand};
+use ev_live::{Command as Cmd, GoalCommand, SessionKey};
 
 use crate::app::Desk;
 use crate::chrome::composer;
@@ -24,6 +24,7 @@ enum Then {
     Nothing,
     Run(Action),
     ShowFiles,
+    Archive(SessionKey),
 }
 
 /// The goal change a `/goal` choice means.
@@ -82,7 +83,6 @@ fn change_planning(
 fn unbuilt(command: Command) -> Option<&'static str> {
     Some(match command {
         Command::New => "Starting a session in this directory",
-        Command::Archive => "Archiving a session",
         Command::Fold | Command::Unfold => "Folding every turn",
         Command::Timeline => "The timeline",
         Command::Changes => "Changes",
@@ -97,6 +97,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Plan
         | Command::Help
         | Command::Files
+        | Command::Archive
         | Command::Search => return None,
     })
 }
@@ -209,6 +210,7 @@ impl Desk {
                 }),
                 (Command::Search, _) => then = Then::Run(Action::Search),
                 (Command::Files, _) => then = Then::ShowFiles,
+                (Command::Archive, _) => then = Then::Archive(key.clone()),
                 // `Choose` and `Help` never reach here: the box handles them
                 _ => {}
             }
@@ -218,6 +220,7 @@ impl Desk {
             Then::Nothing => {}
             Then::Run(action) => self.run(action),
             Then::ShowFiles => self.open_files_panel(),
+            Then::Archive(key) => self.archive(&key),
         }
     }
 }

@@ -11,6 +11,8 @@
 //! See `docs/ev-desk/README.md` for where this crate sits.
 
 pub mod app;
+mod archives;
+mod archives_ops;
 mod attach_ops;
 pub use attach_ops::Step;
 #[cfg(feature = "probe")]
@@ -67,6 +69,10 @@ pub mod views;
 /// The words of the pages that start a session.
 pub mod start_words {
     pub use crate::start::BAD_PATH;
+}
+/// The words of archiving a session.
+pub mod archives_words {
+    pub use crate::archives_ops::CONTROL;
 }
 pub mod staged;
 pub mod tabs;

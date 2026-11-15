@@ -264,6 +264,12 @@ pub struct Desk {
     pub(crate) buttons_gallery: bool,
     /// The page that starts a session, when one covers the conversation.
     pub(crate) start: Option<crate::start::Start>,
+    /// The Archives page, while it is open: nothing exists for it
+    /// otherwise.
+    pub(crate) archives: Option<Box<crate::archives::Library>>,
+    /// The session whose archive another client's control refused: the
+    /// next archive of it takes control.
+    pub(crate) archive_armed: Option<SessionKey>,
     /// The context menu of a sidebar row, when one is open.
     pub(crate) row_menu: Option<crate::chrome::rowmenu::RowMenu>,
     /// The view that was just shown takes the keyboard in its next frame.
@@ -536,6 +542,8 @@ impl Desk {
             settings: crate::settings::State::new(files),
             buttons_gallery: false,
             start: None,
+            archives: None,
+            archive_armed: None,
             row_menu: None,
             tab_menu: None,
             view_menu: None,
@@ -866,6 +874,7 @@ impl Desk {
         self.projects_taken = 0;
         self.hub_rows.sent = None;
         self.settings_open = false;
+        self.archives = None;
         for key in open {
             self.open_tab(key);
         }
@@ -881,6 +890,7 @@ impl Desk {
     fn sync(&mut self, ui: &mut Ui) {
         self.sync_directory();
         self.sync_projects();
+        self.sync_archives();
         self.notices.take();
         self.notices.build((self.clock)());
         let generation = self.wiring.requests().generation();
@@ -1341,6 +1351,9 @@ impl Desk {
         if out.more == Some(side::More::Directory) {
             self.open_directory_page();
         }
+        if out.more == Some(side::More::Archives) {
+            self.open_archives();
+        }
         if out.new {
             self.open_home();
         }
@@ -1489,6 +1502,7 @@ impl App for Desk {
             "projects",
         );
         note(self.requests_want_frame(), "requests");
+        note(self.archives_want_frame(), "archives");
         note(self.pictures_changed(), "pictures");
         note(self.palette_wants_frame(), "palette");
         // rows of the calls the details panel listed came back
@@ -1606,6 +1620,12 @@ impl App for Desk {
                     && self.filters.menu.is_some()
                 {
                     self.filters.menu = None;
+                    cx.request_frame();
+                } else if key.state == ev_host::KeyState::Down
+                    && key.key == ev_host::Key::Escape
+                    && self.archives.is_some()
+                {
+                    self.archives_escape();
                     cx.request_frame();
                 } else if key.state == ev_host::KeyState::Down
                     && key.key == ev_host::Key::Escape

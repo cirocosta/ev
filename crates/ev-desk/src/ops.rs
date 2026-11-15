@@ -118,6 +118,7 @@ impl Desk {
         mark(ev_live::trace::Hop::OpenTab, &key.id);
         self.settings_open = false;
         self.drop_start();
+        self.close_archives();
         self.tabs_changed();
     }
 
@@ -679,6 +680,8 @@ impl Desk {
                     self.draft_answer(serial, ticket, answer);
                 }
                 Mail::Settings(answer) => self.settings_answer(answer, ui),
+                Mail::Archives(ticket, answer) => self.archives_answer(ticket, answer),
+                Mail::Archived(key, report) => self.archived(&key, &report),
                 Mail::Found(keys) => {
                     self.scanning = false;
                     // what was found is no longer waited for: a wait that
