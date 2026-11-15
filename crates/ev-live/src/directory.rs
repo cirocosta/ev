@@ -290,6 +290,74 @@ pub struct Extra {
     pub question: Option<Arc<str>>,
     pub label: Option<LabelLine>,
     pub plan: Option<PlanLine>,
+    /// What the Archives page shows of an archived session.
+    pub archive: Option<Arc<ArchiveLine>>,
+}
+
+/// What a listing says of an archived session: whether its summary was
+/// approved, whether its workspace cleanup is done, and the words the
+/// Archives page searches. Only sessions that are closed, reviewed or
+/// have an archive record carry one.
+// independent facts of one listing entry, not a state machine
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArchiveLine {
+    /// A summary was approved (the server holds a review).
+    pub reviewed: bool,
+    /// A workspace is still to be cleaned up.
+    pub cleanup_pending: bool,
+    /// An older archive that kept its workspace and cannot be reviewed.
+    pub retained: bool,
+    /// The managed workspace was removed when the session was archived.
+    pub workspace_removed: bool,
+    /// The approved summary; empty when there is none.
+    pub summary: Arc<str>,
+    pub labels: Arc<[Arc<str>]>,
+    /// The origin remote of the session's checkout.
+    pub repo: Arc<str>,
+    /// Why the server keeps a damaged journal as a row, when it does.
+    pub damaged: Option<Arc<str>>,
+}
+
+impl ArchiveLine {
+    /// The line of `info`, when it is archived in any sense.
+    fn of(info: &SessionInfo, strings: &mut Interner) -> Option<Arc<Self>> {
+        let closed = info.status == SESSION_CLOSED;
+        let damaged = !info.damaged.is_empty();
+        if !(closed || info.review.is_some() || info.archive.is_some() || damaged) {
+            return None;
+        }
+        // a closed session with nothing to add is read from its status
+        if closed
+            && !damaged
+            && info.review.is_none()
+            && info.archive.is_none()
+            && info.repo.is_empty()
+        {
+            return None;
+        }
+        let complete = info.archive.as_ref().is_some_and(|a| a.complete);
+        let kept = info.archive.as_ref().is_some_and(|a| a.keep_workspace);
+        let review = info.review.as_ref();
+        Some(Arc::new(Self {
+            reviewed: review.is_some(),
+            // a review or a managed workspace whose cleanup did not finish
+            cleanup_pending: !complete && (review.is_some() || info.workspace.is_some()),
+            retained: complete && kept,
+            workspace_removed: info.workspace.is_some() && complete && !kept,
+            summary: review.map_or("", |r| r.summary.as_str()).into(),
+            labels: review
+                .map(|r| {
+                    r.labels
+                        .iter()
+                        .map(|l| Arc::<str>::from(l.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            repo: strings.intern(&info.repo),
+            damaged: damaged.then(|| info.damaged.as_str().into()),
+        }))
+    }
 }
 
 impl Summary {
@@ -388,6 +456,7 @@ impl Extra {
                 .unwrap_or(u32::MAX),
                 total: u32::try_from(plan.steps.len()).unwrap_or(u32::MAX),
             }),
+            archive: ArchiveLine::of(info, strings),
         };
         (extra != Self::default()).then(|| Arc::new(extra))
     }

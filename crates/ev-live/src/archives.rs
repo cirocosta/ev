@@ -1,0 +1,262 @@
+//! The Archives library as one published snapshot: every archived
+//! session, filtered by the reader's search and sorted, built on the
+//! runtime.
+//!
+//! Contract: [`Hub::archives`](crate::Hub::archives) publishes an
+//! [`ArchiveSnap`]; [`Hub::set_archives`](crate::Hub::set_archives) opens
+//! the library and sets its search. While the library is closed the task
+//! that builds it waits and reads nothing: a hub nobody asks costs
+//! nothing, and the snapshot it left is dropped. While it is open, a
+//! change of the directory or of the search rebuilds the snapshot, at most
+//! once per publish interval. The UI reads `rows` by index and never
+//! filters, sorts or scans.
+//!
+//! A record is a session that is closed, that holds an approved summary,
+//! or whose ancestor is closed (an archived owner keeps its delegated
+//! history reachable), as the old viewer listed them, most recently
+//! updated first, then by id. The search matches every word, in any case,
+//! in the title, the summary, a label, the machine or the repository.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use crate::directory::{
+    ArchiveLine, DirectorySnap, MachineStatus, SessionKey, SessionStatus, Summary,
+};
+use crate::slot::Slot;
+
+/// What the library says of a record's state.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ArchiveState {
+    /// "Reviewed": a summary was approved and the cleanup is done.
+    Reviewed,
+    /// "Not reviewed".
+    NotReviewed,
+    /// "Cleanup pending": a workspace is still to be cleaned up.
+    CleanupPending,
+}
+
+impl ArchiveState {
+    /// The words of the row's second line.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reviewed => "Reviewed",
+            Self::NotReviewed => "Not reviewed",
+            Self::CleanupPending => "Cleanup pending",
+        }
+    }
+}
+
+/// One archived session as the library lists it.
+#[derive(Clone, Debug)]
+pub struct ArchiveRecord {
+    pub summary: Arc<Summary>,
+    /// The session's machine does not answer: the listing may be out of
+    /// date and its full record needs a connection.
+    pub offline: bool,
+}
+
+impl ArchiveRecord {
+    /// What the listing says of the archive, when it says more than
+    /// `closed`.
+    pub fn line(&self) -> Option<&ArchiveLine> {
+        self.summary.extra.as_ref()?.archive.as_deref()
+    }
+
+    pub fn state(&self) -> ArchiveState {
+        match self.line() {
+            Some(line) if line.cleanup_pending => ArchiveState::CleanupPending,
+            Some(line) if line.reviewed => ArchiveState::Reviewed,
+            _ => ArchiveState::NotReviewed,
+        }
+    }
+
+    /// Whether "Review this archive" or "Finish archive cleanup" applies.
+    pub fn reviewable(&self) -> bool {
+        self.line()
+            .is_none_or(|line| !line.retained && (!line.reviewed || line.cleanup_pending))
+    }
+
+    /// Whether the record has an approved summary.
+    pub fn reviewed(&self) -> bool {
+        self.line().is_some_and(|line| line.reviewed)
+    }
+
+    /// Whether every word of `words` (lowercase) is in the record's text.
+    fn matches(&self, words: &[&str]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let mut text = String::with_capacity(160);
+        text.push_str(&self.summary.title);
+        text.push(' ');
+        text.push_str(&self.summary.key.machine);
+        if let Some(line) = self.line() {
+            for part in [&*line.summary, &*line.repo] {
+                text.push(' ');
+                text.push_str(part);
+            }
+            for label in &*line.labels {
+                text.push(' ');
+                text.push_str(label);
+            }
+        }
+        let text = text.to_lowercase();
+        words.iter().all(|word| text.contains(word))
+    }
+}
+
+/// The records the search keeps, in order.
+#[derive(Debug, Default)]
+pub struct ArchiveSnap {
+    pub rows: Arc<[ArchiveRecord]>,
+    /// How many records there are, whatever the search.
+    pub total: u32,
+    /// The search the rows follow.
+    pub query: Arc<str>,
+    /// Records of more than one machine show: rows name theirs.
+    pub machines: bool,
+    /// `(key, row)` sorted by key, for [`ArchiveSnap::position`].
+    index: Arc<[(SessionKey, u32)]>,
+    /// Counts the snapshots built.
+    pub built: u64,
+}
+
+impl ArchiveSnap {
+    /// Where the record `key` sits in `rows`: O(log n).
+    pub fn position(&self, key: &SessionKey) -> Option<usize> {
+        let at = self.index.partition_point(|(k, _)| k < key);
+        self.index
+            .get(at)
+            .filter(|(k, _)| k == key)
+            .map(|(_, row)| *row as usize)
+    }
+}
+
+/// What the UI asks of the task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Control {
+    pub open: bool,
+    pub query: Arc<str>,
+}
+
+/// Every archived session of `dir`, most recently updated first.
+fn collect(dir: &DirectorySnap) -> Vec<ArchiveRecord> {
+    let offline: Vec<&Arc<str>> = dir
+        .machines
+        .iter()
+        .filter(|m| matches!(m.status, MachineStatus::Lost(_)))
+        .map(|m| &m.name)
+        .collect();
+    let mut records = Vec::new();
+    // rows are in path order: the closed flags of the open ancestors
+    let mut closed_above: Vec<bool> = Vec::new();
+    for summary in &dir.rows {
+        closed_above.truncate(usize::from(summary.depth));
+        let inherited = closed_above.last().copied().unwrap_or(false);
+        let closed = summary.status == SessionStatus::Closed;
+        closed_above.push(inherited || closed);
+        let reviewed = summary
+            .extra
+            .as_ref()
+            .and_then(|e| e.archive.as_ref())
+            .is_some_and(|a| a.reviewed);
+        if closed || reviewed || inherited {
+            records.push(ArchiveRecord {
+                offline: offline.iter().any(|m| ***m == *summary.key.machine),
+                summary: Arc::clone(summary),
+            });
+        }
+    }
+    records.sort_by(|a, b| {
+        b.summary
+            .updated_ms
+            .cmp(&a.summary.updated_ms)
+            .then_with(|| a.summary.key.id.cmp(&b.summary.key.id))
+            .then_with(|| a.summary.key.machine.cmp(&b.summary.key.machine))
+    });
+    records
+}
+
+fn snapshot(all: &[ArchiveRecord], query: &Arc<str>, built: u64) -> ArchiveSnap {
+    let lower = query.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let rows: Vec<ArchiveRecord> = all.iter().filter(|r| r.matches(&words)).cloned().collect();
+    let mut index: Vec<(SessionKey, u32)> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, r)| (r.summary.key.clone(), u32::try_from(at).unwrap_or(u32::MAX)))
+        .collect();
+    index.sort_by(|a, b| a.0.cmp(&b.0));
+    let machines = rows.split_first().is_some_and(|(first, rest)| {
+        rest.iter()
+            .any(|r| r.summary.key.machine != first.summary.key.machine)
+    });
+    ArchiveSnap {
+        total: u32::try_from(all.len()).unwrap_or(u32::MAX),
+        query: Arc::clone(query),
+        machines,
+        rows: rows.into(),
+        index: index.into(),
+        built,
+    }
+}
+
+/// The task: idle while the library is closed, rebuilding while open.
+pub(crate) async fn run(
+    directory: Slot<DirectorySnap>,
+    out: Slot<ArchiveSnap>,
+    mut control: watch::Receiver<Control>,
+    cancel: CancellationToken,
+    interval: Duration,
+) {
+    let mut all: Vec<ArchiveRecord> = Vec::new();
+    let mut taken: Option<u64> = None;
+    let mut shown: Option<Arc<str>> = None;
+    let mut built = 0;
+    loop {
+        let wanted = control.borrow_and_update().clone();
+        let mut generation = 0;
+        if wanted.open {
+            // the generation first: a publish after the load wakes the wait
+            generation = directory.generation();
+            let dirty = taken != Some(generation);
+            if dirty {
+                all = collect(&directory.load());
+                taken = Some(generation);
+            }
+            if dirty || shown.as_ref() != Some(&wanted.query) {
+                built += 1;
+                out.publish(Arc::new(snapshot(&all, &wanted.query, built)));
+                shown = Some(Arc::clone(&wanted.query));
+            }
+            tokio::select! {
+                () = cancel.cancelled() => return,
+                () = tokio::time::sleep(interval) => {}
+            }
+        } else if taken.take().is_some() {
+            // closed: free what the page held
+            all = Vec::new();
+            shown = None;
+            out.publish(Arc::default());
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            changed = control.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            () = async {
+                if wanted.open {
+                    directory.changed(generation).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+}

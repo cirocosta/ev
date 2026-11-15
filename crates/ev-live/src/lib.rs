@@ -2,6 +2,7 @@
 //! model, the session directory, and published snapshots. Nothing here
 //! draws. See docs/ev-desk/README.md.
 
+pub mod archives;
 pub mod changes;
 pub mod directory;
 mod facts;
@@ -30,11 +31,12 @@ pub mod trace;
 pub mod tree;
 
 pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
+pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
 pub use directory::{
-    ApprovalLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra, FILTERED_EVERY,
-    Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine,
-    ProjectFilter, SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary, SummaryChange,
-    TurnEnd,
+    ApprovalLine, ArchiveLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra,
+    FILTERED_EVERY, Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus,
+    PREVIEW, PlanLine, ProjectFilter, SessionKey, SessionStatus, SidebarBody, SidebarRow, Summary,
+    SummaryChange, TurnEnd,
 };
 pub use facts::{Described, EndedTurn, SessionFacts, SkillCatalog};
 pub use file::{FileReadError, MAX_FILE_BYTES, SaveError, Unsupported};

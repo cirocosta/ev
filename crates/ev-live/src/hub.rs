@@ -316,6 +316,11 @@ struct Inner {
     /// The project catalogs the machines answered, and the merged snapshot.
     projects: Slot<crate::projects::Projects>,
     catalogs: Mutex<Catalogs>,
+    /// The archived sessions, while the library is open.
+    archives: Slot<crate::archives::ArchiveSnap>,
+    archive_control: tokio::sync::watch::Sender<crate::archives::Control>,
+    /// Set when the first opening of the library starts its task.
+    archive_task: std::sync::Once,
     /// Where the follows of notifications send what their servers
     /// stream: the task that folds it starts with the first follow.
     notice_messages: std::sync::OnceLock<UnboundedSender<crate::notifications::Msg>>,
@@ -371,6 +376,7 @@ impl Hub {
         let empty = DirectorySnap::empty();
         let (notes, outcomes) = mpsc::unbounded_channel();
         let (control_tx, control) = mpsc::unbounded_channel();
+        let archive_control = tokio::sync::watch::channel(crate::archives::Control::default()).0;
         let inner = Arc::new(Inner {
             handle: runtime.handle().clone(),
             source,
@@ -380,6 +386,9 @@ impl Hub {
             notifications: Slot::new(Arc::default(), &wakes),
             projects: Slot::new(Arc::default(), &wakes),
             catalogs: Mutex::new(Catalogs::default()),
+            archives: Slot::new(Arc::default(), &wakes),
+            archive_control,
+            archive_task: std::sync::Once::new(),
             notice_messages: std::sync::OnceLock::new(),
             notes,
             next_request: AtomicU64::new(0),
@@ -445,6 +454,44 @@ impl Hub {
     /// Runs `task` on the hub's runtime, under its tracker.
     pub(crate) fn spawn_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
         self.inner.tasks.spawn_on(task, &self.inner.handle);
+    }
+
+    /// The archived sessions the library lists, filtered by the search
+    /// [`Hub::set_archives`] set: see [`ArchiveSnap`](crate::ArchiveSnap).
+    /// Empty while the library is closed.
+    pub fn archives(&self) -> Slot<crate::archives::ArchiveSnap> {
+        self.inner.archives.clone()
+    }
+
+    /// Opens (`open`) or closes the library and sets its `query`. While
+    /// it is closed nothing is built and the snapshot is empty; while it
+    /// is open, the snapshot follows the directory and the search. It
+    /// returns at once.
+    pub fn set_archives(&self, open: bool, query: &str) {
+        if open {
+            // a hub whose library is never opened has no task for it
+            self.inner.archive_task.call_once(|| {
+                let task = crate::archives::run(
+                    self.inner.directory.clone(),
+                    self.inner.archives.clone(),
+                    self.inner.archive_control.subscribe(),
+                    self.inner.cancel.clone(),
+                    self.inner.config.publish_interval,
+                );
+                self.inner.tasks.spawn_on(task, &self.inner.handle);
+            });
+        }
+        let wanted = crate::archives::Control {
+            open,
+            query: query.into(),
+        };
+        self.inner.archive_control.send_if_modified(|current| {
+            let changed = *current != wanted;
+            if changed {
+                *current = wanted;
+            }
+            changed
+        });
     }
 
     /// The directory of every session.
