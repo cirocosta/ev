@@ -47,6 +47,8 @@ pub struct ScriptWindow {
     title: String,
     cursor: Cursor,
     text_input: Option<TextInput>,
+    text_input_sets: u32,
+    composition_ends: u32,
     focused: bool,
     visible: bool,
     frame_requested: bool,
@@ -79,6 +81,16 @@ impl ScriptWindow {
     /// The input method description the handler set, if enabled.
     pub fn text_input(&self) -> Option<&TextInput> {
         self.text_input.as_ref()
+    }
+
+    /// How many times the handler called `set_text_input`.
+    pub fn text_input_updates(&self) -> u32 {
+        self.text_input_sets
+    }
+
+    /// How many times the handler called `end_composition`.
+    pub fn composition_ends(&self) -> u32 {
+        self.composition_ends
     }
 
     /// Whether a frame is requested and not yet delivered.
@@ -145,7 +157,12 @@ impl Window for ScriptWindow {
     }
 
     fn set_text_input(&mut self, input: Option<TextInput>) {
+        self.text_input_sets += 1;
         self.text_input = input;
+    }
+
+    fn end_composition(&mut self) {
+        self.composition_ends += 1;
     }
 
     fn is_focused(&self) -> bool {
@@ -287,6 +304,8 @@ impl Host for ScriptHost {
             title: options.title,
             cursor: Cursor::Arrow,
             text_input: None,
+            text_input_sets: 0,
+            composition_ends: 0,
             focused: true,
             visible: true,
             // the first `Resized` asks for a frame, as on the real host.
