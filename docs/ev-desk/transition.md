@@ -37,14 +37,15 @@ specification the new viewer is built toward.
 ## What does not work yet
 
 The matrix has 747 rows: 242 implemented, 80 with data but no screen,
-43 in progress and 382 missing. One row is done by the matrix's own
+46 in progress and 379 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
 | Terminal tab | Not built. The data plane and a grid widget exist; no tab |
-| Changes tab, file preview, file editor | Not built. `ev-edit` exists; the application does not use it |
+| Changes tab, file preview | Not built. `ev-edit` has a source preview; the application does not use it |
+| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; asks before closing unsaved edits and refuses to quit with them. Not built: restoring file tabs, taking control from the tab, Cmd-E, `/files`, a recovery copy, vetoing the window's close button |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
 | Settings pages, live shortcut rebinding | A stub page. A changed binding applies at the next start |
 | Columns and panes | Not built: one column with a tab strip |

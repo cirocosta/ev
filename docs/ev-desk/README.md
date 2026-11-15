@@ -68,7 +68,7 @@ flowchart TD
 | `ev-raster` | Image decoding, static SVG and Mermaid rasterizing, as plain CPU work for a worker thread; keeps the codecs out of `ev-draw` | `ev-mermaid`, `ev-visuals` |
 | `ev-host` | The OS: application run loop, windows, display link, pointer, keys, text input (IME), clipboard, menus, cursors, wakes from other threads, a scripted host for tests | `ev-gauge` |
 | `ev-ui` | Frame scheduling, layout, widgets, focus and key dispatch, virtual lists, text input, the prepare pool | `ev-draw`, `ev-host`, `ev-gauge`; `ev-raster` in its demo |
-| `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview; `ev-desk` does not use it yet | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
+| `ev-edit` | The text buffer (a rope), tree-sitter highlighting, the file editor and the file preview; `ev-desk` hosts the editor in file tabs (`document.rs`, `file_tabs.rs`) | `ev-ui`, `ev-draw`, `ev-host`, `ev-gauge` |
 | `ev-live` | Connections, follows, decoding, folding, the row model, Markdown blocks, the session directory, snapshots, requests | `ev-protocol`, `ev-client`, `ev-gauge` |
 | `ev-desk` | The application: window, sidebar, tabs, feed cards, composer, panels, policy | any crate (it has no rule; its tests start the real `ev-server`) |
 
