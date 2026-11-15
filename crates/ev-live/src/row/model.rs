@@ -188,7 +188,13 @@ pub enum BlockKind {
 /// One column of a table, measured over every row of it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TableColumn {
+    /// The alignment as written (`Align::None` when the table gives
+    /// none).
     pub align: Align,
+    /// Every body cell is a number, an amount or a percentage (or empty,
+    /// a dash or `n/a`) and one is: the old viewer sets such a column
+    /// right when it has no alignment of its own. See [`numeric_cell`].
+    pub numeric: bool,
     /// The widest cell in display columns (a wide character counts 2, a
     /// combining mark 0).
     pub width: u32,
@@ -207,16 +213,48 @@ pub struct TableColumn {
 #[derive(Debug)]
 pub struct TableShape {
     pub columns: Vec<TableColumn>,
+    /// The text of the widest body cell of each column, by display
+    /// width (the first one when several tie), for a painter that
+    /// measures with its own font. Empty when the column has no body
+    /// cell.
+    pub widest: Vec<Arc<str>>,
+    /// The header cell of each column, which the old viewer sets in a
+    /// heavier face and measures too.
+    pub heads: Vec<Arc<str>>,
     pub rows: u32,
 }
 
 impl PartialEq for TableShape {
     fn eq(&self, other: &Self) -> bool {
-        self.columns == other.columns
+        self.columns == other.columns && self.widest == other.widest && self.heads == other.heads
     }
 }
 
 impl Eq for TableShape {}
+
+/// Whether `text`, a table cell, reads as a number: `12`, `-3.5`,
+/// `1,024`, `$40`, `12%`, `2.5x`, `340 ms`, `1.2GB`. The old viewer's rule
+/// (`ev-view-document`, `markdown/table.rs`), unchanged.
+pub fn numeric_cell(text: &str) -> bool {
+    let text = text.trim_start_matches(['+', '-', '\u{2212}', '~', '\u{2248}']);
+    let text = text.trim_start_matches(['$', '\u{20ac}', '\u{a3}', '\u{a5}']);
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, ',' | '.' | '_')))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(end);
+    let unit = unit.trim_start();
+    number.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && number.contains(|c: char| c.is_ascii_digit())
+        && (unit == "%"
+            || unit == "\u{d7}"
+            || (unit.len() <= 3 && unit.chars().all(|c| c.is_ascii_alphabetic())))
+}
+
+/// A body cell that does not stop a column from being numeric: the old
+/// rule skips these (after trimming).
+pub(super) fn blank_cell(text: &str) -> bool {
+    matches!(text, "" | "-" | "\u{2013}" | "\u{2014}" | "n/a" | "N/A")
+}
 
 /// Inline style bits of a [`Span`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

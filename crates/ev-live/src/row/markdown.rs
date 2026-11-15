@@ -22,7 +22,9 @@ use std::sync::Arc;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::blocks::{MAX_LINES, Parsed, Top, block, split_into};
-use super::model::{Align, BlockKind, Role, Span, SpanStyle, TableColumn, TableShape};
+use super::model::{
+    Align, BlockKind, Role, Span, SpanStyle, TableColumn, TableShape, blank_cell, numeric_cell,
+};
 
 /// Bytes that Markdown does not read in a line that starts with a letter:
 /// letters, digits, spaces, and a few marks of prose.
@@ -485,6 +487,8 @@ impl Builder {
             aligns: Arc::clone(&table.aligns),
             shape: Arc::new(TableShape {
                 columns: Vec::new(),
+                widest: Vec::new(),
+                heads: Vec::new(),
                 rows: 0,
             }),
         };
@@ -505,33 +509,65 @@ impl Builder {
             .iter()
             .map(|&align| TableColumn {
                 align,
+                numeric: false,
                 width: 0,
                 chars: 0,
             })
             .collect();
+        let mut widest: Vec<(u32, &str)> = vec![(0, ""); columns.len()];
+        let mut heads: Vec<&str> = vec![""; columns.len()];
+        // per column: every body cell so far is blank or numeric, and
+        // one was numeric.
+        let mut all_numeric: Vec<(bool, bool)> = vec![(true, false); columns.len()];
         for row in rows.iter() {
-            let BlockKind::TableRow { cells, .. } = &row.kind else {
+            let BlockKind::TableRow { cells, header, .. } = &row.kind else {
                 continue;
             };
             for (at, cell) in cells.iter().enumerate() {
                 if at == columns.len() {
                     columns.push(TableColumn {
                         align: Align::None,
+                        numeric: false,
                         width: 0,
                         chars: 0,
                     });
+                    widest.push((0, ""));
+                    heads.push("");
+                    all_numeric.push((true, false));
                 }
                 let text = row
                     .text
                     .get(cell.start as usize..cell.end as usize)
                     .unwrap_or_default();
                 let column = &mut columns[at];
-                column.width = column.width.max(display_width(text));
+                let width = display_width(text);
+                column.width = column.width.max(width);
                 column.chars = column.chars.max(text.chars().count() as u32);
+                if *header {
+                    heads[at] = text;
+                    continue;
+                }
+                if width > widest[at].0 {
+                    widest[at] = (width, text);
+                }
+                let (ok, any) = &mut all_numeric[at];
+                let trimmed = text.trim();
+                if *ok && !blank_cell(trimmed) {
+                    if numeric_cell(trimmed) {
+                        *any = true;
+                    } else {
+                        *ok = false;
+                    }
+                }
             }
+        }
+        for (column, (ok, any)) in columns.iter_mut().zip(&all_numeric) {
+            column.numeric = *ok && *any;
         }
         let shape = Arc::new(TableShape {
             columns,
+            widest: widest.into_iter().map(|(_, text)| text.into()).collect(),
+            heads: heads.into_iter().map(Into::into).collect(),
             rows: rows.len() as u32,
         });
         for row in rows {
