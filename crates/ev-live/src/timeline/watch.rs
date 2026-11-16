@@ -58,8 +58,6 @@ impl TimelineWatch {
         let (asks, asked) = mpsc::unbounded_channel();
         #[cfg(feature = "probe")]
         let probe = TimelineProbe::default();
-        #[cfg(feature = "probe")]
-        let lifetime = probe.tasks.token();
         let task = run(
             hub.clone(),
             tasks.clone(),
@@ -71,10 +69,7 @@ impl TimelineWatch {
             probe.clone(),
         );
         #[cfg(feature = "probe")]
-        let task = async move {
-            let _lifetime = lifetime;
-            task.await;
-        };
+        let task = probe.tasks.track_future(task);
         tasks.spawn_on(task, handle);
         Self {
             slot: Some(slot),
@@ -320,29 +315,25 @@ impl Task {
         let mut seen = slot.generation();
         #[cfg(feature = "probe")]
         let gate = held(&key.id);
+        let waiting = async move {
+            #[cfg(feature = "probe")]
+            if let Some(gate) = gate {
+                let _ = gate.acquire().await;
+            }
+            loop {
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    () = watch.changed(seen) => {}
+                }
+                seen = watch.generation();
+                if tx.send(()).is_err() {
+                    return;
+                }
+            }
+        };
         #[cfg(feature = "probe")]
-        let lifetime = self.probe.tasks.token();
-        self.tasks.spawn_on(
-            async move {
-                #[cfg(feature = "probe")]
-                let _lifetime = lifetime;
-                #[cfg(feature = "probe")]
-                if let Some(gate) = gate {
-                    let _ = gate.acquire().await;
-                }
-                loop {
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        () = watch.changed(seen) => {}
-                    }
-                    seen = watch.generation();
-                    if tx.send(()).is_err() {
-                        return;
-                    }
-                }
-            },
-            &self.handle,
-        );
+        let waiting = self.probe.tasks.track_future(waiting);
+        self.tasks.spawn_on(waiting, &self.handle);
         self.followed.push(Followed {
             key,
             slot,

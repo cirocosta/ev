@@ -273,6 +273,12 @@ impl TimelineView {
         self.watch.probe()
     }
 
+    /// Runtime publication slot, for test readiness and content barriers.
+    #[cfg(feature = "probe")]
+    pub fn watch_slot(&self) -> &ev_live::Slot<TimelineSnap> {
+        self.watch.slot()
+    }
+
     /// Takes the newest layout, keeping the picked span when it is still
     /// there.
     pub(crate) fn sync(&mut self, cx: &mut impl FrameRequest) {

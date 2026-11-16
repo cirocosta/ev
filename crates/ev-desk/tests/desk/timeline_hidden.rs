@@ -31,7 +31,8 @@ fn a_publish_to_a_timeline_under_settings_draws_no_frame() {
         .views()
         .timeline(serial)
         .expect("timeline")
-        .published_generation();
+        .snapshot()
+        .generation;
     let before = rig.frames();
     let events = more_turns(1, &[("another turn", "finished")]);
     let events = events
@@ -57,6 +58,20 @@ fn a_publish_to_a_timeline_under_settings_draws_no_frame() {
     crate::common::timeline::complete(
         "hidden publication and wake completion",
         completion.published_after(published),
+    );
+    let actual = rig
+        .desk()
+        .views()
+        .timeline(serial)
+        .expect("timeline")
+        .watch_slot()
+        .load();
+    assert!(
+        actual
+            .rows
+            .iter()
+            .any(|row| row.iter().any(|span| &*span.label == "another turn")),
+        "the appended turn was laid out"
     );
     let woken = rig.script.wake_pending();
     rig.pump();
