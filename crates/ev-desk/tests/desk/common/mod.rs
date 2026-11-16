@@ -7,12 +7,14 @@
 pub mod barrier;
 pub mod changes;
 pub mod details_view;
+pub mod held_catalog;
 pub mod listed;
 pub mod plan;
 pub mod rest;
 pub mod side_rows;
 pub mod size;
 pub mod views;
+pub mod wakes;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -88,7 +90,15 @@ impl Rig {
         Self::with_setup(setup, firehose)
     }
 
-    pub fn with_setup(mut setup: Setup, firehose: Arc<Firehose>) -> Rig {
+    pub fn with_setup(setup: Setup, firehose: Arc<Firehose>) -> Rig {
+        Self::with_setup_wakes(setup, firehose, None)
+    }
+
+    pub fn with_setup_wakes(
+        mut setup: Setup,
+        firehose: Arc<Firehose>,
+        notifications: Option<&wakes::Notifications>,
+    ) -> Rig {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 16);
         let atlas = Atlas::default();
@@ -109,6 +119,10 @@ impl Rig {
         let record = Arc::clone(&links);
         // the data plane needs the host's waker before the driver exists
         let mut script = Script::with_waker(|waker| {
+            let waker = match notifications {
+                Some(notifications) => notifications.observe(waker),
+                None => waker,
+            };
             let context = Context {
                 shaper: Arc::clone(&shaper),
                 shapes: Arc::new(ShapeCache::new(1 << 22)),

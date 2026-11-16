@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{Rig, calm};
+use common::{Rig, calm, wakes::Notifications};
 use ev_draw::color::Paint;
 use ev_draw::frame::Slot;
 use ev_draw::instance::Instance;
@@ -18,10 +18,26 @@ fn center(i: &Instance, slot: &Slot) -> (f32, f32) {
     )
 }
 
+fn paused_world() -> (Rig, Notifications) {
+    let (setup, firehose) = ev_desk::showcase::setup(calm(), 1);
+    firehose.pause_live();
+    let notifications = Notifications::new();
+    let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
+    notifications.until(&mut rig, "the replay is drawn", |desk| {
+        desk.feed().is_some_and(|feed| {
+            matches!(feed.snapshot().status, ev_live::Status::Live)
+                && feed
+                    .view()
+                    .layout()
+                    .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+        })
+    });
+    (rig, notifications)
+}
+
 #[test]
 fn an_actions_key_is_never_marked() {
-    let mut rig = Rig::new_paused(calm(), 1);
-    rig.ready();
+    let (mut rig, notifications) = paused_world();
     // leave room below the viewport so preparing a neighboring row
     // cannot clamp the deliberate scroll back to the end
     let feed = rig.desk().feed().expect("feed");
@@ -31,7 +47,7 @@ fn an_actions_key_is_never_marked() {
     rig.cmd('k', code::K);
     rig.type_text("tog ch");
     // the rows come from a worker: wait for the ones of this query
-    rig.settle("the rows of the query", |desk| {
+    notifications.until(&mut rig, "the rows of the query", |desk| {
         desk.palette()
             .is_some_and(|p| p.current() && p.text() == "tog ch")
     });

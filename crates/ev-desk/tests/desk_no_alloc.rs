@@ -642,14 +642,46 @@ fn home() -> Rig {
 /// published like an answer, one per machine, on the hub's runtime: a
 /// frame that takes one is the world changing, not a steady frame.
 fn catalogs_in(rig: &mut Rig) {
-    rig.settle("every machine answered for its catalog", |desk| {
+    catalogs_in_wait(rig, |rig, done| {
+        rig.settle("every machine answered for its catalog", done);
+    });
+}
+
+fn catalogs_in_wait(
+    rig: &mut Rig,
+    wait: impl FnOnce(&mut Rig, fn(&mut ev_desk::app::Desk) -> bool),
+) {
+    wait(rig, |desk| {
         let machines = desk.sidebar().snapshot().machines.len() as u64;
         machines == 3
             && desk.hub().projects().generation() == machines
             && !desk.hub().projects_asking()
     });
     // the frame that takes the last publish
-    rig.pump();
+    rig.nudge();
+}
+
+#[test]
+fn home_consumes_a_delayed_catalog_before_measurement() {
+    let (mut rig, release, notifications) = common::held_catalog::home();
+    common::held_catalog::publish(&mut rig, release);
+    // the newly published refusal changes the catalog. consume it before
+    // measuring even the first frame, rather than warming past it
+    catalogs_in_wait(&mut rig, |rig, done| {
+        notifications.until(rig, "every machine answered for its catalog", done);
+    });
+    let window = rig.window;
+    rig.script.send(window, Event::Visibility(true));
+    let mut drew = false;
+    let allocs = allocations(|| drew = rig.script.frame(window));
+    assert!(drew, "the first measured frame was drawn");
+    assert_eq!(
+        allocs,
+        0,
+        "a catalog arrived inside measurement:\n{}",
+        where_it_was()
+    );
+    assert_eq!(steady(&mut rig, "Home after its delayed catalog"), 0);
 }
 
 /// Home with a mention taken (a chip in the box, the line naming its
