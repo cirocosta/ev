@@ -104,6 +104,12 @@ pub const CASES: &[Case] = &[
         timeline::relayout_100k,
     )
     .report_only(),
+    Case::new(
+        "live.timeline.child_keys_100k",
+        100,
+        timeline::child_keys_100k,
+    )
+    .report_only(),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     // the last resort has a price too: a retire the caller must free
     // itself (a snapshot of about half a megabyte) stays under this.

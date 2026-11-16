@@ -291,3 +291,24 @@ fn long_idle_gaps_fold_into_breaks_and_times_round_trip() {
     assert!(axis.at(3_630_000, &mut hint) > axis.length);
     assert_eq!(layout::idle_label(3_600_000), "1h");
 }
+
+#[test]
+fn the_children_of_unchanged_spans_are_found_without_a_walk_and_new_spans_walk_again() {
+    let root = crate::directory::SessionKey::new("m", "6e71733415291d22666c657e941ab292");
+    let with = spans(&events("timed"));
+    let without = spans(&events("timeline-study"));
+    let mut kids = super::watch::ChildKeys::default();
+    let found = kids.of(&with, &root).to_vec();
+    assert_eq!(found.len(), 1);
+    assert_eq!(&*found[0].id, "3101c761a308c47148089703573fe786");
+    assert_eq!(
+        &*found[0].machine, "m",
+        "the call names no machine: the root's"
+    );
+    assert_eq!(kids.of(&with, &root), found.as_slice());
+    assert!(
+        kids.of(&without, &root).is_empty(),
+        "other spans are walked"
+    );
+    assert_eq!(kids.of(&with, &root).len(), 1);
+}

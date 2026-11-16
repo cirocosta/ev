@@ -38,7 +38,7 @@ use crate::row::{self, RowId, tool_id, turn_key};
 use crate::tree::Tree;
 
 pub(crate) mod layout;
-mod watch;
+pub(crate) mod watch;
 
 pub use layout::{Axis, Break, TimelineSnap, idle_label};
 pub use watch::TimelineWatch;
