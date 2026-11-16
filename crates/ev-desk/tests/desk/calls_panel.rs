@@ -6,9 +6,9 @@ use crate::common;
 
 use std::sync::Arc;
 
+use common::details_view::{self, node, wait_for};
 use common::{Fixture, Rig};
 use ev_desk::app::Setup;
-use ev_draw::geom::Rect;
 use ev_live::{DirectoryUpdate, Firehose, Params, SessionKey, SessionStatus, Source, Summary};
 use ev_protocol::child_id;
 use serde_json::{Value, json};
@@ -141,8 +141,7 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
                     .is_some_and(|l| !l.rows_in_view.is_empty())
         })
     });
-    rig.desk().show_details();
-    rig.nudge();
+    details_view::show(&mut rig);
     rig
 }
 
@@ -162,35 +161,8 @@ fn child_summary(title: &str) -> Summary {
     }
 }
 
-/// The first node with this label whose left edge is at or past `from`.
-fn node(rig: &Rig, label: &str, from: f32) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= from)
-        .map(|n| n.rect())
-}
-
-/// Pumps until the panel shows a node with `label`: the line of a call
-/// comes from the data plane after the tool opens.
-fn wait_for(rig: &mut Rig, label: &str) {
-    let started = std::time::Instant::now();
-    loop {
-        rig.pump();
-        if node(rig, label, 272.0).is_some() {
-            return;
-        }
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "never shown: {label:?}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
 fn click(rig: &mut Rig, label: &str) {
-    let rect =
-        node(rig, label, 272.0).unwrap_or_else(|| panic!("no {label:?} in the Details view"));
+    let rect = node(rig, label).unwrap_or_else(|| panic!("no {label:?} in the Details view"));
     rig.click(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
 }
 
@@ -209,10 +181,10 @@ fn a_linked_session_shows_the_title_the_directory_gives_it() {
         desk.hub().directory().load().session(&key).is_some()
     });
     click(&mut rig, "Linked sessions");
-    assert!(node(&rig, "Look it up for me", 272.0).is_some());
+    assert!(node(&rig, "Look it up for me").is_some());
     let id = child_id("fixture", "sub");
     assert!(
-        node(&rig, &id.chars().take(12).collect::<String>(), 272.0).is_none(),
+        node(&rig, &id.chars().take(12).collect::<String>()).is_none(),
         "the id is not shown once a title is"
     );
 }
@@ -223,7 +195,7 @@ fn a_linked_session_the_directory_does_not_list_shows_the_start_of_its_id() {
     click(&mut rig, "Linked sessions");
     let id = child_id("fixture", "sub");
     let short: String = id.chars().take(12).collect();
-    assert!(node(&rig, &short, 272.0).is_some(), "{short}");
+    assert!(node(&rig, &short).is_some(), "{short}");
 }
 
 /// Opens `tool` under Tools and waits until the hub has built the call
@@ -282,11 +254,13 @@ fn a_tool_lists_its_calls_with_their_hints_and_a_click_shows_the_call_in_the_fee
     });
     // the click showed the conversation first: Details is behind it
     assert!(rig.desk().conversation_shown());
-    rig.desk().show_details();
-    rig.nudge();
+    details_view::show(&mut rig);
+    // its calls are listed again once the index is back: they move
+    // nothing above the tool, but wait for them all the same
+    wait_for(&mut rig, "./a.rs");
     // a second click on the tool closes its list
     click(&mut rig, &ev_live::row::tool_label("read_file"));
-    assert!(node(&rig, "./a.rs", 272.0).is_none());
+    assert!(node(&rig, "./a.rs").is_none());
 }
 
 #[test]
@@ -294,7 +268,7 @@ fn a_call_far_from_the_viewport_shows_its_hint_when_its_tool_opens() {
     let mut rig = rig(60, Vec::new());
     click(&mut rig, "Tools");
     // before the tool opens no line is asked for: only its count shows
-    assert!(node(&rig, "./a.rs", 272.0).is_none());
+    assert!(node(&rig, "./a.rs").is_none());
     open_tool(&mut rig, "read_file");
     let (at, _) = first_call_row(&mut rig, "read_file");
     let far = rig

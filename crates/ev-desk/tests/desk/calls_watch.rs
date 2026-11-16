@@ -7,9 +7,9 @@ use crate::common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::details_view::node;
 use common::{Fixture, Rig};
 use ev_desk::app::Setup;
-use ev_draw::geom::Rect;
 use ev_live::{Firehose, Params, SessionKey, Source};
 use serde_json::{Value, json};
 
@@ -64,17 +64,11 @@ fn rig() -> Rig {
                 .any(|(name, n)| &**name == "read_file" && *n == 4)
         })
     });
+    // the fixture lists an empty memory, which draws as the panel does
+    // while it is asked: no section moves when the answer comes
     rig.desk().show_details();
     rig.nudge();
     rig
-}
-
-fn node(rig: &Rig, label: &str) -> Option<Rect> {
-    let geometry = rig.script.handler().geometry();
-    (0..geometry.len())
-        .filter_map(|i| geometry.node(i))
-        .find(|n| n.label() == label && n.rect().x >= 272.0)
-        .map(|n| n.rect())
 }
 
 fn click(rig: &mut Rig, label: &str) {
