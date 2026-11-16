@@ -198,6 +198,8 @@ impl IdMap {
 /// The nodes of one frame as parallel arrays, the units and floats the
 /// frame is painted and placed with, and the labels' text.
 pub(crate) struct Table {
+    #[cfg(feature = "probe")]
+    pub position_calls: Vec<u32>,
     pub flow: crate::logical_flow::FrameFlow,
     pub text_claim: Option<crate::logical_flow::TextClaim>,
     pub flow_overlays: Vec<crate::text_field::FieldOverlay>,
@@ -232,6 +234,8 @@ pub(crate) struct Table {
 impl Table {
     pub fn new() -> Self {
         Self {
+            #[cfg(feature = "probe")]
+            position_calls: Vec::new(),
             flow: crate::logical_flow::FrameFlow::new(),
             text_claim: None,
             flow_overlays: Vec::new(),
@@ -257,6 +261,8 @@ impl Table {
     }
 
     pub fn clear(&mut self) {
+        #[cfg(feature = "probe")]
+        self.position_calls.clear();
         self.flow.clear();
         self.text_claim = None;
         self.flow_overlays.clear();

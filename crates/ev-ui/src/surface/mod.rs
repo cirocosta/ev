@@ -50,6 +50,7 @@
 
 mod adopt;
 mod anchor;
+mod external;
 mod folds;
 pub mod index;
 mod layout;
@@ -67,6 +68,7 @@ use ev_draw::geom::{Point, Scale};
 use ev_draw::text::Shaper;
 
 pub use adopt::CARRY;
+pub use external::SurfaceWorkArea;
 pub use pool::Pool;
 pub use state::{Clock, Surface};
 

@@ -33,6 +33,7 @@ mod layout_random;
 mod logical_flow;
 mod logical_flow_input;
 mod logical_flow_suppression;
+mod logical_flow_work;
 mod menus;
 mod paint;
 mod paste_image;

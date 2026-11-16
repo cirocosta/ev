@@ -446,6 +446,11 @@ fn align(align: Align, free: f32) -> f32 {
 /// Positions the children of `i` (absolute, exact), their clips, and the
 /// scroll offset of `i` if it scrolls. `snap` rounds the results later.
 fn position_children(t: &mut Table, i: usize, scale: f32) {
+    #[cfg(feature = "probe")]
+    {
+        t.position_calls.resize(t.len(), 0);
+        t.position_calls[i] += 1;
+    }
     let style = t.style(i);
     let m = style.direction.axis();
     let c = 1 - m;
@@ -523,29 +528,43 @@ fn position_tree(t: &mut Table, root: usize, scale: f32) {
 /// and no node reaches past its parent: rounding is monotonic, and the
 /// exact edges were already nested.
 fn snap(t: &mut Table, scale: f32) {
-    let inverse = 1.0 / scale;
-    let edges = |at: f32, extent: f32| {
-        let lo = (at * scale).round() * inverse;
-        let hi = ((at + extent) * scale).round() * inverse;
-        (lo, hi - lo)
-    };
     for i in 0..t.len() {
         t.xsize[i] = t.size[i];
-        let (x, w) = edges(t.pos[i][0], t.size[i][0]);
-        let (y, h) = edges(t.pos[i][1], t.size[i][1]);
-        t.pos[i] = [x, y];
-        t.size[i] = [w, h];
+        let rect = snap_rect(t.rect(i), scale);
+        t.pos[i] = [rect.x, rect.y];
+        t.size[i] = [rect.w, rect.h];
         // a node that neither clips nor roots a tree shows what its
         // parent shows, which is already rounded
         let parent = t.decl[i].parent as usize;
         if t.hot[i].flags & (flag::CLIP | flag::FLOAT) == 0 && parent < i {
             t.clip[i] = t.clip[parent];
         } else {
-            let c = t.clip[i];
-            let (cx, cw) = edges(c.x, c.w);
-            let (cy, ch) = edges(c.y, c.h);
-            t.clip[i] = Rect::new(cx, cy, cw, ch);
+            t.clip[i] = snap_rect(t.clip[i], scale);
         }
+    }
+}
+
+/// Shared edge arithmetic for predicted work width and final chrome.
+pub(crate) fn snap_rect(rect: Rect, scale: f32) -> Rect {
+    let inverse = 1.0 / scale;
+    let edges = |at: f32, extent: f32| {
+        let lo = (at * scale).round() * inverse;
+        let hi = ((at + extent) * scale).round() * inverse;
+        (lo, hi - lo)
+    };
+    let (x, w) = edges(rect.x, rect.w);
+    let (y, h) = edges(rect.y, rect.h);
+    Rect::new(x, y, w, h)
+}
+
+pub(crate) fn flow_span_rect(root: Rect, clip: Rect, top: f64, extent: f64) -> Rect {
+    let lo = top.max(f64::from(clip.y));
+    let hi = (top + extent).min(f64::from(clip.y + clip.h));
+    #[allow(clippy::cast_possible_truncation)] // intersection is window-local
+    if hi > lo {
+        Rect::new(root.x, lo as f32, root.w, (hi - lo) as f32)
+    } else {
+        Rect::default()
     }
 }
 
@@ -753,9 +772,49 @@ pub(crate) fn measure_flow(
     table.pos[0] = [0.0, 0.0];
     table.clip[0] = Rect::new(0.0, 0.0, env.window.w, env.window.h);
     position_tree(table, 0, env.scale);
+    measure_local_blocks(table, env.scale);
 }
 
-/// Positions each bounded block once, then performs final chrome placement.
+fn measure_local_blocks(table: &mut Table, scale: f32) {
+    table.flow.local_pos.resize(table.len(), [0.0; 2]);
+    table.flow.local_clip.resize(table.len(), Rect::default());
+    for k in 0..table.flow.blocks.len() {
+        let block = table.flow.blocks[k];
+        if block.virtual_extent.is_some() {
+            continue;
+        }
+        let at = block.node as usize;
+        let [width, height] = table.size[at];
+        assert!(
+            width.is_finite() && height.is_finite() && width <= 1.0e7 && height <= 1.0e7,
+            "unbounded immediate flow block"
+        );
+        table.pos[at] = [0.0; 2];
+        // the page may later expose any part of this bounded local subtree
+        table.clip[at] = Rect::new(0.0, 0.0, width, height);
+        position_tree(table, at, scale);
+        let end = table.end(at);
+        table.flow.local_pos[at..end].copy_from_slice(&table.pos[at..end]);
+        table.flow.local_clip[at..end].copy_from_slice(&table.clip[at..end]);
+    }
+}
+
+fn translated_clip(local: Rect, origin_x: f32, top: f64, page: Rect) -> Rect {
+    let x = (f64::from(local.x) + f64::from(origin_x)).max(f64::from(page.x));
+    let y = (f64::from(local.y) + top).max(f64::from(page.y));
+    let right = (f64::from(local.x) + f64::from(local.w) + f64::from(origin_x))
+        .min(f64::from(page.x + page.w));
+    let bottom = (f64::from(local.y) + f64::from(local.h) + top).min(f64::from(page.y + page.h));
+    #[allow(clippy::cast_possible_truncation)]
+    // intersected window coordinates, never document prefixes
+    if !local.is_empty() && right > x && bottom > y {
+        Rect::new(x as f32, y as f32, (right - x) as f32, (bottom - y) as f32)
+    } else {
+        Rect::default()
+    }
+}
+
+/// Translates retained local geometry; never positions children a second time.
 pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
     let root = table.flow.root as usize;
     let clip = table.clip[root].intersect(table.rect(root));
@@ -763,35 +822,37 @@ pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
         let b = table.flow.blocks[k];
         let at = b.node as usize;
         if let Some(extent) = b.virtual_extent {
-            let top = b.top.max(f64::from(clip.y));
-            let bottom = (b.top + extent).min(f64::from(clip.y + clip.h));
-            #[allow(clippy::cast_possible_truncation)] // intersected window-local coordinates
-            let rect = if bottom > top {
-                Rect::new(
-                    table.pos[root][0],
-                    top as f32,
-                    table.size[root][0],
-                    (bottom - top) as f32,
-                )
-            } else {
-                Rect::default()
-            };
+            let rect = flow_span_rect(table.rect(root), clip, b.top, extent);
             table.pos[at] = [rect.x, rect.y];
             table.size[at] = [rect.w, rect.h];
             table.clip[at] = clip.intersect(rect);
         } else {
             let height = table.size[at][1];
-            assert!(
-                height.is_finite() && height <= 1.0e7,
-                "unbounded immediate flow block"
-            );
             let visible =
                 b.top < f64::from(clip.y + clip.h) && b.top + f64::from(height) > f64::from(clip.y);
-            #[allow(clippy::cast_possible_truncation)] // visible block has bounded local dimensions
-            let y = if visible { b.top as f32 } else { 0.0 };
-            table.pos[at] = [table.pos[root][0], y];
-            table.clip[at] = if visible { clip } else { Rect::default() };
-            position_tree(table, at, env.scale);
+            let mut node = at;
+            let end = table.end(at);
+            while node < end {
+                if table.has(node, flag::FLOAT) {
+                    node = table.end(node);
+                    continue;
+                }
+                let local = table.flow.local_pos[node];
+                #[allow(clippy::cast_possible_truncation)]
+                // subtract document offset before casting bounded local positions
+                let y = if visible {
+                    (b.top + f64::from(local[1])) as f32
+                } else {
+                    local[1]
+                };
+                table.pos[node] = [table.pos[root][0] + local[0], y];
+                table.clip[node] = if visible {
+                    translated_clip(table.flow.local_clip[node], table.pos[root][0], b.top, clip)
+                } else {
+                    Rect::default()
+                };
+                node += 1;
+            }
         }
     }
     finish(table, prev, env);

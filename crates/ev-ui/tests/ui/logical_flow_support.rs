@@ -55,6 +55,13 @@ pub(crate) struct Page {
     pub(crate) flow_size: Option<(f32, f32)>,
     pub(crate) wants_tabs: bool,
     pub(crate) suppress_field: bool,
+    pub(crate) lower_field_top: Option<f32>,
+    pub(crate) focus_field: bool,
+    pub(crate) local_field_top: Option<(Id, f32)>,
+    pub(crate) work_widths: [Option<f32>; 2],
+    pub(crate) ancestor_pad: f32,
+    pub(crate) floating: bool,
+    pub(crate) first_from_work: Option<f64>,
 }
 
 impl Page {
@@ -85,6 +92,13 @@ impl Page {
             flow_size: None,
             wants_tabs: false,
             suppress_field: false,
+            lower_field_top: None,
+            focus_field: false,
+            local_field_top: None,
+            work_widths: [None, None],
+            ancestor_pad: 0.0,
+            floating: false,
+            first_from_work: None,
         }
     }
 }
@@ -111,11 +125,19 @@ impl App for Page {
                 |_| {},
             );
         }
-        if let Some((width, height)) = self.ancestor_clip {
+        if self.floating {
+            ui.floating(
+                Id::new("floating-page"),
+                Anchor::Point(ev_draw::geom::Point::new(0.0, 0.0)),
+                &Style::column().size(Sizing::Fixed(320.0), Sizing::Fixed(240.0)),
+                |ui| self.build_flow(ui),
+            );
+        } else if let Some((width, height)) = self.ancestor_clip {
             ui.container(
                 ANCESTOR,
                 &Style::column()
                     .size(Sizing::Fixed(width), Sizing::Fixed(height))
+                    .pad(self.ancestor_pad)
                     .clip(),
                 |ui| self.build_flow(ui),
             );
@@ -130,6 +152,16 @@ impl App for Page {
             cx.span(FIRST).is_none(),
             "provisional geometry must not escape"
         );
+        self.local_field_top = cx.local_top(Id::within(Id::within(PAGE, MIDDLE), FIELD));
+        if let Some(extent) = self.first_from_work {
+            cx.set_span_extent(FIRST, extent);
+        }
+        self.work_widths = [
+            cx.work_area(&self.flow, FIRST, self.anchor)
+                .map(|a| a.full_width()),
+            cx.work_area(&self.flow, SECOND, self.anchor)
+                .map(|a| a.full_width()),
+        ];
         cx.resolve(&mut self.flow, self.anchor.take());
         self.spans = [cx.span(FIRST), cx.span(SECOND)];
     }
@@ -264,6 +296,13 @@ impl Page {
                     |ui| {
                         let mut show = |ui: &mut Ui| {
                             if self.field_visible {
+                                if let Some(top) = self.lower_field_top {
+                                    ui.container(
+                                        Id::new("field-spacer"),
+                                        &Style::column().size(Sizing::GROW, Sizing::Fixed(top)),
+                                        |_| {},
+                                    );
+                                }
                                 ui.text_field(
                                     FIELD,
                                     &mut self.input,
@@ -273,6 +312,10 @@ impl Page {
                                         ..field::single_style()
                                     },
                                 );
+                                if self.focus_field {
+                                    ui.focus(FIELD);
+                                    self.focus_field = false;
+                                }
                             }
                         };
                         let declare = |ui: &mut Ui| {

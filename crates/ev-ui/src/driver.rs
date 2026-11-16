@@ -440,6 +440,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         Geometry::new(&self.core.prev)
     }
 
+    /// Calls to the actual child-positioning pass for this node in the frame.
+    #[cfg(feature = "probe")]
+    pub fn position_children_calls(&self, id: Id) -> Option<u32> {
+        let at = self.core.prev.find(id)?;
+        Some(self.core.prev.position_calls.get(at).copied().unwrap_or(0))
+    }
+
     /// The frame on screen as JSON, for measuring layout from outside
     /// the process: every node's rectangle, padding, gap and, for text,
     /// its baseline. The format is described in the `dump` module. It
@@ -883,6 +890,11 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 table: &mut core.table,
                 prev: &core.prev,
                 env,
+                now,
+                target: time.target,
+                started: frame_start,
+                request: &mut core.request,
+                request_from: &mut core.request_from,
             });
             assert!(
                 core.table.flow.resolved,

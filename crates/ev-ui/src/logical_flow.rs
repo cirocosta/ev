@@ -5,6 +5,8 @@
 
 use ev_draw::geom::{Point, Rect, Size};
 use ev_host::{Event, ScrollUnit, Time};
+use std::panic::Location;
+use std::time::{Duration, Instant};
 
 use crate::layout::Env;
 use crate::node::{NONE, Table, flag};
@@ -214,6 +216,8 @@ pub(crate) struct FrameFlow {
     pub blocks: Vec<FrameBlock>,
     pub offset: f64,
     pub resolved: bool,
+    pub local_pos: Vec<[f32; 2]>,
+    pub local_clip: Vec<Rect>,
 }
 
 impl FrameFlow {
@@ -223,6 +227,8 @@ impl FrameFlow {
             blocks: Vec::new(),
             offset: 0.0,
             resolved: false,
+            local_pos: Vec::new(),
+            local_clip: Vec::new(),
         }
     }
     pub fn clear(&mut self) {
@@ -241,9 +247,111 @@ pub struct LogicalLayoutCx<'a> {
     pub(crate) table: &'a mut Table,
     pub(crate) prev: &'a Table,
     pub(crate) env: Env,
+    pub(crate) now: Time,
+    pub(crate) target: Time,
+    pub(crate) started: Instant,
+    pub(crate) request: &'a mut bool,
+    pub(crate) request_from: &'a mut Option<&'static Location<'static>>,
 }
 
 impl LogicalLayoutCx<'_> {
+    /// Replaces only a virtual extent, before the single final resolution.
+    ///
+    /// # Panics
+    /// Panics after resolution, for a missing/nonvirtual block, or invalid extent.
+    pub fn set_span_extent(&mut self, id: Id, extent: f64) {
+        assert!(!self.table.flow.resolved, "extent changed after resolution");
+        assert!(
+            extent.is_finite() && extent >= 0.0,
+            "invalid virtual extent"
+        );
+        let block = self
+            .table
+            .flow
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == id && b.virtual_extent.is_some())
+            .expect("virtual flow block");
+        block.virtual_extent = Some(extent);
+    }
+
+    /// A measured immediate node's block and local top. Floats are excluded.
+    pub fn local_top(&self, node: Id) -> Option<(Id, f32)> {
+        let at = self.table.find(node)?;
+        if self.table.has(at, flag::FLOAT | flag::IN_FLOAT) {
+            return None;
+        }
+        let block = self.table.flow.blocks.iter().find(|b| {
+            b.virtual_extent.is_none()
+                && b.node as usize <= at
+                && at < self.table.end(b.node as usize)
+        })?;
+        Some((block.id, self.table.flow.local_pos.get(at)?[1]))
+    }
+
+    /// Chooses work, not presentation, using exact current declared extents.
+    /// Returns None after resolution or for a nonvirtual/unplaced floating root.
+    pub fn work_area(
+        &self,
+        flow: &LogicalFlow,
+        id: Id,
+        anchor: Option<FlowAnchor>,
+    ) -> Option<crate::surface::SurfaceWorkArea> {
+        if self.table.flow.resolved
+            || self
+                .table
+                .has(self.table.flow.root as usize, flag::IN_FLOAT | flag::FLOAT)
+        {
+            return None;
+        }
+        let mut total = 0.0;
+        let mut top = None;
+        let mut target = None;
+        let mut extent = 0.0;
+        for b in &self.table.flow.blocks {
+            let height = self.block_extent(b.id)?;
+            if b.id == id && b.virtual_extent.is_some() {
+                top = Some(total);
+                extent = height;
+            }
+            if anchor.is_some_and(|a| a.block == b.id) {
+                target = Some(total);
+            }
+            total += height;
+            assert!(total.is_finite(), "flow extent overflow");
+        }
+        let top = top?;
+        let root = self.table.flow.root as usize;
+        let root_rect = self.table.rect(root);
+        let offset = match (anchor, target) {
+            (Some(a), Some(prefix)) => prefix + a.within - f64::from(a.viewport_y),
+            _ => flow.offset(),
+        }
+        .max(0.0)
+        .min((total - f64::from(root_rect.h)).max(0.0));
+        let top = f64::from(root_rect.y) + top - offset;
+        let clip = self.table.clip[root].intersect(root_rect);
+        let rect = crate::layout::flow_span_rect(root_rect, clip, top, extent);
+        let clip = crate::layout::snap_rect(rect.intersect(clip), self.env.scale);
+        Some(crate::surface::SurfaceWorkArea {
+            width: crate::layout::snap_rect(root_rect, self.env.scale).w,
+            scale: ev_draw::geom::Scale(self.env.scale),
+            height: clip.h,
+            offset: if clip.is_empty() {
+                0.0
+            } else {
+                (f64::from(clip.y) - top).max(0.0)
+            },
+            visible: !clip.is_empty(),
+        })
+    }
+
+    /// Time left before this frame's target, with elapsed work subtracted.
+    pub fn remaining(&self) -> Duration {
+        self.target
+            .since(self.now)
+            .saturating_sub(self.started.elapsed())
+    }
     /// Measured local extent; no provisional span rectangle is published.
     pub fn block_extent(&self, id: Id) -> Option<f64> {
         let b = self.table.flow.blocks.iter().find(|b| b.id == id)?;
@@ -322,6 +430,14 @@ impl LogicalLayoutCx<'_> {
             clip,
             content_offset: (f64::from(clip.y) - b.top).max(0.0),
         })
+    }
+}
+
+impl crate::FrameRequest for LogicalLayoutCx<'_> {
+    #[track_caller]
+    fn request_frame(&mut self) {
+        *self.request = true;
+        self.request_from.get_or_insert_with(Location::caller);
     }
 }
 
