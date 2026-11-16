@@ -40,6 +40,7 @@ mod stream;
 mod surface;
 pub(crate) mod tools;
 mod turn;
+mod waits;
 
 pub use derive::duplicate_id;
 pub(crate) use derive::{EntryIndex, derive, turn_key};

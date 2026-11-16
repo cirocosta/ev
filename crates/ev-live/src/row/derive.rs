@@ -51,6 +51,7 @@ const UNIQUE_CHECK: usize = 2_000;
 #[derive(Default)]
 pub(crate) struct EntryIndex {
     pub(super) entries: Vec<EntryRows>,
+    pub(super) waits: super::waits::WaitRows,
     /// Touches of items and entries already derived, not yet applied.
     pub(super) pending: Vec<Touched>,
     /// The stream's rows follow the last entry's rows in the tree.
@@ -65,6 +66,11 @@ pub(crate) struct EntryIndex {
 }
 
 impl EntryIndex {
+    /// exact root wait targets, validated against the final protocol state.
+    pub(crate) fn wait_rows(&self, state: &ev_protocol::State) -> (Option<RowId>, Option<RowId>) {
+        self.waits.targets(state)
+    }
+
     /// Takes what the fold touched. A touch of something not derived yet
     /// is dropped: the entry or the new items are derived whole from the
     /// transcript. `touched` is left empty.
@@ -341,6 +347,7 @@ impl Deriver<'_> {
             self.detach();
             self.rows.truncate(cut);
             self.index.entries.truncate(have);
+            self.index.waits.truncate(have);
         }
     }
 
@@ -420,6 +427,7 @@ impl Deriver<'_> {
         self.detach();
         self.rows.truncate(from);
         self.index.entries.truncate(entry);
+        self.index.waits.truncate(entry);
         for at in entry..self.transcript.entries.len() {
             self.derive_entry(at);
         }

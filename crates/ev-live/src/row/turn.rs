@@ -28,6 +28,7 @@ impl Deriver<'_> {
         old: Option<(&[Row], &TurnRows)>,
     ) -> (Vec<Row>, TurnRows) {
         let transcript = self.transcript;
+        self.index.waits.clear_entry(at);
         let cx = Cx {
             transcript,
             entry: at,
@@ -43,14 +44,11 @@ impl Deriver<'_> {
         // the pieces of every item, one after the other.
         let mut all: Vec<Piece> = Vec::with_capacity(2 * turn.items.len() + 2);
         for i in 0..turn.items.len() {
-            builts.push(items::build(
-                &cx,
-                i,
-                Some(&mut st.call),
-                None,
-                None,
-                &mut all,
-            ));
+            let built = items::build(&cx, i, Some(&mut st.call), None, None, &mut all);
+            self.index
+                .waits
+                .record(&transcript.state, &turn.items[i], (at, i), built.id);
+            builts.push(built);
         }
         for i in 0..turn.items.len() {
             self.note_report(at, i);
@@ -289,6 +287,9 @@ impl Deriver<'_> {
             let mut scratch = std::mem::take(&mut self.index.pieces);
             scratch.clear();
             let built = items::build(&cx, i, Some(&mut cursor), None, None, &mut scratch);
+            self.index
+                .waits
+                .record(&transcript.state, &turn.items[i], (entry, i), built.id);
             st.call = cursor;
             let (id, class, contrib) = (built.id, built.class, built.contrib);
             let hint = built.hint.clone();
@@ -494,6 +495,12 @@ impl Deriver<'_> {
             self.index.pieces = scratch;
             return true;
         }
+        self.index.waits.record(
+            &transcript.state,
+            &turn.items[item],
+            (entry, item),
+            built.id,
+        );
         let group = st.items[item].group;
         if group != NONE {
             let g = &mut st.groups[group as usize];

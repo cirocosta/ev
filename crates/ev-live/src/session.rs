@@ -209,8 +209,15 @@ pub struct SessionSnap {
     pub derive: Duration,
     /// The tool call that waits for a decision.
     pub approval: Option<Arc<Approval>>,
+    /// the exact root row of this pending approval. none when closed,
+    /// when retained rows await a reset replay, or no derived row matches.
+    /// inlined child rows never become this target.
+    pub approval_row: Option<RowId>,
     /// The questions that wait for an answer, with their options.
     pub question: Option<Arc<Question>>,
+    /// the exact root row of this pending question, with the same
+    /// validity rules as `approval_row`.
+    pub question_row: Option<RowId>,
     /// What the last successful `plan` call wrote.
     pub plan: Option<Arc<Plan>>,
     pub totals: Totals,
@@ -316,7 +323,9 @@ impl SessionSnap {
             lag: Duration::ZERO,
             derive: Duration::ZERO,
             approval: None,
+            approval_row: None,
             question: None,
+            question_row: None,
             plan: None,
             totals: Totals::default(),
             facts: Arc::default(),
@@ -1017,6 +1026,8 @@ impl Folder {
                 .clone()
                 .unwrap_or_else(|| SessionSnap::connecting(Arc::clone(&self.id)));
             snap.status = self.status.clone();
+            snap.approval_row = None;
+            snap.question_row = None;
             snap.lag = lag;
             snap.reset_epoch = self.reset_epoch;
             // the rows are the ones shown: nothing changed in them.
@@ -1069,6 +1080,11 @@ impl Folder {
         let state = &self.transcript.state;
         let settings = &state.session.settings;
         let usage = state.usage;
+        let (approval_row, question_row) = if self.closed {
+            (None, None)
+        } else {
+            self.index.wait_rows(state)
+        };
         let snap = SessionSnap {
             id: Arc::clone(&self.id),
             rows,
@@ -1088,6 +1104,8 @@ impl Folder {
                 state.question.as_ref(),
                 prev.and_then(|p| p.question.as_ref()),
             ),
+            approval_row,
+            question_row,
             plan: shared(state.plan.as_ref(), prev.and_then(|p| p.plan.as_ref())),
             totals: Totals {
                 turns: u32::try_from(self.transcript.turn_count()).unwrap_or(u32::MAX),
