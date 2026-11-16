@@ -536,7 +536,7 @@ fn tool_label(tool: &ToolCallItem, cwd: &str, graph: bool) -> (Arc<str>, graph::
     let name = row::tool_label(&tool.call.name);
     let hint = row::hints::shared_hint(tool, cwd);
     let graph = if graph {
-        graph::GraphMeta::tool(&tool.call.name, &name, &hint)
+        graph::GraphMeta::tool(&tool.call, &name, &hint)
     } else {
         graph::GraphMeta::Span
     };

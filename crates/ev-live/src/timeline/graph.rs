@@ -3,13 +3,16 @@
 //! Parallel work adds. Invocation time and uncovered self time are separate:
 //! each invocation is clipped before merging, including followed child work.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::sync::{Arc, LazyLock};
 
+use ev_protocol::ToolCall;
 use rustc_hash::FxHashMap;
 
 use super::{Kind, Node, SessionTimeline, Span};
 use crate::directory::SessionKey;
+use crate::row::tools::argument;
 
 static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
     [
@@ -44,17 +47,17 @@ pub enum GraphMeta {
 }
 
 impl GraphMeta {
-    pub(super) fn tool(name: &str, shown_name: &str, hint: &Arc<str>) -> Self {
-        let hint = || {
+    pub(super) fn tool(call: &ToolCall, shown_name: &str, hint: &Arc<str>) -> Self {
+        let clipped_hint = || {
             hint.char_indices()
                 .nth(super::LABEL_CHARS)
                 .map_or_else(|| Arc::clone(hint), |(at, _)| Arc::from(&hint[..at]))
         };
-        match name {
-            "shell" => Self::Command(hint()),
-            "read_file" | "edit_file" | "write_file" => Self::Files(hint()),
-            "glob_files" | "grep_files" => Self::Search(hint()),
-            "subagent" => Self::Subagent(hint()),
+        match call.name.as_str() {
+            "shell" => Self::Command(shell_key(call, hint)),
+            "read_file" | "edit_file" | "write_file" => Self::Files(clipped_hint()),
+            "glob_files" | "grep_files" => Self::Search(clipped_hint()),
+            "subagent" => Self::Subagent(clipped_hint()),
             _ => Self::Tool(shown_name.into()),
         }
     }
@@ -96,6 +99,38 @@ impl GraphMeta {
             | Self::Search(s)
             | Self::Subagent(s)
             | Self::Tool(s) => Some(s),
+        }
+    }
+}
+
+// Graph identity follows the old raw first-line hint. Chart's structural
+// preview can omit SSH transport or combine script lines, merging distinct calls.
+fn shell_key(call: &ToolCall, hint: &Arc<str>) -> Arc<str> {
+    let raw = match argument(call, "action") {
+        "" | "run" => Cow::Borrowed(argument(call, "command")),
+        action => Cow::Owned(format!("{action} {}", argument(call, "id"))),
+    };
+    let raw = raw.trim();
+    let (first, suffix) = raw
+        .split_once('\n')
+        .map_or((raw, ""), |(first, _)| (first.trim_end(), " ..."));
+    let borrowed = first
+        .char_indices()
+        .nth(super::LABEL_CHARS)
+        .map(|(at, _)| &first[..at])
+        .or_else(|| suffix.is_empty().then_some(first));
+    if let Some(label) = borrowed {
+        if label == hint.as_ref() {
+            Arc::clone(hint)
+        } else {
+            label.into()
+        }
+    } else {
+        let label = first.chars().chain(suffix.chars()).take(super::LABEL_CHARS);
+        if label.clone().eq(hint.chars()) {
+            Arc::clone(hint)
+        } else {
+            label.collect::<String>().into()
         }
     }
 }

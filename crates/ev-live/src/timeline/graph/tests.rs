@@ -54,6 +54,139 @@ fn node(kind: Kind, label: &str, start: i64, end: i64, depth: u8) -> Node {
     }
 }
 
+fn shell_history(commands: &[&str]) -> Arc<SessionTimeline> {
+    let mut events = vec![
+        (0, "session", json!({"id": "shell-identity", "cwd": "/w"})),
+        (0, "turn.start", json!({"id": "turn"})),
+        (
+            0,
+            "message",
+            json!({"role": "user", "text": "run commands"}),
+        ),
+    ];
+    for (index, command) in commands.iter().enumerate() {
+        let id = format!("call-{index}");
+        events.push((index * 2 + 1, "message", json!({"role": "assistant",
+            "tool_calls": [{"id": id, "name": "shell", "arguments": {"action": "run", "command": command}}]})));
+        events.push((
+            index * 2 + 2,
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": "done"}),
+        ));
+    }
+    events.push((
+        commands.len() * 2 + 1,
+        "turn.end",
+        json!({"id": "turn", "status": "done"}),
+    ));
+    let events: Vec<Event> = events.into_iter().enumerate().map(|(index, (second, kind, payload))| {
+        let mut event = json!({"seq": index + 1, "time": format!("2026-11-01T00:00:{second:02}Z"), "type": kind});
+        event[kind.replace('.', "_")] = payload;
+        serde_json::from_value(event).unwrap()
+    }).collect();
+    let mut folder = crate::session::Folder::new("shell-identity".into());
+    folder.watch_timeline(true);
+    folder.apply(
+        events
+            .into_iter()
+            .map(|event| crate::Signal::Event(Box::new(event))),
+    );
+    folder.snapshot(std::time::Duration::ZERO).timeline
+}
+
+// pinned tools.rs:637-641,657-660 keeps the transport in a shell hint;
+// flame.rs::classify cuts its raw first-line preview to 80 characters.
+#[test]
+fn shell_hosts_stay_distinct_graph_operations_while_chart_keeps_its_preview() {
+    let commands = ["ssh host-a 'cargo test'", "ssh host-b 'cargo test'"];
+    let timeline = shell_history(&commands);
+    let chart: Vec<_> = timeline
+        .turns
+        .iter()
+        .flat_map(|t| t.nodes.iter())
+        .filter(|n| n.span.kind == Kind::Shell)
+        .map(|n| &*n.span.label)
+        .collect();
+    assert_eq!(chart, ["shell cargo test", "shell cargo test"]);
+    let graph = built(&timeline, None, timeline.at);
+    let operations = &child(&graph.children[0], "command").children;
+    assert_eq!(
+        operations.iter().map(|f| &*f.key.label).collect::<Vec<_>>(),
+        commands
+    );
+    assert!(operations.iter().all(|f| f.aggregate_ms == 1_000));
+}
+
+#[test]
+fn multiline_shell_graph_identity_is_the_trimmed_raw_first_line() {
+    let timeline = shell_history(&[
+        "  cargo test  \n cargo check \n",
+        "  printf 'a\\nb'\n echo done ",
+        "   ",
+    ]);
+    let chart: Vec<_> = timeline
+        .turns
+        .iter()
+        .flat_map(|t| t.nodes.iter())
+        .filter(|n| n.span.kind == Kind::Shell)
+        .map(|n| &*n.span.label)
+        .collect();
+    assert_eq!(
+        chart,
+        [
+            "shell cargo test; cargo check",
+            "shell printf 'a\\nb'; echo done",
+            "shell"
+        ]
+    );
+    let graph = built(&timeline, None, timeline.at);
+    let operations = &child(&graph.children[0], "command").children;
+    assert_eq!(
+        operations.iter().map(|f| &*f.key.label).collect::<Vec<_>>(),
+        ["cargo test ...", "printf 'a\\nb' ..."]
+    );
+}
+
+#[test]
+fn shell_graph_keys_clip_raw_unicode_suffixes_and_action_ids() {
+    for (arguments, expected) in [
+        (
+            json!({"command": " \n cargo test \n "}),
+            "cargo test".to_string(),
+        ),
+        (
+            json!({"command": "cargo test", "action": "run"}),
+            "cargo test".into(),
+        ),
+        (json!({"command": " \n "}), String::new()),
+        (
+            json!({"command": format!("{}\nnext", "漢".repeat(80))}),
+            "漢".repeat(80),
+        ),
+        (
+            json!({"command": format!("{}\nnext", "漢".repeat(78))}),
+            format!("{} .", "漢".repeat(78)),
+        ),
+        (
+            json!({"action": "poll", "id": " job\nignored "}),
+            "poll  job ...".into(),
+        ),
+        (json!({"action": "stop", "id": " a "}), "stop  a".into()),
+        (
+            json!({"hypothesis": "not the legacy command field"}),
+            String::new(),
+        ),
+    ] {
+        let call = ToolCall {
+            name: "shell".into(),
+            arguments,
+            ..Default::default()
+        };
+        let meta = GraphMeta::tool(&call, "shell", &"unrelated Chart preview".into());
+        assert_eq!(meta.operation().unwrap().as_ref(), expected);
+    }
+}
+
 fn session(nodes: Vec<Node>) -> SessionTimeline {
     SessionTimeline {
         watched: true,
@@ -238,7 +371,12 @@ fn long_hints_have_eighty_characters_without_the_chart_prefix() {
         };
         let (chart, meta) = crate::timeline::tool_label(&tool, "/w", true);
         let hint = crate::row::hints::shared_hint(&tool, "/w");
-        let expected: String = hint.chars().take(80).collect();
+        let graph_hint = if name == "shell" {
+            crate::row::tools::argument(&tool.call, "command")
+        } else {
+            &hint
+        };
+        let expected: String = graph_hint.chars().take(80).collect();
         assert_eq!(
             meta.operation().map(|s| &**s),
             Some(expected.as_str()),
@@ -358,16 +496,28 @@ fn metadata_reuses_short_hints_and_generic_names_keep_identity() {
         "grep_files",
         "subagent",
     ] {
-        let meta = GraphMeta::tool(name, name, &hint);
+        let call = ToolCall {
+            name: name.into(),
+            arguments: json!({"command": hint.as_ref()}),
+            ..Default::default()
+        };
+        let meta = GraphMeta::tool(&call, name, &hint);
         assert!(Arc::ptr_eq(meta.operation().unwrap(), &hint), "{name}");
     }
     for name in ["mcp__work__read", "mcp__work__write", "custom_tool"] {
         let display = crate::row::tool_label(name);
         assert_eq!(
-            GraphMeta::tool(name, &display, &hint)
-                .operation()
-                .unwrap()
-                .as_ref(),
+            GraphMeta::tool(
+                &ToolCall {
+                    name: name.into(),
+                    ..Default::default()
+                },
+                &display,
+                &hint
+            )
+            .operation()
+            .unwrap()
+            .as_ref(),
             display
         );
     }
