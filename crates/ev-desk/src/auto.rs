@@ -625,6 +625,10 @@ enum HomeScene {
     Picker,
     /// Two mentions taken, words after them, the line naming them.
     Chips,
+    /// Sent: the server prepares the session, the box takes more words.
+    Preparing,
+    /// The server refused: the words stay, a line says why, Retry.
+    Failed,
 }
 
 /// The states of the API key field the poses show.
@@ -720,7 +724,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 169] = [
+static SHOTS: [Shot; 172] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1255,6 +1259,27 @@ static SHOTS: [Shot; 169] = [
         Pose::Home(HomeScene::Picker),
         NARROW,
     ),
+    sized(
+        "202-home-preparing-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Preparing),
+        WIDE,
+    ),
+    sized(
+        "203-home-failed-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::Failed),
+        WIDE,
+    ),
+    sized(
+        "204-home-controls-narrow-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::Empty),
+        NARROW,
+    ),
 ];
 
 /// The catalog Home's poses show.
@@ -1688,8 +1713,22 @@ impl Auto {
                         ],
                         "Fix the flaky upload test and show me the diff",
                     ),
+                    HomeScene::Preparing | HomeScene::Failed => (
+                        vec![Mention::Project {
+                            id: "p-research".into(),
+                            name: "Research".into(),
+                        }],
+                        "Fix the flaky upload test and show me the diff",
+                    ),
                 };
                 desk.stage_home(&HOME_PROJECTS, taken, text);
+                match scene {
+                    HomeScene::Preparing => desk.stage_home_prep(None),
+                    HomeScene::Failed => {
+                        desk.stage_home_prep(Some("Could not start the session: the disk is full"));
+                    }
+                    HomeScene::Empty | HomeScene::Picker | HomeScene::Chips => {}
+                }
             }
             Pose::Details => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
