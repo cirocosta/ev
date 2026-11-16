@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use ev_draw::arena::{Arena, HeapBlocks};
 use ev_draw::atlas::Atlas;
-use ev_draw::geom::{Rect, Scale};
+use ev_draw::geom::{Point, Rect, Scale};
 use ev_draw::render::NullRenderer;
 use ev_draw::text::FixedShaper;
 use ev_host::{Event, Script, WindowId, WindowOptions};
-use ev_ui::surface::{Anchor, Change, Surface};
+use ev_ui::surface::{Anchor, Change, Pool, Surface};
 use ev_ui::{
     App, Driver, FlowAnchor, FrameRequest, Id, LogicalFlow, LogicalLayoutCx, NullPresenter,
     PaintCx, Role, Sizing, Style, Theme, Ui,
@@ -28,6 +28,11 @@ const AFTER: Id = Id::new("after");
 struct Proof {
     flow: LogicalFlow,
     surface: TestSurface,
+    pool: Arc<Pool>,
+    atlas: Atlas,
+    bump_at_paint: bool,
+    paint_slots: usize,
+    paint_work: ((u64, usize), (u64, usize)),
     global: f64,
     width: f32,
     row: u64,
@@ -108,9 +113,24 @@ impl App for Proof {
         }
     }
     fn paint(&mut self, cx: &mut PaintCx) {
-        if self.placed && self.surface.external_current() {
-            self.surface.paint(cx.frame());
+        if self.bump_at_paint {
+            self.bump_at_paint = false;
+            crate::surface_support::bump_epoch(&self.atlas);
         }
+        let slots = cx.frame().slots().len();
+        let before = (self.surface.stats().prepares_inline, self.pool.queued());
+        if self.placed {
+            if self.surface.external_current() {
+                self.surface.paint(cx.frame());
+            } else {
+                cx.request_frame();
+            }
+        }
+        self.paint_slots = cx.frame().slots().len() - slots;
+        self.paint_work = (
+            before,
+            (self.surface.stats().prepares_inline, self.pool.queued()),
+        );
     }
 }
 
@@ -118,17 +138,17 @@ struct Window {
     script: Script<Driver<Proof, NullPresenter>>,
     id: WindowId,
     prepare: Arc<TextPrepare>,
-    pool: ev_ui::surface::Pool,
+    pool: Arc<Pool>,
     list: TestList,
 }
 impl Window {
     fn new(global: f64, scale: f32) -> Self {
         let heap = Arc::new(HeapBlocks::new());
         let arena = Arena::new(heap.clone(), 1 << 14);
-        let atlas = Atlas::default();
+        let atlas = Atlas::with_page_limit(512, 1);
         let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
         let shaper = Arc::new(FixedShaper);
-        let pool = ev_ui::surface::Pool::inline(shaper.clone(), atlas.clone(), arena.clone());
+        let pool = Arc::new(Pool::inline(shaper.clone(), atlas.clone(), arena.clone()));
         let prepare = Arc::new(TextPrepare::new());
         let list = rows(100);
         let mut surface = Surface::new(prepare.clone(), &pool);
@@ -136,6 +156,11 @@ impl Window {
         let proof = Proof {
             flow: LogicalFlow::new(&[BEFORE, GLOBAL, LIST, AFTER]),
             surface,
+            pool: Arc::clone(&pool),
+            atlas: atlas.clone(),
+            bump_at_paint: false,
+            paint_slots: 0,
+            paint_work: ((0, 0), (0, 0)),
             global,
             width: 299.5,
             row: 20,
@@ -283,4 +308,39 @@ fn measured_height_changes_do_not_use_old_prefixes_for_the_page_target() {
         app.surface.presented_rect(20).unwrap().y + app.within,
         app.viewport_y
     );
+}
+
+#[test]
+fn an_atlas_change_after_place_requests_recovery_without_paint_work() {
+    let mut w = Window::new(16_777_216.5, 2.0);
+    w.pool.run_pending(usize::MAX);
+    w.frame();
+    let app = w.script.handler().app();
+    assert!(app.placed && app.paint_slots > 0);
+    assert!(app.surface.hit(Point::new(10.0, 40.0)).is_some());
+    assert!(!w.script.window(w.id).unwrap().frame_requested());
+    w.script.handler_mut().app_mut().bump_at_paint = true;
+    w.frame();
+    let app = w.script.handler().app();
+    assert!(
+        app.placed,
+        "placement succeeded before the controlled atlas bump"
+    );
+    assert_eq!(app.paint_slots, 0);
+    assert!(app.surface.hit(Point::new(10.0, 40.0)).is_none());
+    assert_eq!(
+        app.paint_work.0, app.paint_work.1,
+        "paint does no prepare or scheduling"
+    );
+    assert!(
+        w.script.window(w.id).unwrap().frame_requested(),
+        "stale paint needs a recovery frame"
+    );
+    // Consume only that request: no Visibility event or synthetic wake.
+    assert!(w.script.frame(w.id));
+    let app = w.script.handler().app();
+    assert!(app.placed && app.paint_slots > 0);
+    assert!(app.surface.hit(Point::new(10.0, 40.0)).is_some());
+    assert_eq!(app.paint_work.0, app.paint_work.1);
+    assert!(!w.script.window(w.id).unwrap().frame_requested());
 }
