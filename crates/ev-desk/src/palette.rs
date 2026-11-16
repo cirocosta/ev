@@ -34,7 +34,7 @@ use search::{Query, Rank};
 /// The rows shown at once.
 pub const SHOWN: usize = 10;
 /// A row's height.
-pub const ROW_HEIGHT: f32 = 36.0;
+pub const ROW_HEIGHT: f32 = crate::chrome::popup::Popup::PALETTE.row;
 
 /// What Enter does with a row.
 #[derive(Clone, Debug, PartialEq, Eq)]

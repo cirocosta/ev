@@ -25,7 +25,8 @@ fn a_description_with_matches_stays_inside_the_palette_row() {
     rig.pump();
     let texts = texts(rig.desk().palette().expect("open"));
     assert!(texts.iter().any(|t| t.len() > 40), "a long description");
-    // the panel is centered and 700 wide; a row pads 12 on each side
+    // the panel is centered and 700 wide; a row's text ends 12 in (the
+    // panel's 4 of padding and the row's 8)
     let left = (common::WIDTH - 700.0) / 2.0;
     let right = left + 700.0 - 12.0;
     let geometry = rig.script.handler().geometry();
@@ -35,7 +36,9 @@ fn a_description_with_matches_stays_inside_the_palette_row() {
             continue;
         };
         let (label, r) = (node.label(), node.rect());
-        if label.len() > 1 && r.x > left && texts.iter().any(|t| t.contains(label)) {
+        // the text, not the row that carries the label for a screen reader
+        let text = node.role() == ev_ui::Role::Label;
+        if text && label.len() > 1 && r.x > left && texts.iter().any(|t| t.contains(label)) {
             shown += 1;
             widest = widest.max(r.x + r.w);
         }

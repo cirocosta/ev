@@ -1,7 +1,10 @@
-//! The palette as a modal layer: the panel the old viewer draws (700
-//! points wide at most, 24 below the top, rounded 12 on the raised fill),
-//! its query field, scope bar, count line, ten rows of 36 points, the
-//! note and the details of the selected row.
+//! The palette as a modal layer, in the popup look (`chrome::popup`,
+//! `Popup::PALETTE`): 700 points wide at most, 24 below the top, its
+//! query field (the field's edges, no fill of its own), the scopes as
+//! ghost buttons (the one on in the pressed fill), the count line, ten
+//! rows of 32 (the kind in a fixed column, the label, the detail in a
+//! fixed column), the note and the details of the selected row. A match
+//! is marked in the text ink at 600: amber means "waiting for you".
 //!
 //! The modal blocks the window below it and keeps Tab inside. The query
 //! field keeps the keyboard; Up, Down, Tab, Enter and Ctrl-1 to Ctrl-6 are
@@ -16,7 +19,12 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
 use super::search::{self, Query};
 use super::{Item, Palette, ROW_HEIGHT, SHOWN, Scope, Target};
-use crate::theme::Styles;
+use crate::chrome::controls::{self, Button, Kind, button};
+use crate::chrome::popup::Popup;
+use crate::theme::{Styles, height, role, space};
+
+/// The kind column: the widest kind word ("Command") in the caption role.
+const KIND: f32 = space::S48 + space::S8;
 
 /// The panel's widest.
 const WIDTH: f32 = 700.0;
@@ -137,21 +145,10 @@ fn row(
     inner: f32,
 ) -> bool {
     let selected = palette.selected() == Some(at);
-    let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(ROW_HEIGHT))
-        .padding(Edges::xy(12.0, 0.0))
-        .gap(12.0)
-        .radius(6.0)
-        .align(Align::Start, Align::Center);
     // the row the keyboard is on: fill_2; a pointer over a row is the
     // toolkit's fill_1
-    if selected {
-        style = style.fill(Paint::indexed(crate::theme::role::FILL_2));
-    }
-    let hit = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::ACCENT),
-        ..styles.bold
-    };
+    let style = Popup::PALETTE.row(selected).gap(space::S12);
+    let hit = hit_style(styles.ui_strong);
     let detail = (inner * 0.28).floor();
     let query = palette.parsed();
     ui.clickable(
@@ -160,24 +157,27 @@ fn row(
         &item.label,
         &style,
         |ui, _| {
-            let kind = Style::row().size(Sizing::Fixed(64.0), Sizing::FIT);
+            let kind = Style::row().size(Sizing::Fixed(KIND), Sizing::FIT);
             ui.container(Id::new("kind"), &kind, |ui| {
-                ui.label(Id::new("l"), item.kind, &styles.faint, false);
+                ui.label(Id::new("l"), item.kind, &styles.caption, false);
             });
             marked(
                 ui,
                 Id::new("label"),
                 &item.label,
                 query,
-                &styles.body,
+                &styles.ui,
                 &hit,
                 Sizing::GROW,
             );
             let small = TextStyle {
-                paint: styles.small.paint,
-                ..styles.small
+                paint: Paint::indexed(role::TEXT_3),
+                ..styles.label
             };
-            let hit_small = TextStyle { ..hit };
+            let hit_small = hit_style(TextStyle {
+                font: styles.fonts.bold,
+                ..styles.label
+            });
             marked(
                 ui,
                 Id::new("detail"),
@@ -194,36 +194,21 @@ fn row(
 
 fn scope_bar(ui: &mut Ui, styles: &Styles, palette: &Palette) -> Option<Scope> {
     let mut chosen = None;
+    // segmented ghost buttons: the first label on the rows' text edge
     let bar = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: 12.0,
-            top: 0.0,
-            right: 12.0,
-            bottom: 8.0,
+            left: 0.0,
+            top: space::S4,
+            right: 0.0,
+            bottom: space::S4,
         })
-        .gap(4.0);
-    let hover = ui.theme().hover;
+        .gap(space::S4);
     ui.container(Id::new("scopes"), &bar, |ui| {
         for (index, scope) in Scope::ALL.into_iter().enumerate() {
             let active = palette.scope() == scope;
-            let mut style = Style::row()
-                .padding(Edges::xy(8.0, 4.0))
-                .radius(6.0)
-                .align(Align::Center, Align::Center);
-            if active {
-                style = style.fill(hover);
-            }
-            let text = if active { scope.marked() } else { scope.name() };
-            let ink = if active { &styles.bold } else { &styles.small };
-            let r = ui.clickable(
-                Id::new("scope").with(index as u64),
-                Role::Button,
-                scope.name(),
-                &style,
-                |ui, _| ui.label(Id::new("l"), text, ink, false),
-            );
-            if r.clicked() {
+            let spec = Button::new(Kind::Ghost, scope.name()).chrome().on(active);
+            if button(ui, styles, None, Id::new("scope").with(index as u64), spec) {
                 chosen = Some(scope);
             }
         }
@@ -237,17 +222,15 @@ fn scope_bar(ui: &mut Ui, styles: &Styles, palette: &Palette) -> Option<Scope> {
 pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
     let mut out = Out::default();
     let window = (ui.input().size.w, ui.input().size.h);
-    let t = ui.theme();
-    let (raised, border, background) = (t.raised, t.border, t.background);
-    let width = (window.0 - 32.0).clamp(0.0, WIDTH);
+    let width = (window.0 - 2.0 * space::S16).clamp(0.0, WIDTH);
     // the modal's root is the window itself, with no padding of its own:
     // padding would inset the scrim, which a child places inside it
     let root = Style::column().size(Sizing::Fixed(window.0), Sizing::Fixed(window.1));
     let covering = root
         .padding(Edges {
-            left: 16.0,
+            left: space::S16,
             top: TOP,
-            right: 16.0,
+            right: space::S16,
             bottom: 0.0,
         })
         .align(Align::Start, Align::Center);
@@ -268,14 +251,12 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
                 "Close palette",
                 &covering,
                 |ui, _| {
-                    let panel = Style::column()
-                        .size(Sizing::Fixed(width), Sizing::FIT)
-                        .fill(raised)
-                        .border(1.0, border)
-                        .radius(12.0);
+                    let panel = Popup::PALETTE
+                        .panel()
+                        .size(Sizing::Fixed(width), Sizing::FIT);
                     // the panel absorbs its own clicks
                     ui.clickable(Id::new("panel"), Role::Group, "Palette", &panel, |ui, _| {
-                        panel_body(ui, styles, palette, (window, width, background), &mut out);
+                        panel_body(ui, styles, palette, (window, width), &mut out);
                     });
                 },
             );
@@ -286,10 +267,11 @@ pub fn declare(ui: &mut Ui, styles: &Styles, palette: &mut Palette) -> Out {
     out
 }
 
-fn hit_style(styles: &Styles) -> TextStyle {
+/// A match: `base` (a role at 600) in the text ink.
+fn hit_style(base: TextStyle) -> TextStyle {
     TextStyle {
-        paint: Paint::indexed(ev_ui::slot::ACCENT),
-        ..styles.bold
+        paint: Paint::indexed(role::TEXT),
+        ..base
     }
 }
 
@@ -298,25 +280,28 @@ fn panel_body(
     ui: &mut Ui,
     styles: &Styles,
     palette: &mut Palette,
-    (window, width, background): ((f32, f32), f32, Paint),
+    (window, width): ((f32, f32), f32),
     out: &mut Out,
 ) {
-    let t = ui.theme();
-    // the field
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 12.0));
-    let mut field_style = TextFieldStyle::from_theme(t).single_line();
+    let popup = Popup::PALETTE;
+    // the field: a control tall, the field's edges and no fill of its own,
+    // its text on the rows' text edge
+    let outer = Style::row().size(Sizing::GROW, Sizing::FIT);
+    let mut field_style = TextFieldStyle::from_theme(ui.theme()).single_line();
     field_style.wants_tabs = true;
     field_style.submit = ev_ui::Submit::Never;
-    field_style.radius = 8.0;
-    field_style.padding = Edges::xy(12.0, 8.0);
-    field_style.fill = Some(background);
-    crate::chrome::controls::field_edge(&mut field_style);
-    field_style.caret = t.accent;
+    field_style.radius = popup.row_radius();
+    field_style.padding = Edges::xy(
+        popup.inset - controls::EDGE,
+        (height::CONTROL - styles.ui.line_height) / 2.0 - controls::EDGE,
+    );
+    field_style.fill = None;
+    controls::field_edge(&mut field_style);
+    field_style.text = styles.ui;
+    field_style.caret = Paint::indexed(role::TEXT);
     field_style.placeholder = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..t.body
+        paint: Paint::indexed(role::TEXT_2),
+        ..styles.ui
     };
     let mut keys = Keys::default();
     ui.container(Id::new("query-box"), &outer, |ui| {
@@ -359,17 +344,13 @@ fn panel_body(
     palette.footer_line();
     let line = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 4.0));
-    let rule = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .border(1.0, ui.theme().border);
-    ui.container(Id::new("count-box"), &rule, |ui| {
-        ui.container(Id::new("count"), &line, |ui| {
-            ui.label_truncated(Id::new("l"), &palette.count.1, &styles.faint);
-        });
+        .padding(Edges::xy(popup.inset, 0.0));
+    ui.container(Id::new("count"), &line, |ui| {
+        ui.label_truncated(Id::new("l"), &palette.count.1, &styles.caption);
     });
+    popup.rule(ui, Id::new("count-rule"));
     // the rows
-    let inner = width - 24.0;
+    let inner = width - 2.0 * (popup.padding + popup.inset);
     let list = Style::column()
         .size(
             Sizing::GROW,
@@ -398,29 +379,34 @@ fn panel_body(
     if palette.is_empty() || palette.disarmed() {
         let pad = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(16.0, 8.0));
+            .padding(Edges::xy(popup.inset, space::S8));
         ui.container(Id::new("note-box"), &pad, |ui| {
-            ui.label(Id::new("note"), palette.note(), &styles.small, true);
+            ui.label(Id::new("note"), palette.note(), &styles.label, true);
         });
     }
     // the details of the selected row
-    if window.1 - 48.0 >= DETAILS_FROM
+    if window.1 - space::S48 >= DETAILS_FROM
         && let Some(item) = palette.selected().and_then(|at| palette.row(at))
     {
+        popup.rule(ui, Id::new("details-rule"));
         let details = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .border(1.0, ui.theme().border)
-            .padding(Edges::xy(16.0, 8.0));
+            .padding(Edges::xy(popup.inset, space::S4))
+            .gap(space::S2);
         let (label, context) = (item.label.as_str(), item.context.as_str());
         let query = palette.parsed();
-        let accent = hit_style(styles);
+        let accent = hit_style(styles.ui_strong);
+        let lines = hit_style(TextStyle {
+            font: styles.fonts.bold,
+            ..styles.label
+        });
         ui.container(Id::new("details"), &details, |ui| {
             marked(
                 ui,
                 Id::new("d-label"),
                 label,
                 query,
-                &styles.body,
+                &styles.ui,
                 &accent,
                 Sizing::GROW,
             );
@@ -430,13 +416,13 @@ fn panel_body(
                     Id::new("d-line").with(n as u64),
                     line,
                     query,
-                    &styles.small,
-                    &accent,
+                    &styles.label,
+                    &lines,
                     Sizing::GROW,
                 );
             }
-            ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(8.0));
-            ui.label_truncated(Id::new("d-hint"), &palette.footer.1, &styles.faint);
+            ui.spacer(Sizing::Fixed(1.0), Sizing::Fixed(space::S4));
+            ui.label_truncated(Id::new("d-hint"), &palette.footer.1, &styles.caption);
         });
     }
 }
