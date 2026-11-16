@@ -10,6 +10,7 @@ pub mod listed;
 pub mod plan;
 pub mod rest;
 pub mod side_rows;
+pub mod size;
 pub mod views;
 
 use std::sync::Arc;

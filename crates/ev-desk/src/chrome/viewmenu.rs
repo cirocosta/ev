@@ -2,7 +2,7 @@
 //! open (Files, Details, Terminal), each with its key. A row is a 28-point
 //! control inside a floating surface of the `FLOAT` radius.
 
-use ev_ui::{Align, Anchor, Id, Role, Side, Sizing, Style, Ui};
+use ev_ui::{Anchor, Id, Role, Sizing, Style, Ui};
 
 use super::popup::{self, Popup};
 use crate::theme::{Styles, space};
@@ -48,12 +48,20 @@ pub fn menu(
         return out;
     }
     let panel = Popup::MENU.panel().size(Sizing::Fixed(WIDTH), Sizing::FIT);
-    let at = Anchor::Node {
-        id: trigger,
-        side: Side::Below,
-        align: Align::End,
-        offset: ev_draw::geom::Point::new(-space::S8, space::S4),
+    // under the trigger, its right edge on the trigger's and never closer
+    // than 8 to the window's: hung from the trigger by a node anchor it
+    // ended on the window's edge and its border was cut off. The
+    // trigger's place is the frame on screen's, as an anchor's is
+    let window = ui.input().size.w;
+    let Some(button) = ui.rect(trigger) else {
+        ui.request_frame();
+        return out;
     };
+    let right = (button.x + button.w).min(window - space::S8);
+    let at = Anchor::Point(ev_draw::geom::Point::new(
+        right - WIDTH,
+        button.y + button.h + space::S4,
+    ));
     // the menu is placed by where its button was laid out: the first
     // frame of a menu that was not there knows nothing of it yet. The
     // float is looked up here, in the scope it is declared in: from

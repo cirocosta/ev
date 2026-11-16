@@ -151,6 +151,7 @@ mod terminal_tab;
 mod trigger_rest;
 mod turns;
 mod uncertain_commands;
+mod view_menu_edge;
 mod views_close;
 mod views_conversation;
 mod views_details;
