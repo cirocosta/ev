@@ -36,8 +36,8 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 751 rows: 434 implemented, 21 with data but no screen,
-68 in progress and 228 missing. One row is done by the matrix's own
+The matrix has 751 rows: 435 implemented, 21 with data but no screen,
+68 in progress and 227 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
@@ -49,7 +49,7 @@ the old viewer). These workflows are missing as a whole:
 | Composer mentions | Not built |
 | Changes tab, file preview, file editor | See the rows above: Changes, the file editor and Markdown preview are built. Ready Mermaid diagrams expand in file previews; both themes have synthetic native appearance checks. Image sources and feed/SVG expansion remain missing |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
-| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting). An API key is typed in a masked field (`ev-ui` `TextFieldState::set_masked`) |
+| Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing-key recovery opens the originating machine and connection after its matching read; refusals retain drafts and typed keys, including unsaved duplicate IDs. Both themes have synthetic destination/refusal captures; actual recovery clicks are tested through the window. Missing inside Settings: sound and dictation themselves (their switches only read and write the setting). An API key is typed in a masked field (`ev-ui` `TextFieldState::set_masked`) |
 | Columns and panes | Not built: one column with a tab strip |
 | Plan mode, goals in the feed, forks | Plan mode, the Plan line, `/plan`, implementing a plan, mode separators and the box's mode footer are built; verdict rows below judged turns and forks are not built |
 | Feed shell previews, groups, approvals and questions | Built: structural shell previews with preserved counts, group boundaries, labels, live previews, tallies, failures, changes and timing, nested folds and thinking labels. The group keeps disclosure in its gutter and shows its state after the label; secondary summaries give way at narrow widths. Approval requests retain busy state until the exact journal target settles, with target-aware read-only history; answered/withdrawn questions have wrapped disclosures. Missing in shell observations: Copy original result and Return to terminal. Local MCP approval labels resolve from a matching originating call; relayed, missing or mismatched origins retain raw protocol labels without fetching child sessions |
