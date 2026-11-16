@@ -77,6 +77,8 @@ pub struct Break {
 pub struct Axis {
     /// Real start and end in milliseconds, axis start, and scale.
     pieces: Vec<(i64, i64, f64, f64)>,
+    /// Indexes of actual busy pieces; a folded gap can also have scale > 1.
+    busy: Vec<usize>,
     pub breaks: Vec<Break>,
     /// The axis's length up to the last busy end.
     pub length: f64,
@@ -102,6 +104,7 @@ impl Axis {
                 axis.pieces.push((gap_from, from, axis.length, scale));
                 axis.length += width;
             }
+            axis.busy.push(axis.pieces.len());
             axis.pieces.push((from, to, axis.length, 1.0));
             axis.length += (to - from) as f64;
         }
@@ -152,10 +155,10 @@ impl Axis {
     /// The busy stretches of the axis, in order: each one's real start
     /// and end, and where it starts on the axis (one unit a millisecond).
     pub fn busy(&self) -> impl Iterator<Item = (i64, i64, f64)> + '_ {
-        self.pieces
+        self.busy
             .iter()
-            .filter(|p| p.3 >= 1.0)
-            .map(|&(from, to, start, _)| (from, to, start))
+            .map(|&index| self.pieces[index])
+            .map(|(from, to, start, _)| (from, to, start))
     }
 
     /// The real time the axis starts at.
@@ -266,7 +269,11 @@ impl Layout {
                 processes.push(Tree::new());
                 frontier.len() - 1
             });
-            frontier[at] = span.end.max(span.start);
+            frontier[at] = if span.open {
+                i64::MAX
+            } else {
+                span.end.max(span.start)
+            };
             processes[at].push(span.clone());
         }
         let busy_stretches = merge(bounds);
@@ -347,7 +354,13 @@ impl Layout {
             self.frontier.resize(at + 1, i64::MIN);
             self.rows.resize_with(at + 1, Tree::new);
         }
-        self.frontier[at] = span.end.max(span.start);
+        // an open span can grow past its recorded end before the next
+        // layout; reserve its row so end-time searches remain ordered
+        self.frontier[at] = if span.open {
+            i64::MAX
+        } else {
+            span.end.max(span.start)
+        };
         self.rows[at].push(span.clone());
         at
     }
