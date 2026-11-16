@@ -340,6 +340,8 @@ impl Desk {
             .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
             .collect();
         self.set_projects(list);
+        // a pose before may have left a failed catalog
+        self.catalog_failed.clear();
         self.start = None;
         self.start_kept.0.clear();
         self.start_context_kept = (Vec::new(), None);
@@ -350,6 +352,13 @@ impl Desk {
             start.changed_mentions();
             start.focus = true;
         }
+        self.again = true;
+    }
+
+    /// Has the catalog of `machine` fail with `why`, as the picker says it
+    /// after [`Desk::stage_home`]: a screenshot's pose.
+    pub fn stage_catalog_failed(&mut self, machine: &str, why: &str) {
+        self.catalog_failed.push((machine.into(), why.into()));
         self.again = true;
     }
 

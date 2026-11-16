@@ -691,6 +691,8 @@ enum HomeScene {
     Empty,
     /// A query typed: the picker under the box.
     Picker,
+    /// The same, one machine's catalog failed: its line under the rows.
+    PickerFailed,
     /// Two mentions taken, words after them, the line naming them.
     Chips,
     /// Sent: the server prepares the session, the box takes more words.
@@ -792,7 +794,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 201] = [
+static SHOTS: [Shot; 203] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1450,6 +1452,20 @@ static SHOTS: [Shot; 201] = [
         NARROW,
     ),
     sized(
+        "305-home-picker-failed-light",
+        CALM,
+        false,
+        Pose::Home(HomeScene::PickerFailed),
+        WIDE,
+    ),
+    sized(
+        "306-home-picker-failed-dark",
+        CALM,
+        true,
+        Pose::Home(HomeScene::PickerFailed),
+        WIDE,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -1942,7 +1958,9 @@ impl Auto {
                 desk.clear_views();
                 let (taken, text) = match scene {
                     HomeScene::Empty => (Vec::new(), ""),
-                    HomeScene::Picker => (Vec::new(), "Fix the flaky upload test @re"),
+                    HomeScene::Picker | HomeScene::PickerFailed => {
+                        (Vec::new(), "Fix the flaky upload test @re")
+                    }
                     HomeScene::Chips => (
                         vec![
                             Mention::Project {
@@ -1966,6 +1984,9 @@ impl Auto {
                     HomeScene::Preparing => desk.stage_home_prep(None),
                     HomeScene::Failed => {
                         desk.stage_home_prep(Some("Could not start the session: the disk is full"));
+                    }
+                    HomeScene::PickerFailed => {
+                        desk.stage_catalog_failed("beta", "connection refused");
                     }
                     HomeScene::Empty | HomeScene::Picker | HomeScene::Chips => {}
                 }
