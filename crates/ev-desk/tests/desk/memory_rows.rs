@@ -169,3 +169,23 @@ fn recalled_in_this_session_shows_where_the_session_recalled_the_fact() {
         "Details is still open"
     );
 }
+
+#[test]
+fn the_forgot_line_quotes_the_fact_without_its_marks() {
+    let (mut rig, _server) = memory_rig::details(store(&[("m1", LEVEL_SESSION, MARKED)]));
+    let row = node(&rig, SHOWN).expect("the fact");
+    rig.send(ev_host::Event::Pointer(ev_host::Pointer::new(
+        ev_host::PointerKind::Moved,
+        (row.x + 4.0, row.y + row.h / 2.0),
+    )));
+    rig.pump();
+    let forget = node(&rig, "Forget").expect("the X");
+    rig.click(forget.x + forget.w / 2.0, forget.y + forget.h / 2.0);
+    let line = format!("Forgot \u{201c}{SHOWN}\u{201d}");
+    let started = std::time::Instant::now();
+    while node(&rig, &line).is_none() {
+        assert!(started.elapsed().as_secs() < 20, "never forgot");
+        rig.pump();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

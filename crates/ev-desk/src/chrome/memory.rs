@@ -439,7 +439,9 @@ impl Panel {
             kind => {
                 match (kind, answer) {
                     (Kind::Forget, Ok(Some(fact))) => {
-                        let line = format!("Forgot \u{201c}{}\u{201d}", fact.text);
+                        // the words as the row showed them, without marks
+                        let words = ev_live::row::inline_words(&fact.text);
+                        let line = format!("Forgot \u{201c}{words}\u{201d}");
                         self.forgot = Some(Forgot {
                             fact,
                             line,
@@ -521,7 +523,7 @@ impl Panel {
             }
             Scene::Forgot => {
                 self.forgot = Some(Forgot {
-                    line: format!("Forgot \u{201c}{}\u{201d}", first.fact.text),
+                    line: format!("Forgot \u{201c}{}\u{201d}", first.words),
                     fact: Arc::clone(&first.fact),
                     until: None,
                 });
@@ -918,17 +920,23 @@ fn fact_row(
                     .gap(space::S8)
                     .align(Align::Start, Align::Start);
                 ui.container(Id::new("note"), &line, |ui| {
-                    // where the session met the fact jumps there
-                    let words = if place.session && !row.link.is_empty() {
-                        if link(ui, look, Id::new("met"), row.link, true) {
-                            pick = Some(Pick::Jump);
-                        }
-                        row.note.get(row.link.len()..).unwrap_or_default()
-                    } else {
-                        &row.note
-                    };
-                    if !words.is_empty() {
-                        ui.label(Id::new("t"), words, &look.note, true);
+                    // where the session met the fact jumps there; the
+                    // rest of the note follows it as one run of words
+                    if place.session && !row.link.is_empty() {
+                        let run = Style::row()
+                            .size(Sizing::FIT, Sizing::FIT)
+                            .align(Align::Start, Align::Start);
+                        ui.container(Id::new("met-run"), &run, |ui| {
+                            if link(ui, look, Id::new("met"), row.link, true) {
+                                pick = Some(Pick::Jump);
+                            }
+                            let rest = row.note.get(row.link.len()..).unwrap_or_default();
+                            if !rest.is_empty() {
+                                ui.label(Id::new("t"), rest, &look.note, true);
+                            }
+                        });
+                    } else if !row.note.is_empty() {
+                        ui.label(Id::new("t"), &row.note, &look.note, true);
                     }
                     if let Some(label) = recover
                         && link(ui, look, Id::new("recover"), label, !busy)

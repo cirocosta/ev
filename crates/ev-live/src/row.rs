@@ -65,6 +65,12 @@ pub(crate) fn memory_place(
     }
 }
 
+/// The words of `src` as one paragraph of inline Markdown shows them,
+/// without the marks: what a line that quotes a fact says.
+pub fn inline_words(src: &str) -> Arc<str> {
+    inline_paragraph(src).map_or_else(|| src.into(), |(text, _)| text)
+}
+
 /// `src` read as one paragraph of inline Markdown, by the feed's parser:
 /// its text without the marks and the spans of code and emphasis over
 /// it. A link shows as its text. `None` when `src` is not one paragraph
