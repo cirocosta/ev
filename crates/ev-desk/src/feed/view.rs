@@ -209,6 +209,7 @@ impl FeedTab {
             .with_history_folded(!live_seen && snap.closed);
         list = drop_stale(&list, &mut stale, std::iter::once(0..list.rows().len())).unwrap_or(list);
         let prepare = Arc::new(FeedPrepare {
+            document: false,
             styles,
             shapes: Arc::clone(&cx.shapes),
             pictures: Arc::clone(pictures),

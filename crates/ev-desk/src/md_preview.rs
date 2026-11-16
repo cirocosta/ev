@@ -267,6 +267,8 @@ pub struct Answer {
     /// The revision of the editor's text it is of.
     pub revision: u64,
     pub result: Result<Derived, String>,
+    /// The policy read for this preview, including a settings error.
+    pub limits: Result<document::Limits, String>,
 }
 
 impl std::fmt::Debug for Answer {
@@ -274,6 +276,7 @@ impl std::fmt::Debug for Answer {
         f.debug_struct("Answer")
             .field("generation", &self.generation)
             .field("revision", &self.revision)
+            .field("limits", &self.limits)
             .field("pieces", &self.result.as_ref().map(|d| d.doc.len()))
             .finish()
     }
@@ -285,6 +288,7 @@ impl PartialEq for Answer {
     fn eq(&self, other: &Self) -> bool {
         self.generation == other.generation
             && self.revision == other.revision
+            && self.limits == other.limits
             && match (&self.result, &other.result) {
                 (Ok(a), Ok(b)) => Arc::ptr_eq(&a.doc, &b.doc),
                 (Err(a), Err(b)) => a == b,
@@ -304,8 +308,15 @@ pub struct Derived {
 
 /// Makes the document of `text`: the limits first, then the rows.
 pub fn derive(text: &str, base: Arc<[u64]>) -> Result<Derived, String> {
-    ev_edit::preview::markdown_preflight(text)?;
-    let doc = document::derive(text);
+    derive_with_limits(text, base, document::Limits::default())
+}
+
+fn derive_with_limits(
+    text: &str,
+    base: Arc<[u64]>,
+    limits: document::Limits,
+) -> Result<Derived, String> {
+    let doc = document::derive_with_limits(text, limits)?;
     let change = document::changed(&base, &doc.ids);
     Ok(Derived {
         doc: Arc::new(doc),
@@ -385,6 +396,8 @@ pub struct MdPreview {
     /// `Preview unavailable: <reason>. Use Edit.`, when the text cannot be
     /// previewed.
     failed: Option<Arc<str>>,
+    /// Loaded on the worker once per preview, retained across edits.
+    limits: Option<Result<document::Limits, String>>,
     /// The line of the file to show at the top once rows arrive.
     want_line: Option<u32>,
     /// The key its rows' pictures are noted under.
@@ -408,6 +421,7 @@ impl MdPreview {
     ) -> Self {
         let prepare = Arc::new(PreviewPrepare {
             feed: FeedPrepare {
+                document: true,
                 pictures: Arc::clone(pictures),
                 session: key.clone(),
                 ..FeedPrepare::new(*styles, Arc::clone(&cx.shapes))
@@ -429,6 +443,7 @@ impl MdPreview {
             shown: None,
             asked: None,
             failed: None,
+            limits: None,
             want_line: Some(line),
             key,
             search: None,
@@ -476,6 +491,7 @@ impl MdPreview {
         &mut self,
         hub: &Hub,
         (snapshot, revision): (&ev_edit::buffer::Snapshot, u64),
+        settings: Option<&std::path::Path>,
         post: impl FnOnce(Answer) + Send + 'static,
     ) {
         if self.asked.is_some() || self.shown == Some(revision) {
@@ -485,19 +501,31 @@ impl MdPreview {
         let generation = self.generation;
         let snapshot = snapshot.clone();
         let base = Arc::clone(&self.document().ids);
+        let limits = self.limits.clone();
+        let settings = settings.map(std::path::Path::to_path_buf);
         #[cfg(feature = "probe")]
         let gate = self.gate.clone();
         hub.compute(
             move || {
                 #[cfg(feature = "probe")]
                 gate.wait();
-                derive(&text_of(&snapshot), base)
+                let limits = limits.unwrap_or_else(|| {
+                    settings.as_deref().map_or_else(
+                        || Ok(document::Limits::default()),
+                        crate::settings::store::preview_limits,
+                    )
+                });
+                let result = limits
+                    .clone()
+                    .and_then(|limits| derive_with_limits(&text_of(&snapshot), base, limits));
+                (result, limits)
             },
-            move |result| {
+            move |(result, limits)| {
                 post(Answer {
                     generation,
                     revision,
                     result,
+                    limits,
                 });
             },
         );
@@ -516,6 +544,7 @@ impl MdPreview {
             return false;
         }
         self.asked = None;
+        self.limits = Some(answer.limits);
         cx.request_frame();
         if answer.revision != revision {
             return false;

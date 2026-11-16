@@ -109,16 +109,21 @@ fn source_view(
     reason: Option<&str>,
 ) -> f32 {
     let st = c.st;
+    let source = if c.document {
+        ev_live::row::document::diagram_source(&b.text)
+    } else {
+        &b.text
+    };
     let mut text = String::with_capacity(b.text.len().min(4096));
     let mut shown = 0;
-    for line in b.text.lines().take(SOURCE_LINES) {
+    for line in source.lines().take(SOURCE_LINES) {
         if shown > 0 {
             text.push('\n');
         }
         text.push_str(line);
         shown += 1;
     }
-    if b.text.lines().count() > shown {
+    if source.lines().count() > shown {
         text.push_str("\n\u{2026}");
     }
     let mut at = y + HEADER;
@@ -128,6 +133,15 @@ fn source_view(
         ev_draw::geom::Point::new(x + PAD, at),
         Some(w - 2.0 * PAD),
     );
+    if c.document && source.len() < b.text.trim_end().len() {
+        at += 4.0;
+        at += c.put(
+            ev_live::row::document::SOURCE_NOTICE,
+            st.caption,
+            ev_draw::geom::Point::new(x + PAD, at),
+            Some(w - 2.0 * PAD),
+        );
+    }
     if let Some(reason) = reason {
         at += 4.0;
         at += c.put(

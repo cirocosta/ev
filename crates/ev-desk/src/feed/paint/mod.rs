@@ -224,6 +224,9 @@ pub fn mark_ranges(
 
 /// Prepares the feed's rows.
 pub struct FeedPrepare {
+    /// File previews bound diagram source views; feed diagrams keep the
+    /// conversation's own policy.
+    pub document: bool,
     /// The text styles.
     pub styles: Styles,
     /// Shaped text kept across rows.
@@ -242,6 +245,7 @@ impl FeedPrepare {
     /// A painter of `session`'s rows that draws no pictures.
     pub fn new(styles: Styles, shapes: Arc<ShapeCache>) -> Self {
         Self {
+            document: false,
             styles,
             shapes,
             pictures: Arc::new(Pictures::none()),
@@ -270,6 +274,7 @@ pub struct Placed {
 /// What a painter draws with: the chunk under construction, the shared
 /// shapes, and the row's geometry.
 pub struct Canvas<'a, 'b> {
+    pub document: bool,
     pub st: Styles,
     shapes: &'a ShapeCache,
     /// Where the pictures come from, and the session they belong to.
@@ -295,6 +300,7 @@ impl<'a, 'b> Canvas<'a, 'b> {
         let (col_left, col_w) = p.column(cx.width);
         let indent = indent_of(row);
         Self {
+            document: p.document,
             st: p.styles,
             shapes: &p.shapes,
             pictures: &p.pictures,

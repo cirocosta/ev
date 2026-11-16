@@ -975,21 +975,25 @@ fn markdown(lines: usize) -> String {
 /// A Markdown file tab shown as its preview, its rows drawn; `lines`
 /// lines long.
 fn md_preview_open(lines: usize) -> Rig {
+    md_preview_text(&markdown(lines))
+}
+
+fn md_preview_text(text: &str) -> Rig {
     let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
     rig.desk().open_file("README.md", 0);
     rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
-    let text = markdown(lines);
     let before = rig.desk().documents_consumed();
-    bus.answer_read(0, Ok((&text, "v1")));
+    bus.answer_read(0, Ok((text, "v1")));
     rig.settle("the file arrived", |desk| {
         desk.documents_consumed() > before
     });
     rig.desk().toggle_file_preview();
     rig.nudge();
     rig.settle("the preview is drawn", |desk| {
-        desk.shown_preview()
-            .is_some_and(|p| p.shown().is_some() && !p.asking() && p.drawn())
+        desk.shown_preview().is_some_and(|p| {
+            p.shown().is_some() && !p.asking() && (p.failed().is_some() || p.drawn())
+        })
     });
     rig.pump();
     rig
@@ -1083,6 +1087,8 @@ states! {
     the_archives_page_allocates_nothing => archives_page();
     an_idle_changes_tab_with_a_diff_allocates_nothing => changes_open(3, false);
     an_idle_markdown_preview_allocates_nothing => md_preview_open(200);
+    a_refused_markdown_preview_allocates_nothing => md_preview_text(&"- item\n".repeat(129));
+    a_diagram_source_fallback_allocates_nothing => md_preview_text(&format!("```mermaid\n{}\n```\n\nAfter.\n", "A-->B;".repeat(300)));
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail

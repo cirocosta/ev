@@ -566,6 +566,10 @@ pub enum PreviewPose {
     Plan,
     /// The README in the editor, under its "Edit | Preview" header.
     Editor,
+    /// A list over the preview's container budget, with Edit.
+    Refused,
+    /// An oversized diagram's source and the accepted text after it.
+    SourceFallback,
 }
 
 /// The README of the preview poses.
@@ -874,7 +878,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 239] = [
+static SHOTS: [Shot; 241] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1770,6 +1774,20 @@ static SHOTS: [Shot; 239] = [
         CALM,
         false,
         Pose::Home(HomeScene::Empty),
+        NARROW,
+    ),
+    sized(
+        "351-preview-refused-narrow-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Refused),
+        NARROW,
+    ),
+    sized(
+        "352-preview-source-fallback-narrow-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::SourceFallback),
         NARROW,
     ),
 ];

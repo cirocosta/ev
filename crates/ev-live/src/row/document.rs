@@ -28,6 +28,9 @@ use super::model::{BlockKind, Role, Span, SpanStyle, TextBlock};
 use super::{Fold, Row, RowBody, RowId};
 use crate::tree::Tree;
 
+mod limits;
+pub use limits::{Limits, SOURCE_NOTICE, diagram_source};
+
 /// One field of the front matter: a top-level key and its value, on one
 /// line (a nested value's lines are joined).
 #[derive(Debug, PartialEq, Eq)]
@@ -289,7 +292,6 @@ impl Build {
         self.lines.push(line);
     }
 
-    #[allow(dead_code)] // the limits' notes use it
     fn notice(&mut self, text: &str) {
         let mut h = FxHasher::default();
         "notice".hash(&mut h);
@@ -412,6 +414,17 @@ fn line_starts(src: &str) -> Vec<usize> {
 
 /// The document of the Markdown text `src`.
 pub fn derive(src: &str) -> Document {
+    derive_body(src, None)
+}
+
+/// Derives a file preview with the product's document, container and
+/// Mermaid budgets, checking bytes, lines and indentation before parsing.
+pub fn derive_with_limits(src: &str, limits: Limits) -> Result<Document, String> {
+    limits::check(src, limits)?;
+    Ok(derive_body(src, Some(limits)))
+}
+
+fn derive_body(src: &str, limits: Option<Limits>) -> Document {
     let mut build = Build::default();
     let starts = line_starts(src);
     let line_of = |offset: usize| (starts.partition_point(|&s| s <= offset) - 1) as u32;
@@ -459,7 +472,35 @@ pub fn derive(src: &str) -> Document {
                 first_line + k * span / (count.max(1) as u32)
             };
             let line = line.min(end_line.max(first_line));
-            build.row(inert_links(block), line);
+            if let Some(reason) = limits.and_then(|limits| {
+                matches!(block.kind, BlockKind::Diagram { .. })
+                    .then(|| limits.problem(&block.text))
+                    .flatten()
+            }) {
+                let excerpt = diagram_source(&block.text);
+                let lines: Vec<_> = excerpt.lines().collect();
+                for (at, chunk) in lines.chunks(40).enumerate() {
+                    build.row(
+                        super::blocks::block(
+                            block.role,
+                            BlockKind::Code {
+                                lang: "mermaid".into(),
+                                first_line: 1 + (at * 40) as u32,
+                            },
+                            block.indent,
+                            &chunk.join("\n"),
+                            Vec::new(),
+                        ),
+                        line + (at * 40) as u32,
+                    );
+                }
+                build.notice(&reason);
+                if excerpt.len() < block.text.trim_end().len() {
+                    build.notice(SOURCE_NOTICE);
+                }
+            } else {
+                build.row(inert_links(block), line);
+            }
         }
     }
     // rows before the first top (none in practice) keep their order

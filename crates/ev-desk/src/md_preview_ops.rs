@@ -228,9 +228,14 @@ impl Desk {
         let buffer = tab.host.editor().document().buffer();
         let (snapshot, revision) = (buffer.snapshot(), buffer.revision());
         if let Some(preview) = tab.preview.as_mut() {
-            preview.sync(self.wiring.hub(), (&snapshot, revision), move |answer| {
-                inbox.push(Mail::MdPreview(serial, Box::new(answer)), &waker);
-            });
+            preview.sync(
+                self.wiring.hub(),
+                (&snapshot, revision),
+                self.settings.files.settings.as_deref(),
+                move |answer| {
+                    inbox.push(Mail::MdPreview(serial, Box::new(answer)), &waker);
+                },
+            );
         }
     }
 
@@ -393,10 +398,20 @@ impl Desk {
     pub fn pose_preview(&mut self, pose: crate::auto::PreviewPose) {
         use crate::auto::PreviewPose;
         let (path, text) = match pose {
-            PreviewPose::Readme | PreviewPose::Editor => ("README.md", crate::auto::PREVIEW_README),
-            PreviewPose::Plan => ("docs/plan.md", crate::auto::PREVIEW_PLAN),
+            PreviewPose::Readme | PreviewPose::Editor => {
+                ("README.md", crate::auto::PREVIEW_README.to_owned())
+            }
+            PreviewPose::Plan => ("docs/plan.md", crate::auto::PREVIEW_PLAN.to_owned()),
+            PreviewPose::Refused => ("README.md", "- item\n".repeat(129)),
+            PreviewPose::SourceFallback => (
+                "README.md",
+                format!(
+                    "# Bounded diagram\n\n```mermaid\nflowchart LR\nA-->B\n%% {}\n```\n\nThe document continues after the diagram.\n",
+                    ";".repeat(770)
+                ),
+            ),
         };
-        self.stage_file(path, text, crate::file_tabs::Staged::Normal);
+        self.stage_file(path, &text, crate::file_tabs::Staged::Normal);
         if pose != PreviewPose::Editor {
             self.toggle_file_preview();
         }
@@ -409,7 +424,8 @@ impl Desk {
         if pose == crate::auto::PreviewPose::Editor {
             return self.views.shown_file().is_some();
         }
-        self.shown_preview()
-            .is_some_and(|p| p.shown().is_some() && !p.asking() && p.drawn())
+        self.shown_preview().is_some_and(|p| {
+            p.shown().is_some() && !p.asking() && (p.failed().is_some() || p.drawn())
+        })
     }
 }

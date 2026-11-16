@@ -117,6 +117,30 @@ pub fn load(path: PathBuf) -> Result<Snapshot> {
     decode(path, bytes)
 }
 
+/// Reads only the local preview policy, independently of server-owned
+/// settings. Called once per preview on the derivation worker.
+pub fn preview_limits(path: &Path) -> Result<ev_live::row::document::Limits> {
+    let bytes = read(path)?;
+    let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
+    let defaults = ev_live::row::document::Limits::default();
+    let Some(raw) = root.get("preview") else {
+        return Ok(defaults);
+    };
+    let preview =
+        object(raw.get().as_bytes()).map_err(|e| format!("Invalid preview settings: {e}"))?;
+    let value = |name: &str, default| {
+        preview.get(name).map_or(Ok(default), |raw| {
+            serde_json::from_str::<usize>(raw.get())
+                .map_err(|e| format!("Invalid preview settings: {e}"))
+        })
+    };
+    Ok(ev_live::row::document::Limits {
+        max_mermaid_diagrams: value("max_mermaid_diagrams", defaults.max_mermaid_diagrams)?,
+        max_mermaid_bytes: value("max_mermaid_bytes", defaults.max_mermaid_bytes)?,
+        max_mermaid_marks: value("max_mermaid_marks", defaults.max_mermaid_marks)?,
+    })
+}
+
 fn decode(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<Snapshot> {
     let root = object(bytes.as_deref().unwrap_or(b"{}"))?;
     let routines = nested(&root)?;

@@ -43,7 +43,7 @@ the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
-| Changes tab, file preview | Changes is built: a tab per session with the files it and its subagents changed, their net diff and steps, Show in transcript and Edit; not built there: comments on a diff line (the composer has no review comments). File preview: not built; `ev-edit` has a source preview the application does not use |
+| Changes tab, file preview | Changes is built: a tab per session with the files it and its subagents changed, their net diff and steps, Show in transcript and Edit; not built there: comments on a diff line (the composer has no review comments). Markdown preview: the editor's draft through the feed's rows, front-matter fields, links and find, document/container/Mermaid budgets, local preview settings and bounded diagram source fallback. Not built: image sources and expanded diagrams |
 | File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Cmd-E and `/files` show the Files tree, which opens a file in a tab. Edit in Changes opens a file tab too. Not built: a Markdown file as a preview, a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
 | Composer mentions | Not built |
