@@ -237,25 +237,33 @@ impl Prepare for FilePrepare {
                 let counts = Type::LABEL.style(shaper, role::TEXT_3);
                 let mut edge = right;
                 let line = |kind: Type| (FILE_ROW - kind.line) / 2.0;
-                // "+12 -3": one text each, 4 apart, the removals last
-                let removed = format!("-{}", file.removed);
-                let w = self.width(cx, &removed, counts);
-                self.put(
-                    cx,
-                    &removed,
-                    tinted(counts, slots::FAILED),
-                    Point::new(edge - w, line(Type::LABEL)),
-                );
-                edge -= w + space::S4;
-                let added = format!("+{}", file.added);
-                let w = self.width(cx, &added, counts);
-                self.put(
-                    cx,
-                    &added,
-                    tinted(counts, slots::RUNNING),
-                    Point::new(edge - w, line(Type::LABEL)),
-                );
-                edge -= w + space::S8;
+                // "+12 -3": one text each, 4 apart, the removals last; a
+                // zero is not written and leaves no gap
+                let (added, removed) = crate::feed::paint::fmt::counts(file.added, file.removed);
+                if !removed.is_empty() {
+                    let w = self.width(cx, &removed, counts);
+                    self.put(
+                        cx,
+                        &removed,
+                        tinted(counts, slots::FAILED),
+                        Point::new(edge - w, line(Type::LABEL)),
+                    );
+                    edge -= w + if added.is_empty() {
+                        space::S8
+                    } else {
+                        space::S4
+                    };
+                }
+                if !added.is_empty() {
+                    let w = self.width(cx, &added, counts);
+                    self.put(
+                        cx,
+                        &added,
+                        tinted(counts, slots::RUNNING),
+                        Point::new(edge - w, line(Type::LABEL)),
+                    );
+                    edge -= w + space::S8;
+                }
                 if let Some(label) = author(&row.snap, file) {
                     let style = Type::CAPTION.style(shaper, role::TEXT_3);
                     let room = ((edge - LIST_EDGE) / 2.0).max(0.0);
@@ -573,6 +581,11 @@ impl ChangesView {
             .map(ToString::to_string)
     }
 
+    /// The surface of the file list, for a test to read what it painted.
+    pub fn list_view(&self) -> &SurfaceView<FileList, FilePrepare> {
+        &self.list
+    }
+
     /// Whether the list's rows in view are prepared.
     pub fn list_drawn(&self) -> bool {
         self.list
@@ -853,17 +866,19 @@ impl ChangesView {
         }
     }
 
-    /// The tab's `+N` and `-N`, made again only when the totals changed.
+    /// The tab's `+N` and `-N`, made again only when the totals changed;
+    /// a count of zero is empty and not drawn.
     pub fn counts(&mut self) -> (&str, &str) {
         let totals = (self.snap.added, self.snap.removed);
         if self.counted != Some(totals) {
             self.counted = Some(totals);
-            self.counts = (format!("+{}", totals.0), format!("-{}", totals.1));
+            self.counts = crate::feed::paint::fmt::counts(totals.0, totals.1);
         }
         (&self.counts.0, &self.counts.1)
     }
 
-    /// The tab's counts as made last, for a frame that cannot make them.
+    /// The tab's counts as made last, for a frame that cannot make them;
+    /// a count of zero is empty.
     pub fn counts_made(&self) -> Option<(&str, &str)> {
         self.counted
             .filter(|(a, r)| *a > 0 || *r > 0)

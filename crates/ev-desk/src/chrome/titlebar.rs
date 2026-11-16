@@ -434,10 +434,12 @@ fn least(selected: bool) -> f32 {
 fn natural(widths: &mut Widths, shaper: &dyn Shaper, styles: &Styles, one: &One) -> f32 {
     let mut label = widths.of(shaper, styles.control, one.label);
     if let Some((added, removed)) = one.counts {
-        label += space::S8
-            + widths.of(shaper, styles.control, added)
-            + space::S4
-            + widths.of(shaper, styles.control, removed);
+        // a count of zero is empty: neither it nor its gap takes room
+        label += space::S8 + widths.of(shaper, styles.control, added);
+        if !added.is_empty() && !removed.is_empty() {
+            label += space::S4;
+        }
+        label += widths.of(shaper, styles.control, removed);
     }
     (space::S8 + one.lead.room() + label + space::S8 + CLOSE + space::S8)
         .clamp(least(one.selected), MAX_TAB)
@@ -543,8 +545,13 @@ fn one_tab(
                     paint: Paint::indexed(slot),
                     ..styles.control
                 };
-                ui.label(Id::new("added"), added, &tint(slots::RUNNING), false);
-                ui.label(Id::new("removed"), removed, &tint(slots::FAILED), false);
+                // a count of zero is empty and not drawn
+                if !added.is_empty() {
+                    ui.label(Id::new("added"), added, &tint(slots::RUNNING), false);
+                }
+                if !removed.is_empty() {
+                    ui.label(Id::new("removed"), removed, &tint(slots::FAILED), false);
+                }
             } else {
                 ui.label_truncating(Id::new("title"), tab.label, &text, how);
             }

@@ -76,14 +76,13 @@ pub fn right_side(
         edge -= c.label_right(timing, st.faint, edge, y) + 8.0;
     }
     if added > 0 || removed > 0 {
-        // "+2 -11": one text each, 4 apart
-        if removed > 0 {
-            let text = format!("-{removed}");
-            edge -= c.label_right(&text, tint(st.faint, slots::FAILED), edge, y) + 4.0;
+        // "+2 -11": one text each, 4 apart; a zero is not written
+        let (plus, minus) = fmt::counts(added, removed);
+        if !minus.is_empty() {
+            edge -= c.label_right(&minus, tint(st.faint, slots::FAILED), edge, y) + 4.0;
         }
-        if added > 0 {
-            let text = format!("+{added}");
-            edge -= c.label_right(&text, tint(st.faint, slots::RUNNING), edge, y) + GAP;
+        if !plus.is_empty() {
+            edge -= c.label_right(&plus, tint(st.faint, slots::RUNNING), edge, y) + GAP;
         }
     }
     edge
