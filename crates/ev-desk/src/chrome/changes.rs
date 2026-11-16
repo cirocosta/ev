@@ -23,7 +23,7 @@ use super::controls::{Button, Kind, button};
 use crate::changes::{ChangesView, DIFF_EDGE, Fetch, LIST_WIDTH, Mode, WIDE};
 use crate::feed::hit::Hit;
 use crate::icons::Mark;
-use crate::theme::{Styles, Type, height, radius, role, space};
+use crate::theme::{Styles, Type, height, role, space};
 
 /// What the reader did in the page this frame.
 #[derive(Default)]
@@ -360,42 +360,12 @@ fn diff_column(
 
 /// "Net | Steps": two segments of one Ghost control, the one shown filled.
 fn segments(ui: &mut Ui, styles: &Styles, view: &mut ChangesView) {
-    let group = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-        .gap(space::S2)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("net-steps"), &group, |ui| {
-        for (mode, label) in [(Mode::Net, "Net"), (Mode::Steps, "Steps")] {
-            let on = view.mode == mode;
-            let node = ui.scoped(Id::new(label));
-            let hovered = ui.hovered() == Some(node);
-            let mut look = Style::row()
-                .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
-                .padding(Edges::xy(space::S12, 0.0))
-                .radius(radius::CONTROL)
-                .align(Align::Center, Align::Center);
-            if on {
-                look = look.fill(ev_draw::color::Paint::indexed(role::FILL_2));
-            } else if hovered {
-                look = look.fill(ev_draw::color::Paint::indexed(role::FILL_1));
-            }
-            let text = style(Type::UI, if on { role::TEXT } else { role::TEXT_2 }, styles);
-            let clicked = ui
-                .control(
-                    Id::new(label),
-                    ev_ui::Role::Button,
-                    label,
-                    &look,
-                    |ui, _| {
-                        ui.label(Id::new("l"), label, &text, false);
-                    },
-                )
-                .clicked();
-            if clicked {
-                view.switch(mode, ui);
-            }
-        }
-    });
+    let on = usize::from(view.mode == Mode::Steps);
+    let picked =
+        super::controls::segmented(ui, styles, Id::new("net-steps"), &["Net", "Steps"], on);
+    if let Some(at) = picked {
+        view.switch(if at == 0 { Mode::Net } else { Mode::Steps }, ui);
+    }
 }
 
 /// What is known of the picked file's diff besides its rows: a note of
