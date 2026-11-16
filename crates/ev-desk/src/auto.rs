@@ -626,6 +626,8 @@ enum Pose {
     Svg,
     /// Text in the field of the composer.
     Typed,
+    /// Missing-key recovery and its ordinary summary: prompt or /compact.
+    Credentials(bool),
     /// Long selected picker names in a narrow composer footer.
     Footer,
     /// Enter pressed once while another client controls the session.
@@ -834,7 +836,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 229] = [
+static SHOTS: [Shot; 233] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1583,6 +1585,34 @@ static SHOTS: [Shot; 229] = [
         NARROW,
     ),
     sized("374-footer-idle-dark", MESSAGES, true, Pose::Footer, NARROW),
+    sized(
+        "375-key-prompt-footer-light",
+        FEED_CREDENTIALS,
+        false,
+        Pose::Credentials(false),
+        NARROW,
+    ),
+    sized(
+        "376-key-prompt-footer-dark",
+        FEED_CREDENTIALS,
+        true,
+        Pose::Credentials(false),
+        NARROW,
+    ),
+    sized(
+        "377-key-compact-footer-light",
+        FEED_CREDENTIALS,
+        false,
+        Pose::Credentials(true),
+        NARROW,
+    ),
+    sized(
+        "378-key-compact-footer-dark",
+        FEED_CREDENTIALS,
+        true,
+        Pose::Credentials(true),
+        NARROW,
+    ),
     sized(
         "305-home-picker-failed-light",
         CALM,
@@ -2465,6 +2495,15 @@ impl Auto {
                     Self::show(desk, |_| Some((at, at.saturating_sub(2))));
                 }
             }
+            Pose::Credentials(compact) => Self::show(desk, |rows| {
+                (0..rows.len())
+                    .filter(|&at| {
+                        rows.get(at)
+                            .is_some_and(|r| matches!(&*r.body, RowBody::TurnEnd(_)))
+                    })
+                    .nth(usize::from(compact))
+                    .map(|at| (at, at.saturating_sub(1)))
+            }),
             Pose::Footer => {
                 desk.focus_composer();
                 if let Some(feed) = desk.feed() {

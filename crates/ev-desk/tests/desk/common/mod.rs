@@ -6,6 +6,7 @@
 
 pub mod barrier;
 pub mod changes;
+pub mod credentials;
 pub mod details_view;
 pub mod events;
 pub mod footer;

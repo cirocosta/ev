@@ -510,7 +510,12 @@ fn body(body: &RowBody, out: &mut String) {
             }
         }
         RowBody::TurnEnd(e) => {
-            let _ = write!(out, "[end] {}  {}", state(e.state), e.label);
+            let _ = write!(out, "[end] {}  ", state(e.state));
+            if let Some(connection) = &e.missing_key {
+                let _ = write!(out, "No API key for connection {connection}");
+            } else {
+                out.push_str(&e.label);
+            }
             let _ = write!(
                 out,
                 "  {} in / {} out",

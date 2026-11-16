@@ -807,7 +807,7 @@ pub struct NoteRow {
 #[derive(Debug, PartialEq)]
 pub struct TurnEndRow {
     pub state: TurnState,
-    /// "Worked for 2m 5s", or "No API key for connection ID".
+    /// "Worked for 2m 5s", including when recovery guidance precedes it.
     pub label: Arc<str>,
     pub worked_ms: i64,
     pub input_tokens: i64,

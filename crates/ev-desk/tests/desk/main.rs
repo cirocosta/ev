@@ -58,6 +58,7 @@ mod feed_above;
 mod feed_answers;
 mod feed_catch_up;
 mod feed_credentials;
+mod feed_credentials_footer;
 mod feed_follow;
 mod feed_group_edges;
 mod feed_group_failure;

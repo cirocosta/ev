@@ -45,7 +45,9 @@ A turn that sent nothing because its connection has no API key ends
 with **No API key for connection ID** instead, where ID is the
 connection's ID, and with **Open connection settings**. The button opens
 Settings on the Providers tab, with the session's machine and that
-connection selected. Unsaved edits in Settings stay: when they block the
+connection selected. The recovery block keeps the ordinary Worked/time
+and input/output counts beneath the button, including zero counts.
+Unsaved edits in Settings stay: when they block the
 selection, the status line there says why. Save the key, then try
 again; the session keeps its conversation. A `/compact` request on such
 a connection ends the same way, not with **Compaction failed**. See

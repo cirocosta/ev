@@ -237,15 +237,13 @@ pub fn turn_end(turn: &Turn) -> Option<RowBody> {
     let missing = (end.reason == EndReason::Credentials && !end.connection.is_empty())
         .then_some(end.connection.as_str());
     let mut short = tools::Label::new();
-    let label: Arc<str> = match missing {
-        Some(connection) => format!("No API key for connection {connection}").into(),
-        None if write!(short, "Worked for ")
-            .and_then(|()| tools::write_duration(&mut short, worked))
-            .is_ok() =>
-        {
-            short.as_str().into()
-        }
-        None => format!("Worked for {}", tools::duration(worked)).into(),
+    let label: Arc<str> = if write!(short, "Worked for ")
+        .and_then(|()| tools::write_duration(&mut short, worked))
+        .is_ok()
+    {
+        short.as_str().into()
+    } else {
+        format!("Worked for {}", tools::duration(worked)).into()
     };
     // a failed compaction and a missing key say their error elsewhere.
     let error = (!end.error.is_empty() && end.reason != EndReason::Compaction && missing.is_none())

@@ -1109,7 +1109,7 @@ fn a_turn_ends_with_its_time_tokens_error_or_missing_key() {
     let key = end(
         json!({"id": "t1", "status": "error", "error": "no key", "reason": "credentials", "connection": "conn-7"}),
     );
-    assert_eq!(key.1, "No API key for connection conn-7");
+    assert!(key.1.starts_with("Worked for "), "{}", key.1);
     assert_eq!((key.2, key.3.as_deref()), (None, Some("conn-7")));
     let interrupted = end(json!({"id": "t1", "status": "interrupted"}));
     assert_eq!(interrupted.0, TurnState::Interrupted);

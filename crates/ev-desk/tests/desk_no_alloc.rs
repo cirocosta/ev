@@ -944,6 +944,12 @@ macro_rules! states {
     };
 }
 
+fn narrow_credentials(compact: bool) -> Rig {
+    let mut rig = common::credentials::rig(compact, false);
+    rig.resize(640.0, 800.0);
+    rig
+}
+
 fn narrow_footer(running: bool) -> Rig {
     let (mut rig, _, _) = common::footer::rig(running, true);
     rig.resize(640.0, 800.0);
@@ -951,6 +957,8 @@ fn narrow_footer(running: bool) -> Rig {
 }
 
 states! {
+    missing_key_prompt_with_footer_allocates_nothing => narrow_credentials(false);
+    missing_key_compaction_with_footer_allocates_nothing => narrow_credentials(true);
     a_stacked_running_footer_allocates_nothing => narrow_footer(true);
     a_stacked_idle_footer_allocates_nothing => narrow_footer(false);
     the_view_menu_open_allocates_nothing => view_menu_open();

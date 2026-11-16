@@ -110,8 +110,13 @@ fn a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way() 
             row.line()
         );
         assert!(
-            !row.has("no key") && !row.has("ompaction failed") && !row.has(" in "),
-            "{what}: the key's end says no error and no tokens: {}",
+            !row.has("no key") && !row.has("ompaction failed"),
+            "{what}: the key's end omits the repeated error: {}",
+            row.line()
+        );
+        assert!(
+            row.has("Worked for 1.0s") && row.has("0 in · 0 out"),
+            "{what}: the ordinary footer stays beneath recovery: {}",
             row.line()
         );
         // what to do, as the old viewer says it under the line

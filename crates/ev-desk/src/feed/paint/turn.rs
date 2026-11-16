@@ -91,14 +91,15 @@ pub fn turn(c: &mut Canvas, head: &TurnHead) -> f32 {
 /// The end of a turn.
 pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let st = c.st;
-    let top = 0.0;
+    let mut top = 0.0;
     let (x, right) = (c.left, c.right());
     // recovery guidance wraps in full, with its action below it
     // (`144c5067:crates/ev-view/src/session/credentials.rs:30-64`).
-    if end.missing_key.is_some() {
+    if let Some(connection) = &end.missing_key {
         let label = lined(st.faint, LABEL);
+        let heading = format!("No API key for connection {connection}");
         let mut y = c.put(
-            &end.label,
+            &heading,
             tint(label, slots::FAILED),
             Point::new(x, top),
             Some(c.w),
@@ -115,13 +116,15 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
             rect.y + (rect.h - LABEL) / 2.0,
         );
         c.hit(rect, Hit::OpenSettings);
-        return rect.y + rect.h;
+        // the recovery block also keeps the ordinary summary below it
+        // (`144c5067:crates/ev-view/src/session/credentials.rs:65`).
+        top = rect.y + rect.h + ACTION_GAP;
     }
     // the old viewer sets the whole end line in faint ink.
     let label_style = st.faint;
     let mut at = x + c.label(&end.label, label_style, x, top) + 12.0;
     let mut meta = String::new();
-    if end.input_tokens > 0 || end.output_tokens > 0 {
+    if end.missing_key.is_some() || end.input_tokens > 0 || end.output_tokens > 0 {
         let _ = write!(
             meta,
             "{} in \u{b7} {} out",
@@ -143,7 +146,7 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         let shown = c.fit(error, style, (right - at).max(0.0));
         c.label(&shown, style, at, top);
     }
-    END_LINE
+    top + END_LINE
 }
 
 /// What a turn that had no key for its connection tells the reader.
@@ -152,14 +155,19 @@ const ADVICE: &str =
 const ADVICE_GAP: f32 = crate::theme::space::S4;
 const ACTION_GAP: f32 = crate::theme::space::S8;
 
-/// The end's height: one line, or wrapped recovery guidance and its action.
+/// The end's height includes recovery guidance, its action and summary.
 pub fn estimate_end(end: &TurnEndRow, width: f32) -> f32 {
-    if end.missing_key.is_some() {
-        lines_guess(&end.label, width, 7.2) * LABEL
+    if let Some(connection) = &end.missing_key {
+        // count the heading's pieces without allocating in the estimate.
+        (lines_guess("No API key for connection ", width, 7.2)
+            + lines_guess(connection, width, 7.2))
+            * LABEL
             + ADVICE_GAP
             + lines_guess(ADVICE, width, 7.2) * LABEL
             + ACTION_GAP
             + crate::theme::height::CONTROL
+            + ACTION_GAP
+            + END_LINE
     } else {
         END_LINE
     }

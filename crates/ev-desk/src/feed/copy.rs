@@ -17,7 +17,10 @@ pub fn row_text(body: &RowBody) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         RowBody::Turn(head) => head.prompt.to_string(),
-        RowBody::TurnEnd(end) => end.label.to_string(),
+        RowBody::TurnEnd(end) => end.missing_key.as_deref().map_or_else(
+            || end.label.to_string(),
+            |connection| format!("No API key for connection {connection}"),
+        ),
         RowBody::Group(head) => head.label.to_string(),
         RowBody::Note(note) => {
             if note.detail.is_empty() {
