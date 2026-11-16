@@ -321,3 +321,30 @@ impl Desk {
             .and_then(|tab| tab.preview.as_deref_mut())
     }
 }
+
+impl Desk {
+    /// Poses a Markdown file tab for a screenshot: each pose opens its
+    /// file afresh (the tabs of the pose before are gone).
+    pub fn pose_preview(&mut self, pose: crate::auto::PreviewPose) {
+        use crate::auto::PreviewPose;
+        let (path, text) = match pose {
+            PreviewPose::Readme | PreviewPose::Editor => ("README.md", crate::auto::PREVIEW_README),
+            PreviewPose::Plan => ("docs/plan.md", crate::auto::PREVIEW_PLAN),
+        };
+        self.stage_file(path, text, crate::file_tabs::Staged::Normal);
+        if pose != PreviewPose::Editor {
+            self.toggle_file_preview();
+        }
+        self.again = true;
+    }
+
+    /// Whether the pose shows what it asks for, its rows drawn: a
+    /// screenshot waits for it.
+    pub fn preview_posed(&mut self, pose: crate::auto::PreviewPose) -> bool {
+        if pose == crate::auto::PreviewPose::Editor {
+            return self.views.shown_file().is_some();
+        }
+        self.shown_preview()
+            .is_some_and(|p| p.shown().is_some() && !p.asking() && p.drawn())
+    }
+}
