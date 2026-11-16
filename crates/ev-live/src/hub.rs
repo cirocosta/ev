@@ -1232,6 +1232,22 @@ impl Hub {
         self.inner.projects.clone()
     }
 
+    /// The repositories of the sessions filed under project `id`, read
+    /// from the newest directory on the runtime: what a project page
+    /// shows one memory panel for. `done` runs on a runtime thread.
+    pub fn project_repositories(
+        &self,
+        id: &str,
+        done: impl FnOnce(Arc<[crate::projects::ProjectRepo]>) + Send + 'static,
+    ) {
+        let (directory, id) = (self.directory(), Arc::<str>::from(id));
+        self.inner.handle.spawn(async move {
+            let snap = directory.load();
+            let found = crate::projects::repositories(snap.rows.iter().map(|s| &**s), &id);
+            done(found.into());
+        });
+    }
+
     /// Asks `machine`'s server for its catalog of projects and publishes
     /// the merged result in [`Hub::projects`]. It returns at once. A
     /// machine already being asked is not asked again. A failure keeps

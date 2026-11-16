@@ -292,6 +292,10 @@ pub struct Extra {
     pub plan: Option<PlanLine>,
     /// What the Archives page shows of an archived session.
     pub archive: Option<Arc<ArchiveLine>>,
+    /// The repository whose project memory a session filed under a
+    /// project starts with: its managed workspace's, else the origin of
+    /// its checkout. Only a session with a project has one.
+    pub repository: Option<Arc<str>>,
 }
 
 /// What a listing says of an archived session: whether its summary was
@@ -457,9 +461,22 @@ impl Extra {
                 total: u32::try_from(plan.steps.len()).unwrap_or(u32::MAX),
             }),
             archive: ArchiveLine::of(info, strings),
+            repository: repository_of(info).map(|r| strings.intern(r)),
         };
         (extra != Self::default()).then(|| Arc::new(extra))
     }
+}
+
+/// The key of the project memory a session starts with, as its server
+/// keys it: the repository of a managed workspace, else the origin of the
+/// checkout; none for a session without a project.
+fn repository_of(info: &SessionInfo) -> Option<&str> {
+    info.project_id.as_ref().filter(|id| !id.is_empty())?;
+    let managed = info.workspace.as_ref().map(|w| w.repository.as_str());
+    managed
+        .filter(|r| !r.is_empty())
+        .or(Some(info.repo.as_str()))
+        .filter(|r| !r.is_empty())
 }
 
 /// The order of two siblings.

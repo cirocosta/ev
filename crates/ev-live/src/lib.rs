@@ -60,7 +60,7 @@ pub use memory::{
 };
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};
-pub use projects::{Project, Projects};
+pub use projects::{Project, ProjectRepo, Projects};
 pub use query::{PromptRevision, ShellTranscript, TurnPrompt};
 pub use request::{
     Command, Fate, GoalCommand, Image, MemoryAnswer, MemoryEvent, MemoryRequest, OUTCOMES, Outcome,
