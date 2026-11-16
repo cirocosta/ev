@@ -269,6 +269,43 @@ fn form_of(rig: &mut Rig) -> (usize, Vec<usize>, Vec<usize>) {
 }
 
 #[test]
+fn unsent_question_answers_survive_the_tab_limit() {
+    for state in ["option", "current text", "previous text", "cleared text"] {
+        let (mut rig, _bus) = Rig::with_bus(&head("question", 6));
+        let original = rig.desk().tabs().get(0).unwrap().key.clone();
+        if state == "option" {
+            rig.click_label("React");
+        } else {
+            type_answer(&mut rig, "keep this answer");
+            if state != "current text" {
+                rig.click_label("Next question");
+            }
+            if state == "cleared text" {
+                rig.key(Key::Left, Modifiers::NONE, code::ARROW_LEFT);
+                rig.desk().feed().unwrap().composer.form.field.set_text("");
+            }
+        }
+        for n in 0..12 {
+            rig.desk()
+                .open_session(&SessionKey::new("alpha", &format!("other-{n}")));
+        }
+        let retained = rig.desk().tabs().find(&original);
+        if state == "cleared text" {
+            assert!(retained.is_none(), "cleared answers allow eviction");
+            continue;
+        }
+        let at = retained.unwrap_or_else(|| panic!("{state} was evicted"));
+        let form = &rig.desk().tabs().get(at).unwrap().data.composer.form;
+        match state {
+            "option" => assert_eq!(form.picked(0), [0]),
+            "current text" => assert_eq!(form.field.text(), "keep this answer"),
+            "previous text" => assert_eq!(form.text(0), "keep this answer"),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
 fn a_question_is_answered_through_its_second_query_and_submitted_with_the_last_button() {
     let (mut rig, bus) = Rig::with_bus(&head("question", 6));
     assert!(rig.center_of("Answering question \u{b7} 1 of 2").is_some());

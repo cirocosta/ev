@@ -108,6 +108,18 @@ impl Form {
         self.sent.is_some()
     }
 
+    /// Whether evicting the tab would discard an unsent answer.
+    pub fn has_local_work(&self) -> bool {
+        !self.field.text().trim().is_empty()
+            || self.picks.iter().any(|picks| !picks.is_empty())
+            || self
+                .texts
+                .iter()
+                .enumerate()
+                // the field owns the current query; its saved copy may be stale
+                .any(|(at, text)| at != self.step && !text.trim().is_empty())
+    }
+
     /// Picks an option of the query on screen, or drops it when it is
     /// picked; a query with one answer keeps only the last pick.
     pub fn pick(&mut self, query: &Query, option: usize) {

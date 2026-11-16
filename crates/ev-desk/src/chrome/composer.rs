@@ -548,7 +548,7 @@ impl Composer {
     }
 
     /// Whether closing the tab would lose what the reader did here: a
-    /// draft editor with unsaved text, text in the box, chips, or a send
+    /// draft editor with unsaved text, text in the box, answers, chips, or a send
     /// on its way (the old viewer's `has_local_work`,
     /// `144c5067:crates/ev-view/src/session/composing.rs:68`).
     pub fn has_local_work(&self) -> bool {
@@ -556,6 +556,7 @@ impl Composer {
             .as_ref()
             .is_some_and(crate::draft_editor::Draft::blocks)
             || !self.field.text().trim().is_empty()
+            || self.form.has_local_work()
             || !self.attach.is_empty()
             || self.sending()
     }
