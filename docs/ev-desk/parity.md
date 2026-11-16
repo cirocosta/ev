@@ -120,8 +120,8 @@ capture and rows that meet the rule above.
 | [Commands](parity-commands.md) | 79 | 62 | 0 | 4 | 13 | 66 | 47 | 25 | 0 |
 | [Documents](parity-documents.md) | 70 | 49 | 1 | 6 | 14 | 56 | 24 | 8 | 0 |
 | Panels (four pages, below) | 261 | 91 | 7 | 47 | 116 | 112 | 94 | 45 | 0 |
-| [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 438 | 20 | 90 | 203 | 499 | 261 | 165 | 1 |
+| [Launch](parity-launch.md) | 63 | 46 | 2 | 3 | 12 | 49 | 4 | 0 | 0 |
+| Total | 751 | 438 | 19 | 92 | 202 | 500 | 262 | 165 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
