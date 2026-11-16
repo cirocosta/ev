@@ -202,6 +202,18 @@ impl Edges {
     }
 }
 
+/// A soft shadow under a box: the box's shape moved down by `y`, in
+/// `paint`, its edge fading out over `blur`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Shadow {
+    /// The shadow's color, usually the text color at a low alpha.
+    pub paint: Paint,
+    /// How far its edge fades, in logical pixels.
+    pub blur: f32,
+    /// How far below the box it sits.
+    pub y: f32,
+}
+
 /// Everything a box needs.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Style {
@@ -225,6 +237,8 @@ pub struct Style {
     pub radius: f32,
     /// Border width and paint, drawn inside the edge.
     pub border: Option<(f32, Paint)>,
+    /// A soft shadow under the box: a floating surface's lift.
+    pub shadow: Option<Shadow>,
     /// Clip children (and make this subtree its own paint unit).
     pub clip: bool,
     /// Paint this subtree into its own retained chunk, so it rebuilds
@@ -250,6 +264,7 @@ impl Default for Style {
             fill: None,
             radius: 0.0,
             border: None,
+            shadow: None,
             clip: false,
             layer: false,
             cursor: None,
@@ -348,6 +363,13 @@ impl Style {
     #[must_use]
     pub fn border(mut self, width: f32, paint: impl Into<Paint>) -> Style {
         self.border = Some((width, paint.into()));
+        self
+    }
+
+    /// Sets the shadow under the box.
+    #[must_use]
+    pub fn shadow(mut self, shadow: Shadow) -> Style {
+        self.shadow = Some(shadow);
         self
     }
 

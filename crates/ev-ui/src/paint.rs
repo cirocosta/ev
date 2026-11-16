@@ -143,7 +143,7 @@ fn empty(r: Rect) -> bool {
 
 fn decorated(table: &Table, i: usize) -> bool {
     let s = table.style(i);
-    s.fill.is_some() || s.border.is_some()
+    s.fill.is_some() || s.border.is_some() || s.shadow.is_some()
 }
 
 /// Calls `f(node, decoration_only)` for what unit `u` paints, in paint
@@ -197,6 +197,10 @@ fn unit_hash(env: &PaintEnv, u: usize) -> u64 {
         h = mix(h, paint_code(style.fill));
         h = mix(h, paint_code(bp));
         h = mix(h, quant(style.radius) << 32 | quant(bw));
+        if let Some(shadow) = style.shadow {
+            h = mix(h, paint_code(Some(shadow.paint)));
+            h = mix(h, quant(shadow.blur) << 32 | quant(shadow.y));
+        }
         if has_text {
             h = mix(h, env.texts.rev(t.labels[t.decl[i].label as usize].slot));
         }
@@ -276,6 +280,15 @@ impl Painter {
                 t.size[i][1],
             );
             let style = t.style(i);
+            if let Some(shadow) = style.shadow {
+                let under = Rect::new(rect.x, rect.y + shadow.y, rect.w, rect.h);
+                b.back(Instance::shadow(
+                    under,
+                    shadow.paint,
+                    style.radius,
+                    shadow.blur,
+                ));
+            }
             if decorated(t, i) {
                 let fill = style.fill.unwrap_or(Paint::Literal(Rgba::TRANSPARENT));
                 let mut quad = Instance::quad(rect, fill);
