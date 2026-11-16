@@ -173,6 +173,37 @@ impl Drop for Worker {
     }
 }
 
+/// What a find bar's count says.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Count {
+    /// No query: nothing.
+    Empty,
+    /// The answer for this query and revision has not come.
+    Searching,
+    /// The query matches nothing.
+    NoMatch,
+    /// The cursor is on match `at` (1-based; 0 before the first jump) of
+    /// `of`; `capped` at [`MAX_MATCHES`].
+    Matches { at: usize, of: usize, capped: bool },
+}
+
+impl Count {
+    /// Writes the words into `out` in place of what it held.
+    pub fn write(self, out: &mut String) {
+        use std::fmt::Write as _;
+        out.clear();
+        match self {
+            Count::Empty => {}
+            Count::Searching => out.push_str("searching"),
+            Count::NoMatch => out.push_str("no match"),
+            Count::Matches { at, of, capped } => {
+                let more = if capped { "+" } else { "" };
+                let _ = write!(out, "{at} of {of}{more}");
+            }
+        }
+    }
+}
+
 /// The search state of a document.
 #[derive(Default)]
 pub struct Find {
@@ -211,31 +242,34 @@ impl Find {
             if r.query == self.query && r.revision == revision && !r.ranges.is_empty())
     }
 
-    /// The count for the footer and the bar: `searching`, `no match`,
-    /// `3 of 12`, or nothing for an empty query.
-    pub fn count(&self, revision: u64) -> String {
+    /// What the count says, as a value that is cheap to compare: a host
+    /// writes the words ([`Count::write`]) only when it changes.
+    pub fn count_state(&self, revision: u64) -> Count {
         if self.query.is_empty() {
-            return String::new();
+            return Count::Empty;
         }
         match &self.results {
             Some(r) if r.query == self.query && r.revision == revision => {
                 if r.ranges.is_empty() {
-                    "no match".into()
+                    Count::NoMatch
                 } else {
-                    let more = if r.ranges.len() >= MAX_MATCHES {
-                        "+"
-                    } else {
-                        ""
-                    };
-                    format!(
-                        "{} of {}{more}",
-                        self.active.map_or(0, |i| i + 1),
-                        r.ranges.len()
-                    )
+                    Count::Matches {
+                        at: self.active.map_or(0, |i| i + 1),
+                        of: r.ranges.len(),
+                        capped: r.ranges.len() >= MAX_MATCHES,
+                    }
                 }
             }
-            _ => "searching".into(),
+            _ => Count::Searching,
         }
+    }
+
+    /// The count for the footer and the bar: `searching`, `no match`,
+    /// `3 of 12`, or nothing for an empty query.
+    pub fn count(&self, revision: u64) -> String {
+        let mut out = String::new();
+        self.count_state(revision).write(&mut out);
+        out
     }
 
     /// The matches for the document at `revision`, if known.

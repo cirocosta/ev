@@ -283,6 +283,8 @@ pub struct Editor {
     find_field: TextFieldState,
     find_look: Option<FindLook>,
     find_icons: Option<FindIcons>,
+    /// The bar's count, written when what it says changes.
+    find_count: (Option<crate::find::Count>, String),
     path: String,
     /// The buffer revision the view, spans and markers are synced to.
     seen: u64,
@@ -350,6 +352,7 @@ impl Editor {
             find_field: TextFieldState::new(),
             find_look: None,
             find_icons: None,
+            find_count: (None, String::new()),
             path: String::new(),
             seen: 0,
             scratch: Vec::new(),
@@ -1282,7 +1285,12 @@ impl Editor {
             y: Align::Start,
             offset: ev_draw::geom::Point::new(-look.margin, look.margin),
         };
-        let count = self.doc.find().count(self.doc.buf.revision());
+        let state = self.doc.find().count_state(self.doc.buf.revision());
+        if self.find_count.0 != Some(state) {
+            self.find_count.0 = Some(state);
+            state.write(&mut self.find_count.1);
+        }
+        let count = std::mem::take(&mut self.find_count.1);
         let steps = self.doc.find().has_matches(self.doc.buf.revision());
         let float = ui.scoped(BAR);
         let mut icons = [Id::new("none"); 3];
@@ -1330,6 +1338,7 @@ impl Editor {
                 }
             }
         });
+        self.find_count.1 = count;
         if look.icon.is_some() {
             self.find_icons = Some(FindIcons {
                 float,

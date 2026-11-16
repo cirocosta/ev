@@ -508,6 +508,25 @@ fn file_tab_open() -> Rig {
     rig
 }
 
+/// The file tab with its find bar open on a query that matches: the
+/// count is written when it changes, not each frame.
+fn file_find_bar() -> Rig {
+    let mut rig = file_tab_open();
+    rig.cmd('f', ev_host::code::F);
+    rig.type_text("line");
+    rig.settle("the matches arrived", |desk| {
+        desk.file_tabs().shown_tab().is_some_and(|tab| {
+            let editor = tab.host.editor();
+            editor
+                .document()
+                .find()
+                .has_matches(editor.document().buffer().revision())
+        })
+    });
+    rig.pump();
+    rig
+}
+
 /// The draft editor open (Ctrl-G) on a draft of 40 lines, loaded, idle,
 /// with the keyboard in it.
 fn draft_editor_open() -> Rig {
@@ -849,6 +868,7 @@ states! {
     the_details_memory_panel_with_facts_allocates_nothing => details_memory();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
+    a_file_tabs_find_bar_allocates_nothing => file_find_bar();
     an_open_idle_draft_editor_allocates_nothing => draft_editor_open();
     a_closed_draft_editor_allocates_nothing => draft_editor_closed();
     a_strip_that_overflows_allocates_nothing => overflowing_strip();
