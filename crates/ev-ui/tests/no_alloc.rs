@@ -470,26 +470,29 @@ fn absolute_resource_scopes_reuse_ancestry_after_moves_and_hiding() {
     let (placement, visibility) = (moved.clone(), hidden.clone());
     let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
         for pane in 0..2 {
-            ui.container(Id::new("pane").with(pane), &Style::column().grow(), |ui| {
-                for resource in 0..2 {
-                    if pane != (resource + u64::from(placement.get())) % 2
-                        || (resource == 0 && visibility.get())
-                    {
-                        continue;
-                    }
-                    ui.absolute_scope(Id::new("resource").with(resource), |ui| {
-                        ui.scope(Id::new("inner"), |ui| {
-                            *ui.state::<u64>(Id::new("count")) += 1;
-                            ui.container(
-                                Id::new("body"),
-                                &Style::row()
-                                    .size(Sizing::Fixed(80.0), Sizing::Fixed(20.0))
-                                    .fill(Paint::indexed(1)),
-                                |_| {},
-                            );
+            let key = u64::from(placement.get()) + 2 * u64::from(visibility.get());
+            ui.cached(Id::new("pane-cache").with(pane), key, |ui| {
+                ui.container(Id::new("pane").with(pane), &Style::column().grow(), |ui| {
+                    for resource in 0..2 {
+                        if pane != (resource + u64::from(placement.get())) % 2
+                            || (resource == 0 && visibility.get())
+                        {
+                            continue;
+                        }
+                        ui.absolute_scope(Id::new("resource").with(resource), |ui| {
+                            ui.scope(Id::new("inner"), |ui| {
+                                *ui.state::<u64>(Id::new("count")) += 1;
+                                ui.container(
+                                    Id::new("body"),
+                                    &Style::row()
+                                        .size(Sizing::Fixed(80.0), Sizing::Fixed(20.0))
+                                        .fill(Paint::indexed(1)),
+                                    |_| {},
+                                );
+                            });
                         });
-                    });
-                }
+                    }
+                });
             });
         }
         ui.retain_absolute_scope(Id::new("resource").with(0));
@@ -503,5 +506,14 @@ fn absolute_resource_scopes_reuse_ancestry_after_moves_and_hiding() {
         moved.set(n % 2 == 0);
         hidden.set(n % 3 == 0);
         assert_eq!(steady_frame(&mut rig), 0, "resource move/hide frame {n}");
+    }
+    moved.set(false);
+    hidden.set(false);
+    for _ in 0..3 {
+        steady_frame(&mut rig);
+    }
+    for n in 0..20 {
+        assert_eq!(steady_frame(&mut rig), 0, "cached resource frame {n}");
+        assert!(rig.stats().nodes_cached > 0);
     }
 }

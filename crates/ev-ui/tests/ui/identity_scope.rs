@@ -168,3 +168,70 @@ fn resources_move_hide_restore_and_release_under_real_layout_parents() {
     check_parent_and_scroll(&rig, 0, 0, 0.0);
     assert_eq!(resources.selection(0), (String::new(), (0, 0)));
 }
+
+#[test]
+fn cached_resources_retain_custom_state_until_their_pane_is_removed() {
+    for cache_outer in [false, true] {
+        let key = Rc::new(Cell::new(0));
+        let shown = Rc::new(Cell::new(true));
+        let calls = Rc::new(Cell::new(0));
+        let field = Rc::new(RefCell::new(Weak::<Cell<u64>>::new()));
+        let (revision, visible, built, observed) =
+            (key.clone(), shown.clone(), calls.clone(), field.clone());
+        let mut rig = Rig::new(400.0, 300.0, 1.0, move |ui: &mut Ui| {
+            if !visible.get() {
+                return;
+            }
+            let resource = |ui: &mut Ui| {
+                let value = ui.state::<Rc<Cell<u64>>>(FIELD).clone();
+                if built.get() == 0 {
+                    value.set(41);
+                }
+                built.set(built.get() + 1);
+                observed.replace(Rc::downgrade(&value));
+                ui.container(Id::new("content"), &Style::row().grow(), |_| {});
+            };
+            if cache_outer {
+                ui.cached(Id::new("cached-pane"), revision.get(), |ui| {
+                    ui.container(PANE, &Style::column().grow(), |ui| {
+                        ui.absolute_scope(RESOURCE, resource);
+                    });
+                });
+            } else {
+                ui.container(PANE, &Style::column().grow(), |ui| {
+                    ui.absolute_scope(RESOURCE, |ui| {
+                        ui.cached(Id::new("cached-content"), revision.get(), resource);
+                    });
+                });
+            }
+        });
+        let original = field.borrow().clone();
+        for _ in 0..8 {
+            frame(&mut rig);
+        }
+        assert_eq!(calls.get(), 1, "cache should skip the resource closure");
+        assert_eq!(
+            original
+                .upgrade()
+                .expect("cached resource state retained")
+                .get(),
+            41
+        );
+        key.set(1);
+        frame(&mut rig);
+        assert_eq!(calls.get(), 2);
+        assert!(
+            Weak::ptr_eq(&original, &field.borrow()),
+            "cache invalidation must reuse retained state"
+        );
+        assert_eq!(field.borrow().upgrade().unwrap().get(), 41);
+        shown.set(false);
+        for _ in 0..4 {
+            frame(&mut rig);
+        }
+        assert!(
+            original.upgrade().is_none(),
+            "removed pane releases resource state"
+        );
+    }
+}
