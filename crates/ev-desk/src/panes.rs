@@ -213,13 +213,15 @@ impl Arrangement {
         Some(target)
     }
 
-    /// Places at a new left/right edge, as a drag drop requests.
+    /// Places at a new left/right edge, halving both width preferences. The
+    /// layout caller freezes rendered widths as preferences before a drop.
     pub fn split(&mut self, origin: PaneId, resource: Resource, side: Direction) -> Option<PaneId> {
         let at = self.index(origin)?;
         if self.lone_tab(origin, resource) {
             return Some(origin);
         }
         let width = self.panes[at].width / 2.0;
+        self.panes[at].width = width.clamp(MIN_WIDTH, MAX_WIDTH);
         let insert = at + usize::from(side == Direction::Next);
         let target = self.insert(insert, width);
         self.place(target, resource);
@@ -457,5 +459,45 @@ mod tests {
         panes.place(third, b);
         assert!(panes.pane(first).is_none());
         assert_eq!(panes.pane(third).unwrap().tabs(), [c, a, b]);
+        panes.set_width(third, 1200.0);
+        let left = panes.split(third, a, Direction::Previous).unwrap();
+        assert_eq!(panes.pane(third).unwrap().selected(), Some(b));
+        assert_eq!(panes.command(), left);
+        assert_eq!(
+            (
+                panes.pane(left).unwrap().width(),
+                panes.pane(third).unwrap().width()
+            ),
+            (600.0, 600.0)
+        );
+        let right = panes.split(third, b, Direction::Next).unwrap();
+        assert_eq!(panes.pane(third).unwrap().selected(), Some(c));
+        assert_eq!(panes.command(), right);
+        assert_eq!(
+            (
+                panes.pane(third).unwrap().width(),
+                panes.pane(right).unwrap().width()
+            ),
+            (MIN_WIDTH, MIN_WIDTH)
+        );
+        assert_eq!(
+            panes
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.tabs().iter().copied())
+                .collect::<Vec<_>>(),
+            [a, c, b]
+        );
+        assert!(!panes.set_width(left, f32::NAN));
+        assert!(!panes.set_width(right, f32::INFINITY));
+        panes.set_width(left, 9999.0);
+        panes.set_width(right, 0.0);
+        assert_eq!(
+            (
+                panes.pane(left).unwrap().width(),
+                panes.pane(right).unwrap().width()
+            ),
+            (MAX_WIDTH, MIN_WIDTH)
+        );
     }
 }
