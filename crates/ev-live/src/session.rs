@@ -169,6 +169,8 @@ pub(crate) enum Local {
     WatchCalls(bool),
     /// The edits got their first watcher (`true`) or lost their last.
     WatchEdits(bool),
+    /// The spans got their first watcher (`true`) or lost their last.
+    WatchTimeline(bool),
     /// The session's last tab closed: its children are released.
     Release,
     /// A child the follow watches published a snapshot.
@@ -225,6 +227,10 @@ pub struct SessionSnap {
     /// with the last snapshot while they do not change; unwatched, none
     /// (`watched` false).
     pub edits: Arc<Edits>,
+    /// The session's spans while a timeline watches them
+    /// ([`Hub::watch_timeline`](crate::Hub::watch_timeline)), shared with
+    /// the last snapshot while they do not change; unwatched, none.
+    pub timeline: Arc<crate::timeline::SessionTimeline>,
     pub controller: Controller,
     /// The inputs that have not run yet, the server's queue first (oldest
     /// first), then this client's inputs the server has not recorded.
@@ -316,6 +322,7 @@ impl SessionSnap {
             facts: Arc::default(),
             summary: Arc::default(),
             edits: crate::changes::unwatched(),
+            timeline: crate::timeline::unwatched(),
             controller: Controller {
                 client: Arc::clone(&empty),
                 ours: false,
@@ -391,6 +398,8 @@ pub struct Folder {
     summary_touch: Option<usize>,
     /// The session's edits, while watched.
     edits: EditLog,
+    /// The session's spans, while watched.
+    timeline: crate::timeline::TimelineLog,
     /// When the newest persisted event happened: an open turn counts up
     /// to it.
     last_time: Option<ev_protocol::Time>,
@@ -466,6 +475,7 @@ impl Folder {
             summarizer: Summarizer::default(),
             summary_touch: None,
             edits: EditLog::default(),
+            timeline: crate::timeline::TimelineLog::default(),
             last_time: None,
             inlines: inline::Inlines::default(),
             own: Vec::new(),
@@ -543,6 +553,15 @@ impl Folder {
                 }
             }
         }
+        if self.timeline.watching() {
+            for touched in &self.touched {
+                if touched.is_all() {
+                    self.timeline.reset();
+                } else {
+                    self.timeline.touched(touched.entry);
+                }
+            }
+        }
         if self.stale {
             // the index describes the previous session: the replay's rows
             // are derived whole when it first shows.
@@ -567,6 +586,7 @@ impl Folder {
         self.summarizer.reset();
         self.summary_touch = None;
         self.edits.reset();
+        self.timeline.reset();
         self.last_time = None;
         self.reset_epoch += 1;
         self.controller = "".into();
@@ -715,6 +735,7 @@ impl Folder {
             Local::Inline { call, open } => self.inline_child(call, open),
             Local::WatchCalls(on) => self.watch_calls(on),
             Local::WatchEdits(on) => self.watch_edits(on),
+            Local::WatchTimeline(on) => self.watch_timeline(on),
             Local::Release => self.release_children(),
             // the follow task reads the child's slot itself.
             Local::ChildChanged(_) => {}
@@ -771,6 +792,19 @@ impl Folder {
             return;
         }
         self.edits.watch(on);
+        self.pending.news = true;
+        self.pending.urgent = true;
+    }
+
+    /// Starts or stops keeping the session's spans (see
+    /// [`SessionSnap::timeline`]). Starting walks the transcript once, with
+    /// the next snapshot, which comes at once; from then on each fold
+    /// walks only the entries it touched. Stopping drops them.
+    pub fn watch_timeline(&mut self, on: bool) {
+        if self.timeline.watching() == on {
+            return;
+        }
+        self.timeline.watch(on);
         self.pending.news = true;
         self.pending.urgent = true;
     }
@@ -1027,6 +1061,10 @@ impl Folder {
         let edits = self
             .edits
             .current(&self.transcript, &self.index, &self.rows);
+        let now = self
+            .last_time
+            .unwrap_or_else(|| chrono::DateTime::UNIX_EPOCH.fixed_offset());
+        let timeline = self.timeline.current(&self.transcript, now);
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -1060,6 +1098,7 @@ impl Folder {
             facts,
             summary,
             edits,
+            timeline,
             controller: Controller {
                 client: Arc::clone(&self.controller),
                 ours: !self.client.is_empty() && *self.controller == *self.client,

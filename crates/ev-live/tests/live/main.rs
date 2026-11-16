@@ -71,4 +71,5 @@ mod stream_cut;
 mod summary;
 mod tables;
 mod terminal_wire;
+mod timeline;
 mod uploads;

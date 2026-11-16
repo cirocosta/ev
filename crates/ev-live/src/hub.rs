@@ -299,6 +299,9 @@ struct Entry {
     /// How many changes watches watch the session's edits; they are kept
     /// while there is one.
     edit_watchers: u32,
+    /// How many timeline watches watch the session's spans; they are kept
+    /// while there is one.
+    timeline_watchers: u32,
     /// Tells this follow from a later one of the same session, so a guard
     /// of a follow that ended does not unwatch the next.
     incarnation: u64,
@@ -1627,6 +1630,25 @@ impl Hub {
         )
     }
 
+    /// Watches the timeline of `session`: its spans placed in rows on the
+    /// runtime and published in the watch's slot, which wakes the UI when
+    /// watched. It returns at once; the watch follows the session itself
+    /// (the session need not be open) and asks its follow to keep its
+    /// spans, and with "Subagent details" on, the children's too.
+    /// Dropping it stops all of that.
+    pub fn watch_timeline(&self, session: &SessionKey) -> crate::timeline::TimelineWatch {
+        crate::timeline::TimelineWatch::start(
+            TimelineHub {
+                inner: Arc::downgrade(&self.inner),
+            },
+            &self.inner.tasks,
+            &self.inner.handle,
+            &self.inner.wakes,
+            self.inner.cancel.child_token(),
+            session,
+        )
+    }
+
     /// Drops the outcome of command `id` of `session` from
     /// [`Hub::requests`], once the UI has acted on it. It never waits; a
     /// command that still waits keeps its `Pending` outcome.
@@ -2040,6 +2062,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             opened: 1,
             watchers: 0,
             edit_watchers: 0,
+            timeline_watchers: 0,
             incarnation: inner.next_incarnation.fetch_add(1, Ordering::Relaxed),
         },
     );
@@ -2412,5 +2435,49 @@ impl<F: FnOnce(crate::DeleteReport)> Drop for Ending<F> {
                 ),
             });
         }
+    }
+}
+
+/// What a timeline watch's task takes from the hub: the follows of the
+/// sessions whose spans it lays out. It holds the hub weakly, so a task
+/// that outlives the hub does nothing.
+#[derive(Clone)]
+pub(crate) struct TimelineHub {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl TimelineHub {
+    /// Follows `key`, as [`Hub::open`] does, and keeps its spans.
+    pub(crate) fn open_timeline(&self, key: &SessionKey) -> Option<Slot<SessionSnap>> {
+        let inner = self.inner.upgrade()?;
+        let slot = open_session(&inner, key.clone());
+        let mut follows = inner.follows.lock();
+        if let Some(entry) = follows.by_key.get_mut(key) {
+            entry.timeline_watchers += 1;
+            if entry.timeline_watchers == 1 {
+                let _ = entry.locals.send(Local::WatchTimeline(true));
+            }
+        }
+        Some(slot)
+    }
+
+    /// Stops keeping the spans of `key` and releases its follow: the
+    /// undoing of [`TimelineHub::open_timeline`].
+    pub(crate) fn close_timeline(&self, key: &SessionKey) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        {
+            let mut follows = inner.follows.lock();
+            if let Some(entry) = follows.by_key.get_mut(key)
+                && entry.timeline_watchers > 0
+            {
+                entry.timeline_watchers -= 1;
+                if entry.timeline_watchers == 0 {
+                    let _ = entry.locals.send(Local::WatchTimeline(false));
+                }
+            }
+        }
+        close_session(&inner, key);
     }
 }

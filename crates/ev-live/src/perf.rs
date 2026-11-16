@@ -28,6 +28,7 @@ mod stream;
 mod streaming;
 mod summary;
 mod terminal;
+mod timeline;
 
 /// Every case, with its p95 budget in microseconds.
 pub const CASES: &[Case] = &[
@@ -88,6 +89,21 @@ pub const CASES: &[Case] = &[
     )
     .report_only(),
     Case::new("live.changes.build_2000", 5_000, changes::build_2000).report_only(),
+    // report-only until their numbers are known; see `perf::timeline`
+    Case::new("live.timeline.watch_100k", 20_000, timeline::watch_100k).report_only(),
+    Case::new(
+        "live.timeline.publish_watched_100k",
+        300,
+        timeline::publish_watched_100k,
+    )
+    .report_only(),
+    Case::new("live.timeline.layout_100k", 20_000, timeline::layout_100k).report_only(),
+    Case::new(
+        "live.timeline.relayout_100k",
+        1_000,
+        timeline::relayout_100k,
+    )
+    .report_only(),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     // the last resort has a price too: a retire the caller must free
     // itself (a snapshot of about half a megabyte) stays under this.

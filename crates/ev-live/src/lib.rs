@@ -29,6 +29,7 @@ pub mod status;
 pub mod summary;
 mod supervise;
 pub mod terminal;
+pub mod timeline;
 #[cfg(feature = "probe")]
 pub mod trace;
 pub mod tree;
@@ -70,6 +71,7 @@ pub use row::{Fold, Row, RowBody, RowId, ToolState, dump};
 pub use session::{ChildAction, Controller, Folder, PendingInput, SessionSnap, Status, Totals};
 pub use slot::{Slot, Wakes};
 pub use source::{Batch, BoxFuture, Relisted, Signal, Source};
+pub use timeline::{TimelineSnap, TimelineWatch};
 pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{

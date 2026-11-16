@@ -1,0 +1,273 @@
+//! The task of a [`TimelineWatch`]: it follows the session with its spans
+//! kept and, with "Subagent details" on, the child sessions its subagent
+//! calls name; it lays the spans out when one of them changed.
+//!
+//! Each followed session has a waiter that turns its slot's publishes
+//! into one message to the task; the task loads the slots and compares
+//! their spans by pointer, so a publish that changed no span (a streamed
+//! delta, a status) costs a load.
+
+use std::sync::Arc;
+
+use tokio::runtime::Handle;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use super::SessionTimeline;
+use super::layout::{Children, Layout, TimelineSnap};
+use crate::directory::SessionKey;
+use crate::hub::TimelineHub;
+use crate::session::{SessionSnap, Status};
+use crate::slot::{Slot, Wakes};
+
+/// A watch of a session's timeline: see [`Hub::watch_timeline`](
+/// crate::Hub::watch_timeline). Dropping it ends its task, which releases
+/// the follows it held.
+pub struct TimelineWatch {
+    slot: Slot<TimelineSnap>,
+    asks: UnboundedSender<bool>,
+    cancel: CancellationToken,
+}
+
+impl Drop for TimelineWatch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl TimelineWatch {
+    pub(crate) fn start(
+        hub: TimelineHub,
+        tasks: &TaskTracker,
+        handle: &Handle,
+        wakes: &Wakes,
+        cancel: CancellationToken,
+        root: &SessionKey,
+    ) -> Self {
+        let slot = Slot::new(Arc::new(TimelineSnap::default()), wakes);
+        let (asks, asked) = mpsc::unbounded_channel();
+        tasks.spawn_on(
+            run(
+                hub,
+                tasks.clone(),
+                handle.clone(),
+                root.clone(),
+                slot.clone(),
+                asked,
+                cancel.clone(),
+            ),
+            handle,
+        );
+        Self { slot, asks, cancel }
+    }
+
+    /// The newest layout.
+    pub fn slot(&self) -> &Slot<TimelineSnap> {
+        &self.slot
+    }
+
+    /// Opens subagent calls into their sessions' work, or closes them: the
+    /// watch follows the children while it is on. The next layout says
+    /// which it was built with ([`TimelineSnap::details`]).
+    pub fn set_details(&self, on: bool) {
+        let _ = self.asks.send(on);
+    }
+}
+
+/// A session the task follows.
+struct Followed {
+    key: SessionKey,
+    slot: Slot<SessionSnap>,
+    /// The spans the layout was last built from.
+    spans: Arc<SessionTimeline>,
+    waiter: CancellationToken,
+}
+
+struct Task {
+    hub: TimelineHub,
+    tasks: TaskTracker,
+    handle: Handle,
+    cancel: CancellationToken,
+    /// The session first, then the children.
+    followed: Vec<Followed>,
+    changed: UnboundedSender<()>,
+    layout: Layout,
+    details: bool,
+    ready: bool,
+    built: bool,
+}
+
+async fn run(
+    hub: TimelineHub,
+    tasks: TaskTracker,
+    handle: Handle,
+    root: SessionKey,
+    slot: Slot<TimelineSnap>,
+    mut asked: UnboundedReceiver<bool>,
+    cancel: CancellationToken,
+) {
+    let (woke, mut wakes) = mpsc::unbounded_channel();
+    let mut task = Task {
+        hub,
+        tasks,
+        handle,
+        cancel: cancel.clone(),
+        followed: Vec::new(),
+        changed: woke,
+        layout: Layout::default(),
+        details: false,
+        ready: false,
+        built: false,
+    };
+    if !task.follow(root) {
+        return;
+    }
+    loop {
+        if let Some(snap) = task.sync() {
+            slot.publish(Arc::new(snap));
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            ask = asked.recv() => match ask {
+                Some(on) => {
+                    // the last of a burst of toggles wins
+                    let mut on = on;
+                    while let Ok(next) = asked.try_recv() {
+                        on = next;
+                    }
+                    if on != task.details {
+                        task.details = on;
+                        task.built = false;
+                    }
+                }
+                None => break,
+            },
+            Some(()) = wakes.recv() => {
+                while wakes.try_recv().is_ok() {}
+            }
+        }
+    }
+    for followed in std::mem::take(&mut task.followed) {
+        followed.waiter.cancel();
+        task.hub.close_timeline(&followed.key);
+    }
+}
+
+struct Kids<'a>(&'a [Followed]);
+
+impl Children for Kids<'_> {
+    fn get(&self, machine: &str, id: &str) -> Option<&SessionTimeline> {
+        let own = &self.0.first()?.key.machine;
+        let machine = if machine.is_empty() { &**own } else { machine };
+        self.0
+            .iter()
+            .skip(1)
+            .find(|f| *f.key.machine == *machine && *f.key.id == *id)
+            .map(|f| &*f.spans)
+    }
+}
+
+impl Task {
+    /// Follows `key` with its spans kept, and wakes the task at each of
+    /// its publishes. False when the hub is gone.
+    fn follow(&mut self, key: SessionKey) -> bool {
+        let Some(slot) = self.hub.open_timeline(&key) else {
+            return false;
+        };
+        let waiter = self.cancel.child_token();
+        let (watch, stop, tx) = (slot.clone(), waiter.clone(), self.changed.clone());
+        self.tasks.spawn_on(
+            async move {
+                let mut seen = watch.generation();
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        () = watch.changed(seen) => {}
+                    }
+                    seen = watch.generation();
+                    if tx.send(()).is_err() {
+                        return;
+                    }
+                }
+            },
+            &self.handle,
+        );
+        self.followed.push(Followed {
+            key,
+            slot,
+            spans: super::unwatched(),
+            waiter,
+        });
+        true
+    }
+
+    /// Follows the children the session's subagent calls name while
+    /// details are on and releases the others; returns a new layout when
+    /// anything it is built from changed.
+    fn sync(&mut self) -> Option<TimelineSnap> {
+        let root = self.followed.first()?.slot.load();
+        let own = Arc::clone(&self.followed[0].key.machine);
+        let mut wanted: Vec<SessionKey> = Vec::new();
+        if self.details {
+            for turn in &root.timeline.turns {
+                for node in &turn.nodes {
+                    let Some((machine, id)) = &node.child else {
+                        continue;
+                    };
+                    let key = SessionKey {
+                        machine: if machine.is_empty() {
+                            Arc::clone(&own)
+                        } else {
+                            Arc::clone(machine)
+                        },
+                        id: Arc::clone(id),
+                    };
+                    if key != self.followed[0].key && !wanted.contains(&key) {
+                        wanted.push(key);
+                    }
+                }
+            }
+        }
+        let mut dirty = !self.built;
+        let before = self.followed.len();
+        let mut at = 1;
+        while at < self.followed.len() {
+            if wanted.contains(&self.followed[at].key) {
+                at += 1;
+            } else {
+                let gone = self.followed.remove(at);
+                gone.waiter.cancel();
+                self.hub.close_timeline(&gone.key);
+            }
+        }
+        dirty |= self.followed.len() != before;
+        for key in wanted {
+            if !self.followed.iter().any(|f| f.key == key) {
+                if !self.follow(key) {
+                    return None;
+                }
+                dirty = true;
+            }
+        }
+        for followed in &mut self.followed {
+            let snap = followed.slot.load();
+            if !Arc::ptr_eq(&followed.spans, &snap.timeline) {
+                followed.spans = Arc::clone(&snap.timeline);
+                dirty = true;
+            }
+        }
+        let ready =
+            root.timeline.watched && !matches!(root.status, Status::Connecting | Status::Replaying);
+        dirty |= ready != self.ready;
+        self.ready = ready;
+        if !dirty {
+            return None;
+        }
+        self.built = true;
+        let spans = Arc::clone(&self.followed[0].spans);
+        let kids = Kids(&self.followed);
+        Some(self.layout.build(&spans, &kids, self.details, ready))
+    }
+}
