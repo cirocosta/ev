@@ -712,6 +712,7 @@ impl Ui<'_> {
                         secret: state.secret,
                         collapsed: state.buf.anchor == state.buf.head,
                         epoch: state.epoch,
+                        wants_tabs: style.wants_tabs,
                     });
                     caret
                 } else {

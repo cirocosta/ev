@@ -18,6 +18,7 @@ pub(crate) struct TextClaim {
     pub secret: bool,
     pub collapsed: bool,
     pub epoch: Time,
+    pub wants_tabs: bool,
 }
 
 impl TextClaim {
@@ -51,15 +52,18 @@ pub(crate) fn text_geometry(
     let at = table.find(claim.viewport)?;
     let unit = &table.units[table.decl[at].unit as usize];
     let mut origin = unit.origin;
-    if table.clip[at].is_empty() {
-        let block = table
-            .flow
-            .blocks
-            .iter()
-            .find(|b| b.node as usize <= at && at < table.end(b.node as usize))?;
-        let viewport = table
-            .rect(table.flow.root as usize)
-            .intersect(Rect::new(0.0, 0.0, window.w, window.h));
+    let viewport = table
+        .rect(table.flow.root as usize)
+        .intersect(table.clip[table.flow.root as usize])
+        .intersect(Rect::new(0.0, 0.0, window.w, window.h));
+    if let Some(block) = table
+        .flow
+        .blocks
+        .iter()
+        .find(|b| b.node as usize <= at && at < table.end(b.node as usize))
+        && table.clip[block.node as usize].is_empty()
+    {
+        // a clipped block keeps bounded local geometry, not its document y
         let local_y = origin.y - table.pos[block.node as usize][1] + claim.caret.y;
         let y = (block.top + f64::from(local_y))
             .max(f64::from(viewport.y))
@@ -72,11 +76,15 @@ pub(crate) fn text_geometry(
         }
     }
     let caret = crate::paint::snap_caret(claim.caret, origin, scale);
+    // a partially visible field can still have its caret beyond the page;
+    // project the whole snapped rectangle against actual ancestor clipping
+    let width = caret.w.min(viewport.w.max(0.0));
+    let height = caret.h.min(viewport.h.max(0.0));
     Some(ev_host::Rect {
-        x: origin.x + caret.x,
-        y: origin.y + caret.y,
-        width: caret.w,
-        height: caret.h,
+        x: (origin.x + caret.x).clamp(viewport.x, viewport.x + (viewport.w - width).max(0.0)),
+        y: (origin.y + caret.y).clamp(viewport.y, viewport.y + (viewport.h - height).max(0.0)),
+        width,
+        height,
     })
 }
 

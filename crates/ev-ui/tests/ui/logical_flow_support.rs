@@ -29,6 +29,7 @@ pub(crate) const CACHE: Id = Id::new("cache");
 pub(crate) const POPUP: Id = Id::new("popup");
 pub(crate) const DETAILS: Id = Id::new("details");
 pub(crate) const OTHER: Id = Id::new("other");
+pub(crate) const ANCESTOR: Id = Id::new("ancestor");
 
 // independent scenario switches, not a product state machine
 #[allow(clippy::struct_excessive_bools)]
@@ -50,6 +51,9 @@ pub(crate) struct Page {
     pub(crate) outside_height: f32,
     pub(crate) immediate_height: f32,
     pub(crate) logical: bool,
+    pub(crate) ancestor_clip: Option<(f32, f32)>,
+    pub(crate) flow_size: Option<(f32, f32)>,
+    pub(crate) wants_tabs: bool,
 }
 
 impl Page {
@@ -76,6 +80,9 @@ impl Page {
             outside_height: 0.0,
             immediate_height: 96.0,
             logical: true,
+            ancestor_clip: None,
+            flow_size: None,
+            wants_tabs: false,
         }
     }
 }
@@ -102,63 +109,17 @@ impl App for Page {
                 |_| {},
             );
         }
-        ui.logical_flow(
-            PAGE,
-            &mut self.flow,
-            &Style::column().size(Sizing::GROW, Sizing::GROW),
-            |ui| {
-                ui.flow_block(
-                    BEFORE,
-                    &Style::column().size(Sizing::GROW, Sizing::Fixed(32.0)),
-                    |_| {},
-                );
-                ui.virtual_span(FIRST, self.first, Role::None);
-                ui.flow_block(
-                    MIDDLE,
-                    &Style::column().size(Sizing::GROW, Sizing::Fixed(self.immediate_height)),
-                    |ui| {
-                        let mut show = |ui: &mut Ui| {
-                            if self.field_visible {
-                                ui.text_field(
-                                    FIELD,
-                                    &mut self.input,
-                                    "actual field",
-                                    &field::single_style(),
-                                );
-                            }
-                        };
-                        if self.cache {
-                            ui.cached(CACHE, self.cache_key, show);
-                        } else {
-                            show(ui);
-                        }
-                        if self.popup {
-                            ui.floating(
-                                POPUP,
-                                Anchor::below(FIELD),
-                                &Style::column().size(Sizing::Fixed(80.0), Sizing::Fixed(20.0)),
-                                |ui| {
-                                    ui.button(Id::new("action"), "popup");
-                                },
-                            );
-                        }
-                        details(ui);
-                        ui.text_field(
-                            OTHER,
-                            &mut self.other,
-                            "other field",
-                            &field::single_style(),
-                        );
-                    },
-                );
-                ui.virtual_span(SECOND, 16_777_216.5, Role::None);
-                ui.flow_block(
-                    AFTER,
-                    &Style::column().size(Sizing::GROW, Sizing::Fixed(64.0)),
-                    |_| {},
-                );
-            },
-        );
+        if let Some((width, height)) = self.ancestor_clip {
+            ui.container(
+                ANCESTOR,
+                &Style::column()
+                    .size(Sizing::Fixed(width), Sizing::Fixed(height))
+                    .clip(),
+                |ui| self.build_flow(ui),
+            );
+        } else {
+            self.build_flow(ui);
+        }
     }
 
     fn logical_layout(&mut self, cx: &mut LogicalLayoutCx) {
@@ -277,4 +238,72 @@ fn details(ui: &mut Ui) {
             );
         },
     );
+}
+
+impl Page {
+    fn build_flow(&mut self, ui: &mut Ui) {
+        ui.logical_flow(
+            PAGE,
+            &mut self.flow,
+            &Style::column().size(
+                self.flow_size.map_or(Sizing::GROW, |s| Sizing::Fixed(s.0)),
+                self.flow_size.map_or(Sizing::GROW, |s| Sizing::Fixed(s.1)),
+            ),
+            |ui| {
+                ui.flow_block(
+                    BEFORE,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(32.0)),
+                    |_| {},
+                );
+                ui.virtual_span(FIRST, self.first, Role::None);
+                ui.flow_block(
+                    MIDDLE,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(self.immediate_height)),
+                    |ui| {
+                        let mut show = |ui: &mut Ui| {
+                            if self.field_visible {
+                                ui.text_field(
+                                    FIELD,
+                                    &mut self.input,
+                                    "actual field",
+                                    &ev_ui::TextFieldStyle {
+                                        wants_tabs: self.wants_tabs,
+                                        ..field::single_style()
+                                    },
+                                );
+                            }
+                        };
+                        if self.cache {
+                            ui.cached(CACHE, self.cache_key, show);
+                        } else {
+                            show(ui);
+                        }
+                        if self.popup {
+                            ui.floating(
+                                POPUP,
+                                Anchor::below(FIELD),
+                                &Style::column().size(Sizing::Fixed(80.0), Sizing::Fixed(20.0)),
+                                |ui| {
+                                    ui.button(Id::new("action"), "popup");
+                                },
+                            );
+                        }
+                        details(ui);
+                        ui.text_field(
+                            OTHER,
+                            &mut self.other,
+                            "other field",
+                            &field::single_style(),
+                        );
+                    },
+                );
+                ui.virtual_span(SECOND, 16_777_216.5, Role::None);
+                ui.flow_block(
+                    AFTER,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(64.0)),
+                    |_| {},
+                );
+            },
+        );
+    }
 }

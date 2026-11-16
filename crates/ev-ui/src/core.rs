@@ -506,6 +506,9 @@ impl Core {
             self.table.text_claim = Some(claim);
             self.text_input_keep = Some(claim.owner);
             self.secret_focus |= claim.secret;
+            if claim.wants_tabs {
+                self.inter.tabs_in = Some(claim.owner);
+            }
             if let (_, Some(next)) = claim.blink(self.input.time)
                 && self.wake_at.is_none_or(|(at, _)| next < at)
             {
