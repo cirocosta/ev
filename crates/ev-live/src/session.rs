@@ -86,6 +86,8 @@ pub enum Status {
     Live,
     Lost(Arc<str>),
     Missing,
+    /// The session is missing, with the original server refusal.
+    MissingReason(Arc<str>),
 }
 
 /// What a session has cost and done, for a header: small and `Copy`.
@@ -552,6 +554,7 @@ impl Folder {
                 }
                 Signal::Lost(why) => self.set_status(Status::Lost(why), true),
                 Signal::Missing => self.set_status(Status::Missing, true),
+                Signal::MissingReason(why) => self.set_status(Status::MissingReason(why), true),
                 Signal::Reset => self.reset(),
                 Signal::Event(event) => self.event(event),
                 Signal::Unreadable(seq, why) => {

@@ -233,7 +233,7 @@ struct Key {
     /// Running, closed, an approval, a question: one bit each.
     flags: u8,
     status: u8,
-    lost: usize,
+    reason: usize,
     /// The clock in the unit the state line changes by.
     tick: i64,
 }
@@ -245,7 +245,7 @@ struct Texts {
     /// The facts the parts of the text were built from.
     facts: Option<Arc<SessionFacts>>,
     /// keep the reason alive while its address identifies the cached text.
-    lost: Option<Arc<str>>,
+    reason: Option<Arc<str>>,
     tone: Option<Tone>,
     word: &'static str,
     detail: String,
@@ -264,9 +264,9 @@ pub(super) fn address<T: ?Sized>(arc: &Arc<T>) -> usize {
     Arc::as_ptr(arc).cast::<()>() as usize
 }
 
-fn lost_reason(snap: &SessionSnap) -> Option<&Arc<str>> {
+fn connection_reason(snap: &SessionSnap) -> Option<&Arc<str>> {
     match &snap.status {
-        ev_live::Status::Lost(why) => Some(why),
+        ev_live::Status::Lost(why) | ev_live::Status::MissingReason(why) => Some(why),
         _ => None,
     }
 }
@@ -294,9 +294,9 @@ fn key_of(snap: &SessionSnap, listed: &Arc<str>, now: Time) -> Key {
             ev_live::Status::Replaying => 1,
             ev_live::Status::Live => 2,
             ev_live::Status::Lost(_) => 3,
-            ev_live::Status::Missing => 4,
+            ev_live::Status::Missing | ev_live::Status::MissingReason(_) => 4,
         },
-        lost: lost_reason(snap).map_or(0, address),
+        reason: connection_reason(snap).map_or(0, address),
         // the line reads the clock only where it prints a time: a running
         // turn counts seconds, an idle one names a day. A session that
         // waits for an approval or an answer, is closed, or has no live
@@ -405,7 +405,7 @@ impl Texts {
             return;
         }
         let before = self.key.replace(key);
-        self.lost = lost_reason(snap).cloned();
+        self.reason = connection_reason(snap).cloned();
         // the facts the parts below were built from, kept alive so that
         // their address cannot name another allocation
         let old = self.facts.replace(Arc::clone(&snap.facts));
@@ -420,7 +420,7 @@ impl Texts {
             || was.activity != key.activity
             || was.flags != key.flags
             || was.status != key.status
-            || was.lost != key.lost
+            || was.reason != key.reason
             || was.tick != key.tick
         {
             let status = snap.state_line(now);

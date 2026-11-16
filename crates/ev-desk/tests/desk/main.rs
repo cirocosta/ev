@@ -53,6 +53,7 @@ mod composer_narrow;
 mod composer_scale;
 mod connection_cursor;
 mod connection_display;
+mod connection_missing_reason;
 mod credentials_ready;
 mod desk;
 mod details;

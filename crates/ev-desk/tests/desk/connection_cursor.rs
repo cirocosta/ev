@@ -927,7 +927,8 @@ fn a_persistently_unknown_session_reaches_missing_via_the_normal_grace() {
         tokio::time::timeout(Duration::from_secs(90), async {
             loop {
                 let (snapshot, generation) = slot.load_with_generation();
-                if snapshot.status == Status::Missing {
+                if let Status::MissingReason(why) = &snapshot.status {
+                    assert_eq!(&**why, "no such session (404)");
                     return snapshot.generation;
                 }
                 slot.changed(generation).await;
@@ -942,19 +943,18 @@ fn a_persistently_unknown_session_reaches_missing_via_the_normal_grace() {
             && empty_ready(desk)
     });
     let snapshot = rig.desk().feed().expect("feed").snapshot();
+    assert!(
+        matches!(&snapshot.status, Status::MissingReason(why) if &**why == "no such session (404)")
+    );
     assert_eq!(
-        (
-            &snapshot.status,
-            snapshot.seq,
-            snapshot.reset_epoch,
-            snapshot.closed
-        ),
-        (&Status::Missing, 0, 0, false)
+        (snapshot.seq, snapshot.reset_epoch, snapshot.closed),
+        (0, 0, false)
     );
     rig.desk().show_details();
     rig.nudge();
-    // current presentation only: pinned144c instead uses Stopped plus why.
-    assert_chrome_painted(&rig, "Closed");
+    assert!(rig.center_of("Closed").is_none());
+    assert_chrome_painted(&rig, "Stopped");
+    assert_chrome_painted(&rig, "no such session (404)");
     rig.desk().toggle_details();
     rig.nudge();
     assert_ordinary_composer(&mut rig, "unknown session draft");
@@ -963,7 +963,7 @@ fn a_persistently_unknown_session_reaches_missing_via_the_normal_grace() {
     assert!(requests.iter().all(|r| r.path == format!("{path}?after=0")));
     assert_rests(&mut rig, "normal grace reached Missing");
     eprintln!(
-        "normal404 grace -> Missing, seq0/epoch0/closed=false after {} requests; current declared Closed + glyph ink, ordinary draft retained",
+        "normal404 grace -> MissingReason, seq0/epoch0/closed=false after {} requests; Stopped + original reason declarations/ink, ordinary draft retained",
         requests.len()
     );
     drop(rig);

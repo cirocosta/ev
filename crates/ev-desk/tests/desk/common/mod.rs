@@ -20,6 +20,7 @@ pub mod listed;
 pub mod machine;
 pub mod memory_cache;
 pub mod memory_retarget;
+pub mod missing_reason;
 pub mod plan;
 pub mod preview_expand;
 pub mod rest;

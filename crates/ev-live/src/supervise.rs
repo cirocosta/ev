@@ -64,7 +64,7 @@ impl Missing {
                 *self = Self::default();
                 true
             }
-            Signal::Missing => {
+            Signal::Missing | Signal::MissingReason(_) => {
                 self.owed = true;
                 let since = *self.since.get_or_insert(now);
                 now.duration_since(since) >= GRACE
@@ -283,6 +283,74 @@ mod tests {
         assert_eq!(ms(&calls), [0, 250, 750, 1750], "no attempt after it came");
         cancel.cancel();
         task.await.expect("task");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mixed_missing_forms_share_grace_and_forward_the_original_reasons() {
+        let mut policy = Missing::default();
+        let first: Arc<str> = "first refusal (404)".into();
+        let second: Arc<str> = "second refusal (404)".into();
+        let mut batch = Batch::now(vec![Signal::MissingReason(Arc::clone(&first))]);
+        policy.filter(&mut batch, Instant::now());
+        assert_eq!(batch.signals, []);
+        assert_eq!(policy.retry_delay(Instant::now()), Some(FAST));
+        tokio::time::advance(Duration::from_secs(19)).await;
+        let mut batch = Batch::now(vec![
+            Signal::Missing,
+            Signal::MissingReason(Arc::clone(&second)),
+        ]);
+        policy.filter(&mut batch, Instant::now());
+        assert!(
+            batch.signals.is_empty(),
+            "both forms share the first deadline"
+        );
+        assert_eq!(policy.retry_delay(Instant::now()), Some(FAST * 2));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let mut batch = Batch::now(vec![
+            Signal::MissingReason(Arc::clone(&second)),
+            Signal::Missing,
+        ]);
+        policy.filter(&mut batch, Instant::now());
+        let [Signal::MissingReason(why), Signal::Missing] = batch.signals.as_slice() else {
+            panic!("admitted attempt changed: {:?}", batch.signals);
+        };
+        assert!(
+            Arc::ptr_eq(why, &second),
+            "forward the admitted reason, not the first one"
+        );
+        assert_eq!(policy.retry_delay(Instant::now()), Some(SLOW));
+        let mut batch = Batch::now(vec![Signal::MissingReason(Arc::clone(&first))]);
+        policy.filter(&mut batch, Instant::now());
+        let [Signal::MissingReason(why)] = batch.signals.as_slice() else {
+            panic!("reason missing");
+        };
+        assert!(Arc::ptr_eq(why, &first));
+        let mut batch = Batch::now(vec![Signal::Connected, Signal::MissingReason(second)]);
+        policy.filter(&mut batch, Instant::now());
+        assert_eq!(
+            batch.signals,
+            [Signal::Connected],
+            "Connected restarts grace"
+        );
+        assert_eq!(policy.retry_delay(Instant::now()), Some(FAST));
+    }
+
+    #[test]
+    fn neither_missing_form_advances_or_resets_the_cursor() {
+        assert_eq!(
+            cursor_after(
+                41,
+                &[Signal::Missing, Signal::MissingReason("missing".into())]
+            ),
+            41
+        );
+        assert_eq!(
+            cursor_after(
+                41,
+                &[Signal::Reset, Signal::MissingReason("missing".into())]
+            ),
+            0
+        );
     }
 
     /// A source that plays one script of signals per start, reporting

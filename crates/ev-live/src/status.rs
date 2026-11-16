@@ -149,7 +149,10 @@ impl SessionSnap {
                 return line(Tone::Idle, "Connecting", String::new());
             }
             Connection::Lost(why) => return line(Tone::Blocked, "Reconnecting", why.to_string()),
-            Connection::Missing => return line(Tone::Closed, "Closed", String::new()),
+            Connection::Missing => return line(Tone::Failed, "Stopped", String::new()),
+            Connection::MissingReason(why) => {
+                return line(Tone::Failed, "Stopped", why.to_string());
+            }
             Connection::Live => {}
         }
         let facts = &*self.facts;

@@ -59,6 +59,8 @@ pub enum Signal {
     Reset,
     /// The session does not exist.
     Missing,
+    /// The session does not exist; the server's refusal explains why.
+    MissingReason(Arc<str>),
     /// A persisted event or a live frame.
     Event(Box<Event>),
     /// A persisted event that could not be decoded, with why; the stream
@@ -96,10 +98,11 @@ pub trait Source: Send + Sync + 'static {
     /// an empty folder. A server that no longer has it makes the stream
     /// begin with `Signal::Reset` and replay from zero.
     ///
-    /// A session that does not exist is reported with `Signal::Missing`;
+    /// A session that does not exist is reported with `Signal::Missing`
+    /// or `Signal::MissingReason` when the source has a server reason;
     /// the future may then return. The hub starts it again after a
     /// backoff (a subagent call can show before its child session exists)
-    /// and publishes `Missing` only after about 20 s of that.
+    /// and publishes that signal only after about 20 s of that.
     fn follow(
         &self,
         session: SessionKey,

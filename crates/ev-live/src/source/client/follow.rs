@@ -146,7 +146,12 @@ pub(super) async fn run(
         };
         if error.code() == Some("not_found") {
             // the hub's supervisor starts the follow again.
-            say(&out, &cancel, Signal::Missing).await;
+            say(
+                &out,
+                &cancel,
+                Signal::MissingReason(error.to_string().into()),
+            )
+            .await;
             return;
         }
         // another refusal: report it and ask again after a wait, which a

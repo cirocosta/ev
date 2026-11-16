@@ -55,6 +55,7 @@ mod machine_watch;
 mod markdown;
 mod memory;
 mod memory_list;
+mod missing_reason;
 mod notifications;
 mod pending;
 mod pickers;
