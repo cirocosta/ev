@@ -742,8 +742,8 @@ fn side_notices(ui: &mut Ui, styles: &crate::theme::Styles, sidebar: &crate::sid
 /// lie under it (`under`), as a scroll edge; at rest the tone is enough.
 /// A click opens the Archives page; returns whether it was clicked.
 fn archive_footer(ui: &mut Ui, styles: &crate::theme::Styles, under: bool) -> bool {
-    let mut clicked = false;
     use crate::theme::{height, radius, role, side, space};
+    let mut clicked = false;
     let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
     ui.container(Id::new("archive-footer"), &outer, |ui| {
         let mut line = Style::row().size(Sizing::GROW, Sizing::Fixed(1.0));
