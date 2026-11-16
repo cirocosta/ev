@@ -72,7 +72,17 @@ fn searching(rig: &mut Rig) -> bool {
 
 #[test]
 fn the_bar_floats_8_inside_the_feed_in_the_popup_look() {
-    let mut rig = Rig::with_journal(&journal(&[("one needle", "two needle")]));
+    // a long feed, its match at the end: the bar has no reason to step
+    // aside from it
+    let turns: Vec<(String, String)> = (0..60)
+        .map(|n| (format!("prompt {n}"), format!("answer {n}")))
+        .collect();
+    let mut refs: Vec<(&str, &str)> = turns
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    refs[59].1 = "the needle";
+    let mut rig = Rig::with_journal(&journal(&refs));
     search_for(&mut rig, "needle");
     let feed = feed(&rig);
     let field = find_field(&rig).expect("the find field");
@@ -373,5 +383,65 @@ fn a_menu_opened_while_the_bar_shows_draws_above_it_and_takes_the_click() {
     assert!(
         rig.desk().views().shown.is_some(),
         "the click opened Files, not the bar"
+    );
+}
+
+#[test]
+fn a_match_in_the_first_rows_moves_the_bar_below_its_row() {
+    let turns: Vec<(String, String)> = (0..40)
+        .map(|n| {
+            let prompt = match n {
+                0 => "the needle".to_owned(),
+                30 => "another needle".to_owned(),
+                _ => format!("prompt {n}"),
+            };
+            (prompt, format!("answer {n}"))
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = turns
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let mut rig = Rig::with_journal(&journal(&refs));
+    rig.desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface_mut()
+        .scroll_to_top();
+    rig.nudge();
+    search_for(&mut rig, "needle");
+    rig.pump();
+    let row = {
+        let feed = rig.desk().feed().expect("feed");
+        let search = feed.search().expect("search");
+        let id = search
+            .current()
+            .and_then(|at| search.set().get(at))
+            .map(|m| m.row)
+            .expect("the current match");
+        feed.view().surface().row_rect(id).expect("its row")
+    };
+    let feed_top = feed(&rig).y;
+    assert!(
+        row.y < feed_top + REVEAL_INSET,
+        "the match's row at {} cannot scroll below the bar",
+        row.y
+    );
+    let field = find_field(&rig).expect("the bar");
+    // the panel's top is 4 above the field
+    assert!(
+        field.y - 4.0 >= row.y + row.h,
+        "the bar at {} hangs under the row ending at {}",
+        field.y - 4.0,
+        row.y + row.h
+    );
+    // a match further down puts the bar back
+    rig.enter(false);
+    rig.pump();
+    let field = find_field(&rig).expect("the bar");
+    assert!(
+        near(field.y - 4.0, feed_top + 8.0),
+        "back at the top: {field:?}"
     );
 }

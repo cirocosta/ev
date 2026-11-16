@@ -513,9 +513,28 @@ impl Desk {
         let Some(search) = tab.data.search() else {
             return;
         };
-        let Some(area) = area else {
+        let Some(mut area) = area else {
             // the feed shows from this frame on: the bar from the next
             ui.request_frame();
+            return;
+        };
+        // a match in the first rows cannot scroll below the bar: the bar
+        // steps aside and hangs under the match's row
+        let current = search
+            .current()
+            .and_then(|at| search.set().get(at))
+            .map(|m| m.row);
+        let view = tab.data.view();
+        let at_top = view.layout().is_some_and(|l| l.scroll < 0.5);
+        if let Some(row) = current
+            .and_then(|id| view.surface().row_rect(id))
+            .filter(|_| at_top)
+            && row.y < area.y + search_bar::REVEAL_INSET
+            && row.y + row.h < area.y + area.h / 2.0
+        {
+            area.y = row.y + row.h;
+        }
+        let Some(search) = tab.data.search() else {
             return;
         };
         // the tab's scope: the field's state belongs to its session
