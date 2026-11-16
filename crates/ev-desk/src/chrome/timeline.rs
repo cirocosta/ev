@@ -14,7 +14,7 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_host::{Event, Key, KeyState, Modifiers, ScrollUnit};
+use ev_host::{Event, Key, KeyState, Modifiers, PointerKind, ScrollUnit};
 use ev_live::RowId;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 
@@ -276,6 +276,14 @@ fn chart(ui: &mut Ui, view: &mut TimelineView, grab: bool, out: &mut Out) {
             out.leave = true;
         }
     }
+    // Return on the focused chart is a click with no pointer: it zooms
+    // to the picked span
+    if response.clicked && !keys.released {
+        if let Some(at) = view.selected {
+            view.zoom_span(at);
+        }
+        return;
+    }
     pointer(ui, view, &response, rect);
 }
 
@@ -286,6 +294,9 @@ struct Keys {
     climb: isize,
     zoom: bool,
     escape: bool,
+    /// A button went up on the chart: a click this frame is the
+    /// pointer's, not Return's.
+    released: bool,
 }
 
 /// Applies the wheel and the pinch on the chart, and collects its keys.
@@ -293,10 +304,11 @@ fn events(ui: &mut Ui, view: &mut TimelineView, node: Id, rect: ev_draw::geom::R
     let fraction = |x: f32| f64::from((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
     let width = f64::from(rect.w.max(1.0));
     let mut keys = Keys::default();
-    for e in ui
-        .events()
-        .filter(|e| e.target == Some(node) && !e.consumed())
-    {
+    for e in ui.events().filter(|e| e.target == Some(node)) {
+        // the toolkit marks the primary release consumed: it is the click
+        if e.consumed() && !matches!(&e.event, Event::Pointer(_)) {
+            continue;
+        }
         match &e.event {
             Event::Scroll(s) => {
                 let unit = if s.unit == ScrollUnit::Lines {
@@ -326,6 +338,7 @@ fn events(ui: &mut Ui, view: &mut TimelineView, node: Id, rect: ev_draw::geom::R
                 view.zoom_about(f64::from(1.0 + m.amount), fraction(m.position.0));
                 e.consume();
             }
+            Event::Pointer(p) if p.kind == PointerKind::Up => keys.released = true,
             Event::Key(k) if k.state == KeyState::Down && k.modifiers == Modifiers::NONE => {
                 match k.key {
                     Key::Left => keys.step -= 1,
