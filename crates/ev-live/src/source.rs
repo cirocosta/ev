@@ -336,6 +336,18 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source saves no files").into()) })
     }
 
+    /// Each file `session` changed, from before its first change to now,
+    /// with the net diff its server computes when asked
+    /// (`GET /v1/sessions/{id}/changes`). A read: asking again is safe. A
+    /// source that has no changes keeps this default, which refuses.
+    fn changes(
+        &self,
+        session: SessionKey,
+    ) -> BoxFuture<'static, Result<Vec<ev_protocol::FileChange>, RequestError>> {
+        let _ = session;
+        Box::pin(async { Err(RequestError::new("this source computes no changes")) })
+    }
+
     /// Streams directory changes: full listings and/or deltas, until
     /// cancelled.
     fn watch(
