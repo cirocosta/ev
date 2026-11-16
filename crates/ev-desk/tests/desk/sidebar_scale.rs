@@ -150,3 +150,23 @@ fn the_header_shares_the_rows_edges_and_its_rows_are_4_apart() {
         assert!(near(pair[1].y - (pair[0].y + pair[0].h), 4.0), "{pair:?}");
     }
 }
+
+#[test]
+fn the_filters_stack_when_both_labels_do_not_fit_beside_each_other() {
+    let mut rig = Rig::new(calm(), 0);
+    rig.ready();
+    let machines = node(&rig, Role::Button, "All machines");
+    let projects = node(&rig, Role::Button, "All projects");
+    assert!(near(machines.y, projects.y), "one row at 272");
+    rig.desk().set_sidebar_width(200.0);
+    rig.nudge();
+    let machines = node(&rig, Role::Button, "All machines");
+    let projects = node(&rig, Role::Button, "All projects");
+    // two rows, 4 apart, both on the fill edge
+    assert!(
+        near(projects.y, machines.y + machines.h + 4.0)
+            && near(machines.x, FILL)
+            && near(projects.x, FILL),
+        "{machines:?} {projects:?}"
+    );
+}
