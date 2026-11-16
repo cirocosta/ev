@@ -379,6 +379,16 @@ const FEED_TOOLS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Tools),
     ..MESSAGES
 };
+/// Shell calls whose lines preview their scripts.
+const FEED_SHELL: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Shell),
+    ..MESSAGES
+};
+/// Activity groups and thoughts.
+const FEED_GROUPS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Groups),
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -817,7 +827,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 213] = [
+static SHOTS: [Shot; 219] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1498,6 +1508,24 @@ static SHOTS: [Shot; 213] = [
     shot("328-feed-streaming-dark", FEED_ANSWERS, true, Pose::Plain),
     shot("329-feed-tools-light", FEED_TOOLS, false, Pose::Top),
     shot("330-feed-tools-dark", FEED_TOOLS, true, Pose::Top),
+    shot("331-feed-shell-light", FEED_SHELL, false, Pose::Top),
+    shot("332-feed-shell-dark", FEED_SHELL, true, Pose::Top),
+    shot("333-feed-groups-light", FEED_GROUPS, false, Pose::Top),
+    shot("334-feed-groups-dark", FEED_GROUPS, true, Pose::Top),
+    sized(
+        "335-feed-groups-narrow-light",
+        FEED_GROUPS,
+        false,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "336-feed-groups-narrow-dark",
+        FEED_GROUPS,
+        true,
+        Pose::Top,
+        NARROW,
+    ),
     sized(
         "305-home-picker-failed-light",
         CALM,
