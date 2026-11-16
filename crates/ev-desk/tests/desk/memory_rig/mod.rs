@@ -230,12 +230,34 @@ impl Source for Scripted {
         self.fixture.models(machine)
     }
 
+    /// The directory lists the one session, on machine `alpha`.
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
-        self.fixture.watch(cancel, out)
+        Box::pin(async move {
+            let session = ev_live::Summary {
+                key: SessionKey::new("alpha", SESSION),
+                title: "A named session".into(),
+                status: ev_live::SessionStatus::Idle,
+                updated_ms: 1_000,
+                parent: None,
+                depth: 0,
+                cwd: "".into(),
+                activity: "".into(),
+                last_turn: None,
+                project: None,
+                extra: None,
+            };
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: vec![session],
+                })
+                .await;
+            cancel.cancelled().await;
+        })
     }
 
     fn memory(

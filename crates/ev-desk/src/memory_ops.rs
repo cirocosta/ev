@@ -16,6 +16,8 @@ use crate::wiring::Mail;
 pub enum Owner {
     /// The Memory section of a session's Details view.
     Session(SessionKey),
+    /// The machine page of a machine, by name.
+    Machine(Arc<str>),
 }
 
 impl Owner {
@@ -23,6 +25,7 @@ impl Owner {
     pub fn scope(&self) -> MemoryScope {
         match self {
             Self::Session(key) => MemoryScope::Session(key.clone()),
+            Self::Machine(machine) => MemoryScope::Machine(Arc::clone(machine)),
         }
     }
 
@@ -30,17 +33,25 @@ impl Owner {
     fn words(&self) -> &'static str {
         match self {
             Self::Session(_) => "this session",
+            Self::Machine(_) => "this machine",
         }
     }
 }
 
+/// The panels of the window: the sessions' Details and the machine page.
+type Panels<'a> = (
+    &'a mut rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
+    &'a mut Option<crate::chrome::machine::MachinePage>,
+);
+
 /// The panel of `owner` among the window's.
-fn panel_of<'a>(
-    details: &'a mut rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
-    owner: &Owner,
-) -> Option<&'a mut Panel> {
+fn panel_of<'a>((details, machine): Panels<'a>, owner: &Owner) -> Option<&'a mut Panel> {
     match owner {
         Owner::Session(key) => details.get_mut(key).map(|d| &mut d.memory),
+        Owner::Machine(name) => machine
+            .as_mut()
+            .filter(|p| p.machine == *name)
+            .map(|p| &mut p.memory),
     }
 }
 
@@ -48,9 +59,12 @@ impl Desk {
     /// Whether the memory panel of the session on screen has its store's
     /// facts: a test waits on it.
     pub fn memory_listed(&self) -> bool {
-        self.details
-            .values()
-            .any(|d| d.memory.watch().is_some() && d.memory.snap().listed)
+        let listed = |p: &Panel| p.watch().is_some() && p.snap().listed;
+        self.details.values().any(|d| listed(&d.memory))
+            || self
+                .machine_page
+                .as_ref()
+                .is_some_and(|p| listed(&p.memory))
     }
 
     /// Poses the memory panel of the session on screen for a
@@ -81,7 +95,7 @@ impl Desk {
     pub(crate) fn memory_send(&mut self, owner: &Owner, send: Send) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let hub = self.wiring.hub();
-        let Some(panel) = panel_of(&mut self.details, owner) else {
+        let Some(panel) = panel_of((&mut self.details, &mut self.machine_page), owner) else {
             return;
         };
         // the panel is on screen when it sends; a watch is what sends
@@ -99,7 +113,7 @@ impl Desk {
     /// The end of a change of `owner`'s panel.
     pub(crate) fn memory_answer(&mut self, owner: &Owner, ticket: u64, answer: MemoryDone) {
         let words = owner.words();
-        let told = panel_of(&mut self.details, owner)
+        let told = panel_of((&mut self.details, &mut self.machine_page), owner)
             .and_then(|panel| panel.answered(ticket, answer, words));
         if let Some(told) = told {
             self.notify(told);

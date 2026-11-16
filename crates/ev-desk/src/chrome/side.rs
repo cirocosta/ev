@@ -99,7 +99,7 @@ impl Filters {
 }
 
 /// What the reader did in the header in a frame.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {
     /// The query, the machine or the project changed.
     pub changed: bool,
@@ -107,6 +107,9 @@ pub struct Out {
     pub new: bool,
     /// An item of the "More" menu.
     pub more: Option<More>,
+    /// "Machine page" of the machine filter: the page of the machine
+    /// chosen.
+    pub machine_page: Option<String>,
 }
 
 /// A choice of a filter menu: the key it sets and what it says.
@@ -442,6 +445,13 @@ fn menu(
                         chosen = Some(Pick::Machine(Some(key.clone())));
                     }
                 }
+                // the page of the machine the list is filtered to
+                if let Some(machine) = &filters.machine {
+                    let at = choices.machines.len() as u64 + 1;
+                    if item(ui, styles, at, "Machine page", false) {
+                        chosen = Some(Pick::Page(machine.clone()));
+                    }
+                }
             }
             Menu::Project => {
                 let all = filters.project.is_none();
@@ -474,6 +484,7 @@ fn menu(
             out.changed = true;
         }
         Some(Pick::More(what)) => out.more = Some(what),
+        Some(Pick::Page(machine)) => out.machine_page = Some(machine),
         None => return,
     }
     filters.menu = None;
@@ -483,6 +494,7 @@ enum Pick {
     Machine(Option<String>),
     Project(Option<String>),
     More(More),
+    Page(String),
 }
 
 /// One item of a menu: the popup's row, a check on the chosen one.

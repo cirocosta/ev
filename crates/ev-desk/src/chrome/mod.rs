@@ -14,6 +14,7 @@ pub mod empty;
 pub mod files;
 pub mod gallery;
 pub mod inbox;
+pub mod machine;
 pub mod memory;
 pub mod mentions;
 pub mod message;

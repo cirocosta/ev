@@ -81,6 +81,7 @@ mod inbox_escape;
 mod inline;
 mod links;
 mod list_focus;
+mod machine_page;
 mod memory_panel;
 mod menu_focus;
 mod message_chip;

@@ -363,6 +363,10 @@ impl Desk {
                 self.declare_archives(ui);
                 return;
             }
+            if self.machine_page.is_some() {
+                self.declare_machine_page(ui);
+                return;
+            }
             if self.buttons_gallery {
                 gallery::buttons(ui, &self.styles, &mut self.marks);
                 return;
