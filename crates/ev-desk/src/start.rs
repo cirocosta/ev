@@ -364,6 +364,23 @@ impl Desk {
                 .is_some_and(|m| defaults.of(m).is_some())
     }
 
+    /// Has Home wait for a session on its machine without asking for it,
+    /// or show that it `failed`: a screenshot's pose.
+    pub fn stage_home_prep(&mut self, failed: Option<&str>) {
+        let machine = self.default_machine().unwrap_or_else(|| "alpha".to_owned());
+        if let Some(start) = &mut self.start {
+            start.prep = Some(Prep {
+                id: ev_client::new_input_id(),
+                status: format!("Starting a General session on {machine}\u{2026}"),
+                machine,
+                create: Create::default(),
+                failed: failed.map(str::to_owned),
+                input: ev_client::new_input_id(),
+            });
+        }
+        self.again = true;
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {
@@ -576,7 +593,9 @@ impl Desk {
             project,
             place: context.directory.unwrap_or_else(|| "Own folder".to_owned()),
             machines: self.side_machines.len() > 1,
+            width: 0.0,
         };
+        start.line.measure(&*self.cx.shaper, &self.styles);
         start.made = Some(LineKey {
             rev: start.rev,
             machines,

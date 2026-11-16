@@ -104,9 +104,10 @@ pub(crate) struct HomePrep<'a> {
     pub failed: Option<&'a str>,
 }
 
-/// The line under the box shares the control row, at its left, instead
-/// of a row of its own under it.
-const LINE_IN_ROW: bool = false;
+/// The line under the box shares the control row, at its left, when the
+/// row has room for it beside the pickers and Start: one line to read
+/// instead of two. Without the room it takes a row of its own under it.
+const LINE_IN_ROW: bool = true;
 
 /// What the reader did on Home.
 // independent things a frame's keys and clicks can say, not a state machine
@@ -224,8 +225,8 @@ pub(crate) fn home(
                 out.clicked = picked.clicked;
                 out.dismissed = picked.dismissed;
             }
-            control_row(ui, styles, facts, picks, pickers, marks, &mut out);
-            if facts.show_line && !LINE_IN_ROW {
+            let in_row = control_row(ui, styles, facts, picks, pickers, marks, &mut out);
+            if facts.show_line && !in_row {
                 out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
             }
             if let Some(prep) = &facts.prep {
@@ -246,18 +247,21 @@ pub(crate) fn home(
 
 /// What the control row measured of itself, for the next frame to tell
 /// whether it fits on one row.
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, PartialEq)]
 struct RowWidths {
-    line: f32,
     pickers: f32,
     start: f32,
-    wrapped: bool,
+    /// How the row was laid out: the line in it, Start on a row of its
+    /// own.
+    layout: (bool, bool),
 }
 
-/// The row under the box: the model, effort and permission pickers on the
-/// box's text edge, then Start, the one primary action, with its right
-/// edge on the box's right text edge. A window too narrow for one row
-/// puts Start on a second row before anything is cut.
+/// The row under the box: the line that says where the session runs at
+/// its left when there is room, the model, effort and permission pickers,
+/// then Start, the one primary action, with its right edge on the box's
+/// right text edge. As the window narrows the line takes a row of its own
+/// under this one, then Start takes a second row, before anything is cut.
+/// Returns whether the line is in the row.
 fn control_row(
     ui: &mut Ui,
     styles: &Styles,
@@ -266,25 +270,18 @@ fn control_row(
     (open, focus): (&mut Option<Which>, &mut Option<Which>),
     marks: &mut Vec<Mark>,
     out: &mut HomeOut,
-) {
-    let in_row = LINE_IN_ROW && facts.show_line;
+) -> bool {
     let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
-    let needed = space::S12
-        + if in_row {
-            widths.line + space::S12
-        } else {
-            0.0
-        }
-        + widths.pickers
-        + space::S12
-        + widths.start
-        + space::S12;
-    let wrap = widths.pickers > 0.0
-        && ui
-            .rect(Id::new("controls"))
-            .is_some_and(|r| r.w + 0.5 < needed);
-    if wrap != widths.wrapped {
-        ui.state::<RowWidths>(Id::new("row-widths")).wrapped = wrap;
+    let controls = space::S12 + widths.pickers + space::S12 + widths.start + space::S12;
+    let room = ui.rect(Id::new("controls")).map(|r| r.w + 0.5);
+    let known = widths.pickers > 0.0 && widths.start > 0.0;
+    let in_row = LINE_IN_ROW
+        && facts.show_line
+        && known
+        && room.is_some_and(|w| w >= controls + facts.line.width);
+    let wrap = known && room.is_some_and(|w| w < controls);
+    if (in_row, wrap) != widths.layout {
+        ui.state::<RowWidths>(Id::new("row-widths")).layout = (in_row, wrap);
         ui.request_frame();
     }
     let label = if facts.prep.is_some_and(|p| p.failed.is_none()) {
@@ -312,7 +309,6 @@ fn control_row(
         ui.container(Id::new("row"), &row, |ui| {
             if in_row {
                 out.change = mentions::line(ui, styles, facts.line, false, !facts.locked);
-                measured.line = ui.rect(Id::new("context")).map_or(0.0, |r| r.w);
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
             let fit = Style::row()
@@ -352,7 +348,14 @@ fn control_row(
         }
     });
     let kept = ui.state::<RowWidths>(Id::new("row-widths"));
-    (kept.line, kept.pickers, kept.start) = (measured.line, measured.pickers, measured.start);
+    let moved = (kept.pickers, kept.start) != (measured.pickers, measured.start);
+    (kept.pickers, kept.start) = (measured.pickers, measured.start);
+    if moved {
+        // the layout chosen from the old widths may not be the one these
+        // choose: another frame decides with them
+        ui.request_frame();
+    }
+    in_row
 }
 
 /// Under the box while a session is being made: where, in the second

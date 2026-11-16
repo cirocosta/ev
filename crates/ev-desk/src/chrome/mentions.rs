@@ -18,7 +18,7 @@
 //! (`keys`). The row the keyboard is on is a fill, not a ring.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
+use ev_draw::text::{ShapedGlyph, Shaper, StyleRun, TextStyle};
 use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
@@ -31,7 +31,7 @@ pub const PICKER_WIDTH: f32 = 360.0;
 
 /// The words of the line under the box, made when what they say
 /// changes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     /// "Runs on alpha", or that no server answers.
     pub machine: String,
@@ -41,6 +41,31 @@ pub struct Line {
     pub place: String,
     /// The machine can be changed: there is more than one.
     pub machines: bool,
+    /// How wide the line is with nothing cut, for the control row to
+    /// tell whether it fits beside the pickers.
+    pub width: f32,
+}
+
+impl Line {
+    /// Measures the line's words as [`line`] sets them: each part in the
+    /// `label` role with `S8` on both sides, a dot between parts.
+    pub fn measure(&mut self, shaper: &dyn Shaper, styles: &Styles) {
+        let width = |text: &str| {
+            let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+            let runs = [StyleRun {
+                len: u32::try_from(text.len()).unwrap_or(u32::MAX),
+                style: styles.small,
+            }];
+            shaper.shape(text, &runs, &mut glyphs);
+            glyphs.iter().map(|g| g.advance).sum::<f32>().ceil()
+        };
+        let parts = [&self.machine, &self.project, &self.place];
+        self.width = parts
+            .iter()
+            .map(|p| width(p) + 2.0 * space::S8)
+            .sum::<f32>()
+            + 2.0 * width("\u{b7}");
+    }
 }
 
 /// What the picker shows.
