@@ -163,19 +163,39 @@ pub enum Mail {
 /// Mail for the UI thread, from any thread.
 #[derive(Default)]
 pub struct Inbox {
-    queue: Mutex<VecDeque<Mail>>,
+    queue: Mutex<InboxQueue>,
     any: AtomicBool,
+}
+
+#[derive(Default)]
+struct InboxQueue {
+    mail: VecDeque<Mail>,
+    closed: bool,
 }
 
 impl Inbox {
     /// Queues mail and wakes the UI thread.
     pub fn push(&self, mail: Mail, waker: &Waker) {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(mail);
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if queue.closed {
+            // a rejected payload may be large: release the lock first,
+            // then the producer that made it drops it
+            drop(queue);
+            return;
+        }
+        queue.mail.push_back(mail);
         self.any.store(true, Ordering::Release);
+        drop(queue);
         waker.wake();
+    }
+
+    /// Stops producers and transfers every queued payload to the owner
+    /// in one step. Later posts are dropped on their producer's thread.
+    pub(crate) fn close(&self) -> VecDeque<Mail> {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.closed = true;
+        self.any.store(false, Ordering::Release);
+        std::mem::take(&mut queue.mail)
     }
 
     /// Whether mail waits; a flag read, no lock.
@@ -186,13 +206,16 @@ impl Inbox {
     /// The oldest mail.
     pub fn pop(&self) -> Option<Mail> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        let mail = queue.pop_front();
-        if queue.is_empty() {
+        let mail = queue.mail.pop_front();
+        if queue.mail.is_empty() {
             self.any.store(false, Ordering::Release);
         }
         mail
     }
 }
+
+#[cfg(test)]
+mod inbox_close;
 
 #[cfg(test)]
 mod tests {

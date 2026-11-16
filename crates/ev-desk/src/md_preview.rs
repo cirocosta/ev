@@ -352,10 +352,77 @@ fn derive_with_limits(
 pub struct Gate {
     permits: Arc<(std::sync::Mutex<Option<usize>>, std::sync::Condvar)>,
     last: Arc<std::sync::Mutex<Option<std::sync::Weak<Document>>>>,
+    posted: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
+    entered: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
+    drops: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<std::thread::ThreadId>>>>,
 }
 
 #[cfg(feature = "probe")]
 impl Gate {
+    /// Watches document destruction after all its data fields dropped.
+    pub fn document_drops(&self) -> std::sync::mpsc::Receiver<std::thread::ThreadId> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *self
+            .drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    /// Answers whose post callback returned, including its captures.
+    pub fn posted(&self) -> u64 {
+        *self
+            .posted
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for a post after `before` without pumping a UI frame.
+    pub fn wait_posted(&self, before: u64) {
+        let (count, wake) = &*self.posted;
+        let count = count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (count, _) = wake
+            .wait_timeout_while(count, std::time::Duration::from_secs(20), |count| {
+                *count <= before
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(*count > before, "the preview post callback did not return");
+    }
+
+    /// Worker calls that reached this gate, before deriving their rows.
+    pub fn entered(&self) -> u64 {
+        *self
+            .entered
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for a worker to enter without pumping a UI frame.
+    pub fn wait_entered(&self, before: u64) {
+        let (count, wake) = &*self.entered;
+        let count = count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (count, _) = wake
+            .wait_timeout_while(count, std::time::Duration::from_secs(20), |count| {
+                *count <= before
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(*count > before, "the preview worker did not enter");
+    }
+
+    fn did_post(&self) {
+        let (count, wake) = &*self.posted;
+        *count
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+        wake.notify_all();
+    }
+
     /// The last document derived by this window, without retaining it:
     /// a test observes its lifetime across the UI's answer handling.
     pub fn last_document(&self) -> Option<std::sync::Weak<Document>> {
@@ -365,7 +432,18 @@ impl Gate {
             .clone()
     }
 
-    fn record(&self, result: &Result<Derived, String>) {
+    fn record(&self, result: &mut Result<Derived, String>) {
+        if let Ok(derived) = result
+            && let Some(sender) = self
+                .drops
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        {
+            Arc::get_mut(&mut derived.doc)
+                .expect("the derived document is not shared before posting")
+                .track_drop(sender);
+        }
         *self
             .last
             .lock()
@@ -398,6 +476,13 @@ impl Gate {
     }
 
     fn wait(&self) {
+        {
+            let (count, wake) = &*self.entered;
+            *count
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            wake.notify_all();
+        }
         let (permits, wake) = &*self.permits;
         let mut permits = permits
             .lock()
@@ -544,6 +629,8 @@ impl MdPreview {
         let settings = settings.map(std::path::Path::to_path_buf);
         #[cfg(feature = "probe")]
         let gate = self.gate.clone();
+        #[cfg(feature = "probe")]
+        let posted = self.gate.clone();
         hub.compute(
             move || {
                 #[cfg(feature = "probe")]
@@ -554,11 +641,12 @@ impl MdPreview {
                         crate::settings::store::preview_limits,
                     )
                 });
-                let result = limits
+                #[allow(unused_mut)] // a probe may install a drop witness
+                let mut result = limits
                     .clone()
                     .and_then(|limits| derive_with_limits(&text_of(&snapshot), base, limits));
                 #[cfg(feature = "probe")]
-                gate.record(&result);
+                gate.record(&mut result);
                 (result, limits)
             },
             move |(result, limits)| {
@@ -568,6 +656,8 @@ impl MdPreview {
                     result,
                     limits,
                 });
+                #[cfg(feature = "probe")]
+                posted.did_post();
             },
         );
     }

@@ -102,6 +102,7 @@ mod list_focus;
 mod machine_host;
 mod machine_page;
 mod md_preview;
+mod md_preview_inbox_drop;
 mod md_preview_limits;
 mod md_preview_links;
 mod md_preview_retirement;

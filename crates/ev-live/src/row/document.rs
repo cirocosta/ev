@@ -64,6 +64,22 @@ pub struct Document {
     /// The headings by their link fragment (`#install` is `install`), to
     /// the index of their piece.
     pub anchors: Arc<FxHashMap<String, u32>>,
+    /// A lifetime witness for probe builds; last, after the data fields.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub drop_probe: Option<Arc<DropProbe>>,
+}
+
+/// Reports which thread released an observed document's last data owner.
+#[cfg(feature = "probe")]
+#[doc(hidden)]
+pub struct DropProbe(std::sync::mpsc::Sender<std::thread::ThreadId>);
+
+#[cfg(feature = "probe")]
+impl Drop for DropProbe {
+    fn drop(&mut self) {
+        let _ = self.0.send(std::thread::current().id());
+    }
 }
 
 impl Default for Document {
@@ -74,11 +90,20 @@ impl Default for Document {
             ids: Arc::from(Vec::new()),
             lines: Arc::from(Vec::new()),
             anchors: Arc::new(FxHashMap::default()),
+            #[cfg(feature = "probe")]
+            drop_probe: None,
         }
     }
 }
 
 impl Document {
+    /// Observes final destruction in a lifetime test, before sharing.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub fn track_drop(&mut self, sender: std::sync::mpsc::Sender<std::thread::ThreadId>) {
+        self.drop_probe = Some(Arc::new(DropProbe(sender)));
+    }
+
     /// How many pieces show.
     pub fn len(&self) -> usize {
         self.pieces.len()
@@ -525,6 +550,8 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
         ids: build.ids.into(),
         lines: build.lines.into(),
         anchors: Arc::new(anchors),
+        #[cfg(feature = "probe")]
+        drop_probe: None,
     }
 }
 

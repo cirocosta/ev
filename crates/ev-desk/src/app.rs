@@ -400,6 +400,12 @@ pub struct Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
+        // close and take under one lock: a producer racing this handoff
+        // either joined this batch or destroys its own rejected answer
+        let queued = self.inbox.close();
+        if !queued.is_empty() {
+            self.wiring.hub().compute(move || drop(queued), |()| {});
+        }
         // also cover a host that tears down without a quit callback;
         // the hub and prepare pool still live while these are handed off
         self.retire_file_previews();
