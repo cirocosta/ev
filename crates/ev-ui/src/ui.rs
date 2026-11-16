@@ -9,7 +9,8 @@
 //! node declared as `b` in a top-level container `a` is
 //! `Id::within(Id::new("a"), Id::new("b"))`, which is what
 //! `Response::id` and `Ui::scoped` return. [`Ui::scope`] adds a scope
-//! without a node.
+//! without a node. [`Ui::absolute_scope`] starts an identity namespace that
+//! stays the same when a resource moves between layout parents.
 //!
 //! The one rule left: the same id twice under the same parent in one frame
 //! is a bug of the application. Debug builds panic naming both nodes;
@@ -456,6 +457,17 @@ impl Ui<'_> {
         self.core.pop_scope(saved);
     }
 
+    /// A window-wide identity namespace independent of the declaring parent.
+    /// Moving this subtree between layout parents preserves its widget ids and
+    /// state. Layout, clipping and input ancestry still follow those parents.
+    /// Use a unique `id` per resource, and declare it at most once per frame.
+    /// Hidden resources use [`Ui::retain_absolute_scope`] with the same id.
+    pub fn absolute_scope(&mut self, id: Id, children: impl FnOnce(&mut Ui)) {
+        let saved = self.core.push_absolute_scope(id);
+        children(self);
+        self.core.pop_absolute_scope(saved);
+    }
+
     /// Retained state for `id` and type `T`, created with `T::default()`.
     /// It is dropped when no call touched it for two frames (see
     /// [`Ui::set_state_grace`]), unless a scope it lives in is retained
@@ -463,7 +475,7 @@ impl Ui<'_> {
     pub fn state<T: Default + 'static>(&mut self, id: Id) -> &mut T {
         let full = self.core.scoped(id);
         let core = &mut *self.core;
-        core.states.get::<T>(&core.chain, full)
+        core.states.get::<T>(&core.chain[core.chain_start..], full)
     }
 
     /// Keeps the state of node `id` (of every type, scroll offset
@@ -483,6 +495,13 @@ impl Ui<'_> {
     pub fn retain_scope(&mut self, id: Id) {
         let full = self.core.scoped(id);
         self.core.states.retain(full);
+    }
+
+    /// Keeps state under [`Ui::absolute_scope`] alive while its resource is
+    /// hidden. The id is absolute even when called inside another scope.
+    /// Stop calling this after close to release the state after its grace.
+    pub fn retain_absolute_scope(&mut self, id: Id) {
+        self.core.states.retain(id);
     }
 
     /// Sets how many frames state may go untouched before it is dropped
