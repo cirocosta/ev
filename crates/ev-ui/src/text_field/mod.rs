@@ -94,6 +94,10 @@ use view::{Layout, Mask};
 
 /// How long the caret is on, and off.
 const BLINK: Duration = Duration::from_millis(500);
+/// The caret's width as drawn. The caret stands this far before its
+/// insertion point, so at a line's start it is clear of the first glyph
+/// (a placeholder's included), in the field's padding.
+pub(crate) const CARET: f32 = 1.5;
 /// The room after the text of a single-line field, for the caret.
 const CARET_ROOM: f32 = 2.0;
 
@@ -669,10 +673,11 @@ impl Ui<'_> {
             let frames = self.core.stats.frames;
             if let Some(vp) = rect {
                 let caret = state.caret_rect();
+                // where the caret is drawn: just before its insertion point
                 let at = Rect::new(
-                    vp.x + caret.x - if single { state.scroll } else { 0.0 },
+                    vp.x + caret.x - CARET - if single { state.scroll } else { 0.0 },
                     vp.y + caret.y - if single { 0.0 } else { state.scroll },
-                    caret.w,
+                    CARET,
                     caret.h,
                 );
                 match state.publish(at, frames) {

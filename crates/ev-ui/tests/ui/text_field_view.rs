@@ -352,7 +352,7 @@ fn a_border_insets_the_text() {
     f.set("hello", 0, 0);
     assert!((height_of(&f) - (LINE + 2.0 * PAD + 4.0)).abs() < 1e-3);
     let c = f.drawn.borrow().caret[0];
-    assert!((c[0] - (PAD + 2.0)).abs() < 1.0);
+    assert!((c[0] + c[2] - (PAD + 2.0)).abs() < 1e-3, "{c:?}");
 }
 
 #[test]
@@ -479,5 +479,5 @@ fn a_field_with_its_own_focus_border_draws_no_ring() {
     // focus does not move the text
     f.set("hi", 0, 0);
     let c = f.drawn.borrow().caret[0];
-    assert!((c[0] - (PAD + 1.0)).abs() < 1.0, "{c:?}");
+    assert!((c[0] + c[2] - (PAD + 1.0)).abs() < 1e-3, "{c:?}");
 }

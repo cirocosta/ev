@@ -98,6 +98,8 @@ pub struct Seen {
 pub struct Drawn {
     pub selection: Vec<[f32; 4]>,
     pub caret: Vec<[f32; 4]>,
+    /// The clip of each caret's slot, in window coordinates.
+    pub caret_clips: Vec<[f32; 4]>,
     /// The bordered instances above the tree: focus rings.
     pub rings: usize,
 }
@@ -165,6 +167,14 @@ impl Field {
                     .iter()
                     .filter(|(i, _)| i.fill_paint() == caret)
                     .map(|(i, s)| place(i, *s)),
+            );
+            d.caret_clips.clear();
+            d.caret_clips.extend(
+                frame
+                    .over_instances()
+                    .iter()
+                    .filter(|(i, _)| i.fill_paint() == caret)
+                    .map(|(_, s)| frame.slots()[s.0 as usize].clip),
             );
         }));
         Field {

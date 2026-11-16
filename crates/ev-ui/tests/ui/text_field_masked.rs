@@ -43,7 +43,10 @@ fn a_cluster_is_one_bullet() {
     f.state.borrow_mut().select(MIXED.len(), MIXED.len());
     f.send(ev_host::Event::Visibility(true));
     let caret = f.drawn.borrow().caret.clone();
-    assert!((caret[0][0] - Field::x_of(5)).abs() < 1.0, "{caret:?}");
+    assert!(
+        (caret[0][0] + caret[0][2] - Field::x_of(5)).abs() < 1e-3,
+        "{caret:?}"
+    );
 }
 
 #[test]

@@ -44,6 +44,7 @@ mod surface_memory;
 mod surface_move_up;
 mod surface_sched;
 mod surface_view;
+mod text_field_caret;
 mod text_field_edit;
 mod text_field_ime;
 mod text_field_keys;

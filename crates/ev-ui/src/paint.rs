@@ -53,6 +53,7 @@ use crate::interact::Interaction;
 use crate::node::{NONE, Table, UnitKind, flag};
 use crate::style::Role;
 use crate::text_cache::TextCache;
+use crate::text_field::CARET;
 use crate::theme::{FocusRing, Theme};
 
 /// The slot of a unit that was not drawn.
@@ -446,8 +447,16 @@ impl Painter {
                 self.emitted += 1;
             }
             if let Some(c) = o.caret {
-                let caret = snap_caret(c, table.units[unit].origin, env.scale);
-                frame.over(Instance::quad(caret, o.caret_paint), slot);
+                // the caret stands just before its insertion point, so at a
+                // line's start it reaches into the field's padding: its slot
+                // is the viewport's with the clip widened to take it
+                let u = &table.units[unit];
+                let caret = snap_caret(c, u.origin, env.scale);
+                let clip = u.clip;
+                let left = (u.origin.x + caret.x).min(clip.x);
+                let wide = Rect::new(left, clip.y, clip.x + clip.w - left, clip.h);
+                let own = frame.slot(Slot::new(u.origin, wide, 1.0));
+                frame.over(Instance::quad(caret, o.caret_paint), own);
                 self.emitted += 1;
             }
         }
@@ -475,16 +484,17 @@ impl Painter {
     }
 }
 
-/// A caret rectangle (in a unit whose origin is `origin` in the window)
-/// with its edges on device pixels: 1.5 logical pixels wide, at least one
-/// device pixel.
+/// The caret of the insertion point `c` (in a unit whose origin is
+/// `origin` in the window) with its edges on device pixels: 1.5 logical
+/// pixels wide, at least one device pixel, and ending at the insertion
+/// point, so it stands before the glyph that follows.
 fn snap_caret(c: Rect, origin: Point, scale: f32) -> Rect {
     let device = |v: f32| (v * scale).round() / scale;
-    let x = device(origin.x + c.x) - origin.x;
+    let right = device(origin.x + c.x) - origin.x;
     let top = device(origin.y + c.y) - origin.y;
     let bottom = device(origin.y + c.y + c.h) - origin.y;
-    let least = 1.0 / scale;
-    Rect::new(x, top, device(1.5).max(least), (bottom - top).max(least))
+    let width = device(CARET).max(1.0 / scale);
+    Rect::new(right - width, top, width, (bottom - top).max(1.0 / scale))
 }
 
 /// What the application's `paint` can use: this frame's rectangles and

@@ -39,7 +39,8 @@ fn a_click_places_the_caret_at_the_nearest_boundary() {
     // the caret is drawn there, 1.5 px wide
     let caret = f.drawn.borrow().caret.clone();
     assert_eq!(caret.len(), 1);
-    assert!((caret[0][0] - Field::x_of(11)).abs() < 1.0);
+    // it ends at the insertion point
+    assert!((caret[0][0] + caret[0][2] - Field::x_of(11)).abs() < 1e-3);
     assert!(
         (caret[0][2] - 2.0).abs() < 1e-3,
         "1.5 px at scale 1 snaps to 2"
