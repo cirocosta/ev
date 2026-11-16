@@ -14,6 +14,18 @@ use super::{Kind, Node, SessionTimeline, Span};
 use crate::directory::SessionKey;
 use crate::row::tools::argument;
 
+mod walk;
+use walk::{Result, Walk};
+mod job;
+pub(crate) use job::{Fact, Inputs, Numeric};
+pub use job::{GraphQuery, GraphSnapshot};
+#[cfg(feature = "probe")]
+mod probe;
+#[cfg(feature = "probe")]
+pub use probe::DropProbe;
+#[cfg(feature = "probe")]
+pub use probe::{GraphGate, GraphPhase, GraphProbe, GraphWork};
+
 static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
     [
         "command",
@@ -29,6 +41,8 @@ static LABELS: LazyLock<[Arc<str>; 9]> = LazyLock::new(|| {
     .map(Arc::from)
 });
 
+#[cfg(test)]
+mod cancel_tests;
 #[cfg(test)]
 mod tests;
 
@@ -169,10 +183,28 @@ pub fn aggregate(
     range: Option<(i64, i64)>,
     as_of: i64,
 ) -> GraphFrame {
-    let children: FxHashMap<_, _> = children
-        .iter()
-        .map(|c| ((c.key.machine.as_ref(), c.key.id.as_ref()), c.timeline))
-        .collect();
+    aggregate_walk(root_key, root, children, range, as_of, &mut Walk::new(None))
+        .expect("uncancelled aggregation")
+}
+
+fn aggregate_walk(
+    root_key: &SessionKey,
+    root: &SessionTimeline,
+    children: &[GraphChild<'_>],
+    range: Option<(i64, i64)>,
+    as_of: i64,
+    walk: &mut Walk<'_>,
+) -> Result<GraphFrame> {
+    walk.check()?;
+    let mut indexed = FxHashMap::default();
+    for child in children {
+        walk.visit()?;
+        indexed.insert(
+            (child.key.machine.as_ref(), child.key.id.as_ref()),
+            child.timeline,
+        );
+    }
+    let children = indexed;
     let context = Context {
         machine: &root_key.machine,
         children,
@@ -184,6 +216,7 @@ pub fn aggregate(
     });
     let range = range.unwrap_or((i64::MIN, i64::MAX));
     for turn in &root.turns {
+        walk.visit()?;
         let Some(head) = turn.nodes.first() else {
             continue;
         };
@@ -195,18 +228,25 @@ pub fn aggregate(
             label: Arc::clone(&head.span.label),
         });
         frame.inclusive_ms = duration(clip);
-        context.add(&mut frame, &turn.nodes[1..], clip, true, &mut Vec::new());
-        frame.aggregate_ms = frame.child_sum();
+        context.add(
+            &mut frame,
+            &turn.nodes[1..],
+            clip,
+            true,
+            &mut Vec::new(),
+            walk,
+        )?;
+        frame.aggregate_ms = frame.child_sum(walk)?;
         if frame.aggregate_ms > 0 || !frame.children.is_empty() {
-            output.merge(frame);
+            output.merge(frame, walk)?;
         }
     }
-    output.aggregate_ms = output.child_sum();
-    output.inclusive_ms = output
-        .children
-        .iter()
-        .fold(0i64, |sum, c| sum.saturating_add(c.inclusive_ms));
-    output.finish()
+    output.aggregate_ms = output.child_sum(walk)?;
+    for child in &output.children {
+        walk.visit()?;
+        output.inclusive_ms = output.inclusive_ms.saturating_add(child.inclusive_ms);
+    }
+    output.finish(walk)
 }
 
 struct Context<'a> {
@@ -225,11 +265,14 @@ impl Context<'_> {
         range: (i64, i64),
         external: bool,
         coverage: &mut Vec<(i64, i64)>,
-    ) {
+        walk: &mut Walk<'_>,
+    ) -> Result<()> {
         let mut at = 0;
         while let Some(node) = nodes.get(at) {
+            walk.visit()?;
             let mut end = at + 1;
             while nodes.get(end).is_some_and(|child| child.depth > node.depth) {
+                walk.visit()?;
                 end += 1;
             }
             let descendants = &nodes[at + 1..end];
@@ -241,7 +284,7 @@ impl Context<'_> {
                 continue;
             };
             if node.span.kind == Kind::Turn {
-                self.add(parent, descendants, clip, external, coverage);
+                self.add(parent, descendants, clip, external, coverage, walk)?;
                 continue;
             }
             coverage.push(clip);
@@ -269,19 +312,20 @@ impl Context<'_> {
                     });
             let has_children =
                 !descendants.is_empty() || child.is_some_and(|c| !c.turns.is_empty());
-            self.add(&mut leaf, descendants, clip, external, &mut covered);
+            self.add(&mut leaf, descendants, clip, external, &mut covered, walk)?;
             if let Some(child) = child {
                 for turn in &child.turns {
+                    walk.visit()?;
                     let Some(head) = turn.nodes.first() else {
                         continue;
                     };
                     if let Some(clip) = clipped(&head.span, clip, self.as_of) {
-                        self.add(&mut leaf, &turn.nodes[1..], clip, false, &mut covered);
+                        self.add(&mut leaf, &turn.nodes[1..], clip, false, &mut covered, walk)?;
                     }
                 }
             }
             if has_children {
-                let own = duration(clip).saturating_sub(union(&mut covered));
+                let own = duration(clip).saturating_sub(union(&mut covered, walk)?);
                 if own > 0 {
                     let mut waiting = Builder::new(GraphKey {
                         kind: group_key.kind,
@@ -289,21 +333,22 @@ impl Context<'_> {
                     });
                     waiting.aggregate_ms = own;
                     waiting.inclusive_ms = own;
-                    leaf.merge(waiting);
+                    leaf.merge(waiting, walk)?;
                 }
             }
-            leaf.aggregate_ms = leaf.aggregate_ms.max(leaf.child_sum());
+            leaf.aggregate_ms = leaf.aggregate_ms.max(leaf.child_sum(walk)?);
             let group = if operation.is_some() {
                 let mut group = Builder::new(group_key);
                 group.aggregate_ms = leaf.aggregate_ms;
                 group.inclusive_ms = leaf.inclusive_ms;
-                group.merge(leaf);
+                group.merge(leaf, walk)?;
                 group
             } else {
                 leaf
             };
-            parent.merge(group);
+            parent.merge(group, walk)?;
         }
+        Ok(())
     }
 }
 
@@ -326,35 +371,49 @@ impl Builder {
         }
     }
 
-    fn merge(&mut self, other: Self) {
+    fn merge(&mut self, other: Self, walk: &mut Walk<'_>) -> Result<()> {
+        walk.visit()?;
         if let Some(&at) = self.index.get(&other.key) {
             let same = &mut self.children[at];
             same.aggregate_ms = same.aggregate_ms.saturating_add(other.aggregate_ms);
             same.inclusive_ms = same.inclusive_ms.saturating_add(other.inclusive_ms);
             for child in other.children {
-                same.merge(child);
+                same.merge(child, walk)?;
             }
         } else {
             self.index.insert(other.key.clone(), self.children.len());
             self.children.push(other);
         }
+        Ok(())
     }
 
-    fn child_sum(&self) -> i64 {
-        self.children
-            .iter()
-            .fold(0i64, |sum, child| sum.saturating_add(child.aggregate_ms))
+    fn child_sum(&self, walk: &mut Walk<'_>) -> Result<i64> {
+        let mut sum = 0i64;
+        for child in &self.children {
+            walk.visit()?;
+            sum = sum.saturating_add(child.aggregate_ms);
+        }
+        Ok(sum)
     }
 
-    fn finish(mut self) -> GraphFrame {
+    fn finish(mut self, walk: &mut Walk<'_>) -> Result<GraphFrame> {
+        walk.visit()?;
+        if self.children.len() > 1 {
+            walk.sort()?;
+        }
         self.children
             .sort_by_key(|child| Reverse(child.aggregate_ms));
-        GraphFrame {
+        walk.check()?;
+        let mut children = Vec::with_capacity(self.children.len());
+        for child in self.children {
+            children.push(child.finish(walk)?);
+        }
+        Ok(GraphFrame {
             key: self.key,
             aggregate_ms: self.aggregate_ms,
             inclusive_ms: self.inclusive_ms,
-            children: self.children.into_iter().map(Self::finish).collect(),
-        }
+            children,
+        })
     }
 }
 
@@ -367,12 +426,18 @@ fn duration(clip: (i64, i64)) -> i64 {
     clip.1.saturating_sub(clip.0)
 }
 
-fn union(spans: &mut [(i64, i64)]) -> i64 {
+fn union(spans: &mut [(i64, i64)], walk: &mut Walk<'_>) -> Result<i64> {
+    if spans.len() > 1 {
+        walk.sort()?;
+    }
     spans.sort_unstable();
+    walk.check()?;
     let mut end = i64::MIN;
-    spans.iter().fold(0i64, |sum, &(start, stop)| {
-        let added = stop.saturating_sub(start.max(end)).max(0);
+    let mut sum = 0i64;
+    for &(start, stop) in spans.iter() {
+        walk.visit()?;
+        sum = sum.saturating_add(stop.saturating_sub(start.max(end)).max(0));
         end = end.max(stop);
-        sum.saturating_add(added)
-    })
+    }
+    Ok(sum)
 }

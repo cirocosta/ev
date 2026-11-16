@@ -343,8 +343,14 @@ make desk-perf-baseline    # record a new baseline
 make desk-check desk-test  # format, clippy, tests
 ```
 
-The Graph accounting API retains metadata only for watched timelines; its
-runtime and screen are not built yet. On arm64, `Node` grew from 96 to
+The Graph accounting API retains metadata only for watched timelines. Its
+numeric runtime qualifies current-fold inputs, retains one cancellable blocking
+job and the latest request, and joins that job before acknowledging suspension.
+Sorts and result destruction remain synchronous; plain Hub teardown can abort
+the async owner before its join. Snapshot retirement can retain a draining
+256-handle batch beside a queued batch; overload frees on the caller, with no
+byte bound. Graph glyph jobs, navigation and screen are not built yet. On arm64,
+`Node` grew from 96 to
 120 bytes. For the 70,051-node rich fixture, added retained metadata is
 estimated at 3,516,272 bytes from inline fields and Arc layouts; this is
 not RSS. In one paired release run, `live.timeline.watch_100k` p95 rose
@@ -352,10 +358,11 @@ from 22.101 to 24.982 ms (10 samples each), with 5,884 more allocations
 and 3,687,720 more requested bytes per derivation. A separate pair for
 the shell-identity fix measured 23.077 to 23.638 ms with unchanged
 allocations. Full watched derivation remains above its unchanged 20 ms
-report-only target. The fixed `live.timeline.aggregate_100k` measured
+report-only target. At the shell-identity checkpoint, the fixed
+`live.timeline.aggregate_100k` measured
 5.983 ms p95 (30 samples), excluding returned-result destruction. These
 samples establish neither frame cadence nor cancellation or retirement
-bounds; no budget was raised.
+bounds; no budget was raised. The new numeric runtime has not been timed.
 
 A new integration test is a new module of the combined binary:
 `crates/ev-desk/tests/desk/<name>.rs` plus one `mod <name>;` line in

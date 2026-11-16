@@ -1,6 +1,7 @@
 //! The task of a [`TimelineWatch`]: it follows the session with its spans
-//! kept and, with "Subagent details" on, the child sessions its subagent
-//! calls name; it lays the spans out when one of them changed.
+//! kept and, with "Subagent details" or Graph on, the child sessions its
+//! subagent calls name. Chart lays the spans out when one of them changed;
+//! Graph retains one cancellable numeric job and the latest small request.
 //!
 //! Each followed session has a waiter that turns its slot's publishes
 //! into one message to the task; the task loads the slots and compares
@@ -17,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::SessionTimeline;
+use super::graph::{Fact, GraphQuery, GraphSnapshot, Inputs, Numeric};
 use super::layout::{Children, Layout, TimelineSnap};
 use crate::directory::SessionKey;
 use crate::hub::{TimelineHub, TimelineLease};
@@ -27,6 +29,7 @@ use crate::slot::{Slot, Wakes};
 /// the follows it held.
 pub struct TimelineWatch {
     slot: Option<Slot<TimelineSnap>>,
+    graph_slot: Option<Slot<GraphSnapshot>>,
     hub: TimelineHub,
     demand: watch::Sender<Demand>,
     cancel: CancellationToken,
@@ -42,6 +45,11 @@ impl Drop for TimelineWatch {
         if let Some(slot) = self.slot.take() {
             self.hub.retire(crate::hub::Retired::TimelineSlot(slot));
         }
+        if let Some(slot) = self.graph_slot.take() {
+            slot.watch(false);
+            self.hub
+                .retire(crate::hub::Retired::TimelineGraphSlot(slot));
+        }
     }
 }
 
@@ -56,10 +64,13 @@ impl TimelineWatch {
         active: bool,
     ) -> Self {
         let slot = Slot::new(Arc::new(TimelineSnap::default()), wakes);
+        let graph_slot = Slot::new(Arc::new(GraphSnapshot::default()), wakes);
         let (demand, asked) = watch::channel(Demand {
             revision: 0,
+            epoch: 0,
             active,
             details: false,
+            graph: None,
         });
         #[cfg(feature = "probe")]
         let probe = TimelineProbe::default();
@@ -67,7 +78,10 @@ impl TimelineWatch {
             hub.clone(),
             tasks.clone(),
             root.clone(),
-            slot.clone(),
+            Slots {
+                chart: slot.clone(),
+                graph: graph_slot.clone(),
+            },
             asked,
             cancel.clone(),
             #[cfg(feature = "probe")]
@@ -78,6 +92,7 @@ impl TimelineWatch {
         tasks.spawn_on(task, handle);
         Self {
             slot: Some(slot),
+            graph_slot: Some(graph_slot),
             hub,
             demand,
             cancel,
@@ -93,6 +108,40 @@ impl TimelineWatch {
             .expect("a watch retains its slot until drop")
     }
 
+    /// Latest numeric Graph answer; its full aggregate remains on runtime.
+    pub fn graph_slot(&self) -> &Slot<GraphSnapshot> {
+        self.graph_slot
+            .as_ref()
+            .expect("Graph slot retained until drop")
+    }
+
+    /// Rejects a passive answer from an ownership interval before hide/show.
+    pub fn ownership_epoch(&self) -> u64 {
+        self.demand.borrow().epoch
+    }
+
+    /// Selects Graph numeric aggregation, or Chart with None. `range`/`as_of`
+    /// changes replace intent without retiring the root ownership lease.
+    pub fn set_graph(&self, query: Option<GraphQuery>) {
+        self.demand.send_modify(|demand| {
+            if demand.graph != query {
+                demand.graph = query;
+                demand.revision += 1;
+            }
+        });
+    }
+
+    /// The same caller-drop overload fallback as `Hub::retire` applies;
+    /// a vanished hub also leaves disposal with the caller.
+    pub fn retire_graph(&self, old: Arc<GraphSnapshot>) {
+        self.hub.retire(crate::hub::Retired::TimelineGraph(old));
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn graph_probe(&self) -> super::graph::GraphProbe {
+        self.probe.graph.clone()
+    }
+
     /// Hands a replaced layout to the hub's bounded retirement queue.
     /// The same overload rule as [`crate::Hub::retire`] applies.
     pub fn retire(&self, old: Arc<TimelineSnap>) {
@@ -105,7 +154,9 @@ impl TimelineWatch {
         self.probe.generation()
     }
 
-    /// Publication and task completion barriers for tests.
+    /// Publication and task completion barriers for tests. A completed
+    /// suspension includes the numeric join. Plain hub teardown can abort
+    /// its async owner before that join, so it is not the same barrier.
     #[cfg(feature = "probe")]
     pub fn probe(&self) -> TimelineProbe {
         self.probe.clone()
@@ -113,9 +164,13 @@ impl TimelineWatch {
 
     /// Starts or suspends this watch's owned runtime demand.
     pub fn set_active(&self, on: bool) {
+        if !on {
+            self.graph_slot().watch(false);
+        }
         self.demand.send_modify(|demand| {
             if demand.active != on {
                 demand.active = on;
+                demand.epoch += 1;
                 demand.revision += 1;
             }
         });
@@ -143,8 +198,15 @@ impl TimelineWatch {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Demand {
     revision: u64,
+    epoch: u64,
     active: bool,
     details: bool,
+    graph: Option<GraphQuery>,
+}
+
+struct Slots {
+    chart: Slot<TimelineSnap>,
+    graph: Slot<GraphSnapshot>,
 }
 
 /// Work owned by this watch, independent of other consumers of its sessions.
@@ -163,6 +225,7 @@ pub struct TimelineWork {
 #[cfg(feature = "probe")]
 #[derive(Clone, Default)]
 pub struct TimelineProbe {
+    graph: super::graph::GraphProbe,
     published: Arc<std::sync::atomic::AtomicU64>,
     notify: Arc<tokio::sync::Notify>,
     tasks: TaskTracker,
@@ -317,8 +380,15 @@ struct Followed {
     lease: TimelineLease,
     /// The spans the layout was last built from.
     spans: Arc<SessionTimeline>,
+    fact: Option<Fact>,
     waiter: CancellationToken,
     join: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Chart,
+    Graph,
 }
 
 struct Task {
@@ -335,6 +405,8 @@ struct Task {
     details: bool,
     ready: bool,
     built: bool,
+    mode: Mode,
+    numeric: Numeric,
     closing: Vec<tokio::sync::oneshot::Receiver<()>>,
     joining: Vec<tokio::task::JoinHandle<()>>,
     #[cfg(feature = "probe")]
@@ -345,12 +417,16 @@ async fn run(
     hub: TimelineHub,
     tasks: TaskTracker,
     root: SessionKey,
-    slot: Slot<TimelineSnap>,
+    slots: Slots,
     mut asked: watch::Receiver<Demand>,
     cancel: CancellationToken,
     #[cfg(feature = "probe")] probe: TimelineProbe,
 ) {
     let (woke, mut wakes) = mpsc::unbounded_channel();
+    #[cfg(feature = "probe")]
+    let numeric = Numeric::with_probe(probe.graph.clone());
+    #[cfg(not(feature = "probe"))]
+    let numeric = Numeric::default();
     let mut task = Task {
         hub,
         tasks,
@@ -363,6 +439,8 @@ async fn run(
         details: false,
         ready: false,
         built: false,
+        mode: Mode::Chart,
+        numeric,
         closing: Vec::new(),
         joining: Vec::new(),
         #[cfg(feature = "probe")]
@@ -374,7 +452,9 @@ async fn run(
             break;
         }
         let demand = *asked.borrow_and_update();
-        if !demand.active || interval != Some(demand.revision) {
+        #[cfg(feature = "probe")]
+        probe.graph.update(|work| work.revision = demand.revision);
+        if !demand.active || interval != Some(demand.epoch) {
             task.suspend().await;
             interval = None;
             // all interval waiters ended before replacing their channel.
@@ -384,7 +464,7 @@ async fn run(
             if cancel.is_cancelled() {
                 break;
             }
-            if *asked.borrow() != demand {
+            if cancel.is_cancelled() || *asked.borrow() != demand {
                 continue;
             }
             if !demand.active {
@@ -403,37 +483,19 @@ async fn run(
             if !task.follow(&root) {
                 break;
             }
-            interval = Some(demand.revision);
+            interval = Some(demand.epoch);
         }
-        // never build under a demand read guard; a newer revision can
-        // invalidate the synchronous build before it is published.
-        if *asked.borrow() != demand {
+        if !task.advance(&slots, &mut asked, demand).await {
             continue;
-        }
-        if let Some(snap) = task.sync(&slot.load()) {
-            #[cfg(feature = "probe")]
-            if !probe.pass_build_gate(&asked, &cancel).await {
-                continue;
-            }
-            if cancel.is_cancelled() || *asked.borrow() != demand {
-                continue;
-            }
-            slot.publish(Arc::new(snap));
-            #[cfg(feature = "probe")]
-            {
-                probe
-                    .published
-                    .store(slot.generation(), std::sync::atomic::Ordering::Release);
-                probe.notify.notify_waiters();
-            }
         }
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
             changed = asked.changed() => if changed.is_err() { break; },
+            () = task.numeric.joined() => {},
             () = activation(&mut task.followed) => {},
             () = completed(&mut task.closing, &mut task.joining) => {},
-            Some(()) = wakes.recv() => { while wakes.try_recv().is_ok() {} }
+            Some(()) = wakes.recv() => { for _ in 0..128 { if wakes.try_recv().is_err() { break; } } }
         }
     }
     task.suspend().await;
@@ -553,6 +615,93 @@ impl Children for Kids<'_> {
 }
 
 impl Task {
+    async fn advance(
+        &mut self,
+        slots: &Slots,
+        asked: &mut watch::Receiver<Demand>,
+        demand: Demand,
+    ) -> bool {
+        // never build under a demand read guard; a newer revision can
+        // invalidate the synchronous build before it is published.
+        if self.cancel.is_cancelled() || *asked.borrow() != demand {
+            return false;
+        }
+        self.intent(demand);
+        let qualified = self.refresh(demand.details || demand.graph.is_some());
+        #[cfg(feature = "probe")]
+        if let Some(gate) = self
+            .probe
+            .graph
+            .take_capture(demand.graph.map(|query| query.ticket))
+        {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return false,
+                _ = asked.changed() => return false,
+                () = gate.pass(&self.cancel) => {},
+            }
+        }
+        if demand.graph.is_some() {
+            let facts = self.facts();
+            self.numeric
+                .request(demand.epoch, demand.graph, facts, qualified, self.ready);
+        } else {
+            self.numeric
+                .request(demand.epoch, None, Vec::new(), false, false);
+        }
+        if self.cancel.is_cancelled() || *asked.borrow() != demand {
+            return false;
+        }
+        if demand.graph.is_some() && !self.numeric.matches(&self.latest_facts()) {
+            // observed newer state is work, even if its wake was coalesced.
+            return false;
+        }
+        if self.numeric.needs_job() {
+            let Some(inputs) = self.inputs(asked, demand) else {
+                return false;
+            };
+            self.numeric.start(inputs, &self.cancel);
+        }
+        if let Some(snap) = self.numeric.snapshot() {
+            if self.cancel.is_cancelled()
+                || *asked.borrow() != demand
+                || (demand.graph.is_some() && !self.numeric.matches(&self.latest_facts()))
+            {
+                return false;
+            }
+            slots.graph.publish(Arc::new(snap));
+            self.numeric.published();
+            #[cfg(feature = "probe")]
+            self.probe
+                .graph
+                .update(|work| work.published = slots.graph.generation());
+        }
+        if let Some(snap) = self.chart(&slots.chart.load(), qualified) {
+            #[cfg(feature = "probe")]
+            if !self.probe.pass_build_gate(asked, &self.cancel).await {
+                self.built = false;
+                return false;
+            }
+            if self.cancel.is_cancelled()
+                || *asked.borrow() != demand
+                || self.facts() != self.latest_facts()
+            {
+                self.built = false;
+                return false;
+            }
+            slots.chart.publish(Arc::new(snap));
+            #[cfg(feature = "probe")]
+            {
+                self.probe.published.store(
+                    slots.chart.generation(),
+                    std::sync::atomic::Ordering::Release,
+                );
+                self.probe.notify.notify_waiters();
+            }
+        }
+        true
+    }
+
     async fn suspend(&mut self) {
         for followed in &self.followed {
             followed.waiter.cancel();
@@ -561,6 +710,7 @@ impl Task {
         for followed in std::mem::take(&mut self.followed) {
             self.release(followed);
         }
+        self.numeric.suspend().await;
         for waiter in self.joining.drain(..) {
             let _ = waiter.await;
         }
@@ -634,28 +784,35 @@ impl Task {
         self.followed.push(Followed {
             lease,
             spans: super::unwatched(),
+            fact: None,
             waiter,
             join,
         });
         true
     }
 
-    /// Follows the children the session's subagent calls name while
-    /// details are on and releases the others; returns a new layout when
-    /// anything it is built from changed.
-    fn sync(&mut self, previous: &TimelineSnap) -> Option<TimelineSnap> {
-        let first = self.followed.first()?;
+    fn refresh(&mut self, children: bool) -> bool {
+        let Some(first) = self.followed.first() else {
+            return false;
+        };
         let root = first.lease.slot.load();
+        #[cfg(feature = "probe")]
+        self.probe
+            .graph
+            .update(|work| work.consumed = root.generation);
         if !first.lease.qualifies(&root) {
+            let fact = input_fact(&first.lease, &root);
+            self.followed[0].fact = Some(fact);
+            self.followed[0].spans = super::unwatched();
             for followed in self.followed.drain(1..).collect::<Vec<_>>() {
                 self.release(followed);
             }
             self.kids = ChildKeys::default();
             self.built = false;
             self.ready = false;
-            return self.layout.waiting(previous);
+            return false;
         }
-        let wanted: Vec<SessionKey> = if self.details {
+        let wanted: Vec<SessionKey> = if children {
             self.kids
                 .of(&root.timeline, &self.followed[0].lease.key)
                 .to_vec()
@@ -677,7 +834,7 @@ impl Task {
         for key in wanted {
             if !self.followed.iter().any(|f| f.lease.key == key) {
                 if !self.follow(&key) {
-                    return None;
+                    return false;
                 }
                 dirty = true;
             }
@@ -690,6 +847,7 @@ impl Task {
                 followed.lease.slot.load()
             };
             let qualified = followed.lease.qualifies(&snap);
+            followed.fact = Some(input_fact(&followed.lease, &snap));
             ready &= qualified && snap.timeline_provenance.is_some_and(|p| p.replay_complete);
             let spans = if qualified {
                 Arc::clone(&snap.timeline)
@@ -703,7 +861,18 @@ impl Task {
         }
         dirty |= ready != self.ready;
         self.ready = ready;
-        if !dirty {
+        self.built &= !dirty;
+        true
+    }
+
+    fn chart(&mut self, previous: &TimelineSnap, qualified: bool) -> Option<TimelineSnap> {
+        if self.mode == Mode::Graph {
+            return None;
+        }
+        if !qualified {
+            return self.layout.waiting(previous);
+        }
+        if self.built {
             return None;
         }
         self.built = true;
@@ -711,7 +880,7 @@ impl Task {
         let kids = Kids(&self.followed);
         let snap = self
             .layout
-            .build(&spans, &kids, self.details, ready, Some(previous));
+            .build(&spans, &kids, self.details, self.ready, Some(previous));
         #[cfg(feature = "probe")]
         self.probe.update(|work| {
             work.builds += 1;
@@ -719,6 +888,69 @@ impl Task {
             work.indexed_spans += snap.index_build.rebuilt_spans;
         });
         Some(snap)
+    }
+
+    fn intent(&mut self, demand: Demand) {
+        let mode = if demand.graph.is_some() {
+            Mode::Graph
+        } else {
+            Mode::Chart
+        };
+        if self.details != demand.details || self.mode != mode {
+            self.built = false;
+            if mode == Mode::Graph {
+                self.layout.clear();
+                #[cfg(feature = "probe")]
+                self.probe.update(|work| work.working_rows = 0);
+            }
+        }
+        self.details = demand.details;
+        self.mode = mode;
+    }
+
+    fn facts(&self) -> Vec<Fact> {
+        self.followed
+            .iter()
+            .map(|f| f.fact.clone().expect("fold read before job intent"))
+            .collect()
+    }
+
+    fn latest_facts(&self) -> Vec<Fact> {
+        self.followed
+            .iter()
+            .map(|f| input_fact(&f.lease, &f.lease.slot.load()))
+            .collect()
+    }
+
+    fn inputs(&self, asked: &watch::Receiver<Demand>, demand: Demand) -> Option<Inputs> {
+        let mut inputs = Vec::with_capacity(self.followed.len());
+        for (at, followed) in self.followed.iter().enumerate() {
+            if at.is_multiple_of(128) && (self.cancel.is_cancelled() || *asked.borrow() != demand) {
+                return None;
+            }
+            inputs.push((followed.lease.key.clone(), Arc::clone(&followed.spans)));
+        }
+        Some(Inputs(inputs))
+    }
+}
+
+fn input_fact(lease: &TimelineLease, snap: &crate::SessionSnap) -> Fact {
+    let qualified = lease.qualifies(snap);
+    let acquired = lease.acquired;
+    Fact {
+        key: lease.key.clone(),
+        lease: lease.identity(),
+        receipt_generation: acquired.map_or(0, |a| a.generation),
+        receipt_control: acquired.map_or(0, |a| a.provenance.control_revision),
+        fold_epoch: snap.reset_epoch,
+        pointer: if qualified {
+            Arc::as_ptr(&snap.timeline) as usize
+        } else {
+            0
+        },
+        revision: if qualified { snap.timeline.revision } else { 0 },
+        qualified,
+        replay_complete: qualified && snap.timeline_provenance.is_some_and(|p| p.replay_complete),
     }
 }
 

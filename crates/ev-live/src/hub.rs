@@ -197,6 +197,8 @@ pub enum Retired {
     Document(Arc<crate::row::document::Document>, Arc<[u64]>),
     Timeline(Arc<crate::timeline::TimelineSnap>),
     TimelineSlot(Slot<crate::timeline::TimelineSnap>),
+    TimelineGraph(Arc<crate::timeline::graph::GraphSnapshot>),
+    TimelineGraphSlot(Slot<crate::timeline::graph::GraphSnapshot>),
 }
 
 impl From<Arc<crate::timeline::TimelineSnap>> for Retired {
@@ -242,6 +244,7 @@ struct Garbage {
 /// What retiring did, for tests and the perf case of the overload.
 #[cfg(feature = "probe")]
 struct RetireProbe {
+    after_take: Mutex<Option<Arc<RetireBatchGate>>>,
     progress: Notify,
     caller_frees: std::sync::atomic::AtomicU64,
     runtime_frees: std::sync::atomic::AtomicU64,
@@ -255,6 +258,7 @@ struct RetireProbe {
 impl Default for RetireProbe {
     fn default() -> Self {
         Self {
+            after_take: Mutex::new(None),
             progress: Notify::new(),
             caller_frees: std::sync::atomic::AtomicU64::new(0),
             runtime_frees: std::sync::atomic::AtomicU64::new(0),
@@ -274,6 +278,31 @@ pub struct RetireStats {
     pub runtime_frees: u64,
     /// The most snapshots that waited for the runtime at once.
     pub peak_backlog: usize,
+}
+
+/// Holds an actual draining batch after swap, without holding the queue lock.
+#[cfg(feature = "probe")]
+pub struct RetireBatchGate {
+    entered: std::sync::atomic::AtomicBool,
+    reached: Notify,
+    proceed: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "probe")]
+impl RetireBatchGate {
+    pub async fn entered(&self) {
+        loop {
+            let mut wait = std::pin::pin!(self.reached.notified());
+            wait.as_mut().enable();
+            if self.entered.load(Ordering::Acquire) {
+                return;
+            }
+            wait.await;
+        }
+    }
+    pub fn release(&self) {
+        self.proceed.add_permits(1);
+    }
 }
 
 /// How a hub runs.
@@ -830,6 +859,20 @@ impl Hub {
             .acquire_owned()
             .await
             .expect("retirement gate")
+    }
+
+    /// A gate after the next nonempty queue swap, before payload disposal.
+    #[cfg(feature = "probe")]
+    pub fn hold_next_retirement_batch(&self) -> Arc<RetireBatchGate> {
+        let gate = Arc::new(RetireBatchGate {
+            entered: std::sync::atomic::AtomicBool::new(false),
+            reached: Notify::new(),
+            proceed: tokio::sync::Semaphore::new(0),
+        });
+        let mut pending = self.inner.garbage.stats.after_take.lock();
+        assert!(pending.is_none(), "one held retirement batch");
+        *pending = Some(gate.clone());
+        gate
     }
 
     /// Stops the runtime from freeing retired snapshots until the guard
@@ -2255,12 +2298,29 @@ async fn garbage_task(inner: Arc<Inner>) {
             () = inner.garbage.wake.notified() => false,
         };
         #[cfg(feature = "probe")]
-        let _turn = if cancelled {
-            None
+        let (cancelled, _turn) = if cancelled {
+            (true, None)
         } else {
-            Some(inner.garbage.stats.gate.acquire().await)
+            tokio::select! {
+                biased;
+                () = inner.cancel.cancelled() => (true, None),
+                permit = inner.garbage.stats.gate.acquire() => (false, Some(permit)),
+            }
         };
         std::mem::swap(&mut *inner.garbage.items.lock(), &mut spare);
+        #[cfg(feature = "probe")]
+        if !spare.is_empty() {
+            let gate = inner.garbage.stats.after_take.lock().take();
+            if let Some(gate) = gate {
+                gate.entered.store(true, Ordering::Release);
+                gate.reached.notify_waiters();
+                tokio::select! {
+                    biased;
+                    () = inner.cancel.cancelled() => {},
+                    _ = gate.proceed.acquire() => {},
+                }
+            }
+        }
         #[cfg(feature = "probe")]
         let freed = spare.len() as u64;
         spare.clear();
@@ -2690,6 +2750,9 @@ pub(crate) struct TimelineLease {
 }
 
 impl TimelineLease {
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.incarnation, self.id)
+    }
     pub(crate) fn qualifies(&self, snap: &SessionSnap) -> bool {
         self.acquired.is_some_and(|activation| {
             snap.generation >= activation.generation
@@ -2728,3 +2791,11 @@ mod timeline_owner_tests;
 #[cfg(test)]
 #[path = "timeline/visibility_tests.rs"]
 mod timeline_visibility_tests;
+
+#[cfg(test)]
+#[path = "timeline/graph_watch_tests.rs"]
+mod timeline_graph_tests;
+
+#[cfg(test)]
+#[path = "timeline/graph_retire_tests.rs"]
+mod timeline_graph_retire_tests;
