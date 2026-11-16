@@ -309,6 +309,12 @@ fn slash(text: &str) -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.cmd('l', ev_host::code::L);
     rig.type_text(text);
+    // a slash asks for the machine's models (`/model` and `/effort` list
+    // them), and the menu is made again when they arrive
+    rig.settle("the lists arrived", |desk| {
+        desk.feed().is_some_and(|f| f.composer.models.is_some())
+    });
+    rig.pump();
     rig
 }
 
@@ -651,6 +657,8 @@ fn home_picker() -> Rig {
     rig.type_text("@beta");
     rig.enter(false);
     assert_eq!(rig.desk().start_mentions(), ["beta"]);
+    // the session would run on beta now: Home asks beta for its lists
+    rig.settle("Home has beta's lists", |desk| desk.start_lists_in());
     rig.type_text("go @");
     rig.pump();
     assert!(rig.desk().start_picker().is_some());
