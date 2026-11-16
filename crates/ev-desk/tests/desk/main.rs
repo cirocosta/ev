@@ -39,6 +39,7 @@ mod composer_attach_restore;
 mod composer_focus;
 mod composer_mode_footer;
 mod composer_modes;
+mod composer_scale;
 mod desk;
 mod details;
 mod draft_edit_flow;

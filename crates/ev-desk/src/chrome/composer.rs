@@ -77,7 +77,11 @@ use crate::icons::{Icon, Mark};
 use crate::keys::{ComposerAction, Keys};
 use crate::record::workbench::SavedChip;
 use crate::slash::{self, Choices, Command as Slashed, Pick, Stand, Suggestion};
-use crate::theme::{Styles, role, size, slots};
+use crate::theme::{Styles, Type, bleed, height, radius, role, size, slots, space};
+
+/// The composer's column: the feed's reading column and one reading
+/// bleed on each side, which the box hangs in.
+const COLUMN: f32 = size::MEASURE + 2.0 * bleed::READING;
 
 /// The most lines the field grows to before it scrolls.
 pub const MAX_LINES: u32 = 10;
@@ -1339,23 +1343,28 @@ pub fn show(
             alpha,
         };
         field_style.border = Some((1.0, tint(77)));
-        field_style.focus_border = Some((1.0, tint(140)));
+        field_style.focus_border = Some((controls::FOCUS_EDGE, tint(140)));
     }
     let failed = TextStyle {
         paint: Paint::indexed(slots::FAILED),
         ..caption
     };
+    // what waits on the reader (a takeover to confirm) is the accent;
+    // what only informs is the second ink
     let waiting = TextStyle {
-        paint: Paint::indexed(slots::WAITING),
+        paint: Paint::indexed(role::ACCENT),
         ..caption
     };
-    // no fill: the feed's ground shows behind the box; 12 above, 16 below
+    let informs = caption;
+    // no fill: the feed's ground shows behind the box; 12 above, 16 below.
+    // The box is a box of the reading column: it hangs one reading bleed
+    // outside the feed's column, so its text is on the column's edge
     let outer = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: size::INSET,
+            left: size::INSET - bleed::READING,
             top: metrics::TOP,
-            right: size::INSET,
+            right: size::INSET - bleed::READING,
             bottom: metrics::BOTTOM,
         })
         .align(Align::Center, Align::Start);
@@ -1370,8 +1379,8 @@ pub fn show(
         // left in the reading column, 12 above and below, on the feed's
         // ground: no bar
         let column = Style::column()
-            .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
-            .padding(Edges::xy(0.0, metrics::TOP));
+            .size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT)
+            .padding(Edges::xy(bleed::READING, metrics::TOP));
         ui.container(Id::new("composer"), &outer, |ui| {
             ui.container(Id::new("closed-column"), &column, |ui| {
                 ui.label(Id::new("closed"), CLOSED, &faint, false);
@@ -1401,13 +1410,13 @@ pub fn show(
         return out;
     }
     ui.container(Id::new("composer"), &outer, |ui| {
-        let column = Style::column().size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT);
+        let column = Style::column().size(Sizing::grow_between(0.0, COLUMN), Sizing::FIT);
         ui.container(Id::new("column"), &column, |ui| {
             if view.question.is_some() {
                 // the question still waits: a way back to it
                 let aside = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
-                    .padding(Edges::xy(8.0, 0.0));
+                    .padding(Edges::xy(bleed::READING, 0.0));
                 ui.container(Id::new("aside"), &aside, |ui| {
                     let link = TextStyle {
                         paint: Paint::indexed(slots::LINK),
@@ -1417,7 +1426,7 @@ pub fn show(
                         Id::new("resume"),
                         Role::Button,
                         "Question waiting \u{b7} Resume answering",
-                        &Style::row().padding(Edges::xy(0.0, 4.0)),
+                        &Style::row().padding(Edges::xy(0.0, metrics::STACK_GAP)),
                         |ui, _| {
                             ui.label(
                                 Id::new("l"),
@@ -1433,12 +1442,12 @@ pub fn show(
             if let Some(plan) = &view.plan {
                 out.plan = crate::chrome::plan::show(ui, plan, marks);
             }
-            // notices: 8 in from the box, 4 above it
+            // notices: on the box's text edge, 4 above it
             let notice = Edges {
-                left: 8.0,
+                left: bleed::READING,
                 top: 0.0,
-                right: 8.0,
-                bottom: 4.0,
+                right: bleed::READING,
+                bottom: metrics::STACK_GAP,
             };
             let line = Style::row().size(Sizing::GROW, Sizing::FIT).padding(notice);
             if let Some(error) = &composer.error {
@@ -1454,12 +1463,12 @@ pub fn show(
             }
             if let Some(text) = &composer.notice {
                 ui.container(Id::new("notice-box"), &line, |ui| {
-                    ui.label(Id::new("notice"), text, &waiting, true);
+                    ui.label(Id::new("notice"), text, &informs, true);
                 });
             }
             if view.pending > 0 && composer.sending() {
                 ui.container(Id::new("sending-box"), &line, |ui| {
-                    ui.label(Id::new("sending"), "Sending\u{2026}", &waiting, false);
+                    ui.label(Id::new("sending"), "Sending\u{2026}", &informs, false);
                 });
             }
             out.discard = pending::show(ui, composer, view.waiting, view.running, marks);
@@ -1604,11 +1613,8 @@ fn controls(
     marks: &mut Vec<Mark>,
     out: &mut Outcome,
 ) {
+    // what the status says is read: the label role in the second ink
     let caption = ui.theme().caption;
-    let faint = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
-        ..caption
-    };
     let row = Style::row()
         .size(Sizing::GROW, Sizing::fit(metrics::CONTROLS, f32::INFINITY))
         .padding(Edges {
@@ -1645,7 +1651,7 @@ fn controls(
             if let Some((words, slot)) = mode {
                 let ink = TextStyle {
                     paint: Paint::indexed(slot),
-                    ..faint
+                    ..caption
                 };
                 ui.label(Id::new("mode"), words, &ink, false);
             }
@@ -1663,16 +1669,16 @@ fn controls(
             };
             if let Some(text) = aside {
                 if mode.is_some() {
-                    ui.spacer(Sizing::Fixed(12.0), Sizing::Fixed(1.0));
+                    ui.spacer(Sizing::Fixed(space::S12), Sizing::Fixed(1.0));
                 }
-                ui.label_truncated(Id::new("aside"), text, &faint);
+                ui.label_truncated(Id::new("aside"), text, &caption);
             }
         });
         let other = composer.other.is_some();
         if pencil(ui, marks) {
             out.canvas = true;
         }
-        ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+        ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
         if view.running {
             let label = if composer.stopping.is_some() {
                 "Stopping\u{2026}"
@@ -1684,7 +1690,7 @@ fn controls(
             if stop(ui, styles, label, composer.stopping.is_none(), marks) {
                 out.action = Some(Action::Stop);
             }
-            ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
         }
         let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
         let enabled = has_text && !composer.sending();
@@ -1756,7 +1762,10 @@ struct ChipsView {
     to: Option<f32>,
 }
 
-/// The row of chips above the box; returns the one clicked.
+/// The row of chips above the box; returns the one clicked. Each chip is
+/// a ghost button whose label starts on the box's text edge; the one the
+/// keys are on shows the pressed fill (`fill_2`), the current choice a
+/// 12-point check. The row is a control tall, 4 above the box.
 fn chips(
     ui: &mut Ui,
     styles: &Styles,
@@ -1765,15 +1774,14 @@ fn chips(
 ) -> Option<usize> {
     let items = composer.slash.items.as_deref()?;
     let mut clicked = None;
-    let (border, hover) = (ui.theme().border, ui.theme().hover);
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(6.0)
+        .gap(space::S4)
         .padding(Edges {
             left: 0.0,
             top: 0.0,
             right: 0.0,
-            bottom: 6.0,
+            bottom: metrics::STACK_GAP,
         })
         .align(Align::Start, Align::Center)
         .clip();
@@ -1793,47 +1801,27 @@ fn chips(
     ui.scroll(Id::new("chips"), &row, |ui| {
         if items.is_empty() {
             let none = Style::row()
-                .size(Sizing::FIT, Sizing::Fixed(24.0))
-                .padding(Edges::xy(4.0, 0.0))
+                .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(bleed::READING, 0.0))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("none"), &none, |ui| {
-                ui.label(Id::new("l"), "No command matches", &styles.faint, false);
+                ui.label(Id::new("l"), "No command matches", &styles.label, false);
             });
             return;
         }
         for (at, item) in items.iter().take(slash::MAX_CHIPS).enumerate() {
             let lit = at == composer.slash.at;
-            let ink = if lit {
-                TextStyle {
-                    paint: Paint::indexed(ev_ui::slot::TEXT),
-                    ..styles.small
-                }
-            } else {
-                styles.small
-            };
-            let mut style = Style::row()
-                .size(Sizing::FIT, Sizing::Fixed(24.0))
-                .padding(Edges::xy(10.0, 0.0))
-                .gap(4.0)
-                .radius(12.0)
-                .border(1.0, border)
-                .align(Align::Start, Align::Center);
-            if lit {
-                style = style.fill(hover);
+            let mut spec = Button::new(Kind::Ghost, &item.label).on(lit);
+            if item.current {
+                spec = spec.icon_after(Icon::Check).small_icon();
             }
-            let r = ui.clickable(
+            if button(
+                ui,
+                styles,
+                Some(marks),
                 Id::new("chip").with(at as u64),
-                Role::Button,
-                &item.label,
-                &style,
-                |ui, _| {
-                    ui.label(Id::new("l"), &item.label, &ink, false);
-                    if item.current {
-                        icon(ui, marks, Icon::CircleCheck, 11.0, ev_ui::slot::ACCENT);
-                    }
-                },
-            );
-            if r.clicked() {
+                spec,
+            ) {
                 clicked = Some(at);
             }
             if lit
@@ -1864,32 +1852,16 @@ fn chips(
     clicked
 }
 
-/// The pencil: "Draw a canvas", 28 points square.
+/// The pencil: "Draw a canvas", the icon button of the system.
 fn pencil(ui: &mut Ui, marks: &mut Vec<Mark>) -> bool {
-    let style = Style::row()
-        .size(Sizing::Fixed(28.0), Sizing::Fixed(28.0))
-        .radius(6.0)
-        .align(Align::Center, Align::Center);
-    let r = ui.clickable(
+    controls::icon_button(
+        ui,
+        marks,
         Id::new("pencil"),
-        Role::Button,
         "Draw a canvas",
-        &style,
-        |ui, _| icon(ui, marks, Icon::Pencil, 15.0, slots::FAINT),
-    );
-    r.clicked()
-}
-
-/// An icon centered in a node of its own size.
-fn icon(ui: &mut Ui, marks: &mut Vec<Mark>, icon: Icon, size: f32, slot: u8) {
-    marks.push(Mark {
-        id: ui.scoped(Id::new("icon")),
-        icon,
-        size,
-        slot,
-    });
-    let at = Style::row().size(Sizing::Fixed(size), Sizing::Fixed(size));
-    ui.container(Id::new("icon"), &at, |_| {});
+        Icon::Pencil,
+        controls::IconButton::CONTROL,
+    )
 }
 
 /// The Stop button: a danger button with a square and the word.
@@ -1943,22 +1915,33 @@ fn asked_of(ui: &Ui, field: Id, keys: &Keys) -> Asked {
     asked
 }
 
-/// The field: the old viewer's box. The feed's ground for fill, a 1 point
-/// muted border (30% idle, 55% focused, in place of the toolkit's ring),
-/// 8 points of radius, 12 of padding, the accent for the caret. Home's
-/// box is the same field.
+/// The field: a box of the reading column, and Home's box too. The
+/// raised fill (the only field that has it, with the floating surfaces),
+/// the field's resting and focused edges, the floating radius, a reading
+/// bleed of padding so its text is on the feed's column, the prose role,
+/// the text ink for the caret (amber means only "waiting for you"), and
+/// a placeholder in the second ink: it says what the box is for.
 pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let t = ui.theme();
     let mut style = TextFieldStyle::from_theme(t);
     style.max_lines = MAX_LINES;
-    style.radius = 8.0;
-    style.padding = Edges::xy(12.0, 12.0);
-    style.fill = Some(t.background);
+    style.radius = radius::FLOAT;
+    // the field keeps its text the edge's width further in: with it the
+    // text is one reading bleed inside the box
+    style.padding = Edges::all(bleed::READING - controls::EDGE);
+    style.fill = Some(Paint::indexed(role::BG_RAISED));
     controls::field_edge(&mut style);
-    style.caret = t.accent;
-    style.placeholder = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
+    let prose = TextStyle {
+        size: Type::PROSE.size,
+        line_height: Type::PROSE.line,
+        paint: Paint::indexed(role::TEXT),
         ..t.body
+    };
+    style.text = prose;
+    style.caret = Paint::indexed(role::TEXT);
+    style.placeholder = TextStyle {
+        paint: Paint::indexed(role::TEXT_2),
+        ..prose
     };
     style
 }

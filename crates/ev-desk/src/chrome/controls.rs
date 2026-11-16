@@ -543,11 +543,19 @@ fn chevron_ink(state: State) -> u8 {
     }
 }
 
+/// The width of a field's resting edge. A text field keeps its text
+/// this far further in, so the edge never moves it.
+pub const EDGE: f32 = 1.0;
+
+/// The width of a focused field's edge: it steps from the resting edge
+/// enough to read as focused while the caret blinks off.
+pub const FOCUS_EDGE: f32 = 1.5;
+
 /// The edge of a text field that shows its box: `line_strong` at one
 /// point, stepping to `text_2` at one and a half while the field has
 /// focus. It stays clear while the caret is in the off phase of its
 /// blink, and no ring is needed.
 pub fn field_edge(style: &mut TextFieldStyle) {
-    style.border = Some((1.0, Paint::indexed(role::LINE_STRONG)));
-    style.focus_border = Some((1.5, Paint::indexed(role::TEXT_2)));
+    style.border = Some((EDGE, Paint::indexed(role::LINE_STRONG)));
+    style.focus_border = Some((FOCUS_EDGE, Paint::indexed(role::TEXT_2)));
 }

@@ -296,9 +296,9 @@ fn search(
     let field_id = Id::within(ui.scoped(Id::new("search")), Id::new("search-field"));
     let focused = ui.focused() == Some(field_id);
     let (width, edge) = if focused {
-        (1.5, role::TEXT_2)
+        (super::controls::FOCUS_EDGE, role::TEXT_2)
     } else {
-        (1.0, role::LINE_STRONG)
+        (super::controls::EDGE, role::LINE_STRONG)
     };
     let box_style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))

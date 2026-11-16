@@ -1056,9 +1056,11 @@ fn the_closed_line_starts_at_the_reading_column_with_no_bar() {
     let (open, _bus) = Rig::with_bus(&calm_session());
     let line = left_of(&shut, "This session is closed").expect("the line");
     let column = left_of(&open, "Send a message").expect("the box");
+    // the box hangs one reading bleed outside the column; the line is
+    // text, on the column's edge
     assert!(
-        (line - column).abs() < 1.0,
-        "the line starts at the box's left edge: {line} vs {column}"
+        (line - (column + 12.0)).abs() < 1.0,
+        "the line starts on the box's text edge: {line} vs {column}"
     );
     // nothing is filled behind it: the composer's nodes carry no fill
     let geometry = shut.script.handler().geometry();
