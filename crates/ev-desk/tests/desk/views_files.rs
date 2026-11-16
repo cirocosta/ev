@@ -7,6 +7,8 @@ use crate::common;
 use common::views::tree_node;
 use common::{Bus, Rig, journal_titled};
 use ev_desk::views::Body;
+use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
+use std::time::{Duration, Instant};
 
 fn rig() -> (Rig, Bus) {
     Rig::with_bus(&journal_titled("A named session", &[("hi", "hello")]))
@@ -15,6 +17,111 @@ fn rig() -> (Rig, Bus) {
 fn click(rig: &mut Rig, label: &str) {
     let at = tree_node(rig, label).unwrap_or_else(|| panic!("{label} in the tree"));
     rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
+}
+
+fn listed(names: &[&str]) -> (Rig, Bus) {
+    let (mut rig, bus) = rig();
+    rig.desk().show_files(&[]);
+    rig.settle("root requested", |_| bus.dir_calls().len() == 1);
+    bus.answer_dir(0, Ok(names));
+    rig.settle("root shown", |desk| desk.listings_consumed() == 1);
+    rig.pump();
+    (rig, bus)
+}
+
+#[test]
+fn a_refresh_cannot_retarget_a_pressed_file() {
+    for names in [&["a.txt", "b.txt"][..], &["a.txt"], &["b.txt/"]] {
+        let (mut rig, bus) = listed(&["b.txt"]);
+        let serial = rig.desk().views().iter().next().unwrap().serial;
+        rig.desk().activate_tab(0);
+        rig.pump();
+        rig.desk().show_view(serial);
+        rig.nudge();
+        rig.settle("refresh requested", |_| bus.dir_calls().len() == 2);
+        let row = tree_node(&rig, "b.txt").unwrap();
+        let position = (row.x + row.w / 2.0, row.y + row.h / 2.0);
+        let pointer = |kind| {
+            Event::Pointer(Pointer {
+                kind,
+                position,
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            })
+        };
+        rig.send(pointer(PointerKind::Moved));
+        rig.pump();
+        rig.send(pointer(PointerKind::Down));
+        rig.pump();
+        bus.answer_dir(1, Ok(names));
+        let started = Instant::now();
+        // deliver the answer and release in the same frame
+        while !rig.desk().inbox().waiting() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rig.send(pointer(PointerKind::Up));
+        rig.pump();
+        assert_eq!(rig.desk().listings_consumed(), 2);
+        assert!(
+            rig.desk()
+                .file_tabs()
+                .iter()
+                .all(|tab| tab.identity.path == "b.txt")
+        );
+        assert!(
+            tree_node(&rig, "Loading...").is_none(),
+            "no replacement folder opens"
+        );
+    }
+}
+
+#[test]
+fn home_and_end_reveal_the_selected_file() {
+    for count in [26, 200] {
+        let names: Vec<_> = (0..count).map(|n| format!("file-{n:03}.txt")).collect();
+        let borrowed: Vec<_> = names.iter().map(String::as_str).collect();
+        let (mut rig, bus) = listed(&borrowed);
+        for (key, code, name) in [
+            (Key::End, code::END, names.last().unwrap()),
+            (Key::Home, code::HOME, &names[0]),
+            (Key::End, code::END, names.last().unwrap()),
+        ] {
+            rig.key(key, Modifiers::NONE, code);
+            let geometry = rig.script.handler().geometry();
+            let row = geometry
+                .iter()
+                .find(|n| n.label() == name && n.rect().y >= 40.0)
+                .expect("selected file row");
+            let column = geometry.node(row.parent().unwrap()).unwrap();
+            let viewport = geometry.node(column.parent().unwrap()).unwrap().rect();
+            let row = row.rect();
+            assert!(
+                row.y >= viewport.y && row.y + row.h <= viewport.y + viewport.h,
+                "{name}: {row:?} outside {viewport:?}"
+            );
+        }
+        rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+        rig.settle("selected file requested", |_| !bus.file_calls().is_empty());
+        assert_eq!(&bus.file_calls()[0].0, names.last().unwrap());
+    }
+}
+
+#[test]
+fn clicking_a_folder_keeps_arrow_navigation_in_the_tree() {
+    let (mut rig, bus) = listed(&["folder/"]);
+    click(&mut rig, "folder");
+    rig.settle("folder requested", |_| bus.dir_calls().len() == 2);
+    bus.answer_dir(1, Ok(&["child.txt"]));
+    rig.settle("folder shown", |desk| desk.listings_consumed() == 2);
+    rig.pump();
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    assert_eq!(rig.desk().file_tabs().len(), 1, "Return opens the child");
+    rig.settle("child requested", |_| !bus.file_calls().is_empty());
+    assert_eq!(bus.file_calls()[0].0, "folder/child.txt");
 }
 
 #[test]

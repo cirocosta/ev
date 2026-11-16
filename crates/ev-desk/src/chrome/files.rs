@@ -7,9 +7,8 @@
 //! are the flattened open tree, rebuilt when an answer or a click changes
 //! it and not per frame.
 //!
-//! Not built: the right-click menu, the keyboard (Up, Down, Left, Right,
-//! Enter), the read-count colors and the tooltips, which need the
-//! summary's reads and a tooltip widget.
+//! Not built: the right-click menu, the read-count colors and the tooltips,
+//! which need the summary's reads and a tooltip widget.
 
 use std::sync::Arc;
 
@@ -24,6 +23,7 @@ use crate::theme::{height, icon, radius, slots, space};
 
 /// The rows the tab declares before it says the list is cut.
 const ROW_LIMIT: usize = 2000;
+const ROW_GAP: f32 = space::S4;
 
 /// One folder's state.
 enum Dir {
@@ -52,6 +52,7 @@ enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
+    id: Id,
     depth: u8,
     name: String,
     path: String,
@@ -295,6 +296,14 @@ impl Tree {
 
     fn walk(&self, path: &str, depth: u8, rows: &mut Vec<Row>) {
         let note = |text: &str, kind: Kind| Row {
+            id: Id::within(
+                Id::new(path),
+                if kind == Kind::Retry {
+                    Id::new("retry")
+                } else {
+                    Id::within(Id::new("note"), Id::new(text))
+                },
+            ),
             depth,
             name: text.to_owned(),
             path: path.to_owned(),
@@ -322,6 +331,14 @@ impl Tree {
                     let child = join(path, &entry.name);
                     let open = entry.directory && self.open.contains(&child);
                     rows.push(Row {
+                        id: Id::within(
+                            Id::new(&child),
+                            if entry.directory {
+                                Id::new("folder")
+                            } else {
+                                Id::new("file")
+                            },
+                        ),
                         depth,
                         name: entry.name.clone(),
                         path: child.clone(),
@@ -479,8 +496,10 @@ fn list(
     if tree.key(&pressed, out) {
         ui.request_frame();
         // the cursor row stays in view
-        let top =
-            space::S24 + f32::from(u16::try_from(tree.cursor).unwrap_or(u16::MAX)) * height::SMALL;
+        let top = space::S24
+            + height::CONTROL
+            + ROW_GAP
+            + f32::from(u16::try_from(tree.cursor).unwrap_or(u16::MAX)) * (height::SMALL + ROW_GAP);
         let offset = ui.scroll_offset_of(Id::new("files-list"));
         let room = ui.rect(Id::new("files-list")).map_or(0.0, |r| r.h);
         if top < offset + height::SMALL {
@@ -501,13 +520,14 @@ fn list(
             bottom: space::S24,
         })
         .align(Align::Start, Align::Center);
+    let mut clicked = false;
     ui.scroll(Id::new("files-list"), &scroll, |ui| {
         let column = Style::column()
             .size(
                 Sizing::grow_between(0.0, super::details::COLUMN),
                 Sizing::FIT,
             )
-            .gap(space::S4);
+            .gap(ROW_GAP);
         ui.container(Id::new("files-column"), &column, |ui| {
             // the path is the column's first line
             let bar = Style::row()
@@ -519,17 +539,21 @@ fn list(
             });
             let mut chosen = None;
             for (at, row) in tree.rows.iter().enumerate() {
-                if line(ui, look, marks, row, at, focused && at == tree.cursor) {
+                if line(ui, look, marks, row, focused && at == tree.cursor) {
                     chosen = Some(at);
                 }
             }
             if let Some(at) = chosen {
+                clicked = true;
                 tree.cursor = at;
                 tree.activate(at, out);
                 ui.request_frame();
             }
         });
     });
+    if clicked {
+        ui.focus(Id::new("files-list"));
+    }
     out.marks = Some((first, viewport));
 }
 
@@ -557,14 +581,7 @@ pub fn view(
 }
 
 /// One row of the list; whether it was clicked.
-fn line(
-    ui: &mut Ui,
-    look: &Look,
-    marks: &mut Vec<Mark>,
-    row: &Row,
-    at: usize,
-    cursor: bool,
-) -> bool {
+fn line(ui: &mut Ui, look: &Look, marks: &mut Vec<Mark>, row: &Row, cursor: bool) -> bool {
     let left = space::S8 + f32::from(row.depth) * space::S16;
     let mut style = Style::row()
         .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
@@ -579,7 +596,7 @@ fn line(
     if cursor {
         style = style.fill(ev_draw::color::Paint::indexed(slots::SELECTED));
     }
-    let id = Id::new("row").with(at as u64);
+    let id = row.id;
     let git = badge(row.git);
     // only the status letter is colored, never the name
     let text = ink(&look.small, slot::TEXT_DIM);
