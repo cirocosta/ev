@@ -1,4 +1,95 @@
 {
-  "note": "no cases recorded yet",
-  "cases": {}
+  "note": "2026-11-16; 0bd912ca18ecdd047efdf7bcb74abcf672e82c9a; Apple M4 Pro; macOS 26.7; Rust 1.99.1; release, perf feature; offscreen Metal/CoreText at 2400x1600; 1 warm-up + 3 timed rounds; load 4.64. UI-thread frames, not input-to-screen latency. Only these three workloads are baselined.",
+  "cases": {
+    "desk.resize": {
+      "p50_ns": 65667,
+      "p95_ns": 79208,
+      "p99_ns": 129292,
+      "max_ns": 158292,
+      "samples": 300,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 198,
+      "allocs_max": 200,
+      "allocs_total": 178208,
+      "alloc_bytes": 14455,
+      "instructions": 959028,
+      "notes": {
+        "allocs_per_frame": 198.03666666666666,
+        "allocs_worst_frame": 201.0,
+        "build_us": 5.112386666666667,
+        "draw_calls": 7.0,
+        "gpu_us": 119.375,
+        "hash_us": 0.29497666666666666,
+        "input_us": 0.0,
+        "instances": 1536.0,
+        "layout_us": 2.4050366666666667,
+        "paint_us": 45.83987333333334,
+        "render_us": 13.413596666666667,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 1.0,
+        "retire_runtime_frees": 13.0
+      }
+    },
+    "desk.scroll": {
+      "p50_ns": 17666,
+      "p95_ns": 21833,
+      "p99_ns": 89958,
+      "max_ns": 109500,
+      "samples": 96,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 0,
+      "allocs_max": 0,
+      "allocs_total": 0,
+      "alloc_bytes": 0,
+      "instructions": 242464,
+      "notes": {
+        "allocs_per_frame": 0.0,
+        "allocs_worst_frame": 0.0,
+        "build_us": 4.24134375,
+        "draw_calls": 7.0,
+        "gpu_us": 123.24999999999999,
+        "hash_us": 0.01909375,
+        "input_us": 0.0,
+        "instances": 1738.0,
+        "layout_us": 0.513,
+        "paint_us": 4.068572916666667,
+        "render_us": 9.37846875,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 1.0,
+        "retire_runtime_frees": 24.0
+      }
+    },
+    "desk.tab_switch": {
+      "p50_ns": 59959,
+      "p95_ns": 81708,
+      "p99_ns": 142459,
+      "max_ns": 193500,
+      "samples": 300,
+      "over_8ms": 0,
+      "over_16ms": 0,
+      "allocs": 108,
+      "allocs_max": 126,
+      "allocs_total": 100602,
+      "alloc_bytes": 13465,
+      "instructions": 883357,
+      "notes": {
+        "allocs_per_frame": 111.78,
+        "allocs_worst_frame": 125.0,
+        "build_us": 41.21666333333333,
+        "draw_calls": 4.0,
+        "gpu_us": 121.74900000000001,
+        "hash_us": 0.33477999999999997,
+        "input_us": 0.0,
+        "instances": 1681.0,
+        "layout_us": 2.691516666666667,
+        "paint_us": 9.16777,
+        "render_us": 10.098450000000001,
+        "retire_caller_frees": 0.0,
+        "retire_peak_backlog": 4.0,
+        "retire_runtime_frees": 23.0
+      }
+    }
+  }
 }

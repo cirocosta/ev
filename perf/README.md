@@ -4,6 +4,27 @@
 `make view-perf` compares with. [ev-desk architecture](../docs/ev-desk/README.md#measuring-ev-gauge)
 explains the harness and the cases.
 
+## Current baseline
+
+The baseline covers `desk.scroll`, `desk.tab_switch` and `desk.resize` at
+`0bd912ca18ecdd047efdf7bcb74abcf672e82c9a`. Its note records the machine,
+toolchain, renderer, profile and rounds. These warmed UI-thread frame cases
+passed their budgets and allocation checks; they do not measure input-to-screen
+latency or cover every UI workflow. Other cases retain their existing budget
+and allocation policies without relative comparisons.
+
+On the same quiet macOS machine, build with `cargo build --release -p ev-desk
+--features perf`, then compare with:
+
+```sh
+target/release/ev-view perf desk.scroll desk.tab_switch desk.resize --rounds=3
+```
+
+Use the same profile and renderer for before/after runs. Inspect the report and
+exit status before accepting a baseline update: `--write-baseline` can write
+results from a failing run. Do not raise budgets to accept a regression.
+Benchmark setup now fails if its readiness predicate times out.
+
 ## Reference: the viewer that ev-desk replaces
 
 The old viewer was removed from the tree. These numbers are a historical

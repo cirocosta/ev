@@ -334,9 +334,13 @@ impl<P: Present> Bench for World<P> {
                     break;
                 }
             }
-            if done(self.desk()) || started.elapsed() > Duration::from_secs(60) {
+            if done(self.desk()) {
                 return;
             }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "benchmark world did not become ready within 60 seconds"
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -1211,6 +1215,7 @@ fn draft_world(bench: &mut dyn Bench) {
         feed.composer.field.set_text(&draft_lines());
     }
     bench.desk().open_draft();
+    bench.nudge();
     bench.settle(&mut |d| {
         d.keyboard_in_draft()
             && d.feed()

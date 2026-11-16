@@ -417,7 +417,7 @@ The cases that state the goal:
 | `desk.draft_type_10k`, `desk.draft_scroll_10k` | The draft editor open on a draft of 10,000 lines: one character typed mid-draft; a steady scroll (budgets are `edit.type`'s and `edit.scroll`'s) | Frame time of the whole window; allocations (scroll: zero) |
 
 Cases also report counters (draw calls, bytes uploaded, chunks built);
-the old viewer's numbers are in the baseline's note.
+[perf records](../../perf/README.md) describe the baseline and historical numbers.
 
 Tests do not assert on wall-clock limits or on the text of a backtrace
 (a build without debug info has none). A test builds its rig paused
