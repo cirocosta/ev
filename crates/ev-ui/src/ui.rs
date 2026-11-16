@@ -128,12 +128,39 @@ impl Ui<'_> {
         let marked = crate::text_cache::Marked {
             ranges: marks,
             style: mark,
+            styles: &[],
         };
         self.text_with(id, text, style, &marked, false, Truncate::End);
     }
 
+    /// Text whose byte `ranges` are drawn in the parallel `styles`
+    /// instead of `style` (the spans of inline Markdown: code, emphasis):
+    /// one shaping of the whole text, which wraps as [`Ui::label`] does.
+    /// It is shaped again only when the text, a range or a style changed,
+    /// so a caller that keeps its ranges and styles between frames costs
+    /// a steady frame nothing. `ranges` are sorted and do not overlap.
+    pub fn label_styled(
+        &mut self,
+        id: Id,
+        text: &str,
+        style: &TextStyle,
+        (ranges, styles): (&[std::ops::Range<usize>], &[TextStyle]),
+        wrap: bool,
+    ) {
+        let marked = crate::text_cache::Marked {
+            ranges,
+            style,
+            styles,
+        };
+        self.text_with(id, text, style, &marked, wrap, Truncate::None);
+    }
+
     fn text_node(&mut self, id: Id, text: &str, style: &TextStyle, wrap: bool, truncate: Truncate) {
-        let plain = crate::text_cache::Marked { ranges: &[], style };
+        let plain = crate::text_cache::Marked {
+            ranges: &[],
+            style,
+            styles: &[],
+        };
         self.text_with(id, text, style, &plain, wrap, truncate);
     }
 
@@ -164,8 +191,13 @@ impl Ui<'_> {
             c.texts
                 .label_truncating(self.shaper, full, hint, text, style, wrap, truncate)
         } else {
-            c.texts
-                .label_marked(self.shaper, (full, hint), (text, style), marked)
+            c.texts.label_marked(
+                self.shaper,
+                (full, hint),
+                (text, style, wrap),
+                truncate,
+                marked,
+            )
         };
         let t = &mut c.table;
         t.decl[at].label = u32::try_from(t.labels.len()).unwrap_or(NONE);

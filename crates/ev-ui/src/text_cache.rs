@@ -77,9 +77,12 @@ struct Entry {
     wrap: bool,
     truncate: Truncate,
     /// Byte ranges of the text drawn in `mark` instead of `style`: the
-    /// matches of a search. Only a truncating entry has them.
+    /// matches of a search, or the spans of inline Markdown.
     marks: Vec<std::ops::Range<usize>>,
     mark: TextStyle,
+    /// The style of each mark, when they differ (inline Markdown); empty
+    /// when every mark takes `mark`.
+    mark_styles: Vec<TextStyle>,
     /// The text's first line and the ellipsis, as shaped for a truncating
     /// entry (`shaped` holds its glyphs); empty otherwise.
     shown: String,
@@ -110,6 +113,9 @@ pub(crate) struct TextSizes {
 pub(crate) struct Marked<'a> {
     pub ranges: &'a [std::ops::Range<usize>],
     pub style: &'a TextStyle,
+    /// The style of each range, parallel to `ranges`; empty when every
+    /// range takes `style`.
+    pub styles: &'a [TextStyle],
 }
 
 /// The fields of a style that decide the glyphs and their positions.
@@ -268,27 +274,27 @@ impl TextCache {
         wrap: bool,
         truncate: Truncate,
     ) -> TextSizes {
-        let plain = Marked { ranges: &[], style };
+        let plain = Marked {
+            ranges: &[],
+            style,
+            styles: &[],
+        };
         self.label_cut(shaper, (id, hint), (text, style, wrap), truncate, &plain)
     }
 
-    /// Like [`TextCache::label_truncating`] with `Truncate::End`, with
-    /// the byte `ranges` of `text` in `mark`'s style: they are part of the
-    /// one shaping, so the ellipsis comes where the whole text is cut.
+    /// Like [`TextCache::label_truncating`], with the byte `ranges` of
+    /// `text` in the marks' styles: they are part of the one shaping, so
+    /// an ellipsis comes where the whole text is cut, and wrapped lines
+    /// break where the whole text does.
     pub fn label_marked(
         &mut self,
         shaper: &dyn Shaper,
         (id, hint): (Id, Option<u32>),
-        (text, style): (&str, &TextStyle),
+        (text, style, wrap): (&str, &TextStyle, bool),
+        truncate: Truncate,
         marked: &Marked<'_>,
     ) -> TextSizes {
-        self.label_cut(
-            shaper,
-            (id, hint),
-            (text, style, false),
-            Truncate::End,
-            marked,
-        )
+        self.label_cut(shaper, (id, hint), (text, style, wrap), truncate, marked)
     }
 
     fn label_cut(
@@ -319,7 +325,10 @@ impl TextCache {
         // a marked text keeps its shape under any style change: the runs
         // are shaped together, so a paint change shapes again
         let marks_moved = e.marks != marked.ranges
-            || (!marked.ranges.is_empty() && (e.mark != *marked.style || held_paint != paint_now));
+            || (!marked.ranges.is_empty()
+                && (e.mark != *marked.style
+                    || e.mark_styles != marked.styles
+                    || held_paint != paint_now));
         if e.text != text || held_shape != shape_now || e.truncate != truncate || marks_moved {
             e.text.clear();
             e.text.push_str(text);
@@ -328,6 +337,8 @@ impl TextCache {
             e.marks.clear();
             e.marks.extend_from_slice(marked.ranges);
             e.mark = *marked.style;
+            e.mark_styles.clear();
+            e.mark_styles.extend_from_slice(marked.styles);
             let rev = self.stamp();
             Self::reshape(
                 shaper,
@@ -449,6 +460,7 @@ impl TextCache {
             wrap: false,
             truncate: Truncate::None,
             marks: Vec::new(),
+            mark_styles: Vec::new(),
             mark: TextStyle {
                 font: ev_draw::text::FontId(u16::MAX),
                 size: f32::NAN,
@@ -491,11 +503,18 @@ impl TextCache {
         }
         e.cuts = None;
         e.shown = String::new();
-        let runs = [StyleRun {
-            len: u32::try_from(e.text.len()).unwrap_or(u32::MAX),
-            style: e.style,
-        }];
-        let glyphs = shape(shaper, &e.text, &runs);
+        let single;
+        let runs: &[StyleRun] = if e.marks.is_empty() {
+            single = [StyleRun {
+                len: u32::try_from(e.text.len()).unwrap_or(u32::MAX),
+                style: e.style,
+            }];
+            &single
+        } else {
+            Self::marked_runs(e, e.text.len(), e.text.len(), scratch);
+            scratch
+        };
+        let glyphs = shape(shaper, &e.text, runs);
         e.natural = glyphs.width();
         e.min_content = min_content(&e.text, &glyphs);
         e.shaped = Arc::new(glyphs);
@@ -505,13 +524,14 @@ impl TextCache {
         Self::break_lines(e, None, rev);
     }
 
-    /// The style runs of a truncating entry's first line and its
-    /// ellipsis: the marks in the mark style, the rest in the base one.
-    fn marked_runs(e: &Entry, line_len: usize, runs: &mut Vec<StyleRun>) {
+    /// The style runs of the first `line_len` bytes of an entry's text
+    /// and what follows them up to `total` bytes (a truncating entry's
+    /// ellipsis): the marks in their styles, the rest in the base one.
+    fn marked_runs(e: &Entry, line_len: usize, total: usize, runs: &mut Vec<StyleRun>) {
         let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         runs.clear();
         let mut at = 0;
-        for mark in &e.marks {
+        for (index, mark) in e.marks.iter().enumerate() {
             let (start, end) = (mark.start.max(at), mark.end.min(line_len));
             if start >= end || !e.text.is_char_boundary(start) || !e.text.is_char_boundary(end) {
                 continue;
@@ -524,15 +544,17 @@ impl TextCache {
             }
             runs.push(StyleRun {
                 len: len(end - start),
-                style: e.mark,
+                style: e.mark_styles.get(index).copied().unwrap_or(e.mark),
             });
             at = end;
         }
         // the rest of the line and the ellipsis
-        runs.push(StyleRun {
-            len: len(e.shown.len() - at),
-            style: e.style,
-        });
+        if total > at {
+            runs.push(StyleRun {
+                len: len(total - at),
+                style: e.style,
+            });
+        }
     }
 
     /// Shapes the first line and an ellipsis in one call, and derives the
@@ -558,7 +580,7 @@ impl TextCache {
             }];
             &single
         } else {
-            Self::marked_runs(e, line_len, scratch);
+            Self::marked_runs(e, line_len, e.shown.len(), scratch);
             scratch
         };
         let whole = shape(shaper, &e.shown, runs);
