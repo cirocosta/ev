@@ -113,6 +113,7 @@ mod md_preview_search_edits;
 mod md_preview_search_frontmatter;
 mod md_preview_settings;
 mod memory_panel;
+mod memory_prepare;
 mod memory_recall_ink;
 mod memory_reopen;
 mod memory_rows;

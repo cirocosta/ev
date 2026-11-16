@@ -87,6 +87,38 @@ impl Desk {
                 .is_some_and(|repos| repos.iter().any(|r| listed(&r.memory)))
     }
 
+    /// The memory panels of the window.
+    fn memory_panels(&self) -> impl Iterator<Item = &Panel> {
+        let repos = self
+            .project_page
+            .as_ref()
+            .and_then(|p| p.repos.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|r| &r.memory);
+        self.details
+            .values()
+            .map(|d| &d.memory)
+            .chain(self.machine_page.as_ref().map(|p| &p.memory))
+            .chain(repos)
+    }
+
+    /// Whether a memory panel has rows its watch published and it has not
+    /// taken, and whether those are listed: a test that measures the
+    /// frame taking them waits on this without drawing.
+    pub fn memory_unseen(&self) -> Option<bool> {
+        self.memory_panels()
+            .find(|p| p.stale())
+            .and_then(|p| p.watch().map(|w| w.slot().load().listed))
+    }
+
+    /// How many rows the memory panels prepared the spans of, in all: a
+    /// test counts what a snapshot cost.
+    #[cfg(feature = "probe")]
+    pub fn memory_rows_prepared(&self) -> u64 {
+        self.memory_panels().map(Panel::prepared).sum()
+    }
+
     /// Poses the memory panel of the session on screen for a
     /// screenshot, once it is listed. Whether it was.
     pub fn pose_memory(&mut self, scene: crate::chrome::memory::Scene) -> bool {

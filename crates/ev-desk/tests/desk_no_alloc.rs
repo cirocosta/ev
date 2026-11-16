@@ -8,6 +8,11 @@
 
 #[path = "desk/common/mod.rs"]
 mod common;
+// the long memory panel's world; its re-export of the field's hint is
+// for the window tests
+#[allow(unused_imports)]
+#[path = "desk/memory_rig/mod.rs"]
+mod memory_rig;
 
 use common::{Rig, calm};
 use ev_gauge::alloc::{Counting, thread_counts};
@@ -1056,6 +1061,7 @@ states! {
     attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
     the_details_memory_panel_with_facts_allocates_nothing => details_memory();
+    a_memory_panel_of_200_facts_allocates_nothing => long_memory().0;
     an_idle_machine_page_allocates_nothing => machine_page();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
@@ -1153,4 +1159,102 @@ fn progress_mails_for_an_uploading_chip_allocate_nothing_of_their_own() {
     });
     assert_eq!(own, 0, "the chip allocated:\n{}", where_it_was());
     assert_eq!(shows(&mut rig), "75%");
+}
+
+/// A fact of the long memory panel: a code span, so its row has spans.
+fn long_fact(n: usize, edit: &str) -> ev_protocol::Fact {
+    memory_rig::fact(
+        &format!("f{n}"),
+        ev_protocol::LEVEL_SESSION,
+        &format!("Fact {n}{edit} needs the `subprocess` harness."),
+    )
+}
+
+/// The Details view of a session with 200 facts of its own, listed: the
+/// panel shows 40 and "Show 160 more".
+fn long_memory() -> (Rig, memory_rig::Server) {
+    let store = memory_rig::Store {
+        facts: (0..200).map(|n| long_fact(n, "")).collect(),
+        ..memory_rig::Store::default()
+    };
+    let (rig, server) = memory_rig::details(store);
+    let rig = warmed(rig);
+    assert!(rig.rect_of("Show 160 more").is_some(), "the list is long");
+    (rig, server)
+}
+
+/// Waits, drawing nothing, until a memory panel has a listed snapshot it
+/// has not taken; then the allocations of the frame that takes it.
+fn take_memory(rig: &mut Rig) -> u64 {
+    let window = rig.window;
+    let started = std::time::Instant::now();
+    loop {
+        match rig.desk().memory_unseen() {
+            Some(true) => break,
+            // rows of the log before the listing: taken, not measured
+            Some(false) => {
+                rig.pump();
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "nothing new was published"
+        );
+    }
+    rig.script.send(window, Event::Visibility(true));
+    let mut drew = false;
+    let allocs = allocations(|| drew = rig.script.frame(window));
+    assert!(drew, "the frame was not drawn");
+    assert_eq!(rig.desk().memory_unseen(), None, "it took the rows");
+    allocs
+}
+
+/// What a memory panel of 200 facts costs the UI thread when its rows
+/// change: the frame that takes the listing, and the frame that takes a
+/// snapshot in which another client edited one fact (the store is
+/// listed again, so every row is new to the panel). The edit costs that
+/// row, not the list.
+#[test]
+fn a_one_fact_edit_in_a_long_memory_panel_costs_that_fact() {
+    let store = memory_rig::Store {
+        facts: (0..200).map(|n| long_fact(n, "")).collect(),
+        ..memory_rig::Store::default()
+    };
+    let (rig, server) = memory_rig::rig_with(
+        store,
+        &common::journal_titled("A named session", &[("hi", "hello")]),
+    );
+    let mut rig = warmed(rig);
+    rig.desk().show_details();
+    // one frame shows the view and starts its panel's watch
+    let window = rig.window;
+    rig.script.send(window, Event::Visibility(true));
+    rig.script.frame(window);
+    let listing = take_memory(&mut rig);
+    for _ in 0..30 {
+        rig.nudge();
+    }
+    {
+        let mut store = server.store.lock().expect("store");
+        store.facts[3] = long_fact(3, " (edited)");
+        let version = ev_protocol::Version {
+            fact: store.facts[3].clone(),
+            change: "update".into(),
+            seq: 10,
+            ..ev_protocol::Version::default()
+        };
+        store.stream.push_back(version);
+    }
+    let edit = take_memory(&mut rig);
+    eprintln!("memory panel of 200 facts: listing {listing}, one-fact edit {edit}");
+    assert!(
+        rig.rect_of("Fact 3 (edited) needs the subprocess harness.")
+            .is_some(),
+        "the edit shows"
+    );
+    assert!(
+        edit * 4 < listing,
+        "an edit of one fact allocated {edit}, the listing {listing}"
+    );
 }
