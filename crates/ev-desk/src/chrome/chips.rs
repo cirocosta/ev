@@ -21,7 +21,7 @@ use crate::chrome::attach::{Attachments, State};
 use crate::chrome::controls::{IconButton, icon_button};
 use crate::chrome::metrics;
 use crate::icons::{Icon, Mark};
-use crate::theme::{height, icon, radius, role, space};
+use crate::theme::{height, icon, role, space};
 
 /// A chip's height.
 const HEIGHT: f32 = height::CONTROL;
@@ -29,6 +29,9 @@ const HEIGHT: f32 = height::CONTROL;
 pub const THUMB: f32 = height::INLINE;
 /// The thumbnail's inset in the pill, on each side.
 const INSET: f32 = (HEIGHT - THUMB) / 2.0;
+/// The thumbnail's corner: concentric with the pill's, its radius less
+/// the inset.
+pub const THUMB_RADIUS: f32 = HEIGHT / 2.0 - INSET;
 /// The most the name takes.
 const NAME: f32 = 180.0;
 
@@ -106,7 +109,7 @@ pub fn show(
             ui.container(Id::new("chip").with(chip.id), &pill, |ui| {
                 let thumb = Style::row()
                     .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
-                    .radius(radius::SMALL)
+                    .radius(THUMB_RADIUS)
                     .align(Align::Center, Align::Center);
                 let node = ui.scoped(Id::new("thumb"));
                 ui.container(Id::new("thumb"), &thumb, |_| {});

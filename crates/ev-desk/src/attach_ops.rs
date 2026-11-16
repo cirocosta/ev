@@ -454,7 +454,7 @@ impl Desk {
                 continue;
             };
             let draw = ImageDraw::new(rect, icon_key(thumb.chip))
-                .radius(5.0)
+                .radius(crate::chrome::chips::THUMB_RADIUS)
                 .opacity(if thumb.dim { 0.45 } else { 1.0 });
             cx.frame().image(draw, slot);
         }
