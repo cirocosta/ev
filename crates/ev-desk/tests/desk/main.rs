@@ -57,6 +57,7 @@ mod feed_above;
 mod feed_answers;
 mod feed_catch_up;
 mod feed_follow;
+mod feed_groups;
 mod feed_place_replay;
 mod feed_scale;
 mod feed_shell;

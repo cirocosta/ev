@@ -1,0 +1,319 @@
+//! Activity groups and thinking rows as the window paints them: when a
+//! run of calls folds under a header, what ends it, the header's label,
+//! preview, failures, changes and time, and a thought's head, closed by
+//! default (`docs/ev-view/feed.md`, "Activity groups" and "Thinking
+//! rows").
+
+use crate::common;
+
+use common::Rig;
+use common::events::Journal;
+use common::screen::{self, click_on, painted, rows_where};
+use ev_desk::feed::hit::Hit;
+use ev_live::RowBody;
+use serde_json::{Value, json};
+
+/// A turn's opening: its input, its start and the prompt.
+fn open_turn(j: &mut Journal) {
+    j.push(
+        0,
+        "input",
+        json!({"id": "i1", "text": "go", "mode": "queue"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": "go", "input": "i1"}),
+    );
+}
+
+fn end_turn(j: &mut Journal) {
+    j.push(50, "message", json!({"role": "assistant", "text": "done"}));
+    j.push(51, "turn.end", json!({"id": "t1", "status": "done"}));
+}
+
+fn shell(j: &mut Journal, secs: u32, id: &str, command: &str, exit: i64, run: Option<(&str, u64)>) {
+    let mut result = json!({"text": "ok", "facts": {"shell": {"id": "", "exit_code": exit}}});
+    if let Some((start, ms)) = run {
+        result["run"] = json!({"start": start, "duration_ms": ms});
+    }
+    j.call(secs, id, "shell", json!({"command": command}), result);
+}
+
+fn think(j: &mut Journal, segment: &str, text: &str, end: Option<Value>) {
+    j.push(
+        1,
+        "thinking",
+        json!({"op": "delta", "turn": "t1", "segment": segment, "delta": text}),
+    );
+    if let Some(mut end) = end {
+        end["op"] = json!("end");
+        end["turn"] = json!("t1");
+        end["segment"] = json!(segment);
+        for flag in ["truncated", "interrupted"] {
+            if end.get(flag).is_none() {
+                end[flag] = json!(false);
+            }
+        }
+        j.push(2, "thinking", end);
+    }
+}
+
+/// The painted group headers, in order.
+fn heads(rig: &mut Rig) -> Vec<screen::Shown> {
+    rows_where(rig, |b| matches!(b, RowBody::Group(_)))
+        .into_iter()
+        .map(|(_, id)| painted(rig, id))
+        .collect()
+}
+
+#[test]
+fn two_calls_fold_under_a_header_and_an_answer_or_the_plan_ends_the_run() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    // one call alone: no header
+    shell(&mut j, 1, "a", "ls", 0, None);
+    j.push(
+        2,
+        "message",
+        json!({"role": "assistant", "text": "between"}),
+    );
+    shell(&mut j, 3, "b", "pwd", 0, None);
+    shell(&mut j, 4, "c", "date", 0, None);
+    // the plan ends the run
+    j.call(
+        5,
+        "p",
+        "plan",
+        json!({"title": "T", "steps": [{"text": "s", "status": "in_progress"}]}),
+        json!({"text": "ok", "facts": {"plan": {"title": "T", "steps": [{"text": "s", "status": "in_progress"}]}}}),
+    );
+    shell(&mut j, 6, "d", "whoami", 0, None);
+    shell(&mut j, 7, "e", "uname", 0, None);
+    // session_send ends one too
+    j.call(
+        8,
+        "s",
+        "session_send",
+        json!({"session": "abc", "text": "hi"}),
+        json!({"text": "sent"}),
+    );
+    shell(&mut j, 9, "f", "id", 0, None);
+    end_turn(&mut j);
+    let mut rig = Rig::with_journal(&j.text());
+    let heads = heads(&mut rig);
+    let labels: Vec<String> = heads.iter().map(|h| h.texts[0].text.clone()).collect();
+    assert_eq!(labels, ["2 commands", "2 commands"], "{heads:#?}");
+    // the lone calls before and after are lines of their own, at the
+    // level a group's header is
+    let calls = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)));
+    let lone = painted(&mut rig, calls[0].1);
+    let grouped = painted(&mut rig, calls[1].1);
+    assert!(lone.has("ls") && grouped.has("pwd"));
+    assert!(
+        grouped.texts[0].x > lone.texts[0].x
+            || grouped.text("pwd").unwrap().x > lone.text("ls").unwrap().x,
+        "a grouped call is a level in"
+    );
+}
+
+#[test]
+fn merged_shell_reports_and_a_diff_do_not_make_a_group() {
+    // one process and the two polls merged into it
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+    let all = std::fs::read_to_string(format!("{dir}/continuous-shell.jsonl")).expect("fixture");
+    let first: String = all.lines().take(12).collect::<Vec<_>>().join("\n");
+    let mut rig = Rig::with_journal(&first);
+    assert!(
+        heads(&mut rig).is_empty(),
+        "three calls, one surface, no group"
+    );
+    // one edit and its diff
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    j.call(
+        1,
+        "e",
+        "edit_file",
+        json!({"path": "/w/a.rs"}),
+        json!({"text": "ok", "facts": {"diff": {"path": "/w/a.rs", "hunks": [
+            {"old_start": 1, "old_lines": 1, "new_start": 1, "new_lines": 1, "lines": ["-a", "+b"]}]}}}),
+    );
+    end_turn(&mut j);
+    let mut rig = Rig::with_journal(&j.text());
+    assert!(heads(&mut rig).is_empty(), "a diff is not an item");
+}
+
+#[test]
+fn a_headers_label_names_what_ran_and_a_mixed_run_counts_its_thoughts() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    for (id, action) in [("m1", "add"), ("m2", "search")] {
+        j.call(
+            1,
+            id,
+            "memory",
+            json!({"action": action, "text": "t"}),
+            json!({"text": "ok"}),
+        );
+    }
+    j.push(2, "message", json!({"role": "assistant", "text": "one"}));
+    think(&mut j, "s0", "first", Some(json!({"duration_ms": 2500})));
+    shell(&mut j, 3, "a", "ls", 0, None);
+    j.call(
+        4,
+        "r",
+        "read_file",
+        json!({"path": "/w/a"}),
+        json!({"text": "x"}),
+    );
+    j.push(5, "message", json!({"role": "assistant", "text": "two"}));
+    think(&mut j, "s1", "only", Some(json!({"duration_ms": 1000})));
+    think(&mut j, "s2", "thoughts", Some(json!({"duration_ms": 1000})));
+    end_turn(&mut j);
+    let mut rig = Rig::with_journal(&j.text());
+    let heads = heads(&mut rig);
+    let lines: Vec<String> = heads.iter().map(screen::Shown::line).collect();
+    assert_eq!(lines.len(), 3, "{lines:#?}");
+    assert!(
+        lines[0].starts_with("2 memory actions | 1 added \u{b7} 1 searched"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[1].starts_with("2 tool calls | 1 thought | 1 command \u{b7} 1 file read"),
+        "{lines:#?}"
+    );
+    assert!(lines[2].starts_with("2 thoughts"), "{lines:#?}");
+}
+
+#[test]
+fn a_header_counts_failures_changes_and_the_time_from_first_start_to_last_end() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    j.call(
+        1,
+        "e",
+        "edit_file",
+        json!({"path": "/elsewhere/a"}),
+        json!({"text": "ok", "facts": {"edit": {"path": "/elsewhere/a", "added": 5, "removed": 2}},
+            "run": {"start": "2026-11-01T12:00:10Z", "duration_ms": 1500}}),
+    );
+    shell(
+        &mut j,
+        2,
+        "c",
+        "false",
+        1,
+        Some(("2026-11-01T12:00:20Z", 500)),
+    );
+    end_turn(&mut j);
+    let mut rig = Rig::with_journal(&j.text());
+    let head = &heads(&mut rig)[0];
+    assert_eq!(head.texts[0].text, "2 tool calls", "{}", head.line());
+    for part in [
+        "1 edit \u{b7} 1 command",
+        "1 call failed",
+        "+5",
+        "-2",
+        "10s",
+    ] {
+        assert!(head.has(part), "{part:?}: {}", head.line());
+    }
+    let failed = head.text("1 call failed").expect("failures");
+    assert_eq!(failed.ink, Some(ev_desk::theme::slots::FAILED));
+}
+
+#[test]
+fn a_running_header_previews_its_last_call_and_a_done_one_its_tally() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    shell(&mut j, 1, "a", "cargo build", 0, None);
+    // the second has no result yet
+    j.call(
+        2,
+        "b",
+        "shell",
+        json!({"command": "cargo test --all"}),
+        Value::Null,
+    );
+    let running = j.text();
+    let (mut rig, bus) = Rig::with_bus(&running);
+    let head = &heads(&mut rig)[0];
+    assert!(
+        head.has("cargo test --all"),
+        "the live call: {}",
+        head.line()
+    );
+    assert!(!head.has("2 commands |  2 commands"));
+    // its result arrives: the tally
+    bus.append(
+        &json!({"seq": 8, "time": "2026-10-18T10:00:03Z", "type": "message",
+            "message": {"role": "tool", "tool_call_id": "b", "text": "ok",
+                "facts": {"shell": {"id": "", "exit_code": 0}}}})
+        .to_string(),
+    );
+    rig.settle("the result", |desk| {
+        desk.feed().is_some_and(|f| f.snapshot().events >= 8)
+    });
+    let head = &heads(&mut rig)[0];
+    assert!(!head.has("cargo test --all"), "{}", head.line());
+}
+
+#[test]
+fn a_thought_is_closed_by_default_and_says_how_it_went() {
+    let mut j = Journal::new(json!({}));
+    open_turn(&mut j);
+    think(
+        &mut j,
+        "s0",
+        "three seconds of thought",
+        Some(json!({"duration_ms": 3200})),
+    );
+    shell(&mut j, 3, "a", "ls", 0, None);
+    think(
+        &mut j,
+        "s1",
+        "a quick one",
+        Some(json!({"duration_ms": 450})),
+    );
+    shell(&mut j, 4, "b", "pwd", 0, None);
+    think(&mut j, "s2", "no time", Some(json!({})));
+    shell(&mut j, 5, "c", "id", 0, None);
+    think(&mut j, "s3", "cut", Some(json!({"interrupted": true})));
+    shell(&mut j, 6, "d", "date", 0, None);
+    think(
+        &mut j,
+        "s4",
+        "long",
+        Some(json!({"duration_ms": 5000, "truncated": true})),
+    );
+    shell(&mut j, 7, "e", "uname", 0, None);
+    think(&mut j, "s5", "still going", None);
+    let mut rig = Rig::with_journal(&j.text());
+    let thoughts = rows_where(&mut rig, |b| matches!(b, RowBody::Thinking(_)));
+    let lines: Vec<String> = thoughts
+        .iter()
+        .map(|&(_, id)| painted(&mut rig, id).line())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Thought for 3s",
+            "Thought for 450ms",
+            "Thought",
+            "Thought (interrupted)",
+            "Thought for 5s | (capture limit reached)",
+            "\u{25CF} | Thinking...",
+        ]
+    );
+    // closed: its text is not on screen until a click opens it
+    let text_shown = |rig: &mut Rig| {
+        screen::shown(rig)
+            .iter()
+            .any(|s| s.has("three seconds of thought"))
+    };
+    assert!(!text_shown(&mut rig), "closed by default");
+    click_on(&mut rig, thoughts[0].1, Hit::Fold);
+    assert!(text_shown(&mut rig), "a click opens it");
+}
