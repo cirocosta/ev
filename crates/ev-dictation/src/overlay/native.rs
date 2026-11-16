@@ -11,14 +11,16 @@ use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::ProtocolObject,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSBackingStoreType, NSColor, NSEvent,
-    NSPanel, NSScreen, NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSAccessibility, NSAccessibilityGroupRole, NSApplication, NSBackingStoreType,
+    NSBitmapImageFileType, NSColor, NSEvent, NSGraphicsContext, NSPanel, NSScreen,
+    NSStatusWindowLevel, NSView, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGMutablePath};
 use objc2_foundation::{
-    NSArray, NSNumber, NSObjectNSKeyValueCoding, NSObjectProtocol, NSString, ns_string,
+    NSArray, NSDictionary, NSNumber, NSObjectNSKeyValueCoding, NSObjectProtocol, NSString,
+    ns_string,
 };
 use objc2_quartz_core::{
     CABasicAnimation, CAKeyframeAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction,
@@ -339,12 +341,19 @@ fn breathe(layer: &CALayer) {
 pub fn preview() {
     let steady = std::env::var_os("EV_DICTATION_PREVIEW_STEADY").is_some();
     std::thread::spawn(move || {
+        let captures =
+            std::env::var_os("EV_DICTATION_PREVIEW_CAPTURE").map(std::path::PathBuf::from);
+        if let Some(dir) = &captures {
+            std::fs::create_dir_all(dir).expect("preview capture directory");
+        }
         preview_state(Status::Starting);
         std::thread::sleep(Duration::from_secs(1));
+        preview_capture(captures.as_deref(), "01-starting");
         preview_state(Status::Listening);
+        preview_capture(captures.as_deref(), "02-listening");
         let began = std::time::Instant::now();
         let mut onset_logged = false;
-        for _ in 0..1500 {
+        for sample in 0..1500 {
             let time = began.elapsed().as_secs_f64();
             if steady && time >= 1.0 && !onset_logged {
                 let unix = std::time::SystemTime::now()
@@ -371,12 +380,17 @@ pub fn preview() {
                 }
             }
             super::waveform(1, peaks);
+            if sample == 75 {
+                preview_capture(captures.as_deref(), "03-waveform");
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_secs(2));
         preview_state(Status::Transcribing);
+        preview_capture(captures.as_deref(), "04-transcribing");
         std::thread::sleep(Duration::from_secs(3));
         preview_state(Status::Error("preview".into()));
+        preview_capture(captures.as_deref(), "05-error");
         std::thread::sleep(Duration::from_secs(4));
         preview_state(Status::Idle);
         dispatch2::DispatchQueue::main().exec_async(|| {
@@ -384,6 +398,55 @@ pub fn preview() {
             NSApplication::sharedApplication(mtm).terminate(None);
         });
     });
+}
+
+/// read back only our own view; this never captures the screen or another app.
+fn preview_capture(dir: Option<&std::path::Path>, name: &str) {
+    let Some(path) = dir.map(|dir| dir.join(format!("{name}.png"))) else {
+        return;
+    };
+    let (sent, received) = std::sync::mpsc::sync_channel(1);
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        OVERLAY.with(|slot| {
+            let overlay = slot.borrow();
+            let overlay = overlay.as_ref().expect("installed overlay");
+            let rect = overlay.view.bounds();
+            let image = overlay
+                .view
+                .bitmapImageRepForCachingDisplayInRect(rect)
+                .expect("preview bitmap");
+            let graphics = NSGraphicsContext::graphicsContextWithBitmapImageRep(&image)
+                .expect("preview graphics context");
+            let context = graphics.CGContext();
+            // the bitmap context already maps the view's points to backing pixels.
+            // SAFETY: presentation layers are read only on the main thread.
+            let layer =
+                unsafe { overlay.root.presentationLayer() }.unwrap_or_else(|| overlay.root.clone());
+            layer.renderInContext(&context);
+            println!(
+                "preview readback {}: reduced_motion={}",
+                path.display(),
+                NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            );
+            // SAFETY: an empty properties dictionary supplies no invalid values.
+            let png = unsafe {
+                image.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+            .expect("preview PNG");
+            assert!(png.writeToFile_atomically(
+                &NSString::from_str(path.to_str().expect("preview path is UTF-8")),
+                true,
+            ));
+            println!("preview capture {}", path.display());
+        });
+        sent.send(()).expect("preview alive");
+    });
+    received
+        .recv_timeout(Duration::from_secs(3))
+        .expect("native preview readback");
 }
 
 // Keep fixture assertions on the main thread and compare focus around the

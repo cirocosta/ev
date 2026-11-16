@@ -1238,8 +1238,10 @@ name = "ev-desk"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dispatch2",
  "ev-client",
  "ev-desk",
+ "ev-dictation",
  "ev-draw",
  "ev-edit",
  "ev-fonts",
@@ -1250,6 +1252,8 @@ dependencies = [
  "ev-raster",
  "ev-server",
  "ev-ui",
+ "objc2",
+ "objc2-app-kit",
  "parking_lot",
  "png 0.18.1",
  "rustc-hash",

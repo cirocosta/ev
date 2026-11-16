@@ -119,9 +119,9 @@ capture and rows that meet the rule above.
 | [Workspace](parity-workspace.md) | 88 | 43 | 7 | 21 | 17 | 61 | 18 | 13 | 0 |
 | [Commands](parity-commands.md) | 79 | 62 | 0 | 4 | 13 | 66 | 47 | 25 | 0 |
 | [Documents](parity-documents.md) | 70 | 49 | 1 | 6 | 14 | 56 | 24 | 8 | 0 |
-| Panels (four pages, below) | 261 | 88 | 8 | 25 | 140 | 109 | 91 | 44 | 0 |
+| Panels (four pages, below) | 261 | 88 | 8 | 26 | 139 | 110 | 91 | 45 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 435 | 21 | 68 | 227 | 496 | 258 | 164 | 1 |
+| Total | 751 | 435 | 21 | 69 | 226 | 497 | 258 | 165 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
@@ -131,7 +131,7 @@ line limit:
 | [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 51 | 0 | 17 | 32 | 64 |
 | [Terminal](parity-terminal.md) | 42 | 19 | 0 | 6 | 17 | 22 |
 | [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 66 | 18 | 7 | 2 | 39 | 22 |
-| [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |
+| [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 1 | 51 | 2 |
 
 Read the counts as follows. The `Implemented` rows are services without
 a window (records, the shortcuts catalog, the command line, the instance,
