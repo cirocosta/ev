@@ -98,6 +98,18 @@ impl Filters {
     }
 }
 
+/// Whether two filters select the same sessions as the reader chose
+/// them: the search, the machine, the project and the rule on closed
+/// sessions. The project names they carry are the catalog's labels, not
+/// a choice, so a rename or a new name for the same selection is the same
+/// selection.
+pub fn same_selection(a: &ev_live::Filter, b: &ev_live::Filter) -> bool {
+    a.query == b.query
+        && a.machine == b.machine
+        && a.project == b.project
+        && a.hide_closed == b.hide_closed
+}
+
 /// What the reader did in the header in a frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Out {

@@ -1347,11 +1347,21 @@ impl Desk {
         let mut asked = std::mem::take(&mut self.filter_dirty);
         let filter = self.filters.filter();
         if self.hub_rows.sent.as_ref() != Some(&filter) {
+            // only another selection is the reader's ask: new project
+            // names for the same one change labels, and the held order
+            // stays
+            let chosen = self
+                .hub_rows
+                .sent
+                .as_ref()
+                .is_none_or(|sent| !crate::chrome::side::same_selection(sent, &filter));
             self.wiring.hub().set_directory_filter(filter.clone());
             self.hub_rows.sent = Some(filter);
-            self.hub_rows.waits = true;
-            // the snapshot with the new rows is another generation
-            self.dir_taken = u64::MAX;
+            if chosen {
+                self.hub_rows.waits = true;
+                // the snapshot with the new rows is another generation
+                self.dir_taken = u64::MAX;
+            }
         }
         // the rows for the filter the reader asked for arrive later, on
         // the hub's runtime: they are taken even while the order holds
@@ -1360,7 +1370,11 @@ impl Desk {
         if generation != self.dir_taken && (asked || !self.holds_order()) {
             let next = self.wiring.directory().load();
             self.dir_taken = generation;
-            self.hub_rows.waits = self.hub_rows.sent.as_ref() != Some(&*next.filter);
+            self.hub_rows.waits = !self
+                .hub_rows
+                .sent
+                .as_ref()
+                .is_some_and(|sent| crate::chrome::side::same_selection(sent, &next.filter));
             self.hub_rows.expand = self.hub_rows.expand.filter(|&at| generation <= at);
             self.texts.update(&next);
             self.side_machines = machine_choices(&next);
