@@ -2,9 +2,9 @@
 //! input method calls to a real window. They are not part of the API a
 //! toolkit should use.
 
-use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2::{DefinedClass, msg_send};
 use objc2_app_kit::{NSTextInputClient, NSWindow};
 use objc2_foundation::{NSNotFound, NSRange, NSString};
 
@@ -12,6 +12,16 @@ use super::view::EvView;
 
 fn view_of(window: &NSWindow) -> Option<Retained<EvView>> {
     window.contentView()?.downcast::<EvView>().ok()
+}
+
+/// Removes the display link on a fixture window to exercise resize fallback.
+#[doc(hidden)]
+pub fn remove_frame_clock(window: &NSWindow) -> bool {
+    let Some(view) = view_of(window) else {
+        return false;
+    };
+    view.ivars().clock.teardown();
+    true
 }
 
 /// The window's content view as an input method client.

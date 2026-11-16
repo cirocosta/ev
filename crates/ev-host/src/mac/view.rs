@@ -99,6 +99,26 @@ define_class!(
             });
         }
 
+        #[unsafe(method(viewDidHide))]
+        fn did_hide(&self) {
+            guard(|| {
+                // SAFETY: forwards to NSView's own implementation.
+                let _: () = unsafe { msg_send![super(self), viewDidHide] };
+                self.ivars().release_deferred_resize();
+            });
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn did_move_to_window(&self) {
+            guard(|| {
+                // SAFETY: forwards to NSView's own implementation.
+                let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+                if !self.display_link_can_tick() {
+                    self.ivars().release_deferred_resize();
+                }
+            });
+        }
+
         // presentsWithTransaction keeps the layer and the window edge in
         // step while AppKit tracks the resize in its own run loop mode.
         #[unsafe(method(viewWillStartLiveResize))]
@@ -426,8 +446,10 @@ impl EvView {
         // before the view joins a window its scale is a guess; the sync
         // that follows the attach reports the real one.
         let Some(window) = self.window() else {
+            shared.release_deferred_resize();
             return;
         };
+        let displayed = self.display_link_can_tick();
         let bounds = self.bounds();
         let scale = window.backingScaleFactor();
         // implicit animations would make the layer trail the window edge.
@@ -445,7 +467,7 @@ impl EvView {
         if shared.reported.replace(reported) != reported {
             // Arm the clock before reporting the size: the handler may ask
             // for a frame while processing the event.
-            let deferred = !shared.programmatic.get() && shared.defer_resize_frame();
+            let deferred = !shared.programmatic.get() && shared.defer_resize_frame(displayed);
             shared.post(Event::Resized {
                 size,
                 scale: reported.1,
@@ -456,6 +478,17 @@ impl EvView {
                 shared.post_resize_frame();
             }
         }
+        // display availability can change without changing the size or scale.
+        if !displayed {
+            shared.release_deferred_resize();
+        }
+    }
+
+    fn display_link_can_tick(&self) -> bool {
+        !self.isHiddenOrHasHiddenAncestor()
+            && self
+                .window()
+                .is_some_and(|window| window.isVisible() && window.screen().is_some())
     }
 
     /// The system lays the title bar's buttons out again when the window

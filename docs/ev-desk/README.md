@@ -294,14 +294,13 @@ It is a pure function that the application supplies. The rules:
 one handler and gives other threads a `Waker` that posts one coalesced
 wake to the main run loop. Wakes and the frame clock run in the common
 run loop modes, so menus, sheets, and a live resize do not stop frames.
-Its scripted host runs the same handler with a virtual clock, including on
-Linux. The frame clock is a `CADisplayLink` from the view (macOS 14+). The
-renderer acquires the drawable just before encoding. When the clock is idle,
-the first request draws at once. During a live edge drag each resize frame is
-presented inside the resize transaction. Other external size changes wait
-for the display clock, so a window manager can send a burst without blocking
-on the layer's two drawables. If the clock could not be installed, the host
-falls back to transactional frames. A program's own `set_size` gets ordinary frames.
+Its scripted host also runs on Linux with a virtual clock. The native clock is
+a `CADisplayLink` attached to the view (macOS 14+); drawables are acquired just
+before encoding. An idle clock draws the first request immediately. Live edge
+drags use resize transactions. Other external resizes wait for the clock,
+coalescing bursts so the window manager does not block on the layer's two
+drawables. Hidden or off-display views and absent clocks use transactional
+fallback, including pending resizes. A program's own `set_size` gets ordinary frames.
 
 `gallery --latency --lead-ms=N --drawables=N` measures input to screen
 with wheel events, 120 a second (one at a random point of each 8.3 ms
