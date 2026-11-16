@@ -470,7 +470,7 @@ impl Tree {
         if wants {
             self.activate(self.cursor, out);
         }
-        wants || self.cursor != before
+        wants || keys.home || keys.end || self.cursor != before
     }
 }
 

@@ -7,7 +7,7 @@ use crate::common;
 use common::views::tree_node;
 use common::{Bus, Rig, journal_titled};
 use ev_desk::views::Body;
-use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
+use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, Scroll, ScrollUnit, code};
 use std::time::{Duration, Instant};
 
 fn rig() -> (Rig, Bus) {
@@ -31,7 +31,7 @@ fn listed(names: &[&str]) -> (Rig, Bus) {
 
 #[test]
 fn a_refresh_cannot_retarget_a_pressed_file() {
-    for names in [&["a.txt", "b.txt"][..], &["a.txt"], &["b.txt/"]] {
+    for names in [&["b.txt"][..], &["a.txt", "b.txt"], &["a.txt"], &["b.txt/"]] {
         let (mut rig, bus) = listed(&["b.txt"]);
         let serial = rig.desk().views().iter().next().unwrap().serial;
         rig.desk().activate_tab(0);
@@ -75,6 +75,16 @@ fn a_refresh_cannot_retarget_a_pressed_file() {
             tree_node(&rig, "Loading...").is_none(),
             "no replacement folder opens"
         );
+        if names == ["b.txt"] {
+            assert_eq!(
+                rig.desk().file_tabs().len(),
+                1,
+                "the valid click opens a tab"
+            );
+            rig.settle("clicked file requested", |_| !bus.file_calls().is_empty());
+            assert_eq!(bus.file_calls().len(), 1);
+            assert_eq!(bus.file_calls()[0].0, "b.txt");
+        }
     }
 }
 
@@ -89,19 +99,31 @@ fn home_and_end_reveal_the_selected_file() {
             (Key::Home, code::HOME, &names[0]),
             (Key::End, code::END, names.last().unwrap()),
         ] {
-            rig.key(key, Modifiers::NONE, code);
-            let geometry = rig.script.handler().geometry();
-            let row = geometry
-                .iter()
-                .find(|n| n.label() == name && n.rect().y >= 40.0)
-                .expect("selected file row");
-            let column = geometry.node(row.parent().unwrap()).unwrap();
-            let viewport = geometry.node(column.parent().unwrap()).unwrap().rect();
-            let row = row.rect();
-            assert!(
-                row.y >= viewport.y && row.y + row.h <= viewport.y + viewport.h,
-                "{name}: {row:?} outside {viewport:?}"
-            );
+            for repeat in [false, true] {
+                rig.key(key, Modifiers::NONE, code);
+                let geometry = rig.script.handler().geometry();
+                let row = geometry
+                    .iter()
+                    .find(|n| n.label() == name && n.role() == ev_ui::Role::Button)
+                    .expect("selected file row");
+                let column = geometry.node(row.parent().unwrap()).unwrap();
+                let viewport = geometry.node(column.parent().unwrap()).unwrap().rect();
+                let row = row.rect();
+                assert!(
+                    row.y >= viewport.y && row.y + row.h <= viewport.y + viewport.h,
+                    "{name}, repeated={repeat}: {row:?} outside {viewport:?}"
+                );
+                if !repeat {
+                    let dy = if key == Key::End { 10_000.0 } else { -10_000.0 };
+                    rig.send(Event::Scroll(
+                        Scroll::new((0.0, dy), ScrollUnit::Pixels).with_position((
+                            viewport.x + viewport.w / 2.0,
+                            viewport.y + viewport.h / 2.0,
+                        )),
+                    ));
+                    rig.pump();
+                }
+            }
         }
         rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
         rig.settle("selected file requested", |_| !bus.file_calls().is_empty());
