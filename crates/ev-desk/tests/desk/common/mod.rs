@@ -7,6 +7,7 @@
 pub mod approval_waits;
 pub mod barrier;
 pub mod changes;
+pub mod connection_display;
 pub mod credentials;
 pub mod details_view;
 pub mod events;

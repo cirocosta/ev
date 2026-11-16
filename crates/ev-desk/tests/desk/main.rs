@@ -48,6 +48,7 @@ mod composer_mode_footer;
 mod composer_modes;
 mod composer_narrow;
 mod composer_scale;
+mod connection_display;
 mod credentials_ready;
 mod desk;
 mod details;
