@@ -5,7 +5,8 @@
 //! Narrow: the list alone; a picked file shows its diff in the list's
 //! place under a back row ("‹ N files"). Both sit on the page background.
 //! The list's text starts at the chrome inset; the diff's 24 in from the
-//! hairline and 24 before the right edge.
+//! hairline and 24 before the right edge; the back row's words start on
+//! the diff's edge too.
 //!
 //! Keys, where the view has the keyboard: `j` and `k` or the arrows move
 //! the pick, Enter switches Net and Steps, Esc goes back to the list from
@@ -19,7 +20,7 @@ use ev_live::RowId;
 use ev_ui::{Align, Edges, Id, Sizing, Style, Truncate, Ui};
 
 use super::controls::{Button, Kind, button};
-use crate::changes::{ChangesView, DIFF_EDGE, Fetch, LIST_EDGE, LIST_WIDTH, Mode, WIDE};
+use crate::changes::{ChangesView, DIFF_EDGE, Fetch, LIST_WIDTH, Mode, WIDE};
 use crate::feed::hit::Hit;
 use crate::icons::Mark;
 use crate::theme::{Styles, Type, height, radius, role, space};
@@ -237,7 +238,9 @@ fn diff_column(
             let row = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
                 .padding(Edges {
-                    left: LIST_EDGE - space::S12,
+                    // the Ghost button bleeds its padding: its words start
+                    // on the path's edge below
+                    left: DIFF_EDGE - space::S12,
                     ..edge
                 })
                 .align(Align::Start, Align::Center);
