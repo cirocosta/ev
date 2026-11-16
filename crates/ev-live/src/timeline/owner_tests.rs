@@ -28,14 +28,18 @@ impl Source for Served {
     }
 }
 
-fn world() -> (Hub, UnboundedReceiver<Stream>) {
+pub(super) fn world() -> (Hub, UnboundedReceiver<Stream>) {
+    world_with_workers(1)
+}
+
+pub(super) fn world_with_workers(workers: usize) -> (Hub, UnboundedReceiver<Stream>) {
     let (sent, received) = mpsc::unbounded_channel();
     (
         Hub::new(
             Arc::new(Served(sent)),
             Wakes::new(|| {}),
             Config {
-                workers: 1,
+                workers,
                 publish_interval: Duration::ZERO,
                 ..Config::default()
             },
@@ -44,13 +48,13 @@ fn world() -> (Hub, UnboundedReceiver<Stream>) {
     )
 }
 
-async fn done<T>(what: &str, future: impl Future<Output = T>) -> T {
+pub(super) async fn done<T>(what: &str, future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), future)
         .await
         .unwrap_or_else(|error| panic!("waiting for {what}: {error}"))
 }
 
-async fn snapshot<T>(slot: &Slot<T>, mut matches: impl FnMut(&T) -> bool) -> Arc<T> {
+pub(super) async fn snapshot<T>(slot: &Slot<T>, mut matches: impl FnMut(&T) -> bool) -> Arc<T> {
     done("named snapshot", async {
         loop {
             let seen = slot.generation();
@@ -64,7 +68,7 @@ async fn snapshot<T>(slot: &Slot<T>, mut matches: impl FnMut(&T) -> bool) -> Arc
     .await
 }
 
-fn events(name: &str) -> Vec<Event> {
+pub(super) fn events(name: &str) -> Vec<Event> {
     std::fs::read_to_string(format!(
         "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
         env!("CARGO_MANIFEST_DIR")
@@ -74,17 +78,17 @@ fn events(name: &str) -> Vec<Event> {
     .map(|line| serde_json::from_str(line).expect("event"))
     .collect()
 }
-fn signals(events: &[Event]) -> Vec<Signal> {
+pub(super) fn signals(events: &[Event]) -> Vec<Signal> {
     events
         .iter()
         .cloned()
         .map(|event| Signal::Event(Box::new(event)))
         .collect()
 }
-fn live() -> Signal {
+pub(super) fn live() -> Signal {
     Signal::Event(Box::new(serde_json::from_value(serde_json::json!({"type":"live","time":"2026-10-18T12:00:00Z","live":{"controller":"","status":{"activity":""},"text":""}})).expect("live")))
 }
-async fn send(out: &Sender<Batch>, signals: Vec<Signal>) {
+pub(super) async fn send(out: &Sender<Batch>, signals: Vec<Signal>) {
     done("source send", out.send(Batch::now(signals)))
         .await
         .expect("owner");
@@ -106,7 +110,7 @@ async fn activate(lease: &mut TimelineLease) -> Activation {
     lease.acquired = Some(receipt);
     receipt
 }
-async fn owner(hub: &Hub, key: &SessionKey) -> crate::timeline::OwnerState {
+pub(super) async fn owner(hub: &Hub, key: &SessionKey) -> crate::timeline::OwnerState {
     done("owner control consumption", hub.timeline_owner(key))
         .await
         .expect("owner")

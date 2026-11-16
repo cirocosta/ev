@@ -37,6 +37,8 @@ pub(crate) struct Pending {
 #[derive(Clone, Copy, Debug)]
 pub struct OwnerState {
     pub watching: bool,
+    /// Calls of `TimelineLog::current` while its owner keeps spans.
+    pub derivations: u64,
     pub pending: usize,
     pub revision: u64,
     pub seq: u64,

@@ -130,6 +130,14 @@ impl TimelineRig {
     }
 
     pub fn with_children(journal: &str, children: &[(&str, &str)]) -> Self {
+        Self::build(journal, children, false)
+    }
+
+    pub fn restored_timeline(journal: &str) -> Self {
+        Self::build(journal, &[], true)
+    }
+
+    fn build(journal: &str, children: &[(&str, &str)], restore: bool) -> Self {
         let journals = Arc::new(Journals::default());
         {
             let mut all = journals.0.lock().expect("journals");
@@ -146,6 +154,17 @@ impl TimelineRig {
         }
         let mut setup = Setup::new(journals.clone());
         setup.open = vec![SessionKey::new("alpha", "fixture")];
+        if restore {
+            setup.restored.tabs.clone_from(&setup.open);
+            setup.restored.active = Some(0);
+            setup.restored.views = vec![ev_desk::record::workbench::OpenView {
+                session: ev_desk::record::workbench::SessionKey("alpha".into(), "fixture".into()),
+                kind: "timeline".into(),
+                root: String::new(),
+                shown: false,
+                extra: std::collections::BTreeMap::new(),
+            }];
+        }
         setup.clock = Arc::new(|| 1_800_000_000_000);
         let firehose = Arc::new(Firehose::new(Params {
             sessions: 0,

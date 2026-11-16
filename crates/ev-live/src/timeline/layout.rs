@@ -259,6 +259,14 @@ pub(crate) trait Children {
 }
 
 impl Layout {
+    /// Release interval state while keeping publication and probe identity.
+    pub(crate) fn clear(&mut self) {
+        self.rows = Vec::new();
+        self.frontier = Vec::new();
+        self.placed = Vec::new();
+        self.details = false;
+    }
+
     /// Carried geometry remains passive until current-fold spans qualify.
     pub(crate) fn waiting(&mut self, previous: &TimelineSnap) -> Option<TimelineSnap> {
         if !previous.ready {

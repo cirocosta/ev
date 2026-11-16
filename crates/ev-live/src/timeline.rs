@@ -58,11 +58,11 @@ pub use index::{Endpoint, RowIndex};
 #[cfg(feature = "probe")]
 pub use index::{IndexBuild, IndexMemory, IndexProbe};
 pub use layout::{Axis, Break, TimelineSnap, idle_label};
-#[cfg(feature = "probe")]
-pub use watch::TimelineProbe;
 pub use watch::TimelineWatch;
 #[cfg(feature = "probe")]
 pub use watch::hold_first_look;
+#[cfg(feature = "probe")]
+pub use watch::{BuildGate, TimelineProbe, TimelineWork};
 
 /// Gaps between busy stretches longer than this fold into a break.
 pub const IDLE_MS: i64 = 60_000;

@@ -165,7 +165,7 @@ impl Drop for TimelineView {
 }
 
 impl TimelineView {
-    /// A view of `session`'s timeline: the watch starts at once.
+    /// A view of `session`'s timeline: runtime demand begins when shown.
     pub fn new(
         hub: &Hub,
         cx: &Context,
@@ -173,7 +173,7 @@ impl TimelineView {
         session: &SessionKey,
         inbox: Arc<Inbox>,
     ) -> Self {
-        let watch = hub.watch_timeline(session);
+        let watch = hub.watch_timeline_paused(session);
         let (snap, seen) = watch.slot().load_with_generation();
         Self {
             session: session.clone(),
@@ -247,6 +247,10 @@ impl TimelineView {
         if self.watched != on {
             self.watched = on;
             self.watch.slot().watch(on);
+            self.watch.set_active(on);
+            if !on {
+                self.clear_brush();
+            }
         }
     }
 
@@ -271,6 +275,12 @@ impl TimelineView {
     #[cfg(feature = "probe")]
     pub fn watch_probe(&self) -> ev_live::timeline::TimelineProbe {
         self.watch.probe()
+    }
+
+    /// Desired watch revision, for a visibility completion barrier.
+    #[cfg(feature = "probe")]
+    pub fn watch_revision(&self) -> u64 {
+        self.watch.demand_revision()
     }
 
     /// Runtime publication slot, for test readiness and content barriers.

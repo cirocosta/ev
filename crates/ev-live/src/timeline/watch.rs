@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -27,7 +28,7 @@ use crate::slot::{Slot, Wakes};
 pub struct TimelineWatch {
     slot: Option<Slot<TimelineSnap>>,
     hub: TimelineHub,
-    asks: UnboundedSender<bool>,
+    demand: watch::Sender<Demand>,
     cancel: CancellationToken,
     #[cfg(feature = "probe")]
     probe: TimelineProbe,
@@ -52,9 +53,14 @@ impl TimelineWatch {
         wakes: &Wakes,
         cancel: CancellationToken,
         root: &SessionKey,
+        active: bool,
     ) -> Self {
         let slot = Slot::new(Arc::new(TimelineSnap::default()), wakes);
-        let (asks, asked) = mpsc::unbounded_channel();
+        let (demand, asked) = watch::channel(Demand {
+            revision: 0,
+            active,
+            details: false,
+        });
         #[cfg(feature = "probe")]
         let probe = TimelineProbe::default();
         let task = run(
@@ -73,7 +79,7 @@ impl TimelineWatch {
         Self {
             slot: Some(slot),
             hub,
-            asks,
+            demand,
             cancel,
             #[cfg(feature = "probe")]
             probe,
@@ -105,12 +111,52 @@ impl TimelineWatch {
         self.probe.clone()
     }
 
+    /// Starts or suspends this watch's owned runtime demand.
+    pub fn set_active(&self, on: bool) {
+        self.demand.send_modify(|demand| {
+            if demand.active != on {
+                demand.active = on;
+                demand.revision += 1;
+            }
+        });
+    }
+
+    /// Current desired revision, for a scoped suspension barrier.
+    #[cfg(feature = "probe")]
+    pub fn demand_revision(&self) -> u64 {
+        self.demand.borrow().revision
+    }
+
     /// Opens subagent calls into their sessions' work, or closes them: the
     /// watch follows the children while it is on. The next layout says
     /// which it was built with ([`TimelineSnap::details`]).
     pub fn set_details(&self, on: bool) {
-        let _ = self.asks.send(on);
+        self.demand.send_modify(|demand| {
+            if demand.details != on {
+                demand.details = on;
+                demand.revision += 1;
+            }
+        });
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Demand {
+    revision: u64,
+    active: bool,
+    details: bool,
+}
+
+/// Work owned by this watch, independent of other consumers of its sessions.
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimelineWork {
+    pub suspended: Option<u64>,
+    pub owned: usize,
+    pub builds: u64,
+    pub indexed_spans: usize,
+    pub working_rows: usize,
+    pub pending_releases: usize,
 }
 
 /// Per-watch completion witnesses; they do not retain the snapshot slot.
@@ -120,10 +166,93 @@ pub struct TimelineProbe {
     published: Arc<std::sync::atomic::AtomicU64>,
     notify: Arc<tokio::sync::Notify>,
     tasks: TaskTracker,
+    work: Arc<std::sync::Mutex<TimelineWork>>,
+    progress: Arc<tokio::sync::Notify>,
+    build_gate: Arc<std::sync::Mutex<Option<Arc<BuildGate>>>>,
 }
 
 #[cfg(feature = "probe")]
 impl TimelineProbe {
+    /// Holds one prepared candidate before the latest-demand publication check.
+    pub fn hold_next_build(&self) -> Arc<BuildGate> {
+        let gate = Arc::new(BuildGate::default());
+        let mut pending = self
+            .build_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(pending.is_none(), "one held candidate per watch");
+        *pending = Some(gate.clone());
+        gate
+    }
+
+    async fn pass_build_gate(
+        &self,
+        asked: &watch::Receiver<Demand>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        let gate = self
+            .build_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(gate) = gate else {
+            return true;
+        };
+        gate.entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        gate.reached.notify_waiters();
+        let mut observer = asked.clone();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => false,
+            _ = observer.changed() => false,
+            _ = gate.proceed.acquire() => true,
+        }
+    }
+
+    /// Runtime counters scoped to this watch.
+    pub fn work(&self) -> TimelineWork {
+        *self
+            .work
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Waits for joined waiters and cleared rows with owner receipts pending.
+    pub async fn waiting_for_release(&self) {
+        loop {
+            let mut waiting = std::pin::pin!(self.progress.notified());
+            waiting.as_mut().enable();
+            let work = self.work();
+            if work.pending_releases > 0 && work.owned == 0 && work.working_rows == 0 {
+                return;
+            }
+            waiting.await;
+        }
+    }
+
+    /// Resolves after leases released, waiters ended and working state cleared.
+    pub async fn suspended(&self, revision: u64) {
+        loop {
+            let mut waiting = std::pin::pin!(self.progress.notified());
+            waiting.as_mut().enable();
+            if self.work().suspended.is_some_and(|seen| seen >= revision) {
+                return;
+            }
+            waiting.await;
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut TimelineWork)) {
+        change(
+            &mut self
+                .work
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.progress.notify_waiters();
+    }
+
     /// Last completed publication, including wake dispatch and old snapshot drop.
     pub fn generation(&self) -> u64 {
         self.published.load(std::sync::atomic::Ordering::Acquire)
@@ -144,6 +273,42 @@ impl TimelineProbe {
     /// Waits until the dropped watch's owner and every waiter have ended.
     pub async fn stopped(&self) {
         self.tasks.wait().await;
+    }
+}
+
+/// A per-watch candidate gate; demand changes and cancellation release its task.
+#[cfg(feature = "probe")]
+pub struct BuildGate {
+    entered: std::sync::atomic::AtomicBool,
+    reached: tokio::sync::Notify,
+    proceed: tokio::sync::Semaphore,
+}
+#[cfg(feature = "probe")]
+impl Default for BuildGate {
+    fn default() -> Self {
+        Self {
+            entered: std::sync::atomic::AtomicBool::new(false),
+            reached: tokio::sync::Notify::new(),
+            proceed: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+#[cfg(feature = "probe")]
+impl BuildGate {
+    /// Waits until a complete candidate is held before publication.
+    pub async fn entered(&self) {
+        loop {
+            let mut waiting = std::pin::pin!(self.reached.notified());
+            waiting.as_mut().enable();
+            if self.entered.load(std::sync::atomic::Ordering::Acquire) {
+                return;
+            }
+            waiting.await;
+        }
+    }
+    /// Allows publication if the candidate's demand is still current.
+    pub fn release(&self) {
+        self.proceed.add_permits(1);
     }
 }
 
@@ -181,7 +346,7 @@ async fn run(
     tasks: TaskTracker,
     root: SessionKey,
     slot: Slot<TimelineSnap>,
-    mut asked: UnboundedReceiver<bool>,
+    mut asked: watch::Receiver<Demand>,
     cancel: CancellationToken,
     #[cfg(feature = "probe")] probe: TimelineProbe,
 ) {
@@ -203,11 +368,56 @@ async fn run(
         #[cfg(feature = "probe")]
         probe: probe.clone(),
     };
-    if !task.follow(&root) {
-        return;
-    }
+    let mut interval = None;
     loop {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let demand = *asked.borrow_and_update();
+        if !demand.active || interval != Some(demand.revision) {
+            task.suspend().await;
+            interval = None;
+            // all interval waiters ended before replacing their channel.
+            let (changed, fresh) = mpsc::unbounded_channel();
+            task.changed = changed;
+            wakes = fresh;
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *asked.borrow() != demand {
+                continue;
+            }
+            if !demand.active {
+                #[cfg(feature = "probe")]
+                probe.update(|work| work.suspended = Some(demand.revision));
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    changed = asked.changed() => if changed.is_err() { break; },
+                }
+                continue;
+            }
+            #[cfg(feature = "probe")]
+            probe.update(|work| work.suspended = None);
+            task.details = demand.details;
+            if !task.follow(&root) {
+                break;
+            }
+            interval = Some(demand.revision);
+        }
+        // never build under a demand read guard; a newer revision can
+        // invalidate the synchronous build before it is published.
+        if *asked.borrow() != demand {
+            continue;
+        }
         if let Some(snap) = task.sync(&slot.load()) {
+            #[cfg(feature = "probe")]
+            if !probe.pass_build_gate(&asked, &cancel).await {
+                continue;
+            }
+            if cancel.is_cancelled() || *asked.borrow() != demand {
+                continue;
+            }
             slot.publish(Arc::new(snap));
             #[cfg(feature = "probe")]
             {
@@ -220,42 +430,13 @@ async fn run(
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
+            changed = asked.changed() => if changed.is_err() { break; },
             () = activation(&mut task.followed) => {},
             () = completed(&mut task.closing, &mut task.joining) => {},
-            ask = asked.recv() => match ask {
-                Some(on) => {
-                    // the last of a burst of toggles wins
-                    let mut on = on;
-                    while let Ok(next) = asked.try_recv() {
-                        on = next;
-                    }
-                    if on != task.details {
-                        task.details = on;
-                        task.built = false;
-                    }
-                }
-                None => break,
-            },
-            Some(()) = wakes.recv() => {
-                while wakes.try_recv().is_ok() {}
-            }
+            Some(()) = wakes.recv() => { while wakes.try_recv().is_ok() {} }
         }
     }
-    for followed in &task.followed {
-        followed.waiter.cancel();
-    }
-    for followed in std::mem::take(&mut task.followed) {
-        task.release(followed);
-    }
-    for waiter in task.joining.drain(..) {
-        let _ = waiter.await;
-    }
-    for closed in task.closing.drain(..) {
-        tokio::select! {
-            () = cancel.cancelled() => break,
-            _ = closed => {},
-        }
-    }
+    task.suspend().await;
 }
 
 async fn completed(
@@ -372,8 +553,41 @@ impl Children for Kids<'_> {
 }
 
 impl Task {
+    async fn suspend(&mut self) {
+        for followed in &self.followed {
+            followed.waiter.cancel();
+        }
+        // queue every release before waiting for any owner's receipt.
+        for followed in std::mem::take(&mut self.followed) {
+            self.release(followed);
+        }
+        for waiter in self.joining.drain(..) {
+            let _ = waiter.await;
+        }
+        self.layout.clear();
+        #[cfg(feature = "probe")]
+        self.probe.update(|work| {
+            work.working_rows = 0;
+            work.pending_releases = self.closing.len();
+        });
+        self.kids = ChildKeys::default();
+        self.built = false;
+        self.ready = false;
+        for closed in self.closing.drain(..) {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => break,
+                _ = closed => {},
+            }
+        }
+        #[cfg(feature = "probe")]
+        self.probe.update(|work| work.pending_releases = 0);
+    }
+
     fn release(&mut self, followed: Followed) {
         followed.waiter.cancel();
+        #[cfg(feature = "probe")]
+        self.probe.update(|work| work.owned -= 1);
         self.closing.push(followed.lease.release());
         self.joining.push(followed.join);
     }
@@ -415,6 +629,8 @@ impl Task {
         #[cfg(feature = "probe")]
         let waiting = self.probe.tasks.track_future(waiting);
         let join = self.tasks.spawn_on(waiting, &self.handle);
+        #[cfg(feature = "probe")]
+        self.probe.update(|work| work.owned += 1);
         self.followed.push(Followed {
             lease,
             spans: super::unwatched(),
@@ -493,10 +709,16 @@ impl Task {
         self.built = true;
         let spans = Arc::clone(&self.followed[0].spans);
         let kids = Kids(&self.followed);
-        Some(
-            self.layout
-                .build(&spans, &kids, self.details, ready, Some(previous)),
-        )
+        let snap = self
+            .layout
+            .build(&spans, &kids, self.details, ready, Some(previous));
+        #[cfg(feature = "probe")]
+        self.probe.update(|work| {
+            work.builds += 1;
+            work.working_rows = snap.row_count();
+            work.indexed_spans += snap.index_build.rebuilt_spans;
+        });
+        Some(snap)
     }
 }
 

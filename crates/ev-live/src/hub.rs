@@ -1761,6 +1761,15 @@ impl Hub {
     /// spans, and with "Subagent details" on, the children's too.
     /// Dropping it stops all of that.
     pub fn watch_timeline(&self, session: &SessionKey) -> crate::timeline::TimelineWatch {
+        self.timeline_watch(session, true)
+    }
+
+    /// Creates a watch with no owned follows until `set_active(true)`.
+    pub fn watch_timeline_paused(&self, session: &SessionKey) -> crate::timeline::TimelineWatch {
+        self.timeline_watch(session, false)
+    }
+
+    fn timeline_watch(&self, session: &SessionKey, active: bool) -> crate::timeline::TimelineWatch {
         crate::timeline::TimelineWatch::start(
             TimelineHub {
                 inner: Arc::downgrade(&self.inner),
@@ -1770,6 +1779,7 @@ impl Hub {
             &self.inner.wakes,
             self.inner.cancel.child_token(),
             session,
+            active,
         )
     }
 
@@ -2714,3 +2724,7 @@ impl Drop for TimelineLease {
 #[cfg(test)]
 #[path = "timeline/owner_tests.rs"]
 mod timeline_owner_tests;
+
+#[cfg(test)]
+#[path = "timeline/visibility_tests.rs"]
+mod timeline_visibility_tests;

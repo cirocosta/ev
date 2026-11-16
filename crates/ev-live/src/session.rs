@@ -414,6 +414,8 @@ pub struct Folder {
     /// The session's spans, while watched.
     timeline: crate::timeline::TimelineLog,
     timeline_revision: u64,
+    #[cfg(feature = "probe")]
+    timeline_derivations: u64,
     replay_complete: bool,
     /// When the newest persisted event happened: an open turn counts up
     /// to it.
@@ -492,6 +494,8 @@ impl Folder {
             edits: EditLog::default(),
             timeline: crate::timeline::TimelineLog::default(),
             timeline_revision: 0,
+            #[cfg(feature = "probe")]
+            timeline_derivations: 0,
             replay_complete: false,
             last_time: None,
             inlines: inline::Inlines::default(),
@@ -1087,6 +1091,10 @@ impl Folder {
         let now = self
             .last_time
             .unwrap_or_else(|| chrono::DateTime::UNIX_EPOCH.fixed_offset());
+        #[cfg(feature = "probe")]
+        if self.timeline.watching() {
+            self.timeline_derivations += 1;
+        }
         let timeline = self.timeline.current(&self.transcript, now);
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
@@ -1308,6 +1316,7 @@ impl Publisher {
             TimelineControl::Inspect(reply) => {
                 let _ = reply.send(crate::timeline::OwnerState {
                     watching: self.folder.timeline.watching(),
+                    derivations: self.folder.timeline_derivations,
                     pending: self.timeline_pending.len(),
                     revision: self.folder.timeline_revision,
                     seq: self.folder.seq,
