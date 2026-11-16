@@ -1178,7 +1178,13 @@ static SHOTS: [Shot; 169] = [
         Pose::Typed,
         NARROW,
     ),
-    sized("210-composer-narrow-dark", MESSAGES, true, Pose::Typed, NARROW),
+    sized(
+        "210-composer-narrow-dark",
+        MESSAGES,
+        true,
+        Pose::Typed,
+        NARROW,
+    ),
     // Home leaves its page open: it comes last, with the poses after it none
     shot(
         "194-settings-key-saved-dark",
