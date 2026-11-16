@@ -11,8 +11,10 @@ use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
+use crate::chrome::controls::{IconButton, icon_button};
+use crate::chrome::metrics;
 use crate::icons::{Icon, Mark};
-use crate::theme::{role, slots};
+use crate::theme::{bleed, height, radius, role, slots, space};
 
 /// What the line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,15 +57,17 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
         ..caption
     };
     let mut act = None;
+    // the label on the box's text edge, 4 above the box; the recheck
+    // button's box ends on the box's edge
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: 8.0,
+            left: bleed::READING,
             top: 0.0,
-            right: 8.0,
-            bottom: 4.0,
+            right: 0.0,
+            bottom: metrics::STACK_GAP,
         })
-        .gap(8.0)
+        .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("plan-line"), &row, |ui| {
         let label = ink(if view.lit {
@@ -83,7 +87,7 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
                 path,
                 &Style::row()
                     .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
-                    .padding(Edges::xy(0.0, 4.0)),
+                    .padding(Edges::xy(0.0, space::S4)),
                 |ui, _| {
                     ui.label(Id::new("l"), path, &blue, true);
                 },
@@ -104,11 +108,13 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
             ui.label(Id::new("plan-changed"), note, &ink(role::TEXT_2), false);
         }
         if let Some(label) = view.implement {
+            // a control tall, the quiet fill in place of an outline: the
+            // mode's ink names it
             let style = Style::row()
-                .size(Sizing::FIT, Sizing::Fixed(24.0))
-                .padding(Edges::xy(10.0, 0.0))
-                .radius(12.0)
-                .border(1.0, Paint::indexed(role::MODE_PLAN))
+                .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S12, 0.0))
+                .radius(radius::CONTROL)
+                .fill(Paint::indexed(role::FILL_1))
                 .align(Align::Center, Align::Center);
             let r = ui.clickable(
                 Id::new("plan-implement"),
@@ -123,27 +129,14 @@ pub fn show(ui: &mut Ui, view: &View, marks: &mut Vec<Mark>) -> Option<Act> {
                 act = Some(Act::Implement);
             }
         }
-        let button = Style::row()
-            .size(Sizing::Fixed(24.0), Sizing::Fixed(24.0))
-            .radius(6.0)
-            .align(Align::Center, Align::Center);
-        let r = ui.clickable(
+        if icon_button(
+            ui,
+            marks,
             Id::new("plan-recheck"),
-            Role::Button,
             RECHECK,
-            &button,
-            |ui, _| {
-                marks.push(Mark {
-                    id: ui.scoped(Id::new("icon")),
-                    icon: Icon::RotateCw,
-                    size: 14.0,
-                    slot: slots::FAINT,
-                });
-                let at = Style::row().size(Sizing::Fixed(14.0), Sizing::Fixed(14.0));
-                ui.container(Id::new("icon"), &at, |_| {});
-            },
-        );
-        if r.clicked() {
+            Icon::RotateCw,
+            IconButton::CONTROL,
+        ) {
             act = Some(Act::Recheck);
         }
     });

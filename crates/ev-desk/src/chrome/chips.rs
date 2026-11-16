@@ -1,8 +1,12 @@
 //! The chips above the composer's box: one slim pill for each image,
 //! after the old viewer's `chip` (`144c5067:crates/ev-view/src/session/
-//! attaching.rs:1229`): 28 points tall, a 20 point thumbnail, the name
-//! (at most 180 points), what the chip says (`Preparing`, `37%`, the size,
-//! or `Failed`), a Retry on a failed chip, and a remove cross.
+//! attaching.rs:1229`): a control tall, a 20 point thumbnail 4 in (so
+//! its corner is concentric with the pill's), the name (at most 180
+//! points), what the chip says (`Preparing`, `37%`, the size, or
+//! `Failed`), a Retry on a failed chip, and a remove cross. A chip is a
+//! static card: the quiet fill and no edge; a failed one says so in the
+//! danger ink and its alert mark. The first chip starts on the box's
+//! edge, 4 above it.
 //!
 //! The tree has no image node: the thumbnail's node is reserved here and
 //! the picture is drawn from `App::paint` (`Desk::paint_chips`), dimmed
@@ -11,20 +15,22 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
 use crate::chrome::attach::{Attachments, State};
+use crate::chrome::controls::{IconButton, icon_button};
+use crate::chrome::metrics;
 use crate::icons::{Icon, Mark};
-use crate::theme::slots;
+use crate::theme::{height, icon, radius, role, space};
 
 /// A chip's height.
-const HEIGHT: f32 = 28.0;
+const HEIGHT: f32 = height::CONTROL;
 /// The thumbnail's side.
-pub const THUMB: f32 = 20.0;
+pub const THUMB: f32 = height::INLINE;
+/// The thumbnail's inset in the pill, on each side.
+const INSET: f32 = (HEIGHT - THUMB) / 2.0;
 /// The most the name takes.
 const NAME: f32 = 180.0;
-/// The buttons' side.
-const BUTTON: f32 = 18.0;
 
 /// A thumbnail to draw: its node, its chip, and whether it is dimmed.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -63,20 +69,20 @@ pub fn show(
         ..caption
     };
     let (name, faint, failed, busy) = (
-        tint(ev_ui::slot::TEXT),
-        tint(slots::FAINT),
-        tint(slots::FAILED),
-        tint(ev_ui::slot::TEXT_DIM),
+        tint(role::TEXT),
+        tint(role::TEXT_3),
+        tint(role::DANGER),
+        tint(role::TEXT_2),
     );
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            left: 8.0,
+            left: 0.0,
             top: 0.0,
-            right: 8.0,
-            bottom: 6.0,
+            right: 0.0,
+            bottom: metrics::STACK_GAP,
         })
-        .gap(6.0)
+        .gap(space::S4)
         .align(Align::Start, Align::Center)
         .clip();
     ui.container(Id::new("chips"), &row, |ui| {
@@ -89,26 +95,18 @@ pub fn show(
             let pill = Style::row()
                 .size(Sizing::FIT, Sizing::Fixed(HEIGHT))
                 .padding(Edges {
-                    left: 4.0,
+                    left: INSET,
                     top: 0.0,
-                    right: 6.0,
+                    right: INSET,
                     bottom: 0.0,
                 })
                 .radius(HEIGHT / 2.0)
-                .fill(Paint::indexed(ev_ui::slot::RAISED))
-                .border(
-                    1.0,
-                    Paint::indexed(if bad {
-                        slots::FAILED
-                    } else {
-                        ev_ui::slot::BORDER
-                    }),
-                )
+                .fill(Paint::indexed(role::FILL_1))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("chip").with(chip.id), &pill, |ui| {
                 let thumb = Style::row()
                     .size(Sizing::Fixed(THUMB), Sizing::Fixed(THUMB))
-                    .radius(5.0)
+                    .radius(radius::SMALL)
                     .align(Align::Center, Align::Center);
                 let node = ui.scoped(Id::new("thumb"));
                 ui.container(Id::new("thumb"), &thumb, |_| {});
@@ -122,18 +120,18 @@ pub fn show(
                     marks.push(Mark {
                         id: node,
                         icon: if bad { Icon::CircleAlert } else { Icon::Image },
-                        size: 12.0,
-                        slot: if bad { slots::FAILED } else { slots::FAINT },
+                        size: icon::SMALL,
+                        slot: if bad { role::DANGER } else { role::TEXT_3 },
                     });
                 }
-                ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                 let text = Style::row()
                     .size(Sizing::fit(0.0, NAME), Sizing::FIT)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("name"), &text, |ui| {
                     ui.label_truncated(Id::new("n"), &chip.name, &name);
                 });
-                ui.spacer(Sizing::Fixed(6.0), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                 let style = if bad {
                     &failed
                 } else if dim {
@@ -146,13 +144,13 @@ pub fn show(
                 // is gone has nothing to try again
                 let free = !locked.contains(&chip.id);
                 if bad && chip.can_retry() && free {
-                    ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                     if button(ui, marks, "retry", "Retry", Icon::RotateCw) {
                         out.retry = Some(chip.id);
                     }
                 }
                 if free {
-                    ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+                    ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                     if button(ui, marks, "remove", "Remove", Icon::X) {
                         out.remove = Some(chip.id);
                     }
@@ -163,21 +161,12 @@ pub fn show(
     out
 }
 
-/// A round button with an icon; true when clicked.
+/// A round inline button with an icon; true when clicked. Its corner is
+/// the pill's, less the inset.
 fn button(ui: &mut Ui, marks: &mut Vec<Mark>, id: &'static str, label: &str, icon: Icon) -> bool {
-    let style = Style::row()
-        .size(Sizing::Fixed(BUTTON), Sizing::Fixed(BUTTON))
-        .radius(BUTTON / 2.0)
-        .align(Align::Center, Align::Center);
-    ui.clickable(Id::new(id), Role::Button, label, &style, |ui, _| {
-        let at = Style::row().size(Sizing::Fixed(11.0), Sizing::Fixed(11.0));
-        marks.push(Mark {
-            id: ui.scoped(Id::new("mark")),
-            icon,
-            size: 11.0,
-            slot: ev_ui::slot::TEXT_DIM,
-        });
-        ui.container(Id::new("mark"), &at, |_| {});
-    })
-    .clicked()
+    let look = IconButton {
+        radius: THUMB / 2.0,
+        ..IconButton::INLINE
+    };
+    icon_button(ui, marks, Id::new(id), label, icon, look)
 }

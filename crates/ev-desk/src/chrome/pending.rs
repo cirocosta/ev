@@ -4,24 +4,24 @@
 //! ("Steering"), and one that waits for its own turn ("Queued"). A
 //! recorded input has a button that removes it before it runs; the line
 //! goes when the server's `discard` event arrives, never before. The old
-//! viewer's `waiting_row` in `ev-view/src/composer.rs` is the model:
-//! 24 points tall, 8 in from the edges, 12 points of text.
+//! viewer's `waiting_row` in `ev-view/src/composer.rs` is the model. A
+//! line is a dense row ([`height::SMALL`]) in the label role, its dot on
+//! the box's text edge, its remove button's cross on the right text edge.
+//! The dot is the second ink: a pending input waits on the agent, not on
+//! the reader, and running has no hue.
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
 use ev_live::{PendingInput, SubmitMode};
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
 
 use crate::chrome::composer::Composer;
+use crate::chrome::controls::{IconButton, icon_button};
 use crate::icons::{Icon, Mark};
-use crate::theme::slots;
+use crate::theme::{bleed, height, icon::DOT, role, space};
 
 /// A line's height.
-const ROW: f32 = 24.0;
-/// The dot before the label.
-const DOT: f32 = 6.0;
-/// The remove button's side.
-const BUTTON: f32 = 18.0;
+const ROW: f32 = height::SMALL;
 
 /// The word a line starts with.
 pub fn label(input: &PendingInput, running: bool) -> &'static str {
@@ -73,11 +73,9 @@ pub fn show(
     if waiting.is_empty() {
         return None;
     }
-    let t = ui.theme();
-    let (caption, accent) = (t.caption, t.accent);
-    let muted = caption;
-    let faint = TextStyle {
-        paint: Paint::indexed(slots::FAINT),
+    let caption = ui.theme().caption;
+    let label_ink = TextStyle {
+        paint: Paint::indexed(role::TEXT),
         ..caption
     };
     let elsewhere = composer.other_controller().is_some();
@@ -88,71 +86,41 @@ pub fn show(
             let n = key(&input.id);
             let line = Style::row()
                 .size(Sizing::GROW, Sizing::Fixed(ROW))
-                .padding(Edges::xy(8.0, 0.0))
+                // the cross of the inline button ends on the text edge
+                .padding(Edges {
+                    left: bleed::READING,
+                    right: bleed::READING - (height::INLINE - IconButton::INLINE.icon) / 2.0,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("line").with(n), &line, |ui| {
                 let dot = Style::row()
                     .size(Sizing::Fixed(DOT), Sizing::Fixed(DOT))
                     .radius(DOT / 2.0)
-                    .fill(accent);
+                    .fill(Paint::indexed(role::TEXT_2));
                 ui.container(Id::new("dot"), &dot, |_| {});
-                ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
-                ui.label(Id::new("label"), label(input, running), &muted, false);
-                ui.spacer(Sizing::Fixed(8.0), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
+                ui.label(Id::new("label"), label(input, running), &label_ink, false);
+                ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
                 let text = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("text"), &text, |ui| {
                     let first = input.text.lines().next().unwrap_or_default();
-                    ui.label_truncated(Id::new("t"), first, &faint);
+                    ui.label_truncated(Id::new("t"), first, &caption);
                 });
-                ui.spacer(Sizing::Fixed(4.0), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(space::S4), Sizing::Fixed(1.0));
                 let refused = refusal(input, elsewhere);
-                let button = Style::row()
-                    .size(Sizing::Fixed(BUTTON), Sizing::Fixed(BUTTON))
-                    .radius(4.0)
-                    .align(Align::Center, Align::Center);
-                let ink = if refused.is_some() {
-                    slots::FAINT
-                } else {
-                    ev_ui::slot::TEXT_DIM
-                };
-                if refused.is_some() {
-                    ui.group(
-                        Id::new("remove").with(n),
-                        Role::None,
-                        refused.unwrap_or_default(),
-                        &button,
-                        |ui| icon(ui, marks, ink),
-                    );
-                } else {
-                    let r = ui.clickable(
-                        Id::new("remove").with(n),
-                        Role::Button,
-                        "Remove pending input",
-                        &button,
-                        |ui, _| icon(ui, marks, ink),
-                    );
-                    if r.clicked() {
-                        removed = Some(input.id.to_string());
-                    }
+                let look = IconButton::INLINE.enabled(refused.is_none());
+                let name = refused.unwrap_or("Remove pending input");
+                if icon_button(ui, marks, Id::new("remove").with(n), name, Icon::X, look) {
+                    removed = Some(input.id.to_string());
                 }
             });
         }
     });
     removed
-}
-
-/// The remove button's cross.
-fn icon(ui: &mut Ui, marks: &mut Vec<Mark>, slot: u8) {
-    let at = Style::row().size(Sizing::Fixed(11.0), Sizing::Fixed(11.0));
-    marks.push(Mark {
-        id: ui.scoped(Id::new("x")),
-        icon: Icon::X,
-        size: 11.0,
-        slot,
-    });
-    ui.container(Id::new("x"), &at, |_| {});
 }
 
 #[cfg(test)]
