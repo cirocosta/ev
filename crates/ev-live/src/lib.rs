@@ -31,12 +31,12 @@ pub mod terminal;
 pub mod trace;
 pub mod tree;
 
-pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
 pub use archive_ops::{
     ArchiveError, ArchiveMode, ArchiveReport, ArchiveStep, DeleteError, DeletePlan, DeleteReport,
     PlanRefusal, Selection,
 };
 pub use archives::{ArchiveRecord, ArchiveSnap, ArchiveState};
+pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
 pub use directory::{
     ApprovalLine, ArchiveLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra,
     FILTERED_EVERY, Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus,
