@@ -13,7 +13,9 @@
 //!   listing's sequence number and lists again, once changes settle
 //!   ([`SETTLE`]), after each version that may change what the panel
 //!   shows and after a reconnection. A listing that fails keeps the rows
-//!   of the last one and says why.
+//!   of the last one and says why, and is tried again after a delay that
+//!   doubles from half a second to half a minute (the follow's own
+//!   backoff), until the panel leaves.
 //! - **A session's rows** come from what the session met
 //!   ([`SessionFacts::memory`](crate::SessionFacts), handed in with
 //!   [`MemoryListWatch::set_uses`]): each fact it met, as the store keeps
@@ -849,6 +851,10 @@ struct Task {
     /// The follow lost its connection: what changed meanwhile is listed
     /// once it is ready again.
     reconnecting: bool,
+    /// How long after a failed listing the next is tried: it doubles
+    /// from half a second to half a minute and starts over after a
+    /// listing that succeeds.
+    retry: Duration,
 }
 
 impl Task {
@@ -910,6 +916,7 @@ impl Task {
     fn listed(&mut self, (facts, proposals): Listed) {
         match facts {
             Ok(answer) => {
+                self.retry = crate::hub::WATCH_BACKOFF.0;
                 let seq = answer.seq;
                 self.builder.take(answer);
                 if self.follow.is_none() {
@@ -928,7 +935,13 @@ impl Task {
                 }
             }
             Err(error) => {
+                // the error shows while the listing is tried again: a
+                // panel opened during an outage lists once it is over,
+                // and the follow starts with that first listing
                 self.builder.error = Some(format!("Could not load memory: {error}").into());
+                let at = tokio::time::Instant::now() + self.retry;
+                self.due = Some(self.due.map_or(at, |due| due.min(at)));
+                self.retry = (self.retry * 2).min(crate::hub::WATCH_BACKOFF.1);
             }
         }
         if let Some(proposals) = proposals {
@@ -960,6 +973,7 @@ async fn run(
         // settle
         due: Some(tokio::time::Instant::now()),
         reconnecting: false,
+        retry: crate::hub::WATCH_BACKOFF.0,
     };
     let mut pending: Option<Pending> = None;
     loop {
@@ -1154,5 +1168,151 @@ mod tests {
             .map(|s| s.title.to_string())
             .collect();
         assert_eq!(titles, ["Suggested: Move to project", "Suggested: Forget"]);
+    }
+
+    /// A store whose listings fail while `down` holds, and count.
+    struct Flaky {
+        down: Arc<std::sync::atomic::AtomicUsize>,
+        lists: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Source for Flaky {
+        fn follow(
+            &self,
+            _session: SessionKey,
+            _after: u64,
+            cancel: CancellationToken,
+            _out: mpsc::Sender<crate::source::Batch>,
+        ) -> crate::source::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+
+        fn watch(
+            &self,
+            cancel: CancellationToken,
+            _out: mpsc::Sender<crate::directory::DirectoryUpdate>,
+        ) -> crate::source::BoxFuture<'static, ()> {
+            Box::pin(async move { cancel.cancelled().await })
+        }
+
+        fn memory(
+            &self,
+            _machine: Arc<str>,
+            request: MemoryRequest,
+        ) -> crate::source::BoxFuture<'static, Result<MemoryAnswer, RequestError>> {
+            use std::sync::atomic::Ordering;
+            let (down, lists) = (Arc::clone(&self.down), Arc::clone(&self.lists));
+            Box::pin(async move {
+                match request {
+                    MemoryRequest::Scope { .. } => {
+                        lists.fetch_add(1, Ordering::SeqCst);
+                        let failing = down
+                            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                            .is_ok();
+                        if failing {
+                            return Err(RequestError::new("connection refused"));
+                        }
+                        Ok(MemoryAnswer::List(Arc::new(listing(vec![fact(
+                            "a",
+                            LEVEL_MACHINE,
+                            "",
+                            "uses go",
+                        )]))))
+                    }
+                    MemoryRequest::Proposals => Ok(MemoryAnswer::Proposals(Arc::from(Vec::new()))),
+                    _ => Err(RequestError::new("not here")),
+                }
+            })
+        }
+    }
+
+    /// What a test holds of a task: its slot, the sender of its nudges,
+    /// its cancellation, and the sender of its uses.
+    type Held = (
+        Slot<MemorySnap>,
+        mpsc::UnboundedSender<Nudge>,
+        CancellationToken,
+        watch::Sender<Arc<[MemoryUse]>>,
+    );
+
+    /// The task of a machine's panel over `source`, and what holds it.
+    fn task(source: Flaky) -> (impl Future<Output = ()>, Held) {
+        let slot = Slot::new(Arc::new(MemorySnap::default()), &Wakes::new(|| {}));
+        let (uses, uses_rx) = watch::channel::<Arc<[MemoryUse]>>(Arc::from(Vec::new()));
+        let (nudges, inbox) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let run = run(
+            Arc::new(source),
+            MemoryScope::Machine("m".into()),
+            slot.clone(),
+            uses_rx,
+            inbox,
+            cancel.clone(),
+        );
+        (run, (slot, nudges, cancel, uses))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_listing_that_fails_is_tried_again_and_the_error_shows_meanwhile() {
+        use std::sync::atomic::Ordering;
+        let down = Arc::new(std::sync::atomic::AtomicUsize::new(2));
+        let lists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (run, (slot, _nudges, cancel, _uses)) = task(Flaky {
+            down: Arc::clone(&down),
+            lists: Arc::clone(&lists),
+        });
+        let task = tokio::spawn(run);
+        let started = tokio::time::Instant::now();
+        // the outage: the error shows, with nothing listed
+        let mut seen = slot.generation();
+        let failed = loop {
+            slot.changed(seen).await;
+            let (snap, generation) = slot.load_with_generation();
+            seen = generation;
+            if snap.error.is_some() {
+                break snap;
+            }
+        };
+        assert!(!failed.listed);
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("connection refused"))
+        );
+        // the recovery: listed again by itself, on a backoff, error gone
+        let recovered = tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                slot.changed(seen).await;
+                let (snap, generation) = slot.load_with_generation();
+                seen = generation;
+                if snap.listed {
+                    break snap;
+                }
+                assert!(snap.error.is_some(), "the error stays while it retries");
+            }
+        })
+        .await
+        .expect("the panel lists again after the outage");
+        assert_eq!(recovered.rows.len(), 1);
+        assert!(recovered.error.is_none());
+        assert_eq!(
+            lists.load(Ordering::SeqCst),
+            3,
+            "two failures, then the listing"
+        );
+        // half a second, then a second: bounded, not a busy loop
+        assert!(started.elapsed() >= Duration::from_millis(1500));
+        // a panel that leaves during an outage tries no more
+        down.store(usize::MAX, Ordering::SeqCst);
+        cancel.cancel();
+        task.await.expect("the task ends");
+        let after = lists.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(
+            lists.load(Ordering::SeqCst),
+            after,
+            "no retry after the panel left"
+        );
     }
 }
