@@ -39,6 +39,7 @@ mod scheduling;
 mod surface_above;
 mod surface_adopt;
 mod surface_anchor;
+mod surface_external;
 mod surface_fold_pin;
 mod surface_folds;
 mod surface_hit_current;

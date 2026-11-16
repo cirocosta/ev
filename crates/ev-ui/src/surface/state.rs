@@ -137,6 +137,8 @@ pub(super) struct Reach {
 
 /// A virtual list over snapshots. See the module documentation of
 /// `surface`.
+// invalidation, scheduling, direction and anchor policy are independent facts
+#[allow(clippy::struct_excessive_bools)]
 pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) prepare: Arc<P>,
     pub(super) pool: Arc<Shared>,
@@ -147,6 +149,9 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) index: HeightIndex<Entry>,
     pub(super) folded: FxHashSet<u64>,
     pub(super) anchor: Anchor,
+    /// External placement keeps a row/origin through empty snapshots;
+    /// only explicit normal navigation restores tail-follow policy.
+    pub(super) external_anchor: bool,
     pub(super) viewport: Rect,
     /// How much of the viewport's top a float covers: a reveal shows a
     /// row below it.
@@ -211,6 +216,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             index: HeightIndex::new(),
             folded: FxHashSet::default(),
             anchor: Anchor::Tail,
+            external_anchor: false,
             viewport: Rect::default(),
             reveal_inset: 0.0,
             scale: Scale::default(),

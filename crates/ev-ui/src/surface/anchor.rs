@@ -19,6 +19,44 @@ use super::{Anchor, Change, Prepare, RowList};
 const EPSILON: f64 = 1e-6;
 
 impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
+    /// The current visible height index total, including estimates for
+    /// unprepared rows. Hidden rows contribute zero; an empty index is zero.
+    /// Reads the index without fetching, preparing or rebuilding rows.
+    pub fn content_extent(&self) -> f64 {
+        self.index.total()
+    }
+
+    /// The document-space top of an existing unhidden row, from the current
+    /// height index. Missing and hidden rows return None. Reads no row data
+    /// and does not prepare or rebuild anything.
+    pub fn row_content_top(&self, id: u64) -> Option<f64> {
+        let at = self.index.find(id)?;
+        self.index.get(at).filter(|row| !row.hidden)?;
+        Some(self.index.top(at))
+    }
+
+    /// Selects a content position through the index, without tail-follow.
+    /// NaN and negative offsets mean zero; positive overflow clamps to the
+    /// content end. The next layout clamps to its actual viewport, which
+    /// may differ from the one before this call.
+    ///
+    /// With no positive visible extent there is no meaningful row anchor.
+    /// The empty public anchor is nonmeaningful; origin is retained until
+    /// positive content can select a real row at zero, or another placement
+    /// supplies a position. This nonfollowing policy survives later empty
+    /// or fully hidden snapshots and appends. Explicit scroll/reveal/top
+    /// navigation restores its normal policy.
+    pub fn set_external_offset(&mut self, offset: f64) {
+        let extent = self.index.total();
+        self.external_anchor = true;
+        self.anchor = if extent <= 0.0 {
+            Anchor::Tail
+        } else {
+            self.anchor_at(offset.max(0.0).min(extent))
+        };
+        self.touch();
+    }
+
     /// What the surface keeps still.
     pub fn anchor(&self) -> Anchor {
         self.anchor
@@ -26,6 +64,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Moves the anchor.
     pub fn scroll_to(&mut self, anchor: Anchor) {
+        self.external_anchor = false;
         self.anchor = anchor;
         self.touch();
     }
@@ -47,6 +86,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Scrolls the minimum needed to show a row below the reveal inset,
     /// unfolding its ancestors.
     pub fn reveal(&mut self, id: u64) {
+        self.external_anchor = false;
         let Some(mut at) = self.index.find(id) else {
             return;
         };
@@ -74,6 +114,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// Moves the anchor to the top of the first row.
     pub fn scroll_to_top(&mut self) {
+        self.external_anchor = false;
         if let Some(id) = self.index.get(0).map(|r| r.id) {
             self.scroll_to(Anchor::Row { id, offset: 0.0 });
         }
@@ -102,12 +143,28 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
 
     /// The scroll position the anchor gives, unclamped.
     fn raw_scroll(&self) -> Option<f64> {
+        if self.external_anchor
+            && (self.index.total() <= 0.0 || matches!(self.anchor, Anchor::Tail))
+        {
+            return Some(0.0);
+        }
         match self.anchor {
             Anchor::Tail => Some(self.max_scroll()),
             Anchor::Row { id, offset } => {
                 let i = self.index.find(id)?;
                 Some(self.index.top(i) - f64::from(offset))
             }
+        }
+    }
+
+    /// No row can hold an empty external position. Keep the public empty
+    /// anchor nonmeaningful and resolve a later positive snapshot at zero.
+    fn keep_external_origin(&mut self) -> bool {
+        if self.external_anchor && self.index.total() <= 0.0 {
+            self.anchor = Anchor::Tail;
+            true
+        } else {
+            false
         }
     }
 
@@ -120,6 +177,12 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// Like `resolve_scroll`, and re-anchors when the anchor lies outside
     /// the content (the content shrank) or its row is gone.
     pub(super) fn settle(&mut self) -> f64 {
+        if self.keep_external_origin() {
+            return 0.0;
+        }
+        if self.external_anchor && matches!(self.anchor, Anchor::Tail) {
+            self.anchor = self.anchor_at(0.0);
+        }
         let max = self.max_scroll();
         match self.raw_scroll() {
             Some(y) if (-EPSILON..=max + EPSILON).contains(&y) => y.clamp(0.0, max),
@@ -145,6 +208,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     }
 
     fn set_scroll(&mut self, y: f64) {
+        self.external_anchor = false;
         let max = self.max_scroll();
         let y = y.clamp(0.0, max);
         self.anchor = if y >= max - EPSILON {
@@ -166,6 +230,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         changes: &[Change],
         scroll_before: f64,
     ) {
+        if self.keep_external_origin() {
+            return;
+        }
         let Anchor::Row { id, offset } = self.anchor else {
             return;
         };
@@ -205,6 +272,9 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
     /// When the anchor row is hidden, the folded ancestor that hides it
     /// becomes the anchor, at the screen position the ancestor had.
     pub(super) fn hand_over_to_fold(&mut self, scroll_before: f64) {
+        if self.keep_external_origin() {
+            return;
+        }
         let Anchor::Row { id, .. } = self.anchor else {
             return;
         };
