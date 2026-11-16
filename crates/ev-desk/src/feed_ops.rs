@@ -381,6 +381,10 @@ impl Desk {
     /// when the search closes: a view that covers the conversation (a
     /// file, a terminal) shows again, else the node that has it.
     pub fn start_search(&mut self) {
+        // a Markdown preview on screen searches its own rows
+        if self.start_preview_search() {
+            return;
+        }
         let waker = self.cx.waker.clone();
         let back = match (self.views.shown, self.focused.at) {
             (Some(serial), _) if !self.covered() => Back::View(serial),
