@@ -171,16 +171,35 @@ fn stale_hint_takes_only_its_own_slot_and_preserves_new_attempt() {
     let policy = policy();
     let statuses = RefCell::new(Vec::new());
     let mut actor = coordinator(policy, &statuses, Phase::Starting);
-    let old = Arc::new(Mutex::new(Some("old".into())));
-    let current: PreviewSlot = Arc::new(Mutex::new(Some("current".into())));
-    actor.on_message(Msg::Preview {
-        generation: 6,
-        latest: old.clone(),
-    });
+    let old = Arc::new(Mutex::new(None));
+    let current = Arc::new(Mutex::new(None));
+    let (outbox, inbox) = std::sync::mpsc::channel();
+    for (generation, latest, text) in [(6, &old, "old"), (7, &current, "current")] {
+        send_update(
+            &outbox,
+            generation,
+            latest,
+            policy,
+            0,
+            Update::Preview(text.into()),
+        );
+    }
+    actor.on_message(inbox.try_recv().unwrap());
     assert!(old.lock().unwrap().is_none());
     assert_eq!(current.lock().unwrap().as_deref(), Some("current"));
     assert!(statuses.borrow().is_empty());
     assert!(actor.current.as_ref().unwrap().phase == Phase::Starting);
+    actor.on_message(inbox.try_recv().unwrap());
+    assert!(current.lock().unwrap().is_none());
+    assert_eq!(
+        *statuses.borrow(),
+        vec![Status::Error(
+            "focus moved to another app; dictation stopped".into()
+        )],
+        "the current preview reaches the ordinary unknown-focus guard"
+    );
+    assert!(actor.current.as_ref().unwrap().phase == Phase::Abandoned);
+    assert!(inbox.try_recv().is_err());
 }
 
 #[test]
@@ -236,7 +255,24 @@ fn valid_lifecycle_publication_and_preview_take_do_not_hold_the_slot_lock() {
         }
     ));
     let statuses = RefCell::new(Vec::new());
-    let mut actor = coordinator(policy, &statuses, Phase::Recording);
+    let fixture = coordinator(policy, &statuses, Phase::Recording);
+    let mut actor = Coordinator {
+        show: |_, status| {
+            assert!(
+                latest
+                    .try_lock()
+                    .expect("unlocked during consumption")
+                    .is_none(),
+                "the preview was taken before its update is handled"
+            );
+            statuses.borrow_mut().push(status);
+        },
+        policy: fixture.policy,
+        outbox: fixture.outbox,
+        typist: fixture.typist,
+        current: fixture.current,
+        generation: fixture.generation,
+    };
     send_update(
         &outbox,
         7,
@@ -250,6 +286,13 @@ fn valid_lifecycle_publication_and_preview_take_do_not_hold_the_slot_lock() {
     assert!(
         actor.current.as_ref().unwrap().phase == Phase::Abandoned,
         "unknown focus still stops the revision"
+    );
+    assert_eq!(
+        *statuses.borrow(),
+        vec![Status::Error(
+            "focus moved to another app; dictation stopped".into()
+        )],
+        "the in-consumption lock assertion actually ran"
     );
 }
 
