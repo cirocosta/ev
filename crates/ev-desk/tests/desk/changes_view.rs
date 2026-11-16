@@ -364,7 +364,10 @@ fn slash_changes_opens_the_view() {
     rig.type_text("/changes");
     rig.enter(false);
     rig.pump();
-    assert!(rig.desk().views().shown_changes().is_some(), "/changes shows it");
+    assert!(
+        rig.desk().views().shown_changes().is_some(),
+        "/changes shows it"
+    );
     assert_eq!(changes_count(&mut rig), 1);
 }
 
@@ -392,11 +395,23 @@ fn the_picked_file_stays_picked_when_the_list_grows() {
     };
     let more = [
         line(13, "turn.start", serde_json::json!({"id": "t1"})),
-        line(14, "message", serde_json::json!({"role": "user", "text": "one more"})),
-        line(15, "message", serde_json::json!({"role": "assistant", "tool_calls": [{"id": "z",
-            "name": "edit_file", "arguments": {"path": "/w/AAA.md"}}]})),
-        line(16, "message", serde_json::json!({"role": "tool", "tool_call_id": "z", "text": "ok",
-            "facts": {"edit": {"path": "/w/AAA.md", "added": 1, "removed": 0}}})),
+        line(
+            14,
+            "message",
+            serde_json::json!({"role": "user", "text": "one more"}),
+        ),
+        line(
+            15,
+            "message",
+            serde_json::json!({"role": "assistant", "tool_calls": [{"id": "z",
+            "name": "edit_file", "arguments": {"path": "/w/AAA.md"}}]}),
+        ),
+        line(
+            16,
+            "message",
+            serde_json::json!({"role": "tool", "tool_call_id": "z", "text": "ok",
+            "facts": {"edit": {"path": "/w/AAA.md", "added": 1, "removed": 0}}}),
+        ),
     ];
     bus.append(&more.join("\n"));
     rig.settle("the new file is listed", |desk| {
@@ -404,7 +419,11 @@ fn the_picked_file_stays_picked_when_the_list_grows() {
             .shown_changes()
             .is_some_and(|v| v.snapshot().files.len() == 4)
     });
-    assert_eq!(picked(&mut rig).as_deref(), Some("src/parse.rs"), "kept by its path");
+    assert_eq!(
+        picked(&mut rig).as_deref(),
+        Some("src/parse.rs"),
+        "kept by its path"
+    );
 }
 
 #[test]
