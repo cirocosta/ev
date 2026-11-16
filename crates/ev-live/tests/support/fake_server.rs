@@ -30,6 +30,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -247,6 +248,14 @@ impl FakeServer {
         // the server itself is a machine, as the real one lists itself.
         server.set_machines(vec![machine(name, true, None)]);
         server
+    }
+
+    /// drive a test barrier on the fixture's existing runtime.
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.runtime
+            .as_ref()
+            .expect("server alive")
+            .block_on(future)
     }
 
     /// serve the same fixture on an owned loopback socket, refusing all effects.

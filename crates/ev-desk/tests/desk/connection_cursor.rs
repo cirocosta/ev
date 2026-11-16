@@ -27,16 +27,12 @@ const MARKERS: [&str; 4] = [
     "cursor-new-answer",
 ];
 
-fn wait<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("barrier waiter")
-        .block_on(async { tokio::time::timeout(BOUND, future).await.expect("barrier") })
+fn wait<T>(server: &FakeServer, future: impl Future<Output = T>) -> T {
+    server.block_on(async { tokio::time::timeout(BOUND, future).await.expect("barrier") })
 }
 
-fn observed(activity: &mut watch::Receiver<u64>, done: impl Fn() -> bool) {
-    wait(async {
+fn observed(server: &FakeServer, activity: &mut watch::Receiver<u64>, done: impl Fn() -> bool) {
+    wait(server, async {
         loop {
             if done() {
                 return;
@@ -114,7 +110,7 @@ fn held_replay_captures_the_appended_suffix_before_live() {
         &format!("/v1/sessions/{ID}/events?after={n}"),
         "",
     );
-    wait(held.entered).expect("held response entered");
+    wait(&server, held.entered).expect("held response entered");
     for line in &all[n..] {
         server.push(ID, line);
     }
@@ -136,7 +132,7 @@ fn held_replay_captures_the_appended_suffix_before_live() {
     }
     assert_eq!(replayed, ((n as u64 + 1)..=m as u64).collect::<Vec<_>>());
     drop(reader);
-    observed(&mut activity, || server.open_streams() == 0);
+    observed(&server, &mut activity, || server.open_streams() == 0);
     eprintln!("owned fixture streams drained: {}", server.open_streams());
 }
 
@@ -154,11 +150,11 @@ fn held_responses_end_when_release_or_the_client_is_dropped() {
             &format!("/v1/sessions/{ID}/events?after=0"),
             "",
         );
-        wait(held.entered).expect("held response entered");
+        wait(&server, held.entered).expect("held response entered");
         assert_eq!(server.open_streams(), 1);
         if cancel_client {
             drop(stream);
-            observed(&mut activity, || server.open_streams() == 0);
+            observed(&server, &mut activity, || server.open_streams() == 0);
             // peer cancellation must finish even while the release is owned.
             drop(held.release);
         } else {
@@ -166,7 +162,7 @@ fn held_responses_end_when_release_or_the_client_is_dropped() {
             let mut response = Vec::new();
             stream.read_to_end(&mut response).expect("handler ended");
             assert!(response.is_empty(), "held headers were never sent");
-            observed(&mut activity, || server.open_streams() == 0);
+            observed(&server, &mut activity, || server.open_streams() == 0);
         }
     }
 }
@@ -258,8 +254,10 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     let path = format!("/v1/sessions/{ID}/events");
     let held = server.hold_next_events(ID);
     server.drop_streams();
-    observed(&mut activity, || server.seen_where("GET", &path).len() >= 2);
-    wait(held.entered).expect("resumed response entered");
+    observed(&server, &mut activity, || {
+        server.seen_where("GET", &path).len() >= 2
+    });
+    wait(&server, held.entered).expect("resumed response entered");
     let requests = server.seen_where("GET", &path);
     eprintln!(
         "cursor requests: {:?}",
@@ -281,7 +279,7 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     );
     let before = slot.generation();
     held.release.send(()).expect("release resumed replay");
-    wait(async {
+    wait(&server, async {
         loop {
             let generation = slot.generation();
             let snapshot = slot.load();
@@ -318,6 +316,6 @@ fn a_dropped_stream_resumes_after_the_exact_cursor_and_paints_each_row_once() {
     assert_eq!(server.open_streams(), 1);
     // dropping Desk invokes Hub's existing cancellation and runtime shutdown.
     drop(rig);
-    observed(&mut activity, || server.open_streams() == 0);
+    observed(&server, &mut activity, || server.open_streams() == 0);
     eprintln!("owned fixture streams drained: {}", server.open_streams());
 }
