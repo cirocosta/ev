@@ -355,3 +355,66 @@ fn a_changes_tab_comes_back_with_its_conversation() {
         Some(Body::Changes(_))
     ));
 }
+
+#[test]
+fn slash_changes_opens_the_view() {
+    let (mut rig, _bus) = rig();
+    rig.desk().focus_composer();
+    rig.nudge();
+    rig.type_text("/changes");
+    rig.enter(false);
+    rig.pump();
+    assert!(rig.desk().views().shown_changes().is_some(), "/changes shows it");
+    assert_eq!(changes_count(&mut rig), 1);
+}
+
+#[test]
+fn the_picked_file_stays_picked_when_the_list_grows() {
+    let (mut rig, bus) = rig();
+    rig.desk().run(ev_desk::keys::Action::ToggleSidebar);
+    answered(&mut rig, &bus);
+    // pick the last file, src/parse.rs
+    rig.key(Key::char('j'), Modifiers::NONE, code::J);
+    rig.key(Key::char('j'), Modifiers::NONE, code::J);
+    let picked = |rig: &mut Rig| {
+        rig.desk()
+            .views()
+            .shown_changes()
+            .and_then(|v| v.picked().map(|f| f.short().to_owned()))
+    };
+    assert_eq!(picked(&mut rig).as_deref(), Some("src/parse.rs"));
+    // the session edits a file that sorts first: every row after it moves
+    let line = |seq: u64, kind: &str, body: serde_json::Value| {
+        let mut line =
+            serde_json::json!({"seq": seq, "time": "2026-10-18T10:00:00Z", "type": kind});
+        line[kind.replace('.', "_")] = body;
+        line.to_string()
+    };
+    let more = [
+        line(13, "turn.start", serde_json::json!({"id": "t1"})),
+        line(14, "message", serde_json::json!({"role": "user", "text": "one more"})),
+        line(15, "message", serde_json::json!({"role": "assistant", "tool_calls": [{"id": "z",
+            "name": "edit_file", "arguments": {"path": "/w/AAA.md"}}]})),
+        line(16, "message", serde_json::json!({"role": "tool", "tool_call_id": "z", "text": "ok",
+            "facts": {"edit": {"path": "/w/AAA.md", "added": 1, "removed": 0}}})),
+    ];
+    bus.append(&more.join("\n"));
+    rig.settle("the new file is listed", |desk| {
+        desk.views()
+            .shown_changes()
+            .is_some_and(|v| v.snapshot().files.len() == 4)
+    });
+    assert_eq!(picked(&mut rig).as_deref(), Some("src/parse.rs"), "kept by its path");
+}
+
+#[test]
+fn cmd_w_closes_the_changes_tab_and_shows_its_conversation() {
+    let (mut rig, _bus) = rig();
+    rig.desk().show_changes();
+    rig.nudge();
+    rig.cmd('w', code::W);
+    rig.pump();
+    assert_eq!(changes_count(&mut rig), 0);
+    assert!(rig.desk().conversation_shown());
+    assert_eq!(rig.desk().tabs().len(), 1, "the conversation stays");
+}
