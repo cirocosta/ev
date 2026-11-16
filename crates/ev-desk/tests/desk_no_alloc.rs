@@ -213,6 +213,46 @@ fn a_scroll_frame_in_a_long_diff_allocates_nothing() {
     );
 }
 
+#[test]
+fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
+    let mut rig = md_preview_open(3500);
+    let window = rig.window;
+    let scroll = |rig: &mut Rig, dy: f32| {
+        rig.desk()
+            .shown_preview_mut()
+            .expect("preview")
+            .scroll_by(dy);
+    };
+    // walk the path once, so that what is measured is prepared
+    for _ in 0..300 {
+        scroll(&mut rig, 40.0);
+        rig.nudge();
+    }
+    for _ in 0..300 {
+        scroll(&mut rig, -40.0);
+        rig.nudge();
+    }
+    let mut worst = 0;
+    let mut total = 0;
+    for n in 0..100 {
+        scroll(&mut rig, 40.0);
+        rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
+        let allocs = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "frame {n} was not drawn: nothing was measured");
+        worst = worst.max(allocs);
+        total += allocs;
+    }
+    assert_eq!(
+        worst,
+        0,
+        "a scroll frame of the preview allocated ({total} in all), first at:\n{}",
+        where_it_was()
+    );
+}
+
 // ---- the states of the window, one frame each, unchanged ----
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -848,6 +888,49 @@ fn changes_open(lines: usize, open: bool) -> Rig {
     rig
 }
 
+/// A Markdown document of about `lines` lines: headings, prose with
+/// marks and links, lists, a table and code, repeated.
+fn markdown(lines: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("---\ntitle: A long document\nowner: docs\n---\n");
+    let mut n = 0;
+    while out.lines().count() < lines {
+        let _ = write!(
+            out,
+            "## Section {n}\n\nSome *prose* with `code` and a [link](https://example.com/{n}), \
+             long enough to wrap in the reading column at least once.\n\n\
+             - first item {n}\n- second item\n\n\
+             | a | b |\n| --- | --- |\n| {n} | two |\n\n\
+             ```rust\nfn f{n}() -> u32 {{ {n} }}\n```\n\n"
+        );
+        n += 1;
+    }
+    out
+}
+
+/// A Markdown file tab shown as its preview, its rows drawn; `lines`
+/// lines long.
+fn md_preview_open(lines: usize) -> Rig {
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    rig.desk().open_file("README.md", 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    let text = markdown(lines);
+    let before = rig.desk().documents_consumed();
+    bus.answer_read(0, Ok((&text, "v1")));
+    rig.settle("the file arrived", |desk| {
+        desk.documents_consumed() > before
+    });
+    rig.desk().toggle_file_preview();
+    rig.nudge();
+    rig.settle("the preview is drawn", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| p.shown().is_some() && !p.asking() && p.drawn())
+    });
+    rig.pump();
+    rig
+}
+
 fn archives_page() -> Rig {
     let params = ev_live::Params {
         sessions: 600,
@@ -918,6 +1001,7 @@ states! {
     the_settings_providers_tab_with_a_typed_key_allocates_nothing => settings_providers_with_a_key();
     the_archives_page_allocates_nothing => archives_page();
     an_idle_changes_tab_with_a_diff_allocates_nothing => changes_open(3, false);
+    an_idle_markdown_preview_allocates_nothing => md_preview_open(200);
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail

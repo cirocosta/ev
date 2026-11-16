@@ -68,6 +68,12 @@ pub const CASES: &[Case] = &[
     // are those of the neighbours, `desk.scroll` and `desk.open_300k`
     Case::new("desk.changes_scroll_10k", 150, changes_scroll_10k).zero_alloc(),
     Case::new("desk.changes_open_2000", 8000, changes_open_2000),
+    // report-only until measured: the preview is held to the 4000 lines a
+    // preview accepts, so its scroll case is at that limit
+    Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k)
+        .zero_alloc()
+        .report_only(),
+    Case::new("desk.preview_edit_200k", 8000, preview_edit_200k).report_only(),
     Case::new(
         "desk.archives_10k_scroll",
         ARCHIVES_BUDGET,
@@ -1669,5 +1675,135 @@ fn changes_open_2000(run: &mut Run) {
             bench.settle(&mut |_| true);
         }
         run.note("files", 2000.0);
+    });
+}
+
+/// A Markdown document of `bytes` bytes or more, in sections of a
+/// heading, a long paragraph with marks and a link, a list and code, and
+/// under 4000 lines (what a preview accepts).
+pub fn markdown_document(bytes: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("---\ntitle: A long document\nowner: docs\n---\n");
+    let mut n = 0;
+    while out.len() < bytes {
+        let _ = write!(
+            out,
+            "## Section {n}\n\nSome *prose* with `code` and a [link](https://example.com/{n}), \
+             long enough to wrap in the reading column at least once, and then some more \
+             words so that a line holds about what a written paragraph holds.\n\n\
+             - first item {n}\n- second item\n\n```rust\nfn f{n}() -> u32 {{ {n} }}\n```\n\n"
+        );
+        n += 1;
+    }
+    out
+}
+
+/// The preview on screen shows the editor's text as it is now, its rows
+/// in view prepared.
+fn preview_drawn(desk: &mut Desk) -> bool {
+    let Some(revision) = desk
+        .file_tabs()
+        .shown_tab()
+        .map(|tab| tab.host.editor().document().buffer().revision())
+    else {
+        return false;
+    };
+    desk.shown_preview()
+        .is_some_and(|p| p.shown() == Some(revision) && !p.asking() && p.drawn())
+}
+
+/// A Markdown file tab with `text`, shown as its preview, drawn.
+fn preview_world(bench: &mut dyn Bench, text: &str) {
+    bench.settle(&mut |d| quiet(d));
+    bench
+        .desk()
+        .stage_file("README.md", text, crate::file_tabs::Staged::Normal);
+    bench.desk().toggle_file_preview();
+    bench.nudge();
+    bench.settle(&mut preview_drawn);
+}
+
+/// `desk.preview_scroll_4k`: scrolling the preview of a Markdown file at
+/// the 4000 lines a preview accepts.
+fn preview_scroll_4k(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let text = markdown_document(150 * 1024);
+        let lines = text.lines().count();
+        assert!(lines < 4000, "{lines} lines: the preview would refuse it");
+        preview_world(bench, &text);
+        let mut sums = Sums::default();
+        let step = |bench: &mut dyn Bench, dy: f32| {
+            if let Some(preview) = bench.desk().shown_preview_mut() {
+                preview.scroll_by(dy);
+            }
+            bench.nudge();
+        };
+        for _ in 0..STEPS {
+            step(bench, 40.0);
+            bench.settle(&mut preview_drawn);
+        }
+        for _ in 0..STEPS {
+            step(bench, -40.0);
+            bench.settle(&mut preview_drawn);
+        }
+        for _ in 0..24 {
+            step(bench, 40.0);
+            bench.frame();
+        }
+        for _ in 0..STEPS - 24 {
+            step(bench, 40.0);
+            bench.sample(run, &mut sums);
+        }
+        #[allow(clippy::cast_precision_loss)] // a line count
+        run.note("lines", lines as f64);
+        finish(bench, run, &sums);
+    });
+}
+
+/// `desk.preview_edit_200k`: from an edit of a 200 KiB Markdown file to
+/// its preview showing it: the frame that asks, the derivation on the
+/// runtime (its limits, the parse, the rows, the region that changed),
+/// the answer, and the frames that draw the changed rows.
+fn preview_edit_200k(run: &mut Run) {
+    let spec = Spec {
+        follows: 1,
+        replay: 200,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let text = markdown_document(200 * 1024);
+        preview_world(bench, &text);
+        let cx = ev_edit::doc::Cx::default();
+        let edit = |bench: &mut dyn Bench| {
+            if let Some(tab) = bench.desk().shown_file_tab_mut() {
+                let doc = tab.host.editor_mut().document_mut();
+                doc.goto_line(400);
+                let key = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::char('i'))
+                    .with_text("i");
+                doc.key(&key, &cx);
+                doc.text_event(&ev_host::TextEvent::Commit("x".into()), &cx);
+                let escape = ev_host::KeyEvent::new(ev_host::KeyState::Down, ev_host::Key::Escape);
+                doc.key(&escape, &cx);
+            }
+        };
+        for _ in 0..20 {
+            edit(bench);
+            bench.nudge();
+            bench.settle(&mut preview_drawn);
+        }
+        for _ in 0..60 {
+            run.sample(|| {
+                edit(bench);
+                bench.nudge();
+                bench.settle(&mut preview_drawn);
+            });
+        }
+        #[allow(clippy::cast_precision_loss)] // a byte count
+        run.note("bytes", text.len() as f64);
     });
 }
