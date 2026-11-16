@@ -9,9 +9,9 @@
 //!
 //! It has the navigation controls 80 points from the left edge (below
 //! the traffic lights), the sidebar toggle and the bell at the right end.
-//! While the sidebar is hidden the toggle is the strip's. Home has no
-//! page to go to until the new-session page exists. A press on the
-//! row's own background moves the window (see `Desk::event`).
+//! While the sidebar is hidden the toggle is the strip's. Home opens the
+//! start page. A press on the row's own background moves the window (see
+//! `Desk::event`).
 
 use ev_draw::color::Paint;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
@@ -98,16 +98,21 @@ fn navigation(
         ) {
             out.push(Act::Forward);
         }
-        // the new-session page is not reached from here yet: Home is
-        // drawn, inert, in the second ink
+        // Home opens the start page, as Cmd-N does; its word is in the
+        // second ink, as the arrows beside it are
         let home = Style::row()
             .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
             .padding(Edges::xy(bleed::CHROME, 0.0))
             .radius(radius::CONTROL)
             .align(Align::Center, Align::Center);
-        ui.group(Id::new("home"), Role::Button, "Home", &home, |ui| {
-            ui.label(Id::new("l"), "Home", &styles.nav, false);
-        });
+        if ui
+            .clickable(Id::new("home"), Role::Button, "Home", &home, |ui, _| {
+                ui.label(Id::new("l"), "Home", &styles.nav, false);
+            })
+            .clicked()
+        {
+            out.push(Act::Home);
+        }
     });
 }
 

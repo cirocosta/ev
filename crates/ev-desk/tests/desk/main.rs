@@ -71,6 +71,7 @@ mod fold_plan_still;
 mod goal_buttons;
 mod golden;
 mod header;
+mod home_button;
 mod idle_window;
 mod inbox;
 mod inbox_buttons;
