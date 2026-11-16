@@ -59,6 +59,7 @@ mod feed_catch_up;
 mod feed_follow;
 mod feed_place_replay;
 mod feed_scale;
+mod feed_shell;
 mod feed_tools;
 mod feed_turn_rows;
 mod file_close_button;

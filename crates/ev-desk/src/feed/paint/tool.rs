@@ -164,13 +164,36 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         Some(at) => Cow::Owned(format!("{}:{at}", line.hint)),
         None => Cow::Borrowed(&*line.hint),
     };
-    let hint = c.fit(&named, hint_style, (edge - hint_at - GAP).max(20.0));
+    let room = (edge - hint_at - GAP).max(20.0);
+    // a preview's count of what it leaves out (" · +2 more") is never
+    // cut: the body before it gives way
+    let hint = match count_suffix(&named) {
+        Some(at) if c.width(&named, hint_style) > room => {
+            let (body, count) = named.split_at(at);
+            let body = c.fit(
+                body,
+                hint_style,
+                (room - c.width(count, hint_style)).max(20.0),
+            );
+            Cow::Owned(format!("{body}{count}"))
+        }
+        _ => c.fit(&named, hint_style, room),
+    };
     c.label(&hint, hint_style, hint_at, text);
     if c.row.foldable() {
         let rect = Rect::new(x - 6.0, top - 2.0, c.w + 12.0, LINE + 4.0);
         c.hit(rect, Hit::Fold);
     }
     top + LINE + bottom
+}
+
+/// Where a hint's count of what it leaves out starts: the ` · +N more`
+/// or ` · +N lines` that ends a shell preview or title.
+fn count_suffix(hint: &str) -> Option<usize> {
+    let at = hint.rfind(" \u{b7} +")?;
+    let rest = &hint[at + " \u{b7} +".len()..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && matches!(&rest[digits..], " more" | " lines")).then_some(at)
 }
 
 /// A subagent's child session: its task, its status, and an "Open"
