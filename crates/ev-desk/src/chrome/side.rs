@@ -457,9 +457,11 @@ fn menu(
                         chosen = Some(Pick::Machine(Some(key.clone())));
                     }
                 }
-                // the page of the machine the list is filtered to
+                // the page of the machine the list is filtered to: an
+                // action, ruled off from the choices
                 if let Some(machine) = &filters.machine {
                     let at = choices.machines.len() as u64 + 1;
+                    Popup::MENU.rule(ui, Id::new("rule"));
                     if item(ui, styles, at, "Machine page", false) {
                         chosen = Some(Pick::Page(machine.clone()));
                     }
