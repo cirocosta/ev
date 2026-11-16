@@ -34,6 +34,9 @@ pub struct Staged {
     memory: Option<(Arc<ev_live::MemoryList>, Arc<[ev_live::Proposal]>)>,
     /// What the servers answer to a session's changes.
     changes: Changed,
+    /// Counts the asks of a server's host, which a world with memory
+    /// reports (the machine page's poses): its load follows them.
+    infos: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// What a staged server answers when asked for a session's changes.
@@ -76,6 +79,7 @@ impl Staged {
             notices: None,
             memory: None,
             changes: Changed::Files(HashMap::new()),
+            infos: Arc::default(),
         }
     }
 
@@ -117,6 +121,44 @@ impl Staged {
 }
 
 impl Source for Staged {
+    /// A world with memory reports a host whose load waves with each
+    /// ask, so the machine page's charts show a history; others refuse,
+    /// as before.
+    fn info(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_client::Info, ev_live::RequestError>> {
+        let n = self
+            .infos
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let hosted = self.memory.is_some();
+        Box::pin(async move {
+            if !hosted {
+                return Err(ev_live::RequestError::new(
+                    "this source has no server information",
+                ));
+            }
+            let wave = [3.0, 4.2, 5.1, 4.4, 2.9, 1.8, 2.6, 6.3, 5.0, 3.7, 2.2, 3.4];
+            let load = wave[usize::try_from(n % 12).unwrap_or(0)];
+            let info = json!({
+                "api": 4, "name": &*machine, "build": "2026.11.15-staged",
+                "defaults": {"model": "synthetic", "effort": "medium", "permissions": "ask"},
+                "host": {"os": "macos", "arch": "arm64", "cpus": 8, "load1": load,
+                    "mem_total": 32u64 << 30, "mem_available": (10u64 + n % 6) << 30,
+                    "uptime": 3 * 86_400 + 4 * 3600, "shells": 2,
+                    "disk": {"path": "/", "total": 1000u64 << 30, "available": 412u64 << 30}},
+            });
+            serde_json::from_value(info).map_err(|e| ev_live::RequestError::new(&e.to_string()))
+        })
+    }
+
+    fn machine_report(
+        &self,
+        _machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_client::MachineReport, ev_live::RequestError>> {
+        Box::pin(async { Ok(ev_client::MachineReport::default()) })
+    }
+
     fn follow(
         &self,
         session: SessionKey,
