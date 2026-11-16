@@ -568,6 +568,46 @@ mod window_test {
                     Self::probe(host, probes::terminate_later);
                 }
                 28 => Self::probe(host, probes::no_clock_resize),
+                29 => {
+                    self.log_mark = log_len();
+                    self.animate = 1;
+                    self.request(host);
+                    self.wait(host);
+                }
+                30 => {
+                    let frames = frames_since(self.log_mark);
+                    if frames.len() < 2 && self.poll(host) {
+                        return;
+                    }
+                    check(frames.len() == 2, || {
+                        format!("no-clock follow-up: {} frames, wanted 2", frames.len())
+                    });
+                    check(
+                        frames.iter().all(|f| f.kind == FrameKind::Immediate),
+                        || format!("no-clock follow-up kinds: {frames:?}"),
+                    );
+                    self.log_mark = log_len();
+                    self.request(host);
+                    self.wait(host);
+                }
+                31 => {
+                    let frames = frames_since(self.log_mark);
+                    if frames.is_empty() && self.poll(host) {
+                        return;
+                    }
+                    check(
+                        frames.len() == 1 && frames[0].kind == FrameKind::Immediate,
+                        || format!("no-clock later request: {frames:?}"),
+                    );
+                    self.log_mark = log_len();
+                    self.wait(host);
+                }
+                32 => {
+                    check(frames_since(self.log_mark).is_empty(), || {
+                        "no-clock fallback drew without a request".into()
+                    });
+                    self.wait(host);
+                }
                 _ => {
                     check(self.quit_requests == 1, || {
                         format!("{} QuitRequested commands, wanted 1", self.quit_requests)

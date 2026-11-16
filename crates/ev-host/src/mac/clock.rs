@@ -203,8 +203,15 @@ impl WindowShared {
     }
 
     fn resume(&self) {
-        self.clock.running.set(true);
-        self.clock.with_link(|link| link.set_paused(false));
+        let clock = &self.clock;
+        let link = clock.link.borrow();
+        clock.running.set(link.is_some());
+        if let Some(link) = link.as_ref() {
+            link.set_paused(false);
+        } else if clock.requested.get() {
+            // no display callback can answer a request made inside a frame.
+            self.post_frame(FrameKind::Immediate);
+        }
     }
 
     fn pause(&self) {
