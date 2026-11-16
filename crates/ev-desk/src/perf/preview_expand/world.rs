@@ -110,6 +110,7 @@ pub(super) struct ImageWorld<P: Present> {
     received: Receiver<()>,
     slot: Arc<AtomicU8>,
     width: f32,
+    drain: fn(&P) -> bool,
 }
 
 impl<P: Present> ImageWorld<P> {
@@ -221,15 +222,28 @@ impl<P: Present> ImageWorld<P> {
         )
     }
 
+    fn try_idle(&self) -> bool {
+        (self.drain)(self.world.script.handler().presenter())
+    }
+
     pub fn idle(&self) {
-        self.world.script.handler().presenter().idle();
+        assert!(self.try_idle(), "expansion perf GPU completion timed out");
     }
 }
 
 impl<P: Present> Drop for ImageWorld<P> {
     fn drop(&mut self) {
-        // the last image frame finishes before backend, store or world drop.
-        self.idle();
+        if std::thread::panicking() {
+            // preserve the original failure while still attempting the drain.
+            // neither a timeout nor another panic is successful completion.
+            let drained =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.try_idle()));
+            if !matches!(drained, Ok(true)) {
+                eprintln!("expansion perf GPU drain failed during unwinding");
+            }
+        } else {
+            self.idle();
+        }
     }
 }
 
@@ -239,6 +253,7 @@ fn build<P: Present>(
     arena: Arena,
     images: ImageStore,
     presenter: P,
+    drain: fn(&P) -> bool,
 ) -> ImageWorld<P> {
     let spec = Spec {
         follows: 1,
@@ -318,6 +333,7 @@ fn build<P: Present>(
         received,
         slot,
         width: WIDTH,
+        drain,
     }
 }
 
@@ -331,7 +347,14 @@ impl ImageWorld<NullPresenter> {
         let renderer =
             NullRenderer::new(arena.clone(), heap, atlas.clone()).with_images(images.clone());
         eprintln!("preview expansion backend: NullRenderer/FixedShaper");
-        build(shaper, atlas, arena, images, NullPresenter(renderer))
+        build(
+            shaper,
+            atlas,
+            arena,
+            images,
+            NullPresenter(renderer),
+            |_| true,
+        )
     }
 }
 
@@ -351,6 +374,13 @@ impl ImageWorld<ev_ui::MetalPresenter> {
         renderer.set_images(&images);
         let presenter = ev_ui::MetalPresenter::offscreen(device, renderer, 2400, 1600).ok()?;
         eprintln!("preview expansion backend: offscreen Metal/CoreText");
-        Some(build(shaper, atlas, arena, images, presenter))
+        Some(build(
+            shaper,
+            atlas,
+            arena,
+            images,
+            presenter,
+            ev_ui::MetalPresenter::wait_idle,
+        ))
     }
 }

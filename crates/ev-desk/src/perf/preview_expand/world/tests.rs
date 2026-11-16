@@ -47,8 +47,18 @@ impl UploadGate {
         )
     }
     fn release(&self) {
-        *self.released.lock().expect("release") = true;
+        *self
+            .released
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
         self.release.notify_all();
+    }
+}
+
+struct ReleaseUpload(Arc<UploadGate>);
+impl Drop for ReleaseUpload {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -86,6 +96,7 @@ fn modal_keys(window: &ImageWorld<NullPresenter>) -> Vec<ImageKey> {
 fn full_scene_waits_for_real_upload_publication_and_resolves_every_fitted_tile() {
     let mut window = ImageWorld::null();
     let (gate, entered) = UploadGate::new();
+    let _release = ReleaseUpload(Arc::clone(&gate));
     window.images.attach_textures(gate.clone());
     let point = fixture(&mut window);
     assert!(
@@ -225,6 +236,7 @@ fn metal_setup_publishes_the_full_scene_without_timing() {
     window.arm_modal(WIDTH);
     open_at(&mut window, point);
     window.idle();
+    assert!(window.try_idle(), "explicit Metal setup GPU completion");
     let render = window.world.stats().render;
     let images = window.images.stats();
     eprintln!(
@@ -269,6 +281,7 @@ fn no_attached_renderer_store_cannot_claim_ready_or_start_modal_loads() {
         arena,
         ImageStore::new(),
         NullPresenter(renderer),
+        |_| true,
     );
     let point = fixture(&mut window);
     let loads = window.images.stats().loads;
@@ -308,6 +321,7 @@ fn no_attached_renderer_store_cannot_claim_ready_or_start_modal_loads() {
 fn withheld_real_completion_wake_leaves_ready_pixels_unpublished_until_forwarded() {
     let mut window = ImageWorld::null();
     let (gate, entered) = UploadGate::new();
+    let _release = ReleaseUpload(Arc::clone(&gate));
     window.images.attach_textures(gate.clone());
     let point = fixture(&mut window);
     assert!(
@@ -364,4 +378,90 @@ fn withheld_real_completion_wake_leaves_ready_pixels_unpublished_until_forwarded
         0,
         "no repeated observation without another completion"
     );
+}
+
+#[test]
+fn false_backend_drain_is_not_successful_idle() {
+    let mut window = ImageWorld::null();
+    window.drain = |_| false;
+    assert!(!(window.drain)(window.world.script.handler().presenter()));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| window.idle()));
+    window.drain = |_| true;
+    assert!(
+        result.is_err(),
+        "a backend drain timeout must fail the perf case"
+    );
+}
+
+#[test]
+fn poisoned_upload_release_remains_safe_for_cleanup() {
+    let (gate, _) = UploadGate::new();
+    let worker_gate = Arc::clone(&gate);
+    assert!(
+        std::thread::spawn(move || {
+            let _locked = worker_gate.released.lock().expect("gate lock");
+            panic!("worker failed while holding gate mutex");
+        })
+        .join()
+        .is_err()
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gate.release()));
+    assert!(
+        result.is_ok(),
+        "cleanup must recover the poisoned gate mutex"
+    );
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _release = ReleaseUpload(Arc::clone(&gate));
+        panic!("original assertion with poisoned gate");
+    }))
+    .expect_err("original assertion remains");
+    assert_eq!(
+        failed.downcast_ref::<&str>(),
+        Some(&"original assertion with poisoned gate")
+    );
+    assert!(
+        *gate
+            .released
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    );
+}
+
+#[test]
+fn final_false_drain_fails_but_does_not_replace_an_existing_panic() {
+    let failed = std::panic::catch_unwind(|| {
+        let mut window = ImageWorld::null();
+        window.drain = |_| false;
+        drop(window);
+    });
+    assert!(failed.is_err(), "final drain timeout cannot report success");
+    let failed = std::panic::catch_unwind(|| {
+        let mut window = ImageWorld::null();
+        window.drain = |_| false;
+        panic!("original fixture failure");
+    })
+    .expect_err("the original failure remains");
+    assert_eq!(
+        failed.downcast_ref::<&str>(),
+        Some(&"original fixture failure")
+    );
+}
+
+#[test]
+fn upload_release_guard_unblocks_a_held_worker_during_unwind() {
+    let (gate, entered) = UploadGate::new();
+    gate.armed.store(true, Ordering::Release);
+    let worker_gate = Arc::clone(&gate);
+    let worker = std::thread::spawn(move || {
+        worker_gate.create(&Pixels::from_straight(1, 1, vec![0; 4]).expect("pixels"))
+    });
+    entered
+        .recv_timeout(Duration::from_secs(20))
+        .expect("worker is held");
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _release = ReleaseUpload(Arc::clone(&gate));
+        panic!("pre-release assertion");
+    }));
+    assert!(failed.is_err());
+    assert!(worker.join().expect("released worker finishes").is_ok());
 }
