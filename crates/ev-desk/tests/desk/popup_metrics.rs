@@ -1,6 +1,7 @@
 //! Every floating surface takes its look from one `Popup`: each popup
 //! the window opens (the sidebar's filter and More menus, the strip's
-//! view menu, a row's context menu, the notification panel, the palette)
+//! view menu, a row's context menu, the notification panel, the palette,
+//! the find bar, Home's mention picker)
 //! is drawn with the one shadow (16 of blur) and a corner of 8, 12 for
 //! the palette; its menu rows are 32 tall and sit 4 inside the surface,
 //! their text 8 in.
@@ -111,4 +112,14 @@ fn every_popup_has_the_one_look() {
     rig.cmd('k', code::K);
     rig.pump();
     check(&rig, "the palette", 12.0);
+    escape(&mut rig);
+    rig.cmd('f', code::F);
+    check(&rig, "the find bar", 8.0);
+    escape(&mut rig);
+    rig.cmd('n', code::N);
+    rig.type_text("@");
+    rig.pump();
+    assert!(rig.desk().start_picker().is_some(), "the mention picker");
+    assert!(!items(&rig).is_empty(), "the picker lists rows");
+    check(&rig, "the mention picker", 8.0);
 }

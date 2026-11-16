@@ -25,9 +25,10 @@ use ev_host::{Event, Key, KeyState};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
 use super::controls::{self, Button};
+use crate::chrome::popup::Popup;
 use crate::icons::{Icon, Mark};
 use crate::mention::{Entry, Kind, LOADING, Mention, NO_MATCH};
-use crate::theme::{Styles, Type, height, icon, radius, role, space};
+use crate::theme::{Styles, height, icon, radius, role, space};
 
 /// The picker's width: room for a project's name and what the row is.
 pub const PICKER_WIDTH: f32 = 360.0;
@@ -297,21 +298,13 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         out.dismissed = true;
         return out;
     }
-    let t = ui.theme();
-    let (raised, line) = (t.raised, t.border);
+    let popup = Popup::MENU;
     // never wider than the box it hangs from: in a narrow window a wider
     // one is pushed off the box's edge
     let width = ui
         .rect(under)
         .map_or(PICKER_WIDTH, |r| r.w.min(PICKER_WIDTH));
-    let panel = Style::column()
-        .size(Sizing::Fixed(width), Sizing::FIT)
-        .fill(raised)
-        .border(1.0, line)
-        .radius(radius::FLOAT)
-        // 4 inside a 12 surface, rows of 8: concentric corners, and the
-        // rows' text (4 + 8 in) on the box's text edge (its padding, 12)
-        .padding(Edges::all(space::S4));
+    let panel = popup.panel().size(Sizing::Fixed(width), Sizing::FIT);
     let at = Anchor::Node {
         id: under,
         side: Side::Below,
@@ -319,33 +312,22 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
     let placed = ui.rect(float).is_some();
-    let name = TextStyle {
-        font: styles.fonts.regular,
-        size: Type::UI.size,
-        line_height: Type::UI.line,
-        paint: Paint::indexed(role::TEXT),
-        ..styles.body
-    };
+    // a refused row still takes a click (it says why), in the faint ink
     let refused = TextStyle {
         paint: Paint::indexed(role::TEXT_3),
-        ..name
+        ..styles.ui
+    };
+    let kind = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.label
     };
     ui.floating(float, at, &panel, |ui| {
         for (n, entry) in view.entries.iter().enumerate() {
-            let mut style = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                .padding(Edges::xy(space::S8, 0.0))
-                .gap(space::S8)
-                .radius(radius::BLOCK)
-                .align(Align::Start, Align::Center);
-            if n == view.at {
-                // the keyboard's row: the fill the other menus show it with
-                style = style.fill(ui.theme().row_focus);
-            }
+            let style = popup.row(n == view.at);
             let text = if entry.refused.is_some() {
                 &refused
             } else {
-                &name
+                &styles.ui
             };
             let r = ui.clickable(
                 Id::new("row").with(n as u64),
@@ -359,7 +341,7 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
                     ui.container(Id::new("words"), &words, |ui| {
                         ui.label_truncated(Id::new("l"), &entry.label, text);
                     });
-                    ui.label(Id::new("d"), entry.detail, &styles.small, false);
+                    ui.label(Id::new("d"), entry.detail, &kind, false);
                 },
             );
             if r.clicked() {
@@ -380,11 +362,11 @@ pub fn picker(ui: &mut Ui, styles: &Styles, under: Id, view: &PickerView) -> Pic
         };
         if let Some(note) = note {
             let style = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                .padding(Edges::xy(space::S8, 0.0))
+                .size(Sizing::GROW, Sizing::Fixed(popup.row))
+                .padding(Edges::xy(popup.inset, 0.0))
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("note"), &style, |ui| {
-                ui.label_truncated(Id::new("l"), note, &styles.small);
+                ui.label_truncated(Id::new("l"), note, &kind);
             });
         }
         if failed {
@@ -406,9 +388,11 @@ fn failed_lines(ui: &mut Ui, styles: &Styles, failed: &[(Arc<str>, String)]) -> 
     };
     let mut retry = None;
     for (n, (_, line)) in failed.iter().enumerate() {
+        // a line of the popup, not a row the keyboard moves to
+        let popup = Popup::MENU;
         let style = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-            .padding(Edges::xy(space::S8, 0.0))
+            .size(Sizing::GROW, Sizing::Fixed(popup.row))
+            .padding(Edges::xy(popup.inset, 0.0))
             .gap(space::S8)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("failed").with(n as u64), &style, |ui| {
