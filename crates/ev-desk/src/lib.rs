@@ -53,6 +53,7 @@ pub mod ops;
 mod page;
 pub mod palette;
 mod palette_ops;
+pub mod panes;
 pub mod paths;
 #[cfg(feature = "perf")]
 pub mod perf;

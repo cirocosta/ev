@@ -1,0 +1,427 @@
+//! Placement and selection of resources whose owners live outside the panes.
+//!
+//! Serials name owners, never positions in their registries. Moving or merging
+//! changes only this arrangement; the caller releases an owner only on close.
+
+/// A runtime resource in the window's session tabs or view registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Resource {
+    Session(u64),
+    View(u64),
+}
+
+/// A pane's identity, stable when its position changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PaneId(u64);
+
+impl PaneId {
+    pub fn serial(self) -> u64 {
+        self.0
+    }
+}
+
+/// Which adjacent pane or edge a command targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Previous,
+    Next,
+}
+
+pub const MIN_WIDTH: f32 = 400.0;
+pub const DEFAULT_WIDTH: f32 = 560.0;
+pub const MAX_WIDTH: f32 = 1600.0;
+
+/// One pane, including its selection even when it is outside the viewport.
+#[derive(Debug)]
+pub struct Pane {
+    id: PaneId,
+    tabs: Vec<Resource>,
+    selected: Option<Resource>,
+    width: f32,
+}
+
+impl Pane {
+    pub fn id(&self) -> PaneId {
+        self.id
+    }
+
+    pub fn tabs(&self) -> &[Resource] {
+        &self.tabs
+    }
+
+    pub fn selected(&self) -> Option<Resource> {
+        self.selected
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    fn remove(&mut self, resource: Resource) {
+        let Some(at) = self.tabs.iter().position(|tab| *tab == resource) else {
+            return;
+        };
+        self.tabs.remove(at);
+        if self.selected == Some(resource) {
+            self.selected = self
+                .tabs
+                .get(at.min(self.tabs.len().saturating_sub(1)))
+                .copied();
+        }
+    }
+}
+
+/// The sole authority for tab membership, selection and command targeting.
+/// There is one placement per resource and one empty pane when none remain.
+pub struct Arrangement {
+    panes: Vec<Pane>,
+    command: PaneId,
+    next_id: u64,
+}
+
+impl Default for Arrangement {
+    fn default() -> Self {
+        Self {
+            panes: vec![Pane {
+                id: PaneId(1),
+                tabs: Vec::new(),
+                selected: None,
+                width: DEFAULT_WIDTH,
+            }],
+            command: PaneId(1),
+            next_id: 2,
+        }
+    }
+}
+
+impl Arrangement {
+    pub fn panes(&self) -> &[Pane] {
+        &self.panes
+    }
+
+    pub fn command(&self) -> PaneId {
+        self.command
+    }
+
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.panes.iter().find(|pane| pane.id == id)
+    }
+
+    pub fn placement(&self, resource: Resource) -> Option<PaneId> {
+        self.panes
+            .iter()
+            .find(|pane| pane.tabs.contains(&resource))
+            .map(|pane| pane.id)
+    }
+
+    /// Selected resources in all panes, including panes outside the viewport.
+    pub fn selected(&self) -> impl Iterator<Item = Resource> + '_ {
+        self.panes.iter().filter_map(|pane| pane.selected)
+    }
+
+    pub fn focus(&mut self, id: PaneId) -> bool {
+        if self.pane(id).is_none() {
+            return false;
+        }
+        self.command = id;
+        true
+    }
+
+    pub fn select(&mut self, resource: Resource) -> bool {
+        let Some(id) = self.placement(resource) else {
+            return false;
+        };
+        let at = self.index(id).expect("placed pane");
+        self.panes[at].selected = Some(resource);
+        self.command = id;
+        true
+    }
+
+    /// Ordinary open focuses an existing placement; a new resource appends to
+    /// its originating pane. A stale origin rejects either operation.
+    pub fn open(&mut self, origin: PaneId, resource: Resource) -> bool {
+        if self.index(origin).is_none() {
+            return false;
+        }
+        if self.select(resource) {
+            return true;
+        }
+        self.place(origin, resource)
+    }
+
+    /// Explicitly relocates a resource to the end of a pane and selects it.
+    pub fn place(&mut self, target: PaneId, resource: Resource) -> bool {
+        if self.index(target).is_none() {
+            return false;
+        }
+        if self.placement(resource) == Some(target) {
+            return self.select(resource);
+        }
+        self.detach(resource);
+        let at = self.index(target).expect("target is not the empty source");
+        self.panes[at].tabs.push(resource);
+        self.panes[at].selected = Some(resource);
+        self.panes.retain(|pane| !pane.tabs.is_empty());
+        self.command = target;
+        true
+    }
+
+    /// Moves or opens beside the originating pane: the next pane, or a new
+    /// pane when the origin is last. Empty sources then disappear.
+    pub fn beside(&mut self, origin: PaneId, resource: Resource) -> Option<PaneId> {
+        let at = self.index(origin)?;
+        let target = if at + 1 < self.panes.len() {
+            self.panes[at + 1].id
+        } else {
+            self.insert(at + 1, DEFAULT_WIDTH)
+        };
+        self.place(target, resource);
+        Some(target)
+    }
+
+    /// Places at a new left/right edge, as a drag drop requests.
+    pub fn split(&mut self, origin: PaneId, resource: Resource, side: Direction) -> Option<PaneId> {
+        let at = self.index(origin)?;
+        if self.lone_tab(origin, resource) {
+            return Some(origin);
+        }
+        let width = self.panes[at].width / 2.0;
+        let insert = at + usize::from(side == Direction::Next);
+        let target = self.insert(insert, width);
+        self.place(target, resource);
+        Some(target)
+    }
+
+    /// Moves a tab one pane over, wrapping at the ends. With one pane, creates
+    /// its neighbor; removing an empty source still leaves just one pane.
+    pub fn move_tab(&mut self, resource: Resource, direction: Direction) -> Option<PaneId> {
+        let origin = self.placement(resource)?;
+        let at = self.index(origin)?;
+        let target = if self.panes.len() == 1 {
+            let insert = usize::from(direction == Direction::Next);
+            self.insert(insert, DEFAULT_WIDTH)
+        } else {
+            self.panes[self.neighbor(at, direction)].id
+        };
+        self.place(target, resource);
+        Some(target)
+    }
+
+    pub fn focus_step(&mut self, direction: Direction) {
+        let at = self.index(self.command).expect("command pane exists");
+        self.command = self.panes[self.neighbor(at, direction)].id;
+    }
+
+    /// Traverses tabs across pane boundaries, retaining all other selections.
+    pub fn tab_step(&mut self, direction: Direction) {
+        let at = self.index(self.command).expect("command pane exists");
+        let pane = &self.panes[at];
+        let Some(selected) = pane.selected else {
+            return;
+        };
+        let tab = pane
+            .tabs
+            .iter()
+            .position(|tab| *tab == selected)
+            .expect("selected member");
+        let next = match direction {
+            Direction::Next if tab + 1 < pane.tabs.len() => pane.tabs[tab + 1],
+            Direction::Previous if tab > 0 => pane.tabs[tab - 1],
+            _ => {
+                let next = &self.panes[self.neighbor(at, direction)];
+                match direction {
+                    Direction::Next => next.tabs[0],
+                    Direction::Previous => *next.tabs.last().expect("nonempty pane"),
+                }
+            }
+        };
+        self.select(next);
+    }
+
+    /// Swaps whole panes, preserving each identity, selection and width.
+    pub fn swap(&mut self, origin: PaneId, direction: Direction) -> bool {
+        let Some(at) = self.index(origin) else {
+            return false;
+        };
+        let next = self.neighbor(at, direction);
+        self.panes.swap(at, next);
+        true
+    }
+
+    /// Appends all tabs to the neighbor and keeps the source selection active.
+    /// The caller must not close or release any of their owners.
+    pub fn merge(&mut self, origin: PaneId) -> Option<PaneId> {
+        let at = self.index(origin)?;
+        if self.panes.len() == 1 {
+            return Some(origin);
+        }
+        let next = if at + 1 < self.panes.len() {
+            at + 1
+        } else {
+            at - 1
+        };
+        let target = self.panes[next].id;
+        let mut source = self.panes.remove(at);
+        let next = self.index(target).expect("neighbor remains");
+        self.panes[next].tabs.append(&mut source.tabs);
+        self.panes[next].selected = source.selected.or(self.panes[next].selected);
+        if self.command == origin {
+            self.command = target;
+        }
+        Some(target)
+    }
+
+    /// Removes placement after the caller has accepted the resource's close.
+    pub fn remove(&mut self, resource: Resource) -> bool {
+        if self.placement(resource).is_none() {
+            return false;
+        }
+        self.detach(resource);
+        true
+    }
+
+    /// Rejects non-finite input and clamps preferences to pane limits.
+    pub fn set_width(&mut self, id: PaneId, width: f32) -> bool {
+        let Some(at) = self.index(id) else {
+            return false;
+        };
+        if !width.is_finite() {
+            return false;
+        }
+        self.panes[at].width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        true
+    }
+
+    fn index(&self, id: PaneId) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.id == id)
+    }
+
+    fn neighbor(&self, at: usize, direction: Direction) -> usize {
+        match direction {
+            Direction::Next => (at + 1) % self.panes.len(),
+            Direction::Previous => (at + self.panes.len() - 1) % self.panes.len(),
+        }
+    }
+
+    fn lone_tab(&self, origin: PaneId, resource: Resource) -> bool {
+        self.pane(origin)
+            .is_some_and(|pane| pane.tabs == [resource])
+    }
+
+    fn insert(&mut self, at: usize, width: f32) -> PaneId {
+        let id = PaneId(self.next_id);
+        self.next_id = self.next_id.checked_add(1).expect("pane serial exhausted");
+        self.panes.insert(
+            at,
+            Pane {
+                id,
+                tabs: Vec::new(),
+                selected: None,
+                width: width.clamp(MIN_WIDTH, MAX_WIDTH),
+            },
+        );
+        id
+    }
+
+    fn detach(&mut self, resource: Resource) {
+        let Some(origin) = self.placement(resource) else {
+            return;
+        };
+        let at = self.index(origin).expect("placed pane");
+        self.panes[at].remove(resource);
+        if self.panes[at].tabs.is_empty() && self.panes.len() > 1 {
+            self.panes.remove(at);
+            if self.command == origin {
+                self.command = self.panes[at.min(self.panes.len() - 1)].id;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_merge_and_swap_preserve_owners_and_independent_selections() {
+        let mut panes = Arrangement::default();
+        let (a, b, file, terminal) = (
+            Resource::Session(1),
+            Resource::Session(2),
+            Resource::View(1),
+            Resource::View(2),
+        );
+        let first = panes.beside(panes.command(), a).unwrap();
+        assert_eq!(panes.panes().len(), 1, "empty-window pane is replaced");
+        panes.open(first, file);
+        let second = panes.beside(first, b).unwrap();
+        panes.open(second, terminal);
+        assert_eq!(panes.selected().collect::<Vec<_>>(), [file, terminal]);
+        panes.open(first, b);
+        assert_eq!(
+            panes.command(),
+            second,
+            "opening focuses existing placement"
+        );
+        panes.move_tab(file, Direction::Next);
+        assert_eq!(panes.pane(first).unwrap().selected(), Some(a));
+        assert_eq!(panes.pane(second).unwrap().tabs(), [b, terminal, file]);
+        let c = Resource::Session(3);
+        let last = panes.beside(second, c).unwrap();
+        assert_eq!(
+            panes.merge(last),
+            Some(second),
+            "last merges into previous, not first"
+        );
+        assert_eq!(panes.pane(second).unwrap().selected(), Some(c));
+        panes.select(file);
+        panes.swap(second, Direction::Next);
+        assert_eq!(panes.panes()[0].id(), second);
+        assert_eq!(panes.command(), second);
+        panes.merge(second);
+        assert_eq!(panes.pane(first).unwrap().tabs(), [a, b, terminal, file, c]);
+        assert_eq!(panes.pane(first).unwrap().selected(), Some(file));
+        assert_eq!(panes.command(), first);
+        assert!(
+            !panes.open(second, Resource::View(9)),
+            "stale origins cannot open"
+        );
+        for resource in [a, b, file, terminal, c] {
+            assert!(panes.remove(resource));
+        }
+        assert_eq!(panes.panes().len(), 1);
+        assert!(panes.selected().next().is_none());
+        assert_eq!(panes.command(), first);
+    }
+
+    #[test]
+    fn navigation_wraps_and_empty_sources_disappear_without_reusing_ids() {
+        let mut panes = Arrangement::default();
+        let first = panes.command();
+        let (a, b, c) = (
+            Resource::Session(1),
+            Resource::Session(2),
+            Resource::Session(3),
+        );
+        panes.open(first, a);
+        assert_eq!(panes.split(first, a, Direction::Next), Some(first));
+        panes.open(first, b);
+        let second = panes.move_tab(b, Direction::Previous).unwrap();
+        assert_eq!(panes.panes()[0].id(), second);
+        panes.tab_step(Direction::Previous);
+        assert_eq!(panes.command(), first);
+        panes.focus_step(Direction::Next);
+        assert_eq!(panes.command(), second);
+        panes.move_tab(b, Direction::Previous);
+        assert!(panes.pane(second).is_none());
+        assert_eq!(panes.pane(first).unwrap().tabs(), [a, b]);
+        let third = panes.beside(first, c).unwrap();
+        assert_ne!(second, third);
+        assert!(!panes.place(second, a));
+        assert_eq!(panes.placement(a), Some(first));
+        panes.place(third, a);
+        panes.place(third, b);
+        assert!(panes.pane(first).is_none());
+        assert_eq!(panes.pane(third).unwrap().tabs(), [c, a, b]);
+    }
+}
