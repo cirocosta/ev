@@ -122,7 +122,7 @@ pub fn no_store() -> (Rig, super::wakes::Notifications) {
             desk,
             NullPresenter(renderer),
             shaper,
-            atlas,
+            atlas.clone(),
             arena,
             WindowOptions {
                 size: (super::WIDTH, super::HEIGHT),
@@ -145,6 +145,7 @@ pub fn no_store() -> (Rig, super::wakes::Notifications) {
         firehose,
         pool,
         images,
+        atlas,
         links: Arc::default(),
     };
     notifications.until(&mut rig, "paused source has replayed", |desk| {
