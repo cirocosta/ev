@@ -24,8 +24,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
 use tokio::runtime::{Builder, Handle, Runtime};
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -49,6 +49,7 @@ use crate::source::{BoxFuture, Source};
 use crate::summary::CallAt;
 use crate::supervise::{CHANNEL, supervise};
 use crate::terminal::TerminalSource;
+use crate::timeline::control::{Activation, Control as TimelineControl};
 use ev_client::Models;
 use ev_client::{FactChange, FactDraft, MemoryList, Proposal};
 use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, Fact, FileContent, Version};
@@ -322,6 +323,8 @@ struct Entry {
     /// How many timeline watches watch the session's spans; they are kept
     /// while there is one.
     timeline_watchers: u32,
+    timeline_revision: u64,
+    timeline_controls: UnboundedSender<TimelineControl>,
     /// Tells this follow from a later one of the same session, so a guard
     /// of a follow that ended does not unwatch the next.
     incarnation: u64,
@@ -841,6 +844,23 @@ impl Hub {
             }
             std::thread::yield_now();
         }
+    }
+
+    /// Reads timeline owner state after preceding priority controls ran.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub async fn timeline_owner(&self, key: &SessionKey) -> Option<crate::timeline::OwnerState> {
+        let (reply, result) = oneshot::channel();
+        {
+            let follows = self.inner.follows.lock();
+            follows
+                .by_key
+                .get(key)?
+                .timeline_controls
+                .send(TimelineControl::Inspect(reply))
+                .ok()?;
+        }
+        result.await.ok()
     }
 
     /// Runtime tasks alive: four of the hub's own (the directory's source
@@ -2132,6 +2152,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
     let cancel = inner.cancel.child_token();
     let (tx, rx) = mpsc::channel(CHANNEL);
     let (locals, local_rx) = mpsc::unbounded_channel();
+    let (timeline_controls, timeline_rx) = mpsc::unbounded_channel();
     inner.tasks.spawn_on(
         supervise(
             Arc::clone(&inner.source),
@@ -2149,6 +2170,9 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             slot.clone(),
             cancel.clone(),
             session::FollowEnv {
+                timeline_controls: timeline_rx,
+                #[cfg(feature = "probe")]
+                replay_gate: crate::timeline::control::held_replay(&session.id),
                 interval: inner.config.publish_interval,
                 #[cfg(feature = "probe")]
                 yields: Arc::clone(&inner.yields),
@@ -2170,6 +2194,8 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             watchers: 0,
             edit_watchers: 0,
             timeline_watchers: 0,
+            timeline_revision: 0,
+            timeline_controls,
             incarnation: inner.next_incarnation.fetch_add(1, Ordering::Relaxed),
         },
     );
@@ -2178,10 +2204,17 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
 
 /// [`Hub::close`], also for the follows a follow holds for its children.
 fn close_session(inner: &Inner, session: &SessionKey) {
+    close_session_incarnation(inner, session, None);
+}
+
+fn close_session_incarnation(inner: &Inner, session: &SessionKey, incarnation: Option<u64>) {
     let mut follows = inner.follows.lock();
     let Some(entry) = follows.by_key.get_mut(session) else {
         return;
     };
+    if incarnation.is_some_and(|expected| expected != entry.incarnation) {
+        return;
+    }
     if entry.opened == 0 {
         return;
     }
@@ -2572,37 +2605,112 @@ impl TimelineHub {
         }
     }
 
-    /// Follows `key`, as [`Hub::open`] does, and keeps its spans.
-    pub(crate) fn open_timeline(&self, key: &SessionKey) -> Option<Slot<SessionSnap>> {
+    /// Each acquisition owns one ordinary open and one timeline demand.
+    pub(crate) fn open_timeline(&self, key: &SessionKey) -> Option<TimelineLease> {
         let inner = self.inner.upgrade()?;
         let slot = open_session(&inner, key.clone());
         let mut follows = inner.follows.lock();
-        if let Some(entry) = follows.by_key.get_mut(key) {
-            entry.timeline_watchers += 1;
-            if entry.timeline_watchers == 1 {
-                let _ = entry.locals.send(Local::WatchTimeline(true));
-            }
-        }
-        Some(slot)
+        let entry = follows.by_key.get_mut(key)?;
+        entry.timeline_watchers += 1;
+        entry.timeline_revision += 1;
+        let revision = entry.timeline_revision;
+        let (reply, activation) = oneshot::channel();
+        let _ = entry.timeline_controls.send(TimelineControl::Acquire {
+            lease: revision,
+            revision,
+            reply,
+        });
+        Some(TimelineLease {
+            hub: self.clone(),
+            key: key.clone(),
+            incarnation: entry.incarnation,
+            id: revision,
+            slot,
+            activation: Some(activation),
+            acquired: None,
+            live: true,
+        })
     }
 
-    /// Stops keeping the spans of `key` and releases its follow: the
-    /// undoing of [`TimelineHub::open_timeline`].
-    pub(crate) fn close_timeline(&self, key: &SessionKey) {
+    fn release_timeline(
+        &self,
+        key: &SessionKey,
+        incarnation: u64,
+        id: u64,
+    ) -> oneshot::Receiver<()> {
+        let (reply, closed) = oneshot::channel();
         let Some(inner) = self.inner.upgrade() else {
-            return;
+            return closed;
         };
         {
             let mut follows = inner.follows.lock();
-            if let Some(entry) = follows.by_key.get_mut(key)
-                && entry.timeline_watchers > 0
-            {
-                entry.timeline_watchers -= 1;
-                if entry.timeline_watchers == 0 {
-                    let _ = entry.locals.send(Local::WatchTimeline(false));
-                }
-            }
+            let Some(entry) = follows
+                .by_key
+                .get_mut(key)
+                .filter(|entry| entry.incarnation == incarnation)
+            else {
+                return closed;
+            };
+            debug_assert!(entry.timeline_watchers > 0);
+            entry.timeline_watchers -= 1;
+            entry.timeline_revision += 1;
+            let _ = entry.timeline_controls.send(TimelineControl::Release {
+                lease: id,
+                revision: entry.timeline_revision,
+                keep: entry.timeline_watchers > 0,
+                reply,
+            });
         }
-        close_session(&inner, key);
+        close_session_incarnation(&inner, key, Some(incarnation));
+        closed
     }
 }
+
+/// An acquisition keeps its activation receiver until it is consumed or
+/// closed before release. Drop balances the demand without waiting.
+pub(crate) struct TimelineLease {
+    hub: TimelineHub,
+    pub(crate) key: SessionKey,
+    incarnation: u64,
+    id: u64,
+    pub(crate) slot: Slot<SessionSnap>,
+    pub(crate) activation: Option<oneshot::Receiver<Activation>>,
+    pub(crate) acquired: Option<Activation>,
+    live: bool,
+}
+
+impl TimelineLease {
+    pub(crate) fn qualifies(&self, snap: &SessionSnap) -> bool {
+        self.acquired.is_some_and(|activation| {
+            snap.generation >= activation.generation
+                && snap.timeline.watched
+                && snap.timeline_provenance.is_some_and(|provenance| {
+                    provenance.fold_epoch == snap.reset_epoch
+                        && provenance.control_revision >= activation.provenance.control_revision
+                })
+        })
+    }
+
+    pub(crate) fn release(mut self) -> oneshot::Receiver<()> {
+        self.activation.take();
+        self.live = false;
+        self.hub
+            .release_timeline(&self.key, self.incarnation, self.id)
+    }
+}
+
+impl Drop for TimelineLease {
+    fn drop(&mut self) {
+        self.activation.take();
+        if self.live {
+            drop(
+                self.hub
+                    .release_timeline(&self.key, self.incarnation, self.id),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "timeline/owner_tests.rs"]
+mod timeline_owner_tests;

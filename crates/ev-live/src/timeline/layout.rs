@@ -259,6 +259,22 @@ pub(crate) trait Children {
 }
 
 impl Layout {
+    /// Carried geometry remains passive until current-fold spans qualify.
+    pub(crate) fn waiting(&mut self, previous: &TimelineSnap) -> Option<TimelineSnap> {
+        if !previous.ready {
+            return None;
+        }
+        let mut snap = previous.clone();
+        snap.ready = false;
+        #[cfg(feature = "probe")]
+        {
+            snap.index_build = super::IndexBuild::default();
+        }
+        self.generation += 1;
+        snap.generation = self.generation;
+        Some(snap)
+    }
+
     /// Lays out `own` (the session's spans) with its subagent calls opened
     /// into `children` when `details` is on. `ready`: the spans arrived.
     pub(crate) fn build(

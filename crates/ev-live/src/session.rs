@@ -60,6 +60,9 @@ use crate::row::{EntryIndex, Row, RowId, derive};
 use crate::slot::Slot;
 use crate::source::{Batch, Signal};
 use crate::summary::{CallAt, SessionSummary, Summarizer};
+use crate::timeline::control::{
+    Activation, Control as TimelineControl, Pending as TimelinePending,
+};
 use crate::tree::{Change, Tree};
 
 mod inline;
@@ -169,8 +172,6 @@ pub(crate) enum Local {
     WatchCalls(bool),
     /// The edits got their first watcher (`true`) or lost their last.
     WatchEdits(bool),
-    /// The spans got their first watcher (`true`) or lost their last.
-    WatchTimeline(bool),
     /// The session's last tab closed: its children are released.
     Release,
     /// A child the follow watches published a snapshot.
@@ -238,6 +239,8 @@ pub struct SessionSnap {
     /// ([`Hub::watch_timeline`](crate::Hub::watch_timeline)), shared with
     /// the last snapshot while they do not change; unwatched, none.
     pub timeline: Arc<crate::timeline::SessionTimeline>,
+    /// Preserved with carried spans; only a current derivation stamps this.
+    pub timeline_provenance: Option<crate::timeline::TimelineProvenance>,
     pub controller: Controller,
     /// The inputs that have not run yet, the server's queue first (oldest
     /// first), then this client's inputs the server has not recorded.
@@ -332,6 +335,7 @@ impl SessionSnap {
             summary: Arc::default(),
             edits: crate::changes::unwatched(),
             timeline: crate::timeline::unwatched(),
+            timeline_provenance: None,
             controller: Controller {
                 client: Arc::clone(&empty),
                 ours: false,
@@ -409,6 +413,8 @@ pub struct Folder {
     edits: EditLog,
     /// The session's spans, while watched.
     timeline: crate::timeline::TimelineLog,
+    timeline_revision: u64,
+    replay_complete: bool,
     /// When the newest persisted event happened: an open turn counts up
     /// to it.
     last_time: Option<ev_protocol::Time>,
@@ -485,6 +491,8 @@ impl Folder {
             summary_touch: None,
             edits: EditLog::default(),
             timeline: crate::timeline::TimelineLog::default(),
+            timeline_revision: 0,
+            replay_complete: false,
             last_time: None,
             inlines: inline::Inlines::default(),
             own: Vec::new(),
@@ -534,7 +542,10 @@ impl Folder {
     pub fn apply(&mut self, signals: impl IntoIterator<Item = Signal>) {
         for signal in signals {
             match signal {
-                Signal::Connected => self.set_status(Status::Replaying, false),
+                Signal::Connected => {
+                    self.replay_complete = false;
+                    self.set_status(Status::Replaying, false);
+                }
                 Signal::Lost(why) => self.set_status(Status::Lost(why), true),
                 Signal::Missing => self.set_status(Status::Missing, true),
                 Signal::Reset => self.reset(),
@@ -588,6 +599,7 @@ impl Folder {
         self.pending.rows = true;
         self.index.reset();
         self.status = Status::Replaying;
+        self.replay_complete = false;
         self.closed = false;
         self.seq = 0;
         self.events = 0;
@@ -621,6 +633,7 @@ impl Folder {
                 // a live frame replaces the streamed text, not extends it.
                 self.index.stream_reset();
                 self.status = Status::Live;
+                self.replay_complete = true;
                 self.pending.urgent = true;
                 self.pending.news = true;
                 if let Some(live) = &event.live {
@@ -744,7 +757,6 @@ impl Folder {
             Local::Inline { call, open } => self.inline_child(call, open),
             Local::WatchCalls(on) => self.watch_calls(on),
             Local::WatchEdits(on) => self.watch_edits(on),
-            Local::WatchTimeline(on) => self.watch_timeline(on),
             Local::Release => self.release_children(),
             // the follow task reads the child's slot itself.
             Local::ChildChanged(_) => {}
@@ -1116,6 +1128,13 @@ impl Folder {
             facts,
             summary,
             edits,
+            timeline_provenance: timeline
+                .watched
+                .then_some(crate::timeline::TimelineProvenance {
+                    fold_epoch: self.reset_epoch,
+                    control_revision: self.timeline_revision,
+                    replay_complete: self.replay_complete,
+                }),
             timeline,
             controller: Controller {
                 client: Arc::clone(&self.controller),
@@ -1231,6 +1250,7 @@ struct Publisher {
     /// Where a watcher of a child tells this task it published.
     watching: UnboundedSender<Local>,
     cancel: CancellationToken,
+    timeline_pending: Vec<TimelinePending>,
 }
 
 /// The follow of one child session this task holds.
@@ -1245,6 +1265,95 @@ struct Link {
 }
 
 impl Publisher {
+    fn prune_timeline(&mut self) {
+        self.timeline_pending
+            .retain(|pending| !pending.reply.is_closed());
+    }
+
+    fn timeline_control(&mut self, control: TimelineControl) {
+        self.prune_timeline();
+        match control {
+            TimelineControl::Acquire {
+                lease,
+                revision,
+                reply,
+            } => {
+                self.folder.timeline_revision = revision;
+                self.folder.watch_timeline(true);
+                if !reply.is_closed() {
+                    self.timeline_pending.push(TimelinePending {
+                        lease,
+                        revision,
+                        reply,
+                    });
+                }
+                // an already-active idle owner still owes this acquisition
+                // a publication derived under the consumed control.
+                self.publish();
+            }
+            TimelineControl::Release {
+                lease,
+                revision,
+                keep,
+                reply,
+            } => {
+                self.timeline_pending
+                    .retain(|pending| pending.lease != lease);
+                self.folder.timeline_revision = revision;
+                self.folder.watch_timeline(keep);
+                let _ = reply.send(());
+                self.publish();
+            }
+            #[cfg(feature = "probe")]
+            TimelineControl::Inspect(reply) => {
+                let _ = reply.send(crate::timeline::OwnerState {
+                    watching: self.folder.timeline.watching(),
+                    pending: self.timeline_pending.len(),
+                    revision: self.folder.timeline_revision,
+                    seq: self.folder.seq,
+                });
+            }
+        }
+        self.prune_timeline();
+    }
+
+    #[cfg(feature = "probe")]
+    async fn held_replay(
+        &mut self,
+        gate: &crate::timeline::ReplayGate,
+        controls: &mut UnboundedReceiver<TimelineControl>,
+    ) -> bool {
+        gate.enter();
+        loop {
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return false,
+                Some(control) = controls.recv() => self.timeline_control(control),
+                permit = gate.proceed.acquire() => { drop(permit); return true; }
+            }
+        }
+    }
+
+    #[cfg(feature = "probe")]
+    fn received_trace(&self, signals: &[Signal], received: Instant) {
+        if crate::trace::on() {
+            let frames = signals
+                .iter()
+                .filter(|s| matches!(s, Signal::Event(_)))
+                .count() as u64;
+            let (key, so_far) = self.folder.trace_frames();
+            if frames > 0 {
+                crate::trace::mark(
+                    crate::trace::Hop::Received,
+                    key,
+                    so_far + 1,
+                    so_far + frames,
+                    received.into_std(),
+                );
+            }
+        }
+    }
+
     /// Applies what the hub or a watcher reports, and does what the
     /// folder then asks for the children.
     fn local(&mut self, local: Local) {
@@ -1339,6 +1448,7 @@ impl Publisher {
 
     /// The follow ended: the children it held are released.
     fn end(&mut self) {
+        self.timeline_pending.clear();
         for (key, link) in self.links.drain() {
             link.stop.cancel();
             self.children.close(&key);
@@ -1371,6 +1481,7 @@ impl Publisher {
     /// the build, immediately before the publish: derivation and the
     /// copies of a snapshot are part of what the news waited for.
     fn publish(&mut self) {
+        self.prune_timeline();
         let started = Instant::now();
         let mut snap = self.folder.snapshot(Duration::ZERO);
         let built = Instant::now();
@@ -1387,7 +1498,26 @@ impl Publisher {
                 built.into_std(),
             );
         }
+        let provenance = snap.timeline_provenance.filter(|provenance| {
+            snap.timeline.watched && provenance.fold_epoch == snap.reset_epoch
+        });
         self.slot.publish(Arc::new(snap));
+        let mut at = 0;
+        while at < self.timeline_pending.len() {
+            if self.timeline_pending[at].reply.is_closed() {
+                self.timeline_pending.swap_remove(at);
+            } else if let Some(provenance) =
+                provenance.filter(|p| p.control_revision >= self.timeline_pending[at].revision)
+            {
+                let pending = self.timeline_pending.swap_remove(at);
+                let _ = pending.reply.send(Activation {
+                    provenance,
+                    generation: self.slot.generation(),
+                });
+            } else {
+                at += 1;
+            }
+        }
         self.pace.published(built);
     }
 }
@@ -1408,12 +1538,18 @@ pub async fn follow(
         #[cfg(feature = "probe")]
         yields: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         children,
+        timeline_controls: tokio::sync::mpsc::unbounded_channel().1,
+        #[cfg(feature = "probe")]
+        replay_gate: None,
     };
     follow_counting(folder, batches, channel, slot, cancel, env).await;
 }
 
 /// What a follow task takes from the hub.
 pub(crate) struct FollowEnv {
+    pub(crate) timeline_controls: UnboundedReceiver<TimelineControl>,
+    #[cfg(feature = "probe")]
+    pub(crate) replay_gate: Option<Arc<crate::timeline::control::ReplayGate>>,
     /// The least time between publishes.
     pub(crate) interval: Duration,
     /// Where to count the yields of a long batch: diagnostic bookkeeping
@@ -1436,6 +1572,9 @@ pub(crate) async fn follow_counting(
     env: FollowEnv,
 ) {
     let FollowEnv {
+        mut timeline_controls,
+        #[cfg(feature = "probe")]
+        mut replay_gate,
         interval,
         #[cfg(feature = "probe")]
         yields,
@@ -1451,6 +1590,7 @@ pub(crate) async fn follow_counting(
         links: FxHashMap::default(),
         watching: tell,
         cancel: cancel.clone(),
+        timeline_pending: Vec::new(),
     };
     loop {
         tokio::select! {
@@ -1459,6 +1599,7 @@ pub(crate) async fn follow_counting(
                 state.end();
                 return;
             }
+            Some(control) = timeline_controls.recv() => state.timeline_control(control),
             batch = batches.recv() => {
                 let Some(Batch { signals, received }) = batch else {
                     // the source ended: show what is held.
@@ -1469,24 +1610,13 @@ pub(crate) async fn follow_counting(
                     return;
                 };
                 #[cfg(feature = "probe")]
-                if crate::trace::on() {
-                    let frames = signals
-                        .iter()
-                        .filter(|s| matches!(s, Signal::Event(_)))
-                        .count() as u64;
-                    let (key, so_far) = state.folder.trace_frames();
-                    if frames > 0 {
-                        crate::trace::mark(
-                            crate::trace::Hop::Received,
-                            key,
-                            so_far + 1,
-                            so_far + frames,
-                            received.into_std(),
-                        );
-                    }
-                }
+                state.received_trace(&signals, received);
                 let mut rest = signals.into_iter();
                 loop {
+                    if cancel.is_cancelled() { state.end(); return; }
+                    if let Ok(control) = timeline_controls.try_recv() {
+                        state.timeline_control(control);
+                    }
                     let was_pending = state.folder.has_pending();
                     state.folder.apply(rest.by_ref().take(CHUNK));
                     #[cfg(feature = "probe")]
@@ -1504,6 +1634,12 @@ pub(crate) async fn follow_counting(
                         state.folder.catch_up();
                     }
                     state.settled(was_pending, received);
+                    #[cfg(feature = "probe")]
+                    if let Some(gate) = replay_gate.take()
+                        && !state.held_replay(&gate, &mut timeline_controls).await
+                    {
+                        state.end(); return;
+                    }
                     if rest.len() == 0 {
                         break;
                     }

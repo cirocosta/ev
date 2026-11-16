@@ -29,6 +29,14 @@
 //! per millisecond, and gaps longer than [`IDLE_MS`] folded into short
 //! breaks.
 
+/// Which current fold and owner demand produced a session's spans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimelineProvenance {
+    pub fold_epoch: u64,
+    pub control_revision: u64,
+    pub replay_complete: bool,
+}
+
 use std::sync::Arc;
 
 use ev_protocol::{Entry, Item, ShellEnd, StepKind, Time, ToolCallItem, Transcript, Turn};
@@ -37,12 +45,15 @@ use rustc_hash::FxHashMap;
 use crate::row::{self, RowId, tool_id, turn_key};
 use crate::tree::Tree;
 
+pub(crate) mod control;
 mod index;
 #[cfg(test)]
 mod index_tests;
 pub(crate) mod layout;
 pub(crate) mod watch;
 
+#[cfg(feature = "probe")]
+pub use control::{OwnerState, ReplayGate, hold_replay};
 pub use index::{Endpoint, RowIndex};
 #[cfg(feature = "probe")]
 pub use index::{IndexBuild, IndexMemory, IndexProbe};

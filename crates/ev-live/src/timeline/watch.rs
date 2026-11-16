@@ -18,8 +18,7 @@ use tokio_util::task::TaskTracker;
 use super::SessionTimeline;
 use super::layout::{Children, Layout, TimelineSnap};
 use crate::directory::SessionKey;
-use crate::hub::TimelineHub;
-use crate::session::{SessionSnap, Status};
+use crate::hub::{TimelineHub, TimelineLease};
 use crate::slot::{Slot, Wakes};
 
 /// A watch of a session's timeline: see [`Hub::watch_timeline`](
@@ -150,11 +149,11 @@ impl TimelineProbe {
 
 /// A session the task follows.
 struct Followed {
-    key: SessionKey,
-    slot: Slot<SessionSnap>,
+    lease: TimelineLease,
     /// The spans the layout was last built from.
     spans: Arc<SessionTimeline>,
     waiter: CancellationToken,
+    join: tokio::task::JoinHandle<()>,
 }
 
 struct Task {
@@ -171,6 +170,8 @@ struct Task {
     details: bool,
     ready: bool,
     built: bool,
+    closing: Vec<tokio::sync::oneshot::Receiver<()>>,
+    joining: Vec<tokio::task::JoinHandle<()>>,
     #[cfg(feature = "probe")]
     probe: TimelineProbe,
 }
@@ -197,10 +198,12 @@ async fn run(
         details: false,
         ready: false,
         built: false,
+        closing: Vec::new(),
+        joining: Vec::new(),
         #[cfg(feature = "probe")]
         probe: probe.clone(),
     };
-    if !task.follow(root) {
+    if !task.follow(&root) {
         return;
     }
     loop {
@@ -217,6 +220,8 @@ async fn run(
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
+            () = activation(&mut task.followed) => {},
+            () = completed(&mut task.closing, &mut task.joining) => {},
             ask = asked.recv() => match ask {
                 Some(on) => {
                     // the last of a burst of toggles wins
@@ -236,10 +241,76 @@ async fn run(
             }
         }
     }
-    for followed in std::mem::take(&mut task.followed) {
+    for followed in &task.followed {
         followed.waiter.cancel();
-        task.hub.close_timeline(&followed.key);
     }
+    for followed in std::mem::take(&mut task.followed) {
+        task.release(followed);
+    }
+    for waiter in task.joining.drain(..) {
+        let _ = waiter.await;
+    }
+    for closed in task.closing.drain(..) {
+        tokio::select! {
+            () = cancel.cancelled() => break,
+            _ = closed => {},
+        }
+    }
+}
+
+async fn completed(
+    closing: &mut Vec<tokio::sync::oneshot::Receiver<()>>,
+    joining: &mut Vec<tokio::task::JoinHandle<()>>,
+) {
+    std::future::poll_fn(|cx| {
+        let mut received = false;
+        let mut at = 0;
+        while at < closing.len() {
+            if std::pin::Pin::new(&mut closing[at]).poll(cx).is_ready() {
+                closing.swap_remove(at);
+                received = true;
+            } else {
+                at += 1;
+            }
+        }
+        let mut at = 0;
+        while at < joining.len() {
+            if std::pin::Pin::new(&mut joining[at]).poll(cx).is_ready() {
+                drop(joining.swap_remove(at));
+                received = true;
+            } else {
+                at += 1;
+            }
+        }
+        if received {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Each receiver stays in its lease so release closes it before enqueueing.
+async fn activation(followed: &mut [Followed]) {
+    std::future::poll_fn(|cx| {
+        let mut received = false;
+        for followed in &mut *followed {
+            if let Some(reply) = &mut followed.lease.activation
+                && let std::task::Poll::Ready(result) = std::pin::Pin::new(reply).poll(cx)
+            {
+                followed.lease.activation.take();
+                followed.lease.acquired = result.ok();
+                received = true;
+            }
+        }
+        if received {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
 }
 
 /// The child sessions a session's subagent calls name, each once, kept
@@ -290,23 +361,30 @@ struct Kids<'a>(&'a [Followed]);
 
 impl Children for Kids<'_> {
     fn get(&self, machine: &str, id: &str) -> Option<&SessionTimeline> {
-        let own = &self.0.first()?.key.machine;
+        let own = &self.0.first()?.lease.key.machine;
         let machine = if machine.is_empty() { &**own } else { machine };
         self.0
             .iter()
             .skip(1)
-            .find(|f| *f.key.machine == *machine && *f.key.id == *id)
+            .find(|f| *f.lease.key.machine == *machine && *f.lease.key.id == *id)
             .map(|f| &*f.spans)
     }
 }
 
 impl Task {
+    fn release(&mut self, followed: Followed) {
+        followed.waiter.cancel();
+        self.closing.push(followed.lease.release());
+        self.joining.push(followed.join);
+    }
+
     /// Follows `key` with its spans kept, and wakes the task at each of
     /// its publishes. False when the hub is gone.
-    fn follow(&mut self, key: SessionKey) -> bool {
-        let Some(slot) = self.hub.open_timeline(&key) else {
+    fn follow(&mut self, key: &SessionKey) -> bool {
+        let Some(lease) = self.hub.open_timeline(key) else {
             return false;
         };
+        let slot = &lease.slot;
         let waiter = self.cancel.child_token();
         let (watch, stop, tx) = (slot.clone(), waiter.clone(), self.changed.clone());
         // the generation before the task's first read of the slot: a
@@ -318,7 +396,10 @@ impl Task {
         let waiting = async move {
             #[cfg(feature = "probe")]
             if let Some(gate) = gate {
-                let _ = gate.acquire().await;
+                tokio::select! {
+                    () = stop.cancelled() => return,
+                    _ = gate.acquire() => {},
+                }
             }
             loop {
                 tokio::select! {
@@ -333,12 +414,12 @@ impl Task {
         };
         #[cfg(feature = "probe")]
         let waiting = self.probe.tasks.track_future(waiting);
-        self.tasks.spawn_on(waiting, &self.handle);
+        let join = self.tasks.spawn_on(waiting, &self.handle);
         self.followed.push(Followed {
-            key,
-            slot,
+            lease,
             spans: super::unwatched(),
             waiter,
+            join,
         });
         true
     }
@@ -347,9 +428,21 @@ impl Task {
     /// details are on and releases the others; returns a new layout when
     /// anything it is built from changed.
     fn sync(&mut self, previous: &TimelineSnap) -> Option<TimelineSnap> {
-        let root = self.followed.first()?.slot.load();
+        let first = self.followed.first()?;
+        let root = first.lease.slot.load();
+        if !first.lease.qualifies(&root) {
+            for followed in self.followed.drain(1..).collect::<Vec<_>>() {
+                self.release(followed);
+            }
+            self.kids = ChildKeys::default();
+            self.built = false;
+            self.ready = false;
+            return self.layout.waiting(previous);
+        }
         let wanted: Vec<SessionKey> = if self.details {
-            self.kids.of(&root.timeline, &self.followed[0].key).to_vec()
+            self.kids
+                .of(&root.timeline, &self.followed[0].lease.key)
+                .to_vec()
         } else {
             Vec::new()
         };
@@ -357,32 +450,41 @@ impl Task {
         let before = self.followed.len();
         let mut at = 1;
         while at < self.followed.len() {
-            if wanted.contains(&self.followed[at].key) {
+            if wanted.contains(&self.followed[at].lease.key) {
                 at += 1;
             } else {
                 let gone = self.followed.remove(at);
-                gone.waiter.cancel();
-                self.hub.close_timeline(&gone.key);
+                self.release(gone);
             }
         }
         dirty |= self.followed.len() != before;
         for key in wanted {
-            if !self.followed.iter().any(|f| f.key == key) {
-                if !self.follow(key) {
+            if !self.followed.iter().any(|f| f.lease.key == key) {
+                if !self.follow(&key) {
                     return None;
                 }
                 dirty = true;
             }
         }
-        for followed in &mut self.followed {
-            let snap = followed.slot.load();
-            if !Arc::ptr_eq(&followed.spans, &snap.timeline) {
-                followed.spans = Arc::clone(&snap.timeline);
+        let mut ready = true;
+        for (n, followed) in self.followed.iter_mut().enumerate() {
+            let snap = if n == 0 {
+                Arc::clone(&root)
+            } else {
+                followed.lease.slot.load()
+            };
+            let qualified = followed.lease.qualifies(&snap);
+            ready &= qualified && snap.timeline_provenance.is_some_and(|p| p.replay_complete);
+            let spans = if qualified {
+                Arc::clone(&snap.timeline)
+            } else {
+                super::unwatched()
+            };
+            if !Arc::ptr_eq(&followed.spans, &spans) {
+                followed.spans = spans;
                 dirty = true;
             }
         }
-        let ready =
-            root.timeline.watched && !matches!(root.status, Status::Connecting | Status::Replaying);
         dirty |= ready != self.ready;
         self.ready = ready;
         if !dirty {
