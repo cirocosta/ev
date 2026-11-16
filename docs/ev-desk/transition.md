@@ -36,8 +36,8 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 751 rows: 363 implemented, 71 with data but no screen,
-67 in progress and 250 missing. One row is done by the matrix's own
+The matrix has 751 rows: 365 implemented, 71 with data but no screen,
+66 in progress and 249 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 

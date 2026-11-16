@@ -119,9 +119,9 @@ capture and rows that meet the rule above.
 | [Workspace](parity-workspace.md) | 88 | 43 | 7 | 21 | 17 | 61 | 18 | 13 | 0 |
 | [Commands](parity-commands.md) | 79 | 61 | 0 | 4 | 14 | 65 | 46 | 24 | 0 |
 | [Documents](parity-documents.md) | 70 | 38 | 1 | 5 | 26 | 44 | 18 | 1 | 0 |
-| Panels (four pages, below) | 261 | 83 | 8 | 25 | 145 | 104 | 86 | 39 | 0 |
+| Panels (four pages, below) | 261 | 85 | 8 | 24 | 144 | 105 | 87 | 40 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 363 | 71 | 67 | 250 | 462 | 228 | 106 | 1 |
+| Total | 751 | 365 | 71 | 66 | 249 | 463 | 229 | 107 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
