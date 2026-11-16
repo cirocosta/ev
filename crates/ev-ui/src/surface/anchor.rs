@@ -37,7 +37,15 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         self.set_scroll(scroll + f64::from(dy));
     }
 
-    /// Scrolls the minimum needed to show a row, unfolding its ancestors.
+    /// Sets how much of the viewport's top a floating bar covers (a find
+    /// bar over a feed): [`Surface::reveal`] shows a row below it. Zero
+    /// for none.
+    pub fn set_reveal_inset(&mut self, top: f32) {
+        self.reveal_inset = top.max(0.0);
+    }
+
+    /// Scrolls the minimum needed to show a row below the reveal inset,
+    /// unfolding its ancestors.
     pub fn reveal(&mut self, id: u64) {
         let Some(mut at) = self.index.find(id) else {
             return;
@@ -55,8 +63,10 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         };
         let (top, height) = (self.index.top(start), f64::from(row.height));
         let (scroll, view) = (self.resolve_scroll(), f64::from(self.viewport.h));
-        if top < scroll || height >= view {
-            self.set_scroll(top);
+        // the part of the viewport a float covers does not show the row
+        let inset = f64::from(self.reveal_inset).min(view);
+        if top < scroll + inset || height >= view - inset {
+            self.set_scroll(top - inset);
         } else if top + height > scroll + view {
             self.set_scroll(top + height - view);
         }

@@ -42,6 +42,7 @@ mod surface_fold_pin;
 mod surface_folds;
 mod surface_memory;
 mod surface_move_up;
+mod surface_reveal_inset;
 mod surface_sched;
 mod surface_view;
 mod text_field_caret;

@@ -148,6 +148,9 @@ pub struct Surface<L: RowList, P: Prepare<Row = L::Row>> {
     pub(super) folded: FxHashSet<u64>,
     pub(super) anchor: Anchor,
     pub(super) viewport: Rect,
+    /// How much of the viewport's top a float covers: a reveal shows a
+    /// row below it.
+    pub(super) reveal_inset: f32,
     pub(super) scale: Scale,
     pub(super) builder: ChunkBuilder,
     pub(super) clock: Clock,
@@ -209,6 +212,7 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
             folded: FxHashSet::default(),
             anchor: Anchor::Tail,
             viewport: Rect::default(),
+            reveal_inset: 0.0,
             scale: Scale::default(),
             builder: ChunkBuilder::new(),
             clock: Arc::new(move || origin.elapsed()),
