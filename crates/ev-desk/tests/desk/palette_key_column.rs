@@ -14,7 +14,12 @@ fn an_actions_key_is_never_marked() {
     rig.ready();
     rig.cmd('k', code::K);
     rig.type_text("tog ch");
-    rig.pump();
+    // the rows come from a worker: wait for the ones of this query
+    rig.settle("the rows of the query", |desk| {
+        desk.palette()
+            .is_some_and(|p| p.current() && p.text() == "tog ch")
+    });
+    rig.nudge();
     let key = {
         let palette = rig.desk().palette().expect("open");
         (0..palette.len())
