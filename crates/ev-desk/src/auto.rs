@@ -1730,6 +1730,60 @@ static SHOTS: [Shot; 250] = [
         Pose::Home(HomeScene::PickerFailed),
         WIDE,
     ),
+    shot("361-machine-refresh-light", MEMORY, false, Pose::Machine),
+    shot("362-machine-refresh-dark", MEMORY, true, Pose::Machine),
+    shot(
+        "363-machine-refreshing-light",
+        World {
+            staged: Staging::MachineRefresh(false),
+            ..MEMORY
+        },
+        false,
+        Pose::MachineRefresh(false),
+    ),
+    sized(
+        "364-machine-refresh-error-narrow-dark",
+        World {
+            staged: Staging::MachineRefresh(true),
+            ..MEMORY
+        },
+        true,
+        Pose::MachineRefresh(true),
+        NARROW,
+    ),
+    shot(
+        "365-machine-memory-rebound-light",
+        MEMORY,
+        false,
+        Pose::MachineMemory(MemoryScene::Rebound),
+    ),
+    sized(
+        "366-machine-memory-orphaned-narrow-dark",
+        MEMORY_EMPTY,
+        true,
+        Pose::MachineMemory(MemoryScene::Orphaned),
+        NARROW,
+    ),
+    shot(
+        "367-machine-memory-previous-undo-light",
+        MEMORY_EMPTY,
+        false,
+        Pose::MachineMemory(MemoryScene::PreviousUndo),
+    ),
+    sized(
+        "368-machine-memory-unverified-narrow-light",
+        MEMORY_EMPTY,
+        false,
+        Pose::MachineMemory(MemoryScene::Unverified),
+        NARROW,
+    ),
+    sized(
+        "369-machine-memory-undo-unverified-narrow-dark",
+        MEMORY,
+        true,
+        Pose::MachineMemory(MemoryScene::UndoUnverified),
+        NARROW,
+    ),
     sized(
         "195-home-empty-light",
         CALM,
@@ -1798,60 +1852,6 @@ static SHOTS: [Shot; 250] = [
         CALM,
         false,
         Pose::Home(HomeScene::Empty),
-        NARROW,
-    ),
-    shot("361-machine-refresh-light", MEMORY, false, Pose::Machine),
-    shot("362-machine-refresh-dark", MEMORY, true, Pose::Machine),
-    shot(
-        "363-machine-refreshing-light",
-        World {
-            staged: Staging::MachineRefresh(false),
-            ..MEMORY
-        },
-        false,
-        Pose::MachineRefresh(false),
-    ),
-    sized(
-        "364-machine-refresh-error-narrow-dark",
-        World {
-            staged: Staging::MachineRefresh(true),
-            ..MEMORY
-        },
-        true,
-        Pose::MachineRefresh(true),
-        NARROW,
-    ),
-    shot(
-        "365-machine-memory-rebound-light",
-        MEMORY,
-        false,
-        Pose::MachineMemory(MemoryScene::Rebound),
-    ),
-    sized(
-        "366-machine-memory-orphaned-narrow-dark",
-        MEMORY_EMPTY,
-        true,
-        Pose::MachineMemory(MemoryScene::Orphaned),
-        NARROW,
-    ),
-    shot(
-        "367-machine-memory-previous-undo-light",
-        MEMORY_EMPTY,
-        false,
-        Pose::MachineMemory(MemoryScene::PreviousUndo),
-    ),
-    sized(
-        "368-machine-memory-unverified-narrow-light",
-        MEMORY_EMPTY,
-        false,
-        Pose::MachineMemory(MemoryScene::Unverified),
-        NARROW,
-    ),
-    sized(
-        "369-machine-memory-undo-unverified-narrow-dark",
-        MEMORY,
-        true,
-        Pose::MachineMemory(MemoryScene::UndoUnverified),
         NARROW,
     ),
 ];
