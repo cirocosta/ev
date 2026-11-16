@@ -187,6 +187,7 @@ mod terminal_queue;
 mod terminal_restore;
 mod terminal_rows;
 mod terminal_tab;
+mod timeline_axis;
 mod timeline_hidden;
 mod timeline_index_lifetime;
 mod timeline_interaction;

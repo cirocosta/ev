@@ -1903,8 +1903,46 @@ impl ev_live::Source for Timed {
 /// The Timeline view on screen shows its spans with every word drawn.
 fn timeline_ready(desk: &mut Desk) -> bool {
     desk.shown_timeline_mut()
-        .is_some_and(|v| v.snapshot().spans > 0)
+        .is_some_and(|v| v.snapshot().ready && v.snapshot().spans > 0)
         && desk.timeline_drawn()
+}
+
+/// exact navigation and source identity of one point on a gauge's path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimelinePoint {
+    window: (f64, f64),
+    generation: u64,
+    full: f64,
+    spans: usize,
+    ready: bool,
+}
+
+impl TimelinePoint {
+    fn read(bench: &mut dyn Bench) -> Self {
+        let view = bench.desk().shown_timeline_mut().expect("timeline fixture");
+        Self {
+            window: view.window(),
+            generation: view.snapshot().generation,
+            full: view.full(),
+            spans: view.snapshot().spans,
+            ready: view.snapshot().ready,
+        }
+    }
+
+    fn restore(self, bench: &mut dyn Bench) {
+        let view = bench.desk().shown_timeline_mut().expect("timeline fixture");
+        view.reset();
+        view.zoom_to(self.window.0, self.window.1);
+        assert_eq!(Self::read(bench), self, "restore the actual case seed");
+    }
+
+    fn assert_fixture(self, seed: Self) {
+        assert_eq!(
+            (self.generation, self.full, self.spans, self.ready),
+            (seed.generation, seed.full, seed.spans, seed.ready),
+            "timeline fixture changed during its path"
+        );
+    }
 }
 
 /// Frames that each move the Timeline of 50,000 spans by `step`, over a
@@ -1930,34 +1968,54 @@ fn timeline_frames(run: &mut Run, step: fn(&mut crate::timeline::TimelineView, b
             view.zoom_about(120.0, 0.5);
         }
         bench.nudge();
+        let seed = TimelinePoint::read(bench);
+        assert!(
+            seed.ready && seed.spans == 50_000,
+            "complete fixed timeline fixture"
+        );
         let walk = |bench: &mut dyn Bench| {
-            for forth in [true, false] {
-                for _ in 0..STEPS / 2 {
-                    if let Some(view) = bench.desk().shown_timeline_mut() {
-                        step(view, forth);
-                    }
-                    bench.nudge();
-                    bench.frame();
-                }
-            }
-        };
-        walk(bench);
-        bench.settle(&mut timeline_ready);
-        walk(bench);
-        bench.settle(&mut timeline_ready);
-        let spans = bench
-            .desk()
-            .shown_timeline_mut()
-            .map_or(0, |v| v.snapshot().spans);
-        for forth in [true, false] {
-            for _ in 0..STEPS / 2 {
-                if let Some(view) = bench.desk().shown_timeline_mut() {
-                    step(view, forth);
-                }
+            seed.restore(bench);
+            let mut path = [seed; STEPS + 1];
+            path[0] = TimelinePoint::read(bench);
+            for (i, point) in path.iter_mut().enumerate().skip(1) {
+                step(
+                    bench.desk().shown_timeline_mut().expect("timeline fixture"),
+                    i <= STEPS / 2,
+                );
                 bench.nudge();
-                bench.sample(run, &mut sums);
+                bench.frame();
+                *point = TimelinePoint::read(bench);
+                point.assert_fixture(seed);
             }
+            path
+        };
+        let path = walk(bench);
+        bench.settle(&mut timeline_ready);
+        let repeated = walk(bench);
+        bench.settle(&mut timeline_ready);
+        for (i, (first, second)) in path.iter().zip(&repeated).enumerate() {
+            assert_eq!(first, second, "warm window {i} is identical");
         }
+        seed.restore(bench);
+        assert_eq!(
+            TimelinePoint::read(bench),
+            path[0],
+            "measurement starts at the warmed seed"
+        );
+        for (i, expected) in path.iter().enumerate().skip(1) {
+            step(
+                bench.desk().shown_timeline_mut().expect("timeline fixture"),
+                i <= STEPS / 2,
+            );
+            bench.nudge();
+            bench.sample(run, &mut sums);
+            assert_eq!(
+                TimelinePoint::read(bench),
+                *expected,
+                "measured window {i} was warmed"
+            );
+        }
+        let spans = seed.spans;
         #[allow(clippy::cast_precision_loss)] // a count
         run.note("spans", spans as f64);
         finish(bench, run, &sums);

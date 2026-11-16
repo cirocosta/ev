@@ -66,6 +66,8 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
     #[cfg(feature = "probe")]
     view.traversal.set(super::Traversal::default());
     #[cfg(feature = "probe")]
+    view.axis_labels.clear();
+    #[cfg(feature = "probe")]
     ev_live::timeline::Axis::reset_lookup_comparisons();
     view.labels.set_scale(cx.scale().0);
     let Some(chart) = view.chart.and_then(|id| cx.rect(id)) else {
@@ -234,6 +236,20 @@ fn tick_step(scale: f64) -> i64 {
         .unwrap_or(3_600_000)
 }
 
+/// fractional digits distinguish ticks at the chosen subsecond step.
+fn write_tick(out: &mut String, ms: i64, step: i64) {
+    use std::fmt::Write as _;
+    write_clock(out, ms);
+    if step < 1000 {
+        let fraction = ms.max(0) % 1000;
+        let _ = if step % 100 == 0 {
+            write!(out, ".{}", fraction / 100)
+        } else {
+            write!(out, ".{:02}", fraction / 10)
+        };
+    }
+}
+
 /// The ticks of the busy stretches in the window: a hairline down the
 /// chart and the clock from the session's start in the axis row.
 fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
@@ -253,6 +269,7 @@ fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
     let start = snap.start;
     let room = f64::from(TICK_ROOM) / map.scale;
     let mut position = from;
+    let mut previous_right = full.x - space::S4;
     while position <= to {
         let Some((a, b, _)) = snap.axis.busy_at_or_after(position, snap.end_at(view.now)) else {
             break;
@@ -279,12 +296,21 @@ fn ticks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
             lines,
         );
         view.words.clear();
-        write_clock(&mut view.words, t - start);
+        write_tick(&mut view.words, t - start, step);
         let words = std::mem::take(&mut view.words);
         if let Some(label) = view.labels.get(Look::Faint, &words) {
-            let at = Point::new(x + space::S4, row.y + (row.h - label.size.h) / 2.0);
-            let slot = cx.frame().slot(Slot::new(at, full, 1.0));
-            cx.frame().draw(&label.chunk, slot);
+            let left = (x + space::S4).min(full.x + full.w - label.size.w);
+            // keep every grid tick; only whole, separated labels are drawn
+            if left >= previous_right + space::S4 && label.size.h <= row.h {
+                previous_right = left + label.size.w;
+                let at = Point::new(left, row.y + (row.h - label.size.h) / 2.0);
+                let slot = cx.frame().slot(Slot::new(at, full, 1.0));
+                cx.frame().draw(&label.chunk, slot);
+                #[cfg(feature = "probe")]
+                let placed = Rect::new(at.x, at.y, label.size.w, label.size.h);
+                #[cfg(feature = "probe")]
+                view.record_axis_label(&words, placed);
+            }
         }
         view.words = words;
     }

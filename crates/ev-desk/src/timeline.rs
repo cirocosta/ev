@@ -54,6 +54,22 @@ pub struct Traversal {
     pub axis_predicates: u64,
 }
 
+/// one complete label submitted by the actual axis painter.
+#[cfg(feature = "probe")]
+#[derive(Debug)]
+pub struct AxisLabel {
+    pub rect: ev_draw::geom::Rect,
+    text: [u8; 32],
+    len: usize,
+}
+
+#[cfg(feature = "probe")]
+impl AxisLabel {
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.text[..self.len]).expect("clock text is ASCII")
+    }
+}
+
 /// What the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -136,6 +152,8 @@ pub struct TimelineView {
     pub(crate) posing: Option<crate::auto::TimelinePose>,
     #[cfg(feature = "probe")]
     pub(crate) traversal: std::cell::Cell<Traversal>,
+    #[cfg(feature = "probe")]
+    pub(crate) axis_labels: Vec<AxisLabel>,
 }
 
 impl Drop for TimelineView {
@@ -183,6 +201,8 @@ impl TimelineView {
             posing: None,
             #[cfg(feature = "probe")]
             traversal: std::cell::Cell::default(),
+            #[cfg(feature = "probe")]
+            axis_labels: Vec::with_capacity(16),
         }
     }
 
@@ -196,6 +216,22 @@ impl TimelineView {
         let mut counts = self.traversal.get();
         counts.axis_predicates = ev_live::timeline::Axis::lookup_comparisons();
         counts
+    }
+
+    #[cfg(feature = "probe")]
+    pub fn axis_labels(&self) -> &[AxisLabel] {
+        &self.axis_labels
+    }
+
+    #[cfg(feature = "probe")]
+    pub(crate) fn record_axis_label(&mut self, text: &str, rect: ev_draw::geom::Rect) {
+        let mut bytes = [0; 32];
+        bytes[..text.len()].copy_from_slice(text.as_bytes());
+        self.axis_labels.push(AxisLabel {
+            rect,
+            text: bytes,
+            len: text.len(),
+        });
     }
 
     #[cfg(feature = "probe")]
