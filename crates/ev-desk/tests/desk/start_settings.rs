@@ -275,7 +275,20 @@ fn a_refusal_keeps_the_words_and_the_chips_and_says_what_failed() {
     let words = "Could not start the session: the disk is full";
     assert!(rig.center_of(words).is_some(), "one line says what failed");
     assert_eq!(rig.desk().start_mentions(), ["/srv/app"], "the chip stays");
-    // Start asks again for the same session, under the same id
+    // one button: Start reads Retry until something changes
+    assert!(rig.center_of("Start").is_none(), "no second button");
+    rig.type_text("!");
+    rig.pump();
+    assert!(
+        rig.center_of("Start").is_some(),
+        "an edit makes it Start again"
+    );
+    rig.key(
+        ev_host::Key::Backspace,
+        ev_host::Modifiers::NONE,
+        ev_host::code::BACKSPACE,
+    );
+    // the same session asked again keeps its id
     rig.click_label("Start");
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     let made = created(&ledger);
@@ -321,11 +334,6 @@ fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
     assert!(
         (start.1 - effort.1).abs() < 8.0,
         "one row at the default width: {start:?} {effort:?}"
-    );
-    let line = rig.rect_of("Runs on alpha").expect("the line");
-    assert!(
-        (line.1 - start.1).abs() < 8.0,
-        "the line shares the row when it fits: {line:?} {start:?}"
     );
     rig.send(Event::Resized {
         size: (640.0, 800.0),

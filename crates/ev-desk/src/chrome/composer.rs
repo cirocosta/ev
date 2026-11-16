@@ -1637,6 +1637,7 @@ fn controls(
             blocked: &[],
             permission: None,
             below: false,
+            disabled: false,
         };
         out.pick = picker::show(
             ui,

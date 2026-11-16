@@ -17,7 +17,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button};
 use super::picker::{self, Which};
-use super::{composer, mentions};
+use super::{composer, mentions, metrics};
 use crate::icons::{Icon, Mark};
 use crate::mention::{Kind, Mention};
 use crate::theme::{Styles, Type, height, scale, slots, space};
@@ -102,6 +102,9 @@ pub(crate) struct HomePrep<'a> {
     pub status: &'a str,
     /// What failed, once it did.
     pub failed: Option<&'a str>,
+    /// Nothing changed since the failed attempt: Start reads Retry and
+    /// asks for the same session again.
+    pub retry: bool,
 }
 
 /// The line under the box shares the control row, at its left, when the
@@ -132,10 +135,8 @@ pub(crate) struct HomeOut {
     pub change: Option<Kind>,
     /// What the model, effort and permission pickers picked.
     pub pick: picker::Out,
-    /// Start was clicked.
+    /// Start (or Retry, in its place) was clicked.
     pub start: bool,
-    /// Retry was clicked.
-    pub retry: bool,
 }
 
 /// The placeholder of Home's box.
@@ -230,7 +231,7 @@ pub(crate) fn home(
                 out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
             }
             if let Some(prep) = &facts.prep {
-                out.retry = prep_line(ui, styles, prep);
+                prep_line(ui, styles, prep);
             }
             if let Some(notice) = facts.notice {
                 let at = Style::row()
@@ -272,22 +273,26 @@ fn control_row(
     out: &mut HomeOut,
 ) -> bool {
     let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
-    let controls = space::S12 + widths.pickers + space::S12 + widths.start + space::S12;
+    // the composer's row: the triggers hang their own bleed, Start ends on
+    // the box's edge, the picker gap between them
+    let controls = widths.pickers + metrics::PICKER_GAP + widths.start;
     let room = ui.rect(Id::new("controls")).map(|r| r.w + 0.5);
     let known = widths.pickers > 0.0 && widths.start > 0.0;
     let in_row = LINE_IN_ROW
         && facts.show_line
         && known
-        && room.is_some_and(|w| w >= controls + facts.line.width);
+        && room.is_some_and(|w| w >= controls + space::S4 + facts.line.width);
     let wrap = known && room.is_some_and(|w| w < controls);
     if (in_row, wrap) != widths.layout {
         ui.state::<RowWidths>(Id::new("row-widths")).layout = (in_row, wrap);
         ui.request_frame();
     }
-    let label = if facts.prep.is_some_and(|p| p.failed.is_none()) {
-        "Starting\u{2026}"
-    } else {
-        "Start"
+    let label = match facts.prep {
+        Some(p) if p.failed.is_none() => "Starting\u{2026}",
+        // one button after a failure: Retry until the reader changes
+        // something, then Start again
+        Some(p) if p.retry => "Retry",
+        _ => "Start",
     };
     let spec = Button::new(ButtonKind::Primary, label)
         .icon_after(Icon::ArrowUp)
@@ -295,13 +300,15 @@ fn control_row(
     let mut measured = widths;
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(space::S8);
+        .gap(metrics::CONTROLS_GAP);
     ui.container(Id::new("controls"), &column, |ui| {
         let row = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
             .padding(Edges {
-                left: if in_row { space::S4 } else { space::S12 },
-                right: space::S12,
+                // the line's words pad themselves by `S8`: `S4` more puts
+                // them on the box's text edge
+                left: if in_row { space::S4 } else { 0.0 },
+                right: 0.0,
                 top: 0.0,
                 bottom: 0.0,
             })
@@ -322,7 +329,7 @@ fn control_row(
                 ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
             }
             if !wrap {
-                ui.spacer(Sizing::Fixed(space::S12), Sizing::Fixed(1.0));
+                ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
                 out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
                 if let Some(r) = ui.rect(Id::new("start")) {
                     measured.start = r.w;
@@ -331,13 +338,7 @@ fn control_row(
         });
         if wrap {
             let second = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-                .padding(Edges {
-                    left: 0.0,
-                    right: space::S12,
-                    top: 0.0,
-                    bottom: 0.0,
-                })
+                .size(Sizing::GROW, Sizing::Fixed(metrics::CONTROLS))
                 .align(Align::End, Align::Center);
             ui.container(Id::new("second"), &second, |ui| {
                 out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
@@ -359,43 +360,16 @@ fn control_row(
 }
 
 /// Under the box while a session is being made: where, in the second
-/// tone; once it failed, what failed and Retry. Returns whether Retry
-/// was clicked.
-fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) -> bool {
+/// tone; once it failed, what failed (Start, reading Retry, asks again).
+fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) {
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges {
-            left: space::S12,
-            right: space::S12,
-            top: 0.0,
-            bottom: 0.0,
-        })
-        .gap(space::S12)
+        .padding(Edges::xy(space::S12, 0.0))
         .align(Align::Start, Align::Center);
-    let mut retry = false;
-    ui.container(Id::new("prep"), &row, |ui| {
-        let words = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .align(Align::Start, Align::Center);
-        match prep.failed {
-            None => ui.container(Id::new("status-box"), &words, |ui| {
-                ui.label(Id::new("status"), prep.status, &styles.small, true);
-            }),
-            Some(why) => {
-                ui.container(Id::new("failed-box"), &words, |ui| {
-                    ui.label(Id::new("failed"), why, &styles.error, true);
-                });
-                retry = button(
-                    ui,
-                    styles,
-                    None,
-                    Id::new("retry"),
-                    Button::new(ButtonKind::Secondary, "Retry"),
-                );
-            }
-        }
+    ui.container(Id::new("prep"), &row, |ui| match prep.failed {
+        None => ui.label(Id::new("status"), prep.status, &styles.small, true),
+        Some(why) => ui.label(Id::new("failed"), why, &styles.error, true),
     });
-    retry
 }
 
 /// The box: the composer's field (its edge, radius, padding and caret),

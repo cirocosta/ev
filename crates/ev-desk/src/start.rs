@@ -124,6 +124,9 @@ pub(crate) struct Start {
     pub blocked: Arc<[(String, String)]>,
     /// The machine answered for its providers, or said why not.
     pub credentials_in: bool,
+    /// The last attempt failed and nothing changed since: Start reads
+    /// Retry and asks for the same session again.
+    pub retry: bool,
 }
 
 /// The picker of Home's mentions.
@@ -193,6 +196,7 @@ impl Start {
             models: None,
             blocked: Arc::from(Vec::new()),
             credentials_in: false,
+            retry: false,
         }
     }
 
@@ -867,6 +871,7 @@ impl Desk {
         // the box keeps its words and takes more while the server works:
         // what it holds when the session opens is the first message
         start.prep = Some(prep);
+        start.retry = false;
         start.picker = None;
         start.open = None;
         start.focus = true;
@@ -928,6 +933,7 @@ impl Desk {
             }
             Err(why) => {
                 prep.failed = Some(why);
+                start.retry = true;
                 self.again = true;
             }
         }
@@ -936,6 +942,8 @@ impl Desk {
     /// Declares Home, and the page of a session being made, and applies
     /// what the reader did on it.
     fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> HomeDid {
+        // what the frame's edits are measured against
+        let edits = (start.rev, start.message.revision());
         let locked = start.locked();
         if locked {
             start.picker = None;
@@ -963,15 +971,20 @@ impl Desk {
                 default: permissions,
             }),
             below: true,
+            // inert while the server prepares the session they went into
+            disabled: locked,
         };
         let picker = start.picker.as_ref().map(|p| PickerView {
             entries: &p.entries,
             at: p.at,
             loading: p.loading,
         });
+        // the directory page's session can only be asked again
+        let retry = start.retry || start.kind == Kind::Directory;
         let prep = start.prep.as_ref().map(|p| empty::HomePrep {
             status: &p.status,
             failed: p.failed.as_deref(),
+            retry,
         });
         let busy = start.busy();
         let facts = empty::HomeFacts {
@@ -984,7 +997,8 @@ impl Desk {
             // while a session is made, the page says where instead
             show_line: !(busy || start.kind == Kind::Directory && prep.is_some()),
             locked,
-            can_start: !busy && !start.message.text().trim().is_empty(),
+            can_start: !busy
+                && (prep.is_some_and(|p| p.retry) || !start.message.text().trim().is_empty()),
         };
         let out = empty::home(
             ui,
@@ -1003,18 +1017,21 @@ impl Desk {
                 self.again = true;
             }
             if Self::apply_picks(start, &out.pick, model, effort) {
+                start.retry = false;
                 self.again = true;
             }
         }
-        if out.retry {
-            return HomeDid::Retry;
+        // an edit of the words, the chips or the settings makes Retry
+        // Start again
+        if start.retry && edits != (start.rev, start.message.revision()) {
+            start.retry = false;
+            self.again = true;
         }
         if (out.submitted && !out.keys.take) || out.start {
-            return match (&start.prep, start.kind) {
+            return match &start.prep {
                 // the server is still asked: Start waits
-                (Some(prep), _) if prep.failed.is_none() => HomeDid::Nothing,
-                // the directory page's session can only be asked again
-                (Some(_), Kind::Directory) => HomeDid::Retry,
+                Some(prep) if prep.failed.is_none() => HomeDid::Nothing,
+                Some(_) if retry => HomeDid::Retry,
                 _ if start.message.text().trim().is_empty() => HomeDid::Nothing,
                 _ => HomeDid::Send,
             };

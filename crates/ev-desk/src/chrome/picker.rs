@@ -15,7 +15,8 @@
 //! third picker for the permission mode (the composer has none: a
 //! session keeps the mode it starts with), the models of a provider that
 //! cannot run listed with why and not offered, menus that open below the
-//! row (which sits near the top of the page).
+//! row (which sits near the top of the page), and triggers that are
+//! disabled while the page waits for the server.
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
@@ -163,6 +164,9 @@ pub struct Facts<'a> {
     pub permission: Option<Permission<'a>>,
     /// The menus open below the triggers instead of above.
     pub below: bool,
+    /// The triggers take no input (Home while the server prepares the
+    /// session its picks went into).
+    pub disabled: bool,
 }
 
 impl Facts<'_> {
@@ -226,6 +230,9 @@ pub fn show(
     marks: &mut Vec<Mark>,
 ) -> Out {
     let mut out = Out::default();
+    if facts.disabled {
+        *open = None;
+    }
     // the ghost buttons' own padding parts the triggers
     let shown = if facts.permission.is_some() { 3 } else { 2 };
     for which in [Which::Model, Which::Effort, Which::Permission]
@@ -237,7 +244,7 @@ pub fn show(
             Which::Effort => facts.effort_label(),
             Which::Permission => facts.permission_label(),
         };
-        trigger(ui, styles, open, which, label, marks);
+        trigger(ui, styles, open, which, label, !facts.disabled, marks);
         if *focus == Some(which) {
             *focus = None;
             ui.focus(trigger_id(which));
@@ -257,12 +264,16 @@ fn trigger(
     open: &mut Option<Which>,
     which: Which,
     label: &str,
+    enabled: bool,
     marks: &mut Vec<Mark>,
 ) {
     let is_open = *open == Some(which);
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
-    let spec = Button::new(Kind::Ghost, label).menu().on(is_open);
+    let spec = Button::new(Kind::Ghost, label)
+        .menu()
+        .on(is_open)
+        .enabled(enabled);
     if button(ui, styles, Some(marks), id, spec) {
         *open = if is_open { None } else { Some(which) };
     }
@@ -647,6 +658,7 @@ mod tests {
             blocked: &[],
             permission: None,
             below: false,
+            disabled: false,
         };
         assert_eq!(f.model_label(), "Server default model");
         assert_eq!(f.effort_label(), "Default effort");
