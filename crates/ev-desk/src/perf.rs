@@ -74,7 +74,10 @@ pub const CASES: &[Case] = &[
         archives_10k_scroll,
     )
     .zero_alloc(),
-    Case::new("desk.machine_page", 1000, machine_page).report_only(),
+    // first measured report-only (load 6.5, M4 Pro): the frame that takes
+    // a poll with four full charts at 54 us p95, laying 482 quads; the
+    // budget is that of its neighbour `desk.scroll`
+    Case::new("desk.machine_page", 150, machine_page),
 ];
 
 const WIDTH: f32 = 1200.0;
