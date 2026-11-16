@@ -19,6 +19,9 @@ pub const FILL_INDEXED: u32 = 1 << 24;
 pub const BORDER_INDEXED: u32 = 1 << 25;
 /// The glyph is an RGBA8 bitmap (emoji); the fill paint is ignored.
 pub const GLYPH_COLOR: u32 = 1 << 26;
+/// A soft shadow: the rounded rectangle's edge fades out over the blur,
+/// which `border` holds in 1/16 px (a shadow has no border).
+pub const SOFT: u32 = 1 << 27;
 
 const FLAGS: u32 = 0xFF00_0000;
 const RADIUS_MAX: f32 = 65535.0;
@@ -109,6 +112,24 @@ impl Instance {
         self
     }
 
+    /// A soft shadow of `rect` in `fill`: its rounded edge fades out over
+    /// `blur`, half inside the edge and all of it outside.
+    pub fn shadow(rect: Rect, fill: Paint, radius: f32, blur: f32) -> Self {
+        let mut quad = Self::quad(rect, fill).radius(radius);
+        quad.border = sixteenths(blur, RADIUS_MAX);
+        quad.shape |= SOFT;
+        quad
+    }
+
+    /// The blur of a soft shadow in logical pixels; zero for anything
+    /// else.
+    pub fn blur(&self) -> f32 {
+        if self.shape & SOFT == 0 {
+            return 0.0;
+        }
+        f32::from(u16::try_from(self.border & 0xFFFF).unwrap_or(0)) / 16.0
+    }
+
     /// Marks the glyph as an RGBA8 bitmap that keeps its own colors.
     pub fn color_bitmap(mut self) -> Self {
         self.shape |= GLYPH_COLOR;
@@ -146,7 +167,8 @@ impl Instance {
         self.shape & GLYPH_COLOR != 0
     }
 
-    /// The flag bits (`FILL_INDEXED`, `BORDER_INDEXED`, `GLYPH_COLOR`).
+    /// The flag bits (`FILL_INDEXED`, `BORDER_INDEXED`, `GLYPH_COLOR`,
+    /// `SOFT`).
     pub fn flags(&self) -> u32 {
         self.shape & FLAGS
     }
@@ -155,6 +177,20 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shadow_keeps_its_blur_and_has_no_border() {
+        let fill = Paint::Literal(Rgba::new(0, 0, 0, 36));
+        let shadow = Instance::shadow(Rect::new(0.0, 4.0, 100.0, 40.0), fill, 8.0, 16.0);
+        assert_eq!(shadow.blur(), 16.0);
+        assert_eq!(shadow.corner_radius(), 8.0);
+        assert_eq!(shadow.border_width(), 0.0, "a ring finder sees none");
+        assert_eq!(shadow.fill_paint(), fill);
+        assert_eq!(
+            Instance::quad(Rect::new(0.0, 0.0, 1.0, 1.0), fill).blur(),
+            0.0
+        );
+    }
 
     #[test]
     fn size_is_32_bytes() {

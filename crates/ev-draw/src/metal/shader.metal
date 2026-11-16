@@ -51,6 +51,7 @@ struct Uniforms {
 constant uint FILL_INDEXED = 1u << 24;
 constant uint BORDER_INDEXED = 1u << 25;
 constant uint GLYPH_COLOR = 1u << 26;
+constant uint SOFT = 1u << 27;  // a soft shadow: `border` holds the blur
 
 // how the fragment stage covers the quad
 constant uint MODE_PLAIN = 0;  // an axis-aligned rectangle: no radius, no border
@@ -125,9 +126,13 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
   }
   float2 high = low + size;
 
-  // a rectangle's coverage reaches half a pixel past its edge
-  float2 quad_low = is_glyph ? low : low - 1.0;
-  float2 quad_high = is_glyph ? high : high + 1.0;
+  // a rectangle's coverage reaches half a pixel past its edge; a soft
+  // shadow's reaches its blur past it
+  bool soft = !is_glyph && (in.shape & SOFT) != 0;
+  float blur = soft ? max(float(in.border & 0xFFFFu) * (1.0 / 16.0) * u.scale, 1.0) : 0.0;
+  float reach = soft ? blur + 1.0 : 1.0;
+  float2 quad_low = is_glyph ? low : low - reach;
+  float2 quad_high = is_glyph ? high : high + reach;
   // a clip with zero width or height means no clip, see frame::Slot
   if (slot.clip[2] > 0.0 && slot.clip[3] > 0.0) {
     float2 clip_low = float2(slot.clip[0], slot.clip[1]) * u.scale;
@@ -172,6 +177,10 @@ vertex VertexOut quad_vertex(uint vertex_id [[vertex_id]],
     float3 straight = out.fill.rgb / max(out.fill.a, 1e-4);
     float luma = dot(straight, float3(0.2126, 0.7152, 0.0722));
     out.border = float4(1.0 / (1.0 + u.contrast * (0.15 + 0.85 * luma)), 0.0, 0.0, 0.0);
+  } else if (soft) {
+    // the fragment stage reads the blur where a border's width would be
+    out.geometry.w = blur;
+    out.mode = MODE_ROUND | (1u << 2);
   } else if (radius > 0.0 || border_width > 0.0) {
     out.border = paint(in.border, (in.shape & BORDER_INDEXED) != 0, palette) * slot.opacity;
     out.mode = MODE_ROUND;
@@ -200,7 +209,14 @@ fragment float4 quad_fragment(VertexOut in [[stage_in]],
     float2 half_size = in.geometry.xy;
     float radius = in.geometry.z;
     float border_width = in.geometry.w;
-    float coverage = saturate(0.5 - round_distance(in.local, half_size, radius));
+    float distance = round_distance(in.local, half_size, radius);
+    if ((in.mode >> 2) != 0) {
+      // a soft shadow: full half the blur inside the edge, gone the blur
+      // outside it
+      float blur = in.geometry.w;
+      return in.fill * (1.0 - smoothstep(-0.5 * blur, blur, distance));
+    }
+    float coverage = saturate(0.5 - distance);
     float4 color = in.fill;
     if (border_width > 0.0) {
       // the border is inside the edge: the fill is the inner rounded
