@@ -53,6 +53,23 @@ impl Desk {
             .any(|d| d.memory.watch().is_some() && d.memory.snap().listed)
     }
 
+    /// Poses the memory panel of the session on screen for a
+    /// screenshot, once it is listed. Whether it was.
+    pub fn pose_memory(&mut self, scene: crate::chrome::memory::Scene) -> bool {
+        let Some(key) = self.tabs.active_tab().map(|t| t.key.clone()) else {
+            return false;
+        };
+        let Some(details) = self.details.get_mut(&key) else {
+            return false;
+        };
+        if !details.memory.snap().listed {
+            return false;
+        }
+        details.memory.pose(scene, true);
+        self.again = true;
+        true
+    }
+
     /// The text of the memory field open in the Details of `key`.
     pub fn details_memory_field(&self, key: &SessionKey) -> Option<&str> {
         let edit = self.details.get(key)?.memory.edit.as_ref()?;

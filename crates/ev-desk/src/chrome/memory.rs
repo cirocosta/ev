@@ -187,6 +187,24 @@ pub struct Panel {
     sent: FxHashMap<u64, Sent>,
     /// Changes of what the panel shows that a click made, for a frame.
     moves: u64,
+    /// The row whose actions show as under the pointer: a screenshot's
+    /// pose, which has no pointer.
+    posed: Option<Arc<str>>,
+}
+
+/// What a screenshot shows of a listed panel.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Scene {
+    /// The list as it is.
+    List,
+    /// The first fact's actions, as under the pointer.
+    Actions,
+    /// The field of the last fact, open with a change typed.
+    Edit,
+    /// The `Forgot` line of the first fact.
+    Forgot,
+    /// The "Move to" menu of the first fact.
+    Move,
 }
 
 /// The key of a fact's row, from its id.
@@ -429,6 +447,56 @@ impl Panel {
     /// Whether a change is on its way.
     pub fn waiting(&self) -> bool {
         !self.sent.is_empty()
+    }
+
+    /// Poses the listed panel for a screenshot: nothing is sent.
+    pub fn pose(&mut self, scene: Scene, session: bool) {
+        let rows = Arc::clone(&self.snap.rows);
+        let live = |r: &&MemoryRow| r.gone == Gone::No;
+        let (Some(first), Some(last)) = (rows.iter().find(live), rows.iter().rfind(live)) else {
+            return;
+        };
+        let id: Arc<str> = first.fact.id.as_str().into();
+        // a pose starts from the plain list: the window keeps a panel per
+        // session, and the poses of one session follow each other
+        self.posed = None;
+        self.forgot = None;
+        self.moving = None;
+        self.edit = None;
+        match scene {
+            Scene::List => {}
+            Scene::Actions => self.posed = Some(id),
+            Scene::Edit => {
+                let text = format!("{} Check it after each change.", last.fact.text);
+                self.start(last.fact.id.as_str().into(), &text);
+            }
+            Scene::Forgot => {
+                self.forgot = Some(Forgot {
+                    line: format!("Forgot \u{201c}{}\u{201d}", first.fact.text),
+                    fact: Arc::clone(&first.fact),
+                    until: None,
+                });
+            }
+            Scene::Move => {
+                let levels = levels(&first.fact, !self.snap.project.is_empty(), session);
+                let items = levels
+                    .iter()
+                    .map(|level| Item {
+                        label: level_label(level),
+                        key: String::new(),
+                        enabled: true,
+                    })
+                    .collect();
+                self.posed = Some(Arc::clone(&id));
+                self.moving = Some(Moving {
+                    id,
+                    items,
+                    levels,
+                    cursor: Cell::new(0),
+                });
+            }
+        }
+        self.moves += 1;
     }
 
     fn shape(&self) -> (u64, bool, usize) {
@@ -739,7 +807,8 @@ fn fact_row(
         .zip(ui.input().pointer)
         .is_some_and(|(rect, at)| rect.contains(at));
     let actionable = !gone && !busy;
-    let wanted = within || menu_open || ui.focused() == Some(node);
+    let posed = panel.posed.as_deref() == Some(fact.id.as_str());
+    let wanted = within || menu_open || posed || ui.focused() == Some(node);
     let style = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges::xy(bleed::CHROME, space::S2))
@@ -752,6 +821,8 @@ fn fact_row(
         });
     let mut pick = None;
     let response = ui.control(id, Role::ListItem, &fact.text, &style, |ui, _| {
+        // optical: 3 above and below center the 22-point first line on
+        // the 28-point buttons beside it; no step of the scale does
         let text = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
             .padding(Edges {

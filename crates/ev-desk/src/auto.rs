@@ -35,6 +35,7 @@ use ev_ui::{Guides, Ui};
 use crate::app::{Desk, Setup};
 use crate::chrome::attach::State;
 use crate::chrome::composer::Outcome;
+use crate::chrome::memory::Scene as MemoryScene;
 use crate::cli::Showcase;
 use crate::meter::{FrameSample, Script};
 use crate::settings::Tab;
@@ -106,6 +107,10 @@ enum Staging {
     Tabled,
     /// Plan mode with a presented plan.
     Planning,
+    /// A session that met and keeps facts of memory, and a suggestion.
+    Memory,
+    /// A session that met no memory and keeps none.
+    MemoryEmpty,
 }
 
 impl World {
@@ -158,6 +163,8 @@ impl World {
                 Staging::DetailedGoal => one(crate::staged::detailed(true), idle),
                 Staging::Tabled => one(crate::staged::tabled(), idle),
                 Staging::Planning => one(crate::staged::planning(), idle),
+                Staging::Memory => one(crate::staged::remembering(false), idle),
+                Staging::MemoryEmpty => one(crate::staged::remembering(true), idle),
                 Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
                 Staging::Inbox => {
                     let staged =
@@ -309,6 +316,16 @@ const DETAILED: World = World {
 /// The same with a goal.
 const DETAILED_GOAL: World = World {
     staged: Staging::DetailedGoal,
+    ..MESSAGES
+};
+/// A session's memory: facts it met and keeps, and a suggestion.
+const MEMORY: World = World {
+    staged: Staging::Memory,
+    ..MESSAGES
+};
+/// A session that met no memory.
+const MEMORY_EMPTY: World = World {
+    staged: Staging::MemoryEmpty,
     ..MESSAGES
 };
 /// Plan mode with a presented plan.
@@ -614,6 +631,8 @@ enum Pose {
     SidebarCards,
     /// Home, in a state of its own.
     Home(HomeScene),
+    /// The Details view's Memory section, listed, in a scene.
+    Memory(crate::chrome::memory::Scene),
 }
 
 /// What a pose of Home shows.
@@ -724,7 +743,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 172] = [
+static SHOTS: [Shot; 179] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1209,6 +1228,48 @@ static SHOTS: [Shot; 172] = [
         ARCHIVED,
         false,
         Pose::ArchivesDelete,
+    ),
+    shot(
+        "250-memory-light",
+        MEMORY,
+        false,
+        Pose::Memory(MemoryScene::List),
+    ),
+    shot(
+        "251-memory-dark",
+        MEMORY,
+        true,
+        Pose::Memory(MemoryScene::List),
+    ),
+    shot(
+        "252-memory-actions-light",
+        MEMORY,
+        false,
+        Pose::Memory(MemoryScene::Actions),
+    ),
+    shot(
+        "253-memory-edit-light",
+        MEMORY,
+        false,
+        Pose::Memory(MemoryScene::Edit),
+    ),
+    shot(
+        "254-memory-forgot-light",
+        MEMORY,
+        false,
+        Pose::Memory(MemoryScene::Forgot),
+    ),
+    shot(
+        "255-memory-move-dark",
+        MEMORY,
+        true,
+        Pose::Memory(MemoryScene::Move),
+    ),
+    shot(
+        "256-memory-empty-light",
+        MEMORY_EMPTY,
+        false,
+        Pose::Memory(MemoryScene::List),
     ),
     sized(
         "195-home-empty-light",
@@ -1730,7 +1791,7 @@ impl Auto {
                     HomeScene::Empty | HomeScene::Picker | HomeScene::Chips => {}
                 }
             }
-            Pose::Details => desk.show_details(),
+            Pose::Details | Pose::Memory(_) => desk.show_details(),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
                 desk.show_files(&["crates", "app"]);
@@ -2404,8 +2465,16 @@ impl Script for Auto {
                     desk.pose_settings_key_late(key);
                     self.late = Some(frames);
                 }
+                // a memory pose waits for the panel's listing, then poses it
+                if let (Pose::Memory(scene), Some(frames), None) = (shot.pose, posed, self.late)
+                    && desk.pose_memory(scene)
+                {
+                    self.late = Some(frames);
+                }
                 let read = match shot.pose {
-                    Pose::SettingsKey(_) => self.late.is_some_and(|at| posed >= Some(at + 8)),
+                    Pose::SettingsKey(_) | Pose::Memory(_) => {
+                        self.late.is_some_and(|at| posed >= Some(at + 8))
+                    }
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     _ => true,
                 };
