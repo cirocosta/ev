@@ -1554,3 +1554,310 @@ pub fn changed(world: ChangesWorld) -> (Staged, SessionKey) {
     staged.changes = changes;
     (staged, key)
 }
+
+/// The id of the session of the timeline's worlds.
+pub const TIMELINE_ID: &str = "7ac1e0f0aa5c4b2e9d6f3a1b2c3d4e5f";
+
+/// Which Timeline world to stage.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TimelineWorld {
+    /// Two finished turns with an idle gap between them: model calls,
+    /// reads, edits, shell commands, a wait on an approval and a subagent.
+    Normal,
+    /// The same, and a third turn that runs: its model call answered and
+    /// a test run that has not.
+    Running,
+    /// A session that has done nothing yet.
+    Empty,
+}
+
+/// A journal written step by step: each event at `at` seconds after the
+/// world's start.
+struct Writer {
+    lines: Vec<serde_json::Value>,
+    base: i64,
+}
+
+impl Writer {
+    fn time(&self, at: f64) -> String {
+        #[allow(clippy::cast_possible_truncation)] // seconds of a staged session
+        let ms = self.base + (at * 1000.0) as i64;
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap_or_default()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+
+    fn push(&mut self, at: f64, kind: &str, payload: serde_json::Value) {
+        let mut event = json!({"seq": self.lines.len() + 1, "time": self.time(at), "type": kind});
+        event[kind.replace('.', "_")] = payload;
+        self.lines.push(event);
+    }
+
+    /// An assistant message at `end` whose model call started at `start`,
+    /// with `calls` (id, tool, arguments) or `text`.
+    fn answer(
+        &mut self,
+        start: f64,
+        end: f64,
+        calls: &[(&str, &str, serde_json::Value)],
+        text: &str,
+    ) {
+        #[allow(clippy::cast_possible_truncation)]
+        let duration = ((end - start) * 1000.0) as i64;
+        let call = json!({"start": self.time(start), "duration_ms": duration,
+            "first_output_ms": duration * 2 / 3,
+            "usage": {"input_tokens": 3200, "output_tokens": 140}});
+        let mut message = json!({"role": "assistant", "call": call});
+        if calls.is_empty() {
+            message["text"] = json!(text);
+        } else {
+            message["tool_calls"] = json!(
+                calls
+                    .iter()
+                    .map(|(id, name, arguments)| json!({"id": id, "name": name, "arguments": arguments}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        self.push(end, "message", message);
+    }
+
+    /// A tool's result for call `id` that ran from `start` to `end`.
+    fn result(&mut self, id: &str, start: f64, end: f64, text: &str) {
+        #[allow(clippy::cast_possible_truncation)]
+        let duration = ((end - start) * 1000.0) as i64;
+        self.push(
+            end,
+            "message",
+            json!({"role": "tool", "tool_call_id": id, "text": text,
+                "run": {"start": self.time(start), "duration_ms": duration}}),
+        );
+    }
+
+    fn turn(&mut self, at: f64, id: &str, prompt: &str) {
+        self.push(at, "turn.start", json!({"id": id}));
+        self.push(at, "message", json!({"role": "user", "text": prompt}));
+    }
+
+    fn end(&mut self, at: f64, id: &str) {
+        self.push(
+            at,
+            "turn.end",
+            json!({"id": id, "status": "done",
+                "usage": {"input_tokens": 41_000, "output_tokens": 2_300}}),
+        );
+    }
+}
+
+/// A session whose time the Timeline shows.
+#[allow(clippy::too_many_lines)] // one journal, event by event
+pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
+    let title = "Make the timeline a tab";
+    // the running world's open turn ends at the showcase's clock
+    let base = crate::showcase::NOW_MS - 1_100_000;
+    let mut w = Writer {
+        lines: Vec::new(),
+        base,
+    };
+    w.push(
+        0.0,
+        "session",
+        json!({"id": TIMELINE_ID, "cwd": "/work/ev", "title": title,
+            "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}),
+    );
+    let child = ev_protocol::child_id(TIMELINE_ID, "sub");
+    let mut kid = Writer {
+        lines: Vec::new(),
+        base,
+    };
+    if world != TimelineWorld::Empty {
+        w.turn(
+            0.0,
+            "t1",
+            "Show where a long turn spent its time, as a tab beside Changes",
+        );
+        let read = |path: &str| json!({"path": path});
+        w.answer(
+            0.0,
+            6.2,
+            &[
+                (
+                    "r1",
+                    "read_file",
+                    read("/work/ev/crates/ev-desk/src/views.rs"),
+                ),
+                (
+                    "r2",
+                    "read_file",
+                    read("/work/ev/crates/ev-live/src/changes.rs"),
+                ),
+            ],
+            "",
+        );
+        w.result("r1", 6.3, 6.6, "views");
+        w.result("r2", 6.6, 7.0, "changes");
+        w.answer(
+            7.0,
+            14.5,
+            &[("g1", "grep_files", json!({"pattern": "watch_changes"}))],
+            "",
+        );
+        w.result("g1", 14.6, 15.4, "3 matches");
+        w.answer(
+            15.4,
+            31.0,
+            &[(
+                "e1",
+                "edit_file",
+                json!({"path": "/work/ev/crates/ev-live/src/timeline.rs", "old": "a", "new": "b"}),
+            )],
+            "",
+        );
+        w.result("e1", 31.1, 31.5, "edited");
+        w.answer(
+            31.5,
+            36.0,
+            &[(
+                "s1",
+                "shell",
+                json!({"action": "run", "command": "cargo build -p ev-live"}),
+            )],
+            "",
+        );
+        w.result(
+            "s1",
+            36.1,
+            82.0,
+            "{\"id\":\"sh1\",\"running\":false,\"exit_code\":0,\"output\":\"\"}",
+        );
+        w.answer(
+            82.0,
+            88.0,
+            &[(
+                "s2",
+                "shell",
+                json!({"action": "run", "command": "cargo test -p ev-live --lib timeline"}),
+            )],
+            "",
+        );
+        w.push(
+            88.4,
+            "approval",
+            json!({"id": "a1", "call_id": "s2", "tool": "shell",
+                "effect": "run cargo test -p ev-live --lib timeline"}),
+        );
+        w.push(
+            104.0,
+            "decision",
+            json!({"approval": "a1", "approved": true}),
+        );
+        w.result(
+            "s2",
+            104.2,
+            151.0,
+            "{\"id\":\"sh2\",\"running\":false,\"exit_code\":0,\"output\":\"\"}",
+        );
+        w.answer(
+            151.0,
+            158.0,
+            &[(
+                "sub",
+                "subagent",
+                json!({"task": "Write the timeline's parity rows"}),
+            )],
+            "",
+        );
+        w.push(
+            158.2,
+            "delegation",
+            json!({"action": "start", "child": child, "call": "sub",
+                "task": "Write the timeline's parity rows", "permissions": "ask", "status": "running"}),
+        );
+        w.result("sub", 158.3, 236.0, "subagent done: the rows are written");
+        w.answer(
+            236.0,
+            251.0,
+            &[],
+            "The spans are derived on the runtime and laid out in rows.",
+        );
+        w.end(251.5, "t1");
+        // the child's own work, under the call with details on
+        kid.push(
+            158.2,
+            "session",
+            json!({"id": child, "cwd": "/work/ev", "title": "Write the timeline's parity rows",
+                "parent": {"session": TIMELINE_ID, "call": "sub"},
+                "settings": {"model": "gpt-6.1-sol", "permissions": "ask"}}),
+        );
+        kid.turn(158.3, "c1", "Write the timeline's parity rows");
+        kid.answer(
+            158.3,
+            171.0,
+            &[(
+                "k1",
+                "read_file",
+                json!({"path": "/work/ev/docs/ev-desk/parity-panels.md"}),
+            )],
+            "",
+        );
+        kid.result("k1", 171.1, 171.6, "rows");
+        kid.answer(
+            171.6,
+            204.0,
+            &[(
+                "k2",
+                "edit_file",
+                json!({"path": "/work/ev/docs/ev-desk/parity-panels.md", "old": "a", "new": "b"}),
+            )],
+            "",
+        );
+        kid.result("k2", 204.1, 204.5, "edited");
+        kid.answer(204.5, 234.0, &[], "Three rows written.");
+        kid.end(235.0, "c1");
+        // seven minutes idle, then a short second turn
+        w.turn(680.0, "t2", "Run the window tests once more");
+        w.answer(
+            680.0,
+            686.0,
+            &[(
+                "s3",
+                "shell",
+                json!({"action": "run", "command": "cargo test -p ev-desk --test desk timeline"}),
+            )],
+            "",
+        );
+        w.result(
+            "s3",
+            686.1,
+            804.0,
+            "{\"id\":\"sh3\",\"running\":false,\"exit_code\":0,\"output\":\"\"}",
+        );
+        w.answer(804.0, 812.0, &[], "All pass.");
+        w.end(812.4, "t2");
+    }
+    if world == TimelineWorld::Running {
+        w.turn(1_000.0, "t3", "Measure a pan over 50,000 spans");
+        w.answer(
+            1_000.0,
+            1_009.0,
+            &[(
+                "s4",
+                "shell",
+                json!({"action": "run", "command": "cargo run --release -p ev-desk -- perf desk.timeline"}),
+            )],
+            "",
+        );
+    }
+    let mut journals = HashMap::new();
+    journals.insert(TIMELINE_ID.to_owned(), lines_to_events(w.lines));
+    if !kid.lines.is_empty() {
+        journals.insert(child, lines_to_events(kid.lines));
+    }
+    let status = if world == TimelineWorld::Running {
+        SessionStatus::Running
+    } else {
+        SessionStatus::Idle
+    };
+    let (mut staged, key) = single((TIMELINE_ID.to_owned(), Vec::new()), title, status);
+    staged.journals = journals;
+    (staged, key)
+}

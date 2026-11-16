@@ -37,6 +37,8 @@ const DOCUMENTED: &[(&str, &str)] = &[
     ("app.voice", ""),
     // the desk's own: the old viewer had a toolbar button, not a command
     ("app.compact", ""),
+    // the desk's own too: the old title bar's timeline button
+    ("app.timeline", ""),
     ("app.focus_composer", ""),
     ("composer.send", "Enter"),
     ("composer.queue", "Cmd-Enter"),

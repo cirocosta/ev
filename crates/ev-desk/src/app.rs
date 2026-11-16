@@ -929,7 +929,12 @@ impl Desk {
         let changes: Vec<u64> = self
             .views
             .iter()
-            .filter(|v| matches!(v.body, crate::views::Body::Changes(_)))
+            .filter(|v| {
+                matches!(
+                    v.body,
+                    crate::views::Body::Changes(_) | crate::views::Body::Timeline(_)
+                )
+            })
             .map(|v| v.serial)
             .collect();
         for serial in changes {
@@ -1667,6 +1672,7 @@ impl App for Desk {
         note(self.views.terms_want_frame(), "terminal");
         note(self.changes_want_frame(), "changes");
         note(self.preview_search_ready(), "preview-search");
+        note(self.timeline_wants_frame(), "timeline");
         note(self.draft_wants_frame(), "draft");
         let shown = self.shown_tab();
         for (at, tab) in self.tabs.iter().enumerate() {

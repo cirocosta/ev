@@ -162,6 +162,8 @@ pub enum Mail {
     /// The document a file tab's preview asked for: the tab's serial and
     /// the answer, with the preview and the revision it is for.
     MdPreview(u64, Box<crate::md_preview::Answer>),
+    /// Words a Timeline view's worker built as glyph chunks.
+    TimelineLabels(Arc<crate::timeline::labels::Built>),
 }
 
 /// Mail for the UI thread, from any thread.

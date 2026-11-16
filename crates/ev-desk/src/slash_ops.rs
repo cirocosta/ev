@@ -84,7 +84,6 @@ fn unbuilt(command: Command) -> Option<&'static str> {
     Some(match command {
         Command::New => "Starting a session in this directory",
         Command::Fold | Command::Unfold => "Folding every turn",
-        Command::Timeline => "The timeline",
         Command::Voice => "Voice",
         Command::Fork => "The fork composer",
         Command::Rename => "Renaming a session",
@@ -98,6 +97,7 @@ fn unbuilt(command: Command) -> Option<&'static str> {
         | Command::Files
         | Command::Archive
         | Command::Changes
+        | Command::Timeline
         | Command::Search => return None,
     })
 }
@@ -116,6 +116,7 @@ fn what(command: Command) -> &'static str {
 impl Desk {
     /// Runs `command` (with `value`, the choice that came with its chip)
     /// for the open session.
+    #[allow(clippy::too_many_lines)] // one arm for every command
     pub(crate) fn run_slash(&mut self, command: Command, value: Option<String>) {
         let send_key = self.keys.key_of("composer.send");
         let saving = self.file_tabs().any_saving();
@@ -212,6 +213,7 @@ impl Desk {
                 (Command::Files, _) => then = Then::ShowFiles,
                 (Command::Archive, _) => then = Then::Archive(key.clone()),
                 (Command::Changes, _) => then = Then::Run(Action::ToggleChanges),
+                (Command::Timeline, _) => then = Then::Run(Action::ToggleTimeline),
                 // `Choose` and `Help` never reach here: the box handles them
                 _ => {}
             }

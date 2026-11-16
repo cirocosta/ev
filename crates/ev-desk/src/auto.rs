@@ -117,6 +117,8 @@ enum Staging {
     Changed(crate::staged::ChangesWorld),
     /// A staged feed of one part of the feed's parity page.
     Feed(crate::staged_feed::FeedWorld),
+    /// A session whose time the Timeline shows.
+    Timed(crate::staged::TimelineWorld),
 }
 
 impl World {
@@ -177,6 +179,7 @@ impl World {
                 }
                 Staging::Changed(world) => one(crate::staged::changed(world), idle),
                 Staging::Feed(world) => one(crate::staged_feed::staged(world), idle),
+                Staging::Timed(world) => one(crate::staged::timeline(world), idle),
                 Staging::Archived => (Arc::new(crate::staged::archived()), idle, Vec::new()),
                 Staging::Inbox => {
                     let staged =
@@ -303,6 +306,21 @@ const CHANGED_LOADING: World = World {
 /// A server that refuses the net diffs.
 const CHANGED_REFUSED: World = World {
     staged: Staging::Changed(crate::staged::ChangesWorld::Refused),
+    ..MESSAGES
+};
+/// Two finished turns of a session for the Timeline.
+const TIMED: World = World {
+    staged: Staging::Timed(crate::staged::TimelineWorld::Normal),
+    ..MESSAGES
+};
+/// The same session with a turn that runs.
+const TIMED_RUNNING: World = World {
+    staged: Staging::Timed(crate::staged::TimelineWorld::Running),
+    ..MESSAGES
+};
+/// A session that has done nothing yet.
+const TIMED_EMPTY: World = World {
+    staged: Staging::Timed(crate::staged::TimelineWorld::Empty),
     ..MESSAGES
 };
 /// One file whose net diff is 10,000 lines.
@@ -602,9 +620,24 @@ The preview lands in three steps, each behind its own review.\n\n\
 - [x] Render the editor's text with the feed's rows\n\
 - [ ] Links and headings\n- [ ] Limits and images\n";
 
+/// How the Timeline view is posed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TimelinePose {
+    /// The whole session, a shell command picked.
+    Whole,
+    /// A slice zoomed into.
+    Zoomed,
+    /// Subagent details on.
+    Details,
+    /// As it opens: nothing picked.
+    Plain,
+}
+
 /// How a screenshot is arranged.
 #[derive(Copy, Clone)]
 enum Pose {
+    /// The Timeline view, as [`TimelinePose`] says.
+    Timeline(TimelinePose),
     /// The Changes view, as [`ChangesPose`] says.
     Changes(ChangesPose),
     /// A Markdown file tab, as [`PreviewPose`] says.
@@ -888,7 +921,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 250] = [
+static SHOTS: [Shot; 258] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1464,6 +1497,56 @@ static SHOTS: [Shot; 250] = [
         true,
         Pose::MdPreview(PreviewPose::Readme),
         WIDE,
+    ),
+    shot(
+        "290-timeline-wide-light",
+        TIMED,
+        false,
+        Pose::Timeline(TimelinePose::Whole),
+    ),
+    shot(
+        "291-timeline-wide-dark",
+        TIMED,
+        true,
+        Pose::Timeline(TimelinePose::Whole),
+    ),
+    shot(
+        "292-timeline-zoomed-light",
+        TIMED,
+        false,
+        Pose::Timeline(TimelinePose::Zoomed),
+    ),
+    shot(
+        "293-timeline-details-light",
+        TIMED,
+        false,
+        Pose::Timeline(TimelinePose::Details),
+    ),
+    shot(
+        "294-timeline-running-light",
+        TIMED_RUNNING,
+        false,
+        Pose::Timeline(TimelinePose::Plain),
+    ),
+    shot(
+        "295-timeline-empty-light",
+        TIMED_EMPTY,
+        false,
+        Pose::Timeline(TimelinePose::Plain),
+    ),
+    sized(
+        "296-timeline-narrow-light",
+        TIMED,
+        false,
+        Pose::Timeline(TimelinePose::Whole),
+        NARROW,
+    ),
+    sized(
+        "297-timeline-narrow-dark",
+        TIMED,
+        true,
+        Pose::Timeline(TimelinePose::Zoomed),
+        NARROW,
     ),
     // Home leaves its page open: it comes last, with the poses after it none
     shot(
@@ -2048,6 +2131,10 @@ impl Auto {
             return sidebar_ok;
         };
         let live = matches!(feed.snapshot().status, Status::Live);
+        if matches!(pose, Some(Pose::Timeline(_))) {
+            // the pose covers the feed, and an empty session has no row
+            return sidebar_ok && live;
+        }
         let snap = feed.snapshot();
         let asked = match pose {
             Some(Pose::Approval) => snap.approval.is_some(),
@@ -2555,6 +2642,7 @@ impl Auto {
                 desk.archive_pose(3, true);
             }
             Pose::Changes(pose) => desk.pose_changes(pose),
+            Pose::Timeline(pose) => desk.pose_timeline(pose),
             Pose::PromptOpen => {
                 // the cut row of the last prompt opens
                 if let Some(feed) = desk.feed() {
@@ -3108,6 +3196,7 @@ impl Script for Auto {
                     }
                     Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
+                    Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     _ => true,
                 };

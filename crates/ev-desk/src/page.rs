@@ -643,6 +643,8 @@ impl Desk {
             // a terminal is on screen, not the feed
         } else if !self.covered() && self.paint_changes(cx) {
             // a Changes view is on screen, not the feed
+        } else if !self.covered() && self.paint_timeline(cx) {
+            // a Timeline view is on screen, not the feed
         } else if self.conversation_shown()
             && let Some(tab) = self.tabs.active_tab_mut()
         {

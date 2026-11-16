@@ -37,6 +37,8 @@ pub enum Action {
     ToggleDetails,
     /// Open the session's Changes view, or show it; it never closes.
     ToggleChanges,
+    /// Show the session's Timeline view, or the conversation when it shows.
+    ToggleTimeline,
     /// Home: the page that starts a session from a message.
     NewSession,
     /// The page that starts a session in a directory.
@@ -118,11 +120,12 @@ impl Action {
 
 /// What each catalog command does: every ID of the catalog is here, and a
 /// test keeps it so. A command whose feature is not built says so.
-const COMMANDS: [(&str, Action); 34] = [
+const COMMANDS: [(&str, Action); 35] = [
     ("app.quit", Action::Quit),
     ("app.settings", Action::Settings),
     ("app.next", Action::NextNeeding),
     ("app.changes", Action::ToggleChanges),
+    ("app.timeline", Action::ToggleTimeline),
     ("app.terminal", Action::OpenTerminal),
     ("app.new_terminal", Action::NewTerminal),
     ("app.inspector", Action::ToggleDetails),

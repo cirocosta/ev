@@ -387,6 +387,7 @@ impl Desk {
             Action::NewDirectory => self.open_directory_page(),
             Action::ToggleDetails => self.toggle_details(),
             Action::ToggleChanges => self.open_changes_view(),
+            Action::ToggleTimeline => self.toggle_timeline(),
             Action::Back => self.go_back(),
             Action::Forward => self.go_forward(),
             Action::Minimize => self.minimize = true,
@@ -665,6 +666,7 @@ impl Desk {
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
                 Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
+                Mail::TimelineLabels(built) => self.timeline_labels(built),
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;
