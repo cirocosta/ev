@@ -10,6 +10,12 @@
 //! The lists come from `Hub::models`. The snapshot carries the session's
 //! model and effort but not its provider, so the provider the session
 //! runs on is taken to be the first one whose models list its model.
+//!
+//! Home uses the same pickers before a session exists, with more: a
+//! third picker for the permission mode (the composer has none: a
+//! session keeps the mode it starts with), the models of a provider that
+//! cannot run listed with why and not offered, menus that open below the
+//! row (which sits near the top of the page).
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
@@ -20,13 +26,42 @@ use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::metrics;
 use crate::icons::Mark;
-use crate::theme::Styles;
+use crate::theme::{Styles, role};
 
 /// Which picker is open.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Which {
     Model,
     Effort,
+    /// Home's permission mode.
+    Permission,
+}
+
+/// The permission modes a server accepts
+/// (`ev_protocol::valid_permissions`), with what each row says of it.
+pub const PERMISSIONS: [(&str, &str); 3] = [
+    ("ask", "Asks before each effect"),
+    ("full-access", "Runs every tool without asking"),
+    ("read-only", "Refuses every effect"),
+];
+
+/// Home's permission picker: the mode picked, and the server's default.
+#[derive(Copy, Clone, Debug)]
+pub struct Permission<'a> {
+    /// Empty: not picked.
+    pub picked: &'a str,
+    /// Empty: the server has not said.
+    pub default: &'a str,
+}
+
+impl<'a> Permission<'a> {
+    fn current(self) -> &'a str {
+        if self.picked.is_empty() {
+            self.default
+        } else {
+            self.picked
+        }
+    }
 }
 
 /// What the reader picked for the next message; an empty part is not
@@ -121,6 +156,13 @@ pub struct Facts<'a> {
     /// The session's own model and effort.
     pub model: &'a str,
     pub effort: &'a str,
+    /// The providers that cannot run a turn, by name, with why: their
+    /// models are listed and cannot be picked.
+    pub blocked: &'a [(String, String)],
+    /// Home's permission picker, after the other two.
+    pub permission: Option<Permission<'a>>,
+    /// The menus open below the triggers instead of above.
+    pub below: bool,
 }
 
 impl Facts<'_> {
@@ -145,6 +187,15 @@ impl Facts<'_> {
         };
         if e.is_empty() { "Default effort" } else { e }
     }
+
+    fn permission_label(&self) -> &'static str {
+        match self.permission.map(Permission::current) {
+            Some("ask") => "Permissions: ask",
+            Some("full-access") => "Permissions: full-access",
+            Some("read-only") => "Permissions: read-only",
+            _ => "Default permissions",
+        }
+    }
 }
 
 /// What the reader picked in a frame.
@@ -153,12 +204,15 @@ pub struct Out {
     /// A model of a provider.
     pub model: Option<(String, String)>,
     pub effort: Option<String>,
+    /// A permission mode.
+    pub permission: Option<String>,
 }
 
 fn trigger_id(which: Which) -> Id {
     match which {
         Which::Model => Id::new("picker-model"),
         Which::Effort => Id::new("picker-effort"),
+        Which::Permission => Id::new("picker-permission"),
     }
 }
 
@@ -172,11 +226,16 @@ pub fn show(
     marks: &mut Vec<Mark>,
 ) -> Out {
     let mut out = Out::default();
-    // the ghost buttons' own padding parts the two triggers
-    for which in [Which::Model, Which::Effort] {
+    // the ghost buttons' own padding parts the triggers
+    let shown = if facts.permission.is_some() { 3 } else { 2 };
+    for which in [Which::Model, Which::Effort, Which::Permission]
+        .into_iter()
+        .take(shown)
+    {
         let label = match which {
             Which::Model => facts.model_label(),
             Which::Effort => facts.effort_label(),
+            Which::Permission => facts.permission_label(),
         };
         trigger(ui, styles, open, which, label, marks);
         if *focus == Some(which) {
@@ -235,10 +294,13 @@ fn menu(
         *open = None;
         return;
     }
-    let Some(models) = facts.models else {
+    // the permission modes are known without asking
+    let models = match (facts.models, which) {
+        (Some(models), _) => Some(models),
+        (None, Which::Permission) => None,
         // no list yet (it was just asked for, or the server did not
         // answer): the menu opens when it arrives
-        return;
+        (None, _) => return,
     };
     let t = ui.theme();
     let (raised, border) = (t.raised, t.border);
@@ -248,20 +310,27 @@ fn menu(
         .border(1.0, border)
         .radius(8.0)
         .padding(Edges::xy(0.0, 4.0));
+    let (side, dy) = if facts.below {
+        (Side::Below, 4.0)
+    } else {
+        (Side::Above, -4.0)
+    };
     let at = Anchor::Node {
         id: trigger,
-        side: Side::Above,
+        side,
         align: Align::Start,
-        offset: ev_draw::geom::Point::new(0.0, -4.0),
+        offset: ev_draw::geom::Point::new(0.0, dy),
     };
     let mut chosen = false;
     ui.floating(Id::new("menu").with(which as u64), at, &panel, |ui| {
         let list = Style::column()
             .size(Sizing::GROW, Sizing::fit(0.0, metrics::MENU_MAX))
             .clip();
-        ui.scroll(Id::new("list"), &list, |ui| match which {
-            Which::Model => chosen = model_rows(ui, styles, models, facts, out),
-            Which::Effort => chosen = effort_rows(ui, styles, models, facts, out),
+        ui.scroll(Id::new("list"), &list, |ui| match (which, models) {
+            (Which::Model, Some(models)) => chosen = model_rows(ui, styles, models, facts, out),
+            (Which::Effort, Some(models)) => chosen = effort_rows(ui, styles, models, facts, out),
+            (Which::Permission, _) => chosen = permission_rows(ui, styles, facts, out),
+            (_, None) => {}
         });
     });
     if chosen {
@@ -307,8 +376,18 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
         ui.container(Id::new("head").with(row), &head, |ui| {
             ui.label(Id::new("l"), provider_label(&provider.name), &header, false);
         });
+        let blocked = facts
+            .blocked
+            .iter()
+            .find(|(name, _)| *name == provider.name)
+            .map(|(_, why)| why.as_str());
         for model in &provider.models {
             row += 1;
+            if let Some(why) = blocked {
+                // listed, so the reader learns why, and not offered
+                refused(ui, styles, row, model, why);
+                continue;
+            }
             let on = provider.name == current_provider && model == current_model;
             if item(ui, styles, row, model, on) {
                 out.model = Some((provider.name.clone(), model.clone()));
@@ -344,6 +423,93 @@ fn effort_rows(
         }
     }
     chosen
+}
+
+fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -> bool {
+    let current = facts.permission.map_or("", Permission::current);
+    let says = TextStyle {
+        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
+        ..styles.control
+    };
+    let mut chosen = false;
+    for (at, (mode, what)) in PERMISSIONS.iter().enumerate() {
+        let outer = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
+            .padding(Edges::xy(4.0, 0.0));
+        let style = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
+            .padding(Edges::xy(12.0, 0.0))
+            .gap(8.0)
+            .radius(6.0)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("mode-box").with(at as u64), &outer, |ui| {
+            let r = ui.clickable(
+                Id::new("mode").with(at as u64),
+                Role::MenuItem,
+                mode,
+                &style,
+                |ui, _| {
+                    ui.label(Id::new("l"), mode, &styles.body, false);
+                    let text = Style::row()
+                        .size(Sizing::GROW, Sizing::FIT)
+                        .align(Align::Start, Align::Center);
+                    ui.container(Id::new("says"), &text, |ui| {
+                        ui.label_truncated(Id::new("d"), what, &says);
+                    });
+                    if *mode == current {
+                        let accent = TextStyle {
+                            paint: Paint::indexed(ev_ui::slot::ACCENT),
+                            ..styles.control
+                        };
+                        ui.label(Id::new("check"), "\u{2713}", &accent, false);
+                    }
+                },
+            );
+            if r.clicked() {
+                out.permission = Some((*mode).to_owned());
+                chosen = true;
+            }
+        });
+    }
+    chosen
+}
+
+/// A row of a menu that cannot be picked: the model and why, on one row,
+/// in the faintest text tone.
+fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str, why: &str) {
+    let faint = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.body
+    };
+    let reason = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.control
+    };
+    let outer = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
+        .padding(Edges::xy(4.0, 0.0));
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
+        .padding(Edges::xy(12.0, 0.0))
+        .gap(8.0)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("item-box").with(at), &outer, |ui| {
+        ui.group(
+            Id::new("item").with(at),
+            Role::MenuItem,
+            label,
+            &style,
+            |ui| {
+                ui.label(Id::new("l"), label, &faint, false);
+                let text = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .align(Align::End, Align::Center);
+                ui.container(Id::new("why"), &text, |ui| {
+                    ui.label_truncated(Id::new("d"), why, &reason);
+                });
+            },
+        );
+    });
 }
 
 /// A row of a menu: 28 points tall, 4 in from the edges, a check on the
@@ -478,6 +644,9 @@ mod tests {
             staged: &staged,
             model: "",
             effort: "",
+            blocked: &[],
+            permission: None,
+            below: false,
         };
         assert_eq!(f.model_label(), "Server default model");
         assert_eq!(f.effort_label(), "Default effort");

@@ -201,12 +201,12 @@ impl Desk {
                     let (provider, ..) = composer.picked();
                     composer.apply_pick(picker::Out {
                         model: Some((provider, model)),
-                        effort: None,
+                        ..picker::Out::default()
                     });
                 }
                 (Command::Effort, Some(effort)) => composer.apply_pick(picker::Out {
-                    model: None,
                     effort: Some(effort),
+                    ..picker::Out::default()
                 }),
                 (Command::Search, _) => then = Then::Run(Action::Search),
                 (Command::Files, _) => then = Then::ShowFiles,

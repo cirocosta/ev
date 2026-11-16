@@ -1634,6 +1634,9 @@ fn controls(
             staged: &composer.staged,
             model: &composer.now.0,
             effort: &composer.now.1,
+            blocked: &[],
+            permission: None,
+            below: false,
         };
         out.pick = picker::show(
             ui,
