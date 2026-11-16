@@ -1,0 +1,423 @@
+//! The Markdown preview of a file tab: a read-only rendering of the
+//! editor's text, unsaved edits included, on the feed's surface with the
+//! feed's rows; how it opens, how it follows edits, and where it lands.
+
+use crate::common;
+
+use common::{Bus, Rig, journal_titled};
+use ev_desk::md_preview::{PREPARING, PreviewRow};
+use ev_host::{Key, KeyEvent, KeyState, Modifiers, TextEvent, code};
+use ev_live::RowBody;
+use ev_live::row::model::BlockKind;
+use ev_ui::surface::RowList as _;
+
+/// A rig with `path` open in a file tab and loaded with `text`.
+pub fn with_file(path: &str, text: &str) -> (Rig, Bus) {
+    let (mut rig, bus) = Rig::with_bus(&journal_titled("Docs", &[("hi", "hello")]));
+    rig.desk().open_file(path, 0);
+    rig.settle("the file is asked for", |_| bus.file_calls().len() == 1);
+    load(&mut rig, &bus, 0, text);
+    (rig, bus)
+}
+
+/// Answers the read `n` with `text` and waits until the tab took it.
+pub fn load(rig: &mut Rig, bus: &Bus, n: usize, text: &str) {
+    let before = rig.desk().documents_consumed();
+    bus.answer_read(n, Ok((text, "v1")));
+    rig.settle("the file is loaded", |desk| {
+        desk.documents_consumed() > before
+    });
+    rig.pump();
+}
+
+/// Cmd-Shift-V.
+pub fn toggle(rig: &mut Rig) {
+    rig.key(Key::char('v'), Modifiers::META | Modifiers::SHIFT, code::V);
+}
+
+/// Waits until the preview on screen shows the editor's text as it is
+/// now, its rows in view prepared.
+pub fn shown(rig: &mut Rig) {
+    rig.settle("the preview shows the editor's text", |desk| {
+        let Some(tab) = desk.file_tabs().shown_tab() else {
+            return false;
+        };
+        let revision = tab.host.editor().document().buffer().revision();
+        desk.shown_preview()
+            .is_some_and(|p| p.shown() == Some(revision) && !p.asking() && p.drawn())
+    });
+    rig.pump();
+}
+
+/// The texts the preview painted in its rows in view, top to bottom.
+pub fn painted(rig: &mut Rig) -> Vec<String> {
+    let preview = rig.desk().shown_preview().expect("a preview");
+    let surface = preview.view.surface();
+    let mut out: Vec<(f32, f32, String)> = surface
+        .shown_rows()
+        .filter_map(|row| row.chunk.map(|chunk| (row.rect, chunk)))
+        .flat_map(|(rect, chunk)| {
+            chunk.texts().iter().map(move |text| {
+                let words = text
+                    .shaped
+                    .glyphs()
+                    .iter()
+                    .filter_map(|g| char::from_u32(g.glyph))
+                    .collect::<String>();
+                (rect.y + text.origin.y, rect.x + text.origin.x, words)
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    out.into_iter().map(|t| t.2).collect()
+}
+
+/// Types `text` in INSERT mode at the editor's cursor, as the keys would,
+/// whether or not the editor is on screen.
+fn type_in_editor(rig: &mut Rig, text: &str) {
+    let tab = rig.desk().shown_file_tab_mut().expect("a file tab");
+    let doc = tab.host.editor_mut().document_mut();
+    let cx = ev_edit::doc::Cx::default();
+    let key = KeyEvent::new(KeyState::Down, Key::char('i')).with_text("i");
+    doc.key(&key, &cx);
+    doc.text_event(&TextEvent::Commit(text.into()), &cx);
+    let esc = KeyEvent::new(KeyState::Down, Key::Escape);
+    doc.key(&esc, &cx);
+}
+
+#[test]
+fn toggle_file_preview_renders_the_editors_text_with_the_feeds_rows() {
+    let (mut rig, _bus) = with_file("README.md", "# Title\n\nHello *world*.\n\n- one\n- two\n");
+    assert!(rig.desk().shown_preview().is_none(), "the editor first");
+    toggle(&mut rig);
+    shown(&mut rig);
+    // the feed's rows: a heading, a paragraph, two list items
+    let preview = rig.desk().shown_preview().expect("a preview");
+    let kinds: Vec<String> = (0..preview.list().len())
+        .filter_map(|at| preview.list().get(at))
+        .map(|row| match row {
+            PreviewRow::Feed(row) => match row.body() {
+                RowBody::Text(block) => match block.kind {
+                    BlockKind::Heading(n) => format!("h{n}"),
+                    BlockKind::Paragraph => "p".into(),
+                    BlockKind::ListItem { .. } => "li".into(),
+                    _ => "other".into(),
+                },
+                _ => "not text".into(),
+            },
+            _ => "own".into(),
+        })
+        .collect();
+    assert_eq!(kinds, ["h1", "p", "li", "li"]);
+    let texts = painted(&mut rig);
+    assert!(texts.iter().any(|t| t == "Title"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Hello world."), "{texts:?}");
+    // Cmd-Shift-V again: the editor, with its text untouched
+    toggle(&mut rig);
+    rig.pump();
+    assert!(rig.desk().shown_preview().is_none());
+    let tab = rig.desk().file_tabs().shown_tab().expect("a file tab");
+    assert!(!tab.dirty(), "a preview changes nothing");
+}
+
+#[test]
+fn the_preview_shows_unsaved_edits_and_follows_edits_made_while_it_shows() {
+    let (mut rig, _bus) = with_file("notes.md", "first\n");
+    type_in_editor(&mut rig, "unsaved line\n\n");
+    toggle(&mut rig);
+    shown(&mut rig);
+    let texts = painted(&mut rig);
+    assert!(texts.iter().any(|t| t == "unsaved line"), "{texts:?}");
+    assert!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .is_some_and(ev_desk::file_tabs::FileTab::dirty),
+        "the edit is not saved"
+    );
+    // an edit while the preview shows: it derives again
+    type_in_editor(&mut rig, "another\n\n");
+    rig.nudge();
+    shown(&mut rig);
+    let texts = painted(&mut rig);
+    assert!(texts.iter().any(|t| t == "another"), "{texts:?}");
+}
+
+#[test]
+fn an_answer_for_an_older_text_is_dropped_and_never_shown() {
+    let (mut rig, _bus) = with_file("notes.md", "old words\n");
+    // the derivation of the text as loaded waits at the gate while the
+    // text changes under it
+    rig.desk().md_gate().hold(true);
+    toggle(&mut rig);
+    assert!(
+        rig.desk()
+            .shown_preview()
+            .is_some_and(ev_desk::md_preview::MdPreview::asking)
+    );
+    type_in_editor(&mut rig, "new words ");
+    let before = rig.desk().md_previews_consumed();
+    rig.desk().md_gate().pass(1);
+    rig.settle("the stale answer is taken", |desk| {
+        desk.md_previews_consumed() > before
+    });
+    let preview = rig.desk().shown_preview().expect("a preview");
+    assert_eq!(preview.shown(), None, "the old text never showed");
+    assert_eq!(preview.words(), Some(PREPARING));
+    // the frame after asks for the text as it is now
+    assert!(
+        rig.desk()
+            .shown_preview()
+            .is_some_and(ev_desk::md_preview::MdPreview::asking)
+    );
+    rig.desk().md_gate().hold(false);
+    shown(&mut rig);
+    let texts = painted(&mut rig);
+    assert!(
+        texts.iter().any(|t| t.starts_with("new words")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn edit_and_preview_in_the_header_switch_and_only_markdown_has_them() {
+    let (mut rig, _bus) = with_file("guide.markdown", "# Guide\n");
+    assert!(
+        common::views::tree_node(&rig, "Edit").is_some(),
+        "Edit in the header"
+    );
+    let at = common::views::tree_node(&rig, "Preview").expect("Preview in the header");
+    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
+    shown(&mut rig);
+    let at = common::views::tree_node(&rig, "Edit").expect("Edit in the header");
+    rig.click(at.x + at.w / 2.0, at.y + at.h / 2.0);
+    rig.pump();
+    assert!(rig.desk().shown_preview().is_none(), "the editor again");
+    // a text file has no header and Cmd-Shift-V does nothing
+    let (mut rig, _bus) = with_file("notes.txt", "plain\n");
+    assert!(common::views::tree_node(&rig, "Preview").is_none());
+    toggle(&mut rig);
+    rig.pump();
+    assert!(rig.desk().shown_preview().is_none());
+    assert_eq!(rig.desk().notice(), None);
+}
+
+#[test]
+fn front_matter_is_a_block_of_fields_before_the_text() {
+    let (mut rig, _bus) = with_file(
+        "plan.md",
+        "---\ntitle: Release plan\nowner: ops\n---\n# Steps\n",
+    );
+    toggle(&mut rig);
+    shown(&mut rig);
+    let texts = painted(&mut rig);
+    assert_eq!(
+        texts,
+        ["title", "Release plan", "owner", "ops", "Steps"],
+        "keys and values, then the heading"
+    );
+}
+
+#[test]
+fn switching_keeps_the_reader_near_the_same_line() {
+    let text = (0..120).fold(String::new(), |mut out, n| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "## Section {n}\n\nParagraph {n}.\n\n");
+        out
+    });
+    let (mut rig, _bus) = with_file("long.md", &text);
+    // the editor at line 200: section 50's heading
+    rig.desk()
+        .shown_file_tab_mut()
+        .expect("tab")
+        .host
+        .editor_mut()
+        .scroll_to_line(200);
+    // a change made outside a frame needs a frame to be seen
+    rig.nudge();
+    toggle(&mut rig);
+    shown(&mut rig);
+    let top = rig
+        .desk()
+        .shown_preview()
+        .and_then(ev_desk::md_preview::MdPreview::top_line);
+    assert_eq!(top, Some(200), "the heading on line 200 at the top");
+    assert!(painted(&mut rig).first().is_some_and(|t| t == "Section 50"));
+    // the preview scrolled on: the editor opens at the line on top
+    rig.desk()
+        .shown_preview_mut()
+        .expect("preview")
+        .scroll_by(400.0);
+    rig.nudge();
+    let top = rig
+        .desk()
+        .shown_preview()
+        .and_then(ev_desk::md_preview::MdPreview::top_line)
+        .expect("a line on top");
+    assert!(top > 200, "scrolled down to {top}");
+    toggle(&mut rig);
+    rig.pump();
+    let first = rig
+        .desk()
+        .file_tabs()
+        .shown_tab()
+        .expect("tab")
+        .host
+        .editor()
+        .visible_lines()
+        .start;
+    assert_eq!(first, top as usize);
+}
+
+#[test]
+fn a_markdown_file_opens_as_a_preview_from_a_link_and_in_the_editor_otherwise() {
+    use ev_desk::feed::hit::Hit;
+    use ev_ui::Click;
+    use ev_ui::surface::SurfaceHit;
+    let journal = common::journal(&[("links", "[guide](docs/guide.md#L3) [notes](notes.txt)")]);
+    let (mut rig, bus) = Rig::with_bus(&journal);
+    let (index, id, spans) = {
+        let feed = rig.desk().feed().expect("feed");
+        feed.snapshot()
+            .rows
+            .iter()
+            .enumerate()
+            .find_map(|(at, r)| match &*r.body {
+                RowBody::Text(t) if t.spans.iter().any(|s| s.link.is_some()) => Some((
+                    at,
+                    r.id.0,
+                    t.spans
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.link.is_some())
+                        .map(|(n, _)| n)
+                        .collect::<Vec<_>>(),
+                )),
+                _ => None,
+            })
+            .expect("the answer with links")
+    };
+    let click = |rig: &mut Rig, span: usize| {
+        let click = Click {
+            hit: SurfaceHit {
+                index,
+                id,
+                present: true,
+                hit: Some(Hit::Link(u32::try_from(span).expect("small")).id()),
+                local: ev_draw::geom::Point::default(),
+            },
+            double: false,
+        };
+        rig.desk().feed_click(&click);
+        rig.nudge();
+    };
+    click(&mut rig, spans[0]);
+    rig.settle("the guide is asked for", |_| bus.file_calls().len() == 1);
+    // long enough to scroll: line 3 (from 1) is "Paragraph 1."
+    let guide = (1..80).fold(String::from("# Guide\n\n"), |mut out, n| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "Paragraph {n}.\n\n");
+        out
+    });
+    load(&mut rig, &bus, 0, &guide);
+    shown(&mut rig);
+    let tab = rig.desk().file_tabs().shown_tab().expect("the guide");
+    assert_eq!(tab.identity.path, "docs/guide.md");
+    assert!(
+        tab.previewing,
+        "a Markdown file opens as a preview from a link"
+    );
+    // its line 3 (from 1) is the piece on top
+    assert_eq!(
+        rig.desk()
+            .shown_preview()
+            .and_then(ev_desk::md_preview::MdPreview::top_line),
+        Some(2)
+    );
+    // a text file opens in the editor from a link
+    click(&mut rig, spans[1]);
+    rig.settle("the notes are asked for", |_| bus.file_calls().len() == 2);
+    assert!(
+        rig.desk()
+            .file_tabs()
+            .shown_tab()
+            .is_some_and(|t| !t.previewing)
+    );
+    // the guide opened another way (the palette, the tree) is in the editor
+    rig.desk().open_file("docs/guide.md", 0);
+    rig.pump();
+    let tab = rig.desk().file_tabs().shown_tab().expect("the guide");
+    assert_eq!(tab.identity.path, "docs/guide.md");
+    assert!(!tab.previewing, "opened another way, the editor shows");
+}
+
+#[test]
+fn the_previews_own_rows_are_as_tall_as_their_estimate() {
+    use ev_desk::feed::FeedPrepare;
+    use ev_desk::md_preview::PreviewPrepare;
+    use ev_draw::arena::{Arena, HeapBlocks};
+    use ev_draw::atlas::Atlas;
+    use ev_draw::chunk::ChunkBuilder;
+    use ev_draw::geom::Scale;
+    use ev_draw::text::{FixedShaper, ShapeCache};
+    use ev_live::row::document::Field;
+    use ev_ui::surface::{Prepare, PrepareCx};
+    use std::sync::Arc;
+    let shaper = FixedShaper;
+    let prepare = PreviewPrepare {
+        feed: FeedPrepare::new(
+            ev_desk::theme::Styles::new(&shaper),
+            Arc::new(ShapeCache::new(1 << 20)),
+        ),
+    };
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap, 1 << 16);
+    let atlas = Atlas::default();
+    let long = "a value long enough to be cut at the column's edge ".repeat(8);
+    let rows = [
+        PreviewRow::Field {
+            id: 1,
+            field: Arc::new(Field {
+                key: "title".into(),
+                value: "Plan".into(),
+            }),
+            first: true,
+        },
+        PreviewRow::Field {
+            id: 2,
+            field: Arc::new(Field {
+                key: "a key longer than its column".into(),
+                value: long.as_str().into(),
+            }),
+            first: false,
+        },
+        PreviewRow::Notice {
+            id: 3,
+            text: long.as_str().into(),
+        },
+    ];
+    for width in [400.0, 900.0] {
+        for row in &rows {
+            let mut builder = ChunkBuilder::new();
+            let mut cx = PrepareCx {
+                builder: &mut builder,
+                shaper: &shaper,
+                atlas: &atlas,
+                arena: &arena,
+                scale: Scale(2.0),
+                width,
+            };
+            let prepared = prepare.prepare(row, &mut cx);
+            let estimate = prepare.estimate(row, width);
+            assert_eq!(prepared.height, estimate, "at {width}");
+            // one line each: the long value and note are cut, not wrapped
+            assert!(
+                prepared
+                    .chunk
+                    .texts()
+                    .iter()
+                    .all(|t| t.lines.lines.len() == 1)
+            );
+        }
+    }
+}

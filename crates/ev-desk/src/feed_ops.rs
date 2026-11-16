@@ -119,7 +119,7 @@ impl Desk {
     /// the `ev:` references the server did not resolve, which open nothing.
     fn follow_link(&mut self, machine: &str, target: Option<&LinkTarget>, link: Option<&str>) {
         match target {
-            Some(LinkTarget::File { path, line, .. }) => self.open_file(path, *line),
+            Some(LinkTarget::File { path, line, .. }) => self.open_file_as(path, *line, true),
             Some(LinkTarget::Session { id }) => self.open_child(machine, id),
             Some(LinkTarget::Shell { row: Some(row), .. }) => {
                 if let Some(tab) = self.tabs.active_tab_mut() {
@@ -144,7 +144,7 @@ impl Desk {
                         .and_then(|n| n.parse().ok())
                         .unwrap_or(0);
                     if !path.is_empty() {
-                        self.open_file(path, at_line);
+                        self.open_file_as(path, at_line, true);
                     }
                 }
             },
@@ -152,8 +152,14 @@ impl Desk {
     }
 
     /// Opens a file of the active session's workspace at `line` (0: no
-    /// line) in a file tab, or shows the tab it is in.
+    /// line) in a file tab, or shows the tab it is in, in the editor.
     pub fn open_file(&mut self, path: &str, line: u32) {
+        self.open_file_as(path, line, false);
+    }
+
+    /// [`Desk::open_file`], as a preview when `followed` (a link was
+    /// followed) and the file is Markdown.
+    pub fn open_file_as(&mut self, path: &str, line: u32, followed: bool) {
         let Some(tab) = self.tabs.active_tab() else {
             self.notify(format!("Cannot open {path}: no session is open"));
             return;
@@ -166,7 +172,8 @@ impl Desk {
             .and_then(|rest| rest.strip_prefix('/'))
             .filter(|_| !cwd.is_empty())
             .unwrap_or(path);
-        self.open_workspace_file(&session, relative, line);
+        let root = self.session_root(&session);
+        self.open_workspace_file_as(&session, &root, relative, line, followed);
     }
 
     /// Shows `text` in the status bar for a few seconds.

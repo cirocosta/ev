@@ -155,6 +155,9 @@ pub enum Mail {
     /// The repositories of a project's sessions, for the project page
     /// that asked with this ticket.
     ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),
+    /// The document a file tab's preview asked for: the tab's serial and
+    /// the answer, with the preview and the revision it is for.
+    MdPreview(u64, Box<crate::md_preview::Answer>),
 }
 
 /// Mail for the UI thread, from any thread.

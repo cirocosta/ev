@@ -368,6 +368,11 @@ pub struct Desk {
     pub(crate) pending_jump: Option<(SessionKey, u64)>,
     /// How many answers of Changes views were taken (a test's barrier).
     pub(crate) changes_consumed: u64,
+    /// How many answers of file previews were taken (a test's barrier).
+    pub(crate) md_previews_consumed: u64,
+    /// What the previews' derivations wait on, for a test.
+    #[cfg(feature = "probe")]
+    pub(crate) md_gate: crate::md_preview::Gate,
     /// A line the status bar shows for a few seconds: what a click could
     /// not do yet.
     pub(crate) notice: Option<Notice>,
@@ -401,6 +406,7 @@ impl Desk {
         for tab in self.tabs.iter_mut() {
             any |= tab.data.pictures_changed(&changed);
         }
+        any |= self.previews_pictures_changed(&changed);
         any
     }
 
@@ -627,6 +633,9 @@ impl Desk {
             restore_to: None,
             pending_jump: None,
             changes_consumed: 0,
+            md_previews_consumed: 0,
+            #[cfg(feature = "probe")]
+            md_gate: crate::md_preview::Gate::default(),
             notice: None,
             preview: None,
             preview_frame: crate::preview::Placed::default(),
@@ -716,6 +725,7 @@ impl Desk {
                 let rows = tab.data.diagram_rows();
                 tab.data.theme_changed(&rows);
             }
+            self.previews_theme_changed();
         }
     }
 
