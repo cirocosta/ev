@@ -195,6 +195,7 @@ mod timeline_overview;
 mod timeline_range;
 mod timeline_retire;
 mod timeline_scroll;
+mod timeline_show;
 mod timeline_view;
 mod trigger_rest;
 mod turns;

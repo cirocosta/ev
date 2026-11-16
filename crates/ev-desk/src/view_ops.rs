@@ -137,6 +137,7 @@ impl Desk {
         }
         self.tabs_changed();
         self.views.shown = Some(serial);
+        self.sync_watches();
         // the view has the keyboard, not the button that opened it
         self.focus_view = true;
         // a listing shown again is as old as the time it was hidden
