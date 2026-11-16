@@ -720,7 +720,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 167] = [
+static SHOTS: [Shot; 169] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1171,6 +1171,14 @@ static SHOTS: [Shot; 167] = [
         Pose::SidebarNarrow,
         NARROW,
     ),
+    sized(
+        "209-composer-narrow-light",
+        MESSAGES,
+        false,
+        Pose::Typed,
+        NARROW,
+    ),
+    sized("210-composer-narrow-dark", MESSAGES, true, Pose::Typed, NARROW),
     // Home leaves its page open: it comes last, with the poses after it none
     shot(
         "194-settings-key-saved-dark",
