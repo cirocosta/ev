@@ -1032,9 +1032,10 @@ impl Desk {
     /// or it has the keyboard. An empty sidebar has no order to hold.
     /// The generation of the directory the window last examined while
     /// the sidebar held its order: a barrier for a test that asserts no
-    /// frame was asked for.
+    /// frame was asked for. The wake examines it, or, when mail took the
+    /// wake, the frame drawn for the mail does.
     pub fn held_directory_seen(&self) -> u64 {
-        self.dir_held_seen
+        self.dir_held_seen.max(self.dir_held_applied)
     }
 
     fn holds_order(&self) -> bool {

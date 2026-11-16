@@ -102,7 +102,13 @@ fn rig(first: Vec<DirectoryUpdate>) -> (Rig, Arc<Mutex<Vec<DirectoryUpdate>>>) {
         ..calm()
     }));
     let mut rig = Rig::with_setup(setup, firehose);
-    rig.settle("the listing", |desk| !desk.sidebar().is_empty());
+    // the rows of the window's own filter, not the hub's first listing:
+    // until they are in, the window takes each new directory whole even
+    // while the order holds, so a hold would not examine it
+    rig.settle("the listing, under the window's filter", |desk| {
+        let sent = desk.sidebar_filter().filter();
+        !desk.sidebar().is_empty() && *desk.sidebar().snapshot().filter == sent
+    });
     (rig, later)
 }
 
