@@ -8,12 +8,13 @@
 //! load. The list is built only when an edit, a source's title or the
 //! session's readiness changed.
 //!
-//! A net diff is answered for the revision of the source's edits that
-//! the task holds: from the server's answer kept for that revision, or
-//! from a new request. An answer that arrives after the source's edits
-//! moved on is not kept and not served: the task asks again, and its
-//! waiters get the newer one. A failure is served once and not kept, so
-//! asking again asks the server again.
+//! A net diff is answered for the edits of every followed session as
+//! the task holds them (a file can be changed by a parent and its child):
+//! from the server's answer kept for them, or from a new request. An
+//! answer or a failure that arrives after the edits moved on is not kept
+//! and not served: the request for the current edits answers the waiters,
+//! or the task asks again when none is out. A failure is served once and
+//! not kept, so asking again asks the server again.
 
 use std::sync::Arc;
 
@@ -104,6 +105,9 @@ enum Ask {
 /// the follows it held.
 pub struct ChangesWatch {
     slot: Slot<ChangesSnap>,
+    /// How many server answers the task took, for a test's barrier.
+    #[cfg(feature = "probe")]
+    taken: Arc<std::sync::atomic::AtomicU64>,
     asks: UnboundedSender<Ask>,
     hub: ChangesHub,
     handle: Handle,
@@ -127,6 +131,8 @@ impl ChangesWatch {
     ) -> Self {
         let slot = Slot::new(Arc::new(ChangesSnap::default()), wakes);
         let (asks, asked) = mpsc::unbounded_channel();
+        #[cfg(feature = "probe")]
+        let taken = Arc::new(std::sync::atomic::AtomicU64::new(0));
         tasks.spawn_on(
             run(
                 hub.clone(),
@@ -136,11 +142,15 @@ impl ChangesWatch {
                 slot.clone(),
                 asked,
                 cancel.clone(),
+                #[cfg(feature = "probe")]
+                Arc::clone(&taken),
             ),
             handle,
         );
         Self {
             slot,
+            #[cfg(feature = "probe")]
+            taken,
             asks,
             hub,
             handle: handle.clone(),
@@ -151,6 +161,14 @@ impl ChangesWatch {
     /// The newest list.
     pub fn slot(&self) -> &Slot<ChangesSnap> {
         &self.slot
+    }
+
+    /// How many answers of the servers the watch took, served or not: a
+    /// test's barrier before it asserts what an answer did not do.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub fn answers_taken(&self) -> u64 {
+        self.taken.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Asks the net diff of file `file` of `snap`, which the server of the
@@ -349,6 +367,7 @@ async fn run(
     slot: Slot<ChangesSnap>,
     mut asked: UnboundedReceiver<Ask>,
     cancel: CancellationToken,
+    #[cfg(feature = "probe")] taken: Arc<std::sync::atomic::AtomicU64>,
 ) {
     let (woke, mut wakes) = mpsc::unbounded_channel();
     let (fetched, mut answers) = mpsc::unbounded_channel();
@@ -387,7 +406,11 @@ async fn run(
                 // a burst of publishes is one look at the slots
                 while wakes.try_recv().is_ok() {}
             }
-            Some((key, revision, answer)) = answers.recv() => task.fetched(&key, revision, answer),
+            Some((key, revision, answer)) = answers.recv() => {
+                task.fetched(&key, revision, answer);
+                #[cfg(feature = "probe")]
+                taken.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
         }
     }
     for followed in std::mem::take(&mut task.followed) {
@@ -592,9 +615,11 @@ impl Task {
             if net.asking == Some(asked) {
                 net.asking = None;
             }
-            // the edits moved on while the server computed: the answer is
-            // not this world's, so it is asked again and never served
-            if answer.is_ok() && asked != current {
+            // the edits moved on while the server computed: the answer,
+            // or the failure, is not this world's. It is never served: the
+            // request out for the current world answers the waiters, or a
+            // new one when none is out
+            if asked != current {
                 if net.asking.is_none() {
                     self.ask_server(key, current);
                 }

@@ -856,3 +856,38 @@ fn a_childs_edit_of_a_file_asks_the_server_for_its_net_again() {
     drop(w.watch);
     w.hub.shutdown();
 }
+
+#[test]
+fn a_stale_failure_leaves_the_newer_request_its_waiters() {
+    let w = watched();
+    let (tx, answers) = std::sync::mpsc::channel();
+    w.ask(&tx);
+    let (_, older) = w.request("the first, held");
+    w.parent_edits("e1");
+    w.ask(&tx);
+    let (_, newer) = w.request("the second, for the newer revision");
+    // the first fails after the edits moved on: it is stale, and the
+    // newer request still answers everyone who waits. The newer answer is
+    // released only once the watch took the failure.
+    let _ = older.send(Err(ev_live::RequestError::new("the server restarted")));
+    let started = std::time::Instant::now();
+    while w.watch.answers_taken() < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the failure was never taken"
+        );
+        std::thread::yield_now();
+    }
+    let _ = newer.send(Ok(vec![net_change("/w/src/a.rs", "newest", "")]));
+    let (snap, at) = w.a_rs();
+    for n in 0..2 {
+        let answer = answers
+            .recv_timeout(Duration::from_secs(10))
+            .expect("an answer");
+        assert!(answer.file.is_ok(), "answer {n}: {:?}", answer.file.err());
+        assert_eq!(added_text(&answer), "newest");
+        assert_eq!(answer.revision, snap.files[at].revision);
+    }
+    drop(w.watch);
+    w.hub.shutdown();
+}
