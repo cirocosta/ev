@@ -1,7 +1,8 @@
 //! Row removal and viewport growth keep the chart inside its content.
 
 use crate::common::Rig;
-use crate::timeline_view::{CHILD, fixture, laid_out};
+use crate::common::timeline::TimelineRig;
+use crate::timeline_view::{CHILD, fixture};
 use ev_desk::timeline::PITCH;
 use ev_draw::geom::Rect;
 use ev_host::{Event, Pointer, PointerKind, Scroll, ScrollUnit};
@@ -44,16 +45,15 @@ fn chart(rig: &Rig) -> Rect {
         .rect()
 }
 
-fn rig() -> Rig {
-    let (mut rig, _) =
-        Rig::with_children(&fixture("timed"), "", &[(CHILD, &overlapping_children())]);
-    rig.firehose.pause_live();
+fn rig() -> TimelineRig {
+    let mut rig =
+        TimelineRig::with_children(&fixture("timed"), &[(CHILD, &overlapping_children())]);
     rig.resize(1100.0, 400.0);
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
+    rig.laid_out();
     rig.click_label("Subagent details: off");
-    rig.settle("all overlapping child turns were laid out", |desk| {
+    rig.wait("all overlapping child turns were laid out", |desk| {
         desk.shown_timeline_mut()
             .is_some_and(|view| view.snapshot().details && view.lines() > 40)
     });
@@ -84,7 +84,7 @@ fn assert_clamped(rig: &mut Rig) {
 fn hiding_subagent_rows_clamps_a_deep_scroll_when_the_layout_arrives() {
     let mut rig = rig();
     rig.click_label("Subagent details: on");
-    rig.settle("the child rows were removed", |desk| {
+    rig.wait("the child rows were removed", |desk| {
         desk.shown_timeline_mut()
             .is_some_and(|view| !view.snapshot().details && view.lines() < 10)
     });

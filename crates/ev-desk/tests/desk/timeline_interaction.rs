@@ -1,18 +1,16 @@
 //! Timeline controls through the window over fixed, finished journals.
 
-use std::sync::Arc;
-
-use crate::common::{Fixture, Rig, calm};
-use crate::timeline_view::{CHILD, fixture, laid_out};
-use ev_desk::app::Setup;
+use crate::common::Rig;
+use crate::common::timeline::TimelineRig;
+use crate::timeline_view::{CHILD, fixture};
 use ev_desk::timeline::{At, Mode, PITCH, ROW};
 use ev_draw::geom::{Point, Rect};
 use ev_host::{Button, Event, Modifiers, Pointer, PointerKind};
+use ev_live::RowId;
 use ev_live::timeline::Kind;
-use ev_live::{Firehose, RowId, SessionKey};
 use ev_ui::Role;
 
-fn rig() -> Rig {
+fn rig() -> TimelineRig {
     let mut events: Vec<serde_json::Value> = fixture("timed")
         .lines()
         .map(|line| serde_json::from_str(line).expect("event"))
@@ -29,18 +27,8 @@ fn rig() -> Rig {
         .map(serde_json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    let mut source = Fixture::parse(&journal);
-    source.children.insert(
-        CHILD.to_owned(),
-        Fixture::parse(&fixture("timed-child")).events,
-    );
-    let mut setup = Setup::new(Arc::new(source));
-    setup.open = vec![SessionKey::new("alpha", "fixture")];
-    setup.clock = Arc::new(|| 1_800_000_000_000);
-    let firehose = Arc::new(Firehose::new(calm()));
-    firehose.pause_live();
-    let mut rig = Rig::with_setup(setup, firehose);
-    rig.settle("the conversation's rows", |desk| {
+    let mut rig = TimelineRig::with_children(&journal, &[(CHILD, &fixture("timed-child"))]);
+    rig.wait("the conversation's rows", |desk| {
         desk.feed().is_some_and(|feed| {
             feed.view()
                 .layout()
@@ -49,7 +37,7 @@ fn rig() -> Rig {
     });
     rig.desk().feed().expect("feed").follow_latest();
     rig.nudge();
-    rig.settle("the answer at the bottom", |desk| {
+    rig.wait("the answer at the bottom", |desk| {
         desk.feed().is_some_and(|feed| {
             let rows = feed.snapshot().rows.len();
             feed.view()
@@ -59,7 +47,7 @@ fn rig() -> Rig {
     });
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
+    rig.laid_out();
     rig
 }
 
@@ -125,7 +113,7 @@ fn window(rig: &mut Rig) -> (f64, f64) {
     rig.desk().shown_timeline_mut().expect("timeline").window()
 }
 
-fn assert_jump(rig: &mut Rig, target: RowId) {
+fn assert_jump(rig: &mut TimelineRig, target: RowId) {
     let feed = rig.desk().feed().expect("feed");
     let index = feed
         .snapshot()
@@ -143,7 +131,7 @@ fn assert_jump(rig: &mut Rig, target: RowId) {
         "the operation starts outside the reader's view"
     );
     rig.click_label("Show in transcript");
-    rig.settle("the selected operation in the conversation", |desk| {
+    rig.wait("the selected operation in the conversation", |desk| {
         desk.conversation_shown()
             && desk.feed().is_some_and(|feed| {
                 feed.snapshot()
@@ -214,7 +202,7 @@ fn subagent_details_toggle_and_a_nested_operation_jumps_to_the_parent_call() {
     let mut rig = rig();
     let (_, parent) = span_point(&mut rig, Kind::Subagent, false);
     rig.click_label("Subagent details: off");
-    rig.settle("the child's operations", |desk| {
+    rig.wait("the child's operations", |desk| {
         desk.shown_timeline_mut().is_some_and(|view| {
             view.snapshot().details
                 && view.snapshot().rows.iter().any(|row| {
@@ -230,7 +218,7 @@ fn subagent_details_toggle_and_a_nested_operation_jumps_to_the_parent_call() {
     rig.desk().open_timeline_view();
     rig.nudge();
     rig.click_label("Subagent details: on");
-    rig.settle("one span for each subagent call again", |desk| {
+    rig.wait("one span for each subagent call again", |desk| {
         desk.shown_timeline_mut().is_some_and(|view| {
             !view.snapshot().details
                 && view

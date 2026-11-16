@@ -1,8 +1,7 @@
 //! Many folded gaps do not make an overview or a zoom scan the history.
 
-use crate::common::Rig;
+use crate::common::timeline::TimelineRig;
 use crate::timeline_range::turn;
-use crate::timeline_view::laid_out;
 use ev_desk::app::Desk;
 
 #[test]
@@ -12,12 +11,11 @@ fn a_full_overview_and_a_zoom_visit_only_screen_bounded_spans_and_axis_pieces() 
         journal.push('\n');
         journal.push_str(&turn(n));
     }
-    let (mut rig, _) = Rig::with_bus(&journal);
-    rig.firehose.pause_live();
+    let mut rig = TimelineRig::new(&journal);
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
-    rig.settle("the overview's words", Desk::timeline_drawn);
+    rig.laid_out();
+    rig.wait("the overview's words", Desk::timeline_drawn);
     rig.nudge();
     let view = rig.desk().shown_timeline_mut().expect("timeline");
     assert_eq!(view.snapshot().axis.breaks.len(), 9_999);
@@ -33,7 +31,7 @@ fn a_full_overview_and_a_zoom_visit_only_screen_bounded_spans_and_axis_pieces() 
     assert!(view.traversal().hit_predicates < 80);
     view.zoom_about(1000.0, 0.75);
     rig.nudge();
-    rig.settle("the zoom's words", Desk::timeline_drawn);
+    rig.wait("the zoom's words", Desk::timeline_drawn);
     rig.nudge();
     let zoom = rig
         .desk()

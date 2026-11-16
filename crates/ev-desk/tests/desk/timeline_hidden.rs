@@ -1,7 +1,8 @@
 //! A hidden timeline can publish, but must not wake the window.
 
-use crate::common::{Rig, more_turns};
-use crate::timeline_view::{fixture, laid_out};
+use crate::common::more_turns;
+use crate::common::timeline::TimelineRig;
+use crate::timeline_view::fixture;
 use ev_desk::app::Desk;
 use ev_desk::keys::Action;
 
@@ -9,12 +10,11 @@ type Destination = (&'static str, fn(&mut Desk));
 
 #[test]
 fn a_publish_to_a_timeline_under_settings_draws_no_frame() {
-    let (mut rig, bus) = Rig::with_bus(&fixture("timed"));
-    rig.firehose.pause_live();
+    let mut rig = TimelineRig::new(&fixture("timed"));
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
-    rig.settle("every timeline label is drawn", Desk::timeline_drawn);
+    rig.laid_out();
+    rig.wait("every timeline label is drawn", Desk::timeline_drawn);
     let serial = rig.desk().views().shown.expect("timeline");
     rig.desk().run(Action::Settings);
     rig.nudge();
@@ -45,24 +45,19 @@ fn a_publish_to_a_timeline_under_settings_draws_no_frame() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    bus.append(&events);
+    rig.append(&events);
     // publication includes the wake dispatch; generation alone rises
     // before the wake and cannot establish that nothing was requested
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while rig
+    let completion = rig
         .desk()
         .views()
         .timeline(serial)
         .expect("timeline")
-        .published_generation()
-        <= published
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no hidden publication"
-        );
-        std::thread::yield_now();
-    }
+        .watch_probe();
+    crate::common::timeline::complete(
+        "hidden publication and wake completion",
+        completion.published_after(published),
+    );
     let woken = rig.script.wake_pending();
     rig.pump();
     assert!(!woken, "the hidden timeline dispatched a wake");
@@ -71,8 +66,7 @@ fn a_publish_to_a_timeline_under_settings_draws_no_frame() {
 
 #[test]
 fn every_navigation_away_unregisters_the_timeline_slot() {
-    let (mut rig, _) = Rig::with_bus(&fixture("timed"));
-    rig.firehose.pause_live();
+    let mut rig = TimelineRig::new(&fixture("timed"));
     let owner = rig.desk().active_key().expect("session").clone();
     let destinations: [Destination; 5] = [
         ("conversation", |desk| desk.run(Action::ToggleTimeline)),
@@ -85,7 +79,7 @@ fn every_navigation_away_unregisters_the_timeline_slot() {
         rig.desk().open_session(&owner);
         rig.desk().open_timeline_view();
         rig.nudge();
-        laid_out(&mut rig);
+        rig.laid_out();
         let serial = rig.desk().views().shown.expect("timeline");
         assert!(
             rig.desk()

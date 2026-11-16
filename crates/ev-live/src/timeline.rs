@@ -47,6 +47,8 @@ pub use index::{Endpoint, RowIndex};
 #[cfg(feature = "probe")]
 pub use index::{IndexBuild, IndexMemory, IndexProbe};
 pub use layout::{Axis, Break, TimelineSnap, idle_label};
+#[cfg(feature = "probe")]
+pub use watch::TimelineProbe;
 pub use watch::TimelineWatch;
 #[cfg(feature = "probe")]
 pub use watch::hold_first_look;

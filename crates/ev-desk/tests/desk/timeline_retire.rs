@@ -1,18 +1,17 @@
 //! Replaced and closed timeline layouts leave the UI through retirement.
 
+use crate::common::timeline::TimelineRig;
 use std::sync::Arc;
 
-use crate::common::{Rig, more_turns};
-use crate::timeline_view::{fixture, laid_out};
+use crate::common::more_turns;
+use crate::timeline_view::fixture;
 
 #[test]
 fn replacement_and_close_keep_layouts_until_the_runtime_retires_them() {
-    let (mut rig, bus) = Rig::with_bus(&fixture("timed"));
-    rig.firehose.pause_live();
-    let tasks = rig.desk().hub().tasks();
+    let mut rig = TimelineRig::new(&fixture("timed"));
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
+    rig.laid_out();
     let serial = rig.desk().views().shown.expect("timeline");
     let first = rig
         .desk()
@@ -22,7 +21,8 @@ fn replacement_and_close_keep_layouts_until_the_runtime_retires_them() {
         .snapshot();
     let generation = first.generation;
     let first = Arc::downgrade(first);
-    let stall = rig.desk().hub().stall_retirement();
+    let stall =
+        crate::common::timeline::complete("retirement gate", rig.desk().hub().hold_retirement());
     let extra = more_turns(1, &[("another turn", "finished")]);
     let extra = extra
         .lines()
@@ -35,8 +35,8 @@ fn replacement_and_close_keep_layouts_until_the_runtime_retires_them() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    bus.append(&extra);
-    rig.settle("the new layout was shown", |desk| {
+    rig.append(&extra);
+    rig.wait("the new layout was shown", |desk| {
         desk.views()
             .timeline(serial)
             .expect("timeline")
@@ -55,17 +55,21 @@ fn replacement_and_close_keep_layouts_until_the_runtime_retires_them() {
             .expect("timeline")
             .snapshot(),
     );
+    let completion = rig
+        .desk()
+        .views()
+        .timeline(serial)
+        .expect("timeline")
+        .watch_probe();
     rig.desk().close_view(serial);
     rig.nudge();
     // the watch and its waiter have ended; only retirement can retain
     // either layout after this barrier
-    rig.settle("the timeline watch ended", |desk| {
-        desk.hub().tasks() == tasks
-    });
+    crate::common::timeline::complete("the timeline owner and waiters ended", completion.stopped());
     assert!(last.strong_count() > 0, "the UI released the closed layout");
     assert_eq!(rig.desk().hub().retire_stats().caller_frees, 0);
     drop(stall);
-    rig.settle("the runtime freed both layouts", |_| {
+    rig.retired("the runtime freed both layouts", |_| {
         first.strong_count() == 0 && last.strong_count() == 0
     });
     assert!(rig.desk().hub().retire_stats().runtime_frees >= 2);

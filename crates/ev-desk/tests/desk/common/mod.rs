@@ -22,6 +22,7 @@ pub mod rest;
 pub mod screen;
 pub mod side_rows;
 pub mod size;
+pub mod timeline;
 pub mod views;
 pub mod wakes;
 

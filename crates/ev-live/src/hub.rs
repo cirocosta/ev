@@ -241,6 +241,7 @@ struct Garbage {
 /// What retiring did, for tests and the perf case of the overload.
 #[cfg(feature = "probe")]
 struct RetireProbe {
+    progress: Notify,
     caller_frees: std::sync::atomic::AtomicU64,
     runtime_frees: std::sync::atomic::AtomicU64,
     peak: std::sync::atomic::AtomicUsize,
@@ -253,6 +254,7 @@ struct RetireProbe {
 impl Default for RetireProbe {
     fn default() -> Self {
         Self {
+            progress: Notify::new(),
             caller_frees: std::sync::atomic::AtomicU64::new(0),
             runtime_frees: std::sync::atomic::AtomicU64::new(0),
             peak: std::sync::atomic::AtomicUsize::new(0),
@@ -797,9 +799,34 @@ impl Hub {
         let stats = &self.inner.garbage.stats;
         RetireStats {
             caller_frees: stats.caller_frees.load(Ordering::Relaxed),
-            runtime_frees: stats.runtime_frees.load(Ordering::Relaxed),
+            runtime_frees: stats.runtime_frees.load(Ordering::Acquire),
             peak_backlog: stats.peak.load(Ordering::Relaxed),
         }
+    }
+
+    /// Waits for a completed retirement batch after `seen` frees.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub async fn retired_after(&self, seen: u64) {
+        let stats = &self.inner.garbage.stats;
+        loop {
+            let mut waiting = std::pin::pin!(stats.progress.notified());
+            waiting.as_mut().enable();
+            if stats.runtime_frees.load(Ordering::Acquire) > seen {
+                return;
+            }
+            waiting.await;
+        }
+    }
+
+    /// Acquires the retirement gate without polling a running batch.
+    #[cfg(feature = "probe")]
+    #[doc(hidden)]
+    pub async fn hold_retirement(&self) -> tokio::sync::OwnedSemaphorePermit {
+        Arc::clone(&self.inner.garbage.stats.gate)
+            .acquire_owned()
+            .await
+            .expect("retirement gate")
     }
 
     /// Stops the runtime from freeing retired snapshots until the guard
@@ -2199,7 +2226,9 @@ async fn garbage_task(inner: Arc<Inner>) {
             .garbage
             .stats
             .runtime_frees
-            .fetch_add(freed, Ordering::Relaxed);
+            .fetch_add(freed, Ordering::Release);
+        #[cfg(feature = "probe")]
+        inner.garbage.stats.progress.notify_waiters();
         if cancelled {
             return;
         }

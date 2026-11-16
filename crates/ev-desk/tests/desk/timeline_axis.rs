@@ -1,13 +1,13 @@
 //! The actual axis painter submits distinct, complete clock labels.
 
 use crate::common::Rig;
+use crate::common::timeline::TimelineRig;
 use crate::timeline_range::turn;
-use crate::timeline_view::laid_out;
 use ev_desk::app::Desk;
 use ev_draw::geom::Rect;
 use ev_ui::Role;
 
-fn rig() -> Rig {
+fn rig() -> TimelineRig {
     let head = r#"{"seq":1,"type":"session","time":"2027-01-15T08:00:00Z","session":{"id":"fixture","cwd":"/w","settings":{"model":"m"}}}"#;
     let first = turn(0);
     let last = turn(500)
@@ -20,17 +20,16 @@ fn rig() -> Rig {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let (mut rig, _) = Rig::with_bus(&format!("{head}\n{first}\n{last}"));
-    rig.firehose.pause_live();
+    let mut rig = TimelineRig::new(&format!("{head}\n{first}\n{last}"));
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
+    rig.laid_out();
     words(&mut rig);
     rig
 }
 
-fn words(rig: &mut Rig) {
-    rig.settle("the axis labels were shaped", Desk::timeline_drawn);
+fn words(rig: &mut TimelineRig) {
+    rig.wait("the axis labels were shaped", Desk::timeline_drawn);
     rig.nudge();
 }
 

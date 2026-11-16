@@ -1,7 +1,7 @@
 //! A new turn can rescale folded idle gaps without moving the reader.
 
-use crate::common::{Bus, Rig};
-use crate::timeline_view::laid_out;
+use crate::common::Rig;
+use crate::common::timeline::TimelineRig;
 use ev_draw::geom::Rect;
 use ev_host::{Button, Event, Key, Modifiers, Pointer, PointerKind, code};
 use ev_ui::Role;
@@ -35,14 +35,13 @@ pub fn turn(n: u32) -> String {
         .join("\n")
 }
 
-fn rig() -> (Rig, Bus) {
+fn rig() -> TimelineRig {
     let head = json!({"seq":1, "type":"session", "time":time(0), "session":{"id":"fixture", "cwd":"/w", "settings":{"model":"m"}}});
-    let (mut rig, bus) = Rig::with_bus(&format!("{head}\n{}\n{}", turn(0), turn(1)));
-    rig.firehose.pause_live();
+    let mut rig = TimelineRig::new(&format!("{head}\n{}\n{}", turn(0), turn(1)));
     rig.desk().open_timeline_view();
     rig.nudge();
-    laid_out(&mut rig);
-    (rig, bus)
+    rig.laid_out();
+    rig
 }
 
 fn real_range(rig: &mut Rig) -> (i64, i64) {
@@ -54,9 +53,9 @@ fn real_range(rig: &mut Rig) -> (i64, i64) {
     )
 }
 
-fn append(rig: &mut Rig, bus: &Bus) {
-    bus.append(&turn(2));
-    rig.settle("the third turn rescaled the axis", |desk| {
+fn append(rig: &mut TimelineRig) {
+    rig.append(&turn(2));
+    rig.wait("the third turn rescaled the axis", |desk| {
         desk.shown_timeline_mut()
             .is_some_and(|view| view.snapshot().rows[0].len() == 3)
     });
@@ -85,19 +84,19 @@ fn pointer(rig: &mut Rig, kind: PointerKind, x: f32, y: f32) {
 
 #[test]
 fn a_zoom_stays_on_the_same_real_times_when_idle_gaps_rescale() {
-    let (mut rig, bus) = rig();
+    let mut rig = rig();
     rig.key(Key::Right, Modifiers::NONE, code::ARROW_RIGHT);
     rig.key(Key::Right, Modifiers::NONE, code::ARROW_RIGHT);
     rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
     assert!(rig.desk().shown_timeline_mut().expect("timeline").zoomed());
     let before = real_range(&mut rig);
-    append(&mut rig, &bus);
+    append(&mut rig);
     assert_eq!(real_range(&mut rig), before);
 }
 
 #[test]
 fn a_drag_keeps_its_initiating_mapping_when_a_publish_rescales_the_axis() {
-    let (mut rig, bus) = rig();
+    let mut rig = rig();
     let rect = chart(&rig);
     let (start, end, y) = (
         rect.x + rect.w * 0.2,
@@ -113,7 +112,7 @@ fn a_drag_keeps_its_initiating_mapping_when_a_publish_rescales_the_axis() {
     pointer(&mut rig, PointerKind::Moved, start, y);
     pointer(&mut rig, PointerKind::Down, start, y);
     pointer(&mut rig, PointerKind::Moved, end, y);
-    append(&mut rig, &bus);
+    append(&mut rig);
     pointer(&mut rig, PointerKind::Up, end, y);
     let after = real_range(&mut rig);
     assert!(

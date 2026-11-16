@@ -31,11 +31,13 @@ pub struct TimelineWatch {
     asks: UnboundedSender<bool>,
     cancel: CancellationToken,
     #[cfg(feature = "probe")]
-    published: Arc<std::sync::atomic::AtomicU64>,
+    probe: TimelineProbe,
 }
 
 impl Drop for TimelineWatch {
     fn drop(&mut self) {
+        #[cfg(feature = "probe")]
+        self.probe.tasks.close();
         self.cancel.cancel();
         if let Some(slot) = self.slot.take() {
             self.hub.retire(crate::hub::Retired::TimelineSlot(slot));
@@ -55,27 +57,32 @@ impl TimelineWatch {
         let slot = Slot::new(Arc::new(TimelineSnap::default()), wakes);
         let (asks, asked) = mpsc::unbounded_channel();
         #[cfg(feature = "probe")]
-        let published = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        tasks.spawn_on(
-            run(
-                hub.clone(),
-                tasks.clone(),
-                root.clone(),
-                slot.clone(),
-                asked,
-                cancel.clone(),
-                #[cfg(feature = "probe")]
-                Arc::clone(&published),
-            ),
-            handle,
+        let probe = TimelineProbe::default();
+        #[cfg(feature = "probe")]
+        let lifetime = probe.tasks.token();
+        let task = run(
+            hub.clone(),
+            tasks.clone(),
+            root.clone(),
+            slot.clone(),
+            asked,
+            cancel.clone(),
+            #[cfg(feature = "probe")]
+            probe.clone(),
         );
+        #[cfg(feature = "probe")]
+        let task = async move {
+            let _lifetime = lifetime;
+            task.await;
+        };
+        tasks.spawn_on(task, handle);
         Self {
             slot: Some(slot),
             hub,
             asks,
             cancel,
             #[cfg(feature = "probe")]
-            published,
+            probe,
         }
     }
 
@@ -95,7 +102,13 @@ impl TimelineWatch {
     /// The last generation whose publication, including its wake, ended.
     #[cfg(feature = "probe")]
     pub fn published_generation(&self) -> u64 {
-        self.published.load(std::sync::atomic::Ordering::Acquire)
+        self.probe.generation()
+    }
+
+    /// Publication and task completion barriers for tests.
+    #[cfg(feature = "probe")]
+    pub fn probe(&self) -> TimelineProbe {
+        self.probe.clone()
     }
 
     /// Opens subagent calls into their sessions' work, or closes them: the
@@ -103,6 +116,40 @@ impl TimelineWatch {
     /// which it was built with ([`TimelineSnap::details`]).
     pub fn set_details(&self, on: bool) {
         let _ = self.asks.send(on);
+    }
+}
+
+/// Per-watch completion witnesses; they do not retain the snapshot slot.
+#[cfg(feature = "probe")]
+#[derive(Clone, Default)]
+pub struct TimelineProbe {
+    published: Arc<std::sync::atomic::AtomicU64>,
+    notify: Arc<tokio::sync::Notify>,
+    tasks: TaskTracker,
+}
+
+#[cfg(feature = "probe")]
+impl TimelineProbe {
+    /// Last completed publication, including wake dispatch and old snapshot drop.
+    pub fn generation(&self) -> u64 {
+        self.published.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Waits for publication completion after `seen`.
+    pub async fn published_after(&self, seen: u64) {
+        loop {
+            let mut waiting = std::pin::pin!(self.notify.notified());
+            waiting.as_mut().enable();
+            if self.generation() > seen {
+                return;
+            }
+            waiting.await;
+        }
+    }
+
+    /// Waits until the dropped watch's owner and every waiter have ended.
+    pub async fn stopped(&self) {
+        self.tasks.wait().await;
     }
 }
 
@@ -129,6 +176,8 @@ struct Task {
     details: bool,
     ready: bool,
     built: bool,
+    #[cfg(feature = "probe")]
+    probe: TimelineProbe,
 }
 
 async fn run(
@@ -138,7 +187,7 @@ async fn run(
     slot: Slot<TimelineSnap>,
     mut asked: UnboundedReceiver<bool>,
     cancel: CancellationToken,
-    #[cfg(feature = "probe")] published: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(feature = "probe")] probe: TimelineProbe,
 ) {
     let (woke, mut wakes) = mpsc::unbounded_channel();
     let mut task = Task {
@@ -153,6 +202,8 @@ async fn run(
         details: false,
         ready: false,
         built: false,
+        #[cfg(feature = "probe")]
+        probe: probe.clone(),
     };
     if !task.follow(root) {
         return;
@@ -161,7 +212,12 @@ async fn run(
         if let Some(snap) = task.sync(&slot.load()) {
             slot.publish(Arc::new(snap));
             #[cfg(feature = "probe")]
-            published.store(slot.generation(), std::sync::atomic::Ordering::Release);
+            {
+                probe
+                    .published
+                    .store(slot.generation(), std::sync::atomic::Ordering::Release);
+                probe.notify.notify_waiters();
+            }
         }
         tokio::select! {
             biased;
@@ -264,8 +320,12 @@ impl Task {
         let mut seen = slot.generation();
         #[cfg(feature = "probe")]
         let gate = held(&key.id);
+        #[cfg(feature = "probe")]
+        let lifetime = self.probe.tasks.token();
         self.tasks.spawn_on(
             async move {
+                #[cfg(feature = "probe")]
+                let _lifetime = lifetime;
                 #[cfg(feature = "probe")]
                 if let Some(gate) = gate {
                     let _ = gate.acquire().await;
