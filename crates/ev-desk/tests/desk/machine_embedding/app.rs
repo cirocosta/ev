@@ -56,6 +56,7 @@ impl Context {
     fn current(&self, panel: &Panel, epoch: u64) -> bool {
         let snap = panel.snap();
         self.epoch == epoch
+            && !panel.stale()
             && self.scope.as_ref() == panel.watch().map(ev_live::MemoryListWatch::scope)
             && self.built == snap.built
             && Arc::ptr_eq(&self.rows, &snap.rows)

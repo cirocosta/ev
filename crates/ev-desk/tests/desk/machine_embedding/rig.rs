@@ -126,6 +126,13 @@ impl Window {
         self.script.handler_mut().app_mut()
     }
     pub fn frame(&mut self) -> bool {
+        if !self.present_frame() {
+            return false;
+        }
+        self.finish_frame();
+        true
+    }
+    pub fn present_frame(&mut self) -> bool {
         let before = (self.app().builds, self.app().work_passes);
         if !self.script.frame(self.id) {
             return false;
@@ -141,6 +148,9 @@ impl Window {
             "bounded UI index/row reads {:?}",
             self.app().probes
         );
+        true
+    }
+    pub fn finish_frame(&mut self) {
         let hit = self.app().placed.iter().all(|p| *p)
             && self.app().staged_point().is_some_and(|(field, p)| {
                 self.script
@@ -179,7 +189,6 @@ impl Window {
         }
         self.app_mut().finish_intent(hit);
         self.app_mut().answer();
-        true
     }
     pub async fn until(&mut self, done: impl Fn(&Proof) -> bool) {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -311,6 +320,10 @@ impl Window {
         assert!(self.frame());
     }
     pub fn enter(&mut self) {
+        self.queue_enter();
+        assert!(self.frame());
+    }
+    pub fn queue_enter(&mut self) {
         self.script.send(
             self.id,
             Event::Key(KeyEvent {
@@ -323,7 +336,6 @@ impl Window {
                 time: Time::default(),
             }),
         );
-        assert!(self.frame());
     }
     pub fn pin_field(&mut self) {
         let p = self.app().presented.as_ref().expect("presented editor");

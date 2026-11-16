@@ -660,3 +660,75 @@ async fn command_initial_admission_requests_geometry_without_unrelated_pool_wake
     );
     w.close().await;
 }
+
+async fn presented_save_before_drain() -> (Window, String, u64) {
+    let mut w = Window::start_command().await;
+    w.open_editor(false);
+    w.type_text(" post-show draft");
+    w.pin_field();
+    let edit = w.app().panel.edit.as_ref().unwrap();
+    let draft = edit.state.text().to_owned();
+    let generation = edit.generation;
+    w.queue_enter();
+    assert!(w.present_frame());
+    assert_eq!(
+        w.app().sent,
+        0,
+        "post-frame drain is held after the actual Enter frame"
+    );
+    assert!(!w.app().panel.edit.as_ref().unwrap().saving);
+    (w, draft, generation)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn memory_dispatch_rejects_a_report_published_after_show_before_drain() {
+    let (mut w, draft, generation) = presented_save_before_drain().await;
+    let frames = w.script.frames_delivered(w.id);
+    w.change_report_before_consumption().await;
+    assert_eq!(
+        w.script.frames_delivered(w.id),
+        frames,
+        "no UI frame consumes the late report"
+    );
+    assert!(w.app().panel.stale());
+    w.finish_frame();
+    w.reject_painted(&draft, generation);
+    let notice = w
+        .script
+        .handler()
+        .geometry()
+        .iter()
+        .find(|n| n.label().starts_with("Save was not sent"))
+        .unwrap()
+        .rect();
+    assert_eq!(
+        notice.intersect(w.app().memory_clip.unwrap()),
+        notice,
+        "the rejection wake paints a visible unsent notice"
+    );
+    w.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn memory_dispatch_allows_the_same_presented_report_through_the_same_drain() {
+    let (mut w, draft, _) = presented_save_before_drain().await;
+    assert!(!w.app().panel.stale());
+    w.finish_frame();
+    assert_eq!(w.app().sent, 1);
+    let write = w.world.write().await;
+    assert!(
+        matches!(&write.request,ev_live::MemoryRequest::Change {id,change} if id=="first" && change.text.as_deref()==Some(draft.as_str()))
+    );
+    assert!(w.script.wake_pending());
+    assert!(w.frame());
+    assert!(w.label("Saving"));
+    write
+        .answer
+        .send(Ok(ev_live::MemoryAnswer::Fact(std::sync::Arc::new(
+            source::fact("first", &draft),
+        ))))
+        .unwrap();
+    w.answer_consumed().await;
+    assert!(w.app().panel.edit.is_none());
+    w.close().await;
+}
