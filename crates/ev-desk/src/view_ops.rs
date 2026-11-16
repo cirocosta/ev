@@ -46,6 +46,7 @@ impl Desk {
             owner: owner.clone(),
             body,
         });
+        self.register_view(serial);
         serial
     }
 
@@ -113,11 +114,7 @@ impl Desk {
 
     /// Puts the view `serial` on screen, over its owner's conversation.
     pub fn show_view(&mut self, serial: u64) {
-        let Some((owner, kind)) = self
-            .views
-            .get(serial)
-            .map(|view| (view.owner.clone(), &view.body))
-        else {
+        let Some(kind) = self.views.get(serial).map(|view| &view.body) else {
             return;
         };
         match kind {
@@ -131,13 +128,8 @@ impl Desk {
         }
         self.set_settings_open(false);
         self.drop_start();
-        // the header, the watches and the sync follow the owner
-        if let Some(at) = self.tabs.find(&owner) {
-            self.tabs.activate(at);
-        }
+        self.select_resource(crate::panes::Resource::View(serial));
         self.tabs_changed();
-        self.views.shown = Some(serial);
-        self.sync_watches();
         // the view has the keyboard, not the button that opened it
         self.focus_view = true;
         // a listing shown again is as old as the time it was hidden
@@ -156,12 +148,9 @@ impl Desk {
             Some(_) => {}
             None => return,
         }
-        let shown = self.views.shown == Some(serial);
         let owner = self.views.get(serial).map(|view| view.owner.clone());
         self.views.remove(serial);
-        if shown {
-            self.show_owner(owner.as_ref());
-        }
+        self.forget_view(serial, owner.as_ref());
         self.terminals_changed();
         self.again = true;
     }
@@ -230,6 +219,7 @@ impl Desk {
             .collect();
         for serial in bound {
             self.views.remove(serial);
+            self.panes.remove(crate::panes::Resource::View(serial));
         }
     }
 
@@ -352,7 +342,7 @@ impl Desk {
         self.view_menu = None;
         self.retire_file_previews();
         self.views.list.clear();
-        self.views.shown = None;
+        self.reconcile_panes();
         self.again = true;
     }
 

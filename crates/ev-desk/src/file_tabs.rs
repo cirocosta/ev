@@ -291,6 +291,7 @@ impl Desk {
             owner: session.clone(),
             body: Body::File(Box::new(tab)),
         });
+        self.register_view(serial);
         serial
     }
 
@@ -342,20 +343,13 @@ impl Desk {
 
     /// Puts the file's tab on screen.
     pub fn show_file(&mut self, serial: u64) {
-        // the conversation the tab sits under, which is not always the one
-        // whose server answers its reads and saves (`FileTab::session`):
-        // opened again from another session, the tab moves and the page
-        // goes with it
-        let Some(owner) = self.views.get(serial).map(|view| view.owner.clone()) else {
+        if self.views.file(serial).is_none() {
             return;
-        };
+        }
         self.set_settings_open(false);
         self.drop_start();
-        if let Some(at) = self.tabs.find(&owner) {
-            self.tabs.activate(at);
-        }
+        self.select_resource(crate::panes::Resource::View(serial));
         self.tabs_changed();
-        self.views.shown = Some(serial);
         if let Some(tab) = self.views.file_mut(serial) {
             tab.focus = true;
             if std::mem::take(&mut tab.unstarted) {
@@ -449,21 +443,12 @@ impl Desk {
                     "Saved, but newer edits remain unsaved. Save again before closing.".into();
                 continue;
             }
-            let was_shown = self.views.shown == Some(serial);
             let owner = self.views.get(serial).map(|view| view.owner.clone());
             self.retire_file_preview(serial);
             self.views.list.retain(|view| view.serial != serial);
             self.again = true;
-            if was_shown {
-                // the owner's conversation shows, with the keyboard in its box
-                self.show_owner(owner.as_ref());
-                continue;
-            }
-            // the strip and the records lose the tab; what else was on
-            // screen stays there
-            let shown = self.views.shown.filter(|on| *on != serial);
+            self.forget_view(serial, owner.as_ref());
             self.tabs_changed();
-            self.views.shown = shown;
         }
     }
 
@@ -669,7 +654,7 @@ impl Desk {
         self.views
             .list
             .retain(|view| !matches!(view.body, Body::File(_)));
-        self.views.shown = None;
+        self.reconcile_panes();
         self.open_workspace_file(&session, path, 0);
         let Some(tab) = self.views.shown_file_mut() else {
             return;

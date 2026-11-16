@@ -13,7 +13,6 @@ use crate::app::Desk;
 use crate::feed::{FeedTab, Restore};
 use crate::instance::Request;
 use crate::keys::Action;
-use crate::views::{Entry, strip};
 use crate::wiring::Mail;
 
 /// How long a second launch's id is waited for, listed or not.
@@ -88,7 +87,7 @@ impl Desk {
 
     /// Makes the session's tab and activates it; does not do the
     /// bookkeeping of a change (`tabs_changed`).
-    pub(crate) fn open_tab(&mut self, key: &SessionKey) {
+    pub(crate) fn ensure_tab(&mut self, key: &SessionKey) -> crate::panes::Resource {
         self.ever_opened = true;
         let restore: Restore = self.restored.session(key);
         let (cx, styles, hub) = (&self.cx, self.styles, self.wiring.hub());
@@ -96,18 +95,34 @@ impl Desk {
         // one rule for "this conversation may not be evicted": local work
         // or a live shell
         let views = &self.views;
+        let panes = &self.panes;
         let opened = self.tabs.open_keeping(
             key,
             |_| FeedTab::open(hub, cx, styles, pictures, key, &restore, compact),
-            |tab| tab.data.composer.has_local_work() || views.live_terminal_of(&tab.key).is_some(),
+            |tab| {
+                panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+                    || tab.data.composer.has_local_work()
+                    || views.live_terminal_of(&tab.key).is_some()
+            },
         );
         if let Some(mut evicted) = opened.evicted {
+            self.panes
+                .remove(crate::panes::Resource::Session(evicted.serial));
             self.drop_chips(&mut evicted.data);
             evicted.data.release(self.wiring.hub());
         }
         if !restore.attachments.is_empty() {
             self.start_checks(key);
         }
+        crate::panes::Resource::Session(self.tabs.get(opened.index).expect("opened tab").serial)
+    }
+
+    pub(crate) fn open_tab(&mut self, key: &SessionKey) {
+        let resource = self.ensure_tab(key);
+        self.panes.open(self.panes.command(), resource);
+        self.derive_selection();
     }
 
     /// Opens the session in a tab, or shows its tab.
@@ -120,6 +135,7 @@ impl Desk {
         self.drop_start();
         self.close_archives();
         self.tabs_changed();
+        self.focus_selected();
     }
 
     /// Makes the sidebar list the session being opened: it clears only the
@@ -196,61 +212,45 @@ impl Desk {
         self.set_projects(list);
     }
 
-    /// The place of the strip on screen: the view shown, else the active
-    /// conversation.
-    fn strip_current(&self) -> Option<Entry> {
-        match self.views.shown {
-            Some(serial) => Some(Entry::View(serial)),
-            None => self.tabs.active().map(Entry::Tab),
-        }
-    }
-
-    /// Shows a place of the strip.
-    pub(crate) fn show_entry(&mut self, entry: Entry) {
-        match entry {
-            Entry::Tab(at) => {
-                self.tabs.activate(at);
-                self.activate_current();
-            }
-            Entry::View(serial) => self.show_view(serial),
-        }
-    }
-
-    /// Next Tab and Previous Tab: the strip, views included, wrapping.
+    /// Next/previous tab traverses the arrangement, including views.
     fn step_strip(&mut self, forward: bool) {
-        let count = strip(&self.tabs, &self.views).count();
-        let at = self
-            .strip_current()
-            .and_then(|now| strip(&self.tabs, &self.views).position(|e| e == now));
-        let (Some(at), true) = (at, count > 1) else {
+        let direction = if forward {
+            crate::panes::Direction::Next
+        } else {
+            crate::panes::Direction::Previous
+        };
+        self.panes.tab_step(direction);
+        if let Some(resource) = self.command_resource() {
+            self.show_resource(resource);
+        }
+    }
+
+    /// Numbered shortcuts address only the command pane.
+    fn go_strip(&mut self, n: usize) {
+        let Some(pane) = self.panes.pane(self.panes.command()) else {
             return;
         };
-        let to = if forward { at + 1 } else { at + count - 1 } % count;
-        let entry = strip(&self.tabs, &self.views).nth(to);
-        if let Some(entry) = entry {
-            self.show_entry(entry);
-        }
-    }
-
-    /// Cmd-`n` (from 1): the nth place of the strip for 1 to 8, the last
-    /// for 9.
-    fn go_strip(&mut self, n: usize) {
-        let entry = match n {
+        let resource = match n {
             0 => None,
-            9.. => strip(&self.tabs, &self.views).last(),
-            _ => strip(&self.tabs, &self.views).nth(n - 1),
-        };
-        if let Some(entry) = entry {
-            self.show_entry(entry);
+            9.. => pane.tabs().last(),
+            _ => pane.tabs().get(n - 1),
+        }
+        .copied();
+        if let Some(resource) = resource {
+            self.show_resource(resource);
         }
     }
 
     /// Shows the tab at `index`.
     pub fn activate_tab(&mut self, index: usize) {
-        self.tabs.activate(index);
+        let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
+            return;
+        };
+        self.select_resource(crate::panes::Resource::Session(serial));
         self.set_settings_open(false);
         self.drop_start();
         self.tabs_changed();
+        self.focus_selected();
     }
 
     /// Closes the tab at `index`; the follow stays warm in the hub for a
@@ -285,6 +285,10 @@ impl Desk {
         self.terminals_changed();
         self.close_session_views(&key);
         if let Some(mut tab) = self.tabs.close(index) {
+            let focused =
+                self.command_resource() == Some(crate::panes::Resource::Session(tab.serial));
+            self.panes
+                .remove(crate::panes::Resource::Session(tab.serial));
             // what the box held goes to the records and stays for a reopen
             // in this run, which would read the launch's copy otherwise
             if let Some(persist) = &self.persist {
@@ -303,6 +307,9 @@ impl Desk {
             self.drop_chips(&mut tab.data);
             tab.data.release(self.wiring.hub());
             self.tabs_changed();
+            if focused {
+                self.focus_selected();
+            }
         }
     }
 
@@ -310,19 +317,7 @@ impl Desk {
     /// remember the tabs, show the new header.
     pub(crate) fn tabs_changed(&mut self) {
         self.again = true;
-        // a session tab is on screen from here on, unless the caller shows a file
-        // or a terminal
-        self.views.shown = None;
-        // a conversation that becomes the shown page has the keyboard: the
-        // box takes it in the first frame that shows it, and a file tab
-        // shown right after leaves the request waiting for the way back
-        // unless its draft editor is open: the editor takes the keyboard
-        // back if it had it, and the box keeps it if the reader moved it
-        if let Some(tab) = self.tabs.active_tab_mut()
-            && tab.data.composer.draft.is_none()
-        {
-            tab.data.composer.focus();
-        }
+        self.reconcile_panes();
         let active = self.tabs.active_tab().map(|t| t.key.clone());
         self.history.visit(active.as_ref());
         if let Some(key) = active {
@@ -489,12 +484,6 @@ impl Desk {
             Some(key) => self.open_session(&key),
             None => self.notify("Nothing needs you".to_owned()),
         }
-    }
-
-    pub(crate) fn activate_current(&mut self) {
-        self.set_settings_open(false);
-        self.drop_start();
-        self.tabs_changed();
     }
 
     /// Back: the tab visited before this one.

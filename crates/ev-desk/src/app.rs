@@ -179,6 +179,7 @@ pub struct Desk {
     /// The notification inbox: the bell's count and its panel.
     pub(crate) notices: crate::inbox::Notices,
     pub(crate) tabs: Tabs<FeedTab>,
+    pub(crate) panes: crate::panes::Arrangement,
     /// The terminal tabs, listed after the session tabs.
     /// Where the hub gets terminals, kept for a restarted data plane.
     pub(crate) terminal_source: Option<Arc<dyn ev_live::TerminalSource>>,
@@ -564,6 +565,7 @@ impl Desk {
             inbox,
             notices,
             tabs: Tabs::default(),
+            panes: crate::panes::Arrangement::default(),
             terminal_source: terminals,
             sidebar: Sidebar::new(cx, styles, clock()),
             sidebar_open: restored.sidebar_open,
@@ -712,7 +714,7 @@ impl Desk {
         // with nothing remembered show the first
         let active = self.restored.active.filter(|&at| at < self.tabs.len());
         if let Some(at) = active.or((!open.is_empty()).then_some(0)) {
-            self.tabs.activate(at);
+            self.activate_tab(at);
         }
         match launch {
             Launch::Activate => {}
@@ -904,7 +906,8 @@ impl Desk {
 
     /// The session of the active tab.
     pub fn active_key(&self) -> Option<&SessionKey> {
-        self.tabs.active_tab().map(|tab| &tab.key)
+        self.command_resource()
+            .and_then(|resource| self.resource_owner(resource))
     }
 
     /// The commands' outcomes as the window shows them.
@@ -942,6 +945,7 @@ impl Desk {
             "restart is for the showcase, which keeps no records"
         );
         self.views.detach_terms();
+        self.panes = crate::panes::Arrangement::default();
         // a Changes view watches through the hub that goes: it goes too
         let changes: Vec<u64> = self
             .views
@@ -990,7 +994,7 @@ impl Desk {
             self.open_tab(key);
         }
         if !open.is_empty() {
-            self.tabs.activate(0);
+            self.activate_tab(0);
         }
         self.tabs_changed();
     }
