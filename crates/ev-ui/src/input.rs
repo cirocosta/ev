@@ -90,7 +90,7 @@ pub struct Input {
     /// Where the pointer is, in window coordinates; `None` outside the
     /// window.
     pub pointer: Option<Point>,
-    /// Modifiers down at the last pointer, scroll or key event.
+    /// Modifiers down at the last pointer, scroll, magnify or key event.
     pub modifiers: Modifiers,
     /// Keys pressed since the last frame, in order, that the toolkit did
     /// not consume (Tab traversal and the keys of focused widgets are

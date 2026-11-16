@@ -80,7 +80,7 @@ pub trait App {
     /// Declares this frame's chrome. [`Ui::window`] names the window.
     fn build(&mut self, ui: &mut Ui);
 
-    /// observes pointer, scroll, key and text input before toolkit routing,
+    /// observes pointer, scroll, magnify, key and text input before routing,
     /// clipboard reads or queuing; also notifies of `Focus(false)`.
     /// `target` names the presented node at the event's position, or the
     /// focused node for keys/text. Call `EventCx::handled` to own input:
@@ -108,8 +108,8 @@ pub trait App {
     fn paint_float(&mut self, _cx: &mut PaintCx, _float: Id) {}
 
     /// An event nobody consumed during the build (keys with no widget
-    /// that wants them, scroll over a reserved node, files dropped, text
-    /// from the input method, appearance changes), with the id of the node
+    /// that wants them, scroll over a reserved node, magnify, files dropped,
+    /// text from the input method, appearance changes), with the id of the node
     /// under the pointer or holding focus. Of the pointer events only
     /// button downs and ups come here (a middle click, a secondary click
     /// on a surface, a press on nothing), unless the toolkit used them: a
@@ -724,9 +724,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 match routed {
                     Routed::Consumed { changed } => {
                         self.queue(event, target, true);
-                        if changed {
-                            wanted = true;
-                        }
+                        wanted |= changed;
                     }
                     Routed::ToApp { target } => {
                         self.queue(event, target, false);
@@ -781,6 +779,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
         let target = match event {
             Event::Pointer(p) if p.kind != PointerKind::Left => self.target_at(p.position),
             Event::Scroll(s) => self.target_at(s.position),
+            Event::Magnify(m) => self.target_at(m.position),
             Event::Key(_) | Event::Text(..) => self.core.inter.focus,
             _ => None,
         };
@@ -807,6 +806,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 Event::Scroll(s) => {
                     input.pointer = Some(position(s.position));
                     input.modifiers = s.modifiers;
+                }
+                Event::Magnify(m) => {
+                    input.pointer = Some(position(m.position));
+                    input.modifiers = m.modifiers;
                 }
                 Event::Key(k) => input.modifiers = k.modifiers,
                 _ => {}
@@ -1119,6 +1122,7 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             event,
             Event::Pointer(_)
                 | Event::Scroll(_)
+                | Event::Magnify(_)
                 | Event::Key(_)
                 | Event::Text(..)
                 | Event::Focus(false)

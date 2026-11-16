@@ -35,6 +35,7 @@ mod paste_image;
 mod pointer_events;
 mod pre_input;
 mod pre_input_cancel_order;
+mod pre_input_magnify;
 mod pre_input_ordering;
 mod pre_input_ownership;
 mod retention;

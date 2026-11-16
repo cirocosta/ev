@@ -23,6 +23,7 @@ fn warm_handled_input_allocates_nothing_and_stays_idle() {
         rig.send(pointer_move(10.0, 10.0));
         rig.send(pointer_down(10.0, 10.0));
         rig.send(scroll(10.0, 10.0, 0.0, -20.0));
+        rig.send(Event::Magnify(ev_host::Magnify::new(0.2, (10.0, 10.0))));
         rig.send(key_down(Key::Tab));
         rig.send(pointer_up(10.0, 10.0));
         let count = thread_counts().0 - before;
@@ -55,6 +56,7 @@ fn warm_scoped_frames_with_latched_input_allocate_nothing() {
         rig.send(pointer_down(10.0, 10.0));
         rig.send(pointer_up(10.0, 10.0));
         rig.send(key_down(Key::char('x')));
+        rig.send(Event::Magnify(ev_host::Magnify::new(0.2, (10.0, 10.0))));
         rig.send(Event::Visibility(true));
         rig.settle();
         let count = thread_counts().0 - before;

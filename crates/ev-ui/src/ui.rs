@@ -43,9 +43,9 @@ pub struct Ui<'f> {
 impl Ui<'_> {
     /// builds an underlay without input responses or queued input. The outer
     /// scope cancels presses and field drags, including fields declared later.
-    /// Owned pointer, scroll, key and text events are permanently removed, so
-    /// later declarations cannot act on them. Lifecycle delivery, actual focus
-    /// and requested focus are preserved; nested scopes share that ownership.
+    /// Owned pointer, scroll, magnify, key and text events are permanently
+    /// removed, so later declarations cannot act on them. Lifecycle delivery
+    /// and actual/requested focus are preserved; nested scopes share ownership.
     pub fn without_input(&mut self, build: impl FnOnce(&mut Ui)) {
         let mut events = std::mem::take(&mut self.core.events);
         let mut keys = std::mem::take(&mut self.core.input.keys);
@@ -58,6 +58,7 @@ impl Ui<'_> {
                 event.event,
                 ev_host::Event::Pointer(_)
                     | ev_host::Event::Scroll(_)
+                    | ev_host::Event::Magnify(_)
                     | ev_host::Event::Key(_)
                     | ev_host::Event::Text(..)
             )
@@ -648,7 +649,7 @@ impl Ui<'_> {
     }
 
     /// The events since the last frame (every pointer button down and up,
-    /// moves that changed something, wheel, keys, text, files,
+    /// moves that changed something, wheel, magnify, keys, text, files,
     /// appearance) in arrival order. A widget that handles one calls
     /// [`UiEvent::consume`]; the application gets the rest in
     /// `App::event` after the build, except pointer moves.
