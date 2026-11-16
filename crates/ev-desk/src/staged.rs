@@ -32,6 +32,34 @@ pub struct Staged {
     /// What the memory store of every machine lists: its facts and the
     /// open proposals, when the world has one.
     memory: Option<(Arc<ev_live::MemoryList>, Arc<[ev_live::Proposal]>)>,
+    /// What the servers answer to a session's changes.
+    changes: Changed,
+}
+
+/// What a staged server answers when asked for a session's changes.
+#[derive(Clone)]
+enum Changed {
+    /// The files of each session, by id.
+    Files(HashMap<String, Vec<ev_live::FileChange>>),
+    /// A refusal with these words.
+    Refused(&'static str),
+    /// No answer, ever: the request stays out.
+    Held,
+}
+
+/// Which Changes world to stage.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ChangesWorld {
+    /// A session and a subagent that changed files in several folders.
+    Normal,
+    /// A session that changed nothing.
+    Empty,
+    /// The server never answers for the net diffs.
+    Loading,
+    /// The server refuses the net diffs.
+    Refused,
+    /// One file whose net diff is 10,000 lines.
+    Long,
 }
 
 impl Staged {
@@ -47,6 +75,7 @@ impl Staged {
             blobs: HashMap::new(),
             notices: None,
             memory: None,
+            changes: Changed::Files(HashMap::new()),
         }
     }
 
@@ -145,6 +174,20 @@ impl Source for Staged {
     ) -> BoxFuture<'static, Result<Arc<[u8]>, ev_live::RequestError>> {
         let held = self.blobs.get(&*reference).cloned();
         Box::pin(async move { held.ok_or_else(|| ev_live::RequestError::new("no such blob")) })
+    }
+
+    fn changes(
+        &self,
+        session: SessionKey,
+    ) -> BoxFuture<'static, Result<Vec<ev_live::FileChange>, ev_live::RequestError>> {
+        let answer = self.changes.clone();
+        Box::pin(async move {
+            match answer {
+                Changed::Files(files) => Ok(files.get(&*session.id).cloned().unwrap_or_default()),
+                Changed::Refused(why) => Err(ev_live::RequestError::new(why)),
+                Changed::Held => std::future::pending().await,
+            }
+        })
     }
 
     fn watch(
@@ -1239,4 +1282,193 @@ pub fn remembering(empty: bool) -> (Staged, SessionKey) {
         created: None,
     }];
     (staged.with_memory(list, proposals), key)
+}
+
+/// The session of the Changes worlds.
+pub const CHANGED_ID: &str = "c0ffee00c0ffee00c0ffee00c0ffee00";
+
+/// Lines of plausible code for a diff: `n` of them from `seed`.
+fn code_lines(n: usize, seed: usize) -> Vec<String> {
+    const WORDS: [&str; 8] = [
+        "let rows = snapshot.rows.clone();",
+        "if file.added > 0 {",
+        "    edge -= width + space::S4;",
+        "}",
+        "self.cursor = self.snap.find(group, &path);",
+        "fn header(snap: &ChangesSnap, file: &File) -> String {",
+        "    return Arc::clone(shown);",
+        "// the list reads by directory, then by name",
+    ];
+    (0..n)
+        .map(|i| WORDS[(i + seed) % WORDS.len()].to_owned())
+        .collect()
+}
+
+/// A diff of `path` that removes `removed` lines and adds `added`, with
+/// three lines of context around them.
+fn diff_of(path: &str, added: usize, removed: usize, seed: usize) -> ev_protocol::DiffFacts {
+    let context = code_lines(3, seed + 5);
+    let mut lines: Vec<String> = context.iter().map(|l| format!(" {l}")).collect();
+    lines.extend(
+        code_lines(removed, seed + 1)
+            .iter()
+            .map(|l| format!("-{l}")),
+    );
+    lines.extend(code_lines(added, seed).iter().map(|l| format!("+{l}")));
+    lines.extend(context.iter().map(|l| format!(" {l}")));
+    ev_protocol::DiffFacts {
+        path: path.into(),
+        hunks: vec![ev_protocol::Hunk {
+            old_start: 40 + seed as u64,
+            old_lines: (removed + 6) as u64,
+            new_start: 40 + seed as u64,
+            new_lines: (added + 6) as u64,
+            section: "impl ChangesView {".into(),
+            lines,
+        }],
+        more: 0,
+    }
+}
+
+/// The lines of a session in `/work/ev` that edits each of `edits` (a
+/// path below it, lines added and removed), then starts a subagent when
+/// `child` names its call.
+fn changed_lines(
+    id: &str,
+    title: &str,
+    edits: &[(&str, usize, usize)],
+    child: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let mut lines = vec![
+        json!({"seq":1,"time":"2026-10-18T10:00:00Z","type":"session","session":{
+        "id": id, "cwd": "/work/ev", "title": title,
+        "settings": {"model": "gpt-6.1-sol", "effort": "high", "permissions": "ask"}}}),
+    ];
+    let mut seq = 1;
+    let mut push = |kind: &str, body: serde_json::Value| {
+        seq += 1;
+        let mut line = json!({"seq": seq, "time": "2026-10-18T10:10:00Z", "type": kind});
+        line[kind.replace('.', "_")] = body;
+        lines.push(line);
+    };
+    push("input", json!({"id": "i0", "text": title, "mode": "queue"}));
+    push("turn.start", json!({"id": "t0"}));
+    push(
+        "message",
+        json!({"role": "user", "text": title, "input": "i0"}),
+    );
+    for (n, (path, added, removed)) in edits.iter().enumerate() {
+        let call = format!("e{n}");
+        let path = format!("/work/ev/{path}");
+        push(
+            "message",
+            json!({"role": "assistant", "tool_calls": [{"id": call, "name": "edit_file",
+                "arguments": {"path": path, "old": "a", "new": "b"}}]}),
+        );
+        let diff = diff_of(&path, *added, *removed, n);
+        push(
+            "message",
+            json!({"role": "tool", "tool_call_id": call, "text": "edited",
+                "facts": {"edit": {"path": path, "added": added, "removed": removed}, "diff": diff}}),
+        );
+    }
+    if let Some(call) = child {
+        push(
+            "message",
+            json!({"role": "assistant", "tool_calls": [{"id": call, "name": "subagent",
+                "arguments": {"task": "Write the docs"}}]}),
+        );
+        push(
+            "delegation",
+            json!({"action": "start", "child": ev_protocol::child_id(id, call), "call": call,
+                "task": "Write the docs", "permissions": "ask", "status": "done"}),
+        );
+        push(
+            "message",
+            json!({"role": "tool", "tool_call_id": call, "text": "the docs are written"}),
+        );
+    }
+    push(
+        "message",
+        json!({"role": "assistant", "text": "The list and the diff are in place."}),
+    );
+    push(
+        "turn.end",
+        json!({"id": "t0", "status": "done", "usage": {"input_tokens": 2400, "output_tokens": 310}}),
+    );
+    lines
+}
+
+/// A session that changed files, with what its server says of them.
+pub fn changed(world: ChangesWorld) -> (Staged, SessionKey) {
+    let call = "sub";
+    let child = ev_protocol::child_id(CHANGED_ID, call);
+    let own: &[(&str, usize, usize)] = match world {
+        ChangesWorld::Empty => &[],
+        ChangesWorld::Long => &[("crates/ev-live/src/changes.rs", 10_000, 0)],
+        _ => &[
+            ("crates/ev-live/src/changes.rs", 18, 4),
+            ("crates/ev-live/src/hub.rs", 9, 3),
+            ("crates/ev-desk/src/changes.rs", 24, 0),
+            ("crates/ev-desk/src/chrome/titlebar.rs", 6, 2),
+            ("crates/ev-desk/src/views.rs", 4, 1),
+            ("Cargo.lock", 2, 2),
+        ],
+    };
+    let docs: &[(&str, usize, usize)] = &[
+        ("docs/ev-view/panels.md", 7, 3),
+        ("docs/ev-desk/parity-panels.md", 10, 10),
+    ];
+    let with_child = matches!(
+        world,
+        ChangesWorld::Normal | ChangesWorld::Loading | ChangesWorld::Refused
+    );
+    let title = "Show what the session changed";
+    let mut journals = HashMap::new();
+    journals.insert(
+        CHANGED_ID.to_owned(),
+        lines_to_events(changed_lines(
+            CHANGED_ID,
+            title,
+            own,
+            with_child.then_some(call),
+        )),
+    );
+    let child_lines = changed_lines(&child, "Write the docs", docs, None);
+    journals.insert(child.clone(), lines_to_events(child_lines));
+    let net = |edits: &[(&str, usize, usize)]| -> Vec<ev_live::FileChange> {
+        edits
+            .iter()
+            .enumerate()
+            .map(|(n, (path, added, removed))| {
+                let path = format!("/work/ev/{path}");
+                ev_live::FileChange {
+                    net: Some(diff_of(&path, *added, *removed, n + 2)),
+                    path,
+                    edits: 1,
+                    added: *added as u64,
+                    removed: *removed as u64,
+                    ..ev_live::FileChange::default()
+                }
+            })
+            .collect()
+    };
+    let changes = match world {
+        ChangesWorld::Loading => Changed::Held,
+        ChangesWorld::Refused => {
+            Changed::Refused("the server could not read the session's journal")
+        }
+        _ => Changed::Files(HashMap::from([
+            (CHANGED_ID.to_owned(), net(own)),
+            (child, net(docs)),
+        ])),
+    };
+    let (mut staged, key) = single(
+        (CHANGED_ID.to_owned(), Vec::new()),
+        title,
+        SessionStatus::Idle,
+    );
+    staged.journals = journals;
+    staged.changes = changes;
+    (staged, key)
 }

@@ -118,6 +118,13 @@ impl Source for Listed {
         self.fixture.save_file(session, file)
     }
 
+    fn changes(
+        &self,
+        session: SessionKey,
+    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_live::FileChange>, ev_live::RequestError>> {
+        self.fixture.changes(session)
+    }
+
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,

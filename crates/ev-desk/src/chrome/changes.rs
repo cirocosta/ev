@@ -11,6 +11,8 @@
 //! the pick, Enter switches Net and Steps, Esc goes back to the list from
 //! a narrow diff, else to the conversation.
 
+use std::sync::Arc;
+
 use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_live::RowId;
@@ -240,7 +242,7 @@ fn diff_column(
                 })
                 .align(Align::Start, Align::Center);
             ui.spacer(Sizing::GROW, Sizing::Fixed(space::S8));
-            let back = view.back_label().to_owned();
+            let back = view.back_label();
             ui.container(Id::new("changes-back"), &row, |ui| {
                 if button(
                     ui,
@@ -263,27 +265,17 @@ fn diff_column(
             .padding(edge)
             .gap(space::S8)
             .align(Align::Start, Align::Center);
-        ui.container(Id::new("changes-head"), &head, |ui| {
-            let path = Style::row()
-                .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("changes-path"), &path, |ui| {
-                let dir = file.short()[..file.short().len() - file.name().len()].to_owned();
-                if !dir.is_empty() {
-                    ui.label_truncating(
-                        Id::new("dir"),
-                        &dir,
-                        &style(Type::UI, role::TEXT_3, styles),
-                        Truncate::Middle,
-                    );
-                }
-                ui.label(
-                    Id::new("name"),
-                    file.name(),
-                    &style(Type::UI, role::TEXT, styles),
-                    false,
-                );
-            });
+        // a narrow pane puts the controls on a row of their own, the first
+        // one's words on the text edge
+        let controls = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .padding(Edges {
+                left: DIFF_EDGE - space::S12,
+                ..edge
+            })
+            .gap(space::S8)
+            .align(Align::Start, Align::Center);
+        let mut buttons = |ui: &mut Ui, view: &mut ChangesView| {
             segments(ui, styles, view);
             if button(
                 ui,
@@ -303,8 +295,40 @@ fn diff_column(
             ) {
                 out.edit = edit_target(view);
             }
+        };
+        ui.container(Id::new("changes-head"), &head, |ui| {
+            let path = Style::row()
+                .size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("changes-path"), &path, |ui| {
+                let dir = &file.short()[..file.short().len() - file.name().len()];
+                if !dir.is_empty() {
+                    ui.label_truncating(
+                        Id::new("dir"),
+                        dir,
+                        &style(Type::UI, role::TEXT_3, styles),
+                        Truncate::Middle,
+                    );
+                }
+                ui.label_truncating(
+                    Id::new("name"),
+                    file.name(),
+                    &style(Type::UI, role::TEXT, styles),
+                    Truncate::End,
+                );
+            });
+            if !narrow {
+                buttons(ui, view);
+            }
         });
-        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S16));
+        if narrow {
+            ui.spacer(Sizing::GROW, Sizing::Fixed(space::S4));
+            ui.container(Id::new("changes-controls"), &controls, |ui| {
+                buttons(ui, view);
+            });
+        }
+        ui.spacer(Sizing::GROW, Sizing::Fixed(space::S8));
+        // the diff's first row has 8 above it: 16 from the header in all
         status(ui, styles, marks, view);
         take_keys(ui, "changes-diff", grab && narrow, view, narrow, out);
         let response = view.diff.view.declare(ui);
@@ -380,35 +404,37 @@ fn status(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Change
         .padding(Edges {
             left: DIFF_EDGE,
             right: DIFF_EDGE,
-            top: 0.0,
-            bottom: space::S16,
+            top: space::S8,
+            bottom: space::S8,
         })
         .gap(space::S8)
         .align(Align::Start, Align::Start);
     let quiet = style(Type::UI, role::TEXT_3, styles);
-    let failed = match view.mode {
+    // shared or static words: a steady frame makes no text
+    let failed: Option<Arc<str>> = match view.mode {
         Mode::Net => match &view.net {
-            Fetch::Failed(_, why) => Some(format!("No net diff: {why}")),
+            Fetch::Failed(_, why) => Some(Arc::clone(why)),
             _ => None,
         },
         Mode::Steps => match &view.steps {
-            Fetch::Failed(_, why) => Some(format!("The steps could not be read: {why}")),
+            Fetch::Failed(_, why) => Some(Arc::clone(why)),
             _ => None,
         },
     };
-    let note: Option<String> = match view.mode {
+    let note: Option<Words> = match view.mode {
         Mode::Net => match (&view.net, view.net.shown()) {
-            (Fetch::Asking(_, None), _) => Some("Asking the server".to_owned()),
-            (_, Some(net)) if !net.listed => Some("The server does not list this file".to_owned()),
-            (_, Some(net)) if !net.has_net && !net.note.is_empty() => Some(net.note.to_string()),
-            (_, Some(net)) if net.rows.is_empty() && net.note.is_empty() => {
-                Some("No net change".to_owned())
+            (Fetch::Asking(_, None), _) => Some(Words::Static("Asking the server")),
+            (_, Some(net)) if !net.listed => {
+                Some(Words::Static("The server does not list this file"))
             }
-            (_, Some(net)) if !net.note.is_empty() => Some(net.note.to_string()),
+            (_, Some(net)) if net.rows.is_empty() && net.note.is_empty() => {
+                Some(Words::Static("No net change"))
+            }
+            (_, Some(net)) if !net.note.is_empty() => Some(Words::Shared(Arc::clone(&net.note))),
             _ => None,
         },
         Mode::Steps => match &view.steps {
-            Fetch::Asking(_, None) => Some("Reading the steps".to_owned()),
+            Fetch::Asking(_, None) => Some(Words::Static("Reading the steps")),
             _ => None,
         },
     };
@@ -417,7 +443,7 @@ fn status(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Change
     }
     ui.container(Id::new("changes-status"), &line, |ui| {
         if let Some(note) = &note {
-            ui.label(Id::new("note"), note, &quiet, true);
+            ui.label(Id::new("note"), note.text(), &quiet, true);
         }
         if let Some(why) = &failed {
             ui.label(
@@ -438,6 +464,21 @@ fn status(ui: &mut Ui, styles: &Styles, marks: &mut Vec<Mark>, view: &mut Change
             }
         }
     });
+}
+
+/// Words the pane says: fixed, or shared with an answer.
+enum Words {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+
+impl Words {
+    fn text(&self) -> &str {
+        match self {
+            Words::Static(text) => text,
+            Words::Shared(text) => text,
+        }
+    }
 }
 
 /// Where "Show in transcript" goes: the call of the file's latest edit in

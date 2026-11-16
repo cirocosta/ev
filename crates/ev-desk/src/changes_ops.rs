@@ -164,6 +164,65 @@ impl Desk {
         self.open_changes_view();
     }
 
+    /// Poses the Changes view for a screenshot.
+    pub fn pose_changes(&mut self, pose: crate::auto::ChangesPose) {
+        use crate::auto::ChangesPose;
+        self.open_changes_view();
+        let Some(view) = self.shown_changes_mut() else {
+            return;
+        };
+        match pose {
+            ChangesPose::Steps => view.mode = crate::changes::Mode::Steps,
+            ChangesPose::NarrowDiff => view.detail = true,
+            ChangesPose::Last => view.pick_last = true,
+            ChangesPose::Net | ChangesPose::List | ChangesPose::Loading => {}
+        }
+        self.again = true;
+    }
+
+    /// Whether the Changes view on screen shows what `pose` asks for, with
+    /// its rows prepared: a screenshot waits for it.
+    pub fn changes_posed(&mut self, pose: crate::auto::ChangesPose) -> bool {
+        use crate::auto::ChangesPose;
+        use crate::changes::{Fetch, Mode};
+        let Some(view) = self.shown_changes_mut() else {
+            return false;
+        };
+        // a narrow diff shows in the list's place: the list is not laid out
+        let drawn = (view.detail
+            || view
+                .list
+                .layout()
+                .is_some_and(|l| !l.needs_frame && l.placeholders == 0))
+            && view
+                .diff
+                .view
+                .layout()
+                .is_none_or(|l| !l.needs_frame && l.placeholders == 0);
+        let snap = view.snapshot();
+        if !snap.ready {
+            return false;
+        }
+        if snap.files.is_empty() {
+            return true;
+        }
+        if pose == ChangesPose::List {
+            return drawn;
+        }
+        if pose == ChangesPose::Last && view.pick_last {
+            return false;
+        }
+        let answered = match view.mode {
+            Mode::Net => match &view.net {
+                Fetch::Ready(..) | Fetch::Failed(..) => pose != ChangesPose::Loading,
+                Fetch::Asking(..) => pose == ChangesPose::Loading,
+                Fetch::None => false,
+            },
+            Mode::Steps => matches!(view.steps, Fetch::Ready(..) | Fetch::Failed(..)),
+        };
+        answered && drawn
+    }
+
     /// The Changes view on screen, for a test or a pose to change.
     pub fn shown_changes_mut(&mut self) -> Option<&mut ChangesView> {
         let serial = self.views.shown?;

@@ -298,8 +298,8 @@ pub enum Fetch<T> {
     Asking(Ticket, Option<Arc<T>>),
     /// The answer.
     Ready(Ticket, Arc<T>),
-    /// Why there is none.
-    Failed(Ticket, String),
+    /// Why there is none, as the pane says it.
+    Failed(Ticket, Arc<str>),
 }
 
 impl<T> Fetch<T> {
@@ -460,6 +460,7 @@ impl DiffPane {
 }
 
 /// One open Changes view.
+#[allow(clippy::struct_excessive_bools)] // independent switches of the view
 pub struct ChangesView {
     /// The session whose changes it shows.
     pub session: SessionKey,
@@ -486,9 +487,11 @@ pub struct ChangesView {
     counts: (String, String),
     counted: Option<(u64, u64)>,
     /// What "‹ N files" says, made again when the count changes.
-    back: (usize, String),
+    back: (usize, Arc<str>),
     /// The keyboard goes to the view at its next frame.
     pub(crate) grab: bool,
+    /// The last file is picked when the list arrives (a pose).
+    pub(crate) pick_last: bool,
 }
 
 impl ChangesView {
@@ -534,8 +537,9 @@ impl ChangesView {
             steps: Fetch::None,
             counts: (String::new(), String::new()),
             counted: None,
-            back: (usize::MAX, String::new()),
+            back: (usize::MAX, Arc::from("")),
             grab: true,
+            pick_last: false,
         }
     }
 
@@ -567,6 +571,39 @@ impl ChangesView {
             .as_ref()
             .and(self.shown_path.as_ref())
             .map(ToString::to_string)
+    }
+
+    /// Whether the list's rows in view are prepared.
+    pub fn list_drawn(&self) -> bool {
+        self.list
+            .layout()
+            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+
+    /// Whether the diff's rows in view are prepared.
+    pub fn diff_drawn(&self) -> bool {
+        self.diff
+            .view
+            .layout()
+            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+
+    /// Whether the diff pane holds no row.
+    pub fn diff_is_empty(&self) -> bool {
+        self.diff.is_empty()
+    }
+
+    /// Opens the preview of the diff shown ("Show N more lines"), for a
+    /// test or a pose.
+    pub fn open_preview(&mut self) {
+        if !self.diff.is_empty() {
+            self.diff.toggle(0);
+        }
+    }
+
+    /// Scrolls the diff by `dy` points, for a test or a perf case.
+    pub fn scroll_diff(&mut self, dy: f32) {
+        self.diff.view.surface_mut().scroll_by(dy);
     }
 
     /// The list shown.
@@ -617,10 +654,24 @@ impl ChangesView {
             None => None,
         }
         .or_else(|| (!self.snap.files.is_empty()).then_some(0));
-        if self.cursor.is_none() {
+        // a list with no file has no diff to show; one still on its way
+        // keeps what was asked for it
+        if self.cursor.is_none() && self.snap.ready {
             self.detail = false;
         }
         self.remember_pick();
+        // a pose's pick: the last file a subagent changed, once it is listed
+        let last = self
+            .snap
+            .files
+            .iter()
+            .rposition(|f| author(&self.snap, f).is_some());
+        if self.pick_last
+            && let Some(last) = last
+        {
+            self.pick_last = false;
+            self.pick(last, cx);
+        }
         cx.request_frame();
     }
 
@@ -762,7 +813,7 @@ impl ChangesView {
         }
         self.net = match answer.file {
             Ok(file) => Fetch::Ready(ticket, file),
-            Err(error) => Fetch::Failed(ticket, error.to_string()),
+            Err(error) => Fetch::Failed(ticket, format!("No net diff: {error}").into()),
         };
         if self.mode == Mode::Net {
             self.show_rows(cx);
@@ -783,7 +834,10 @@ impl ChangesView {
         }
         self.steps = match answer.file {
             Ok(file) => Fetch::Ready(ticket, file),
-            Err(error) => Fetch::Failed(ticket, error.to_string()),
+            Err(error) => Fetch::Failed(
+                ticket,
+                format!("The steps could not be read: {error}").into(),
+            ),
         };
         if self.mode == Mode::Steps {
             self.show_rows(cx);
@@ -817,14 +871,12 @@ impl ChangesView {
     }
 
     /// What the narrow view's back row says: "‹ N files".
-    pub fn back_label(&mut self) -> &str {
+    pub fn back_label(&mut self) -> Arc<str> {
         let n = self.snap.files.len();
         if self.back.0 != n {
-            self.back = (
-                n,
-                format!("\u{2039} {n} file{}", if n == 1 { "" } else { "s" }),
-            );
+            let s = if n == 1 { "" } else { "s" };
+            self.back = (n, format!("\u{2039} {n} file{s}").into());
         }
-        &self.back.1
+        Arc::clone(&self.back.1)
     }
 }

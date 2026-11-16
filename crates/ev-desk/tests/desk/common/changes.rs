@@ -119,3 +119,29 @@ pub fn journal(title: &str, edits: &[(&str, u64)]) -> String {
     );
     lines.join("\n")
 }
+
+/// A net change of `path` that adds `lines` lines of code: a long diff.
+pub fn long_net(path: &str, lines: usize) -> FileChange {
+    let added: Vec<String> = (0..lines)
+        .map(|n| format!("+    let value_{n} = compute({n}, &table); // line {n}"))
+        .collect();
+    FileChange {
+        path: path.into(),
+        edits: 1,
+        added: lines as u64,
+        removed: 0,
+        net: Some(ev_protocol::DiffFacts {
+            path: path.into(),
+            hunks: vec![ev_protocol::Hunk {
+                old_start: 0,
+                old_lines: 0,
+                new_start: 1,
+                new_lines: lines as u64,
+                section: String::new(),
+                lines: added,
+            }],
+            more: 0,
+        }),
+        ..FileChange::default()
+    }
+}

@@ -171,6 +171,48 @@ fn a_scroll_frame_allocates_nothing() {
     );
 }
 
+/// A scroll frame in a long diff of the Changes view allocates nothing:
+/// the feed's surface and painter under the list.
+#[test]
+fn a_scroll_frame_in_a_long_diff_allocates_nothing() {
+    let mut rig = changes_open(10_000, true);
+    let window = rig.window;
+    let scroll = |rig: &mut Rig, dy: f32| {
+        rig.desk()
+            .shown_changes_mut()
+            .expect("changes")
+            .scroll_diff(dy);
+    };
+    // walk the path once, so that what is measured is prepared
+    for _ in 0..300 {
+        scroll(&mut rig, 40.0);
+        rig.nudge();
+    }
+    for _ in 0..300 {
+        scroll(&mut rig, -40.0);
+        rig.nudge();
+    }
+    let mut worst = 0;
+    let mut total = 0;
+    for n in 0..100 {
+        scroll(&mut rig, 40.0);
+        rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
+        let allocs = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "frame {n} was not drawn: nothing was measured");
+        worst = worst.max(allocs);
+        total += allocs;
+    }
+    assert_eq!(
+        worst,
+        0,
+        "a scroll frame of the diff allocated ({total} in all), first at:\n{}",
+        where_it_was()
+    );
+}
+
 // ---- the states of the window, one frame each, unchanged ----
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -723,6 +765,35 @@ fn settings_providers_with_a_key() -> Rig {
 
 /// The Archives page over the records of a world of 600 sessions (about
 /// one in thirty is archived), one of them selected.
+/// The Changes view with the list beside a net diff, wide (no sidebar),
+/// the list's keyboard on the first file; `lines` lines in the diff, of
+/// which the first is open when `open` (a long diff shows a preview).
+fn changes_open(lines: usize, open: bool) -> Rig {
+    let journal = common::changes::journal("Tidy", &[("src/a.rs", 3), ("README.md", 2)]);
+    let (rig, bus) = Rig::with_bus_at(&journal, NOW_MS);
+    let mut rig = warmed(rig);
+    rig.desk().run(ev_desk::keys::Action::ToggleSidebar);
+    rig.desk().show_changes();
+    rig.settle("the server is asked", |_| !bus.changes_calls().is_empty());
+    bus.answer_changes(
+        0,
+        Ok(vec![common::changes::long_net("/w/README.md", lines)]),
+    );
+    rig.settle("the diff shows", |desk| {
+        desk.views()
+            .shown_changes()
+            .is_some_and(|v| !v.diff_rows().is_empty())
+    });
+    if open {
+        rig.desk()
+            .shown_changes_mut()
+            .expect("changes")
+            .open_preview();
+    }
+    rig.pump();
+    rig
+}
+
 fn archives_page() -> Rig {
     let params = ev_live::Params {
         sessions: 600,
@@ -789,6 +860,7 @@ states! {
     the_settings_defaults_tab_allocates_nothing => settings("Defaults");
     the_settings_providers_tab_with_a_typed_key_allocates_nothing => settings_providers_with_a_key();
     the_archives_page_allocates_nothing => archives_page();
+    an_idle_changes_tab_with_a_diff_allocates_nothing => changes_open(3, false);
 }
 
 /// What taking in the progress of an upload costs the UI thread. A mail

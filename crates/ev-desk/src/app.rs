@@ -882,6 +882,16 @@ impl Desk {
             "restart is for the showcase, which keeps no records"
         );
         self.views.detach_terms();
+        // a Changes view watches through the hub that goes: it goes too
+        let changes: Vec<u64> = self
+            .views
+            .iter()
+            .filter(|v| matches!(v.body, crate::views::Body::Changes(_)))
+            .map(|v| v.serial)
+            .collect();
+        for serial in changes {
+            self.views.remove(serial);
+        }
         self.wiring = Wiring::new(source, self.cx.waker.clone(), self.config.clone());
         if let Some(terminals) = &self.terminal_source {
             self.wiring.hub().set_terminal_source(Arc::clone(terminals));
