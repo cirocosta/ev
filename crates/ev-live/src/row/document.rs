@@ -232,6 +232,9 @@ struct Build {
     lines: Vec<u32>,
     /// How often each content hash was seen, so equal blocks differ.
     seen: FxHashMap<u64, u32>,
+    /// The fingerprint of each table, by the address of the shape its
+    /// rows share (the last row has a copy of its own).
+    tables: FxHashMap<usize, u64>,
 }
 
 impl Build {
@@ -258,6 +261,19 @@ impl Build {
 
     fn row(&mut self, block: TextBlock, line: u32) {
         let mut h = FxHasher::default();
+        let table = match &block.kind {
+            BlockKind::TableRow { aligns, shape, .. } => {
+                let at = Arc::as_ptr(shape) as usize;
+                Some(
+                    *self
+                        .tables
+                        .entry(at)
+                        .or_insert_with(|| table_print(aligns, shape)),
+                )
+            }
+            _ => None,
+        };
+        table.hash(&mut h);
         block_key(&block, &mut h);
         let id = self.id(h.finish());
         let index = self.rows.len() as u32;
@@ -287,8 +303,48 @@ impl Build {
     }
 }
 
+/// What every row of a table paints from besides its own cells: the
+/// alignments and the columns the painter lays out from the whole table
+/// (their widths and numeric flags, the widest and candidate cells, the
+/// header cells). Changing `:---` to `---:` or widening a cell far from a
+/// row changes how that row paints, so its id must change with it.
+fn table_print(aligns: &[super::model::Align], shape: &super::model::TableShape) -> u64 {
+    let mut h = FxHasher::default();
+    let candidate = |c: &super::model::Candidate, h: &mut FxHasher| {
+        c.text.hash(h);
+        for span in c.spans.iter() {
+            (span.range.start, span.range.end, span.style.0).hash(h);
+        }
+    };
+    for align in aligns {
+        (*align as u8).hash(&mut h);
+    }
+    shape.columns.len().hash(&mut h);
+    for column in &shape.columns {
+        (
+            column.align as u8,
+            column.numeric,
+            column.width,
+            column.chars,
+        )
+            .hash(&mut h);
+    }
+    shape.widest.hash(&mut h);
+    for head in &shape.heads {
+        candidate(head, &mut h);
+    }
+    for column in &shape.candidates {
+        column.len().hash(&mut h);
+        for c in column.iter() {
+            candidate(c, &mut h);
+        }
+    }
+    h.finish()
+}
+
 /// What makes a block what it is, for its id: its kind, its place in a
-/// list or quote, and its text.
+/// list or quote, and its text. A table row adds its table's print (see
+/// `table_print`).
 fn block_key(block: &TextBlock, h: &mut FxHasher) {
     match &block.kind {
         BlockKind::Paragraph => 1u8.hash(h),
@@ -300,8 +356,14 @@ fn block_key(block: &TextBlock, h: &mut FxHasher) {
             level,
         } => (4u8, *ordered, *task, *level).hash(h),
         BlockKind::Quote { level } => (5u8, *level).hash(h),
-        BlockKind::TableRow { header, cells, .. } => {
-            (6u8, *header).hash(h);
+        BlockKind::TableRow {
+            header,
+            cells,
+            shape,
+            ..
+        } => {
+            // the last row draws no rule under it and carries the count
+            (6u8, *header, shape.last, shape.last.then_some(shape.rows)).hash(h);
             for cell in cells.iter() {
                 (cell.start, cell.end).hash(h);
             }
@@ -555,6 +617,37 @@ mod tests {
         // an insertion and a deletion at the ends
         assert_eq!(changed(&[1, 2], &[1, 2, 3]), Some((1..2, 1..3)));
         assert_eq!(changed(&[1, 2, 3], &[2, 3]), Some((0..2, 0..1)));
+    }
+
+    #[test]
+    fn flipping_a_columns_alignment_changes_every_row_of_its_table() {
+        let left = derive("| a | b |\n| :--- | --- |\n| 1 | 2 |\n| 3 | 4 |\n");
+        let right = derive("| a | b |\n| ---: | --- |\n| 1 | 2 |\n| 3 | 4 |\n");
+        assert_eq!(left.len(), 3);
+        for at in 0..3 {
+            assert_ne!(left.ids[at], right.ids[at], "row {at} paints aligned anew");
+        }
+        assert_eq!(changed(&left.ids, &right.ids), Some((0..3, 0..3)));
+    }
+
+    #[test]
+    fn widening_a_distant_cell_changes_the_rows_that_share_its_column() {
+        let rows = |last: &str| {
+            use std::fmt::Write as _;
+            let mut src = String::from("intro\n\n| name | n |\n| --- | --- |\n");
+            for n in 0..6 {
+                let _ = writeln!(src, "| row {n} | {n} |");
+            }
+            let _ = write!(src, "| {last} | 9 |\n\nafter\n");
+            derive(&src)
+        };
+        let narrow = rows("x");
+        let wide = rows("a cell much wider than every other cell of the column");
+        // the first body row is far from the edit, and its column is wider
+        assert_ne!(narrow.ids[2], wide.ids[2]);
+        // the text around the table is untouched
+        assert_eq!(narrow.ids[0], wide.ids[0]);
+        assert_eq!(narrow.ids.last(), wide.ids.last());
     }
 
     #[test]
