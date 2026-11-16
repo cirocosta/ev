@@ -49,6 +49,7 @@ mod inline_hub;
 mod latest_user;
 mod markdown;
 mod memory;
+mod memory_list;
 mod notifications;
 mod pending;
 mod pickers;

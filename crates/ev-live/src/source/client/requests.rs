@@ -597,6 +597,10 @@ pub(super) async fn memory(
 ) -> Result<MemoryAnswer, RequestError> {
     let transport = transport_of(&inner, &machine).await?;
     let refused = |error: Error| RequestError::new(&message(&error));
+    // a write's failure after the request left may hide a change that was
+    // made: the connection, a 200 whose body could not be read, a proxy's
+    // answer without a code of the server's (see `failure`)
+    let unsure = |error: Error| failure(&error, true, false);
     Ok(match request {
         MemoryRequest::Session(session) => MemoryAnswer::List(Arc::new(
             transport.session_memory(&session).await.map_err(refused)?,
@@ -605,10 +609,10 @@ pub(super) async fn memory(
             transport.memory(&level, &scope).await.map_err(refused)?,
         )),
         MemoryRequest::Add(draft) => {
-            MemoryAnswer::Fact(Arc::new(transport.add_fact(&draft).await.map_err(refused)?))
+            MemoryAnswer::Fact(Arc::new(transport.add_fact(&draft).await.map_err(unsure)?))
         }
         MemoryRequest::Change { id, change } => MemoryAnswer::Fact(Arc::new(
-            transport.change_fact(&id, &change).await.map_err(refused)?,
+            transport.change_fact(&id, &change).await.map_err(unsure)?,
         )),
         MemoryRequest::History { id, session } => MemoryAnswer::Versions(
             transport
@@ -624,7 +628,7 @@ pub(super) async fn memory(
             transport
                 .decide_proposal(&id, accept)
                 .await
-                .map_err(refused)?;
+                .map_err(unsure)?;
             MemoryAnswer::Done
         }
     })

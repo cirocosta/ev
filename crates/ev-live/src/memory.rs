@@ -1,0 +1,1158 @@
+//! A memory panel's facts: those of one scope (a session, a machine, a
+//! project) as one published snapshot, built on the runtime, and the
+//! changes a person makes to them. Ported from the old viewer's panel
+//! (`144c5067:crates/ev-view/src/memory.rs`).
+//!
+//! Contract, where each part comes from:
+//!
+//! - **The listing**: a [`MemoryListWatch`] asks the scope's server for
+//!   its facts (`GET /v1/memory/facts`, a session's with the forgotten
+//!   ones) and for the open proposals of consolidation
+//!   (`GET /v1/memory/proposals`), keeps them, and builds the rows. After
+//!   the first listing it follows the store (`/v1/memory/watch`) from the
+//!   listing's sequence number and lists again, once changes settle
+//!   ([`SETTLE`]), after each version that may change what the panel
+//!   shows and after a reconnection. A listing that fails keeps the rows
+//!   of the last one and says why.
+//! - **A session's rows** come from what the session met
+//!   ([`SessionFacts::memory`](crate::SessionFacts), handed in with
+//!   [`MemoryListWatch::set_uses`]): each fact it met, as the store keeps
+//!   it now, or as it met it with what became of it (forgotten since,
+//!   replaced by consolidation); then its own facts it did not meet.
+//! - **A change** ([`MemoryListWatch::act`]) goes to the scope's server
+//!   on the runtime. The fact the server answers is applied to the rows
+//!   and published before `done` runs, so the window that hears the
+//!   answer already has the rows that follow it; the store is listed
+//!   again after. A write whose answer was lost is "uncertain"
+//!   ([`RequestError::Uncertain`]), never a refusal, and is listed again
+//!   too.
+//!
+//! The UI reads `rows` by index and never sorts, filters or formats them:
+//! the words of each row's second line are made here.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_client::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
+use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Version};
+use rustc_hash::FxHashMap;
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::directory::SessionKey;
+use crate::request::{MemoryAnswer, MemoryEvent, MemoryRequest, RequestError};
+use crate::slot::{Slot, Wakes};
+use crate::source::Source;
+
+/// How long the panel waits after a change before it lists again, so a
+/// burst of changes costs one listing (the old panel's `SETTLE`).
+pub const SETTLE: Duration = Duration::from_millis(120);
+
+/// Whose facts a panel shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryScope {
+    /// What a session met and wrote, and its own facts.
+    Session(SessionKey),
+    /// The facts of a machine.
+    Machine(Arc<str>),
+    /// A project's facts, by its key, on the machine that keeps them.
+    Project { machine: Arc<str>, key: Arc<str> },
+}
+
+impl MemoryScope {
+    /// The machine whose store holds the facts.
+    pub fn machine(&self) -> &Arc<str> {
+        match self {
+            Self::Session(key) => &key.machine,
+            Self::Machine(machine) | Self::Project { machine, .. } => machine,
+        }
+    }
+
+    /// The level a fact added here takes.
+    pub fn level(&self) -> &'static str {
+        match self {
+            Self::Session(_) => LEVEL_SESSION,
+            Self::Machine(_) => LEVEL_MACHINE,
+            Self::Project { .. } => LEVEL_PROJECT,
+        }
+    }
+
+    /// The session of a session's panel.
+    pub fn session(&self) -> Option<&SessionKey> {
+        match self {
+            Self::Session(key) => Some(key),
+            _ => None,
+        }
+    }
+}
+
+/// What became of a fact a session met.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// The store keeps it.
+    No,
+    /// A person or the model forgot it since.
+    Forgotten,
+    /// Consolidation merged it into the fact with this id.
+    Replaced(Arc<str>),
+}
+
+/// The way back a row offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recover {
+    None,
+    /// "Restore": a fact the session met was forgotten since.
+    Restore,
+    /// "Undo": consolidation's last change of `fact` (a merge or a
+    /// rewrite), which brings back the facts it merged into it.
+    UndoMerge {
+        fact: Arc<str>,
+        merged: Arc<[String]>,
+    },
+}
+
+/// One fact as the panel shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryRow {
+    pub fact: Arc<Fact>,
+    pub gone: Gone,
+    /// The row's second line: how the session met the fact, what became
+    /// of it, who wrote it, consolidation's reason; empty for none.
+    pub note: Arc<str>,
+    pub recover: Recover,
+}
+
+/// A change consolidation suggests, as the panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The proposal's id, which a decision names.
+    pub id: Arc<str>,
+    /// `Suggested: Move to <level>` or `Suggested: Forget`.
+    pub title: Arc<str>,
+    /// The fact's text and why.
+    pub text: Arc<str>,
+    pub reason: Arc<str>,
+}
+
+/// The facts of a scope, immutable and shared.
+#[derive(Clone, Debug, Default)]
+pub struct MemorySnap {
+    /// The store has answered once: until then `rows` are only what a
+    /// session's log says.
+    pub listed: bool,
+    pub rows: Arc<[MemoryRow]>,
+    pub suggestions: Arc<[Suggestion]>,
+    /// Why the store could not be listed, with the rows of the last
+    /// listing kept.
+    pub error: Option<Arc<str>>,
+    /// The session's project, or the project of the page; empty for none.
+    pub project: Arc<str>,
+    /// The machine's name as its store says it.
+    pub machine: Arc<str>,
+    /// Counts the snapshots built.
+    pub built: u64,
+}
+
+/// A change a person makes in a panel.
+#[derive(Clone, Debug)]
+pub enum MemoryAct {
+    /// Adds a fact at the scope's level.
+    Remember { text: String },
+    /// Writes a fact's new text.
+    Edit { fact: Arc<Fact>, text: String },
+    /// Forgets a fact: the store marks it, it does not erase it.
+    Forget { fact: Arc<Fact> },
+    /// Brings back a forgotten fact: Undo of a forget, or Restore.
+    Restore { fact: Arc<Fact> },
+    /// Moves a fact to `level`; to a project, `project`.
+    Move {
+        fact: Arc<Fact>,
+        level: &'static str,
+        project: Arc<str>,
+    },
+    /// Accepts or rejects a proposal of consolidation.
+    Decide { id: Arc<str>, accept: bool },
+    /// Undoes consolidation's last change of `fact` and brings back the
+    /// facts it merged into it.
+    UndoMerge {
+        fact: Arc<str>,
+        merged: Arc<[String]>,
+    },
+}
+
+/// How a change ended: the fact as the server answered it (none for a
+/// decision), or why not.
+pub type MemoryDone = Result<Option<Arc<Fact>>, RequestError>;
+
+type Done = Box<dyn FnOnce(MemoryDone) + Send>;
+
+/// What reaches the task besides the uses.
+enum Nudge {
+    /// List again once changes settle.
+    Refresh,
+    /// A change ended: apply its fact, publish, then tell the caller.
+    Applied(MemoryDone, Done),
+}
+
+/// A memory panel's watch: see the module. Dropping it ends its task; a
+/// change already sent still ends, and its `done` still runs.
+pub struct MemoryListWatch {
+    slot: Slot<MemorySnap>,
+    scope: MemoryScope,
+    uses: watch::Sender<Arc<[MemoryUse]>>,
+    nudges: mpsc::UnboundedSender<Nudge>,
+    source: Arc<dyn Source>,
+    handle: Handle,
+    cancel: CancellationToken,
+}
+
+impl Drop for MemoryListWatch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl MemoryListWatch {
+    pub(crate) fn start(
+        source: Arc<dyn Source>,
+        tasks: &TaskTracker,
+        handle: &Handle,
+        wakes: &Wakes,
+        cancel: CancellationToken,
+        scope: MemoryScope,
+    ) -> Self {
+        let slot = Slot::new(Arc::new(MemorySnap::default()), wakes);
+        // a watch exists while its panel is on screen: its slot wakes the
+        // window from the first listing on
+        slot.watch(true);
+        let (uses, uses_rx) = watch::channel::<Arc<[MemoryUse]>>(Arc::from(Vec::new()));
+        let (nudges, inbox) = mpsc::unbounded_channel();
+        tasks.spawn_on(
+            run(
+                Arc::clone(&source),
+                scope.clone(),
+                slot.clone(),
+                uses_rx,
+                inbox,
+                cancel.clone(),
+            ),
+            handle,
+        );
+        Self {
+            slot,
+            scope,
+            uses,
+            nudges,
+            source,
+            handle: handle.clone(),
+            cancel,
+        }
+    }
+
+    /// The newest snapshot of the panel.
+    pub fn slot(&self) -> &Slot<MemorySnap> {
+        &self.slot
+    }
+
+    pub fn scope(&self) -> &MemoryScope {
+        &self.scope
+    }
+
+    /// Hands in what the session met, as its newest facts say. The same
+    /// allocation as the last one costs nothing.
+    pub fn set_uses(&self, uses: &Arc<[MemoryUse]>) {
+        self.uses.send_if_modified(|current| {
+            let changed = !Arc::ptr_eq(current, uses);
+            if changed {
+                *current = Arc::clone(uses);
+            }
+            changed
+        });
+    }
+
+    /// Lists the store again, once changes settle.
+    pub fn refresh(&self) {
+        let _ = self.nudges.send(Nudge::Refresh);
+    }
+
+    /// Sends `act` to the scope's server and calls `done` from a runtime
+    /// thread with how it ended, after the snapshot that follows it was
+    /// published. It returns at once.
+    pub fn act(&self, act: MemoryAct, done: impl FnOnce(MemoryDone) + Send + 'static) {
+        let (source, scope, nudges) = (
+            Arc::clone(&self.source),
+            self.scope.clone(),
+            self.nudges.clone(),
+        );
+        self.handle.spawn(async move {
+            let answer = perform(&*source, &scope, act).await;
+            // the task publishes the fact and calls `done`; a task that
+            // ended (the panel left) leaves `done` to this one
+            if let Err(mpsc::error::SendError(Nudge::Applied(answer, done))) =
+                nudges.send(Nudge::Applied(answer, Box::new(done)))
+            {
+                done(answer);
+            }
+        });
+    }
+}
+
+/// The session a change names: a session fact's own, or the session of
+/// the panel it was made in.
+fn session_of(scope: &MemoryScope, fact: &Fact) -> String {
+    if fact.level == LEVEL_SESSION {
+        return fact.scope.clone();
+    }
+    scope
+        .session()
+        .map(|key| key.id.to_string())
+        .unwrap_or_default()
+}
+
+async fn ask(
+    source: &dyn Source,
+    machine: &Arc<str>,
+    request: MemoryRequest,
+) -> Result<MemoryAnswer, RequestError> {
+    source.memory(Arc::clone(machine), request).await
+}
+
+async fn change(
+    source: &dyn Source,
+    machine: &Arc<str>,
+    id: &str,
+    change: FactChange,
+) -> Result<Arc<Fact>, RequestError> {
+    let request = MemoryRequest::Change {
+        id: id.to_owned(),
+        change,
+    };
+    match ask(source, machine, request).await? {
+        MemoryAnswer::Fact(fact) => Ok(fact),
+        _ => Err(RequestError::Uncertain(
+            "the store answered something else; the change may have been made".into(),
+        )),
+    }
+}
+
+/// Runs one change on the scope's server.
+async fn perform(source: &dyn Source, scope: &MemoryScope, act: MemoryAct) -> MemoryDone {
+    let machine = scope.machine();
+    let fact = |fact: Arc<Fact>| Ok(Some(fact));
+    match act {
+        MemoryAct::Remember { text } => {
+            let draft = FactDraft {
+                level: scope.level().into(),
+                scope: match scope {
+                    MemoryScope::Session(key) => key.id.to_string(),
+                    MemoryScope::Project { key, .. } => key.to_string(),
+                    MemoryScope::Machine(_) => String::new(),
+                },
+                text,
+                pinned: false,
+            };
+            match ask(source, machine, MemoryRequest::Add(draft)).await? {
+                MemoryAnswer::Fact(added) => fact(added),
+                _ => Err(RequestError::Uncertain(
+                    "the store answered something else; the fact may have been added".into(),
+                )),
+            }
+        }
+        MemoryAct::Edit { fact: f, text } => {
+            let edit = FactChange {
+                text: Some(text),
+                session: session_of(scope, &f),
+                ..FactChange::default()
+            };
+            change(source, machine, &f.id, edit).await.and_then(fact)
+        }
+        MemoryAct::Forget { fact: f } | MemoryAct::Restore { fact: f } if f.id.is_empty() => {
+            Err(RequestError::new("the fact has no id"))
+        }
+        MemoryAct::Forget { fact: f } => {
+            let forget = FactChange {
+                forgotten: Some(true),
+                session: session_of(scope, &f),
+                ..FactChange::default()
+            };
+            change(source, machine, &f.id, forget).await.and_then(fact)
+        }
+        MemoryAct::Restore { fact: f } => {
+            let restore = FactChange {
+                forgotten: Some(false),
+                session: session_of(scope, &f),
+                ..FactChange::default()
+            };
+            change(source, machine, &f.id, restore).await.and_then(fact)
+        }
+        MemoryAct::Move {
+            fact: f,
+            level,
+            project,
+        } => {
+            let mut session = session_of(scope, &f);
+            // a fact moved into a session belongs to the panel's
+            if level == LEVEL_SESSION
+                && let Some(key) = scope.session()
+            {
+                session = key.id.to_string();
+            }
+            let to = FactChange {
+                level: level.into(),
+                scope: if level == LEVEL_PROJECT {
+                    project.to_string()
+                } else {
+                    String::new()
+                },
+                session,
+                ..FactChange::default()
+            };
+            change(source, machine, &f.id, to).await.and_then(fact)
+        }
+        MemoryAct::Decide { id, accept } => {
+            let request = MemoryRequest::Decide {
+                id: id.to_string(),
+                accept,
+            };
+            ask(source, machine, request).await.map(|_| None)
+        }
+        MemoryAct::UndoMerge { fact: id, merged } => undo_merge(source, scope, &id, &merged).await,
+    }
+}
+
+/// Brings back the version of `id` before consolidation's last change,
+/// and the facts it merged into it, as the old panel's `undo_tidy`: only
+/// the routine's own change is undone, not a later one.
+async fn undo_merge(
+    source: &dyn Source,
+    scope: &MemoryScope,
+    id: &str,
+    merged: &[String],
+) -> MemoryDone {
+    let machine = scope.machine();
+    let session = scope
+        .session()
+        .map(|key| key.id.to_string())
+        .unwrap_or_default();
+    let request = MemoryRequest::History {
+        id: id.to_owned(),
+        session: session.clone(),
+    };
+    let MemoryAnswer::Versions(versions) = ask(source, machine, request).await? else {
+        return Err(RequestError::new("the store answered something else"));
+    };
+    let last = versions.last().filter(|v| !v.by.routine.is_empty());
+    let before = versions.iter().rev().nth(1).and_then(|v| v.fact.updated);
+    let (Some(_), Some(before)) = (last, before) else {
+        return Err(RequestError::new(
+            "the fact changed after consolidation; nothing was undone",
+        ));
+    };
+    let mut wrote = false;
+    for other in merged {
+        let restore = FactChange {
+            forgotten: Some(false),
+            reason: "undo a merge".into(),
+            ..FactChange::default()
+        };
+        if let Err(error) = change(source, machine, other, restore).await {
+            return Err(partly(error, wrote));
+        }
+        wrote = true;
+    }
+    let revert = FactChange {
+        revert: Some(before),
+        session,
+        ..FactChange::default()
+    };
+    match change(source, machine, id, revert).await {
+        Ok(fact) => Ok(Some(fact)),
+        Err(error) => Err(partly(error, wrote)),
+    }
+}
+
+/// A failure after part of a change was made: never a clean refusal.
+fn partly(error: RequestError, wrote: bool) -> RequestError {
+    if wrote && !error.is_uncertain() {
+        RequestError::Uncertain(
+            format!("{error}; the merged facts were brought back but the fact was not")
+                .as_str()
+                .into(),
+        )
+    } else {
+        error
+    }
+}
+
+/// The store as the last listing said.
+#[derive(Default)]
+struct Listing {
+    /// The kept facts by id; forgotten ones are left out.
+    current: FxHashMap<String, Arc<Fact>>,
+    /// Their order as listed: pinned first, then newest.
+    order: Vec<String>,
+    tidied: HashMap<String, Tidy>,
+    replaced: HashMap<String, String>,
+    project: Arc<str>,
+    machine: Arc<str>,
+}
+
+/// What the task keeps between listings.
+struct Builder {
+    scope: MemoryScope,
+    uses: Arc<[MemoryUse]>,
+    listing: Option<Listing>,
+    proposals: Vec<Proposal>,
+    error: Option<Arc<str>>,
+    built: u64,
+}
+
+impl Builder {
+    fn new(scope: MemoryScope) -> Self {
+        Self {
+            scope,
+            uses: Arc::from(Vec::new()),
+            listing: None,
+            proposals: Vec::new(),
+            error: None,
+            built: 0,
+        }
+    }
+
+    /// The session's project as the store says it; a project page knows
+    /// its own before the store says.
+    fn project(&self) -> Arc<str> {
+        match (&self.listing, &self.scope) {
+            (Some(l), _) if !l.project.is_empty() => Arc::clone(&l.project),
+            (_, MemoryScope::Project { key, .. }) => Arc::clone(key),
+            _ => Arc::from(""),
+        }
+    }
+
+    /// Takes a listing the store answered.
+    fn take(&mut self, mut list: MemoryList) {
+        let facts = std::mem::take(&mut list.facts);
+        let mut listing = Listing {
+            tidied: std::mem::take(&mut list.tidied),
+            replaced: std::mem::take(&mut list.replaced),
+            project: list.project.as_str().into(),
+            machine: list.machine.as_str().into(),
+            ..Listing::default()
+        };
+        // a session's listing holds forgotten facts, to tell what became
+        // of those it met; only kept facts show as kept
+        for fact in facts.into_iter().filter(|f| !f.forgotten) {
+            listing.order.push(fact.id.clone());
+            listing.current.insert(fact.id.clone(), Arc::new(fact));
+        }
+        self.listing = Some(listing);
+        self.error = None;
+    }
+
+    /// Whether `fact` belongs to the facts of the scope.
+    fn in_scope(&self, fact: &Fact) -> bool {
+        match &self.scope {
+            MemoryScope::Session(key) => match fact.level.as_str() {
+                LEVEL_SESSION => *fact.scope == *key.id,
+                LEVEL_PROJECT => *fact.scope == *self.project(),
+                LEVEL_MACHINE => true,
+                _ => false,
+            },
+            MemoryScope::Machine(_) => fact.level == LEVEL_MACHINE,
+            MemoryScope::Project { key, .. } => fact.level == LEVEL_PROJECT && *fact.scope == **key,
+        }
+    }
+
+    /// Applies a fact the server answered for a change: it takes its
+    /// place, or leaves when it was forgotten or moved away. A new fact
+    /// goes after the pinned ones, as the newest.
+    fn apply(&mut self, fact: &Arc<Fact>) {
+        let keep = !fact.forgotten && self.in_scope(fact);
+        let Some(listing) = self.listing.as_mut() else {
+            return;
+        };
+        let known = listing.current.contains_key(&fact.id);
+        if keep {
+            if !known {
+                let at = listing
+                    .order
+                    .iter()
+                    .position(|id| listing.current.get(id).is_none_or(|f| !f.pinned))
+                    .unwrap_or(listing.order.len());
+                listing.order.insert(at, fact.id.clone());
+            }
+            listing.current.insert(fact.id.clone(), Arc::clone(fact));
+        } else if known {
+            listing.current.remove(&fact.id);
+            listing.order.retain(|id| *id != fact.id);
+        }
+    }
+
+    fn has_fact(&self, id: &str) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|l| l.current.contains_key(id))
+    }
+
+    /// Whether a proposal is about a fact of this panel.
+    fn concerns(&self, p: &Proposal) -> bool {
+        match &self.scope {
+            MemoryScope::Session(key) => *p.session == *key.id,
+            MemoryScope::Project { key, .. } => *p.scope == **key || self.has_fact(&p.fact),
+            MemoryScope::Machine(_) => p.level == LEVEL_MACHINE || self.has_fact(&p.fact),
+        }
+    }
+
+    /// Whether a version the store wrote may change what the panel shows.
+    fn concerns_version(&self, v: &Version) -> bool {
+        self.has_fact(&v.fact.id)
+            || self.uses.iter().any(|u| u.fact.id == v.fact.id)
+            || match &self.scope {
+                MemoryScope::Project { key, .. } => *v.fact.scope == **key,
+                MemoryScope::Machine(_) => v.fact.level == LEVEL_MACHINE,
+                MemoryScope::Session(key) => {
+                    v.fact.level == LEVEL_MACHINE
+                        || *v.fact.scope == *self.project()
+                        || *v.fact.scope == *key.id
+                }
+            }
+    }
+
+    /// Whether the uses name a fact the listing lacks or knows otherwise:
+    /// the store is listed again then.
+    fn uses_stale(&self) -> bool {
+        let Some(listing) = &self.listing else {
+            return false;
+        };
+        self.uses.iter().any(|u| {
+            listing
+                .current
+                .get(&u.fact.id)
+                .is_none_or(|f| f.text != u.fact.text || f.level != u.fact.level)
+        })
+    }
+
+    fn snapshot(&mut self) -> MemorySnap {
+        self.built += 1;
+        let rows = match &self.scope {
+            MemoryScope::Session(key) => self.session_rows(&key.id),
+            _ => self.scope_rows(),
+        };
+        let suggestions = self
+            .proposals
+            .iter()
+            .filter(|p| self.concerns(p))
+            .map(|p| Suggestion {
+                id: p.id.as_str().into(),
+                title: match p.kind.as_str() {
+                    "promote" => format!("Suggested: Move to {}", p.level).into(),
+                    _ => "Suggested: Forget".into(),
+                },
+                text: p.text.as_str().into(),
+                reason: p.reason.as_str().into(),
+            })
+            .collect();
+        let (machine, project) = (
+            self.listing
+                .as_ref()
+                .map(|l| Arc::clone(&l.machine))
+                .unwrap_or_default(),
+            self.project(),
+        );
+        MemorySnap {
+            listed: self.listing.is_some(),
+            rows: rows.into(),
+            suggestions,
+            error: self.error.clone(),
+            project,
+            machine,
+            built: self.built,
+        }
+    }
+
+    /// Consolidation's reason and its way back, for a fact it changed.
+    fn tidy(&self, id: &str) -> Option<(&Tidy, Recover)> {
+        let tidy = self.listing.as_ref()?.tidied.get(id)?;
+        Some((
+            tidy,
+            Recover::UndoMerge {
+                fact: id.into(),
+                merged: tidy.merged.clone().into(),
+            },
+        ))
+    }
+
+    /// A session's rows: the facts it met, in the order it met them, each
+    /// as it is now, then its own facts that it did not meet in its log.
+    /// Facts forgotten since are marked once the store has answered.
+    fn session_rows(&self, session: &str) -> Vec<MemoryRow> {
+        let empty = FxHashMap::default();
+        let current = self.listing.as_ref().map_or(&empty, |l| &l.current);
+        let replaced = self.listing.as_ref().map(|l| &l.replaced);
+        let mut rows = Vec::with_capacity(self.uses.len());
+        let mut met = rustc_hash::FxHashSet::default();
+        for u in self.uses.iter() {
+            met.insert(u.fact.id.as_str());
+            let (fact, gone) = match (current.get(&u.fact.id), replaced) {
+                (Some(f), _) => (Arc::clone(f), Gone::No),
+                (None, Some(replaced)) => match replaced.get(&u.fact.id) {
+                    Some(into) => (
+                        Arc::new(u.fact.clone()),
+                        Gone::Replaced(into.as_str().into()),
+                    ),
+                    None => (Arc::new(u.fact.clone()), Gone::Forgotten),
+                },
+                // before the store answers, the log's version shows
+                (None, None) if u.fact.forgotten => (Arc::new(u.fact.clone()), Gone::Forgotten),
+                (None, None) => (Arc::new(u.fact.clone()), Gone::No),
+            };
+            let action = u.written.map(|_| u.action.as_str());
+            let link = match action {
+                Some("update") => Some("Updated in this session"),
+                Some("forget") => Some("Forgotten in this session"),
+                Some(_) => Some("Added in this session"),
+                None => u.recalled.map(|_| "Recalled in this session"),
+            };
+            let state = match &gone {
+                Gone::No => None,
+                Gone::Replaced(_) => Some("Replaced by consolidation"),
+                // the link already says it when the session forgot it
+                Gone::Forgotten if action == Some("forget") => None,
+                Gone::Forgotten => Some("Forgotten since"),
+            };
+            let mut recover = match &gone {
+                Gone::Replaced(into) => self
+                    .tidy(into)
+                    .map_or(Recover::None, |(_, recover)| recover),
+                Gone::Forgotten if self.listing.is_some() => Recover::Restore,
+                _ => Recover::None,
+            };
+            let mut words: Vec<&str> = link.into_iter().chain(state).collect();
+            let reason;
+            if gone == Gone::No
+                && let Some((tidy, undo)) = self.tidy(&fact.id)
+            {
+                reason = format!("Tidied: {}", tidy.reason);
+                words.push(&reason);
+                recover = undo;
+            }
+            rows.push(MemoryRow {
+                note: words.join(" \u{b7} ").into(),
+                fact,
+                gone,
+                recover,
+            });
+        }
+        if let Some(listing) = &self.listing {
+            for id in &listing.order {
+                let Some(f) = listing.current.get(id) else {
+                    continue;
+                };
+                if f.level == LEVEL_SESSION && f.scope == session && !met.contains(id.as_str()) {
+                    rows.push(self.kept_row(f, Some(session)));
+                }
+            }
+        }
+        rows
+    }
+
+    /// The rows of a machine or a project: every kept fact, in order.
+    fn scope_rows(&self) -> Vec<MemoryRow> {
+        let Some(listing) = &self.listing else {
+            return Vec::new();
+        };
+        listing
+            .order
+            .iter()
+            .filter_map(|id| listing.current.get(id))
+            .map(|f| self.kept_row(f, None))
+            .collect()
+    }
+
+    /// A fact the store keeps: who wrote it, and consolidation's change.
+    fn kept_row(&self, f: &Arc<Fact>, session: Option<&str>) -> MemoryRow {
+        let s = &f.source;
+        let mut words = Vec::new();
+        if !s.session.is_empty() && session != Some(s.session.as_str()) {
+            let short: String = s.session.chars().take(8).collect();
+            words.push(format!("From session {short}"));
+        } else if !s.routine.is_empty() {
+            words.push("By consolidation".to_owned());
+        } else if !s.client.is_empty() {
+            words.push("By a person".to_owned());
+        }
+        let mut recover = Recover::None;
+        if let Some((tidy, undo)) = self.tidy(&f.id) {
+            words.push(format!("Tidied: {}", tidy.reason));
+            recover = undo;
+        }
+        MemoryRow {
+            fact: Arc::clone(f),
+            gone: Gone::No,
+            note: words.join(" \u{b7} ").into(),
+            recover,
+        }
+    }
+}
+
+/// The store's facts of the scope and the open proposals; a failure of
+/// the proposals keeps the last ones.
+type Listed = (Result<MemoryList, RequestError>, Option<Vec<Proposal>>);
+
+async fn list(source: Arc<dyn Source>, scope: MemoryScope) -> Listed {
+    let machine = Arc::clone(scope.machine());
+    let request = match &scope {
+        MemoryScope::Session(key) => MemoryRequest::Session(key.id.to_string()),
+        MemoryScope::Machine(_) => MemoryRequest::Scope {
+            level: LEVEL_MACHINE.into(),
+            scope: String::new(),
+        },
+        MemoryScope::Project { key, .. } => MemoryRequest::Scope {
+            level: LEVEL_PROJECT.into(),
+            scope: key.to_string(),
+        },
+    };
+    let facts = match source.memory(Arc::clone(&machine), request).await {
+        Ok(MemoryAnswer::List(list)) => Ok(Arc::unwrap_or_clone(list)),
+        Ok(_) => Err(RequestError::new("the store answered something else")),
+        Err(error) => Err(error),
+    };
+    if facts.is_err() {
+        return (facts, None);
+    }
+    let proposals = match source.memory(machine, MemoryRequest::Proposals).await {
+        Ok(MemoryAnswer::Proposals(list)) => Some(list.to_vec()),
+        _ => None,
+    };
+    (facts, proposals)
+}
+
+type Pending = Pin<Box<dyn Future<Output = Listed> + Send>>;
+
+/// What the task holds between its wakes.
+struct Task {
+    source: Arc<dyn Source>,
+    scope: MemoryScope,
+    slot: Slot<MemorySnap>,
+    builder: Builder,
+    cancel: CancellationToken,
+    /// The follow of the store, from the first listing on.
+    follow: Option<CancellationToken>,
+    events: mpsc::UnboundedSender<MemoryEvent>,
+    /// When the next listing is to be asked.
+    due: Option<tokio::time::Instant>,
+    /// The follow lost its connection: what changed meanwhile is listed
+    /// once it is ready again.
+    reconnecting: bool,
+}
+
+impl Task {
+    fn publish(&mut self) {
+        self.slot.publish(Arc::new(self.builder.snapshot()));
+    }
+
+    /// Lists again once changes settle; a listing already due stays due.
+    fn settle(&mut self) {
+        if self.due.is_none() {
+            self.due = Some(tokio::time::Instant::now() + SETTLE);
+        }
+    }
+
+    fn uses(&mut self, uses: Arc<[MemoryUse]>) {
+        self.builder.uses = uses;
+        if self.builder.uses_stale() {
+            self.settle();
+        }
+        self.publish();
+    }
+
+    fn nudged(&mut self, nudge: Nudge) {
+        match nudge {
+            Nudge::Refresh => self.settle(),
+            Nudge::Applied(answer, done) => {
+                match &answer {
+                    Ok(fact) => {
+                        if let Some(fact) = fact {
+                            self.builder.apply(fact);
+                            self.publish();
+                        }
+                        self.settle();
+                    }
+                    Err(error) if error.is_uncertain() => self.settle(),
+                    Err(_) => {}
+                }
+                done(answer);
+            }
+        }
+    }
+
+    fn event(&mut self, event: MemoryEvent) {
+        match event {
+            MemoryEvent::Version(version) => {
+                if self.builder.concerns_version(&version) {
+                    self.settle();
+                }
+            }
+            MemoryEvent::Ready => {
+                if std::mem::take(&mut self.reconnecting) {
+                    self.settle();
+                }
+            }
+            MemoryEvent::Lost(_) => self.reconnecting = true,
+        }
+    }
+
+    fn listed(&mut self, (facts, proposals): Listed) {
+        match facts {
+            Ok(answer) => {
+                let seq = answer.seq;
+                self.builder.take(answer);
+                if self.follow.is_none() {
+                    let token = self.cancel.child_token();
+                    let events = self.events.clone();
+                    tokio::spawn(crate::hub::follow_memory(
+                        Arc::clone(&self.source),
+                        Arc::clone(self.scope.machine()),
+                        seq,
+                        Box::new(move |event| {
+                            let _ = events.send(event);
+                        }),
+                        token.clone(),
+                    ));
+                    self.follow = Some(token);
+                }
+            }
+            Err(error) => {
+                self.builder.error = Some(format!("Could not load memory: {error}").into());
+            }
+        }
+        if let Some(proposals) = proposals {
+            self.builder.proposals = proposals;
+        }
+        self.publish();
+    }
+}
+
+/// The task: lists, follows the store, builds and publishes.
+async fn run(
+    source: Arc<dyn Source>,
+    scope: MemoryScope,
+    slot: Slot<MemorySnap>,
+    mut uses: watch::Receiver<Arc<[MemoryUse]>>,
+    mut nudges: mpsc::UnboundedReceiver<Nudge>,
+    cancel: CancellationToken,
+) {
+    let (events, mut followed) = mpsc::unbounded_channel::<MemoryEvent>();
+    let mut task = Task {
+        source,
+        builder: Builder::new(scope.clone()),
+        scope,
+        slot,
+        cancel,
+        follow: None,
+        events,
+        // the first listing is asked at once; later ones once changes
+        // settle
+        due: Some(tokio::time::Instant::now()),
+        reconnecting: false,
+    };
+    let mut pending: Option<Pending> = None;
+    loop {
+        if pending.is_none()
+            && let Some(at) = task.due
+            && at <= tokio::time::Instant::now()
+        {
+            task.due = None;
+            pending = Some(Box::pin(list(Arc::clone(&task.source), task.scope.clone())));
+        }
+        // a listing that is out is waited for before the next is due
+        let wake_at = task.due.filter(|_| pending.is_none());
+        tokio::select! {
+            () = task.cancel.cancelled() => break,
+            changed = uses.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let next = Arc::clone(&uses.borrow_and_update());
+                task.uses(next);
+            }
+            nudge = nudges.recv() => match nudge {
+                Some(nudge) => task.nudged(nudge),
+                None => break,
+            },
+            Some(event) = followed.recv() => task.event(event),
+            listed = async {
+                match pending.as_mut() {
+                    Some(pending) => pending.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                pending = None;
+                task.listed(listed);
+            }
+            () = async {
+                match wake_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+    }
+    if let Some(follow) = task.follow {
+        follow.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(id: &str, level: &str, scope: &str, text: &str) -> Fact {
+        Fact {
+            id: id.into(),
+            level: level.into(),
+            scope: scope.into(),
+            text: text.into(),
+            ..Fact::default()
+        }
+    }
+
+    fn session() -> MemoryScope {
+        MemoryScope::Session(SessionKey::new("m", "s1"))
+    }
+
+    fn listing(facts: Vec<Fact>) -> MemoryList {
+        MemoryList {
+            facts,
+            project: "p".into(),
+            machine: "m".into(),
+            ..MemoryList::default()
+        }
+    }
+
+    #[test]
+    fn a_session_shows_what_it_met_then_its_own_facts() {
+        let mut b = Builder::new(session());
+        let met = fact("a", LEVEL_MACHINE, "", "uses go");
+        b.uses = vec![MemoryUse {
+            fact: met.clone(),
+            recalled: Some((1, 0)),
+            written: None,
+            action: String::new(),
+        }]
+        .into();
+        // before the store answers, the log's version shows, with no way
+        // back offered
+        let rows = b.snapshot().rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(&*rows[0].note, "Recalled in this session");
+        let mut forgotten = fact("x", LEVEL_SESSION, "s1", "gone");
+        forgotten.forgotten = true;
+        b.take(listing(vec![
+            fact("own", LEVEL_SESSION, "s1", "mine"),
+            fact("other", LEVEL_SESSION, "s2", "theirs"),
+            forgotten,
+        ]));
+        let rows = b.snapshot().rows;
+        let texts: Vec<_> = rows.iter().map(|r| r.fact.text.as_str()).collect();
+        assert_eq!(texts, ["uses go", "mine"]);
+        assert_eq!(rows[0].gone, Gone::Forgotten, "the store does not keep it");
+        assert_eq!(
+            &*rows[0].note,
+            "Recalled in this session \u{b7} Forgotten since"
+        );
+        assert_eq!(rows[0].recover, Recover::Restore);
+    }
+
+    #[test]
+    fn a_merged_fact_offers_undo_of_the_merge_that_replaced_it() {
+        let mut b = Builder::new(session());
+        b.uses = vec![MemoryUse {
+            fact: fact("old", LEVEL_PROJECT, "p", "old words"),
+            recalled: Some((1, 0)),
+            written: None,
+            action: String::new(),
+        }]
+        .into();
+        let mut list = listing(vec![fact("new", LEVEL_PROJECT, "p", "new words")]);
+        list.replaced.insert("old".into(), "new".into());
+        list.tidied.insert(
+            "new".into(),
+            Tidy {
+                reason: "same fact".into(),
+                merged: vec!["old".into()],
+            },
+        );
+        b.take(list);
+        let rows = b.snapshot().rows;
+        assert_eq!(rows[0].gone, Gone::Replaced("new".into()));
+        assert_eq!(
+            rows[0].recover,
+            Recover::UndoMerge {
+                fact: "new".into(),
+                merged: vec!["old".to_owned()].into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_answered_fact_takes_its_place_or_leaves() {
+        let mut b = Builder::new(MemoryScope::Machine("m".into()));
+        let mut pinned = fact("p", LEVEL_MACHINE, "", "pinned");
+        pinned.pinned = true;
+        b.take(listing(vec![pinned, fact("a", LEVEL_MACHINE, "", "a")]));
+        b.apply(&Arc::new(fact("n", LEVEL_MACHINE, "", "new")));
+        let texts = |b: &mut Builder| {
+            b.snapshot()
+                .rows
+                .iter()
+                .map(|r| r.fact.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(&mut b), ["pinned", "new", "a"], "after the pinned");
+        let mut gone = fact("a", LEVEL_MACHINE, "", "a");
+        gone.forgotten = true;
+        b.apply(&Arc::new(gone));
+        b.apply(&Arc::new(fact("n", LEVEL_PROJECT, "p", "new")));
+        assert_eq!(texts(&mut b), ["pinned"], "forgotten, and moved away");
+    }
+
+    #[test]
+    fn a_suggestion_says_what_it_would_do() {
+        let mut b = Builder::new(session());
+        b.take(listing(Vec::new()));
+        b.proposals = vec![
+            Proposal {
+                id: "p1".into(),
+                kind: "promote".into(),
+                session: "s1".into(),
+                level: "project".into(),
+                ..Proposal::default()
+            },
+            Proposal {
+                id: "p2".into(),
+                kind: "forget".into(),
+                session: "s1".into(),
+                ..Proposal::default()
+            },
+            Proposal {
+                id: "p3".into(),
+                kind: "forget".into(),
+                session: "s9".into(),
+                ..Proposal::default()
+            },
+        ];
+        let titles: Vec<_> = b
+            .snapshot()
+            .suggestions
+            .iter()
+            .map(|s| s.title.to_string())
+            .collect();
+        assert_eq!(titles, ["Suggested: Move to project", "Suggested: Forget"]);
+    }
+}

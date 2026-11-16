@@ -11,6 +11,7 @@ mod facts;
 pub mod file;
 pub mod firehose;
 pub mod hub;
+pub mod memory;
 pub mod notifications;
 mod pace;
 #[cfg(feature = "perf")]
@@ -51,6 +52,10 @@ pub use firehose::{Firehose, Params};
 pub use hub::{
     Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub, MemoryWatch,
     NotificationsWatch, Retired, UPLOADS,
+};
+pub use memory::{
+    Gone, MemoryAct, MemoryDone, MemoryListWatch, MemoryRow, MemoryScope, MemorySnap, Recover,
+    Suggestion,
 };
 pub use notifications::{Entry as NotificationEntry, Notifications};
 pub use plan::{PlanDraft, PlanState};

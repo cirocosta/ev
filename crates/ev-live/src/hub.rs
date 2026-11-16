@@ -1184,8 +1184,8 @@ impl Hub {
         on_event: impl FnMut(MemoryEvent) + Send + 'static,
     ) -> MemoryWatch {
         let cancel = self.inner.cancel.child_token();
-        let task = memory_watch(
-            Arc::clone(&self.inner),
+        let task = follow_memory(
+            Arc::clone(&self.inner.source),
             machine.into(),
             after,
             Box::new(on_event),
@@ -1193,6 +1193,26 @@ impl Hub {
         );
         self.inner.tasks.spawn_on(task, &self.inner.handle);
         MemoryWatch { cancel }
+    }
+
+    /// Watches the facts of a memory panel's `scope`: they are listed,
+    /// built into rows on the runtime and published in the watch's slot,
+    /// which wakes the window, and listed again when the store changes.
+    /// Changes go through [`MemoryListWatch::act`](
+    /// crate::memory::MemoryListWatch::act). It returns at once; dropping
+    /// the watch ends it.
+    pub fn watch_memory_list(
+        &self,
+        scope: crate::memory::MemoryScope,
+    ) -> crate::memory::MemoryListWatch {
+        crate::memory::MemoryListWatch::start(
+            Arc::clone(&self.inner.source),
+            &self.inner.tasks,
+            &self.inner.handle,
+            &self.inner.wakes,
+            self.inner.cancel.child_token(),
+            scope,
+        )
     }
 
     /// The unread notifications of the machines [`Hub::watch_notifications`]
@@ -2295,8 +2315,11 @@ async fn upload_in(
 }
 
 /// The task of a memory watch: connect, deliver, connect again.
-async fn memory_watch(
-    inner: Arc<Inner>,
+/// The loop of [`Hub::watch_memory`]: it streams the versions of
+/// `machine`'s store and connects again after a delay, from the last
+/// sequence it delivered. A memory panel's watch runs it too.
+pub(crate) async fn follow_memory(
+    source: Arc<dyn Source>,
     machine: Arc<str>,
     mut after: u64,
     mut on_event: Box<dyn FnMut(MemoryEvent) + Send>,
@@ -2305,7 +2328,7 @@ async fn memory_watch(
     let mut delay = WATCH_BACKOFF.0;
     loop {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let stream = inner.source.watch_memory(Arc::clone(&machine), after, tx);
+        let stream = source.watch_memory(Arc::clone(&machine), after, tx);
         tokio::pin!(stream);
         let (mut ready, mut delivered) = (false, false);
         let mut deliver = |version: Version, after: &mut u64| {
