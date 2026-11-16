@@ -385,13 +385,14 @@ impl File {
 /// A row of the file list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListRow {
-    Group(u32),
+    /// The header of a directory: the file at this index is its first.
+    Dir(u32),
     File(u32),
 }
 
 /// The changeset of a session and its direct subagents, as the Changes
-/// view lists it: groups in the order of their sources, files by path in
-/// each.
+/// view lists it: groups in the order of their sources, then a header
+/// for each directory and its files by name.
 #[derive(Clone, Debug, Default)]
 pub struct ChangesSnap {
     /// The session's edits are known: an empty list then means no files
@@ -405,6 +406,9 @@ pub struct ChangesSnap {
     pub rows: Arc<[ListRow]>,
     pub added: u64,
     pub removed: u64,
+    /// The machines whose files changed: a header names the machine only
+    /// when there is more than one.
+    pub machines: u32,
 }
 
 impl ChangesSnap {
@@ -503,13 +507,25 @@ pub fn build(sources: Vec<SourceEdits<'_>>, ready: bool) -> ChangesSnap {
             }
         }
     }
-    // the list reads by group, then by the path it shows
+    // the list reads by group, then by directory, then by name, so a
+    // directory's files are together under its header
     let short_at = |f: &Acc| relative_at(&f.path, &groups[f.group as usize].dir);
+    let cuts: Vec<(usize, usize)> = files
+        .iter()
+        .map(|f| {
+            let short = short_at(f);
+            (
+                short,
+                f.path[short..].rfind('/').map_or(short, |i| short + i + 1),
+            )
+        })
+        .collect();
+    let key = |at: u32| {
+        let (f, (short, name)) = (&files[at as usize], cuts[at as usize]);
+        (f.group, &f.path[short..name], &f.path[name..])
+    };
     let mut order: Vec<u32> = (0..u32::try_from(files.len()).unwrap_or(u32::MAX)).collect();
-    order.sort_by(|&a, &b| {
-        let (a, b) = (&files[a as usize], &files[b as usize]);
-        (a.group, &a.path[short_at(a)..]).cmp(&(b.group, &b.path[short_at(b)..]))
-    });
+    order.sort_by(|&a, &b| key(a).cmp(&key(b)));
     // where each file's steps and sources start, in list order
     let mut step_at = vec![0u32; files.len()];
     let mut source_at = vec![0u32; files.len()];
@@ -563,14 +579,19 @@ pub fn build(sources: Vec<SourceEdits<'_>>, ready: bool) -> ChangesSnap {
         }
     }
     let mut rows = Vec::with_capacity(out_files.len() + groups.len());
-    let mut group = None;
+    let mut dir: Option<(u32, &str)> = None;
     for (at, file) in out_files.iter().enumerate() {
-        if group != Some(file.group) {
-            group = Some(file.group);
-            rows.push(ListRow::Group(file.group));
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        if dir != Some((file.group, file.dir())) {
+            dir = Some((file.group, file.dir()));
+            rows.push(ListRow::Dir(at));
         }
-        rows.push(ListRow::File(u32::try_from(at).unwrap_or(u32::MAX)));
+        rows.push(ListRow::File(at));
     }
+    let mut machines: Vec<&str> = groups.iter().map(|g| &*g.machine).collect();
+    machines.sort_unstable();
+    machines.dedup();
+    let machines = u32::try_from(machines.len()).unwrap_or(u32::MAX);
     let (added, removed) = out_files
         .iter()
         .fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
@@ -584,6 +605,7 @@ pub fn build(sources: Vec<SourceEdits<'_>>, ready: bool) -> ChangesSnap {
         rows: rows.into(),
         added,
         removed,
+        machines,
     }
 }
 

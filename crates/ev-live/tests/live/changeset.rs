@@ -260,24 +260,29 @@ fn the_list_groups_by_machine_and_directory_and_reads_by_path() {
         .rows
         .iter()
         .map(|row| match *row {
-            ListRow::Group(g) => format!("# {}", snap.groups[g as usize].dir),
-            ListRow::File(f) => snap.files[f as usize].short().to_owned(),
+            ListRow::Dir(f) => format!("# {}", snap.files[f as usize].dir()),
+            ListRow::File(f) => snap.files[f as usize].name().to_owned(),
         })
         .collect();
     assert_eq!(
         shown,
         [
-            "# /w",
-            "/tmp/report.md",
+            "# ",
             "README.md",
-            "docs/z.md",
-            "src/a.rs",
-            "src/late.rs",
-            "# /srv",
+            "# /tmp/",
+            "report.md",
+            "# docs/",
+            "z.md",
+            "# src/",
+            "a.rs",
+            "late.rs",
+            "# ",
             "a.rs"
         ],
-        "by group, then by the path shown; a file outside reads whole"
+        "by group, then a header per directory and its files by name; a \
+         file outside its session's directory has its whole directory"
     );
+    assert_eq!(snap.machines, 2);
     let a = &snap.files[snap.find(0, "/w/src/a.rs").expect("a.rs")];
     assert_eq!((a.added, a.removed), (15, 3), "every step adds up");
     assert_eq!((a.dir(), a.name()), ("src/", "a.rs"));
