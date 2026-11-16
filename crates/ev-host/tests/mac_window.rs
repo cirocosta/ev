@@ -14,6 +14,8 @@
 //! order and kinds; an idle period must deliver none. The rates, the
 //! lead to the refresh target and the wake latency are measured by
 //! `examples/host_demo.rs`.
+//! The missing-clock coalescing check bounds callbacks from below by their
+//! requested delay; machine load can increase that gap without failing it.
 
 #[cfg(target_os = "macos")]
 #[path = "mac_window/probes.rs"]
@@ -611,23 +613,47 @@ mod window_test {
                     // timer must interrupt before all these requests drain.
                     self.animate = 10_000;
                     self.request(host);
-                    self.wait(host);
+                    Self::probe(host, probes::no_clock_resize_burst);
                 }
                 33 => {
-                    if frames_since(self.log_mark).len() < 2 && self.poll(host) {
+                    self.wait(host);
+                }
+                34 => {
+                    let events = since(self.log_mark);
+                    let from = events
+                        .iter()
+                        .rposition(|e| matches!(e, Event::Frame(f) if f.kind == FrameKind::Resize))
+                        .map_or(0, |at| at + 1);
+                    let frames: Vec<_> = events[from..]
+                        .iter()
+                        .filter_map(|e| match e {
+                            Event::Frame(f) if f.kind == FrameKind::Immediate => Some(*f),
+                            _ => None,
+                        })
+                        .collect();
+                    if frames.len() < 2 && self.poll(host) {
                         return;
                     }
                     check(self.animate > 0, || {
                         "no-clock animation drained before its stop timer".into()
                     });
                     self.animate = 0;
-                    check(frames_since(self.log_mark).len() >= 2, || {
+                    check(frames.len() >= 2, || {
                         "no-clock animation did not progress".into()
                     });
+                    for pair in frames.windows(2) {
+                        let gap = pair[1].now.since(pair[0].now);
+                        let interval = Duration::from_nanos(pair[0].interval);
+                        check(gap + Duration::from_millis(1) >= interval, || {
+                            format!(
+                                "parallel no-clock callbacks: gap {gap:?}, interval {interval:?}"
+                            )
+                        });
+                    }
                     self.log_mark = log_len();
                     self.wait(host);
                 }
-                34 => {
+                35 => {
                     // the final requested frame may land after the stop.
                     let frames = frames_since(self.log_mark);
                     if frames.is_empty() && self.poll(host) {
@@ -639,7 +665,7 @@ mod window_test {
                     self.log_mark = log_len();
                     self.wait(host);
                 }
-                35 => {
+                36 => {
                     check(frames_since(self.log_mark).is_empty(), || {
                         "no-clock animation kept drawing after its stop".into()
                     });

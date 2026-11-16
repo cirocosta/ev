@@ -298,13 +298,11 @@ Its scripted host also runs on Linux with a virtual clock. The native clock is
 a `CADisplayLink` attached to the view (macOS 14+); drawables are acquired just
 before encoding. An idle clock draws the first request immediately. Live edge
 drags use resize transactions. Other external resizes wait for the clock,
-coalescing bursts so the window manager does not block on the layer's two
-drawables. Hidden or off-display views and absent clocks use transactional
-fallback, including pending resizes. Without a clock, ordinary requests made
-inside a frame continue through immediate frames delayed by the estimated
-refresh interval. This fallback yields to input and timers and allocates one
-main-queue closure per follow-up; the normal link path reuses its timer.
-A program's own `set_size` gets ordinary frames.
+coalescing bursts to avoid blocking the window manager on its two drawables.
+Hidden or off-display views and absent clocks use transactional resize
+fallback, including pending resizes. Without a clock, ordinary follow-ups share
+one main-queue callback delayed by the refresh estimate, yielding to input and
+timers. It allocates a closure. A program's own `set_size` gets ordinary frames.
 
 `gallery --latency --lead-ms=N --drawables=N` measures input to screen
 with wheel events, 120 a second (one at a random point of each 8.3 ms

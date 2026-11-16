@@ -38,6 +38,7 @@ use crate::{Command, Event, Handler, WindowId};
 pub(super) enum Queued {
     Start,
     Event(WindowId, Event),
+    FallbackFrame(WindowId, crate::FrameTime),
     Command(Command),
     /// A timer fired; stale if the token moved since `generation`.
     Timer {
@@ -119,6 +120,15 @@ impl Core {
                     Queued::Start => handler.start(host),
                     Queued::Event(window, Event::Frame(frame)) => {
                         Self::run_frame(&mut **handler, host, window, frame);
+                    }
+                    Queued::FallbackFrame(window, frame) => {
+                        if host
+                            .windows
+                            .get(&window)
+                            .is_some_and(|w| w.shared().begin_fallback())
+                        {
+                            Self::run_frame(&mut **handler, host, window, frame);
+                        }
                     }
                     Queued::Event(window, event) => {
                         // a frame or resize can arrive after the window closed.

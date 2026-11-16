@@ -465,6 +465,14 @@ pub fn no_clock_resize(env: &Env) {
     );
 }
 
+/// several resize frames must share one pending no-clock follow-up.
+pub fn no_clock_resize_burst(env: &Env) {
+    for width in [520.0, 530.0, 540.0] {
+        env.window
+            .setContentSize(objc2_foundation::NSSize::new(width, 355.0));
+    }
+}
+
 fn commits_of(events: &[Event]) -> Vec<String> {
     events
         .iter()

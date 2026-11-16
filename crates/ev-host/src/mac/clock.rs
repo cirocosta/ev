@@ -71,6 +71,8 @@ pub(super) struct Clock {
     /// immediate frame is already queued.
     deferred_resize: Cell<bool>,
     in_frame: Cell<bool>,
+    /// one no-clock follow-up is queued; cleared only when it is delivered.
+    fallback_pending: Cell<bool>,
     /// A request came after the last frame ended.
     fresh_request: Cell<bool>,
     /// When the last immediate frame began, until a tick has seen it.
@@ -91,6 +93,7 @@ impl Clock {
             live_resize: Cell::new(false),
             deferred_resize: Cell::new(false),
             in_frame: Cell::new(false),
+            fallback_pending: Cell::new(false),
             fresh_request: Cell::new(false),
             last_immediate: Cell::new(None),
             refresh: Cell::new((Time::default(), DEFAULT_INTERVAL)),
@@ -259,14 +262,22 @@ impl WindowShared {
 
     /// yield between no-clock frames even when a handler keeps requesting.
     fn post_fallback_frame(&self) {
+        if self.clock.fallback_pending.replace(true) {
+            return;
+        }
         let id = self.id;
         let frame = self.frame_time(FrameKind::Immediate);
         let interval = frame.interval.clamp(*PLAUSIBLE.start(), *PLAUSIBLE.end());
         let when = DispatchTime::try_from(Duration::from_nanos(interval))
             .expect("bounded fallback interval");
         DispatchQueue::main()
-            .after(when, move || post(Queued::Event(id, Event::Frame(frame))))
+            .after(when, move || post(Queued::FallbackFrame(id, frame)))
             .expect("bounded main-queue deadline");
+    }
+
+    /// release the pending callback before its handler can request another.
+    pub(super) fn begin_fallback(&self) -> bool {
+        self.clock.fallback_pending.replace(false)
     }
 
     /// Defers an external resize to the display clock unless it is a live
