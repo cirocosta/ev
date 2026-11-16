@@ -595,6 +595,9 @@ struct Look {
     note: TextStyle,
     label: TextStyle,
     danger: TextStyle,
+    /// A word that acts, in the link's ink, and under the pointer.
+    link: TextStyle,
+    link_hover: TextStyle,
 }
 
 impl Look {
@@ -609,6 +612,11 @@ impl Look {
             note: ink(&styles.label, role::TEXT_3),
             label: styles.label,
             danger: ink(&styles.label, role::DANGER),
+            link: ink(&styles.label, role::BLUE),
+            link_hover: TextStyle {
+                underline: true,
+                ..ink(&styles.label, role::BLUE)
+            },
         }
     }
 }
@@ -668,7 +676,7 @@ pub fn show(
                 panel.all = true;
             }
         }
-        forgot_line(ui, styles, &look, panel, &mut out);
+        forgot_line(ui, &look, panel, &mut out);
         if let Some(error) = &snap.error {
             padded(ui, Id::new("error"), |ui| {
                 ui.label(Id::new("t"), error, &look.label, true);
@@ -900,21 +908,20 @@ fn fact_row(
                 Recover::UndoMerge { .. } => Some("Undo"),
             };
             if !row.note.is_empty() || recover.is_some() {
+                // the way back is a word of the line, not a control: the
+                // line keeps the label role's height
                 let line = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
                     .gap(space::S8)
-                    .align(Align::Start, Align::Center);
+                    .align(Align::Start, Align::Start);
                 ui.container(Id::new("note"), &line, |ui| {
                     if !row.note.is_empty() {
                         ui.label(Id::new("t"), &row.note, &look.note, true);
                     }
-                    if let Some(label) = recover {
-                        let spec = Button::new(ButtonKind::Link, label)
-                            .flush(true)
-                            .enabled(!busy);
-                        if button(ui, styles, None, Id::new("recover"), spec) {
-                            pick = Some(Pick::Recover);
-                        }
+                    if let Some(label) = recover
+                        && link(ui, look, Id::new("recover"), label, !busy)
+                    {
+                        pick = Some(Pick::Recover);
                     }
                 });
             }
@@ -1063,8 +1070,29 @@ fn move_menu(ui: &mut Ui, styles: &Styles, panel: &mut Panel, row: &MemoryRow, o
     }
 }
 
+/// A word of a note line that acts when clicked (Restore, Undo): the
+/// label role in the link's ink, underlined under the pointer, as tall
+/// as the line. A word that cannot act now is in the faint ink. Whether
+/// it was clicked.
+fn link(ui: &mut Ui, look: &Look, id: Id, label: &str, enabled: bool) -> bool {
+    if !enabled {
+        ui.label(id, label, &look.note, false);
+        return false;
+    }
+    let style = Style::row().size(Sizing::FIT, Sizing::FIT);
+    ui.control(id, Role::Button, label, &style, |ui, response| {
+        let ink = if response.hovered {
+            &look.link_hover
+        } else {
+            &look.link
+        };
+        ui.label(Id::new("t"), label, ink, false);
+    })
+    .clicked()
+}
+
 /// The fact just forgotten, with Undo, for 10 seconds.
-fn forgot_line(ui: &mut Ui, styles: &Styles, look: &Look, panel: &Panel, out: &mut Out) {
+fn forgot_line(ui: &mut Ui, look: &Look, panel: &Panel, out: &mut Out) {
     let Some(forgot) = &panel.forgot else {
         return;
     };
@@ -1075,16 +1103,15 @@ fn forgot_line(ui: &mut Ui, styles: &Styles, look: &Look, panel: &Panel, out: &m
         .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("forgot"), &line, |ui| {
+        // Undo follows the words; the words give way to it when the line
+        // is short of room
         let words = Style::row()
-            .size(Sizing::grow_between(0.0, f32::MAX), Sizing::FIT)
+            .size(Sizing::FIT, Sizing::FIT)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("words"), &words, |ui| {
             ui.label_truncated(Id::new("t"), &forgot.line, &look.note);
         });
-        let spec = Button::new(ButtonKind::Link, "Undo")
-            .flush(true)
-            .enabled(!busy);
-        if button(ui, styles, None, Id::new("undo"), spec) {
+        if link(ui, look, Id::new("undo"), "Undo", !busy) {
             out.send = Some(Send {
                 kind: Kind::Undo,
                 act: MemoryAct::Restore {
