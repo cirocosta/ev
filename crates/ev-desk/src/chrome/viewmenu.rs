@@ -2,10 +2,10 @@
 //! open (Files, Details, Terminal), each with its key. A row is a 28-point
 //! control inside a floating surface of the `FLOAT` radius.
 
-use ev_draw::color::Paint;
-use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Id, Role, Side, Sizing, Style, Ui};
 
-use crate::theme::{Styles, height, radius, role, space};
+use super::popup::{self, Popup};
+use crate::theme::{Styles, space};
 
 /// The menu's width.
 const WIDTH: f32 = 220.0;
@@ -47,15 +47,7 @@ pub fn menu(
         out.dismissed = true;
         return out;
     }
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let panel = Style::column()
-        .size(Sizing::Fixed(WIDTH), Sizing::FIT)
-        .fill(raised)
-        .border(1.0, border)
-        .radius(radius::FLOAT)
-        // optical: 6 inside a 12 surface keeps the rows' corners concentric
-        .padding(Edges::all(6.0));
+    let panel = Popup::MENU.panel().size(Sizing::Fixed(WIDTH), Sizing::FIT);
     let at = Anchor::Node {
         id: trigger,
         side: Side::Below,
@@ -119,37 +111,11 @@ pub fn menu(
 }
 
 fn row(ui: &mut Ui, styles: &Styles, at: u64, item: &Item, on: bool) -> bool {
-    let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-        .padding(Edges::xy(space::S8, 0.0))
-        .gap(space::S8)
-        .radius(radius::CONTROL)
-        .align(Align::Start, Align::Center);
-    if on {
-        // the keyboard's row: the fill the other menus show it with
-        style = style.fill(ui.theme().row_focus);
-    }
-    let text = if item.enabled {
-        styles.control
-    } else {
-        ev_draw::text::TextStyle {
-            paint: Paint::indexed(role::TEXT_3),
-            ..styles.control
-        }
+    let line = popup::Item {
+        aside: &item.key,
+        enabled: item.enabled,
+        cursor: on,
+        ..popup::Item::new(item.label)
     };
-    let draw = |ui: &mut Ui| {
-        ui.label(Id::new("l"), item.label, &text, false);
-        ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-        if !item.key.is_empty() {
-            ui.label(Id::new("k"), &item.key, &styles.faint, false);
-        }
-    };
-    let id = Id::new("item").with(at);
-    if item.enabled {
-        ui.clickable(id, Role::MenuItem, item.label, &style, |ui, _| draw(ui))
-            .clicked()
-    } else {
-        ui.group(id, Role::MenuItem, item.label, &style, draw);
-        false
-    }
+    popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), line)
 }

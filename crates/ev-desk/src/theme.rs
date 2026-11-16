@@ -87,6 +87,9 @@ pub mod slots {
     pub const ACCENT_HOVER: u8 = 45;
     /// The amber button's fill while it is down.
     pub const ACCENT_PRESSED: u8 = 46;
+    /// A floating surface's shadow: black at a low alpha, stronger in
+    /// dark, where a lighter surface alone barely lifts.
+    pub const SHADOW: u8 = 47;
     /// The placeholder paint of a surface.
     pub const PLACEHOLDER: u8 = 255;
 }
@@ -134,6 +137,8 @@ pub mod role {
     pub const ACCENT_HOVER: u8 = slots::ACCENT_HOVER;
     /// The amber button's fill while it is down.
     pub const ACCENT_PRESSED: u8 = slots::ACCENT_PRESSED;
+    /// A floating surface's shadow.
+    pub const SHADOW: u8 = slots::SHADOW;
     /// Keyboard focus, links, and a modified file.
     pub const BLUE: u8 = slots::LINK;
     /// Done, added, connected, verified.
@@ -243,12 +248,20 @@ fn more(dark: bool) -> [(u8, u32); 13] {
     }
 }
 
-/// The slots of the modes: planning and goal.
-fn modes(dark: bool) -> [(u8, u32); 2] {
+/// The slots of the modes (planning and goal) and the shadow.
+fn modes(dark: bool) -> [(u8, u32); 3] {
     if dark {
-        [(slots::PLANNING, 0xb39d_dbff), (slots::GOAL, 0x5ed6_c0ff)]
+        [
+            (slots::PLANNING, 0xb39d_dbff),
+            (slots::GOAL, 0x5ed6_c0ff),
+            (slots::SHADOW, 0x0000_0073),
+        ]
     } else {
-        [(slots::PLANNING, 0x7050_a0ff), (slots::GOAL, 0x0f76_6eff)]
+        [
+            (slots::PLANNING, 0x7050_a0ff),
+            (slots::GOAL, 0x0f76_6eff),
+            (slots::SHADOW, 0x0000_0024),
+        ]
     }
 }
 
@@ -454,6 +467,17 @@ pub mod radius {
     /// Menus, popovers, the palette, the inbox, the composer's field.
     pub const FLOAT: f32 = 12.0;
 }
+
+/// The one shadow of a floating surface (menus, popovers, the palette,
+/// the inbox, the find bar): the shadow role, 4 down, fading over 16.
+pub const FLOAT_SHADOW: ev_ui::Shadow = ev_ui::Shadow {
+    paint: Paint::Indexed {
+        index: ev_draw::color::PaletteIndex(role::SHADOW),
+        alpha: 255,
+    },
+    blur: space::S16,
+    y: space::S4,
+};
 
 /// Icon sides, in points.
 pub mod icon {

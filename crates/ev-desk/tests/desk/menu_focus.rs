@@ -67,11 +67,11 @@ fn tab_to_a_menu_item_fills_it_and_draws_no_ring() {
     rig.click_label("More");
     rig.nudge();
     assert_eq!(
-        rows(&rig, role::FILL_2, 27.0).len(),
+        rows(&rig, role::FILL_2, 32.0).len(),
         0,
         "no item has it yet"
     );
-    let reached = tab_until(&mut rig, 12, |rig| rows(rig, role::FILL_2, 27.0).len() == 1);
+    let reached = tab_until(&mut rig, 12, |rig| rows(rig, role::FILL_2, 32.0).len() == 1);
     assert!(reached, "Tab reached an item of the menu");
     assert_eq!(rings(&rig), 0, "and no ring");
 }

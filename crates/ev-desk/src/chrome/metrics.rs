@@ -11,8 +11,6 @@ pub const PICKER_GAP: f32 = space::S12;
 pub const MENU_MIN: f32 = 180.0;
 /// The tallest a picker's list gets before it scrolls.
 pub const MENU_MAX: f32 = 360.0;
-/// A row of a picker's menu.
-pub const MENU_ROW: f32 = 28.0;
 /// Above the box: the gap to the feed.
 pub const TOP: f32 = space::S12;
 /// Below the controls.

@@ -194,10 +194,10 @@ fn the_search_field_and_the_machine_menu_filter_the_list() {
     let trigger = node(&rig, "All machines").expect("the trigger");
     assert!(near(trigger.h, 28.0), "{trigger:?}");
     rig.click(trigger.x + 10.0, trigger.y + 10.0);
-    // the menu lists "All machines" and each machine, 27 points tall
+    // the menu lists "All machines" and each machine, a popup's row tall
     let beta = node(&rig, "beta").expect("the menu lists the machines");
     assert!(
-        near(beta.h, 27.0) && beta.y > trigger.y + trigger.h,
+        near(beta.h, 32.0) && beta.y > trigger.y + trigger.h,
         "{beta:?}"
     );
     rig.click(beta.x + 10.0, beta.y + beta.h / 2.0);

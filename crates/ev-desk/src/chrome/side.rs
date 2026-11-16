@@ -20,13 +20,17 @@
 
 use ev_draw::color::Paint;
 use ev_draw::text::TextStyle;
-use ev_ui::{
-    Align, Anchor, Edges, Id, Role, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui,
-};
+use ev_ui::{Align, Anchor, Edges, Id, Side, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
 
 use super::controls::{Button, IconButton, Kind, button, icon_button};
+use super::popup::{self, Item, Popup};
+
+/// The widest a filter's menu gets.
+const MENU_WIDTH: f32 = 232.0;
+/// The tallest a filter's menu gets.
+const MENU_HEIGHT: f32 = 288.0;
 use crate::icons::{Icon, Mark};
-use crate::theme::{Styles, bleed, height, icon, radius, role, side, slots, space};
+use crate::theme::{Styles, bleed, height, icon, radius, role, side, space};
 use ev_draw::text::{ShapeCache, Shaper};
 
 /// The menus the header opens.
@@ -409,21 +413,17 @@ fn menu(
         filters.menu = None;
         return;
     }
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let width = (window.0 - 16.0).clamp(1.0, 232.0);
-    let height = (window.1 - 16.0).clamp(1.0, 288.0);
-    let panel = Style::column()
-        .size(Sizing::Fixed(width), Sizing::fit(0.0, height))
-        .fill(raised)
-        .border(1.0, border)
-        .radius(7.0)
-        .padding(Edges::xy(0.0, 4.0));
+    // within the window, a side's inset from its edges
+    let width = (window.0 - 2.0 * side::TEXT).clamp(1.0, MENU_WIDTH);
+    let height = (window.1 - 2.0 * side::TEXT).clamp(1.0, MENU_HEIGHT);
+    let panel = Popup::MENU
+        .panel()
+        .size(Sizing::Fixed(width), Sizing::fit(0.0, height));
     let at = Anchor::Node {
         id: trigger,
         side: Side::Below,
         align: Align::Start,
-        offset: ev_draw::geom::Point::new(0.0, 4.0),
+        offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
     let mut chosen: Option<Pick> = None;
     ui.floating(
@@ -485,49 +485,11 @@ enum Pick {
     More(More),
 }
 
-/// One item of a menu: 27 points tall, 4 in from the panel's edges, the
-/// chosen one filled and checked.
+/// One item of a menu: the popup's row, a check on the chosen one.
 fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, chosen: bool) -> bool {
-    let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(27.0))
-        .padding(Edges::xy(8.0, 0.0))
-        .gap(8.0)
-        .radius(5.0)
-        .align(Align::Start, Align::Center);
-    if chosen {
-        style = style.fill(Paint::indexed(slots::SELECTED));
-    }
-    // 4 points of margin each side, as the old items have
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(27.0))
-        .padding(Edges::xy(4.0, 0.0));
-    let mut clicked = false;
-    ui.container(Id::new("item-box").with(at), &outer, |ui| {
-        clicked = ui
-            .clickable(
-                Id::new("item").with(at),
-                Role::MenuItem,
-                label,
-                &style,
-                |ui, _| {
-                    let text = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("text"), &text, |ui| {
-                        ui.label_truncated(Id::new("l"), label, &styles.control);
-                    });
-                    if chosen {
-                        // a floating layer paints above the icons, so the
-                        // check is a glyph of the font
-                        let accent = ev_draw::text::TextStyle {
-                            paint: Paint::indexed(ev_ui::slot::ACCENT),
-                            ..styles.control
-                        };
-                        ui.label(Id::new("check"), "\u{2713}", &accent, false);
-                    }
-                },
-            )
-            .clicked();
-    });
-    clicked
+    let row = Item {
+        checked: chosen,
+        ..Item::new(label)
+    };
+    popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), row)
 }

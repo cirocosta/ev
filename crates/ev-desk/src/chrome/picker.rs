@@ -18,16 +18,15 @@
 //! row (which sits near the top of the page), and triggers that are
 //! disabled while the page waits for the server.
 
-use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState};
 use ev_live::{Command, Models};
-use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
+use ev_ui::{Align, Anchor, Id, Side, Sizing, Style, Ui};
 
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::metrics;
+use crate::chrome::popup::{self, Item, Popup};
 use crate::icons::Mark;
-use crate::theme::{Styles, role};
+use crate::theme::{Styles, space};
 
 /// Which picker is open.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -313,18 +312,13 @@ fn menu(
         // answer): the menu opens when it arrives
         (None, _) => return,
     };
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let panel = Style::column()
-        .size(Sizing::fit(metrics::MENU_MIN, f32::INFINITY), Sizing::FIT)
-        .fill(raised)
-        .border(1.0, border)
-        .radius(8.0)
-        .padding(Edges::xy(0.0, 4.0));
+    let panel = Popup::MENU
+        .panel()
+        .size(Sizing::fit(metrics::MENU_MIN, f32::INFINITY), Sizing::FIT);
     let (side, dy) = if facts.below {
-        (Side::Below, 4.0)
+        (Side::Below, space::S4)
     } else {
-        (Side::Above, -4.0)
+        (Side::Above, -space::S4)
     };
     let at = Anchor::Node {
         id: trigger,
@@ -360,10 +354,6 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
     } else {
         &facts.staged.model
     };
-    let header = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..styles.control
-    };
     let mut row = 0u64;
     let mut chosen = false;
     if models.providers.is_empty() {
@@ -378,15 +368,8 @@ fn model_rows(ui: &mut Ui, styles: &Styles, models: &Models, facts: &Facts, out:
         return chosen;
     }
     for provider in models.providers.iter().filter(|p| !p.models.is_empty()) {
-        let head = Style::row().size(Sizing::GROW, Sizing::FIT).padding(Edges {
-            left: 12.0,
-            top: 8.0,
-            right: 12.0,
-            bottom: 4.0,
-        });
-        ui.container(Id::new("head").with(row), &head, |ui| {
-            ui.label(Id::new("l"), provider_label(&provider.name), &header, false);
-        });
+        let head = Id::new("head").with(row);
+        Popup::MENU.section(ui, styles, head, provider_label(&provider.name));
         let blocked = facts
             .blocked
             .iter()
@@ -438,131 +421,46 @@ fn effort_rows(
 
 fn permission_rows(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) -> bool {
     let current = facts.permission.map_or("", Permission::current);
-    let says = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..styles.control
-    };
     let mut chosen = false;
     for (at, (mode, what)) in PERMISSIONS.iter().enumerate() {
-        let outer = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-            .padding(Edges::xy(4.0, 0.0));
-        let style = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-            .padding(Edges::xy(12.0, 0.0))
-            .gap(8.0)
-            .radius(6.0)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("mode-box").with(at as u64), &outer, |ui| {
-            let r = ui.clickable(
-                Id::new("mode").with(at as u64),
-                Role::MenuItem,
-                mode,
-                &style,
-                |ui, _| {
-                    ui.label(Id::new("l"), mode, &styles.body, false);
-                    let text = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("says"), &text, |ui| {
-                        ui.label_truncated(Id::new("d"), what, &says);
-                    });
-                    if *mode == current {
-                        let accent = TextStyle {
-                            paint: Paint::indexed(ev_ui::slot::ACCENT),
-                            ..styles.control
-                        };
-                        ui.label(Id::new("check"), "\u{2713}", &accent, false);
-                    }
-                },
-            );
-            if r.clicked() {
-                out.permission = Some((*mode).to_owned());
-                chosen = true;
-            }
-        });
+        // the mode, what it allows at the right, a check on the current one
+        let row = Item {
+            aside: what,
+            checked: *mode == current,
+            ..Item::new(mode)
+        };
+        if popup::item(
+            ui,
+            styles,
+            &Popup::MENU,
+            Id::new("mode").with(at as u64),
+            row,
+        ) {
+            out.permission = Some((*mode).to_owned());
+            chosen = true;
+        }
     }
     chosen
 }
 
 /// A row of a menu that cannot be picked: the model and why, on one row,
-/// in the faintest text tone.
+/// both in the faint ink.
 fn refused(ui: &mut Ui, styles: &Styles, at: u64, label: &str, why: &str) {
-    let faint = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.body
+    let row = Item {
+        aside: why,
+        enabled: false,
+        ..Item::new(label)
     };
-    let reason = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..styles.control
-    };
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-        .padding(Edges::xy(4.0, 0.0));
-    let style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-        .padding(Edges::xy(12.0, 0.0))
-        .gap(8.0)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("item-box").with(at), &outer, |ui| {
-        ui.group(
-            Id::new("item").with(at),
-            Role::MenuItem,
-            label,
-            &style,
-            |ui| {
-                ui.label(Id::new("l"), label, &faint, false);
-                let text = Style::row()
-                    .size(Sizing::GROW, Sizing::FIT)
-                    .align(Align::End, Align::Center);
-                ui.container(Id::new("why"), &text, |ui| {
-                    ui.label_truncated(Id::new("d"), why, &reason);
-                });
-            },
-        );
-    });
+    popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), row);
 }
 
-/// A row of a menu: 28 points tall, 4 in from the edges, a check on the
-/// current one. A floating layer paints above the icons, so the check is
-/// a glyph of the font.
+/// A row of a menu: the popup's row, a check on the current one.
 fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, current: bool) -> bool {
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-        .padding(Edges::xy(4.0, 0.0));
-    let style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(metrics::MENU_ROW))
-        .padding(Edges::xy(12.0, 0.0))
-        .gap(8.0)
-        .radius(6.0)
-        .align(Align::Start, Align::Center);
-    let mut clicked = false;
-    ui.container(Id::new("item-box").with(at), &outer, |ui| {
-        clicked = ui
-            .clickable(
-                Id::new("item").with(at),
-                Role::MenuItem,
-                label,
-                &style,
-                |ui, _| {
-                    let text = Style::row()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("text"), &text, |ui| {
-                        ui.label_truncated(Id::new("l"), label, &styles.body);
-                    });
-                    if current {
-                        let accent = TextStyle {
-                            paint: Paint::indexed(ev_ui::slot::ACCENT),
-                            ..styles.control
-                        };
-                        ui.label(Id::new("check"), "\u{2713}", &accent, false);
-                    }
-                },
-            )
-            .clicked();
-    });
-    clicked
+    let row = Item {
+        checked: current,
+        ..Item::new(label)
+    };
+    popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), row)
 }
 
 #[cfg(test)]

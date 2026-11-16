@@ -4,10 +4,11 @@
 //! row is Close Tab.
 
 use ev_draw::geom::Point;
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Anchor, Edges, Id, Sizing, Style, Ui};
 
+use super::popup::{self, Item, Popup};
 use super::titlebar::TabAction;
-use crate::theme::{Styles, height, radius, space};
+use crate::theme::{Styles, space};
 
 /// A tab's menu, while it is open.
 pub struct TabMenu {
@@ -37,40 +38,20 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &TabMenu) -> Out {
         out.dismissed = true;
         return out;
     }
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let panel = Style::column()
-        .size(Sizing::Fixed(WIDTH), Sizing::FIT)
-        .fill(raised)
-        .border(1.0, border)
-        .radius(radius::FLOAT)
-        // optical: 6 inside a 12 surface keeps the rows' corners concentric
-        .padding(Edges::all(6.0));
+    let popup = Popup::MENU;
+    let panel = popup.panel().size(Sizing::Fixed(WIDTH), Sizing::FIT);
     ui.floating(float, Anchor::Point(state.at), &panel, |ui| {
+        // the head: the title and the place on the rows' text edge
         let head = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S8, space::S4))
+            .padding(Edges::xy(popup.inset, space::S4))
             .gap(space::S2);
         ui.container(Id::new("head"), &head, |ui| {
-            ui.label_truncated(Id::new("title"), &state.title, &styles.control);
-            ui.label_truncated(Id::new("place"), &state.place, &styles.faint);
+            ui.label_truncated(Id::new("title"), &state.title, &styles.ui);
+            ui.label_truncated(Id::new("place"), &state.place, &styles.caption);
         });
-        let row = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
-            .padding(Edges::xy(space::S8, 0.0))
-            .radius(radius::CONTROL)
-            .align(Align::Start, Align::Center);
-        out.close = ui
-            .clickable(
-                Id::new("close"),
-                Role::MenuItem,
-                "Close Tab",
-                &row,
-                |ui, _| {
-                    ui.label(Id::new("l"), "Close Tab", &styles.control, false);
-                },
-            )
-            .clicked();
+        popup.rule(ui, Id::new("rule"));
+        out.close = popup::item(ui, styles, &popup, Id::new("close"), Item::new("Close Tab"));
     });
     out
 }

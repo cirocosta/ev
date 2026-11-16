@@ -11,13 +11,16 @@
 
 use std::sync::Arc;
 
-use ev_draw::color::Paint;
 use ev_draw::geom::Point;
 use ev_live::SessionKey;
-use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, Ui};
+use ev_ui::{Anchor, Id, Sizing, Ui};
 
+use super::popup::{self, Item, Popup};
 use crate::sidebar::SidebarRow;
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, space};
+
+/// The widest the menu gets.
+const WIDTH: f32 = 232.0;
 
 /// What the read item does.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -107,50 +110,13 @@ pub struct Out {
     pub dismissed: bool,
 }
 
-/// One item, 27 points tall, 4 in from the panel's edges.
+/// One item: the popup's row, faint when it does nothing.
 fn item(ui: &mut Ui, styles: &Styles, at: u64, label: &str, enabled: bool) -> bool {
-    let mut style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(27.0))
-        .padding(Edges::xy(8.0, 0.0))
-        .radius(5.0)
-        .align(Align::Start, Align::Center);
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(27.0))
-        .padding(Edges::xy(4.0, 0.0));
-    let text = if enabled {
-        styles.control
-    } else {
-        ev_draw::text::TextStyle {
-            paint: Paint::indexed(slots::FAINT),
-            ..styles.control
-        }
+    let row = Item {
+        enabled,
+        ..Item::new(label)
     };
-    let mut clicked = false;
-    ui.container(Id::new("item-box").with(at), &outer, |ui| {
-        if enabled {
-            clicked = ui
-                .clickable(
-                    Id::new("item").with(at),
-                    Role::MenuItem,
-                    label,
-                    &style,
-                    |ui, _| ui.label_truncated(Id::new("l"), label, &text),
-                )
-                .clicked();
-        } else {
-            style = style.size(Sizing::GROW, Sizing::Fixed(27.0));
-            ui.group(
-                Id::new("item").with(at),
-                Role::MenuItem,
-                label,
-                &style,
-                |ui| {
-                    ui.label_truncated(Id::new("l"), label, &text);
-                },
-            );
-        }
-    });
-    clicked
+    popup::item(ui, styles, &Popup::MENU, Id::new("item").with(at), row)
 }
 
 /// Declares the menu, floating at the pointer.
@@ -161,15 +127,8 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
         out.dismissed = true;
         return out;
     }
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let width = (window.0 - 16.0).clamp(1.0, 232.0);
-    let panel = Style::column()
-        .size(Sizing::Fixed(width), Sizing::FIT)
-        .fill(raised)
-        .border(1.0, border)
-        .radius(7.0)
-        .padding(Edges::xy(0.0, 4.0));
+    let width = (window.0 - 2.0 * space::S16).clamp(1.0, WIDTH);
+    let panel = Popup::MENU.panel().size(Sizing::Fixed(width), Sizing::FIT);
     ui.floating(float, Anchor::Point(state.at), &panel, |ui| {
         if item(ui, styles, 0, "Open", true) {
             out.pick = Some(Pick::Open);

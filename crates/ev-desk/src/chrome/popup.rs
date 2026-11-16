@@ -1,0 +1,192 @@
+//! One look for every floating surface: the menus (the sidebar's filters
+//! and More, the pickers, the strip's view menu, the tab and row menus),
+//! the notification panel, the palette and the find bar. No popup sets
+//! its own corner, padding, row height or shadow: they come from a
+//! [`Popup`].
+//!
+//! ```text
+//!  .------------------------.   bg_raised, a 1-point `line` edge, the
+//!  | [ Row label      Cmd-K ]|  float shadow, radius 8 (12: the palette),
+//!  |   Row label        v    |  4 of padding; rows 32 tall, their text 8
+//!  |  ----------------------  |  in, a shortcut or a check right-aligned
+//!  |   SECTION               |  8 in; a rule with 4 above and below
+//!  '------------------------'
+//! ```
+//!
+//! The keyboard's row is `fill_2`, the pointer's `fill_1` (the toolkit's
+//! hover); a row's corner is the surface's less its padding.
+
+use ev_draw::color::Paint;
+use ev_draw::text::TextStyle;
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
+
+use crate::theme::{FLOAT_SHADOW, Styles, height, radius, role, space};
+
+/// The metrics of a floating surface.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Popup {
+    /// The surface's corner.
+    pub radius: f32,
+    /// Between the surface's edge and its rows.
+    pub padding: f32,
+    /// A row's height.
+    pub row: f32,
+    /// A row's text from the row's edge: the chrome bleed.
+    pub inset: f32,
+    /// Above and below a rule.
+    pub rule_gap: f32,
+    /// The lift.
+    pub shadow: ev_ui::Shadow,
+}
+
+impl Popup {
+    /// Menus, pickers, the notification panel and the find bar.
+    pub const MENU: Popup = Popup {
+        radius: radius::BLOCK,
+        padding: space::S4,
+        row: height::LIST,
+        inset: space::S8,
+        rule_gap: space::S4,
+        shadow: FLOAT_SHADOW,
+    };
+
+    /// The palette: the floating radius, otherwise a menu.
+    pub const PALETTE: Popup = Popup {
+        radius: radius::FLOAT,
+        ..Popup::MENU
+    };
+
+    /// A row's corner: the surface's less its padding, so the two run
+    /// parallel.
+    pub const fn row_radius(&self) -> f32 {
+        self.radius - self.padding
+    }
+
+    /// The surface: a column on `bg_raised` with the `line` edge, the
+    /// corner, the padding and the shadow. The caller sets its size.
+    pub fn panel(&self) -> Style {
+        Style::column()
+            .fill(Paint::indexed(role::BG_RAISED))
+            .border(1.0, Paint::indexed(role::LINE))
+            .radius(self.radius)
+            .padding(Edges::all(self.padding))
+            .shadow(self.shadow)
+    }
+
+    /// A row: as wide as the surface, `row` tall, its text `inset` in, the
+    /// keyboard's row (`cursor`) in `fill_2`.
+    pub fn row(&self, cursor: bool) -> Style {
+        let style = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(self.row))
+            .padding(Edges::xy(self.inset, 0.0))
+            .gap(space::S8)
+            .radius(self.row_radius())
+            .align(Align::Start, Align::Center);
+        if cursor {
+            style.fill(Paint::indexed(role::FILL_2))
+        } else {
+            style
+        }
+    }
+
+    /// A rule between groups of rows: 1 point of `line`, `rule_gap` above
+    /// and below.
+    pub fn rule(&self, ui: &mut Ui, id: Id) {
+        let pad = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges::xy(0.0, self.rule_gap));
+        ui.container(id, &pad, |ui| {
+            let line = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(1.0))
+                .fill(Paint::indexed(role::LINE));
+            ui.container(Id::new("line"), &line, |_| {});
+        });
+    }
+
+    /// A section's label: the caption role in the faint ink, on the rows'
+    /// text edge, a small row tall.
+    pub fn section(&self, ui: &mut Ui, styles: &Styles, id: Id, text: &str) {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+            .padding(Edges::xy(self.inset, 0.0))
+            .align(Align::Start, Align::Center);
+        ui.container(id, &row, |ui| {
+            ui.label_truncated(Id::new("l"), text, &styles.caption);
+        });
+    }
+}
+
+/// One row of a menu.
+#[derive(Copy, Clone, Debug)]
+pub struct Item<'a> {
+    /// What it says, in the `ui` role.
+    pub label: &'a str,
+    /// What it says at the right: a shortcut or a detail, in the label
+    /// role's faint ink. Empty for none.
+    pub aside: &'a str,
+    /// It is the chosen one: a check at the right.
+    pub checked: bool,
+    /// It does something now: a disabled one is in the faint ink.
+    pub enabled: bool,
+    /// The keyboard is on it.
+    pub cursor: bool,
+}
+
+impl<'a> Item<'a> {
+    /// An enabled row saying `label`.
+    pub fn new(label: &'a str) -> Self {
+        Self {
+            label,
+            aside: "",
+            checked: false,
+            enabled: true,
+            cursor: false,
+        }
+    }
+}
+
+/// The check of a chosen row: a glyph of the font, since a floating layer
+/// paints above the icons.
+const CHECK: &str = "\u{2713}";
+
+/// Declares a menu row; returns whether it was clicked.
+pub fn item(ui: &mut Ui, styles: &Styles, popup: &Popup, id: Id, item: Item<'_>) -> bool {
+    let style = popup.row(item.cursor);
+    let text = if item.enabled {
+        styles.ui
+    } else {
+        TextStyle {
+            paint: Paint::indexed(role::TEXT_3),
+            ..styles.ui
+        }
+    };
+    let aside = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.label
+    };
+    let check = TextStyle {
+        paint: Paint::indexed(role::TEXT_2),
+        ..styles.ui
+    };
+    let draw = |ui: &mut Ui| {
+        let room = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("text"), &room, |ui| {
+            ui.label_truncated(Id::new("l"), item.label, &text);
+        });
+        if !item.aside.is_empty() {
+            ui.label(Id::new("k"), item.aside, &aside, false);
+        }
+        if item.checked {
+            ui.label(Id::new("check"), CHECK, &check, false);
+        }
+    };
+    if item.enabled {
+        ui.clickable(id, Role::MenuItem, item.label, &style, |ui, _| draw(ui))
+            .clicked()
+    } else {
+        ui.group(id, Role::MenuItem, item.label, &style, draw);
+        false
+    }
+}
