@@ -214,6 +214,8 @@ pub(crate) struct Table {
     pub units: Vec<Unit>,
     pub floats: Vec<Float>,
     pub cached: Vec<CachedRec>,
+    /// Absolute namespaces declared or claimed by cached ranges this frame.
+    pub absolute_claims: Vec<Id>,
     pub spans: Vec<Span>,
     /// Layout results, indexed by node and sized by layout. Axis arrays
     /// are indexed 0 for x and 1 for y.
@@ -249,6 +251,7 @@ impl Table {
             units: Vec::new(),
             floats: Vec::new(),
             cached: Vec::new(),
+            absolute_claims: Vec::new(),
             spans: Vec::new(),
             intrinsic: Vec::new(),
             min: Vec::new(),
@@ -276,6 +279,7 @@ impl Table {
         self.units.clear();
         self.floats.clear();
         self.cached.clear();
+        self.absolute_claims.clear();
         self.spans.clear();
         self.map.clear();
     }
@@ -551,6 +555,8 @@ pub(crate) struct CachedRec {
     pub key: u64,
     pub start: u32,
     pub end: u32,
+    /// The range's claims in `Table::absolute_claims`.
+    pub claims: (u32, u32),
     /// What the range was built against: the window and the scale.
     pub window: [f32; 2],
     pub scale: f32,

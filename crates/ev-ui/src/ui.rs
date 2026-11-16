@@ -446,8 +446,10 @@ impl Ui<'_> {
             return;
         }
         let start = self.core.table.len();
+        let claims_start = self.core.table.absolute_claims.len();
+        self.core.claim_current_absolute_scope();
         children(self);
-        self.core.record_cached(full, key, start);
+        self.core.record_cached(full, key, start, claims_start);
     }
 
     /// An id namespace, for repeated groups.

@@ -265,7 +265,16 @@ impl Core {
         self.scope = id;
         self.chain_start = self.chain.len();
         self.chain.push(id);
+        self.table.absolute_claims.push(id);
         saved
+    }
+
+    pub fn claim_current_absolute_scope(&mut self) {
+        if self.chain_start > 0 {
+            self.table
+                .absolute_claims
+                .push(self.chain[self.chain_start]);
+        }
     }
 
     pub fn pop_absolute_scope(&mut self, saved: (Id, usize)) {
@@ -561,12 +570,7 @@ impl Core {
                 from..u32::try_from(self.table.flow_overlay_rects.len()).expect("overlay index");
             self.table.flow_overlays.push(copied);
         }
-        // what lives under the copied roots stays alive
-        let mut at = ps;
-        while at < pe {
-            self.states.retain(prev.decl[at].id);
-            at = prev.end(at);
-        }
+        let claims = self.retain_copied_state(rec);
         self.nodes_cached += u32::try_from(pe - ps).unwrap_or(0);
         self.table.cached.push(CachedRec {
             start: shift(rec.start),
@@ -574,13 +578,32 @@ impl Core {
             copied: true,
             from: rec.start,
             from_exact: rec.exact,
+            claims,
             ..rec
         });
     }
 
+    fn retain_copied_state(&mut self, rec: CachedRec) -> (u32, u32) {
+        let prev = &self.prev;
+        let mut at = rec.start as usize;
+        while at < rec.end as usize {
+            self.states.retain(prev.decl[at].id);
+            at = prev.end(at);
+        }
+        let start = self.table.absolute_claims.len();
+        for &scope in &prev.absolute_claims[rec.claims.0 as usize..rec.claims.1 as usize] {
+            self.states.retain(scope);
+            self.table.absolute_claims.push(scope);
+        }
+        (
+            u32::try_from(start).expect("identity claim index"),
+            u32::try_from(self.table.absolute_claims.len()).expect("identity claim index"),
+        )
+    }
+
     /// Records the range declared since `start` as the subtree of
     /// `Ui::cached` under `id`, for the next frame to copy.
-    pub fn record_cached(&mut self, id: Id, key: u64, start: usize) {
+    pub fn record_cached(&mut self, id: Id, key: u64, start: usize, claims_start: usize) {
         let Some(parent) = self.open.last().map(|o| o.index as usize) else {
             return;
         };
@@ -595,6 +618,10 @@ impl Core {
             key,
             start: s,
             end: e,
+            claims: (
+                u32::try_from(claims_start).expect("identity claim index"),
+                u32::try_from(self.table.absolute_claims.len()).expect("identity claim index"),
+            ),
             window: [self.input.size.w, self.input.size.h],
             scale: self.input.scale.0,
             in_float: self.table.has(parent, flag::IN_FLOAT),
