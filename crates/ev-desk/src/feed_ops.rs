@@ -36,6 +36,11 @@ impl Desk {
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
             return;
         };
+        if matches!(hit, Hit::Decide(_) | Hit::Composer)
+            && !tab.data.view().surface().hit_is_current(&click.hit)
+        {
+            return;
+        }
         match hit {
             Hit::Fold => {
                 self.toggle_fold(index);
@@ -96,21 +101,42 @@ impl Desk {
                 .data
                 .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
             Hit::OpenSettings => self.settings_open = true,
-            Hit::Decide(approved) => self.decide(approved),
+            Hit::Decide(approved) => {
+                if click.hit.present
+                    && tab.data.snapshot().approval_row == Some(row.id)
+                    && matches!(&*row.body, RowBody::Approval(a) if a.decision == ev_live::row::Decision::Pending)
+                {
+                    self.decide(approved);
+                }
+            }
             Hit::Prompt => {
                 if matches!(&*row.body, RowBody::Turn(_)) {
                     let key = tab.key.clone();
                     self.open_prompt(&key, id);
                 }
             }
-            Hit::Composer => {
-                tab.data.composer.form.message_mode = false;
-                tab.data.composer.form.refocus();
-                tab.data.composer.focus();
-                self.again = true;
-            }
+            Hit::Composer => self.resume_question(click, &row),
         }
         self.again = true;
+    }
+
+    fn resume_question(&mut self, click: &Click, row: &ev_live::Row) {
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        if !click.hit.present
+            || !matches!(&*row.body, RowBody::Question(q) if q.state == ev_live::row::QuestionState::Pending)
+            || !crate::chrome::composer::decision::question_current(
+                tab.data.snapshot(),
+                &tab.data.slot().load(),
+                row.id,
+            )
+        {
+            return;
+        }
+        tab.data.composer.form.message_mode = false;
+        tab.data.composer.form.refocus();
+        tab.data.composer.focus();
     }
 
     /// What a click on a link of an answer does. The server's marks say

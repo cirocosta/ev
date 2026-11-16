@@ -582,18 +582,12 @@ impl Desk {
             .set_controller(&snap.controller.client, snap.controller.ours);
         tab.data.composer.set_settings(&snap.model, &snap.effort);
         // what answering the approval on the feed's row asks of the reader
-        let mut note = String::new();
-        if let Some(client) = tab.data.composer.other_controller() {
-            note = format!("Answering takes control from {}", composer::who(client));
-        }
-        if tab.data.composer.is_deciding() {
-            if !note.is_empty() {
-                note.push('\n');
-            }
-            note.push_str("Sending");
-        }
-        tab.data
-            .set_approval_note(Some(note.as_str()).filter(|n| !n.is_empty()));
+        let note = ui.state::<composer::decision::Note>(Id::new("approval-note"));
+        let note = note.text(
+            tab.data.composer.other_controller(),
+            tab.data.composer.decision_note(),
+        );
+        tab.data.set_approval_note(note);
         let planning = snap.facts.planning.as_ref().is_some_and(|p| p.enabled);
         let stand = snap
             .facts

@@ -54,6 +54,7 @@
 //! Not built: the comment, fork and plan modes, mentions, review comments,
 //! the draft editor, and voice.
 
+pub(crate) mod decision;
 mod footer;
 
 use std::collections::HashSet;
@@ -299,10 +300,9 @@ pub struct Composer {
     discarding: HashSet<String>,
     /// The discard requests that are on their way, with their inputs.
     discards: Vec<(RequestId, String)>,
-    /// The decision of an approval that is on its way. It shows as
-    /// "Sending" on the approval's row, and is acknowledged when it
-    /// finishes.
-    deciding: Option<RequestId>,
+    /// the approval action stays busy through request acceptance until
+    /// its exact pending journal target changes or disappears.
+    deciding: Option<decision::Pending>,
     /// What the reader picked for the next message: sent with it.
     pub staged: Staged,
     /// The models and efforts the server offers; none until it answers.
@@ -970,7 +970,7 @@ impl Composer {
     /// Records the decision of an approval that was sent: the approval's
     /// row says "Sending" until it finishes.
     pub fn deciding(&mut self, id: RequestId) {
-        self.deciding = Some(id);
+        self.deciding = Some(decision::Pending::sent(id));
     }
 
     /// Whether a stop is on its way: the button reads "Stopping".
@@ -1014,23 +1014,7 @@ impl Composer {
         self.observe_discards(hub, requests, session);
         self.observe_stop(hub, requests, session);
         self.observe_slash(hub, requests, session);
-        if let Some(id) = self.deciding {
-            match requests.fate(session, id) {
-                Fate::Failed(error) => {
-                    self.error = Some(format!("Could not send the decision: {error}"));
-                    self.deciding = None;
-                    hub.acknowledge(session, id);
-                }
-                Fate::Accepted => {
-                    self.deciding = None;
-                    hub.acknowledge(session, id);
-                }
-                // dropped for the bound before it was read: whether it
-                // was accepted shows in the journal, not here
-                Fate::Unknown => self.deciding = None,
-                Fate::Waiting => {}
-            }
-        }
+        self.observe_decision(hub, requests, session, None);
         let asked = self.sent.as_ref().map(|s| (s.request, s.configuring));
         if let Some((_, true)) = asked {
             self.observe_configure(hub, requests, session);
@@ -1258,7 +1242,12 @@ impl Composer {
 
     /// Whether the hub's next word changes what this composer shows.
     pub fn awaits(&self) -> bool {
-        self.sending() || self.deciding.is_some() || self.slash_sent.is_some()
+        self.sending()
+            || self
+                .deciding
+                .as_ref()
+                .is_some_and(|d| d.request().is_some())
+            || self.slash_sent.is_some()
     }
 
     /// Sends the answer: one reply per query, the last step's. Takes

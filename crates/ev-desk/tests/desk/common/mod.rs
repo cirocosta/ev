@@ -4,6 +4,7 @@
 // each test file uses a different part of this module
 #![allow(dead_code)]
 
+pub mod approval_waits;
 pub mod barrier;
 pub mod changes;
 pub mod credentials;

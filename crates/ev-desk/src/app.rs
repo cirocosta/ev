@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use ev_draw::image::ImageStore;
 use ev_host::{Command, Event, Time};
-use ev_live::{Command as Cmd, Config, DirectorySnap, Firehose, Hub, Requests, SessionKey, Source};
+use ev_live::{Config, DirectorySnap, Firehose, Hub, Requests, SessionKey, Source};
 use ev_ui::surface::Anchor;
 use ev_ui::{App, Capture, Context, EventCx, Id, PaintCx, Theme, Ui};
 
@@ -1000,6 +1000,12 @@ impl Desk {
         let mut shown_key = None;
         let mut jump = None;
         for (at, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.data.composer.is_deciding() {
+                let slot = tab.data.slot().clone();
+                tab.data
+                    .composer
+                    .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
+            }
             if shown == Some(at) {
                 shown_key = Some(tab.key.clone());
                 tab.data.sync(hub, ui);
@@ -1092,6 +1098,12 @@ impl Desk {
         let hub = self.wiring.hub();
         for tab in self.tabs.iter_mut() {
             tab.data.composer.observe(hub, &self.requests, &tab.key);
+            if tab.data.composer.is_deciding() {
+                let slot = tab.data.slot().clone();
+                tab.data
+                    .composer
+                    .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
+            }
         }
     }
 
@@ -1266,21 +1278,22 @@ impl Desk {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
-        let Some(approval) = &tab.data.facts().approval else {
+        let shown = tab.data.snapshot();
+        let Some(row) = shown.approval_row else {
             return;
         };
-        let command = Cmd::Decide {
-            approval: approval.id.clone(),
-            approved,
-            reason: String::new(),
+        let Some(target) = crate::chrome::composer::decision::Target::displayed(shown, row) else {
+            return;
         };
-        // answering takes control on the first action, as the first
-        // Enter of the composer asks to, so the claim goes first
-        tab.data
-            .composer
-            .claim_if_needed(self.wiring.hub(), &tab.key);
-        let id = self.wiring.hub().request(&tab.key, command);
-        tab.data.composer.deciding(id);
+        let slot = tab.data.slot().clone();
+        tab.data.composer.begin_decision(
+            self.wiring.hub(),
+            &self.requests,
+            &tab.key,
+            &slot,
+            target,
+            approved,
+        );
     }
 
     /// The id the active session has in the sidebar.

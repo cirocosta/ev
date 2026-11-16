@@ -41,6 +41,7 @@ mod surface_adopt;
 mod surface_anchor;
 mod surface_fold_pin;
 mod surface_folds;
+mod surface_hit_current;
 mod surface_memory;
 mod surface_move_up;
 mod surface_reveal_inset;

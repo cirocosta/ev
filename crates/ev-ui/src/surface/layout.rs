@@ -446,6 +446,31 @@ impl<L: RowList, P: Prepare<Row = L::Row>> Surface<L, P> {
         })
     }
 
+    /// whether a hit's presented chunk has the current row's revision.
+    /// call while consuming the hit, before another `layout` replaces the
+    /// presented table. `SurfaceHit::present` still means id membership;
+    /// this also rejects placeholders and retained chunks of an old revision.
+    /// costs a binary search over presented rows and one indexed id lookup.
+    pub fn hit_is_current(&self, hit: &SurfaceHit) -> bool {
+        if !hit.present {
+            return false;
+        }
+        let Ok(at) = self.shown.binary_search_by_key(&hit.index, |row| row.index) else {
+            return false;
+        };
+        let shown = &self.shown[at];
+        if shown.id != hit.id {
+            return false;
+        }
+        let Some(held) = &shown.held else {
+            return false;
+        };
+        self.index
+            .find(hit.id)
+            .and_then(|at| self.index.get(at))
+            .is_some_and(|row| held.rev == row.data.rev)
+    }
+
     /// The rows the last layout presented, in order, with the chunks they
     /// drew: for the layout dump and the guides. Call it only when one is
     /// wanted; it costs O(rows in view).
