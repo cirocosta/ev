@@ -163,9 +163,13 @@ struct Forgot {
 #[derive(Default)]
 pub struct Panel {
     watch: Option<MemoryListWatch>,
+    /// Counts the watches the panel started: a watch's generations count
+    /// from zero, so what was taken is known by the watch and the
+    /// generation together.
+    serial: u64,
     snap: Arc<MemorySnap>,
-    /// The slot generation `snap` came from.
-    taken: u64,
+    /// The watch and the slot generation `snap` came from.
+    taken: (u64, u64),
     /// The header's count, written when the rows change.
     count: String,
     /// The uses last handed to the watch, by address.
@@ -199,8 +203,9 @@ pub struct Panel {
 /// they are, and the labels shape nothing.
 #[derive(Default)]
 struct Inline {
-    /// The slot generation the spans were built for; 0 for none.
-    taken: u64,
+    /// The watch and the slot generation the spans were built for;
+    /// zeros for none.
+    taken: (u64, u64),
     rows: Vec<RowSpans>,
 }
 
@@ -215,7 +220,7 @@ struct RowSpans {
 
 impl Inline {
     /// Builds the spans of `snap`'s rows when they are new.
-    fn update(&mut self, snap: &MemorySnap, taken: u64, styles: &Styles, look: &Look) {
+    fn update(&mut self, snap: &MemorySnap, taken: (u64, u64), styles: &Styles, look: &Look) {
         if self.taken == taken && self.rows.len() == snap.rows.len() {
             return;
         }
@@ -274,6 +279,9 @@ impl Panel {
         if other {
             *self = Self::default();
         }
+        // a new watch: nothing taken from the last one stands for it
+        self.serial += 1;
+        self.inline = Inline::default();
         self.watch = Some(hub.watch_memory_list(scope.clone()));
         self.uses = 0;
     }
@@ -308,7 +316,7 @@ impl Panel {
     pub fn stale(&self) -> bool {
         self.watch
             .as_ref()
-            .is_some_and(|w| w.slot().generation() != self.taken)
+            .is_some_and(|w| (self.serial, w.slot().generation()) != self.taken)
     }
 
     /// Takes the newest rows. Whether they changed.
@@ -317,11 +325,11 @@ impl Panel {
             return false;
         };
         let slot = watch.slot();
-        if slot.generation() == self.taken {
+        if (self.serial, slot.generation()) == self.taken {
             return false;
         }
         let (snap, generation) = slot.load_with_generation();
-        self.taken = generation;
+        self.taken = (self.serial, generation);
         if snap.rows.len() != self.snap.rows.len() || self.count.is_empty() {
             self.count = if snap.rows.is_empty() {
                 String::new()
