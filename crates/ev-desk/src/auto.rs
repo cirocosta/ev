@@ -2742,9 +2742,15 @@ impl Script for Auto {
                 {
                     self.late = Some(frames);
                 }
+                // the machine page's charts fill with a dozen polls,
+                // asked at once rather than every 3 seconds
+                if matches!(shot.pose, Pose::Machine) && desk.machine_page_polls() < 12 {
+                    desk.refresh_machine_page();
+                }
                 if let (Pose::Machine | Pose::Project, Some(frames), None) =
                     (shot.pose, posed, self.late)
                     && desk.memory_listed()
+                    && (!matches!(shot.pose, Pose::Machine) || desk.machine_page_polls() >= 12)
                 {
                     self.late = Some(frames);
                 }
