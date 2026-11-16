@@ -33,7 +33,7 @@ use crate::chrome::statusbar::{StatusText, status_bar};
 use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, gallery, side, toolbar};
 use crate::feed::copy::row_text;
-use crate::icons::{Icon, Mark};
+use crate::icons::{FloatMarks, Icon, Mark};
 use crate::theme::{size, slots};
 
 /// The jump-to-latest button's side, how far above the feed's end it
@@ -45,10 +45,9 @@ const JUMP_ICON: f32 = 14.0;
 /// The old viewer's "jump to latest": a 28 point square with 6 point
 /// corners and a hairline, 12 points above the feed's end, at the right
 /// edge of the reading column, with a 14 point chevron. Returns whether
-/// it was clicked; `mark` is the float's id and its chevron, which
-/// `App::paint_float` draws into the float's own layer, above the
-/// button's fill.
-fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, mark: &mut Option<(Id, Mark)>) -> bool {
+/// it was clicked; its chevron goes to `marks`, which `App::paint_float`
+/// draws into the float's own layer, above the button's fill.
+fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, marks: &mut FloatMarks) -> bool {
     let (left, width) = crate::feed::paint::column(area.w);
     let corner = Float::Inside {
         id: Id::new("feed"),
@@ -81,15 +80,13 @@ fn jump_to_latest(ui: &mut Ui, area: ev_draw::geom::Rect, mark: &mut Option<(Id,
                 &button,
                 |_, _| {},
             );
-            *mark = Some((
-                float,
-                Mark {
-                    id: ui.scoped(Id::new("go")),
-                    icon: Icon::ChevronDown,
-                    size: JUMP_ICON,
-                    slot: ev_ui::slot::TEXT_DIM,
-                },
-            ));
+            marks.marks().push(Mark {
+                id: ui.scoped(Id::new("go")),
+                icon: Icon::ChevronDown,
+                size: JUMP_ICON,
+                slot: ev_ui::slot::TEXT_DIM,
+            });
+            marks.seal(float);
             clicked = r.clicked();
         },
     );
@@ -116,7 +113,7 @@ impl Desk {
     pub(crate) fn declare(&mut self, ui: &mut Ui) {
         self.marks.clear();
         self.mark_clips.clear();
-        self.jump_mark = None;
+        self.float_marks.clear();
         self.draft_frames += 1;
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
@@ -476,7 +473,7 @@ impl Desk {
                     }
                 }
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
-                    jump = jump_to_latest(ui, area, &mut self.jump_mark);
+                    jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
             });
         }

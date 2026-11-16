@@ -200,6 +200,56 @@ pub struct Mark {
     pub slot: u8,
 }
 
+/// The icons drawn inside floating layers. A float paints above the
+/// window's icons, so the icons of its controls are painted into the
+/// float's own layer (`App::paint_float`): a float's declaration pushes
+/// them into [`FloatMarks::marks`], then [`FloatMarks::seal`] names the
+/// float they belong to. Cleared every frame; it keeps its room.
+#[derive(Debug, Default)]
+pub struct FloatMarks {
+    marks: Vec<Mark>,
+    /// Each float and where its marks end: a float's marks start where
+    /// the one before it ends.
+    ends: Vec<(Id, usize)>,
+}
+
+impl FloatMarks {
+    /// An empty list with room for a few floats.
+    pub fn with_capacity(marks: usize) -> Self {
+        Self {
+            marks: Vec::with_capacity(marks),
+            ends: Vec::with_capacity(4),
+        }
+    }
+
+    /// Forgets the last frame's marks.
+    pub fn clear(&mut self) {
+        self.marks.clear();
+        self.ends.clear();
+    }
+
+    /// Where a float's declaration notes its icons.
+    pub fn marks(&mut self) -> &mut Vec<Mark> {
+        &mut self.marks
+    }
+
+    /// The marks noted since the last seal are `float`'s (its id as
+    /// `Ui::scoped` names it).
+    pub fn seal(&mut self, float: Id) {
+        self.ends.push((float, self.marks.len()));
+    }
+
+    /// The marks of `float`.
+    pub fn of(&self, float: Id) -> impl Iterator<Item = &[Mark]> {
+        let mut start = 0;
+        self.ends.iter().filter_map(move |&(id, end)| {
+            let run = &self.marks[start..end];
+            start = end;
+            (id == float).then_some(run)
+        })
+    }
+}
+
 /// The atlas slot of `icon` at `px` device pixels: rasterized once per
 /// size, on the first ask.
 pub fn slot_of(atlas: &Atlas, icon: Icon, px: u32) -> GlyphSlot {
