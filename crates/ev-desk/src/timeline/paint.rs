@@ -70,6 +70,7 @@ pub fn paint(view: &mut TimelineView, cx: &mut PaintCx) {
         return;
     };
     view.chart_height = chart.h;
+    view.scroll_by(0.0);
     let (from, to) = view.window();
     let map = Map {
         rect: chart,

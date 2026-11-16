@@ -215,6 +215,7 @@ impl TimelineView {
         if self.snap.ready && self.snap.spans > 0 {
             self.arrange();
         }
+        self.scroll_by(0.0);
         cx.request_frame();
     }
 
