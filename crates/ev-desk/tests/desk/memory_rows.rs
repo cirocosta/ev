@@ -97,3 +97,75 @@ fn undo_follows_the_words_of_the_forgot_line() {
     );
     assert!(undo.h <= 16.5, "Undo is {} tall", undo.h);
 }
+
+/// `journal` with `turns` more turns after it, each a prompt and a long
+/// answer, so its first turn is far above the end of the feed.
+fn with_turns(journal: &str, turns: usize) -> String {
+    use serde_json::json;
+    let mut lines: Vec<String> = journal.lines().map(str::to_owned).collect();
+    let mut seq = lines.len() as u64;
+    let long = "A line of the answer that takes room in the feed. ".repeat(30);
+    for n in 0..turns {
+        let mut push = |line: serde_json::Value| {
+            seq += 1;
+            let mut line = line;
+            line["seq"] = json!(seq);
+            line["time"] = json!("2026-10-18T10:01:00Z");
+            lines.push(line.to_string());
+        };
+        let input = format!("i{}", n + 1);
+        let turn = format!("t{}", n + 1);
+        push(json!({"type":"input","input":{"id":input,"text":"more","mode":"queue"}}));
+        push(json!({"type":"turn.start","turn_start":{"id":turn}}));
+        push(json!({"type":"message","message":{"role":"user","text":"more","input":input}}));
+        push(json!({"type":"message","message":{"role":"assistant","text":long}}));
+        push(
+            json!({"type":"turn.end","turn_end":{"id":turn,"status":"done",
+            "usage":{"input_tokens":10,"output_tokens":5}}}),
+        );
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn recalled_in_this_session_shows_where_the_session_recalled_the_fact() {
+    let journal = with_turns(
+        &memory_rig::recalling(&[("m1", LEVEL_SESSION, "A recalled fact.")]),
+        30,
+    );
+    let (mut rig, _server) = memory_rig::details_with(
+        store(&[("m1", LEVEL_SESSION, "A recalled fact.")]),
+        &journal,
+    );
+    // the feed's row of the recall, in the first turn
+    let at = {
+        let feed = rig.desk().feed().expect("feed");
+        feed.snapshot()
+            .rows
+            .iter()
+            .position(|r| matches!(r.body.as_ref(), ev_live::row::RowBody::Memory(_)))
+            .expect("the recall is a row")
+    };
+    let in_view = |rig: &mut Rig| {
+        rig.desk()
+            .feed()
+            .and_then(|f| f.view().layout().map(|l| l.rows_in_view.contains(&at)))
+            .unwrap_or(false)
+    };
+    assert!(!in_view(&mut rig), "the recall is far above the end");
+    let link = node(&rig, "Recalled in this session").expect("the words are a link");
+    rig.click(link.x + link.w / 2.0, link.y + link.h / 2.0);
+    rig.settle("the feed shows the recall", |desk| {
+        desk.feed()
+            .and_then(|f| f.view().layout().map(|l| l.rows_in_view.contains(&at)))
+            .unwrap_or(false)
+    });
+    // the conversation shows, and the Details view stays open behind it
+    assert!(rig.desk().conversation_shown());
+    rig.desk().show_details();
+    rig.nudge();
+    assert!(
+        node(&rig, "Recalled in this session").is_some(),
+        "Details is still open"
+    );
+}

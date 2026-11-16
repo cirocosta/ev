@@ -787,7 +787,7 @@ pub(super) fn show(
             );
         },
     );
-    memory(ui, (styles, look), marks, closed, panel, out);
+    let met = memory(ui, (styles, look), marks, closed, panel, out);
     let State {
         closed,
         rows,
@@ -796,6 +796,11 @@ pub(super) fn show(
         moves,
         ..
     } = state;
+    // "in this session" jumps as a call's click does
+    if let Some(row) = met.and_then(|id| met_at(&snap.facts, &id)) {
+        *jump = Some(row);
+        *moves += 1;
+    }
     let calls = CallsState {
         shown: calls,
         jump,
@@ -1256,7 +1261,8 @@ fn memory(
     closed: &mut FxHashSet<&'static str>,
     panel: &mut super::memory::Panel,
     out: &mut Out,
-) {
+) -> Option<Arc<str>> {
+    let mut jump = None;
     if panel.is_empty() {
         // the Goal's empty line has the same ids: a scope of its own
         ui.scope(Id::new("memory"), |ui| {
@@ -1271,7 +1277,7 @@ fn memory(
         if panel.edit.is_some() {
             ui.request_frame();
         }
-        return;
+        return None;
     }
     // the count moves out of the panel for the header and back: the body
     // borrows the panel, and a copy would allocate every frame
@@ -1281,9 +1287,23 @@ fn memory(
             session: true,
             scope: "this session",
         };
-        out.memory = super::memory::show(ui, styles, marks, panel, &place).send;
+        let shown = super::memory::show(ui, styles, marks, panel, &place);
+        out.memory = shown.send;
+        jump = shown.jump;
     });
     panel.put_count(count);
+    jump
+}
+
+/// The feed row where the session met fact `id`, as its facts say.
+fn met_at(facts: &ev_live::SessionFacts, id: &str) -> Option<u64> {
+    let at = facts.memory.iter().position(|u| u.fact.id == id)?;
+    facts
+        .memory_rows
+        .get(at)
+        .copied()
+        .flatten()
+        .map(|row| row.0)
 }
 
 /// The bar of where the time went and its note: the neutral tones of the

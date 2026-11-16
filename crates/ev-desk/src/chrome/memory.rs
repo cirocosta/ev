@@ -633,6 +633,9 @@ pub struct Place<'a> {
 #[derive(Default)]
 pub struct Out {
     pub send: Option<Send>,
+    /// The fact whose "in this session" was clicked: the window shows the
+    /// place in the conversation where the session met it.
+    pub jump: Option<Arc<str>>,
 }
 
 /// Declares the panel: suggestions, the rows, "Show N more", the
@@ -915,8 +918,17 @@ fn fact_row(
                     .gap(space::S8)
                     .align(Align::Start, Align::Start);
                 ui.container(Id::new("note"), &line, |ui| {
-                    if !row.note.is_empty() {
-                        ui.label(Id::new("t"), &row.note, &look.note, true);
+                    // where the session met the fact jumps there
+                    let words = if place.session && !row.link.is_empty() {
+                        if link(ui, look, Id::new("met"), row.link, true) {
+                            pick = Some(Pick::Jump);
+                        }
+                        row.note.get(row.link.len()..).unwrap_or_default()
+                    } else {
+                        &row.note
+                    };
+                    if !words.is_empty() {
+                        ui.label(Id::new("t"), words, &look.note, true);
                     }
                     if let Some(label) = recover
                         && link(ui, look, Id::new("recover"), label, !busy)
@@ -1030,6 +1042,7 @@ fn fact_row(
                 generation: 0,
             });
         }
+        Some(Pick::Jump) => out.jump = Some(fact.id.as_str().into()),
         None => {}
     }
 }
@@ -1041,6 +1054,8 @@ enum Pick {
     Move,
     Forget,
     Recover,
+    /// The words that say where the session met the fact.
+    Jump,
 }
 
 /// The "Move to" menu under a row's arrow.
