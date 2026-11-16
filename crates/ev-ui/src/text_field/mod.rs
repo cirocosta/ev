@@ -539,11 +539,6 @@ impl Ui<'_> {
         placeholder: &str,
         style: &TextFieldStyle,
     ) -> TextFieldResponse {
-        if state.press_epoch != self.core.press_epoch {
-            state.press_epoch = self.core.press_epoch;
-            state.drag = None;
-            state.edge_at = None;
-        }
         let full = self.core.scoped(id);
         let viewport = Id::within(full, VIEWPORT);
         let now = self.core.input.time;
@@ -619,10 +614,11 @@ impl Ui<'_> {
                     e.consume();
                 }
                 Event::Pointer(p) => {
-                    if e.pointer_press != Some(full) {
+                    if state.press_epoch != e.pointer_epoch || e.pointer_press != Some(full) {
                         state.drag = None;
                         state.edge_at = None;
                     }
+                    state.press_epoch = e.pointer_epoch;
                     state.pointer(p, mine, rect, &cx);
                 }
                 Event::Scroll(s) if e.target == Some(viewport) && !e.consumed() => {
@@ -635,12 +631,13 @@ impl Ui<'_> {
             }
         }
         self.core.events = events;
-        // an older queued Down can arrive after an owned release canceled the
-        // toolkit press. keep its caret update, but do not restart its drag.
-        if self.core.inter.pressed != Some(full) {
+        // earlier pointer history runs before cancellation. an absent field or
+        // a queue with no later pointer still catches up before edge scrolling.
+        if state.press_epoch != self.core.press_epoch || self.core.inter.pressed != Some(full) {
             state.drag = None;
             state.edge_at = None;
         }
+        state.press_epoch = self.core.press_epoch;
 
         let cx = Cx {
             shaper: self.shaper,

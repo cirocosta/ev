@@ -701,7 +701,10 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let urgent = changed || outside || tracked || (edge && !primary);
                 if edge || urgent {
                     // moves that change nothing are not worth queueing
-                    self.queue(event, target, used).pointer_press = press_owner;
+                    let epoch = core.press_epoch;
+                    let queued = self.queue(event, target, used);
+                    queued.pointer_press = press_owner;
+                    queued.pointer_epoch = epoch;
                     wanted |= urgent;
                 }
                 if hover_changed {
