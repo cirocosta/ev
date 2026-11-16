@@ -31,7 +31,7 @@ use ev_ui::{Align, Id, Sizing, Style, Ui};
 use crate::app::Desk;
 use crate::document::{Answered, Host, Phase, Poster, Step};
 use crate::file_doc::FileAdapter;
-use crate::record::workbench::OpenFile;
+use crate::record::workbench::{FileReference, OpenFile};
 use crate::views::{Body, View, Views};
 use crate::wiring::Mail;
 
@@ -44,6 +44,17 @@ pub struct Identity {
     pub machine: Arc<str>,
     pub root: Arc<str>,
     pub path: String,
+}
+
+impl From<&Identity> for FileReference {
+    fn from(identity: &Identity) -> Self {
+        Self {
+            machine: identity.machine.to_string(),
+            root: identity.root.to_string(),
+            path: identity.path.clone(),
+            extra: std::collections::BTreeMap::new(),
+        }
+    }
 }
 
 /// One open file.

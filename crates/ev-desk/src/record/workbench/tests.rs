@@ -66,6 +66,32 @@ fn the_old_viewers_file_reads() {
 }
 
 #[test]
+fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
+    let references = [
+        json!({"file":{"machine":"mac","root":"/work","path":"src/../a.rs", "future":7}, "tab_color":"blue"}),
+        json!({"view":{"kind":"details","session":["mac","a"],"future":7}, "tab_color":"blue"}),
+        json!({"view":{"kind":"timeline","session":["mac","a"]}}),
+        json!({"view":{"kind":"files","machine":"mac","root":"/work"}}),
+    ];
+    for value in references {
+        let tab: Tab = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(
+            tab,
+            Tab::FileReference { .. } | Tab::ViewReference { .. }
+        ));
+        assert_eq!(serde_json::to_value(tab).unwrap(), value);
+    }
+    for value in [
+        json!({"view":{"kind":"future","session":["mac","a"],"config":[1,2]}}),
+        json!({"file":{"machine":"mac","future_path":{"inode":8}}}),
+    ] {
+        let tab: Tab = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(tab, Tab::Other(_)));
+        assert_eq!(serde_json::to_value(tab).unwrap(), value);
+    }
+}
+
+#[test]
 fn old_index_keyed_state_is_ignored_but_kept() {
     let file = parse(&old_file());
     // nothing of the old shape became this viewer's state.
