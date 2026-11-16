@@ -73,6 +73,7 @@ pub(crate) struct Core {
     pub states: StateStore,
     pub inter: Interaction,
     pub input: Input,
+    pub input_suppressed: bool,
     pub theme: Theme,
     open: Vec<Open>,
     unit_stack: Vec<u32>,
@@ -137,6 +138,7 @@ impl Core {
             states: StateStore::new(),
             inter: Interaction::new(),
             input: Input::default(),
+            input_suppressed: false,
             theme,
             open: Vec::new(),
             unit_stack: Vec::new(),
@@ -592,7 +594,23 @@ impl Core {
     pub fn response(&self, at: usize) -> Response {
         let id = self.table.id(at);
         let rect = self.prev.find_hint(id, at).map(|j| self.prev.rect(j));
-        self.inter.response(id, rect)
+        if self.input_suppressed {
+            Response {
+                id,
+                rect,
+                hovered: false,
+                pressed: false,
+                clicks: 0,
+                clicked: false,
+                double_clicked: false,
+                secondary_clicked: false,
+                middle_clicked: false,
+                focused: false,
+                drag: None,
+            }
+        } else {
+            self.inter.response(id, rect)
+        }
     }
 
     /// The retained scroll offset of a scroll container.

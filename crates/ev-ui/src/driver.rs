@@ -49,7 +49,8 @@ use ev_draw::geom::{Point, Scale, Size};
 use ev_draw::render::RenderStats;
 use ev_draw::text::{Lines, Shaped, Shaper};
 use ev_host::{
-    Command, Cursor, Event, FrameTime, Handler, Host, Time, Window, WindowId, WindowOptions,
+    Command, Cursor, Event, FrameTime, Handler, Host, PointerKind, Time, Window, WindowId,
+    WindowOptions,
 };
 
 use crate::core::Core;
@@ -78,6 +79,16 @@ const EVENT_LIMIT: usize = 4096;
 pub trait App {
     /// Declares this frame's chrome. [`Ui::window`] names the window.
     fn build(&mut self, ui: &mut Ui);
+
+    /// observes pointer, scroll, key and text input before toolkit routing,
+    /// clipboard reads or queuing; also notifies of `Focus(false)`.
+    /// `target` names the presented node at the event's position, or the
+    /// focused node for keys/text. Call `EventCx::handled` to own input;
+    /// it then changes no interaction state and is not delivered again.
+    /// No frame is requested unless this callback explicitly asks for one.
+    /// focus loss is notification only: press cancellation and ordinary
+    /// `App::event` delivery still run even if this callback handles it.
+    fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
     /// Draws custom content (surfaces) into the rectangles `build`
     /// reserved. It runs after the toolkit's tree and before floating
@@ -759,9 +770,39 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.input_nanos += nanos(started);
     }
 
+    // interception uses presented geometry before interaction or clipboard work.
+    fn pre_input(&mut self, host: &mut dyn Host, window: WindowId, event: &Event) -> bool {
+        let target = match event {
+            Event::Pointer(p) if p.kind != PointerKind::Left => self.target_at(p.position),
+            Event::Scroll(s) => self.target_at(s.position),
+            Event::Key(_) | Event::Text(..) => self.core.inter.focus,
+            _ => None,
+        };
+        let handled = self.with_cx(host, (window, "pre_input"), false, |app, cx| {
+            app.pre_input(cx, target, event);
+        });
+        if handled {
+            // ownership hides actions, not the latest physical input sample.
+            let input = &mut self.core.input;
+            match event {
+                Event::Pointer(p) => {
+                    input.pointer = (p.kind != PointerKind::Left).then(|| position(p.position));
+                    input.modifiers = p.modifiers;
+                }
+                Event::Scroll(s) => {
+                    input.pointer = Some(position(s.position));
+                    input.modifiers = s.modifiers;
+                }
+                Event::Key(k) => input.modifiers = k.modifiers,
+                _ => {}
+            }
+        }
+        handled
+    }
+
     /// Where a position falls, for events that carry one.
     fn target_at(&self, (x, y): (f32, f32)) -> Option<Id> {
-        Interaction::target(&self.core.prev, Point::new(x, y))
+        Interaction::target(&self.core.prev, position((x, y)))
     }
 
     // the phases of a frame read best in one place, in order.
@@ -1059,6 +1100,18 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
         }
         // an adopted window never passed through `start`
         self.ensure_started(host);
+        if matches!(
+            event,
+            Event::Pointer(_)
+                | Event::Scroll(_)
+                | Event::Key(_)
+                | Event::Text(..)
+                | Event::Focus(false)
+        ) && self.pre_input(host, window, &event)
+            && !matches!(event, Event::Focus(false))
+        {
+            return;
+        }
         match &event {
             Event::Frame(time) => self.run_frame(host, time),
             Event::Resized { size, scale } => {
@@ -1140,4 +1193,13 @@ fn magnify_target(core: &mut Core, m: &ev_host::Magnify) -> Option<Id> {
         .filter(|&i| core.prev.has(i, crate::node::flag::WHEEL))
         .map(|i| core.prev.id(i))
         .or_else(|| Interaction::target(&core.prev, at))
+}
+
+// keep malformed host coordinates out of presented hit tests and passive input.
+fn position((x, y): (f32, f32)) -> Point {
+    if x.is_finite() && y.is_finite() {
+        Point::new(x, y)
+    } else {
+        Point::new(f32::MIN, f32::MIN)
+    }
 }

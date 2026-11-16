@@ -41,6 +41,31 @@ pub struct Ui<'f> {
 }
 
 impl Ui<'_> {
+    /// builds an underlay without input responses or queued input. Input
+    /// owned here remains consumed after the scope; lifecycle events keep
+    /// their normal delivery. Actual and requested focus are preserved.
+    pub fn without_input(&mut self, build: impl FnOnce(&mut Ui)) {
+        let events = std::mem::take(&mut self.core.events);
+        let mut keys = std::mem::take(&mut self.core.input.keys);
+        let suppressed = std::mem::replace(&mut self.core.input_suppressed, true);
+        for event in &events {
+            if matches!(
+                event.event,
+                ev_host::Event::Pointer(_)
+                    | ev_host::Event::Scroll(_)
+                    | ev_host::Event::Key(_)
+                    | ev_host::Event::Text(..)
+            ) {
+                event.consume();
+            }
+        }
+        build(self);
+        self.core.input_suppressed = suppressed;
+        self.core.events = events;
+        keys.clear();
+        self.core.input.keys = keys;
+    }
+
     fn spec<'a>(id: Id, role: Role, flags: u16, style: &'a Style, label: &'a str) -> Spec<'a> {
         Spec {
             id,
@@ -589,22 +614,28 @@ impl Ui<'_> {
 
     /// The node the pointer is over, as of the events since the last frame.
     pub fn hovered(&self) -> Option<Id> {
-        self.core.inter.hover
+        (!self.core.input_suppressed)
+            .then_some(self.core.inter.hover)
+            .flatten()
     }
 
     /// The node the primary button went down on and has not come up from.
     pub fn pressed(&self) -> Option<Id> {
-        self.core.inter.pressed
+        (!self.core.input_suppressed)
+            .then_some(self.core.inter.pressed)
+            .flatten()
     }
 
     /// Focus last moved or acted by key, not by pointer.
     pub fn focus_visible(&self) -> bool {
-        self.core.inter.focus_visible
+        !self.core.input_suppressed && self.core.inter.focus_visible
     }
 
     /// The node holding keyboard focus.
     pub fn focused(&self) -> Option<Id> {
-        self.core.inter.focus
+        (!self.core.input_suppressed)
+            .then_some(self.core.inter.focus)
+            .flatten()
     }
 
     /// Sets the pointer's shape for this frame, over the one the hovered
@@ -658,13 +689,17 @@ impl Ui<'_> {
     /// is how a menu or a popover learns to close.
     pub fn pressed_outside(&self, id: Id) -> bool {
         let id = self.core.scoped(id);
-        self.core.inter.pressed_outside(&self.core.prev, id)
+        !self.core.input_suppressed && self.core.inter.pressed_outside(&self.core.prev, id)
     }
 
     /// What a drop target `id` sees while a drag that carries a payload
     /// runs, and in the frame it ends; `None` when there is no such drag.
     pub fn drop_target(&self, id: Id) -> Option<DropState> {
-        self.core.inter.drop_state(self.core.scoped(id))
+        if self.core.input_suppressed {
+            None
+        } else {
+            self.core.inter.drop_state(self.core.scoped(id))
+        }
     }
 
     /// Sets the payload of the drag in progress; call it from the
@@ -683,6 +718,9 @@ impl Ui<'_> {
     /// seen: fold this into the cache key to rebuild it when the user
     /// touches it.
     pub fn interacted_within(&self, id: Id) -> bool {
+        if self.core.input_suppressed {
+            return false;
+        }
         let id = self.core.scoped(id);
         let t = &self.core.prev;
         let range = match t.cached.iter().find(|r| r.id == id) {
@@ -697,6 +735,6 @@ impl Ui<'_> {
     /// Whether Escape asked to close the modal float `id` since the last
     /// frame.
     pub fn dismissed(&self, id: Id) -> bool {
-        self.core.inter.dismissed == Some(self.core.scoped(id))
+        !self.core.input_suppressed && self.core.inter.dismissed == Some(self.core.scoped(id))
     }
 }

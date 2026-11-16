@@ -639,7 +639,7 @@ impl Ui<'_> {
 
         // a drag past the edge scrolls, and keeps asking for frames
         let pointer = self.core.input.pointer;
-        if state.edge_scroll(pointer, rect, &cx) {
+        if !self.core.input_suppressed && state.edge_scroll(pointer, rect, &cx) {
             self.request_frame();
         }
 
@@ -676,8 +676,9 @@ impl Ui<'_> {
 
         // what the painter and the input method need
         let changed = state.revision != revision;
-        self.overlay(state, style, viewport, wrap_to, focused, height);
-        if focused {
+        let active = focused && !self.core.input_suppressed;
+        self.overlay(state, style, viewport, wrap_to, active, height);
+        if active {
             self.core.secret_focus |= state.secret;
             if style.wants_tabs {
                 self.core.inter.tabs_in = Some(full);
@@ -710,7 +711,7 @@ impl Ui<'_> {
             response,
             changed,
             submitted: out.submitted,
-            focused,
+            focused: active,
             escaped: out.escaped,
         }
     }

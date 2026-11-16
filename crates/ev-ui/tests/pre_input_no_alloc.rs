@@ -1,0 +1,66 @@
+//! Isolated because this target installs a thread-local counting allocator.
+//! Warm interception and the temporary underlay scope reuse their buffers.
+
+#[path = "ui/common/mod.rs"]
+mod common;
+
+use common::events::{key_down, pointer_down, pointer_move, pointer_up, scroll};
+use common::pre_input::Rig;
+use ev_gauge::alloc::{Counting, thread_counts};
+use ev_host::{Event, Key};
+use ev_ui::{Id, Role, Sizing, Style};
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
+
+const BUTTON: Id = Id::new("button");
+
+#[test]
+fn warm_handled_input_allocates_nothing_and_stays_idle() {
+    let mut rig = Rig::new(|_| {}, Box::new(|cx, _, _| cx.handled()));
+    for round in 0..12 {
+        let before = thread_counts().0;
+        rig.send(pointer_move(10.0, 10.0));
+        rig.send(pointer_down(10.0, 10.0));
+        rig.send(scroll(10.0, 10.0, 0.0, -20.0));
+        rig.send(key_down(Key::Tab));
+        rig.send(pointer_up(10.0, 10.0));
+        let count = thread_counts().0 - before;
+        assert!(!rig.wants_frame());
+        assert_eq!(count, 0, "handled batch {round}");
+    }
+}
+
+#[test]
+fn warm_scoped_frames_with_latched_input_allocate_nothing() {
+    let mut rig = Rig::new(
+        |ui| {
+            ui.without_input(|ui| {
+                ui.without_input(|ui| {
+                    let response = ui.clickable(
+                        BUTTON,
+                        Role::Button,
+                        "button",
+                        &Style::row().size(Sizing::Fixed(100.0), Sizing::Fixed(40.0)),
+                        |_, _| {},
+                    );
+                    assert!(!response.clicked() && !response.pressed());
+                });
+            });
+        },
+        Box::new(|_, _, _| {}),
+    );
+    for round in 0..12 {
+        let before = thread_counts().0;
+        rig.send(pointer_down(10.0, 10.0));
+        rig.send(pointer_up(10.0, 10.0));
+        rig.send(key_down(Key::char('x')));
+        rig.send(Event::Visibility(true));
+        rig.settle();
+        let count = thread_counts().0 - before;
+        if round >= 3 {
+            assert_eq!(count, 0, "scoped batch {round}");
+        }
+        assert!(rig.app().events.is_empty());
+    }
+}
