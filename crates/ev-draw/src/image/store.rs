@@ -44,12 +44,12 @@ pub trait TextureFactory: Send + Sync {
 /// What the loader of a key can tell the store while it works.
 pub struct LoadCtx<'a> {
     shared: &'a Shared,
-    key: ImageKey,
+    job: Job,
 }
 
 impl LoadCtx<'_> {
     pub fn key(&self) -> ImageKey {
-        self.key
+        self.job.key
     }
 
     /// Tells the size of the final image as soon as it is known (after
@@ -58,13 +58,16 @@ impl LoadCtx<'_> {
     pub fn set_size(&self, width: u32, height: u32) {
         let changed = {
             let mut table = self.shared.table.write();
-            let changed = table.map.get_mut(&self.key).is_some_and(|entry| {
+            let changed = table.map.get_mut(&self.job.key).is_some_and(|entry| {
+                if !self.job.matches(entry) {
+                    return false;
+                }
                 let changed = entry.size != Some((width, height));
                 entry.size = Some((width, height));
                 changed
             });
             if changed {
-                table.changed_watched(self.key);
+                table.changed_watched(self.job.key);
             }
             changed
         };
@@ -134,6 +137,7 @@ enum Kind {
 
 struct Entry {
     kind: Kind,
+    incarnation: u64,
     size: Option<(u32, u32)>,
     loader: Option<Loader>,
     image: Option<Image>,
@@ -146,9 +150,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(kind: Kind, loader: Option<Loader>, used: u64) -> Self {
+    fn new(kind: Kind, loader: Option<Loader>, used: u64, incarnation: u64) -> Self {
         Self {
             kind,
+            incarnation,
             size: None,
             loader,
             image: None,
@@ -164,6 +169,7 @@ impl Entry {
 #[derive(Default)]
 struct Table {
     map: FxHashMap<ImageKey, Entry>,
+    next_incarnation: u64,
     texture_bytes: usize,
     decoded_bytes: usize,
     changed: Vec<ImageKey>,
@@ -176,6 +182,14 @@ struct Table {
 }
 
 impl Table {
+    fn incarnation(&mut self) -> u64 {
+        self.next_incarnation = self
+            .next_incarnation
+            .checked_add(1)
+            .expect("image incarnation counter exhausted");
+        self.next_incarnation
+    }
+
     /// Allows the next `advance_frame` to sweep again.
     fn rearm(&mut self) {
         self.stalled = None;
@@ -207,9 +221,22 @@ impl Table {
     }
 }
 
+// a key may be removed and recreated while its old job is queued or running
+#[derive(Clone, Copy)]
+struct Job {
+    key: ImageKey,
+    incarnation: u64,
+}
+
+impl Job {
+    fn matches(self, entry: &Entry) -> bool {
+        entry.incarnation == self.incarnation && entry.kind == Kind::Loading
+    }
+}
+
 #[derive(Default)]
 struct Queue {
-    jobs: Vec<ImageKey>,
+    jobs: Vec<Job>,
     running: usize,
     shutdown: bool,
 }
@@ -378,7 +405,10 @@ impl Shared {
     /// held by the caller.
     fn start(self: &Arc<Self>, entry: &mut Entry, key: ImageKey) {
         entry.kind = Kind::Loading;
-        self.queue.lock().jobs.push(key);
+        self.queue.lock().jobs.push(Job {
+            key,
+            incarnation: entry.incarnation,
+        });
         self.ensure_threads();
         self.work.notify_one();
     }
@@ -404,21 +434,21 @@ impl Shared {
 
     fn work_loop(self: &Arc<Self>) {
         loop {
-            let key = {
+            let job = {
                 let mut queue = self.queue.lock();
                 loop {
                     if queue.shutdown {
                         return;
                     }
                     // the newest request first: it is what the view wants now
-                    if let Some(key) = queue.jobs.pop() {
+                    if let Some(job) = queue.jobs.pop() {
                         queue.running += 1;
-                        break key;
+                        break job;
                     }
                     self.work.wait(&mut queue);
                 }
             };
-            self.run(key);
+            self.run(job);
             let mut queue = self.queue.lock();
             queue.running -= 1;
             if queue.running == 0 && queue.jobs.is_empty() {
@@ -429,11 +459,12 @@ impl Shared {
 
     /// One load: kept pixels upload again, else the loader runs; then the
     /// result is installed.
-    fn run(self: &Arc<Self>, key: ImageKey) {
+    fn run(self: &Arc<Self>, job: Job) {
+        let key = job.key;
         let (loader, kept) = {
             let table = self.table.read();
             match table.map.get(&key) {
-                Some(e) if e.kind == Kind::Loading => (e.loader.clone(), e.decoded.clone()),
+                Some(e) if job.matches(e) => (e.loader.clone(), e.decoded.clone()),
                 _ => return,
             }
         };
@@ -441,7 +472,7 @@ impl Shared {
         let made = match (kept, loader) {
             (Some(pixels), _) => Ok((pixels, true)),
             (None, Some(loader)) => {
-                let ctx = LoadCtx { shared: self, key };
+                let ctx = LoadCtx { shared: self, job };
                 match std::panic::catch_unwind(AssertUnwindSafe(|| loader(&ctx))) {
                     Ok(result) => result.map(|p| (Arc::new(p), false)),
                     Err(_) => Err("the image loader panicked".to_string()),
@@ -457,10 +488,10 @@ impl Shared {
         {
             let mut table = self.table.write();
             match made {
-                Ok((pixels, gpu, again)) => self.install(&mut table, key, &pixels, gpu, again),
+                Ok((pixels, gpu, again)) => self.install(&mut table, job, &pixels, gpu, again),
                 Err(reason) => {
                     if let Some(entry) = table.map.get_mut(&key)
-                        && entry.kind == Kind::Loading
+                        && job.matches(entry)
                     {
                         entry.kind = Kind::Failed;
                         entry.failed = Some(reason.into());
@@ -482,13 +513,14 @@ impl Shared {
     fn install(
         &self,
         table: &mut Table,
-        key: ImageKey,
+        job: Job,
         pixels: &Arc<Pixels>,
         gpu: Option<Box<dyn Any + Send + Sync>>,
         again: bool,
     ) {
-        if !table.map.get(&key).is_some_and(|e| e.kind == Kind::Loading) {
-            // removed while loading
+        let key = job.key;
+        if !table.map.get(&key).is_some_and(|e| job.matches(e)) {
+            // removed or replaced while loading
             return;
         }
         let image = self.make_image(key, pixels, gpu);
@@ -646,11 +678,12 @@ impl ImageStore {
         let image = s.make_image(key, &pixels, gpu);
         {
             let mut table = s.table.write();
+            let incarnation = table.incarnation();
             table.drop_image(key);
             table.drop_decoded(key);
             table.rearm();
             table.texture_bytes += image.bytes();
-            let mut entry = Entry::new(Kind::Ready, None, s.now());
+            let mut entry = Entry::new(Kind::Ready, None, s.now(), incarnation);
             entry.size = Some(image.size());
             entry.image = Some(image.clone());
             entry.pinned = true;
@@ -696,7 +729,8 @@ impl ImageStore {
                 s.start(entry, key);
             }
         } else {
-            let mut entry = Entry::new(Kind::Idle, Some(loader), used);
+            let incarnation = table.incarnation();
+            let mut entry = Entry::new(Kind::Idle, Some(loader), used, incarnation);
             entry.size = size;
             if now {
                 s.start(&mut entry, key);
@@ -907,6 +941,9 @@ impl ImageStore {
         true
     }
 }
+
+#[cfg(test)]
+mod reuse_tests;
 
 #[cfg(test)]
 mod tests {
