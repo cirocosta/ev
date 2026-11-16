@@ -674,7 +674,7 @@ impl ChangesView {
                 .sources_of(file)
                 .first()
                 .and_then(|s| self.snap.sources.get(*s as usize))
-                .map(|s| (s.key.clone(), s.revision))?,
+                .map(|s| (s.key.clone(), file.revision))?,
             Mode::Steps => (self.session.clone(), file.revision),
         };
         Some(Ticket {

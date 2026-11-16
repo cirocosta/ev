@@ -358,7 +358,8 @@ pub struct File {
     pub sources: Range<u32>,
     /// Its edits in `ChangesSnap::steps`, in order.
     pub steps: Range<u32>,
-    /// The highest revision among its sources' edits: what its net diff
+    /// A token of the revisions of every source that changed it: it moves
+    /// when any of them changes. What its net diff
     /// and its steps were asked for.
     pub revision: u64,
     /// A person saved it at least once.
@@ -505,10 +506,10 @@ pub fn build(sources: Vec<SourceEdits<'_>>, ready: bool) -> ChangesSnap {
             f.removed += edit.removed;
             f.steps += 1;
             f.human |= edit.human;
-            f.revision = f.revision.max(source.revision);
             if f.last_source != s {
                 f.last_source = s;
                 f.sources += 1;
+                f.revision = token(f.revision, &source.key, source.revision);
             }
         }
     }
@@ -612,6 +613,20 @@ pub fn build(sources: Vec<SourceEdits<'_>>, ready: bool) -> ChangesSnap {
         removed,
         machines,
     }
+}
+
+/// `acc` with the revision `revision` of the edits of `key` mixed in: a
+/// token that moves when any session mixed into it changes.
+pub(crate) fn token(acc: u64, key: &SessionKey, revision: u64) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write_u64(acc);
+    hasher.write(key.machine.as_bytes());
+    hasher.write_u8(0);
+    hasher.write(key.id.as_bytes());
+    hasher.write_u64(revision);
+    // never 0, which reads as "no revision"
+    hasher.finish().max(1)
 }
 
 /// Where the part of `path` below `dir` starts, or 0 when it is outside.

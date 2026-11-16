@@ -288,7 +288,6 @@ fn the_list_groups_by_machine_and_directory_and_reads_by_path() {
     assert_eq!((a.dir(), a.name()), ("src/", "a.rs"));
     assert_eq!(snap.sources_of(a), [0, 1], "in the order they changed it");
     assert_eq!(snap.steps_of(a).len(), 3);
-    assert_eq!(a.revision, 5, "the newest of its sources'");
     let readme = &snap.files[snap.find(0, "/w/README.md").expect("readme")];
     assert!(readme.human);
     assert_eq!(readme.dir(), "");
@@ -307,6 +306,9 @@ struct Served {
     later: Arc<Mutex<Vec<Event>>>,
     appended: Arc<tokio::sync::Notify>,
     asked: Mutex<std::sync::mpsc::Sender<Asked>>,
+    /// What the child's journal records later, and its wake.
+    child_later: Arc<Mutex<Vec<Event>>>,
+    child_appended: Arc<tokio::sync::Notify>,
 }
 
 type Asked = (
@@ -330,15 +332,19 @@ impl Source for Served {
     ) -> BoxFuture<'static, ()> {
         let events = self.journals.get(&*session.id).cloned().unwrap_or_default();
         let root = session.id.as_ref() == "p";
-        let (later, appended) = (Arc::clone(&self.later), Arc::clone(&self.appended));
+        let (later, appended) = if root {
+            (Arc::clone(&self.later), Arc::clone(&self.appended))
+        } else {
+            (
+                Arc::clone(&self.child_later),
+                Arc::clone(&self.child_appended),
+            )
+        };
         Box::pin(async move {
             let mut all = vec![Signal::Connected];
             all.extend(signals(&events));
             all.push(Signal::Event(Box::new(live())));
             let _ = out.send(Batch::now(all)).await;
-            if !root {
-                return cancel.cancelled().await;
-            }
             loop {
                 let more = std::mem::take(&mut *later.lock().expect("later"));
                 if !more.is_empty() {
@@ -491,6 +497,8 @@ fn a_watch_lists_the_children_and_serves_net_diffs_of_the_revision_it_holds() {
         later: Arc::clone(&later),
         appended: Arc::clone(&appended),
         asked: Mutex::new(asked_tx),
+        child_later: Arc::default(),
+        child_appended: Arc::default(),
     };
     let woken = Woken::new();
     let hub = Hub::new(
@@ -542,7 +550,10 @@ fn a_watch_lists_the_children_and_serves_net_diffs_of_the_revision_it_holds() {
     assert_eq!(session, parent);
     let _ = reply.send(Ok(vec![net_change("/w/src/a.rs", "one", "")]));
     let answer = recv("first");
-    assert_eq!(answer.revision, revision_of(&snap, parent));
+    assert_eq!(
+        answer.revision, snap.files[a].revision,
+        "the file's revision"
+    );
     assert_eq!(added_text(&answer), "one");
     assert!(answer.file.as_ref().expect("net").listed);
 
@@ -584,7 +595,8 @@ fn a_watch_lists_the_children_and_serves_net_diffs_of_the_revision_it_holds() {
     let (_, fresh) = request("again for the newest");
     let _ = fresh.send(Ok(vec![net_change("/w/src/a.rs", "fresh", "")]));
     let answer = recv("newest");
-    assert_eq!(answer.revision, revision_of(&third, parent));
+    let a_rs = third.find(0, "/w/src/a.rs").expect("a.rs");
+    assert_eq!(answer.revision, third.files[a_rs].revision);
     assert_eq!(
         added_text(&answer),
         "fresh",
@@ -632,4 +644,215 @@ fn a_watch_lists_the_children_and_serves_net_diffs_of_the_revision_it_holds() {
     }
     drop(watch);
     hub.shutdown();
+}
+
+#[test]
+fn a_files_revision_moves_when_any_of_its_sessions_moves() {
+    let root = edits_of(&journal("p"));
+    let child = edits_of(&number(
+        [
+            vec![
+                raw("session", json!({"id": "k", "cwd": "/w"})),
+                raw("turn.start", json!({"id": "t"})),
+                raw("message", json!({"role": "user", "text": "go"})),
+            ],
+            call("x", "edit_file", "/w/src/a.rs", 10, Some(true)),
+        ]
+        .concat(),
+        1,
+    ));
+    let revision = |child_revision: u64| {
+        let snap = build(
+            vec![
+                SourceEdits {
+                    source: origin("mac", "p", "/w", "this session", 100),
+                    edits: &root,
+                },
+                SourceEdits {
+                    source: origin("mac", "k", "/w", "a child", child_revision),
+                    edits: &child,
+                },
+            ],
+            true,
+        );
+        snap.files[snap.find(0, "/w/src/a.rs").expect("a.rs")].revision
+    };
+    assert_ne!(
+        revision(2),
+        revision(3),
+        "the child's newer edits are a newer revision of the file, whatever \
+         the parent's revision is"
+    );
+}
+
+/// A watch of `p` (in `/w`, with the journal of [`journal`]) and its
+/// child, which edits `/w/src/a.rs` too, on a source whose changes
+/// requests come to the test.
+struct Watched {
+    hub: Hub,
+    watch: ev_live::ChangesWatch,
+    woken: Woken,
+    asked: std::sync::mpsc::Receiver<Asked>,
+    later: Arc<Mutex<Vec<Event>>>,
+    appended: Arc<tokio::sync::Notify>,
+    child_later: Arc<Mutex<Vec<Event>>>,
+    child_appended: Arc<tokio::sync::Notify>,
+    child_events: u64,
+}
+
+fn watched() -> Watched {
+    let parent = "p";
+    let child = child_id(parent, "sub");
+    let child_journal = number(
+        [
+            vec![
+                raw("session", json!({"id": child, "cwd": "/w"})),
+                raw("turn.start", json!({"id": "c1"})),
+                raw(
+                    "message",
+                    json!({"role": "user", "text": "the child's task"}),
+                ),
+            ],
+            call("k", "edit_file", "/w/src/a.rs", 6, Some(true)),
+        ]
+        .concat(),
+        1,
+    );
+    let child_events = child_journal.len() as u64;
+    let mut journals = std::collections::HashMap::new();
+    journals.insert(parent.to_owned(), journal(parent));
+    journals.insert(child, child_journal);
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let (later, appended) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (child_later, child_appended) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let source = Served {
+        journals,
+        later: Arc::clone(&later),
+        appended: Arc::clone(&appended),
+        asked: Mutex::new(asked_tx),
+        child_later: Arc::clone(&child_later),
+        child_appended: Arc::clone(&child_appended),
+    };
+    let woken = Woken::new();
+    let hub = Hub::new(
+        Arc::new(source),
+        woken.wakes.clone(),
+        Config {
+            workers: 2,
+            publish_interval: Duration::from_millis(2),
+            ..Config::default()
+        },
+    );
+    let watch = hub.watch_changes(&SessionKey::new("m", parent));
+    watch.slot().watch(true);
+    woken.until("both sessions' edits are listed", || {
+        let snap = watch.slot().load();
+        snap.ready
+            && snap.sources.len() == 2
+            && snap
+                .find(0, "/w/src/a.rs")
+                .is_some_and(|f| snap.sources_of(&snap.files[f]).len() == 2)
+    });
+    Watched {
+        hub,
+        watch,
+        woken,
+        asked,
+        later,
+        appended,
+        child_later,
+        child_appended,
+        child_events,
+    }
+}
+
+impl Watched {
+    fn snap(&self) -> Arc<ChangesSnap> {
+        self.watch.slot().load()
+    }
+
+    fn a_rs(&self) -> (Arc<ChangesSnap>, usize) {
+        let snap = self.snap();
+        let at = snap.find(0, "/w/src/a.rs").expect("a.rs");
+        (snap, at)
+    }
+
+    fn ask(&self, tx: &std::sync::mpsc::Sender<NetAnswer>) {
+        let (snap, at) = self.a_rs();
+        let tx = tx.clone();
+        self.watch.net(&snap, at, move |answer| {
+            let _ = tx.send(answer);
+        });
+    }
+
+    fn request(&self, what: &str) -> Asked {
+        self.asked
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("no request: {what}"))
+    }
+
+    /// The parent edits a.rs once more; waits until the list says so.
+    fn parent_edits(&self, id: &str) {
+        let before = self.a_rs().1;
+        let revision = self.snap().files[before].revision;
+        let next = journal("p").len() as u64 + 1;
+        self.later.lock().expect("later").extend(number(
+            call(id, "edit_file", "/w/src/a.rs", 1, Some(true)),
+            next,
+        ));
+        self.appended.notify_one();
+        self.woken.until("a newer revision of a.rs", || {
+            let (snap, at) = self.a_rs();
+            snap.files[at].revision != revision
+        });
+    }
+
+    /// The child edits a.rs once more; waits until the list says so.
+    fn child_edits(&self) {
+        let revision = {
+            let (snap, at) = self.a_rs();
+            snap.files[at].revision
+        };
+        self.child_later.lock().expect("later").extend(number(
+            call("k2", "edit_file", "/w/src/a.rs", 2, Some(true)),
+            self.child_events + 1,
+        ));
+        self.child_appended.notify_one();
+        self.woken.until("the child's edit is listed", || {
+            let (snap, at) = self.a_rs();
+            snap.files[at].revision != revision
+        });
+    }
+}
+
+#[test]
+fn a_childs_edit_of_a_file_asks_the_server_for_its_net_again() {
+    let w = watched();
+    let (tx, answers) = std::sync::mpsc::channel();
+    w.ask(&tx);
+    let (_, reply) = w.request("first");
+    let _ = reply.send(Ok(vec![net_change("/w/src/a.rs", "before", "")]));
+    let first = answers
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an answer");
+    assert_eq!(added_text(&first), "before");
+    // the child changes the file the parent's server computes the net of
+    w.child_edits();
+    w.ask(&tx);
+    let (_, reply) = w.request("asked again: the kept answer is older than the child's edit");
+    let _ = reply.send(Ok(vec![net_change("/w/src/a.rs", "after", "")]));
+    let second = answers
+        .recv_timeout(Duration::from_secs(10))
+        .expect("an answer");
+    assert_eq!(added_text(&second), "after");
+    let (snap, at) = w.a_rs();
+    assert_eq!(second.revision, snap.files[at].revision);
+    drop(w.watch);
+    w.hub.shutdown();
 }

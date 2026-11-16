@@ -93,6 +93,7 @@ type BySource = Vec<(u32, Vec<(u32, Option<u32>)>)>;
 enum Ask {
     Net {
         session: SessionKey,
+        group: u32,
         path: Arc<str>,
         done: NetDone,
     },
@@ -154,9 +155,9 @@ impl ChangesWatch {
 
     /// Asks the net diff of file `file` of `snap`, which the server of the
     /// session that first changed it computes. `done` runs on a runtime
-    /// thread, with the revision of that session's edits the answer is
-    /// for: a caller applies it only when that is still the revision it
-    /// shows (see [`Source::revision`]).
+    /// thread, with the file's revision the answer is for (see
+    /// [`File::revision`](super::File::revision)): a caller applies it
+    /// only when that is still the revision it shows.
     pub fn net(
         &self,
         snap: &ChangesSnap,
@@ -175,6 +176,7 @@ impl ChangesWatch {
         };
         let _ = self.asks.send(Ask::Net {
             session: source.key.clone(),
+            group: file.group,
             path: Arc::clone(&file.path),
             done: Box::new(done),
         });
@@ -310,16 +312,18 @@ struct Followed {
     waiter: CancellationToken,
 }
 
-/// What the task knows of a source's net changes.
+/// What the task knows of a source's net changes. A server's answer is
+/// for every file of its session, and a file can be changed by another
+/// session too (a parent and its child), so what is kept is keyed by the
+/// revisions of every session the task follows ([`Task::world`]).
 #[derive(Default)]
 struct Net {
-    /// The server's answer, and the revision of the source's edits it is
-    /// for.
+    /// The server's answer, and the world it is for.
     kept: Option<(u64, Arc<Vec<FileChange>>)>,
-    /// The revision a request is out for.
+    /// The world a request is out for.
     asking: Option<u64>,
-    /// The files asked for while it is out.
-    waiting: Vec<(Arc<str>, NetDone)>,
+    /// The files asked for while it is out, by group and path.
+    waiting: Vec<(u32, Arc<str>, NetDone)>,
 }
 
 struct Task {
@@ -333,6 +337,8 @@ struct Task {
     fetched: UnboundedSender<Fetched>,
     ready: bool,
     built: bool,
+    /// The list built last.
+    last: Option<Arc<ChangesSnap>>,
 }
 
 async fn run(
@@ -357,19 +363,24 @@ async fn run(
         fetched,
         ready: false,
         built: false,
+        last: None,
     };
     if !task.follow(root, None) {
         return;
     }
     loop {
         if let Some(snap) = task.sync() {
-            slot.publish(Arc::new(snap));
+            let snap = Arc::new(snap);
+            task.last = Some(Arc::clone(&snap));
+            slot.publish(snap);
         }
         tokio::select! {
             biased;
             () = cancel.cancelled() => break,
             ask = asked.recv() => match ask {
-                Some(Ask::Net { session, path, done }) => task.ask_net(session, path, done),
+                Some(Ask::Net { session, group, path, done }) => {
+                    task.ask_net(session, (group, path), done);
+                }
                 None => break,
             },
             Some(()) = wakes.recv() => {
@@ -509,16 +520,27 @@ impl Task {
         Some(build(sources, ready))
     }
 
-    /// The revision of `key`'s edits the task holds, when it follows it.
-    fn revision(&self, key: &SessionKey) -> Option<u64> {
+    /// A token of the revisions of the edits of every session the task
+    /// follows: it moves when any of them changes.
+    fn world(&self) -> u64 {
         self.followed
             .iter()
-            .find(|f| f.key == *key)
-            .map(|f| f.edits.revision)
+            .fold(0, |acc, f| super::token(acc, &f.key, f.edits.revision))
     }
 
-    fn ask_net(&mut self, session: SessionKey, path: Arc<str>, done: NetDone) {
-        let Some(revision) = self.revision(&session) else {
+    /// The revision of the file at `path` of `group` in the list built
+    /// last.
+    fn file_revision(&self, (group, path): (u32, &str)) -> Option<u64> {
+        let last = self.last.as_ref()?;
+        Some(last.files[last.find(group, path)?].revision)
+    }
+
+    fn ask_net(&mut self, session: SessionKey, (group, path): (u32, Arc<str>), done: NetDone) {
+        let world = self.world();
+        let Some(revision) = self
+            .file_revision((group, &path))
+            .filter(|_| self.followed.iter().any(|f| f.key == session))
+        else {
             done(NetAnswer {
                 session,
                 path,
@@ -529,9 +551,9 @@ impl Task {
         };
         let net = self.nets.entry(session.clone()).or_default();
         if let Some((kept, files)) = &net.kept
-            && *kept == revision
+            && *kept == world
         {
-            let file = net_file(files, &path, rev(revision));
+            let file = net_file(files, &path, rev(world));
             done(NetAnswer {
                 session,
                 path,
@@ -540,66 +562,60 @@ impl Task {
             });
             return;
         }
-        net.waiting.push((path, done));
-        if net.asking != Some(revision) {
-            self.ask_server(&session, revision);
+        net.waiting.push((group, path, done));
+        if net.asking != Some(world) {
+            self.ask_server(&session, world);
         }
     }
 
-    fn ask_server(&mut self, key: &SessionKey, revision: u64) {
+    fn ask_server(&mut self, key: &SessionKey, world: u64) {
         if let Some(net) = self.nets.get_mut(key) {
-            net.asking = Some(revision);
+            net.asking = Some(world);
         }
         let (tx, key2) = (self.fetched.clone(), key.clone());
         self.hub.changes(key, move |answer| {
-            let _ = tx.send((key2, revision, answer));
+            let _ = tx.send((key2, world, answer));
         });
     }
 
     fn fetched(
         &mut self,
         key: &SessionKey,
-        revision: u64,
+        asked: u64,
         answer: Result<Arc<Vec<FileChange>>, RequestError>,
     ) {
-        let current = self.revision(key);
-        let Some(net) = self.nets.get_mut(key) else {
-            return;
-        };
-        if net.asking == Some(revision) {
-            net.asking = None;
-        }
-        let failure = match (answer, current) {
+        let current = self.world();
+        let waiting = {
+            let Some(net) = self.nets.get_mut(key) else {
+                return;
+            };
+            if net.asking == Some(asked) {
+                net.asking = None;
+            }
             // the edits moved on while the server computed: the answer is
-            // not this revision's, so it is asked again and never served
-            (Ok(_), Some(current)) if current != revision => {
+            // not this world's, so it is asked again and never served
+            if answer.is_ok() && asked != current {
                 if net.asking.is_none() {
                     self.ask_server(key, current);
                 }
                 return;
             }
-            (Ok(files), Some(_)) => {
-                for (path, done) in std::mem::take(&mut net.waiting) {
-                    let file = net_file(&files, &path, rev(revision));
-                    done(NetAnswer {
-                        session: key.clone(),
-                        path,
-                        revision,
-                        file: Ok(Arc::new(file)),
-                    });
-                }
-                net.kept = Some((revision, files));
-                return;
+            if let Ok(files) = &answer {
+                net.kept = Some((asked, Arc::clone(files)));
             }
-            (Ok(_), None) => RequestError::new("the session no longer lists this file"),
-            (Err(error), _) => error,
+            std::mem::take(&mut net.waiting)
         };
-        for (path, done) in std::mem::take(&mut net.waiting) {
+        for (group, path, done) in waiting {
+            let revision = self.file_revision((group, &path)).unwrap_or(0);
+            let file = match &answer {
+                Ok(files) => Ok(Arc::new(net_file(files, &path, rev(asked)))),
+                Err(error) => Err(error.clone()),
+            };
             done(NetAnswer {
                 session: key.clone(),
                 path,
                 revision,
-                file: Err(failure.clone()),
+                file,
             });
         }
     }
