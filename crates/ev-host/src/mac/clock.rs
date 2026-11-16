@@ -19,13 +19,15 @@
 //!   with no request since, makes that tick skip: both would be for the
 //!   same refresh.
 //!
-//! Nothing here allocates per frame: the frame is a `Copy` value, the link
-//! and the timer are made once.
+//! With a link, nothing here allocates per frame: the frame is a `Copy`
+//! value, the link and the timer are made once. Without one, each requested
+//! follow-up allocates a delayed main-queue closure so timers and input run.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSScreen, NSView, NSWindow};
 use objc2_quartz_core::CADisplayLink;
@@ -210,7 +212,7 @@ impl WindowShared {
             link.set_paused(false);
         } else if clock.requested.get() {
             // no display callback can answer a request made inside a frame.
-            self.post_frame(FrameKind::Immediate);
+            self.post_fallback_frame();
         }
     }
 
@@ -241,15 +243,30 @@ impl WindowShared {
 
     /// Queues a frame whose target is estimated.
     fn post_frame(&self, kind: FrameKind) {
+        post(Queued::Event(self.id, Event::Frame(self.frame_time(kind))));
+    }
+
+    fn frame_time(&self, kind: FrameKind) -> FrameTime {
         let now = now();
         let (target, interval) = self.estimate(now);
-        let frame = FrameTime {
+        FrameTime {
             now,
             target,
             interval,
             kind,
-        };
-        post(Queued::Event(self.id, Event::Frame(frame)));
+        }
+    }
+
+    /// yield between no-clock frames even when a handler keeps requesting.
+    fn post_fallback_frame(&self) {
+        let id = self.id;
+        let frame = self.frame_time(FrameKind::Immediate);
+        let interval = frame.interval.clamp(*PLAUSIBLE.start(), *PLAUSIBLE.end());
+        let when = DispatchTime::try_from(Duration::from_nanos(interval))
+            .expect("bounded fallback interval");
+        DispatchQueue::main()
+            .after(when, move || post(Queued::Event(id, Event::Frame(frame))))
+            .expect("bounded main-queue deadline");
     }
 
     /// Defers an external resize to the display clock unless it is a live

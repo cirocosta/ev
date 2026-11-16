@@ -301,8 +301,10 @@ drags use resize transactions. Other external resizes wait for the clock,
 coalescing bursts so the window manager does not block on the layer's two
 drawables. Hidden or off-display views and absent clocks use transactional
 fallback, including pending resizes. Without a clock, ordinary requests made
-inside a frame continue through immediate frames. A program's own `set_size`
-gets ordinary frames.
+inside a frame continue through immediate frames delayed by the estimated
+refresh interval. This fallback yields to input and timers and allocates one
+main-queue closure per follow-up; the normal link path reuses its timer.
+A program's own `set_size` gets ordinary frames.
 
 `gallery --latency --lead-ms=N --drawables=N` measures input to screen
 with wheel events, 120 a second (one at a random point of each 8.3 ms

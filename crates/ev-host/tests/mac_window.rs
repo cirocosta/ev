@@ -606,6 +606,43 @@ mod window_test {
                     check(frames_since(self.log_mark).is_empty(), || {
                         "no-clock fallback drew without a request".into()
                     });
+                    self.log_mark = log_len();
+                    // finite even with a broken synchronous fallback: the
+                    // timer must interrupt before all these requests drain.
+                    self.animate = 10_000;
+                    self.request(host);
+                    self.wait(host);
+                }
+                33 => {
+                    if frames_since(self.log_mark).len() < 2 && self.poll(host) {
+                        return;
+                    }
+                    check(self.animate > 0, || {
+                        "no-clock animation drained before its stop timer".into()
+                    });
+                    self.animate = 0;
+                    check(frames_since(self.log_mark).len() >= 2, || {
+                        "no-clock animation did not progress".into()
+                    });
+                    self.log_mark = log_len();
+                    self.wait(host);
+                }
+                34 => {
+                    // the final requested frame may land after the stop.
+                    let frames = frames_since(self.log_mark);
+                    if frames.is_empty() && self.poll(host) {
+                        return;
+                    }
+                    check(frames.len() == 1, || {
+                        format!("no-clock animation's final requested frame: {frames:?}")
+                    });
+                    self.log_mark = log_len();
+                    self.wait(host);
+                }
+                35 => {
+                    check(frames_since(self.log_mark).is_empty(), || {
+                        "no-clock animation kept drawing after its stop".into()
+                    });
                     self.wait(host);
                 }
                 _ => {
