@@ -99,13 +99,14 @@ fn take_keys(ui: &Ui, field: Id) -> Keys {
     keys
 }
 
-/// A row of `text` with the matches in the accent and bold, in a box of
-/// `width` that clips what does not fit.
+/// A row of `text` with the matches in the accent and bold (unless
+/// `mark` is off: a key is never marked), in a box of `width` that clips
+/// what does not fit.
 fn marked(
     ui: &mut Ui,
     id: Id,
     text: &str,
-    query: &Query,
+    (query, mark): (&Query, bool),
     base: &TextStyle,
     hit: &TextStyle,
     width: Sizing,
@@ -119,7 +120,10 @@ fn marked(
         // share: taken out for the row and put back, so a frame that
         // changes nothing allocates nothing
         let (mut ranges, mut scratch) = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
-        search::highlights_into(text, query, &mut ranges, &mut scratch);
+        ranges.clear();
+        if mark {
+            search::highlights_into(text, query, &mut ranges, &mut scratch);
+        }
         if ranges.is_empty() {
             SCRATCH.with(|s| *s.borrow_mut() = (ranges, scratch));
             ui.label_truncated(Id::new("t"), text, base);
@@ -166,7 +170,7 @@ fn row(
                 ui,
                 Id::new("label"),
                 &item.label,
-                query,
+                (query, true),
                 &styles.ui,
                 &hit,
                 Sizing::GROW,
@@ -179,11 +183,12 @@ fn row(
                 font: styles.fonts.bold,
                 ..styles.label
             });
+            // an action's detail is its key: a column that is never marked
             marked(
                 ui,
                 Id::new("detail"),
                 &item.detail,
-                query,
+                (query, !item.is_action()),
                 &small,
                 &hit_small,
                 Sizing::Fixed(detail),
@@ -406,7 +411,7 @@ fn panel_body(
                 ui,
                 Id::new("d-label"),
                 label,
-                query,
+                (query, true),
                 &styles.ui,
                 &accent,
                 Sizing::GROW,
@@ -416,7 +421,7 @@ fn panel_body(
                     ui,
                     Id::new("d-line").with(n as u64),
                     line,
-                    query,
+                    (query, !item.is_action()),
                     &styles.label,
                     &lines,
                     Sizing::GROW,

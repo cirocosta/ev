@@ -127,6 +127,11 @@ pub struct Item {
 }
 
 impl Item {
+    /// An action: its detail and context are its key, never marked.
+    pub fn is_action(&self) -> bool {
+        matches!(self.target, Target::Action(_))
+    }
+
     /// Whether `other` draws the same row: what a row and the details
     /// show, and what Enter does.
     fn draws_as(&self, other: &Item) -> bool {

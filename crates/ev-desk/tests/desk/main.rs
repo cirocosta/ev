@@ -96,6 +96,7 @@ mod page_shell;
 mod paint;
 mod palette;
 mod palette_first_row;
+mod palette_key_column;
 mod palette_marks_cut;
 mod per_second;
 mod placeholders;
