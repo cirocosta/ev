@@ -1,10 +1,106 @@
 //! One dictation at a time: hotkey in, ev transcription, keystrokes out.
 use crate::{hotkey::Gesture, log, overlay, status::Status, sys, typist::Typist};
 use ev_voice::dictate::{Session, Update};
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    mpsc::{Receiver, Sender},
+};
+
+#[derive(Clone, Copy)]
+struct Policy {
+    enabled: &'static AtomicBool,
+    epoch: &'static AtomicU64,
+}
+
+impl Policy {
+    fn allows(self, epoch: u64) -> bool {
+        self.enabled.load(Ordering::SeqCst) && self.epoch.load(Ordering::SeqCst) == epoch
+    }
+}
+
+// configuration executes later on the session worker, after Start admission.
+// an admitted synchronous call cannot be interrupted; discard its result if
+// the setting changed before it returned.
+fn configure_for_attempt<T>(
+    policy: Policy,
+    epoch: u64,
+    configure: impl FnOnce() -> Result<T, ev_voice::Error>,
+) -> Result<T, ev_voice::Error> {
+    if !policy.allows(epoch) {
+        return Err("dictation was disabled".into());
+    }
+    let configured = configure()?;
+    if !policy.allows(epoch) {
+        return Err("dictation was disabled".into());
+    }
+    Ok(configured)
+}
+
+type PreviewSlot = Arc<Mutex<Option<String>>>;
+
+// one pending transcript plus the actor's in-flight revision. Scalar lifecycle
+// messages remain FIFO on the existing channel; this is not a bounded mailbox.
+fn send_update(
+    outbox: &Sender<Msg>,
+    generation: u64,
+    latest: &PreviewSlot,
+    policy: Policy,
+    epoch: u64,
+    update: Update,
+) {
+    send_update_with(
+        outbox,
+        generation,
+        latest,
+        policy,
+        epoch,
+        update,
+        overlay::session_update,
+    );
+}
+
+fn send_update_with(
+    outbox: &Sender<Msg>,
+    generation: u64,
+    latest: &PreviewSlot,
+    policy: Policy,
+    epoch: u64,
+    update: Update,
+    publish: impl FnOnce(u64, &Update),
+) {
+    if matches!(update, Update::Level(_)) {
+        return;
+    }
+    let permitted = policy.allows(epoch);
+    if let Update::Preview(text) = update {
+        if permitted {
+            let needs_hint = latest.lock().unwrap().replace(text).is_none();
+            if needs_hint {
+                let _ = outbox.send(Msg::Preview {
+                    generation,
+                    latest: latest.clone(),
+                });
+            }
+        }
+        return;
+    }
+    // lifecycle may bypass the slow typist, but never the attempt's policy.
+    if permitted {
+        publish(generation, &update);
+    }
+    let _ = outbox.send(Msg::Session { generation, update });
+}
 
 pub enum Msg {
-    Hotkey(Gesture),
+    Hotkey {
+        gesture: Gesture,
+        epoch: u64,
+    },
+    Preview {
+        generation: u64,
+        latest: PreviewSlot,
+    },
     Session {
         generation: u64,
         update: Update,
@@ -28,6 +124,7 @@ enum Phase {
 
 struct Dictation {
     generation: u64,
+    epoch: u64,
     phase: Phase,
     /// The app that had focus at the press; text goes nowhere else.
     target_pid: Option<i32>,
@@ -58,6 +155,7 @@ impl Drop for EndNotice {
 }
 
 pub struct Coordinator<S> {
+    policy: Policy,
     outbox: Sender<Msg>,
     show: S,
     typist: Typist,
@@ -68,6 +166,10 @@ pub struct Coordinator<S> {
 /// Serves hotkey gestures and session updates for the life of the process.
 pub fn run(inbox: Receiver<Msg>, outbox: Sender<Msg>, show: impl Fn(u64, Status)) {
     let mut coordinator = Coordinator {
+        policy: Policy {
+            enabled: &crate::ENABLED,
+            epoch: &crate::EPOCH,
+        },
         outbox,
         show,
         typist: Typist::new(),
@@ -75,25 +177,47 @@ pub fn run(inbox: Receiver<Msg>, outbox: Sender<Msg>, show: impl Fn(u64, Status)
         generation: 0,
     };
     for msg in inbox {
-        match msg {
-            Msg::Hotkey(Gesture::Start) => coordinator.start(),
-            Msg::Hotkey(Gesture::Finish) => coordinator.finish(),
-            Msg::Hotkey(Gesture::Cancel) => coordinator.cancel(),
-            Msg::Session { generation, update } => coordinator.on_update(generation, update),
-            Msg::SessionEnded { generation } => coordinator.on_ended(generation),
-        }
+        coordinator.on_message(msg);
     }
 }
 
 impl<S: Fn(u64, Status)> Coordinator<S> {
-    fn start(&mut self) {
-        // a press already past the tap's own check can arrive here after the
-        // setting went off, which must not open the microphone.
-        if !crate::enabled() {
-            return;
+    fn on_message(&mut self, msg: Msg) {
+        match msg {
+            Msg::Hotkey {
+                gesture: Gesture::Start,
+                epoch,
+            } => self.start(epoch),
+            Msg::Hotkey {
+                gesture: Gesture::Finish,
+                ..
+            } => self.finish(),
+            Msg::Hotkey {
+                gesture: Gesture::Cancel,
+                ..
+            } => self.cancel(),
+            Msg::Preview { generation, latest } => {
+                let text = latest.lock().unwrap().take();
+                if let Some(text) = text {
+                    self.on_update(generation, Update::Preview(text));
+                }
+            }
+            Msg::Session { generation, update } => self.on_update(generation, update),
+            Msg::SessionEnded { generation } => self.on_ended(generation),
         }
-        // the previous session is still finishing or shutting down.
-        if self.current.is_some() {
+    }
+
+    fn start(&mut self, epoch: u64) {
+        self.start_with(epoch, crate::config::configure, sys::focused_pid);
+    }
+
+    fn start_with(
+        &mut self,
+        epoch: u64,
+        configure: impl FnOnce() -> Result<ev_voice::dictate::Config, ev_voice::Error> + Send + 'static,
+        focused_pid: impl FnOnce() -> Option<i32>,
+    ) {
+        if !self.policy.allows(epoch) || self.current.is_some() {
             return;
         }
         self.generation += 1;
@@ -103,24 +227,34 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
             generation: self.generation,
         };
         let generation = self.generation;
-        // Audio goes straight to the generation-gated UI mailbox, not through
-        // this coordinator: revising typed text can take hundreds of ms.
+        let policy = self.policy;
+        let latest = Arc::new(Mutex::new(None));
         (self.show)(generation, Status::Starting);
         let session = Session::start_with_waveform(
-            crate::config::configure,
+            move || configure_for_attempt(policy, epoch, configure),
             move |update| {
-                let generation = notice.generation;
-                overlay::session_update(generation, &update);
-                let _ = notice.outbox.send(Msg::Session { generation, update });
+                send_update(
+                    &notice.outbox,
+                    notice.generation,
+                    &latest,
+                    policy,
+                    epoch,
+                    update,
+                );
             },
-            move |peaks| overlay::waveform(generation, peaks),
+            move |peaks| {
+                if policy.allows(epoch) {
+                    overlay::waveform(generation, peaks);
+                }
+            },
         );
         match session {
             Ok(session) => {
                 self.current = Some(Dictation {
                     generation: self.generation,
+                    epoch,
                     phase: Phase::Starting,
-                    target_pid: sys::focused_pid(),
+                    target_pid: focused_pid(),
                     reported_error: false,
                     session: Some(session),
                 });
@@ -129,7 +263,27 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
         }
     }
 
+    // a partially posted edit can leave the typist's ledger behind the field.
+    // policy revocation leaves that text in place; rollback could delete the
+    // wrong span. Explicit Escape still erases a stable, focused span.
+    fn abandon_revoked(&mut self) -> bool {
+        let Some(dictation) = self.current.as_mut() else {
+            return false;
+        };
+        if self.policy.allows(dictation.epoch) {
+            return false;
+        }
+        if dictation.phase != Phase::Abandoned {
+            dictation.abandon();
+            (self.show)(self.generation, Status::Idle);
+        }
+        true
+    }
+
     fn finish(&mut self) {
+        if self.abandon_revoked() {
+            return;
+        }
         let Some(dictation) = self.current.as_mut() else {
             return;
         };
@@ -150,6 +304,9 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
     }
 
     fn cancel(&mut self) {
+        if self.abandon_revoked() {
+            return;
+        }
         let Some(dictation) = self.current.as_mut() else {
             return;
         };
@@ -159,16 +316,19 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
         dictation.abandon();
         (self.show)(self.generation, Status::Idle);
         if still_focused(dictation.target_pid) {
-            self.typist.erase(dictation.target_pid);
+            self.typist
+                .erase(dictation.target_pid, || self.policy.allows(dictation.epoch));
         }
     }
 
     fn on_update(&mut self, generation: u64, update: Update) {
-        let Some(dictation) = self.current.as_mut().filter(|dictation| {
+        if !self.current.as_ref().is_some_and(|dictation| {
             dictation.generation == generation && dictation.phase != Phase::Abandoned
-        }) else {
+        }) || self.abandon_revoked()
+        {
             return;
-        };
+        }
+        let dictation = self.current.as_mut().expect("matching active session");
         trace(&update);
         match update {
             Update::Ready if dictation.phase == Phase::Starting => {
@@ -181,9 +341,15 @@ impl<S: Fn(u64, Status)> Coordinator<S> {
                 (self.show)(self.generation, Status::Transcribing);
             }
             Update::Preview(transcript) | Update::Final(transcript) => {
-                if !still_focused(dictation.target_pid)
-                    || !self.typist.show(&transcript, dictation.target_pid)
-                {
+                let applied = still_focused(dictation.target_pid)
+                    && self.typist.show(&transcript, dictation.target_pid, || {
+                        self.policy.allows(dictation.epoch)
+                    });
+                // also catch revocation during the final admitted key post.
+                if !self.policy.allows(dictation.epoch) {
+                    dictation.abandon();
+                    (self.show)(self.generation, Status::Idle);
+                } else if !applied {
                     dictation.abandon();
                     dictation.reported_error = true;
                     self.fail("focus moved to another app; dictation stopped");
@@ -259,13 +425,20 @@ mod tests {
         statuses: &RefCell<Vec<Status>>,
         phase: Phase,
     ) -> Coordinator<impl Fn(u64, Status) + '_> {
+        static ENABLED: AtomicBool = AtomicBool::new(true);
+        static EPOCH: AtomicU64 = AtomicU64::new(0);
         let (outbox, _) = std::sync::mpsc::channel();
         Coordinator {
+            policy: Policy {
+                enabled: &ENABLED,
+                epoch: &EPOCH,
+            },
             outbox,
             show: |_, status| statuses.borrow_mut().push(status),
             typist: Typist::new(),
             current: Some(Dictation {
                 generation: 7,
+                epoch: 0,
                 phase,
                 target_pid: None,
                 reported_error: false,
@@ -346,3 +519,6 @@ mod tests {
         assert_eq!(*statuses.borrow(), vec![Status::Error("test error".into())]);
     }
 }
+
+#[cfg(test)]
+mod cancellation_tests;

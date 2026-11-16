@@ -62,11 +62,6 @@ static OUTBOX: OnceLock<Sender<Msg>> = OnceLock::new();
 /// Set by the first install, so a second one cannot panic on the menu bar.
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Whether dictation is on; read by the coordinator and the tap.
-pub(crate) fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
-}
-
 /// Builds the overlay and the menu bar, and starts the coordinator thread
 /// every gesture and session update goes through.
 #[cfg(target_os = "macos")]
@@ -143,7 +138,10 @@ fn enable() {}
 /// leaves the microphone open.
 fn stop() {
     if let Some(outbox) = OUTBOX.get() {
-        let _ = outbox.send(Msg::Hotkey(Gesture::Cancel));
+        let _ = outbox.send(Msg::Hotkey {
+            gesture: Gesture::Cancel,
+            epoch: EPOCH.load(Ordering::SeqCst),
+        });
     }
 }
 
