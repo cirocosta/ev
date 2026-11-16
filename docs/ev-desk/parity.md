@@ -115,13 +115,13 @@ capture and rows that meet the rule above.
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | [Feed](parity-feed.md) | 118 | 45 | 50 | 4 | 19 | 87 | 8 | 7 | 1 |
-| [Composer](parity-composer.md) | 72 | 40 | 2 | 4 | 26 | 43 | 38 | 17 | 0 |
-| [Workspace](parity-workspace.md) | 87 | 40 | 7 | 22 | 18 | 59 | 16 | 10 | 0 |
+| [Composer](parity-composer.md) | 72 | 47 | 2 | 7 | 16 | 53 | 47 | 21 | 0 |
+| [Workspace](parity-workspace.md) | 87 | 40 | 7 | 22 | 18 | 59 | 16 | 11 | 0 |
 | [Commands](parity-commands.md) | 79 | 59 | 0 | 4 | 16 | 63 | 44 | 23 | 0 |
 | [Documents](parity-documents.md) | 70 | 38 | 1 | 5 | 26 | 44 | 17 | 0 | 0 |
 | Panels (four pages, below) | 261 | 56 | 8 | 13 | 184 | 68 | 56 | 20 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 750 | 324 | 71 | 53 | 302 | 412 | 182 | 77 | 1 |
+| Total | 750 | 331 | 71 | 56 | 292 | 422 | 191 | 82 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
