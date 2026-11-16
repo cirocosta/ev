@@ -8,13 +8,11 @@
 use ev_draw::color::Paint;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
-use super::{
-    action, dim, field_label, field_style, footer_row, note, section, sized, typed, value_box,
-};
+use super::{action, field_label, field_style, footer_row, note, section, typed, value_box, words};
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::side::Choice;
 use crate::settings::providers::{Act, Providers, ROLES, VOICES};
-use crate::theme::{Styles, Type, bleed, radius, role as ink, slots, space};
+use crate::theme::{Styles, Type, bleed, radius, role as ink, space};
 
 /// The words under the machines.
 const NOTICE: &str = "Changes apply to new work. Existing sessions keep their model.";
@@ -34,33 +32,20 @@ pub struct Out {
     pub changed: bool,
 }
 
-/// A 26 point chip: the chosen one filled.
+/// A choice of a row of them: a ghost button, the chosen one on `fill_2`;
+/// one that cannot be used is the disabled look.
 fn chip(ui: &mut Ui, styles: &Styles, id: Id, label: &str, on: bool, enabled: bool) -> bool {
-    let border = ui.theme().border;
-    let mut style = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(26.0))
-        .padding(Edges::xy(10.0, 0.0))
-        .radius(6.0)
-        .border(1.0, border)
-        .align(Align::Center, Align::Center);
-    let mut text = sized(styles.body, 12.5, None);
-    if on {
-        style = style.fill(Paint::indexed(slots::SELECTED));
-    } else {
-        text = dim(text);
-    }
-    if !enabled {
-        ui.container(id, &style, |ui| ui.label(Id::new("l"), label, &text, false));
-        return false;
-    }
-    ui.clickable(id, Role::Button, label, &style, |ui, _| {
-        ui.label(Id::new("l"), label, &text, false);
-    })
-    .clicked()
+    let spec = Button::new(Kind::Ghost, label).on(on).enabled(enabled);
+    button(ui, styles, None, id, spec)
 }
 
+/// A row of choices, [`space::S4`] apart, the first one's words on the
+/// text edge.
 fn chips(ui: &mut Ui, id: &'static str, body: impl FnOnce(&mut Ui)) {
-    let style = Style::row().size(Sizing::GROW, Sizing::FIT).gap(6.0);
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4)
+        .align(Align::Start, Align::Center);
     ui.container(Id::new(id), &style, body);
 }
 
@@ -122,18 +107,6 @@ fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> 
     submitted
 }
 
-fn boxed(ui: &mut Ui, id: Id, gap: f32, body: impl FnOnce(&mut Ui)) {
-    let (raised, border) = (ui.theme().raised, ui.theme().border);
-    let style = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 16.0))
-        .gap(gap)
-        .fill(raised)
-        .radius(8.0)
-        .border(1.0, border);
-    ui.container(id, &style, body);
-}
-
 /// The machine whose providers the tabs show: a label and the machines
 /// as a row of ghost buttons, the chosen one on `fill_2`; what a change
 /// applies to under them.
@@ -150,8 +123,8 @@ fn machines(ui: &mut Ui, styles: &Styles, list: &[Choice], s: &Providers, out: &
         ui.container(Id::new("machine-chips"), &row, |ui| {
             for (at, (name, label)) in list.iter().enumerate() {
                 let on = s.machine.as_deref() == Some(name.as_str());
-                let spec = Button::new(Kind::Ghost, label).on(on).enabled(!s.busy);
-                if button(ui, styles, None, Id::new("machine").with(at as u64), spec) {
+                let id = Id::new("machine").with(at as u64);
+                if chip(ui, styles, id, label, on, !s.busy) {
                     out.act = Some(Act::Machine(at));
                 }
             }
@@ -426,7 +399,25 @@ fn options(
     });
 }
 
-// one role: a header, its connection chips, and the fields it has
+/// A labeled row of choices: the label [`space::S4`] above it.
+fn labeled(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: &'static str,
+    label: &str,
+    body: impl FnOnce(&mut Ui),
+) {
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
+    ui.container(Id::new(id), &column, |ui| {
+        field_label(ui, styles, label);
+        body(ui);
+    });
+}
+
+// one role: a heading, its connections, and the fields it has, as a
+// section on the page with no box
 #[allow(clippy::too_many_lines)]
 fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out) {
     let (name, capability) = ROLES[i];
@@ -442,17 +433,25 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
         ..
     } = s;
     let assignment = draft.defaults.roles()[i];
-    boxed(ui, Id::new("role").with(i as u64), 12.0, |ui| {
+    let outer = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S12);
+    ui.container(Id::new("role").with(i as u64), &outer, |ui| {
         let head = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .gap(8.0)
+            .gap(space::S8)
+            .padding(Edges {
+                left: bleed::READING,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
             .align(Align::Start, Align::Center);
         ui.container(Id::new("head"), &head, |ui| {
-            let font = styles.crumb_title.font;
             ui.label(
                 Id::new("name"),
                 name,
-                &sized(styles.body, 16.0, Some(font)),
+                &typed(styles, Type::TITLE, ink::TEXT),
                 false,
             );
             if i != 0 {
@@ -473,104 +472,117 @@ fn role(ui: &mut Ui, styles: &Styles, i: usize, s: &mut Providers, out: &mut Out
                 }
             }
         });
-        chips(ui, "connections", |ui| {
-            for (at, p) in providers
-                .iter()
-                .filter(|p| p.capabilities.iter().any(|c| c == capability))
-                .enumerate()
-            {
-                let on = assignment.connection == p.id;
-                if chip(
-                    ui,
-                    styles,
-                    Id::new("c").with(at as u64),
-                    &p.name,
-                    on,
-                    editable,
-                ) {
-                    out.act = Some(Act::Choose(i, p.id.clone()));
+        let rows = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S16);
+        ui.container(Id::new("rows"), &rows, |ui| {
+            chips(ui, "connections", |ui| {
+                for (at, p) in providers
+                    .iter()
+                    .filter(|p| p.capabilities.iter().any(|c| c == capability))
+                    .enumerate()
+                {
+                    let on = assignment.connection == p.id;
+                    if chip(
+                        ui,
+                        styles,
+                        Id::new("c").with(at as u64),
+                        &p.name,
+                        on,
+                        editable,
+                    ) {
+                        out.act = Some(Act::Choose(i, p.id.clone()));
+                    }
                 }
+            });
+            if i == 2 {
+                words(
+                    ui,
+                    Id::new("audit"),
+                    audit,
+                    &typed(styles, Type::UI, ink::TEXT),
+                    false,
+                );
             }
-        });
-        if i == 2 {
-            ui.label(
-                Id::new("audit"),
-                audit,
-                &sized(styles.body, 13.0, None),
-                false,
-            );
-        }
-        if i < 2 {
-            field(
-                ui,
-                styles,
-                Id::new("model"),
-                "Model ID",
-                &mut roles[i][0],
-                editable,
-                out,
-            );
-            if let Some(p) = providers.iter().find(|p| p.id == assignment.connection) {
-                chips(ui, "models", |ui| {
-                    for (at, m) in p.models.iter().enumerate() {
-                        if chip(ui, styles, Id::new("m").with(at as u64), m, false, editable) {
-                            out.act = Some(Act::Set(i, 0, m.clone()));
-                        }
+            if i < 2 {
+                let column = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .gap(space::S4);
+                ui.container(Id::new("model-block"), &column, |ui| {
+                    field(
+                        ui,
+                        styles,
+                        Id::new("model"),
+                        "Model ID",
+                        &mut roles[i][0],
+                        editable,
+                        out,
+                    );
+                    // the connection's models: suggestions under the field
+                    if let Some(p) = providers.iter().find(|p| p.id == assignment.connection) {
+                        chips(ui, "models", |ui| {
+                            for (at, m) in p.models.iter().enumerate() {
+                                if chip(
+                                    ui,
+                                    styles,
+                                    Id::new("m").with(at as u64),
+                                    m,
+                                    false,
+                                    editable,
+                                ) {
+                                    out.act = Some(Act::Set(i, 0, m.clone()));
+                                }
+                            }
+                        });
                     }
                 });
-                if matches!(p.adapter.as_str(), "codex" | "claude") {
-                    ui.label(
-                        Id::new("effort"),
-                        "Effort",
-                        &dim(sized(styles.body, 12.5, None)),
-                        false,
-                    );
+                if let Some(p) = providers.iter().find(|p| p.id == assignment.connection)
+                    && matches!(p.adapter.as_str(), "codex" | "claude")
+                {
                     let values: &[&str] = if p.adapter == "claude" {
                         &["low", "medium", "high"]
                     } else {
                         &["", "minimal", "low", "medium", "high"]
                     };
+                    labeled(ui, styles, "effort", "Effort", |ui| {
+                        options(
+                            ui,
+                            styles,
+                            "effort-options",
+                            (i, 1),
+                            values,
+                            (roles[i][1].text(), editable),
+                            out,
+                        );
+                    });
+                }
+            }
+            if matches!(i, 1 | 2) {
+                field(
+                    ui,
+                    styles,
+                    Id::new("budget"),
+                    "Budget (runs per hour, positive when enabled)",
+                    &mut roles[i][2],
+                    editable,
+                    out,
+                );
+            }
+            if i == 3 {
+                note(ui, styles, "live-model", "Model: gpt-live-1-codex");
+                labeled(ui, styles, "voice", "Voice", |ui| {
                     options(
                         ui,
                         styles,
-                        "effort-options",
-                        (i, 1),
-                        values,
-                        (roles[i][1].text(), editable),
+                        "voice-options",
+                        (i, 3),
+                        &VOICES,
+                        (roles[i][3].text(), editable),
                         out,
                     );
-                }
+                });
             }
-        }
-        if matches!(i, 1 | 2) {
-            field(
-                ui,
-                styles,
-                Id::new("budget"),
-                "Budget (runs per hour, positive when enabled)",
-                &mut roles[i][2],
-                editable,
-                out,
-            );
-        }
-        if i == 3 {
-            note(ui, styles, "live-model", "Model: gpt-live-1-codex");
-            ui.label(
-                Id::new("voice"),
-                "Voice",
-                &dim(sized(styles.body, 12.5, None)),
-                false,
-            );
-            options(
-                ui,
-                styles,
-                "voice-options",
-                (i, 3),
-                &VOICES,
-                (roles[i][3].text(), editable),
-                out,
-            );
-        }
+        });
     });
 }
 

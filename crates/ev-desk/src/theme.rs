@@ -512,6 +512,12 @@ pub mod page {
     /// The same beside a page too narrow for its navigation: its words
     /// stay one step of 24 in.
     pub const GUTTER_NARROW: f32 = space::S24 - bleed::READING;
+    /// A switch's track, `(width, height)`: an inline control's height,
+    /// as wide as two of its 16-point knobs and their 2-point insets.
+    pub const SWITCH: (f32, f32) = (
+        2.0 * super::icon::ROW + 2.0 * space::S2,
+        super::height::INLINE,
+    );
 }
 
 /// One of the eight type roles: IBM Plex, weights 400, 500 and 600, whole

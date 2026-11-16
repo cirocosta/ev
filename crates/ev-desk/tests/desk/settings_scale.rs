@@ -197,37 +197,45 @@ fn nothing_on_the_providers_tab_is_amber() {
         .presenter()
         .0
         .resolved()
-        .map(|(instance, _)| instance)
-        .filter(|i| {
+        .filter(|(i, _)| {
             let is =
                 |p: Paint| matches!(p, Paint::Indexed { index, .. } if index.0 == role::ACCENT);
             is(i.fill_paint()) || (i.border_width() > 0.0 && is(i.border_paint()))
         })
-        .map(|i| i.rect())
+        // a chunk's instances are in its own coordinates
+        .map(|(i, slot)| {
+            let r = i.rect();
+            Rect::new(r.x + slot.offset[0], r.y + slot.offset[1], r.w, r.h)
+        })
         .filter(|r| r.x >= page)
         .collect();
     assert_eq!(amber, Vec::<Rect>::new(), "an amber fill, glyph or edge");
 }
 
-/// The 1-point lines in the palette slot for lines, by their widths: the
-/// footer's spans the column (664), the strip's the strip (the window
-/// less the sidebar). The strip's line is a float, whose instance is in
-/// the float's own coordinates, so the lines are told apart by width.
+/// The 1-point lines in the palette slot for lines right of the sidebar,
+/// in window coordinates (a chunk's instances are in its own): those
+/// under the strip and those above the footer, `(footer, strip)`.
 fn hairlines(rig: &mut Rig) -> (usize, usize) {
-    let strip = Rig::window_size().0 - rig.desk().sidebar_width();
-    let widths: Vec<f32> = rig
+    let page = rig.desk().sidebar_width();
+    let ys: Vec<f32> = rig
         .script
         .handler()
         .presenter()
         .0
         .resolved()
-        .map(|(instance, _)| instance)
-        .filter(|i| i.glyph_slot().is_none() && near(i.rect().h, 1.0))
-        .filter(|i| matches!(i.fill_paint(), Paint::Indexed { index, .. } if index.0 == role::LINE))
-        .map(|i| i.rect().w)
+        .filter(|(i, _)| i.glyph_slot().is_none() && near(i.rect().h, 1.0))
+        .filter(|(i, _)| {
+            matches!(i.fill_paint(), Paint::Indexed { index, .. } if index.0 == role::LINE)
+        })
+        .map(|(i, slot)| (i.rect().x + slot.offset[0], i.rect().y + slot.offset[1]))
+        .filter(|&(x, _)| x >= page)
+        .map(|(_, y)| y)
         .collect();
-    let count = |w: f32| widths.iter().filter(|&&x| near(x, w)).count();
-    (count(664.0), count(strip))
+    let strip = 36.0;
+    (
+        ys.iter().filter(|&&y| y > strip).count(),
+        ys.iter().filter(|&&y| y < strip).count(),
+    )
 }
 
 #[test]

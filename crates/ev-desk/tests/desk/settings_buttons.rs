@@ -47,7 +47,7 @@ fn an_on_switch_is_the_ink_and_no_amber_fills_the_general_tab() {
     assert_eq!(filled(&rig, role::ACCENT).len(), 0, "no amber fill");
     let switches: Vec<_> = filled(&rig, role::TEXT)
         .into_iter()
-        .filter(|r| (r.w - 34.0).abs() < 0.6 && (r.h - 20.0).abs() < 0.6)
+        .filter(|r| (r.w - 36.0).abs() < 0.6 && (r.h - 20.0).abs() < 0.6)
         .collect();
     assert_eq!(switches.len(), 1, "the ON switch track: {switches:?}");
 }

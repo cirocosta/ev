@@ -7,9 +7,10 @@
 use ev_draw::color::Paint;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::{action, dim, footer_row, note, section_title, sized};
+use super::{action, field_label, field_style, footer_row, note, section, typed, value_box, words};
+use crate::chrome::controls::{Button, Kind, button};
 use crate::settings::general::{General, MOST_WORKERS, WorkerRow};
-use crate::theme::Styles;
+use crate::theme::{Styles, Type, bleed, height, page, radius, role, space};
 
 /// The words under the two preferences about what the dictation asks for.
 pub const DICTATION_NOTE: &str = "Dictation asks for Accessibility and Microphone access. It sees every keystroke\u{2019}s keycode and modifiers, never the text. Off by default.";
@@ -71,16 +72,6 @@ pub struct Out {
     pub discard: bool,
 }
 
-fn boxed(ui: &mut Ui, id: &'static str, body: impl FnOnce(&mut Ui)) {
-    let (raised, border) = (ui.theme().raised, ui.theme().border);
-    let style = Style::column()
-        .size(Sizing::GROW, Sizing::FIT)
-        .fill(raised)
-        .radius(8.0)
-        .border(1.0, border);
-    ui.container(Id::new(id), &style, body);
-}
-
 /// The words of a preference: the node's name, the title, the line under
 /// it, and the switch's name for the window.
 #[derive(Clone, Copy)]
@@ -91,8 +82,10 @@ struct Words<'a> {
     switch: &'a str,
 }
 
-/// A switch with its words: title and description on the left, "On" or
-/// "Off" and the track on the right.
+/// A switch with its words: title (`ui`) and description (`label`, the
+/// second ink) on the text edge, "On" or "Off" and the track ending on
+/// the right text edge. The track is [`page::SWITCH`]; on is the ink,
+/// since amber means "waiting for you".
 fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bool) -> bool {
     let Words {
         id,
@@ -100,57 +93,63 @@ fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bo
         description,
         switch,
     } = *words;
+    // the switch's box takes a step of 4 beside the track; the row's right
+    // padding gives it back so the track ends on the text edge
     let line = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(20.0, 20.0))
-        .gap(24.0)
+        .padding(Edges {
+            left: bleed::READING,
+            right: bleed::READING - space::S4,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .gap(space::S24)
         .align(Align::Start, Align::Center);
     let mut clicked = false;
     ui.container(Id::new(id), &line, |ui| {
-        let words = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
+        let words = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S2);
         ui.container(Id::new("words"), &words, |ui| {
             ui.label(
                 Id::new("title"),
                 title,
-                &sized(styles.body, 13.0, None),
+                &typed(styles, Type::UI, role::TEXT),
                 false,
             );
             ui.label(
                 Id::new("description"),
                 description,
-                &dim(sized(styles.body, 12.0, None)),
+                &typed(styles, Type::LABEL, role::TEXT_2),
                 true,
             );
         });
         let track_style = Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(28.0))
-            .gap(8.0)
-            .padding(Edges::xy(4.0, 0.0))
-            .radius(6.0)
+            .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+            .gap(space::S8)
+            .padding(Edges::xy(space::S4, 0.0))
+            .radius(radius::CONTROL)
             .align(Align::Center, Align::Center);
         let body = |ui: &mut Ui| {
             ui.label(
                 Id::new("state"),
                 if on { "On" } else { "Off" },
-                &dim(sized(styles.body, 12.0, None)),
+                &typed(styles, Type::LABEL, role::TEXT_2),
                 false,
             );
+            let (width, tall) = page::SWITCH;
             let track = Style::row()
-                .size(Sizing::Fixed(34.0), Sizing::Fixed(20.0))
-                .padding(Edges::xy(3.0, 3.0))
-                .radius(10.0)
+                .size(Sizing::Fixed(width), Sizing::Fixed(tall))
+                .padding(Edges::all(space::S2))
+                .radius(tall / 2.0)
                 .align(if on { Align::End } else { Align::Start }, Align::Center)
-                // on is the ink: amber means "waiting for you"
-                .fill(Paint::indexed(if on {
-                    crate::theme::role::TEXT
-                } else {
-                    crate::theme::role::FILL_2
-                }));
+                .fill(Paint::indexed(if on { role::TEXT } else { role::FILL_2 }));
             ui.container(Id::new("track"), &track, |ui| {
+                let side = tall - 2.0 * space::S2;
                 let knob = Style::row()
-                    .size(Sizing::Fixed(14.0), Sizing::Fixed(14.0))
-                    .radius(7.0)
-                    .fill(Paint::indexed(ev_ui::slot::BACKGROUND));
+                    .size(Sizing::Fixed(side), Sizing::Fixed(side))
+                    .radius(side / 2.0)
+                    .fill(Paint::indexed(role::BG));
                 ui.container(Id::new("knob"), &knob, |_| {});
             });
         };
@@ -173,12 +172,34 @@ fn preference(ui: &mut Ui, styles: &Styles, words: &Words, on: bool, enabled: bo
     clicked
 }
 
-fn hairline(ui: &mut Ui, id: &'static str) {
-    let border = ui.theme().border;
-    let style = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(1.0))
-        .fill(border);
-    ui.container(Id::new(id), &style, |_| {});
+/// A labeled field of a worker, [`space::S4`] under its label; one that
+/// cannot be edited shows its value.
+fn worker_field(
+    ui: &mut Ui,
+    styles: &Styles,
+    (i, label): (usize, &str),
+    state: &mut ev_ui::TextFieldState,
+    (focus, enabled): (bool, bool),
+    out: &mut Out,
+) {
+    let field = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
+    ui.container(Id::new("field").with(i as u64), &field, |ui| {
+        field_label(ui, styles, label);
+        if enabled {
+            if focus {
+                ui.focus(Id::new("input"));
+            }
+            let style = field_style(ui, styles);
+            let response = ui.text_field(Id::new("input"), state, "", &style);
+            out.changed |= response.changed;
+            out.escaped |= response.escaped;
+        } else {
+            // a field cannot be disabled: its value is only shown
+            value_box(ui, styles, Id::new("input"), state.text());
+        }
+    });
 }
 
 fn worker(
@@ -190,86 +211,54 @@ fn worker(
     enabled: bool,
     out: &mut Out,
 ) {
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(8.0);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S16);
     ui.container(Id::new("worker").with(at as u64), &column, |ui| {
         for (i, (label, state)) in LABELS.iter().zip(row.fields.iter_mut()).enumerate() {
-            let field = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
-            ui.container(Id::new("field").with(i as u64), &field, |ui| {
-                ui.label(
-                    Id::new("label"),
-                    label,
-                    &sized(styles.body, 13.0, None),
-                    false,
-                );
-                if enabled {
-                    if focus && i == 0 {
-                        ui.focus(Id::new("input"));
-                    }
-                    let style = super::super::start::field_style(ui, styles);
-                    let response = ui.text_field(Id::new("input"), state, "", &style);
-                    out.changed |= response.changed;
-                    out.escaped |= response.escaped;
-                } else {
-                    // a field cannot be disabled: its value is only shown
-                    let (background, border) = (ui.theme().background, ui.theme().border);
-                    let boxed = Style::row()
-                        .size(Sizing::GROW, Sizing::Fixed(34.0))
-                        .padding(Edges::xy(10.0, 0.0))
-                        .radius(6.0)
-                        .fill(background)
-                        .border(1.0, border)
-                        .align(Align::Start, Align::Center);
-                    ui.container(Id::new("input"), &boxed, |ui| {
-                        ui.label(
-                            Id::new("value"),
-                            state.text(),
-                            &dim(sized(styles.body, 13.0, None)),
-                            false,
-                        );
-                    });
-                }
-            });
+            worker_field(
+                ui,
+                styles,
+                (i, label),
+                state,
+                (focus && i == 0, enabled),
+                out,
+            );
         }
-        if action(
-            ui,
-            styles,
-            Id::new("remove"),
-            "Remove worker",
-            enabled,
-            false,
-        ) {
-            out.remove = Some(at);
-        }
+        let actions = Style::row().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("actions"), &actions, |ui| {
+            if action(
+                ui,
+                styles,
+                Id::new("remove"),
+                "Remove worker",
+                enabled,
+                false,
+            ) {
+                out.remove = Some(at);
+            }
+        });
     });
 }
 
 fn workers(ui: &mut Ui, styles: &Styles, edits: &mut General, enabled: bool, out: &mut Out) {
-    let pad = Style::column()
+    let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(20.0, 20.0))
-        .gap(12.0);
-    ui.container(Id::new("workers"), &pad, |ui| {
-        let header = Style::row()
-            .size(Sizing::FIT, Sizing::Fixed(24.0))
-            .padding(Edges::xy(4.0, 0.0))
-            .radius(6.0)
-            .align(Align::Start, Align::Center);
+        .gap(space::S16);
+    ui.container(Id::new("workers"), &column, |ui| {
+        // a ghost disclosure, its words on the text edge
         let title = if edits.workers_open {
             "SSH workers \u{25be}"
         } else {
             "SSH workers \u{25b8}"
         };
-        let id = Id::new("toggle-workers");
-        let words = |ui: &mut Ui| {
-            ui.label(Id::new("l"), title, &sized(styles.body, 13.0, None), false);
-        };
-        if enabled {
-            out.toggle_workers = ui
-                .clickable(id, Role::Button, "SSH workers", &header, |ui, _| words(ui))
-                .clicked();
-        } else {
-            ui.container(id, &header, words);
-        }
+        let toggle = Button::new(Kind::Ghost, title)
+            .named("SSH workers")
+            .enabled(enabled);
+        let head = Style::row().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("workers-head"), &head, |ui| {
+            out.toggle_workers = button(ui, styles, None, Id::new("toggle-workers"), toggle);
+        });
         if !edits.workers_open {
             return;
         }
@@ -280,7 +269,7 @@ fn workers(ui: &mut Ui, styles: &Styles, edits: &mut General, enabled: bool, out
             "Ev must already run remotely. Saved changes reload on this machine only.",
         );
         if let Some(error) = &edits.ssh_invalid {
-            ui.label(Id::new("invalid"), error, &styles.error, true);
+            words(ui, Id::new("invalid"), error, &styles.error, true);
         }
         let focus = edits.focus_worker.take();
         for (at, row) in edits.workers.iter_mut().enumerate() {
@@ -292,31 +281,33 @@ fn workers(ui: &mut Ui, styles: &Styles, edits: &mut General, enabled: bool, out
             "Add SSH worker"
         };
         let room = edits.workers.len() < MOST_WORKERS;
-        if action(ui, styles, Id::new("add"), label, enabled && room, false) {
-            out.add = true;
-        }
+        let actions = Style::row().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("add-row"), &actions, |ui| {
+            if action(ui, styles, Id::new("add"), label, enabled && room, false) {
+                out.add = true;
+            }
+        });
     });
 }
 
-/// The banner of unsaved edits at close.
+/// The banner of unsaved edits at close: a block on `fill_1` one bleed
+/// outside the text edge, its words and Keep editing, Discard and close.
 pub fn banner(ui: &mut Ui, styles: &Styles, busy: bool) -> (bool, bool) {
-    let (raised, accent) = (ui.theme().raised, ui.theme().accent);
     let style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 16.0))
-        .gap(12.0)
-        .fill(raised)
-        .radius(8.0)
-        .border(1.0, accent);
+        .padding(Edges::xy(bleed::READING, space::S12))
+        .gap(space::S12)
+        .fill(Paint::indexed(role::FILL_1))
+        .radius(radius::BLOCK);
     let (mut keep, mut discard) = (false, false);
     ui.container(Id::new("confirm"), &style, |ui| {
         ui.label(
             Id::new("words"),
             "Unsaved settings. Keep editing to save in each tab, or discard all edits.",
-            &sized(styles.body, 13.0, None),
+            &typed(styles, Type::UI, role::TEXT),
             true,
         );
-        let buttons = Style::row().size(Sizing::GROW, Sizing::FIT).gap(8.0);
+        let buttons = Style::row().size(Sizing::GROW, Sizing::FIT).gap(space::S8);
         ui.container(Id::new("buttons"), &buttons, |ui| {
             keep = action(ui, styles, Id::new("keep"), "Keep editing", true, false);
             discard = action(
@@ -332,49 +323,35 @@ pub fn banner(ui: &mut Ui, styles: &Styles, busy: bool) -> (bool, bool) {
     (keep, discard)
 }
 
-/// The tab's content: both sections.
+/// The tab's content: both sections, with no box.
 pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, edits: &mut General) -> Out {
     let mut out = Out::default();
     let enabled = facts.editable;
-    let section = Style::column().size(Sizing::GROW, Sizing::FIT).gap(12.0);
-    ui.container(Id::new("preferences"), &section, |ui| {
-        section_title(ui, styles, "preferences-title", "Preferences");
-        boxed(ui, "preferences-box", |ui| {
-            let sounds = Words {
-                id: "sounds",
-                title: "Notification sounds",
-                description: "Play sounds for other sessions at the alert volume.",
-                switch: "Notification sounds switch",
-            };
-            out.sounds = preference(ui, styles, &sounds, !edits.sounds_off, enabled);
-            hairline(ui, "sounds-line");
-            let dictation = Words {
-                id: "dictation",
-                title: "System-wide dictation",
-                description: "Hold left Option-Space in any app to type into the focused field.",
-                switch: "System-wide dictation switch",
-            };
-            out.dictation = preference(ui, styles, &dictation, edits.dictation_on, enabled);
-            let words = Style::column()
-                .size(Sizing::GROW, Sizing::FIT)
-                .padding(Edges {
-                    left: 20.0,
-                    right: 20.0,
-                    top: 0.0,
-                    bottom: 20.0,
-                })
-                .gap(6.0);
-            ui.container(Id::new("preferences-notes"), &words, |ui| {
-                note(ui, styles, "dictation-note", DICTATION_NOTE);
-                note(ui, styles, "not-built", NOT_BUILT);
-            });
+    section(ui, styles, "preferences", "Preferences", |ui| {
+        let sounds = Words {
+            id: "sounds",
+            title: "Notification sounds",
+            description: "Play sounds for other sessions at the alert volume.",
+            switch: "Notification sounds switch",
+        };
+        out.sounds = preference(ui, styles, &sounds, !edits.sounds_off, enabled);
+        let dictation = Words {
+            id: "dictation",
+            title: "System-wide dictation",
+            description: "Hold left Option-Space in any app to type into the focused field.",
+            switch: "System-wide dictation switch",
+        };
+        out.dictation = preference(ui, styles, &dictation, edits.dictation_on, enabled);
+        let notes = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4);
+        ui.container(Id::new("preferences-notes"), &notes, |ui| {
+            note(ui, styles, "dictation-note", DICTATION_NOTE);
+            note(ui, styles, "not-built", NOT_BUILT);
         });
     });
-    ui.container(Id::new("connections"), &section, |ui| {
-        section_title(ui, styles, "connections-title", "Connections");
-        boxed(ui, "connections-box", |ui| {
-            workers(ui, styles, edits, enabled, &mut out);
-        });
+    section(ui, styles, "connections", "Connections", |ui| {
+        workers(ui, styles, edits, enabled, &mut out);
     });
     out
 }

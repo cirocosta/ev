@@ -116,6 +116,7 @@ mod settings_files;
 mod settings_general;
 mod settings_menus;
 mod settings_page;
+mod settings_pages_scale;
 mod settings_providers;
 mod settings_providers_guard;
 mod settings_providers_key;

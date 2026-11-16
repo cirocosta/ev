@@ -34,7 +34,7 @@ pub mod shortcuts;
 
 use super::controls::{self, Button, Kind, button};
 use crate::settings::Tab;
-use crate::theme::{Styles, Type, bleed, height, page, radius, role, scale, space};
+use crate::theme::{Styles, Type, bleed, height, page, radius, role, space};
 
 /// What the reader did in the frame of the page.
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -76,22 +76,6 @@ impl Edge {
             (Some(view), Some(content)) => Edge::under(view, content) != self.under,
             _ => false,
         }
-    }
-}
-
-pub(super) fn sized(base: TextStyle, size: f32, font: Option<ev_draw::text::FontId>) -> TextStyle {
-    TextStyle {
-        size,
-        line_height: scale::line(size),
-        font: font.unwrap_or(base.font),
-        ..base
-    }
-}
-
-pub(super) fn dim(base: TextStyle) -> TextStyle {
-    TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..base
     }
 }
 
