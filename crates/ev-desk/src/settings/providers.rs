@@ -27,6 +27,8 @@ use ev_protocol::providers::{AuthSource, Config, Connection, Defaults};
 use ev_ui::TextFieldState;
 
 #[cfg(test)]
+mod recovery_duplicate_tests;
+#[cfg(test)]
 mod recovery_tests;
 
 /// The roles of the Defaults tab: the name shown and the capability a
@@ -269,12 +271,23 @@ impl Providers {
     }
 
     pub(crate) fn select_recovery(&mut self, connection: &str) -> Result<(), &'static str> {
-        let index = (0..self.draft.connections.len())
-            .find(|&i| self.current_id(i) == Some(connection))
-            .ok_or("That connection is not in this machine's current settings.")?;
-        if self.connection != Some(index) {
-            self.select(index);
+        if self
+            .connection
+            .is_some_and(|i| self.current_id(i) == Some(connection))
+        {
+            return Ok(());
         }
+        let mut matching =
+            (0..self.draft.connections.len()).filter(|&i| self.current_id(i) == Some(connection));
+        let index = matching
+            .next()
+            .ok_or("That connection is not in this machine's current settings.")?;
+        if matching.next().is_some() {
+            return Err(
+                "More than one connection uses that ID. Choose the intended connection before opening its settings.",
+            );
+        }
+        self.select(index);
         Ok(())
     }
     /// Whether a machine was never asked.

@@ -180,6 +180,7 @@ mod settings_providers_key;
 mod settings_quit;
 mod settings_recording;
 mod settings_recovery;
+mod settings_recovery_duplicate;
 mod settings_row_buttons;
 mod settings_scale;
 mod settings_shortcuts;
