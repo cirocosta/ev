@@ -635,25 +635,43 @@ impl Harness {
 
     pub fn evict_result(&mut self, id: RequestId) {
         let key = SessionKey::new("alpha", ID);
+        let mut markers = Vec::new();
         for n in 0..=ev_live::request::OUTCOMES {
-            let command = Command::Submit {
-                id: format!("evict-{n}"),
-                text: "evict".into(),
-                mode: ev_live::SubmitMode::Queue,
-                attachments: Vec::new(),
+            // submit also adds local pending inputs that can hide the feed.
+            // metadata changes wait for journal events, which this source holds.
+            let command = Command::SetMeta {
+                title: Some(format!("evict-{n}")),
+                description: None,
+                expect_title: None,
             };
-            self.rig.desk().hub().request(&key, command.clone());
+            let marker = self.rig.desk().hub().request(&key, command.clone());
             let gate = self.next();
+            assert_eq!(gate.session, key);
             assert_eq!(
                 gate.command, command,
                 "an action escaped before UI consumption"
             );
-            gate.finish(&mut self.rig, Ok(()));
+            assert_eq!(gate.finish(&mut self.rig, Ok(())), marker);
+            markers.push(marker);
         }
-        assert!(matches!(
-            self.rig.desk().hub().requests().load().fate(&key, id),
-            Fate::Unknown
-        ));
+        let requests = self.rig.desk().hub().requests().load();
+        assert!(matches!(requests.fate(&key, id), Fate::Unknown));
+        assert!(matches!(requests.fate(&key, markers[0]), Fate::Unknown));
+        assert_eq!(
+            requests
+                .session(&key)
+                .expect("marker outcomes")
+                .outcomes
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            markers[1..]
+        );
+        assert!(
+            markers[1..]
+                .iter()
+                .all(|marker| matches!(requests.fate(&key, *marker), Fate::Accepted))
+        );
     }
 
     pub fn absence(&mut self) {

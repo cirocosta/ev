@@ -21,6 +21,7 @@ mod terminal_support;
 
 // tests, alphabetical
 mod approval;
+mod approval_eviction;
 mod approval_frame_diagnostic;
 mod approval_mcp;
 mod approval_waits;
