@@ -43,7 +43,7 @@ The values of New:
 | --- | --- |
 | `Missing` | Not in the tree and not on a branch. |
 | `Model only` | The data plane produces it (`ev-live` rows, snapshots, requests); nothing draws or runs it. |
-| `In progress` | Partly built: the window, sidebar, tabs, feed cards, composer wiring and the inspector's Details and Files tabs have this value. |
+| `In progress` | Partly built; the row's Notes identify the remaining behavior. |
 | `Implemented` | In the tree, including a difference from the old viewer that the owner decided (say so in Notes). For a row of a service (a record, the command line, the shortcuts file) the behavior exists. For a row of a screen it means the screen exists. |
 
 A Test cell starts with the kind of test:
@@ -53,7 +53,7 @@ A Test cell starts with the kind of test:
 | `data:` | A test of the data plane (`ev-live` rows, directory, requests, source). It proves what the model produces, not what a person sees. |
 | `toolkit:` | A test of a mechanism in `ev-ui` (surface, fold, anchor, text field). It proves the mechanism, not the feature that will use it. |
 | `unit:` | A test of a service in `ev-desk` (records, shortcuts, instance, log, paths). |
-| `interaction:` | A test that drives the real feature with pointer or keys. None exists yet. |
+| `interaction:` | A test that drives the real feature with pointer or keys. |
 | (no prefix) | An integration test of a command, such as `ev-desk/tests/cli.rs`. |
 
 A Test cell on a `Missing` row names a test of the neighboring data. It
@@ -78,10 +78,10 @@ scenario's test and capture. Do not write a test for a row that a
 scenario already drives.
 
 One row is done today (a click on a tool call's line shows or hides its
-result): it is the only `Implemented` row with an `interaction:` test and
-a capture. Captures exist for the feed's looks (`dense-answer`,
-`dense-feed`, `composer-empty`, `recorded-multiturn`) and for some
-workspace rows; every other row has `None`.
+result): its interaction test and matched old-viewer capture meet all three
+conditions. Other Capture cells include appearance checks and synthetic
+new-viewer poses. They count as captured, but do not prove done without a
+matched old-viewer comparison.
 
 The summary counts a `data:`, `toolkit:` or `unit:` test as tested and
 counts `interaction:` tests apart. A row with only the first three
@@ -114,14 +114,14 @@ capture and rows that meet the rule above.
 
 | Area | Rows | Implemented | Model only | In progress | Missing | Tested | Interaction-tested | Captured | Done |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [Feed](parity-feed.md) | 118 | 90 | 8 | 4 | 16 | 102 | 15 | 44 | 1 |
+| [Feed](parity-feed.md) | 118 | 92 | 5 | 5 | 16 | 102 | 22 | 51 | 1 |
 | [Composer](parity-composer.md) | 72 | 47 | 2 | 8 | 15 | 53 | 47 | 21 | 0 |
 | [Workspace](parity-workspace.md) | 88 | 43 | 7 | 21 | 17 | 61 | 18 | 13 | 0 |
 | [Commands](parity-commands.md) | 79 | 62 | 0 | 4 | 13 | 66 | 47 | 25 | 0 |
 | [Documents](parity-documents.md) | 70 | 49 | 1 | 5 | 15 | 55 | 23 | 7 | 0 |
 | Panels (four pages, below) | 261 | 88 | 8 | 25 | 140 | 109 | 91 | 44 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 425 | 29 | 68 | 229 | 494 | 244 | 154 | 1 |
+| Total | 751 | 427 | 26 | 69 | 229 | 494 | 251 | 161 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:
@@ -136,7 +136,7 @@ line limit:
 Read the counts as follows. The `Implemented` rows are services without
 a window (records, the shortcuts catalog, the command line, the instance,
 the panic log, the text field, and the file editor's buffer, keys and
-save rules in `ev-edit`, not yet hosted by the application) and the
+save rules in `ev-edit`) and the
 screens that exist: the window frame, the sidebar, the feed's cards and
 the composer's core. The `Model only` rows are data that nothing draws
 yet. Most of the panels area is not there. The first visual comparisons
