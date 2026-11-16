@@ -14,6 +14,9 @@ mod common;
 #[path = "desk/memory_rig/mod.rs"]
 mod memory_rig;
 
+#[path = "desk/timeline_allocation_warm.rs"]
+mod timeline_allocation_warm;
+
 use common::{Rig, calm};
 use ev_gauge::alloc::{Counting, thread_counts};
 use ev_host::Event;
@@ -280,6 +283,7 @@ fn timeline_frames_allocate_nothing(
             for _ in 0..40 {
                 step(rig.desk().shown_timeline_mut().expect("timeline"), forth);
                 rig.nudge();
+                timeline_allocation_warm::ready(rig);
             }
         }
     };
