@@ -114,6 +114,17 @@ fn a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way() 
             "{what}: the key's end says no error and no tokens: {}",
             row.line()
         );
+        // what to do, as the old viewer says it under the line
+        // (`144c5067:crates/ev-view/src/session/credentials.rs:48`)
+        let advice = row
+            .text("Nothing was sent.")
+            .unwrap_or_else(|| panic!("{what}: no advice: {}", row.line()));
+        assert_eq!(
+            advice.text,
+            "Nothing was sent. Save a key for the connection, then try again; \
+             this conversation is kept."
+        );
+        assert!(advice.y > row.texts[0].y, "under the line");
     }
 }
 
