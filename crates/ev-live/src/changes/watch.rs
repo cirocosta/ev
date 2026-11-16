@@ -359,6 +359,7 @@ struct Task {
     last: Option<Arc<ChangesSnap>>,
 }
 
+#[allow(clippy::too_many_arguments)] // the task's handles, passed once
 async fn run(
     hub: ChangesHub,
     tasks: TaskTracker,
@@ -407,7 +408,7 @@ async fn run(
                 while wakes.try_recv().is_ok() {}
             }
             Some((key, revision, answer)) = answers.recv() => {
-                task.fetched(&key, revision, answer);
+                task.fetched(&key, revision, &answer);
                 #[cfg(feature = "probe")]
                 taken.fetch_add(1, std::sync::atomic::Ordering::Release);
             }
@@ -605,7 +606,7 @@ impl Task {
         &mut self,
         key: &SessionKey,
         asked: u64,
-        answer: Result<Arc<Vec<FileChange>>, RequestError>,
+        answer: &Result<Arc<Vec<FileChange>>, RequestError>,
     ) {
         let current = self.world();
         let waiting = {
@@ -625,14 +626,14 @@ impl Task {
                 }
                 return;
             }
-            if let Ok(files) = &answer {
+            if let Ok(files) = answer {
                 net.kept = Some((asked, Arc::clone(files)));
             }
             std::mem::take(&mut net.waiting)
         };
         for (group, path, done) in waiting {
             let revision = self.file_revision((group, &path)).unwrap_or(0);
-            let file = match &answer {
+            let file = match answer {
                 Ok(files) => Ok(Arc::new(net_file(files, &path, rev(asked)))),
                 Err(error) => Err(error.clone()),
             };
