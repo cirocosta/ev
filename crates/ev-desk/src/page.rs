@@ -428,6 +428,18 @@ impl Desk {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                // a shell reference under the pointer shows its call's card
+                let cited = response
+                    .hover
+                    .as_ref()
+                    .filter(|h| h.present)
+                    .and_then(|h| crate::ref_card::cited(&tab.data, h));
+                self.ref_card = cited.and_then(|call| {
+                    crate::ref_card::card(&tab.data, call, self.ref_card.as_ref())
+                });
+                if let Some(card) = &self.ref_card {
+                    crate::ref_card::show(ui, &self.styles, card);
+                }
                 if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key) {
                     tab.data.jump_to_row(id, ui);
                 }

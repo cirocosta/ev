@@ -129,6 +129,7 @@ mod project_page;
 mod projects;
 mod prompt;
 mod real_server;
+mod ref_card;
 mod reopen_draft;
 mod reopen_draft_editor;
 mod reveal;
