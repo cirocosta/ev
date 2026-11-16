@@ -74,6 +74,7 @@ pub const CASES: &[Case] = &[
         archives_10k_scroll,
     )
     .zero_alloc(),
+    Case::new("desk.machine_page", 1000, machine_page).report_only(),
 ];
 
 const WIDTH: f32 = 1200.0;
@@ -1409,6 +1410,51 @@ fn archives_10k_scroll(run: &mut Run) {
             bench.sample(run, &mut sums);
         }
         run.note("records", 10_000.0);
+        finish(bench, run, &sums);
+    });
+}
+
+/// The machine page with its four charts full (40 samples each): a
+/// sample is the frame that takes a new poll, which moves every chart,
+/// so the four lines are laid again and the page's unit is painted anew.
+fn machine_page(run: &mut Run) {
+    let spec = Spec {
+        sessions: 200,
+        follows: 1,
+        replay: 2000,
+        ..CALM
+    };
+    with_world(spec, run, |bench, run| {
+        let mut sums = Sums::default();
+        bench.settle(&mut |d| {
+            d.feed()
+                .is_some_and(|f| matches!(f.snapshot().status, Status::Live))
+        });
+        bench.desk().open_machine_page("alpha");
+        bench.nudge();
+        bench.settle(&mut |d| d.machine_page_polls() >= 1);
+        // fill the charts' rings
+        while bench.desk().machine_page_polls() < 41 {
+            let polls = bench.desk().machine_page_polls();
+            bench.desk().refresh_machine_page();
+            bench.settle(&mut |d| d.machine_page_polls() > polls);
+        }
+        for _ in 0..60 {
+            let polls = bench.desk().machine_page_polls();
+            bench.desk().refresh_machine_page();
+            // the poll arrives off the frame; the sample is the frame
+            // that takes it
+            let started = Instant::now();
+            while !bench.desk().machine_page_wants_frame() {
+                assert!(started.elapsed() < Duration::from_secs(10), "no poll");
+                std::thread::yield_now();
+            }
+            bench.sample(run, &mut sums);
+            bench.settle(&mut |d| d.machine_page_polls() > polls);
+        }
+        let quads: usize = bench.desk().machine_chart_quads().iter().sum();
+        #[allow(clippy::cast_precision_loss)] // a few hundred quads
+        run.note("chart_quads", quads as f64);
         finish(bench, run, &sums);
     });
 }
