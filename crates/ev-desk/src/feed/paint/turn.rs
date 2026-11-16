@@ -7,18 +7,19 @@
 //! header toggles the fold, except on "Prompt" at its right, which opens
 //! the instructions and the prompt the model received. The snapshot holds
 //! the first line of the prompt and no instructions, so the control is
-//! drawn dim and does nothing until the model carries them. The end is a quiet line: "Worked for 2m 5s",
-//! the tokens and the cost, the error of a failed turn in the failure
-//! color, and for a connection without an API key a button to its
+//! drawn dim and does nothing until the model carries them. The end is a
+//! quiet line: "Worked for 2m 5s", the tokens and the cost, then the error
+//! of a failed turn in the failure color, cut to the line as the old
+//! viewer cuts it; for a connection without an API key, a button to its
 //! settings.
 
 use std::fmt::Write as _;
 
-use ev_draw::geom::{Point, Rect};
+use ev_draw::geom::Rect;
 use ev_live::row::{TurnEndRow, TurnHead, TurnState};
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, LEVEL, fmt, lines_guess, tint};
+use super::{Canvas, LABEL, LEVEL, fmt, tint};
 use crate::feed::hit::Hit;
 use crate::theme::slots;
 
@@ -112,9 +113,15 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         meta.push_str(&fmt::cost(cost));
     }
     if end.missing_key.is_none() {
-        at += c.label(&meta, st.faint, at, top);
+        at += c.label(&meta, st.faint, at, top) + 12.0;
     }
-    let _ = at;
+    // the error ends the line, one line cut to the room left
+    // (`144c5067:crates/ev-view/src/cards.rs:285`)
+    if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
+        let style = tint(label_style, slots::FAILED);
+        let shown = c.fit(error, style, (right - at).max(0.0));
+        c.label(&shown, style, at, top);
+    }
     let mut height = END_LINE;
     if end.missing_key.is_some() {
         // the action: a pill that opens the connection's settings
@@ -136,19 +143,14 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         c.hit(rect, Hit::OpenSettings);
         height = rect.h;
     }
-    if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
-        let style = st.error;
-        let used = c.put(error, style, Point::new(x, height + 4.0), Some(c.w));
-        height += 4.0 + used;
-    }
     height
 }
 
-/// The end's height without shaping.
-pub fn estimate_end(end: &TurnEndRow, width: f32) -> f32 {
-    let error = end
-        .error
-        .as_deref()
-        .map_or(0.0, |e| lines_guess(e, width, 6.4) * 16.0 + 4.0);
-    END_LINE + error
+/// The end's height: one line, or the settings button's.
+pub fn estimate_end(end: &TurnEndRow) -> f32 {
+    if end.missing_key.is_some() {
+        crate::theme::height::CONTROL
+    } else {
+        END_LINE
+    }
 }

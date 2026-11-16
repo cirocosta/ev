@@ -314,11 +314,18 @@ fn a_turn_end_shows_its_label_tokens_and_cost_and_the_error_in_the_failure_color
         unreachable!()
     };
     assert_eq!(end.state, TurnState::Failed);
-    // a plain end has no error text
-    let plain = find(
-        |r| matches!(r.body(), RowBody::TurnEnd(e) if e.error.is_none() && e.missing_key.is_none()),
-    );
-    assert!(bench.paint(&plain, 780.0, 1.0).height < painted.height);
+    // the error ends the line, as in the old viewer: one line high
+    let y = |needle: &str| {
+        painted
+            .chunk
+            .texts()
+            .iter()
+            .zip(&texts)
+            .find(|(_, t)| t.contains(needle))
+            .map(|(p, _)| (p.origin.y, p.lines.lines.len()))
+    };
+    assert_eq!(y("model refused"), y("Worked for"));
+    assert_eq!(y("model refused").map(|(_, n)| n), Some(1));
 }
 
 /// The rows of Markdown `src`, as a list.

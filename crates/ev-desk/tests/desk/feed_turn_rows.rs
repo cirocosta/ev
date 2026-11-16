@@ -1,0 +1,251 @@
+//! The rows around turns, as the window paints them: a turn's end line
+//! with its time, tokens, cost or error, the missing key's end, the
+//! workspace line before the first turn, the notes between turns, and
+//! long content in rows of at most 40 lines (`docs/ev-view/feed.md`,
+//! "Turns" and "How events become rows").
+
+use std::fmt::Write as _;
+
+use crate::common;
+
+use common::Rig;
+use common::events::Journal;
+use common::screen::{self, painted, rows_where};
+use ev_live::RowBody;
+use serde_json::json;
+
+/// The ids of the end rows, in order.
+fn ends(rig: &mut Rig) -> Vec<u64> {
+    rows_where(rig, |b| matches!(b, RowBody::TurnEnd(_)))
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect()
+}
+
+#[test]
+fn a_turns_end_says_how_long_it_worked_its_tokens_its_cost_or_its_error() {
+    let mut j = Journal::new(json!({}));
+    j.turn(
+        1,
+        (0, 125),
+        "one",
+        "a",
+        json!({"status": "done", "usage": {"input_tokens": 45_800, "output_tokens": 152, "cost_usd": 0.12}}),
+    );
+    j.turn(
+        2,
+        (200, 209),
+        "two",
+        "b",
+        json!({"status": "error", "error": "model refused", "usage": {"input_tokens": 100, "output_tokens": 7}}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    let ends = ends(&mut rig);
+    assert_eq!(ends.len(), 2);
+
+    let done = painted(&mut rig, ends[0]);
+    assert_eq!(done.texts[0].text, "Worked for 2m 5s", "{}", done.line());
+    let meta = done.text(" in ").expect("the tokens");
+    // the old viewer's figures: four places under a dollar
+    assert_eq!(meta.text, "45.8k in \u{b7} 152 out \u{b7} $0.1200");
+    assert!(meta.x > done.texts[0].x, "the tokens follow the time");
+    assert!((meta.y - done.texts[0].y).abs() < 0.5, "on the time's line");
+
+    let failed = painted(&mut rig, ends[1]);
+    assert_eq!(failed.texts[0].text, "Worked for 9.0s", "{}", failed.line());
+    assert!(failed.has("100 in \u{b7} 7 out"), "{}", failed.line());
+    // on the same line, after the tokens, as the old viewer sets it
+    // (`144c5067:crates/ev-view/src/cards.rs:285`)
+    let meta = failed.text(" in ").expect("the tokens");
+    let error = failed.text("model refused").expect("the error");
+    assert!(
+        (error.y - failed.texts[0].y).abs() < 0.5 && error.x > meta.x,
+        "the error follows the tokens on the end line: {failed:?}"
+    );
+    assert_eq!(error.lines, 1);
+}
+
+#[test]
+fn a_turn_with_no_api_key_ends_with_the_connection_and_a_compact_the_same_way() {
+    let mut j = Journal::new(json!({}));
+    j.turn(
+        1,
+        (0, 1),
+        "hi",
+        "",
+        json!({"status": "error", "error": "no key", "reason": "credentials", "connection": "conn-7"}),
+    );
+    // a /compact request on that connection: never compacted
+    j.push(
+        10,
+        "input",
+        json!({"id": "c", "mode": "queue", "compact": true}),
+    );
+    j.push(10, "turn.start", json!({"id": "tc"}));
+    j.push(
+        10,
+        "discard",
+        json!({"input": "c", "reason": "compaction requested"}),
+    );
+    j.push(
+        11,
+        "turn.end",
+        json!({"id": "tc", "status": "error", "error": "compaction failed: no key",
+            "reason": "credentials", "connection": "conn-7"}),
+    );
+    let mut rig = Rig::with_journal(&j.text());
+    let ends = ends(&mut rig);
+    assert_eq!(ends.len(), 2);
+    for (end, what) in ends.into_iter().zip(["a prompt", "/compact"]) {
+        let row = painted(&mut rig, end);
+        assert_eq!(
+            row.texts.first().map(|t| t.text.as_str()),
+            Some("No API key for connection conn-7"),
+            "{what}: {}",
+            row.line()
+        );
+        assert!(
+            row.has("Open connection settings"),
+            "{what}: {}",
+            row.line()
+        );
+        assert!(
+            !row.has("no key") && !row.has("ompaction failed") && !row.has(" in "),
+            "{what}: the key's end says no error and no tokens: {}",
+            row.line()
+        );
+    }
+}
+
+#[test]
+fn the_workspace_line_comes_before_the_first_turn() {
+    let workspace = json!({"workspace": {"repository": "repo", "base_ref": "refs/heads/main",
+        "path": "/work", "branch": "ev/task/s", "id": "s", "alias": "origin",
+        "endpoint": "local", "endpoint_hash": "h", "request_hash": "h"}});
+    let mut j = Journal::new(workspace.clone());
+    j.push(1, "workspace_base", json!({"commit": "abc"}));
+    j.push(
+        2,
+        "workspace_ready",
+        json!({"id": "s", "path": "/work", "branch": "ev/task/s", "commit": "abc"}),
+    );
+    j.turn(1, (3, 4), "one", "a", json!({"status": "done"}));
+    let mut rig = Rig::with_journal(&j.text());
+    let setup = rows_where(&mut rig, |b| matches!(b, RowBody::Setup(_)));
+    let turn = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)));
+    assert!(setup[0].0 < turn[0].0, "before the first turn");
+    let row = painted(&mut rig, setup[0].1);
+    assert_eq!(row.line(), "Working in /work \u{b7} repo @ ev/task/s");
+    let head = painted(&mut rig, turn[0].1);
+    assert!(row.rect.y < head.rect.y, "drawn above the turn");
+
+    // still provisioning, and failed
+    let pending = Journal::new(workspace.clone());
+    let mut rig = Rig::with_journal(&pending.text());
+    let id = rows_where(&mut rig, |b| matches!(b, RowBody::Setup(_)))[0].1;
+    assert_eq!(painted(&mut rig, id).line(), "Preparing workspace\u{2026}");
+    let mut failed = Journal::new(workspace);
+    failed.push(
+        1,
+        "workspace_error",
+        json!({"phase": "copy", "message": "disk full"}),
+    );
+    let mut rig = Rig::with_journal(&failed.text());
+    let id = rows_where(&mut rig, |b| matches!(b, RowBody::Setup(_)))[0].1;
+    assert_eq!(
+        painted(&mut rig, id).line(),
+        "Workspace failed: copy: disk full"
+    );
+}
+
+#[test]
+fn notes_between_turns_say_what_happened_in_the_products_words() {
+    let mut j = Journal::new(json!({}));
+    j.turn(1, (0, 1), "one", "a", json!({"status": "done"}));
+    j.push(
+        2,
+        "input",
+        json!({"id": "d", "text": "second task", "mode": "queue"}),
+    );
+    j.push(
+        3,
+        "discard",
+        json!({"input": "d", "reason": "the server restarted"}),
+    );
+    j.push(
+        4,
+        "mail",
+        json!({"id": "m1", "key": "k", "text": "hello there",
+            "from": {"machine": "", "session": "abcdefghijklmnopqrstuvwxyz"},
+            "to": {"machine": "", "session": "0123456789abcdef0123456789abcdef"}}),
+    );
+    // an event the viewer cannot read
+    j.bare(5, "planning");
+    j.turn(2, (6, 7), "two", "b", json!({"status": "done"}));
+    j.push(
+        8,
+        "compact",
+        json!({"summary": "the user asked for two tools", "start": 2}),
+    );
+    j.bare(9, "close");
+    let mut rig = Rig::with_journal(&j.text());
+    let notes = rows_where(&mut rig, |b| matches!(b, RowBody::Note(_)));
+    let mut seen = Vec::new();
+    for (_, id) in notes {
+        seen.push(painted(&mut rig, id).line());
+    }
+    let want = [
+        "\u{2715} | Discarded \"second task\": the server restarted",
+        "\u{2709} | Mail from session abcdefghijkl (not delivered yet) | hello there",
+        "\u{26A0} | Could not read event 10: missing planning",
+        "\u{2193} | Earlier messages compacted for the model",
+        "Session closed",
+    ];
+    for line in want {
+        assert!(
+            seen.iter().any(|s| s.starts_with(line)),
+            "{line:?} is not painted; the notes: {seen:#?}"
+        );
+    }
+    let turns = rows_where(&mut rig, |b| matches!(b, RowBody::Turn(_)));
+    let discard = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Note(n) if n.text.starts_with("Discarded")),
+    );
+    assert!(
+        turns[0].0 < discard[0].0 && discard[0].0 < turns[1].0,
+        "the discard shows between the turns"
+    );
+}
+
+#[test]
+fn long_content_is_painted_as_rows_of_at_most_40_lines() {
+    let code = (1..=100).fold(String::new(), |mut all, n| {
+        let _ = writeln!(all, "let x{n} = {n};");
+        all
+    });
+    let answer = format!("Here:\n\n```rust\n{code}```\n");
+    let mut j = Journal::new(json!({}));
+    j.turn(1, (0, 1), "show code", &answer, json!({"status": "done"}));
+    let mut rig = Rig::with_journal(&j.text());
+    let code_rows = rows_where(
+        &mut rig,
+        |b| matches!(b, RowBody::Text(t) if matches!(t.kind, ev_live::row::model::BlockKind::Code { .. })),
+    );
+    assert!(code_rows.len() >= 3, "100 lines are at least three rows");
+    let mut first = None;
+    let mut last = None;
+    for (_, id) in code_rows {
+        let row = painted(&mut rig, id);
+        let code = row.text("let x").expect("a code text");
+        assert!(code.lines <= 40, "{} lines in one row", code.lines);
+        if code.text.starts_with("let x1 =") {
+            first = Some(id);
+        }
+        if code.text.contains("let x100 = 100;") {
+            last = Some(id);
+        }
+    }
+    assert!(first.is_some() && last.is_some() && first != last);
+    let _ = screen::dump(&mut rig);
+}
