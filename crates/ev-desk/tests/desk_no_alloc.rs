@@ -339,6 +339,19 @@ fn palette(text: &str) -> Rig {
     rig
 }
 
+/// The find bar floating over the feed, a query typed and its matches
+/// painted.
+fn find_bar() -> Rig {
+    let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
+    rig.cmd('f', ev_host::code::F);
+    rig.type_text("e");
+    rig.settle("the scan is done", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.found().is_some_and(|(_, n)| n > 0))
+    });
+    rig
+}
+
 fn model_picker() -> Rig {
     let mut rig = warmed(Rig::with_journal_at(&calm_session(), NOW_MS));
     rig.click_label("Default effort");
@@ -851,6 +864,7 @@ states! {
     the_second_question_allocates_nothing => second_question();
     the_palette_with_an_empty_query_allocates_nothing => palette("");
     the_palette_with_a_typed_query_allocates_nothing => palette("toggle");
+    the_find_bar_open_allocates_nothing => find_bar();
     a_terminal_tab_with_a_screen_of_colors_allocates_nothing => terminal_with_colors();
     a_terminal_tab_that_lost_its_connection_allocates_nothing => terminal_lost();
     a_terminal_tab_whose_shell_died_on_a_signal_allocates_nothing => terminal_on_a_signal();

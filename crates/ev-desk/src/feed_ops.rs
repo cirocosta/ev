@@ -15,6 +15,7 @@ use ev_ui::{Click, Ui};
 use crate::app::Desk;
 use crate::chrome::composer::{self, Action, Outcome, Send};
 use crate::feed::hit::Hit;
+use crate::feed::search::Back;
 use crate::ops::find;
 
 /// How far one click of an arrow scrolls a wide diagram, in points.
@@ -368,20 +369,30 @@ impl Desk {
         self.again = true;
     }
 
-    /// Begins a search in the active feed (Cmd-F), or goes back to the
-    /// field of the one that runs.
+    /// Begins a search in the active feed (Cmd-F), or selects the query
+    /// of the one that shows. The keyboard goes back where it is now
+    /// when the search closes: a view that covers the conversation (a
+    /// file, a terminal) shows again, else the node that has it.
     pub fn start_search(&mut self) {
         let waker = self.cx.waker.clone();
+        let back = match (self.views.shown, self.focused.at) {
+            (Some(serial), _) if !self.covered() => Back::View(serial),
+            (_, Some(node)) => Back::Node(node),
+            _ => Back::Composer,
+        };
         if !self.show_conversation_first() {
             return;
         }
         if let Some(tab) = self.tabs.active_tab_mut() {
-            tab.data.start_search(&waker);
+            // showing the conversation asked the box to take the keyboard:
+            // the field takes it
+            tab.data.composer.cancel_focus();
+            tab.data.start_search(&waker, back);
             self.again = true;
         }
     }
 
-    /// What the reader did in the search bar.
+    /// What the reader did in the find bar.
     pub(crate) fn search_outcome(&mut self, out: crate::chrome::search::Outcome, ui: &mut Ui) {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
@@ -390,49 +401,66 @@ impl Desk {
         if out.changed {
             tab.data.search_changed();
         }
-        if out.submitted
-            && let Some(search) = tab.data.search()
-        {
-            // Enter keeps the query and gives the feed the keyboard
-            search.keep();
-            self.focus_feed = true;
-        }
-        if out.escaped {
-            if tab.data.search_restore() {
-                self.focus_feed = true;
-            } else {
-                tab.data.leave_search(ui);
-            }
-        }
         if out.previous || out.next {
             opened = tab.data.search_step(out.next, ui);
         }
         if opened {
             self.remember_folds();
         }
+        if out.close {
+            self.close_search(ui);
+        }
+        self.again = true;
+    }
+
+    /// Closes the search of the active feed: the keyboard goes back to
+    /// where it was when the search began, or to the composer when that
+    /// is gone.
+    pub(crate) fn close_search(&mut self, ui: &mut Ui) {
+        let Some(back) = self
+            .tabs
+            .active_tab_mut()
+            .and_then(|tab| tab.data.leave_search(ui))
+        else {
+            return;
+        };
+        match back {
+            Back::View(serial) if self.views.get(serial).is_some() => self.show_view(serial),
+            Back::Node(node) => {
+                self.restore_to = Some(node);
+                self.restore_focus = true;
+            }
+            Back::View(_) | Back::Composer => self.focus_composer(),
+        }
         self.again = true;
     }
 
     /// What the reader did with the keys while the feed had them: `/`
-    /// starts a search or edits its query, `n` and `N` move between
-    /// matches, Esc leaves.
+    /// starts a search or selects its query, `n` and `N` move between
+    /// matches, Esc closes it.
     pub(crate) fn feed_keys(&mut self, keys: crate::page::FeedKeys, ui: &mut Ui) {
         let waker = self.cx.waker.clone();
+        let feed = self.focused.feed;
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
         };
         let mut opened = false;
+        let mut close = false;
         if keys.slash {
-            tab.data.start_search(&waker);
+            let back = feed.map_or(Back::Composer, Back::Node);
+            tab.data.start_search(&waker, back);
         } else if tab.data.searching() {
             if keys.next || keys.previous {
                 opened = tab.data.search_step(keys.next, ui);
             } else if keys.escape {
-                tab.data.leave_search(ui);
+                close = true;
             }
         }
         if opened {
             self.remember_folds();
+        }
+        if close {
+            self.close_search(ui);
         }
         if keys != crate::page::FeedKeys::default() {
             self.again = true;

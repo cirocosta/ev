@@ -1,17 +1,43 @@
-//! The search field that takes the composer's place: "Search this chat",
-//! how many matches there are and which one the reader is on, and
-//! buttons for the previous and the next match.
+//! The find bar: "Search this chat" floats at the top right of the
+//! content column, over the feed, in the popup look; the composer stays
+//! where it is and keeps working.
 //!
-//! The field is one line. Enter keeps the query and moves the keyboard to
-//! the feed, where `n` and `N` move between matches, `/` edits the query
-//! again and Esc leaves search (see `feed::search`).
+//! ```text
+//!                         8
+//!   .--------------------------------------------.
+//!   | [ Search this chat         ]  3/27  ^  v  x | 8
+//!   '--------------------------------------------'
+//! ```
+//!
+//! The surface is [`Popup::MENU`]'s panel; the field is a control tall
+//! with the field's resting and focused edges; the count is in the label
+//! role's faint ink; Previous, Next and Close are icon buttons; 8 between
+//! the parts and 8 from the column's top and right edges.
+//!
+//! Keys in the field: Enter goes to the next match, Shift-Enter to the
+//! previous one, Esc closes the search (see `feed::search`).
 
 use ev_draw::color::Paint;
+use ev_draw::geom::{Point, Rect};
 use ev_draw::text::TextStyle;
-use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
+use ev_host::{Event, Key, KeyState};
+use ev_ui::{Align, Anchor, Direction, Edges, Id, Sizing, Style, TextFieldStyle, Ui};
 
+use super::controls::{self, IconButton, icon_button};
+use super::popup::Popup;
 use crate::feed::search::Search;
-use crate::theme::size;
+use crate::icons::{FloatMarks, Icon};
+use crate::theme::{Styles, height, role, space};
+
+/// The bar's width when the column has the room.
+const WIDTH: f32 = 400.0;
+/// From the content column's top and right edges.
+const MARGIN: f32 = space::S8;
+/// The bar's height: a control and the popup's padding around it.
+const HEIGHT: f32 = height::CONTROL + 2.0 * Popup::MENU.padding;
+/// How much of the feed's top the bar covers, with a gap under it: a
+/// match the search goes to shows below it.
+pub const REVEAL_INSET: f32 = MARGIN + HEIGHT + space::S8;
 
 /// What the reader did in the bar during a frame.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -20,74 +46,127 @@ use crate::theme::size;
 pub struct Outcome {
     /// The query changed.
     pub changed: bool,
-    /// Enter: keep the query.
-    pub submitted: bool,
-    /// Esc in the field.
-    pub escaped: bool,
-    /// The previous-match button was clicked.
+    /// Shift-Enter or the previous-match button.
     pub previous: bool,
-    /// The next-match button was clicked.
+    /// Enter or the next-match button.
     pub next: bool,
+    /// Esc in the field or the close button.
+    pub close: bool,
 }
 
-/// Declares the bar.
-pub fn bar(ui: &mut Ui, search: &mut Search) -> Outcome {
-    let t = ui.theme();
-    let (surface, caption, body, radius) = (t.surface, t.caption, t.body, t.radius);
-    let mut style = TextFieldStyle::from_theme(t);
-    style.single_line = true;
-    style.max_lines = 1;
-    style.radius = radius + 4.0;
+/// The field: a control tall, the field's edges, no fill of its own on
+/// the raised surface, its text one chrome bleed in.
+fn field_style(ui: &Ui, styles: &Styles, popup: &Popup) -> TextFieldStyle {
+    let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
+    style.radius = popup.row_radius();
+    style.padding = Edges::xy(
+        popup.inset - controls::EDGE,
+        (height::CONTROL - styles.ui.line_height) / 2.0 - controls::EDGE,
+    );
+    style.fill = None;
+    controls::field_edge(&mut style);
+    style.text = styles.ui;
+    style.caret = Paint::indexed(role::TEXT);
+    // the placeholder says what the field is for: the second ink
     style.placeholder = TextStyle {
-        paint: Paint::indexed(ev_ui::slot::TEXT_DIM),
-        ..body
+        paint: Paint::indexed(role::TEXT_2),
+        ..styles.ui
     };
-    let outer = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .fill(surface)
-        .padding(Edges::xy(size::INSET, 12.0))
-        .align(Align::Center, Align::Start);
+    style
+}
+
+/// Declares the bar as a float at the top right of `area` (the feed's
+/// rectangle on screen; `None` before it has one). Its icons go to
+/// `marks`, which paint in the float's layer.
+pub fn bar(
+    ui: &mut Ui,
+    styles: &Styles,
+    search: &mut Search,
+    marks: &mut FloatMarks,
+    area: Option<Rect>,
+) -> Outcome {
+    let popup = Popup::MENU;
+    let width = area.map_or(WIDTH, |a| (a.w - 2.0 * MARGIN).clamp(1.0, WIDTH));
+    let panel = Style {
+        direction: Direction::Row,
+        ..popup.panel()
+    }
+    .size(Sizing::Fixed(width), Sizing::Fixed(HEIGHT))
+    .gap(space::S8)
+    .align(Align::Start, Align::Center);
+    let corner = Anchor::Inside {
+        id: Id::new("feed"),
+        x: Align::End,
+        y: Align::Start,
+        offset: Point::new(-MARGIN, MARGIN),
+    };
+    let field = field_style(ui, styles, &popup);
+    let count = TextStyle {
+        paint: Paint::indexed(role::TEXT_3),
+        ..styles.label
+    };
+    let any = !search.set().is_empty();
+    let float = ui.scoped(Id::new("find"));
     let mut out = Outcome::default();
-    ui.container(Id::new("search-bar"), &outer, |ui| {
-        let column = Style::row()
-            .size(Sizing::grow_between(0.0, size::MEASURE), Sizing::FIT)
-            .gap(8.0)
+    ui.floating(Id::new("find"), corner, &panel, |ui| {
+        let room = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
             .align(Align::Start, Align::Center);
-        ui.container(Id::new("search-row"), &column, |ui| {
+        ui.container(Id::new("query"), &room, |ui| {
             if search.take_focus() {
-                ui.focus(Id::new("search-field"));
+                ui.focus(Id::new("field"));
             }
-            let field = ui.text_field(
-                Id::new("search-field"),
+            let id = ui.scoped(Id::new("field"));
+            let typed = ui.text_field(
+                Id::new("field"),
                 &mut search.field,
                 "Search this chat",
-                &style,
+                &field,
             );
-            out.changed = field.changed;
-            out.submitted = field.submitted;
-            out.escaped = field.escaped;
-            ui.label(Id::new("count"), search.count(), &caption, false);
-            let button = Style::row()
-                .padding(Edges::xy(8.0, 5.0))
-                .radius(6.0)
-                .align(Align::Center, Align::Center);
-            let previous = ui.clickable(
-                Id::new("previous"),
-                Role::Button,
-                "Previous match",
-                &button,
-                |ui, _| ui.label(Id::new("l"), "\u{2191}", &caption, false),
-            );
-            let next = ui.clickable(
-                Id::new("next"),
-                Role::Button,
-                "Next match",
-                &button,
-                |ui, _| ui.label(Id::new("l"), "\u{2193}", &caption, false),
-            );
-            out.previous = previous.clicked();
-            out.next = next.clicked();
+            out.changed = typed.changed;
+            out.next = typed.submitted;
+            out.close = typed.escaped;
+            // the field leaves Shift-Enter alone on one line
+            for e in ui.events() {
+                if let Event::Key(k) = &e.event
+                    && e.target == Some(id)
+                    && !e.consumed()
+                    && k.state == KeyState::Down
+                    && k.key == Key::Enter
+                    && k.modifiers.shift()
+                {
+                    out.previous = true;
+                    e.consume();
+                }
+            }
         });
+        ui.label(Id::new("count"), search.count(), &count, false);
+        let step = IconButton::CONTROL.enabled(any);
+        out.previous |= icon_button(
+            ui,
+            marks.marks(),
+            Id::new("previous"),
+            "Previous match",
+            Icon::ChevronUp,
+            step,
+        );
+        out.next |= icon_button(
+            ui,
+            marks.marks(),
+            Id::new("next"),
+            "Next match",
+            Icon::ChevronDown,
+            step,
+        );
+        out.close |= icon_button(
+            ui,
+            marks.marks(),
+            Id::new("close"),
+            "Close search",
+            Icon::X,
+            IconButton::CONTROL,
+        );
     });
+    marks.seal(float);
     out
 }

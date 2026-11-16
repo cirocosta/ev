@@ -573,6 +573,9 @@ enum Pose {
     TurnFolded,
     /// A search for `deploy`, the first match shown.
     Search,
+    /// The find bar over the feed, searching `the`, on the second of two
+    /// matches of one line: the current match beside an ordinary one.
+    FindStep,
     /// Compact on, over the tool group.
     Compact,
     /// The merged shell surface of the first process opened: its status,
@@ -794,7 +797,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 203] = [
+static SHOTS: [Shot; 207] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1451,6 +1454,22 @@ static SHOTS: [Shot; 203] = [
         Pose::Archives,
         NARROW,
     ),
+    shot("265-find-bar-light", MESSAGES, false, Pose::FindStep),
+    shot("266-find-bar-dark", MESSAGES, true, Pose::FindStep),
+    sized(
+        "267-find-bar-narrow-light",
+        MESSAGES,
+        false,
+        Pose::FindStep,
+        NARROW,
+    ),
+    sized(
+        "268-find-bar-narrow-dark",
+        MESSAGES,
+        true,
+        Pose::FindStep,
+        NARROW,
+    ),
     sized(
         "305-home-picker-failed-light",
         CALM,
@@ -1657,6 +1676,33 @@ impl Auto {
             failures: Vec::new(),
             display: 0,
         }
+    }
+
+    /// The find pose's second step: once the scan is done, goes to the
+    /// second of the first two matches that share a row. Returns whether
+    /// it was taken.
+    fn find_step(desk: &mut Desk, ui: &mut Ui) -> bool {
+        let Some(feed) = desk.feed() else {
+            return false;
+        };
+        if feed.found().is_none() {
+            return false;
+        }
+        let Some(search) = feed.search() else {
+            return false;
+        };
+        let set = std::sync::Arc::clone(search.set());
+        let len = set.len();
+        let Some(target) = (1..len).find(
+            |&at| matches!((set.get(at - 1), set.get(at)), (Some(a), Some(b)) if a.row == b.row),
+        ) else {
+            return true;
+        };
+        let from = search.current().unwrap_or(len - 1);
+        for _ in 0..(target + len - from) % len {
+            feed.search_step(true, ui);
+        }
+        true
     }
 
     /// Replaces the window's world.
@@ -2229,6 +2275,15 @@ impl Auto {
                     feed.view().surface_mut().scroll_to_top();
                 }
             }
+            Pose::FindStep => {
+                desk.start_search();
+                if let Some(feed) = desk.feed() {
+                    if let Some(search) = feed.search() {
+                        search.field.set_text("the");
+                    }
+                    feed.search_changed();
+                }
+            }
             Pose::Search => {
                 desk.start_search();
                 if let Some(feed) = desk.feed() {
@@ -2678,8 +2733,14 @@ impl Script for Auto {
                 {
                     self.late = Some(frames);
                 }
+                // the find pose moves to its match once the scan is done
+                if let (Pose::FindStep, Some(frames), None) = (shot.pose, posed, self.late)
+                    && Self::find_step(desk, ui)
+                {
+                    self.late = Some(frames);
+                }
                 let read = match shot.pose {
-                    Pose::SettingsKey(_) | Pose::Memory(_) | Pose::Machine => {
+                    Pose::SettingsKey(_) | Pose::Memory(_) | Pose::Machine | Pose::FindStep => {
                         self.late.is_some_and(|at| posed >= Some(at + 8))
                     }
                     Pose::Changes(pose) => desk.changes_posed(pose),

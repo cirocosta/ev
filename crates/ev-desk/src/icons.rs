@@ -32,8 +32,10 @@ pub enum Icon {
     Plus,
     /// The search field's magnifier.
     Search,
-    /// A menu's chevron.
+    /// A menu's chevron; the find bar's next match.
     ChevronDown,
+    /// The find bar's previous match.
+    ChevronUp,
     /// The breadcrumb's separator.
     ChevronRight,
     /// Clears a search, closes a tab.
@@ -98,7 +100,7 @@ pub enum Icon {
     ArrowRight,
 }
 
-const SOURCES: [(Icon, &str); 37] = [
+const SOURCES: [(Icon, &str); 38] = [
     (
         Icon::PanelLeft,
         include_str!("../assets/icons/panel-left.svg"),
@@ -113,6 +115,10 @@ const SOURCES: [(Icon, &str); 37] = [
     (
         Icon::ChevronDown,
         include_str!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        Icon::ChevronUp,
+        include_str!("../assets/icons/chevron-up.svg"),
     ),
     (
         Icon::ChevronRight,

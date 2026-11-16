@@ -15,9 +15,11 @@
 //! hides it, refreshing the rows near the view) are counted in
 //! [`Search::ui_rows`].
 //!
-//! States of the field: *editing* (typing a query), *kept* (Enter moved
-//! the focus to the feed and kept the query: `n` and `N` move, `/` edits
-//! again, Esc leaves). Esc while editing a kept query restores it.
+//! The field lives in the find bar that floats over the feed
+//! (`chrome::search`): Enter and Shift-Enter move between matches there,
+//! `n` and `N` while the feed has the keyboard, and Esc in either closes
+//! the search and gives the keyboard back to where it was when the search
+//! began ([`Back`]).
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -135,6 +137,21 @@ impl MatchSet {
     }
 }
 
+/// Where the keyboard goes back to when a search closes: where it was
+/// when the search began.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Back {
+    /// A node of the window (the composer, the feed, the draft editor),
+    /// as `Ui::focused` named it; the composer when it is gone.
+    Node(ev_ui::Id),
+    /// A tab of a view (a file, a terminal) that covered the
+    /// conversation: it shows again and takes the keyboard.
+    View(u64),
+    /// Nowhere in particular: the composer.
+    #[default]
+    Composer,
+}
+
 /// What a list paints of a search: the matches, and the one the reader is
 /// on.
 #[derive(Clone, Debug, Default)]
@@ -234,12 +251,10 @@ pub struct Search {
     /// `index` is the hint of where it was, for the nearest one that
     /// follows when it is gone.
     selected: Option<Match>,
-    /// Enter kept this query: `n` and `N` move.
-    kept: Option<String>,
-    /// The field has the keyboard.
-    editing: bool,
     /// Focus the field in the next frame.
     focus: bool,
+    /// Where the keyboard goes when the search closes.
+    back: Back,
     /// Where the reader was when search began.
     saved: Anchor,
     /// Rows the UI thread read for the search.
@@ -256,8 +271,9 @@ pub struct Search {
 }
 
 impl Search {
-    /// A search that starts where the reader is (`saved`).
-    pub fn new(waker: Waker, saved: Anchor) -> Self {
+    /// A search that starts where the reader is (`saved`) and gives the
+    /// keyboard back to `back` when it closes.
+    pub fn new(waker: Waker, saved: Anchor, back: Back) -> Self {
         Self {
             field: TextFieldState::default(),
             query: String::new(),
@@ -270,9 +286,8 @@ impl Search {
             scanning: false,
             jump: false,
             selected: None,
-            kept: None,
-            editing: true,
             focus: true,
+            back,
             saved,
             #[cfg(feature = "probe")]
             ui_rows: 0,
@@ -506,37 +521,22 @@ impl Search {
         self.saved
     }
 
-    /// Enter in the field: the query is kept and the feed has the focus.
-    pub fn keep(&mut self) {
-        if !self.query.is_empty() {
-            self.kept = Some(self.field.text().to_owned());
-        }
-        self.editing = false;
+    /// Where the keyboard goes when the search closes.
+    pub fn back(&self) -> Back {
+        self.back
     }
 
-    /// `/` in the feed: edit the kept query again.
-    pub fn edit(&mut self) {
-        self.editing = true;
+    /// Cmd-F while the search shows: the field takes the keyboard again
+    /// with its query selected, so typing replaces it.
+    pub fn refocus(&mut self) {
+        let end = self.field.text().len();
+        self.field.select(0, end);
         self.focus = true;
-    }
-
-    /// Whether the field has the keyboard.
-    pub fn editing(&self) -> bool {
-        self.editing
     }
 
     /// Asks for keyboard focus in the field in the next frame.
     pub fn take_focus(&mut self) -> bool {
         std::mem::take(&mut self.focus)
-    }
-
-    /// Esc in the field while it edits a kept query: the kept query comes
-    /// back. Returns the query to scan again, when there was one.
-    pub fn restore(&mut self) -> Option<String> {
-        let kept = self.kept.clone()?;
-        self.field.set_text(&kept);
-        self.editing = false;
-        Some(kept)
     }
 
     /// Whether the snapshot changed under the matches since they were
@@ -590,7 +590,7 @@ mod tests {
 
     fn search() -> Search {
         let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
-        Search::new(waker, Anchor::Tail)
+        Search::new(waker, Anchor::Tail, Back::Composer)
     }
 
     /// Waits for the scan that runs and takes its matches.

@@ -195,6 +195,19 @@ fn an_open_menu_panel_or_picker_rests() {
     assert_rests(&mut rig, "the palette open");
     escape(&mut rig);
 
+    rig.cmd('f', code::F);
+    rig.type_text("hello");
+    rig.settle("the scan is done", |desk| {
+        desk.feed().is_some_and(|f| f.found().is_some())
+    });
+    pointer_away(&mut rig);
+    assert!(
+        rig.center_of("Close search").is_some(),
+        "the find bar shows"
+    );
+    assert_rests(&mut rig, "the find bar open");
+    escape(&mut rig);
+
     rig.cmd('n', code::N);
     rig.type_text("@");
     pointer_away(&mut rig);

@@ -72,25 +72,31 @@ fn matching_is_exact_and_case_sensitive_over_messages_and_answers() {
 }
 
 #[test]
-fn enter_keeps_the_query_n_and_shift_n_move_slash_edits_and_escape_leaves() {
+fn enter_and_shift_enter_move_n_and_shift_n_move_in_the_feed_and_escape_closes() {
     let mut rig = Rig::with_journal(&journal(&[("one a", "two a"), ("three a", "four a")]));
-    // a draft that search leaves alone and gives back
+    // a draft that search leaves alone
     rig.cmd('l', code::L);
     rig.type_text("my draft");
     search_for(&mut rig, "a");
     // "a" is in every word that has it: 4 prompts and answers, plus "answer"
     assert_eq!(count(&mut rig), "1/4");
+    // Enter in the field goes on, Shift-Enter goes back, both wrapping
     rig.enter(false);
-    // the query is kept and the feed has the keyboard: n goes on
-    press(&mut rig, 'n', false);
     assert_eq!(count(&mut rig), "2/4");
-    press(&mut rig, 'n', false);
-    press(&mut rig, 'n', false);
-    press(&mut rig, 'n', false);
+    rig.enter(false);
+    rig.enter(false);
+    rig.enter(false);
     assert_eq!(count(&mut rig), "1/4", "it wraps");
+    rig.enter(true);
+    assert_eq!(count(&mut rig), "4/4", "Shift-Enter goes back, wrapping");
+    // with the feed's keyboard, n and N do the same
+    rig.desk().focus_feed();
+    rig.nudge();
+    press(&mut rig, 'n', false);
+    assert_eq!(count(&mut rig), "1/4");
     press(&mut rig, 'n', true);
-    assert_eq!(count(&mut rig), "4/4", "N goes back, wrapping");
-    // `/` edits the query again; Esc there restores the kept query
+    assert_eq!(count(&mut rig), "4/4");
+    // `/` in the feed takes the field again, its query selected
     rig.key(
         Key::Char {
             base: '/',
@@ -99,19 +105,19 @@ fn enter_keeps_the_query_n_and_shift_n_move_slash_edits_and_escape_leaves() {
         Modifiers::NONE,
         0,
     );
-    rig.type_text("zzz");
-    rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
-    let field = rig
-        .desk()
-        .feed()
-        .expect("feed")
-        .search()
-        .expect("still searching")
-        .field
-        .text()
-        .to_owned();
-    assert_eq!(field, "a", "the kept query came back");
-    // Esc in the feed leaves search: the composer and its draft are back
+    rig.type_text("one");
+    assert_eq!(
+        rig.desk()
+            .feed()
+            .expect("feed")
+            .search()
+            .expect("still searching")
+            .field
+            .text(),
+        "one",
+        "typing replaced the query"
+    );
+    // Esc in the field closes the search; the draft is where it was
     rig.key(Key::Escape, Modifiers::NONE, code::ESCAPE);
     assert!(!rig.desk().feed().expect("feed").searching());
     let draft = rig
@@ -257,7 +263,8 @@ fn a_match_in_a_collapsed_group_opens_the_group_and_keeps_compact_on() {
             .is_folded(group)
     );
     search_for(&mut rig, &text);
-    rig.enter(false);
+    rig.desk().focus_feed();
+    rig.nudge();
     // n until the reader is on that result (the line may occur elsewhere)
     for _ in 0..40 {
         let feed = rig.desk().feed().expect("feed");
@@ -366,7 +373,6 @@ fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
     let (mut rig, bus) = Rig::with_bus(&journal(&turns));
     search_for(&mut rig, "needle");
     rig.enter(false);
-    press(&mut rig, 'n', false);
     assert_eq!(count(&mut rig), "2/2");
     rig.pump();
     let epoch = |rig: &mut Rig| {

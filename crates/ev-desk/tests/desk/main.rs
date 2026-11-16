@@ -69,6 +69,7 @@ mod file_save;
 mod file_tabs;
 mod file_uncertain;
 mod file_unsupported;
+mod find_bar;
 mod find_bar_buttons;
 mod fold;
 mod fold_plan_still;

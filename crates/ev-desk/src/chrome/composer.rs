@@ -486,6 +486,13 @@ impl Composer {
         self.focus = true;
     }
 
+    /// Withdraws a request for keyboard focus that the next frame has not
+    /// carried out: something else that opens with the conversation (the
+    /// find bar) takes the keyboard.
+    pub fn cancel_focus(&mut self) {
+        self.focus = false;
+    }
+
     /// The text to record as the draft, when it changed since the last
     /// call.
     pub fn changed_draft(&mut self) -> Option<&str> {

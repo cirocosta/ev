@@ -19,7 +19,7 @@ use super::FeedTab;
 use crate::feed::clip::ClipKind;
 use crate::feed::model::one;
 use crate::feed::paint::message::lines_end;
-use crate::feed::search::{Look, Match, QUERY_LIMIT, Search};
+use crate::feed::search::{Back, Look, Match, QUERY_LIMIT, Search};
 
 /// The rows around the view whose paint a new set of matches asks for.
 const WINDOW: usize = 400;
@@ -27,12 +27,18 @@ const WINDOW: usize = 400;
 const NEAR: usize = 5000;
 
 impl FeedTab {
-    /// Begins a search, or goes back to the query of the one that runs.
-    pub fn start_search(&mut self, waker: &Waker) {
+    /// Begins a search that gives the keyboard back to `back` when it
+    /// closes, or selects the query of the one that runs. While it shows,
+    /// a reveal puts its row below the find bar.
+    pub fn start_search(&mut self, waker: &Waker, back: Back) {
         let anchor = self.view.surface().anchor();
-        match &mut self.search {
-            Some(search) => search.edit(),
-            None => self.search = Some(Search::new(waker.clone(), anchor)),
+        if let Some(search) = &mut self.search {
+            search.refocus();
+        } else {
+            self.search = Some(Search::new(waker.clone(), anchor, back));
+            self.view
+                .surface_mut()
+                .set_reveal_inset(crate::chrome::search::REVEAL_INSET);
         }
     }
 
@@ -89,19 +95,6 @@ impl FeedTab {
         };
         self.list = self.list.with_look(Some(look));
         self.refresh_window();
-    }
-
-    /// Esc in the field of a kept query: the kept query comes back.
-    pub fn search_restore(&mut self) -> bool {
-        let Some(query) = self.search.as_mut().and_then(Search::restore) else {
-            return false;
-        };
-        if let Some(search) = &mut self.search
-            && search.query() != query
-        {
-            search.start(self.list.rows().clone(), &query);
-        }
-        true
     }
 
     /// Takes the newest scan's matches when one finished; goes to the
@@ -310,12 +303,11 @@ impl FeedTab {
     }
 
     /// Leaves search: the matches stop painting and the reader goes back
-    /// to where they were. Returns the place, for the caller to scroll to.
-    pub fn leave_search(&mut self, cx: &mut impl FrameRequest) {
-        let Some(search) = self.search.take() else {
-            return;
-        };
-        let saved = search.saved();
+    /// to where they were. Returns where the keyboard goes back to.
+    pub fn leave_search(&mut self, cx: &mut impl FrameRequest) -> Option<Back> {
+        let search = self.search.take()?;
+        self.view.surface_mut().set_reveal_inset(0.0);
+        let (saved, back) = (search.saved(), search.back());
         // leaving with a current match stays at it: the reader looked for
         // it; with none, the view goes back to where it was
         let at_match = search.current().is_some();
@@ -327,5 +319,6 @@ impl FeedTab {
         if !at_match {
             self.view.scroll_to(cx, saved);
         }
+        Some(back)
     }
 }

@@ -124,7 +124,6 @@ impl Desk {
         };
         let serial = tab.serial;
         let snapshot = std::sync::Arc::clone(tab.data.facts());
-        let searching = tab.data.search().is_some();
         let composer = &mut tab.data.composer;
         if let Some(draft) = composer.draft.as_mut() {
             draft.focus = true;
@@ -132,11 +131,9 @@ impl Desk {
             return;
         }
         // as the old viewer: no editor without a box to write back to (a
-        // closed session, the answer form in its place, a search)
-        if snapshot.closed
-            || (snapshot.question.is_some() && !composer.form.message_mode)
-            || searching
-        {
+        // closed session, the answer form in its place); the find bar
+        // floats and leaves the box where it is
+        if snapshot.closed || (snapshot.question.is_some() && !composer.form.message_mode) {
             self.notify(UNAVAILABLE.to_owned());
             return;
         }
@@ -391,6 +388,11 @@ impl Desk {
             .shown_tab()
             .map(|tab| tab.host.editor().node());
         node.is_some() && node == self.focused.at
+    }
+
+    /// Whether the keyboard was in the feed at the end of the last frame.
+    pub fn keyboard_in_feed(&self) -> bool {
+        self.focused.feed.is_some() && self.focused.feed == self.focused.at
     }
 
     /// Whether the keyboard was in the composer's field at the end of the

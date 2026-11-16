@@ -415,6 +415,7 @@ impl Desk {
         let (mut click, mut jump, mut copy) = (None, false, None);
         let mut shell_copy = None;
         let mut keys = FeedKeys::default();
+        let mut find = search_bar::Outcome::default();
         let focus_feed = std::mem::take(&mut self.focus_feed);
         if let Some(tab) = self.tabs.active_tab_mut() {
             let below = tab.data.end_below();
@@ -475,7 +476,15 @@ impl Desk {
                 if below && let Some(area) = ui.rect(Id::new("feed")) {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
+                // the find bar floats over the feed; the composer stays
+                if let Some(search) = tab.data.search() {
+                    let area = ui.rect(Id::new("feed"));
+                    find = search_bar::bar(ui, &self.styles, search, &mut self.float_marks, area);
+                }
             });
+        }
+        if find != search_bar::Outcome::default() {
+            self.search_outcome(find, ui);
         }
         if let Some(text) = copy {
             ui.clipboard_set(&text);
@@ -499,20 +508,7 @@ impl Desk {
     /// state belongs to the session.
     fn composer_page(&mut self, ui: &mut Ui) {
         let requests = std::sync::Arc::clone(&self.requests);
-        let Some(tab) = self.tabs.active_tab_mut() else {
-            return;
-        };
-        // the search field takes the composer's place; the draft stays
-        // in the composer and comes back with it
-        let serial = tab.serial;
-        if let Some(search) = tab.data.search() {
-            let mut out = search_bar::Outcome::default();
-            ui.scope(Id::new("tab").with(serial), |ui| {
-                out = search_bar::bar(ui, search);
-            });
-            if out != search_bar::Outcome::default() {
-                self.search_outcome(out, ui);
-            }
+        if self.tabs.active_tab().is_none() {
             return;
         }
         self.plan_sync();
