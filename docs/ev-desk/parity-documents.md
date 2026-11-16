@@ -96,7 +96,8 @@ on Down. Layout keys come from the document worker; one modal owns a finite tile
 observer. Closing invalidates publication; already-admitted preparation may finish
 only its finite registrations, without demands or inline notes. Previously selected
 frames retain ordinary image resolution. Whole-modal retirement shares the existing
-256-item cap and caller-drop fallback. Native expansion captures are still pending.
+256-item cap and caller-drop fallback. Light/dark expansion captures 353/354 show
+the fitted canvas; an old/new capture pair and display cadence remain unmeasured.
 
 ## Image sources
 

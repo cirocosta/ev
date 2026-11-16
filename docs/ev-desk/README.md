@@ -343,6 +343,17 @@ make desk-perf-baseline    # record a new baseline
 make desk-check desk-test  # format, clippy, tests
 ```
 
+One M4 Pro release comparison used offscreen Metal/CoreText, one warm-up
+and one timed round (load 2.19-2.33). The expansion fixture has 101 nodes
+and three warm tiles. GPU waits were outside samples; display cadence is unmeasured.
+
+| Case | Before p95 | After p95 | Samples | Median allocs before/after |
+| --- | --- | --- | --- | --- |
+| `desk.preview_scroll_4k` | 21.5 us | 17.6 us | 96 each | 0/0 |
+| `desk.preview_edit_200k` | 3.15 ms | 3.14 ms | 60 each | 17/17 |
+| `desk.preview_expand_open` (warm ready paint) | - | 65.7 us | 60 | -/42 |
+| `desk.preview_expand_resize` (one frame; convergence outside) | - | 34.9 us | 300 | -/49 |
+
 The Graph accounting API retains metadata only for watched timelines. Its
 numeric runtime qualifies current-fold inputs, retains one cancellable blocking
 job and the latest request, and joins that job before acknowledging suspension.
