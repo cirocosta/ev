@@ -45,7 +45,14 @@ pub struct Store {
     /// Versions the watch delivers.
     pub stream: VecDeque<Version>,
     pub next: usize,
+    /// The session is filed under the catalog's project [`PROJECT_ID`]
+    /// and works in [`PROJECT`].
+    pub filed: bool,
 }
+
+/// The catalog's project, by id and name.
+pub const PROJECT_ID: &str = "p-atlas";
+pub const PROJECT_NAME: &str = "Atlas";
 
 /// A handle on the store and its gate.
 #[derive(Clone)]
@@ -230,12 +237,28 @@ impl Source for Scripted {
         self.fixture.models(machine)
     }
 
+    /// The catalog holds the one project.
+    fn work_projects(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<Vec<ev_protocol::WorkProject>, RequestError>> {
+        Box::pin(async {
+            Ok(vec![ev_protocol::WorkProject {
+                archived: false,
+                id: PROJECT_ID.into(),
+                name: PROJECT_NAME.into(),
+                description: None,
+            }])
+        })
+    }
+
     /// The directory lists the one session, on machine `alpha`.
     fn watch(
         &self,
         cancel: tokio_util::sync::CancellationToken,
         out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
     ) -> ev_live::BoxFuture<'static, ()> {
+        let filed = self.server.store.lock().expect("store").filed;
         Box::pin(async move {
             let session = ev_live::Summary {
                 key: SessionKey::new("alpha", SESSION),
@@ -247,8 +270,13 @@ impl Source for Scripted {
                 cwd: "".into(),
                 activity: "".into(),
                 last_turn: None,
-                project: None,
-                extra: None,
+                project: filed.then(|| PROJECT_ID.into()),
+                extra: filed.then(|| {
+                    Arc::new(ev_live::Extra {
+                        repository: Some(PROJECT.into()),
+                        ..ev_live::Extra::default()
+                    })
+                }),
             };
             let _ = out
                 .send(DirectoryUpdate::Listing {

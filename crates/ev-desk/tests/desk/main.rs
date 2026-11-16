@@ -109,6 +109,7 @@ mod plan_guards;
 mod plan_line;
 mod plan_slash;
 mod popup_metrics;
+mod project_page;
 mod projects;
 mod prompt;
 mod real_server;

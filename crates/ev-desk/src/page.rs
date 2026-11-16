@@ -366,6 +366,10 @@ impl Desk {
                 self.declare_machine_page(ui);
                 return;
             }
+            if self.project_page.is_some() {
+                self.declare_project_page(ui);
+                return;
+            }
             if self.buttons_gallery {
                 gallery::buttons(ui, &self.styles, &mut self.marks);
                 return;

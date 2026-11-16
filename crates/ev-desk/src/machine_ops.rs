@@ -23,6 +23,7 @@ impl Desk {
             return;
         }
         self.close_archives();
+        self.close_project_page();
         self.settings_open = false;
         self.machine_page = Some(MachinePage {
             machine: machine.into(),

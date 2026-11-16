@@ -56,6 +56,7 @@ pub mod persist;
 pub mod pictures;
 mod plan_ops;
 pub mod preview;
+mod project_ops;
 pub mod record;
 mod row_ops;
 pub mod sessions;

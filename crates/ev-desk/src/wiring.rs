@@ -152,6 +152,9 @@ pub enum Mail {
     ChangesNet(u64, ev_live::NetAnswer),
     /// The steps a Changes view asked for.
     ChangesSteps(u64, ev_live::StepsAnswer),
+    /// The repositories of a project's sessions, for the project page
+    /// that asked with this ticket.
+    ProjectRepos(u64, Arc<[ev_live::ProjectRepo]>),
 }
 
 /// Mail for the UI thread, from any thread.

@@ -18,6 +18,8 @@ pub enum Owner {
     Session(SessionKey),
     /// The machine page of a machine, by name.
     Machine(Arc<str>),
+    /// A repository's section of a project page, by its scope.
+    Project(MemoryScope),
 }
 
 impl Owner {
@@ -26,6 +28,7 @@ impl Owner {
         match self {
             Self::Session(key) => MemoryScope::Session(key.clone()),
             Self::Machine(machine) => MemoryScope::Machine(Arc::clone(machine)),
+            Self::Project(scope) => scope.clone(),
         }
     }
 
@@ -34,24 +37,36 @@ impl Owner {
         match self {
             Self::Session(_) => "this session",
             Self::Machine(_) => "this machine",
+            Self::Project(_) => "this project",
         }
     }
 }
 
-/// The panels of the window: the sessions' Details and the machine page.
+/// The panels of the window: the sessions' Details, the machine page and
+/// the project page.
 type Panels<'a> = (
     &'a mut rustc_hash::FxHashMap<SessionKey, crate::chrome::details::Details>,
     &'a mut Option<crate::chrome::machine::MachinePage>,
+    &'a mut Option<crate::chrome::project::ProjectPage>,
 );
 
 /// The panel of `owner` among the window's.
-fn panel_of<'a>((details, machine): Panels<'a>, owner: &Owner) -> Option<&'a mut Panel> {
+fn panel_of<'a>((details, machine, project): Panels<'a>, owner: &Owner) -> Option<&'a mut Panel> {
     match owner {
         Owner::Session(key) => details.get_mut(key).map(|d| &mut d.memory),
         Owner::Machine(name) => machine
             .as_mut()
             .filter(|p| p.machine == *name)
             .map(|p| &mut p.memory),
+        Owner::Project(scope) => project
+            .as_mut()
+            .and_then(|p| p.repos.as_mut())
+            .and_then(|repos| {
+                repos
+                    .iter_mut()
+                    .find(|r| crate::project_ops::scope_of(&r.repo) == *scope)
+            })
+            .map(|r| &mut r.memory),
     }
 }
 
@@ -65,6 +80,11 @@ impl Desk {
                 .machine_page
                 .as_ref()
                 .is_some_and(|p| listed(&p.memory))
+            || self
+                .project_page
+                .as_ref()
+                .and_then(|p| p.repos.as_ref())
+                .is_some_and(|repos| repos.iter().any(|r| listed(&r.memory)))
     }
 
     /// Poses the memory panel of the session on screen for a
@@ -95,7 +115,14 @@ impl Desk {
     pub(crate) fn memory_send(&mut self, owner: &Owner, send: Send) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let hub = self.wiring.hub();
-        let Some(panel) = panel_of((&mut self.details, &mut self.machine_page), owner) else {
+        let Some(panel) = panel_of(
+            (
+                &mut self.details,
+                &mut self.machine_page,
+                &mut self.project_page,
+            ),
+            owner,
+        ) else {
             return;
         };
         // the panel is on screen when it sends; a watch is what sends
@@ -113,8 +140,15 @@ impl Desk {
     /// The end of a change of `owner`'s panel.
     pub(crate) fn memory_answer(&mut self, owner: &Owner, ticket: u64, answer: MemoryDone) {
         let words = owner.words();
-        let told = panel_of((&mut self.details, &mut self.machine_page), owner)
-            .and_then(|panel| panel.answered(ticket, answer, words));
+        let told = panel_of(
+            (
+                &mut self.details,
+                &mut self.machine_page,
+                &mut self.project_page,
+            ),
+            owner,
+        )
+        .and_then(|panel| panel.answered(ticket, answer, words));
         if let Some(told) = told {
             self.notify(told);
         }

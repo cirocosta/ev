@@ -281,6 +281,11 @@ pub struct Desk {
     pub(crate) archives: Option<Box<crate::archives::Library>>,
     /// The machine page, while it is open.
     pub(crate) machine_page: Option<crate::chrome::machine::MachinePage>,
+    /// The page of a project, while it shows.
+    pub(crate) project_page: Option<crate::chrome::project::ProjectPage>,
+    /// Counts the asks of a project's repositories: an answer names its
+    /// ask.
+    pub(crate) project_asks: u64,
     /// The session whose archive another client's control refused: the
     /// next archive of it takes control.
     pub(crate) archive_armed: Option<SessionKey>,
@@ -568,6 +573,8 @@ impl Desk {
             start: None,
             archives: None,
             machine_page: None,
+            project_page: None,
+            project_asks: 0,
             archive_armed: None,
             deleting: None,
             delete_ticket: 0,
@@ -921,6 +928,7 @@ impl Desk {
         self.archives = None;
         // the memory panels watched the old hub: a new world lists anew
         self.machine_page = None;
+        self.project_page = None;
         for details in self.details.values_mut() {
             details.memory = crate::chrome::memory::Panel::default();
         }
@@ -941,6 +949,7 @@ impl Desk {
         self.sync_projects();
         self.sync_archives();
         self.sync_machine_page();
+        self.sync_project_page();
         self.notices.take();
         self.notices.build((self.clock)());
         let generation = self.wiring.requests().generation();
@@ -1429,9 +1438,12 @@ impl Desk {
         if out.more == Some(side::More::Archives) {
             self.open_archives();
         }
-        let paged = out.machine_page.is_some();
+        let paged = out.machine_page.is_some() || out.project_page.is_some();
         if let Some(machine) = out.machine_page {
             self.open_machine_page(&machine);
+        }
+        if let Some(project) = out.project_page {
+            self.open_project_page(&project);
         }
         if out.new {
             self.open_home();
@@ -1588,6 +1600,7 @@ impl App for Desk {
         note(self.requests_want_frame(), "requests");
         note(self.archives_want_frame(), "archives");
         note(self.machine_page_wants_frame(), "machine");
+        note(self.project_page_wants_frame(), "project");
         note(self.pictures_changed(), "pictures");
         note(self.palette_wants_frame(), "palette");
         // rows of the calls the details panel listed came back

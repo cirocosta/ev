@@ -122,6 +122,9 @@ pub struct Out {
     /// "Machine page" of the machine filter: the page of the machine
     /// chosen.
     pub machine_page: Option<String>,
+    /// "Project page" of the project filter: the page of the project
+    /// chosen, by id.
+    pub project_page: Option<String>,
 }
 
 /// A choice of a filter menu: the key it sets and what it says.
@@ -478,6 +481,14 @@ fn menu(
                         chosen = Some(Pick::Project(Some(key.clone())));
                     }
                 }
+                // the page of the project the list is filtered to
+                if let Some(project) = &filters.project {
+                    let at = choices.projects.len() as u64 + 1;
+                    Popup::MENU.rule(ui, Id::new("rule"));
+                    if item(ui, styles, at, "Project page", false) {
+                        chosen = Some(Pick::ProjectPage(project.clone()));
+                    }
+                }
             }
             Menu::More => {
                 for (at, (what, label)) in ITEMS.iter().enumerate() {
@@ -499,6 +510,7 @@ fn menu(
         }
         Some(Pick::More(what)) => out.more = Some(what),
         Some(Pick::Page(machine)) => out.machine_page = Some(machine),
+        Some(Pick::ProjectPage(project)) => out.project_page = Some(project),
         None => return,
     }
     filters.menu = None;
@@ -509,6 +521,7 @@ enum Pick {
     Project(Option<String>),
     More(More),
     Page(String),
+    ProjectPage(String),
 }
 
 /// One item of a menu: the popup's row, a check on the chosen one.

@@ -68,3 +68,46 @@ fn the_machine_page_is_a_page_of_the_shell() {
     }
     assert_eq!(off, Vec::<String>::new());
 }
+
+#[test]
+fn the_project_page_is_a_page_of_the_same_shell() {
+    use crate::memory_rig::{PROJECT, PROJECT_ID, PROJECT_NAME};
+    let store = Store {
+        facts: vec![fact("m1", ev_protocol::LEVEL_PROJECT, "Tiles are cached.")],
+        filed: true,
+        ..Store::default()
+    };
+    let (mut rig, _server) = memory_rig::rig(store);
+    rig.settle("the catalog is in", |desk| {
+        desk.project_choices()
+            .iter()
+            .any(|(_, n)| n == PROJECT_NAME)
+    });
+    rig.desk().open_project_page(PROJECT_ID);
+    rig.nudge();
+    rig.settle("the page's memory is listed", |desk| desk.memory_listed());
+    rig.pump();
+    let title = node(&rig, Role::Label, PROJECT_NAME);
+    let back = node(&rig, Role::Button, "Back to app");
+    let heading = node(&rig, Role::Label, "Memory");
+    let help = format!("Facts every session in {PROJECT} starts with, on every machine.");
+    let help = node(&rig, Role::Label, &help);
+    let mut off = Vec::new();
+    if !near(title.y, 36.0 + 48.0) || !near(title.h, 28.0) {
+        off.push(format!("title {title:?}"));
+    }
+    if (back.y + back.h / 2.0 - (title.y + title.h / 2.0)).abs() > 0.51 {
+        off.push(format!("Back to app {back:?} beside {title:?}"));
+    }
+    if !near(heading.x, title.x) || !near(help.x, title.x) {
+        off.push(format!("edges {title:?} {heading:?} {help:?}"));
+    }
+    if !near(heading.y - (title.y + title.h), 24.0) {
+        off.push(format!("section {heading:?} under {title:?}"));
+    }
+    let column = title.x - 8.0 + 640.0 + 2.0 * 8.0;
+    if !near(back.x + back.w, column) {
+        off.push(format!("Back to app ends at {}", back.x + back.w));
+    }
+    assert_eq!(off, Vec::<String>::new());
+}
