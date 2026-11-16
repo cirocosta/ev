@@ -25,6 +25,32 @@ pub fn at(secs: u32) -> String {
 }
 
 impl Journal {
+    /// A call of `name` at `secs`, and its result one second later
+    /// unless `result` is null (`role` and `tool_call_id` are filled in).
+    pub fn call(
+        &mut self,
+        secs: u32,
+        id: &str,
+        name: &str,
+        arguments: Value,
+        result: Value,
+    ) -> &mut Self {
+        let mut call = json!({"id": id, "name": name});
+        call["arguments"] = arguments;
+        self.push(
+            secs,
+            "message",
+            json!({"role": "assistant", "tool_calls": [call]}),
+        );
+        if !result.is_null() {
+            let mut result = result;
+            result["role"] = json!("tool");
+            result["tool_call_id"] = json!(id);
+            self.push(secs + 1, "message", result);
+        }
+        self
+    }
+
     /// A session in `/w`; `extra` is merged into its payload.
     pub fn new(extra: Value) -> Self {
         let mut session = json!({"id": "0123456789abcdef0123456789abcdef", "cwd": "/w",
@@ -102,6 +128,9 @@ pub enum FeedWorld {
     /// Answers: one cut short by a stop, one of Markdown blocks, and a
     /// running turn whose answer streams.
     Answers,
+    /// Tool calls: verbs by outcome, a skip, a diff open in place, remote
+    /// tools, and the plan of a running turn.
+    Tools,
 }
 
 /// The id of every staged feed's session.
@@ -112,6 +141,7 @@ pub fn journal(world: FeedWorld) -> Journal {
     match world {
         FeedWorld::Turns => turns(),
         FeedWorld::Answers => answers(),
+        FeedWorld::Tools => tools(),
     }
 }
 
@@ -121,11 +151,12 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
     let (title, status) = match world {
         FeedWorld::Turns => ("Turns and notes", SessionStatus::Idle),
         FeedWorld::Answers => ("Answers", SessionStatus::Running),
+        FeedWorld::Tools => ("Tool calls", SessionStatus::Running),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
         FeedWorld::Answers => (staged.streaming(STREAMING), key),
-        FeedWorld::Turns => (staged, key),
+        FeedWorld::Turns | FeedWorld::Tools => (staged, key),
     }
 }
 
@@ -234,6 +265,81 @@ fn answers() -> Journal {
         120,
         "message",
         json!({"role": "user", "text": "Is the previous image still there?", "input": "i3"}),
+    );
+    j
+}
+
+fn tools() -> Journal {
+    let mut j = Journal::new(json!({"title": "Tool calls", "cwd": "/work/deploy"}));
+    j.push(
+        0,
+        "input",
+        json!({"id": "i1", "text": "Pin the rollback image.", "mode": "queue"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": "Pin the rollback image.", "input": "i1"}),
+    );
+    let path = "/work/deploy/rollback.sh";
+    j.call(
+        2,
+        "e1",
+        "edit_file",
+        json!({"path": path, "old": "pull", "new": "pull --digest"}),
+        json!({"text": "ok", "facts": {
+            "edit": {"path": path, "added": 2, "removed": 1},
+            "diff": {"path": path, "hunks": [
+                {"old_start": 10, "old_lines": 3, "new_start": 10, "new_lines": 4,
+                 "lines": [" set -e", "-docker pull \"$IMAGE\"", "+digest=$(cat .previous)",
+                    "+docker pull \"$IMAGE@$digest\"", " docker service update"]}]}}}),
+    );
+    j.call(
+        4,
+        "e2",
+        "edit_file",
+        json!({"path": "/work/deploy/missing.sh", "old": "a", "new": "b"}),
+        json!({"text": "no such file", "failed": true}),
+    );
+    j.call(
+        6,
+        "r1",
+        "read_file",
+        json!({"path": "/work/deploy/README.md"}),
+        json!({"text": "x", "skipped": true}),
+    );
+    j.push(
+        8,
+        "message",
+        json!({"role": "assistant", "text": "The script pins the digest now."}),
+    );
+    j.call(
+        10,
+        "m1",
+        "mcp__github__create_issue",
+        json!({"title": "Pin rollback digests"}),
+        json!({"text": "created #42"}),
+    );
+    j.call(
+        12,
+        "m2",
+        "mcp_search",
+        json!({"query": "deploy issues"}),
+        json!({"text": "3 tools"}),
+    );
+    j.call(
+        14,
+        "p1",
+        "plan",
+        json!({"title": "Pin the rollback", "steps": [
+            {"text": "pin the digest", "status": "done"},
+            {"text": "file the follow-up", "status": "done"},
+            {"text": "check staging", "status": "in_progress"}]}),
+        json!({"text": "Plan recorded: 2 of 3 done.", "facts": {"plan": {"title": "Pin the rollback",
+            "steps": [{"text": "pin the digest", "status": "done"},
+                {"text": "file the follow-up", "status": "done"},
+                {"text": "check staging", "status": "in_progress"}]}}}),
     );
     j
 }

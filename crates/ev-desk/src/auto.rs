@@ -374,6 +374,11 @@ const FEED_ANSWERS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Answers),
     ..MESSAGES
 };
+/// Tool calls by outcome, a diff, remote tools, a running plan.
+const FEED_TOOLS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Tools),
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -810,7 +815,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 211] = [
+static SHOTS: [Shot; 213] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1487,6 +1492,8 @@ static SHOTS: [Shot; 211] = [
     shot("326-feed-turns-dark", FEED_TURNS, true, Pose::Top),
     shot("327-feed-answers-light", FEED_ANSWERS, false, Pose::Top),
     shot("328-feed-streaming-dark", FEED_ANSWERS, true, Pose::Plain),
+    shot("329-feed-tools-light", FEED_TOOLS, false, Pose::Top),
+    shot("330-feed-tools-dark", FEED_TOOLS, true, Pose::Top),
     sized(
         "305-home-picker-failed-light",
         CALM,
