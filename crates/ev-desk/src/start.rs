@@ -16,20 +16,39 @@
 //! for the picker and its rules.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use ev_client::Create;
-use ev_live::{Command, SessionKey, SubmitMode};
+use ev_live::{Command, Models, SessionKey, SubmitMode};
 use ev_ui::{TextFieldState, Ui};
 
 use crate::app::Desk;
 use crate::chrome::empty;
 use crate::chrome::mentions::{Line, PickerView};
-use crate::chrome::start::{self, DirectoryFacts, NO_SERVER, PrepFacts};
+use crate::chrome::picker::{self, Staged, Which};
+use crate::chrome::start::{self, DirectoryFacts, NO_SERVER};
 use crate::mention::{self, Catalog, Entry, Kind as MentionKind, Mention, Pick};
 use crate::wiring::Mail;
 
+/// What Home says when the answer to a start was lost: the session may
+/// exist, and Retry asks again under the same id.
+pub const LOST: &str = "The answer was lost and the session may have started; Retry asks again without starting a second";
+
 /// What the directory page says of a path it will not send.
 pub const BAD_PATH: &str = "Enter an absolute path, or one under ~, on the selected machine.";
+
+/// What the reader did on Home that the page must act on.
+enum HomeDid {
+    Nothing,
+    /// Start, or Enter: ask for the session.
+    Send,
+    /// Ask again under the same id.
+    Retry,
+    /// Escape on the directory page's session that failed.
+    Back,
+    /// Escape: the page goes.
+    Leave,
+}
 
 /// Which page.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -45,12 +64,14 @@ pub(crate) struct Prep {
     /// The id of the request, which a retry keeps.
     pub id: String,
     pub machine: String,
-    pub title: String,
+    /// Where it is being made: "Starting a General session on alpha…".
+    pub status: String,
     pub create: Create,
-    /// Why the server did not start it.
+    /// Why the server did not start it, or that its answer was lost.
     pub failed: Option<String>,
-    /// The first message and its input id, sent once the session opens.
-    pub first: Option<(String, String)>,
+    /// The input id of the first message: what the box holds when the
+    /// session opens goes out under it.
+    pub input: String,
 }
 
 /// The page that replaces the conversation.
@@ -86,6 +107,23 @@ pub(crate) struct Start {
     made: Option<LineKey>,
     /// Why Home did not take a mention.
     pub notice: Option<&'static str>,
+    /// The machine the session would run on, as the line says.
+    pub target: Option<String>,
+    /// Home's settings for the session: model and effort picked, and the
+    /// permission mode (empty: the server's default).
+    pub staged: Staged,
+    pub permission: String,
+    /// The picker open, and the one the keyboard goes to next.
+    pub open: Option<Which>,
+    pub focus_picker: Option<Which>,
+    /// The machine the lists below were asked of: a new machine asks
+    /// again and drops the picks, which were the old machine's.
+    pub lists_for: Option<String>,
+    pub models: Option<Arc<Models>>,
+    /// The providers of that machine that cannot run a turn, with why.
+    pub blocked: Arc<[(String, String)]>,
+    /// The machine answered for its providers, or said why not.
+    pub credentials_in: bool,
 }
 
 /// The picker of Home's mentions.
@@ -146,7 +184,27 @@ impl Start {
             line: Line::default(),
             made: None,
             notice: None,
+            target: None,
+            staged: Staged::default(),
+            permission: String::new(),
+            open: None,
+            focus_picker: None,
+            lists_for: None,
+            models: None,
+            blocked: Arc::from(Vec::new()),
+            credentials_in: false,
         }
+    }
+
+    /// The server is still asked and has not answered: the page waits.
+    pub(crate) fn busy(&self) -> bool {
+        self.prep.as_ref().is_some_and(|p| p.failed.is_none())
+    }
+
+    /// The mentions cannot change: a session is being made of them, or
+    /// the page waits for one the directory page asked for.
+    fn locked(&self) -> bool {
+        self.busy() || (self.kind == Kind::Directory && self.prep.is_some())
     }
 
     fn changed_mentions(&mut self) {
@@ -291,6 +349,21 @@ impl Desk {
         Some(self.start.as_ref()?.message.text())
     }
 
+    /// Whether Home has its machine's lists: the models, the server's
+    /// defaults and the providers.
+    pub fn start_lists_in(&self) -> bool {
+        let Some(start) = &self.start else {
+            return false;
+        };
+        let defaults = self.wiring.hub().server_defaults().load();
+        start.models.is_some()
+            && start.credentials_in
+            && start
+                .lists_for
+                .as_deref()
+                .is_some_and(|m| defaults.of(m).is_some())
+    }
+
     /// Why the server did not start the session the page waits for, when
     /// it refused.
     pub fn start_failure(&self) -> Option<&str> {
@@ -354,7 +427,13 @@ impl Desk {
     }
 
     fn keep_start_text(&mut self, start: &Start) {
-        if start.prep.is_some() {
+        // Home's words are kept even while a session is made of them:
+        // its answer is dropped once the page is gone, so they were not
+        // sent; the directory page's path was
+        if start.prep.is_some() && start.kind == Kind::Directory {
+            if !start.message.text().trim().is_empty() {
+                start.message.text().clone_into(&mut self.start_kept.0);
+            }
             return;
         }
         match start.kind {
@@ -413,9 +492,11 @@ impl Desk {
         context
     }
 
-    /// Asks for a session from Home with `text` as its first message, where
-    /// its context says.
-    fn begin_home(&mut self, text: String) {
+    /// Asks for a session from Home where its context says, with its
+    /// settings; the box's words go out when it opens. After a failure,
+    /// asking for the same session again keeps its id: a lost answer
+    /// cannot start a second one.
+    fn begin_home(&mut self) {
         let Some(start) = &self.start else {
             return;
         };
@@ -424,19 +505,35 @@ impl Desk {
             self.notify(NO_SERVER.to_owned());
             return;
         };
-        let title = match &context.directory {
-            Some(path) => format!("New session in {} on {machine}", base_name(path)),
-            None => format!("New General session on {machine}"),
+        let status = match &context.directory {
+            Some(path) => format!(
+                "Starting a session in {} on {machine}\u{2026}",
+                base_name(path)
+            ),
+            None => format!("Starting a General session on {machine}\u{2026}"),
         };
-        let create = Create {
+        let staged = &start.staged;
+        let mut create = Create {
             id: ev_client::new_input_id(),
             general: context.directory.is_none(),
             cwd: context.directory.unwrap_or_default(),
             project_id: context.project,
+            provider: staged.provider.clone(),
+            model: staged.model.clone(),
+            effort: staged.effort.clone(),
+            permissions: start.permission.clone(),
             ..Create::default()
         };
-        let first = Some((text, ev_client::new_input_id()));
-        self.begin(machine, create, title, first);
+        if let Some(old) = &start.prep
+            && old.machine == machine
+            && (Create {
+                id: old.id.clone(),
+                ..create.clone()
+            }) == old.create
+        {
+            create.id.clone_from(&old.id);
+        }
+        self.begin(machine, create, status);
     }
 
     /// Makes the line under Home's box again when what it says changed.
@@ -453,6 +550,7 @@ impl Desk {
             return;
         }
         let context = self.context(start);
+        start.target.clone_from(&context.machine);
         let project = match &context.project {
             None => "No project".to_owned(),
             Some(id) => start
@@ -684,14 +782,17 @@ impl Desk {
             self.set_start_error(NO_SERVER.to_owned());
             return;
         };
-        let (create, title) = if general {
+        let (create, status) = if general {
             let create = Create {
                 id: ev_client::new_input_id(),
                 general: true,
                 project_id: self.filtered_project(),
                 ..Create::default()
             };
-            (create, format!("New General session on {machine}"))
+            (
+                create,
+                format!("Starting a General session on {machine}\u{2026}"),
+            )
         } else if let Err(why) = check_path(&path) {
             self.set_start_error(why.to_owned());
             return;
@@ -702,10 +803,13 @@ impl Desk {
                 project_id: self.filtered_project(),
                 ..Create::default()
             };
-            let title = format!("New session in {} on {machine}", base_name(&path));
-            (create, title)
+            let status = format!(
+                "Starting a session in {} on {machine}\u{2026}",
+                base_name(&path)
+            );
+            (create, status)
         };
-        self.begin(machine, create, title, None);
+        self.begin(machine, create, status);
     }
 
     fn set_start_error(&mut self, why: String) {
@@ -717,20 +821,19 @@ impl Desk {
         self.again = true;
     }
 
-    fn begin(
-        &mut self,
-        machine: String,
-        create: Create,
-        title: String,
-        first: Option<(String, String)>,
-    ) {
+    fn begin(&mut self, machine: String, create: Create, status: String) {
+        let input = match self.start.as_ref().and_then(|s| s.prep.as_ref()) {
+            // the same session asked again: its first message keeps its id
+            Some(old) if old.id == create.id => old.input.clone(),
+            _ => ev_client::new_input_id(),
+        };
         let prep = Prep {
             id: create.id.clone(),
             machine,
-            title,
+            status,
             create,
             failed: None,
-            first,
+            input,
         };
         let kind = self.start.as_ref().map_or(Kind::Home, |s| s.kind);
         // sent: nothing is kept for the next page
@@ -742,9 +845,12 @@ impl Desk {
             Kind::Directory => self.start_kept.1.clear(),
         }
         let start = self.start.get_or_insert_with(|| Start::new(kind));
-        // what was typed in the box is the first message already
-        start.message = TextFieldState::new();
+        // the box keeps its words and takes more while the server works:
+        // what it holds when the session opens is the first message
         start.prep = Some(prep);
+        start.picker = None;
+        start.open = None;
+        start.focus = true;
         self.send_prep();
         self.leave_page();
     }
@@ -760,7 +866,13 @@ impl Desk {
         self.wiring
             .hub()
             .create_session(&machine, create, move |answer| {
-                let answer = answer.map_err(|e| e.to_string());
+                let answer = answer.map_err(|e| {
+                    if e.is_uncertain() {
+                        format!("{LOST}: {e}")
+                    } else {
+                        format!("Could not start the session: {e}")
+                    }
+                });
                 inbox.push(Mail::Created(id, answer), &waker);
             });
         self.again = true;
@@ -777,10 +889,11 @@ impl Desk {
         };
         match answer {
             Ok(key) => {
-                let first = prep.first.take();
+                let id = prep.input.clone();
+                let text = start.message.text().trim().to_owned();
                 self.start = None;
                 self.open_session(&key);
-                if let Some((text, id)) = first {
+                if !text.is_empty() {
                     // the tab's follow opened with the session
                     let mode = SubmitMode::Queue;
                     self.wiring.hub().request(
@@ -795,45 +908,138 @@ impl Desk {
                 }
             }
             Err(why) => {
-                prep.failed = Some(format!("Could not start the session: {why}"));
+                prep.failed = Some(why);
                 self.again = true;
             }
         }
     }
 
-    /// Declares Home and applies what the reader did: the first message
-    /// when one was sent, and whether Escape left the page.
-    fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> (Option<String>, bool) {
-        self.refresh_picker(start);
+    /// Declares Home, and the page of a session being made, and applies
+    /// what the reader did on it.
+    fn declare_home(&mut self, ui: &mut Ui, start: &mut Start) -> HomeDid {
+        let locked = start.locked();
+        if locked {
+            start.picker = None;
+            start.open = None;
+        } else {
+            self.refresh_picker(start);
+        }
         self.refresh_line(start);
+        self.home_lists(start);
+        let slot = self.wiring.hub().server_defaults();
+        self.defaults_taken = slot.generation();
+        let defaults = slot.load();
+        let settings = start.lists_for.as_deref().and_then(|m| defaults.of(m));
+        let (model, effort, permissions) = settings.map_or(("", "", ""), |s| {
+            (s.model.as_str(), s.effort.as_str(), s.permissions.as_str())
+        });
+        let picks = picker::Facts {
+            models: start.models.as_deref(),
+            staged: &start.staged,
+            model,
+            effort,
+            blocked: &start.blocked,
+            permission: Some(picker::Permission {
+                picked: &start.permission,
+                default: permissions,
+            }),
+            below: true,
+        };
         let picker = start.picker.as_ref().map(|p| PickerView {
             entries: &p.entries,
             at: p.at,
             loading: p.loading,
         });
+        let prep = start.prep.as_ref().map(|p| empty::HomePrep {
+            status: &p.status,
+            failed: p.failed.as_deref(),
+        });
+        let busy = start.busy();
         let facts = empty::HomeFacts {
             height: ui.input().size.h,
             mentions: &start.mentions,
             line: &start.line,
             picker,
             notice: start.notice,
+            prep,
+            // while a session is made, the page says where instead
+            show_line: !(busy || start.kind == Kind::Directory && prep.is_some()),
+            locked,
+            can_start: !busy && !start.message.text().trim().is_empty(),
         };
         let out = empty::home(
             ui,
             &self.styles,
             &facts,
+            &picks,
+            (&mut start.open, &mut start.focus_picker),
             &mut start.message,
             &mut start.focus,
             &mut self.marks,
         );
-        if self.apply_home(start, &out) {
-            // the picker and the line follow in the next frame
-            self.refresh_picker(start);
-            self.again = true;
+        if !locked {
+            if self.apply_home(start, &out) {
+                // the picker and the line follow in the next frame
+                self.refresh_picker(start);
+                self.again = true;
+            }
+            if Self::apply_picks(start, &out.pick, model, effort) {
+                self.again = true;
+            }
         }
-        let sent =
-            (out.submitted && !out.keys.take).then(|| start.message.text().trim().to_owned());
-        (sent, out.escaped)
+        if out.retry {
+            return HomeDid::Retry;
+        }
+        if (out.submitted && !out.keys.take) || out.start {
+            return match (&start.prep, start.kind) {
+                // the server is still asked: Start waits
+                (Some(prep), _) if prep.failed.is_none() => HomeDid::Nothing,
+                // the directory page's session can only be asked again
+                (Some(_), Kind::Directory) => HomeDid::Retry,
+                _ if start.message.text().trim().is_empty() => HomeDid::Nothing,
+                _ => HomeDid::Send,
+            };
+        }
+        if out.escaped {
+            return if start.kind == Kind::Directory && start.prep.is_some() {
+                HomeDid::Back
+            } else {
+                HomeDid::Leave
+            };
+        }
+        HomeDid::Nothing
+    }
+
+    /// Takes what the pickers picked into Home's settings; whether one
+    /// changed.
+    fn apply_picks(
+        start: &mut Start,
+        pick: &picker::Out,
+        model_now: &str,
+        effort_now: &str,
+    ) -> bool {
+        let mut changed = false;
+        if let Some((provider, model)) = &pick.model {
+            if let Some(models) = &start.models {
+                start.staged.pick_model(models, provider, model, effort_now);
+            } else {
+                provider.clone_into(&mut start.staged.provider);
+                model.clone_into(&mut start.staged.model);
+            }
+            if start.staged.model == model_now && start.staged.provider.is_empty() {
+                start.staged.model.clear();
+            }
+            changed = true;
+        }
+        if let Some(effort) = &pick.effort {
+            effort.clone_into(&mut start.staged.effort);
+            changed = true;
+        }
+        if let Some(mode) = &pick.permission {
+            mode.clone_into(&mut start.permission);
+            changed = true;
+        }
+        changed
     }
 
     /// Declares the page that starts a session, and applies what the
@@ -843,44 +1049,32 @@ impl Desk {
             return;
         };
         let mut keep = true;
-        if let Some(prep) = &start.prep {
-            let queued = prep.first.as_ref().map(|(text, _)| text.as_str());
-            let facts = PrepFacts {
-                title: &prep.title,
-                failed: prep.failed.as_deref(),
-                queued,
-                takes_message: start.kind == Kind::Home,
-            };
-            let out = start::preparing(ui, &self.styles, &facts, &mut start.message);
-            let text = start.message.text().trim().to_owned();
-            if out.submitted
-                && !text.is_empty()
-                && let Some(prep) = &mut start.prep
-            {
-                prep.first = Some((text, ev_client::new_input_id()));
-            }
-            if out.retry {
-                self.start = Some(start);
-                self.send_prep();
-                return;
-            }
-            if out.cancel {
-                // back to the page that asked; the first message stays in
-                // its box
-                if let Some(prep) = start.prep.take()
-                    && let Some((text, _)) = prep.first
-                {
-                    start.message.set_text(&text);
+        if start.prep.is_some() || start.kind == Kind::Home {
+            match self.declare_home(ui, &mut start) {
+                HomeDid::Nothing => {}
+                HomeDid::Send => {
+                    self.start = Some(start);
+                    self.begin_home();
+                    return;
                 }
+                HomeDid::Retry => {
+                    self.start = Some(start);
+                    self.send_prep();
+                    return;
+                }
+                HomeDid::Back => {
+                    // back to the directory page, which asked; what was
+                    // typed for the first message waits on Home
+                    if !start.message.text().trim().is_empty() {
+                        start.message.text().clone_into(&mut self.start_kept.0);
+                    }
+                    start.message.clear();
+                    start.prep = None;
+                    start.focus = true;
+                    self.again = true;
+                }
+                HomeDid::Leave => keep = false,
             }
-        } else if start.kind == Kind::Home {
-            let (sent, escaped) = self.declare_home(ui, &mut start);
-            if let Some(text) = sent {
-                self.start = Some(start);
-                self.begin_home(text);
-                return;
-            }
-            keep = !escaped;
         } else {
             let machines = self.side_machines.clone();
             let chosen = start.machine.clone().or_else(|| self.default_machine());

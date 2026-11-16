@@ -138,7 +138,10 @@ fn home_creates_nothing_until_a_message_is_sent_then_the_session_opens_with_it()
     rig.type_text("fix the build");
     rig.enter(false);
     assert_eq!(page(&mut rig), Some("starting"));
-    assert!(rig.center_of("Starting the session\u{2026}").is_some());
+    assert!(
+        rig.center_of("Starting a General session on alpha\u{2026}")
+            .is_some()
+    );
     ledger.hold.store(false, Ordering::SeqCst);
     rig.settle("the session opens", |desk| desk.active_key().is_some());
     let made = created(&ledger);

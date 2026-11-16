@@ -161,20 +161,28 @@ pub fn chips(
 }
 
 /// The line under the box: where the session runs, its project and its
-/// directory, each a quiet control that opens the picker for its kind.
-/// Its text lands on the box's text edge: the row starts `S4` in and each
-/// control pads its label by `S8`.
-pub fn line(ui: &mut Ui, styles: &Styles, words: &Line) -> Option<Kind> {
+/// directory, each a quiet control that opens the picker for its kind
+/// (none while `live` is off). Its text lands on the box's text edge:
+/// on a row of its own (`own_row`) it starts `S4` in and each control
+/// pads its label by `S8`; in a row that already starts `S4` in, it fits
+/// its words.
+pub fn line(ui: &mut Ui, styles: &Styles, words: &Line, own_row: bool, live: bool) -> Option<Kind> {
     let mut asked = None;
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
-        .padding(Edges {
-            left: space::S4,
-            right: 0.0,
-            top: 0.0,
-            bottom: 0.0,
-        })
-        .align(Align::Start, Align::Center);
+    let row = if own_row {
+        Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
+            .padding(Edges {
+                left: space::S4,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .align(Align::Start, Align::Center)
+    } else {
+        Style::row()
+            .size(Sizing::FIT, Sizing::Fixed(height::SMALL))
+            .align(Align::Start, Align::Center)
+    };
     let dot = TextStyle {
         paint: Paint::indexed(role::TEXT_3),
         ..styles.small
@@ -185,19 +193,19 @@ pub fn line(ui: &mut Ui, styles: &Styles, words: &Line) -> Option<Kind> {
                 Kind::Machine,
                 "Change machine",
                 words.machine.as_str(),
-                words.machines,
+                live && words.machines,
             ),
             (
                 Kind::Project,
                 "Change project",
                 words.project.as_str(),
-                true,
+                live,
             ),
             (
                 Kind::Directory,
                 "Change directory",
                 words.place.as_str(),
-                true,
+                live,
             ),
         ];
         for (n, (kind, name, text, live)) in parts.into_iter().enumerate() {

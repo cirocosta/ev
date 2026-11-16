@@ -520,6 +520,28 @@ fn home_picker() -> Rig {
     rig
 }
 
+/// Home with its lists in and the permission picker open.
+fn home_permission_picker() -> Rig {
+    let mut rig = home();
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    rig.click_label("Permissions: ask");
+    assert!(rig.center_of("full-access").is_some(), "the menu is open");
+    rig
+}
+
+/// Home after the server refused a start: the words stay, one line says
+/// what failed, Retry beside it (the firehose starts no sessions).
+fn home_refused() -> Rig {
+    let mut rig = home();
+    rig.type_text("hello");
+    rig.enter(false);
+    rig.settle("the refusal shows", |desk| desk.start_failure().is_some());
+    rig.pump();
+    assert!(rig.center_of("Retry").is_some());
+    rig
+}
+
 /// A terminal tab on a synthetic shell that ran `program`, live and
 /// drawn, its output on the screen.
 fn terminal(program: &str, marker: &str) -> (Rig, std::sync::Arc<ev_live::SyntheticTerminals>) {
@@ -727,6 +749,8 @@ states! {
     a_closed_session_allocates_nothing => closed_session();
     home_allocates_nothing => home();
     home_with_a_chip_and_the_picker_open_allocates_nothing => home_picker();
+    home_with_the_permission_picker_open_allocates_nothing => home_permission_picker();
+    home_after_a_refused_start_allocates_nothing => home_refused();
     a_goal_mode_footer_allocates_nothing => goal_mode();
     a_ready_plan_line_allocates_nothing => plan_line("v1");
     a_changed_plan_line_allocates_nothing => plan_line("v2");

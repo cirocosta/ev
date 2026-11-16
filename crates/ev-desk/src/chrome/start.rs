@@ -1,6 +1,7 @@
-//! The pages that start a session, besides Home (`empty::home`): the
-//! directory page (machine, "Start without a project", a directory) and
-//! the page of a session the server prepares.
+//! The page that starts a session besides Home (`empty::home`): the
+//! directory page (machine, "Start without a project", a directory).
+//! While the server prepares its session, Home's page shows instead and
+//! takes the first message.
 //!
 //! ```text
 //!  New directory session
@@ -266,74 +267,6 @@ pub fn directory(
                 }
             });
         });
-    });
-    out
-}
-
-/// What the page of a session being prepared shows.
-pub struct PrepFacts<'a> {
-    /// "New session in repo on local".
-    pub title: &'a str,
-    /// Why the server did not start it, when it did not.
-    pub failed: Option<&'a str>,
-    /// The first message, waiting for the session.
-    pub queued: Option<&'a str>,
-    /// The page takes a first message.
-    pub takes_message: bool,
-}
-
-/// What the reader did on that page.
-#[derive(Default, Debug, PartialEq, Eq)]
-pub struct PrepOut {
-    /// Retry, under the same id.
-    pub retry: bool,
-    /// Cancel or Escape.
-    pub cancel: bool,
-    /// A first message was sent.
-    pub submitted: bool,
-}
-
-/// The page of a session being prepared: what is happening, a box for
-/// the first message, and Retry and Cancel when the server refused.
-pub fn preparing(
-    ui: &mut Ui,
-    styles: &Styles,
-    facts: &PrepFacts,
-    message: &mut TextFieldState,
-) -> PrepOut {
-    let mut out = PrepOut::default();
-    page(ui, facts.title, styles, |ui| {
-        if let Some(why) = facts.failed {
-            ui.label(Id::new("failed"), why, &styles.error, true);
-            let actions = Style::row().size(Sizing::GROW, Sizing::FIT).gap(8.0);
-            ui.container(Id::new("prep-actions"), &actions, |ui| {
-                out.retry = button(ui, styles, Id::new("retry"), "Retry", true);
-                out.cancel = button(ui, styles, Id::new("cancel"), "Cancel", false);
-            });
-        } else {
-            note(ui, styles, "starting", "Starting the session\u{2026}");
-        }
-        if facts.takes_message {
-            if let Some(text) = facts.queued {
-                note(
-                    ui,
-                    styles,
-                    "queued-h",
-                    "Your first message goes out when the session is ready:",
-                );
-                ui.label(Id::new("queued"), text, &styles.body, true);
-            } else {
-                let style = field_style(ui, styles);
-                let field = ui.text_field(
-                    Id::new("first-field"),
-                    message,
-                    "Write the first message",
-                    &style,
-                );
-                out.submitted = field.submitted;
-                out.cancel |= field.escaped;
-            }
-        }
     });
     out
 }

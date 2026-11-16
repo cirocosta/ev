@@ -648,8 +648,10 @@ impl Desk {
                             tab.data.composer.models = Some(Arc::clone(&models));
                         }
                     }
+                    self.home_models(&machine, &models);
                     self.again = true;
                 }
+                Mail::Credentials(machine, answer) => self.home_credentials(&machine, answer),
                 Mail::Copy(Ok(text)) => ui.clipboard_set(&text),
                 Mail::Copy(Err(why)) => self.notify(format!("Could not copy: {why}")),
                 Mail::Journal(answer) => self.journal_answer(answer),

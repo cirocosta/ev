@@ -1,0 +1,337 @@
+//! Home's settings and the wait for the server (`docs/ev-view/workspace.md`,
+//! "Open and create sessions"; the composer's "Model and effort"): the
+//! model, effort and permission pickers rest on the server's defaults, a
+//! provider that cannot run is shown and not offered, Start sends what
+//! was picked, and while the server prepares the session the box keeps
+//! taking keys, through the window over a recording source.
+
+use crate::common;
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::{Rig, calm};
+use ev_desk::app::Setup;
+use ev_host::Event;
+use ev_live::{
+    Command, Create, DirectoryUpdate, Firehose, Models, Params, Provider, ProviderError,
+    ProviderRequest, Providers, RequestError, SessionKey, Source,
+};
+use ev_protocol::providers::{ProviderInfo, Snapshot};
+
+/// What the source was asked, and how it answers.
+#[derive(Default)]
+struct Ledger {
+    created: Mutex<Vec<(String, Create)>>,
+    sent: Mutex<Vec<(SessionKey, Command)>>,
+    /// How the next creates answer, in turn; then they succeed.
+    answers: Mutex<VecDeque<RequestError>>,
+    hold: AtomicBool,
+}
+
+struct Server(Arc<Ledger>);
+
+impl Source for Server {
+    fn follow(
+        &self,
+        _session: SessionKey,
+        _after: u64,
+        cancel: tokio_util::sync::CancellationToken,
+        _out: tokio::sync::mpsc::Sender<ev_live::Batch>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move { cancel.cancelled().await })
+    }
+
+    fn watch(
+        &self,
+        cancel: tokio_util::sync::CancellationToken,
+        out: tokio::sync::mpsc::Sender<DirectoryUpdate>,
+    ) -> ev_live::BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let _ = out
+                .send(DirectoryUpdate::Listing {
+                    machine: "alpha".into(),
+                    sessions: Vec::new(),
+                })
+                .await;
+            cancel.cancelled().await;
+        })
+    }
+
+    fn request(
+        &self,
+        session: SessionKey,
+        command: Command,
+    ) -> ev_live::BoxFuture<'static, Result<(), RequestError>> {
+        self.0.sent.lock().expect("sent").push((session, command));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn info(
+        &self,
+        machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<ev_live::Info, RequestError>> {
+        let info = serde_json::from_value(serde_json::json!({
+            "api": 4,
+            "name": &*machine,
+            "defaults": {"provider": "codex", "model": "gpt-a", "effort": "high",
+                "permissions": "read-only"},
+        }))
+        .map_err(|e| RequestError::new(&e.to_string()));
+        Box::pin(async move { info })
+    }
+
+    fn models(
+        &self,
+        _machine: Arc<str>,
+    ) -> ev_live::BoxFuture<'static, Result<Models, RequestError>> {
+        let provider = |name: &str, models: &[&str]| Provider {
+            name: name.into(),
+            models: models.iter().map(|m| (*m).to_owned()).collect(),
+            efforts: None,
+        };
+        let models = Models {
+            models: Vec::new(),
+            efforts: ["low", "medium", "high"].map(String::from).to_vec(),
+            providers: vec![
+                provider("codex", &["gpt-a", "gpt-b"]),
+                provider("claude", &["opus"]),
+            ],
+        };
+        Box::pin(async move { Ok(models) })
+    }
+
+    fn providers(
+        &self,
+        _machine: Arc<str>,
+        _request: ProviderRequest,
+    ) -> ev_live::BoxFuture<'static, Result<Providers, ProviderError>> {
+        let info = |id: &str, signed_in: bool| ProviderInfo {
+            id: id.into(),
+            name: id.into(),
+            auth_configured: signed_in,
+            ..ProviderInfo::default()
+        };
+        let providers = Providers {
+            snapshot: Snapshot {
+                providers: vec![info("codex", true), info("claude", false)],
+                ..Snapshot::default()
+            },
+            local: true,
+        };
+        Box::pin(async move { Ok(providers) })
+    }
+
+    fn create_session(
+        &self,
+        machine: Arc<str>,
+        create: Create,
+    ) -> ev_live::BoxFuture<'static, Result<SessionKey, RequestError>> {
+        let ledger = Arc::clone(&self.0);
+        Box::pin(async move {
+            while ledger.hold.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+            let id = create.id.clone();
+            ledger
+                .created
+                .lock()
+                .expect("created")
+                .push((machine.to_string(), create));
+            match ledger.answers.lock().expect("answers").pop_front() {
+                Some(error) => Err(error),
+                None => Ok(SessionKey {
+                    machine,
+                    id: id.as_str().into(),
+                }),
+            }
+        })
+    }
+}
+
+/// A window on Home whose pickers rest on the server's defaults.
+fn rig() -> (Rig, Arc<Ledger>) {
+    let ledger = Arc::new(Ledger::default());
+    let setup = Setup::new(Arc::new(Server(Arc::clone(&ledger))));
+    let firehose = Arc::new(Firehose::new(Params {
+        sessions: 0,
+        ..calm()
+    }));
+    let mut rig = Rig::with_setup(setup, firehose);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
+    (rig, ledger)
+}
+
+fn created(ledger: &Ledger) -> Vec<(String, Create)> {
+    ledger.created.lock().expect("created").clone()
+}
+
+fn first_message(rig: &mut Rig, ledger: &Ledger) -> String {
+    rig.settle("the first message is sent", |_| {
+        !ledger.sent.lock().expect("sent").is_empty()
+    });
+    let sent = ledger.sent.lock().expect("sent").clone();
+    match &sent[0].1 {
+        Command::Submit { text, .. } => text.clone(),
+        other => panic!("not a message: {other:?}"),
+    }
+}
+
+#[test]
+fn the_pickers_rest_on_the_servers_defaults_and_start_sends_the_picks() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("fix the build");
+    // the resting labels are the server's
+    assert!(rig.center_of("gpt-a").is_some(), "the default model");
+    assert!(rig.center_of("high").is_some(), "the default effort");
+    // the permission picker lists the modes the server accepts
+    rig.click_label("Permissions: read-only");
+    for mode in ["ask", "full-access", "read-only"] {
+        assert!(rig.center_of(mode).is_some(), "{mode} is offered");
+    }
+    rig.click_label("ask");
+    assert!(rig.center_of("Permissions: ask").is_some());
+    // a provider that is not signed in is listed with why, and not taken
+    rig.click_label("gpt-a");
+    assert!(rig.center_of("Not signed in").is_some(), "the reason shows");
+    rig.click_label("opus");
+    assert!(
+        rig.center_of("gpt-a").is_some(),
+        "a model that cannot run is not picked"
+    );
+    rig.click_label("gpt-b");
+    assert!(rig.center_of("gpt-b").is_some(), "the model picked shows");
+    rig.click_label("Start");
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!(create.permissions, "ask");
+    assert_eq!((&*create.provider, &*create.model), ("codex", "gpt-b"));
+    assert_eq!(create.effort, "", "an effort not picked is the server's");
+}
+
+#[test]
+fn nothing_picked_leaves_every_setting_to_the_server() {
+    let (mut rig, ledger) = rig();
+    rig.type_text("hello");
+    rig.enter(false);
+    rig.settle("the session is asked for", |_| !created(&ledger).is_empty());
+    let (_, create) = created(&ledger).remove(0);
+    assert_eq!(
+        (
+            &*create.provider,
+            &*create.model,
+            &*create.effort,
+            &*create.permissions
+        ),
+        ("", "", "", ""),
+        "empty takes the server's defaults"
+    );
+}
+
+#[test]
+fn while_the_server_prepares_the_box_keeps_taking_keys_and_its_words_go_out() {
+    let (mut rig, ledger) = rig();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.type_text("fix the build");
+    rig.enter(false);
+    assert_eq!(rig.desk().start_page(), Some("starting"));
+    rig.pump();
+    assert!(
+        rig.center_of("Starting a General session on alpha\u{2026}")
+            .is_some(),
+        "the page says where it is being made"
+    );
+    assert!(rig.center_of("Starting\u{2026}").is_some(), "Start waits");
+    // Enter again sends nothing while it waits; the box takes more words
+    rig.enter(false);
+    rig.type_text(" and run the tests");
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
+    assert_eq!(created(&ledger).len(), 1, "one request");
+    assert_eq!(
+        first_message(&mut rig, &ledger),
+        "fix the build and run the tests"
+    );
+}
+
+#[test]
+fn a_refusal_keeps_the_words_and_the_chips_and_says_what_failed() {
+    let (mut rig, ledger) = rig();
+    ledger
+        .answers
+        .lock()
+        .expect("answers")
+        .push_back(RequestError::new("the disk is full"));
+    rig.type_text("@dir:/srv/app");
+    rig.enter(false);
+    rig.type_text("look around");
+    rig.enter(false);
+    rig.settle("the refusal is the page's state", |desk| {
+        desk.start_failure().is_some()
+    });
+    rig.pump();
+    let words = "Could not start the session: the disk is full";
+    assert!(rig.center_of(words).is_some(), "one line says what failed");
+    assert_eq!(rig.desk().start_mentions(), ["/srv/app"], "the chip stays");
+    // Start asks again for the same session, under the same id
+    rig.click_label("Start");
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
+    let made = created(&ledger);
+    assert_eq!(made.len(), 2);
+    assert_eq!(made[0].1.id, made[1].1.id, "the same session, asked again");
+    assert_eq!(made[1].1.cwd, "/srv/app");
+    assert_eq!(first_message(&mut rig, &ledger), "look around");
+}
+
+#[test]
+fn a_lost_answer_is_not_a_refusal_and_retry_opens_one_session() {
+    let (mut rig, ledger) = rig();
+    ledger
+        .answers
+        .lock()
+        .expect("answers")
+        .push_back(RequestError::Uncertain("the connection closed".into()));
+    rig.type_text("hello");
+    rig.enter(false);
+    rig.settle("the failure is the page's state", |desk| {
+        desk.start_failure().is_some()
+    });
+    let failure = rig.desk().start_failure().expect("a failure").to_owned();
+    assert!(
+        failure.starts_with(ev_desk::start_words::LOST),
+        "not a refusal: {failure}"
+    );
+    assert!(!failure.contains("Could not start"), "{failure}");
+    rig.pump();
+    rig.click_label("Retry");
+    rig.settle("the session opens", |desk| desk.active_key().is_some());
+    let made = created(&ledger);
+    assert_eq!(made.len(), 2, "asked twice");
+    assert_eq!(made[0].1.id, made[1].1.id, "under one id: one session");
+    assert_eq!(rig.desk().tabs().len(), 1, "one tab");
+}
+
+#[test]
+fn a_narrow_window_puts_start_on_a_row_of_its_own_before_cutting_anything() {
+    let (mut rig, _ledger) = rig();
+    let start = rig.rect_of("Start").expect("Start");
+    let effort = rig.rect_of("high").expect("the effort picker");
+    assert!(
+        (start.1 - effort.1).abs() < 8.0,
+        "one row at the default width: {start:?} {effort:?}"
+    );
+    rig.send(Event::Resized {
+        size: (640.0, 800.0),
+        scale: 2.0,
+    });
+    rig.pump();
+    rig.nudge();
+    let start = rig.rect_of("Start").expect("Start");
+    let permission = rig.rect_of("Permissions: read-only").expect("permissions");
+    assert!(
+        start.1 > permission.1 + permission.3,
+        "Start wraps under the pickers: {start:?} {permission:?}"
+    );
+}

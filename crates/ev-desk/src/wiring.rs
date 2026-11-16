@@ -43,6 +43,8 @@ impl Wiring {
         directory.watch(true);
         requests.watch(true);
         hub.projects().watch(true);
+        // asked for by Home only, and rare: one answer per machine asked
+        hub.server_defaults().watch(true);
         Self {
             hub,
             wakes: signal,
@@ -151,6 +153,9 @@ pub enum Mail {
     ArchivesStep(u64, usize),
     /// How an archive of a session ended.
     Archived(SessionKey, ev_live::ArchiveReport),
+    /// A machine's providers, for Home's model picker to tell which can
+    /// run a turn: the machine, the providers or why there are none.
+    Credentials(String, Result<Arc<ev_live::Providers>, String>),
 }
 
 /// Mail for the UI thread, from any thread.

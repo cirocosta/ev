@@ -33,6 +33,7 @@ pub mod file_doc;
 pub mod file_tabs;
 mod files_ops;
 mod history;
+mod home_ops;
 pub mod icons;
 pub mod inbox;
 pub mod instance;
@@ -68,7 +69,7 @@ mod view_ops;
 pub mod views;
 /// The words of the pages that start a session.
 pub mod start_words {
-    pub use crate::start::BAD_PATH;
+    pub use crate::start::{BAD_PATH, LOST};
 }
 /// The words of archiving a session.
 pub mod archives_words {

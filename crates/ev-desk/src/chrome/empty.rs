@@ -16,6 +16,7 @@ use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
 use super::controls::{Button, Kind as ButtonKind, button};
+use super::picker::{self, Which};
 use super::{composer, mentions};
 use crate::icons::{Icon, Mark};
 use crate::mention::{Kind, Mention};
@@ -83,12 +84,34 @@ pub(crate) struct HomeFacts<'a> {
     pub picker: Option<mentions::PickerView<'a>>,
     /// Why a mention or a start was refused.
     pub notice: Option<&'a str>,
+    /// A session being made of the page, or one that failed.
+    pub prep: Option<HomePrep<'a>>,
+    /// The line under the box shows: not while it would say something
+    /// other than where the session that is being made runs.
+    pub show_line: bool,
+    /// The mentions and the settings cannot change.
+    pub locked: bool,
+    /// Start can send.
+    pub can_start: bool,
 }
+
+/// A session the server is asked for, as Home says it.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct HomePrep<'a> {
+    /// "Starting a General session on alpha…".
+    pub status: &'a str,
+    /// What failed, once it did.
+    pub failed: Option<&'a str>,
+}
+
+/// The line under the box shares the control row, at its left, instead
+/// of a row of its own under it.
+const LINE_IN_ROW: bool = false;
 
 /// What the reader did on Home.
 // independent things a frame's keys and clicks can say, not a state machine
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HomeOut {
     /// A message was sent from the box.
     pub submitted: bool,
@@ -106,19 +129,46 @@ pub(crate) struct HomeOut {
     pub remove: Option<usize>,
     /// A word of the line under the box: change that part.
     pub change: Option<Kind>,
+    /// What the model, effort and permission pickers picked.
+    pub pick: picker::Out,
+    /// Start was clicked.
+    pub start: bool,
+    /// Retry was clicked.
+    pub retry: bool,
 }
 
 /// The placeholder of Home's box.
 pub const PLACEHOLDER: &str = "Send a message. Type @ to add context";
 
+/// Where Home's column starts under the strip: the old page's place (a
+/// fifth of the window's height, at most 180 from the window's top, 28
+/// in a window under 650), snapped to the 16-point grid so the page
+/// keeps its calm place and its spacing stays on the scale (144 under
+/// the strip in a window 900 tall).
+pub fn home_top(height: f32) -> f32 {
+    let top = if height < 650.0 {
+        28.0
+    } else {
+        (height * 0.20).min(180.0)
+    };
+    let under = (top - height::STRIP).max(0.0);
+    (under / space::S16).round() * space::S16
+}
+
 /// The new-session page, under the strip's 36 points: the heading, the
 /// box (the composer's field, with the taken mentions as chips before the
-/// text), the line that says where the session runs, and the picker.
-/// `focus` puts the keyboard in the box.
+/// text), the control row (the pickers and Start), the line that says
+/// where the session runs, and the mention picker. `focus` puts the
+/// keyboard in the box; `pickers` are the open picker and the one the
+/// keyboard goes to.
+// the parts of one page, in order
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn home(
     ui: &mut Ui,
     styles: &Styles,
     facts: &HomeFacts,
+    picks: &picker::Facts,
+    pickers: (&mut Option<Which>, &mut Option<Which>),
     message: &mut TextFieldState,
     focus: &mut bool,
     marks: &mut Vec<Mark>,
@@ -126,12 +176,6 @@ pub(crate) fn home(
     let mut out = HomeOut::default();
     let t = ui.theme();
     let background = t.background;
-    // the old page measures from the window's top, where the bar is
-    let top = if facts.height < 650.0 {
-        28.0
-    } else {
-        (facts.height * 0.20).min(180.0)
-    };
     let page = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
         .fill(background)
@@ -145,7 +189,7 @@ pub(crate) fn home(
             .padding(Edges {
                 left: scale::READING_INSET,
                 right: scale::READING_INSET,
-                top: (top - height::STRIP).max(0.0),
+                top: home_top(facts.height),
                 bottom: 0.0,
             })
             .gap(space::S8);
@@ -180,7 +224,13 @@ pub(crate) fn home(
                 out.clicked = picked.clicked;
                 out.dismissed = picked.dismissed;
             }
-            out.change = mentions::line(ui, styles, facts.line);
+            control_row(ui, styles, facts, picks, pickers, marks, &mut out);
+            if facts.show_line && !LINE_IN_ROW {
+                out.change = mentions::line(ui, styles, facts.line, true, !facts.locked);
+            }
+            if let Some(prep) = &facts.prep {
+                out.retry = prep_line(ui, styles, prep);
+            }
             if let Some(notice) = facts.notice {
                 let at = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
@@ -192,6 +242,157 @@ pub(crate) fn home(
         });
     });
     out
+}
+
+/// What the control row measured of itself, for the next frame to tell
+/// whether it fits on one row.
+#[derive(Copy, Clone, Default)]
+struct RowWidths {
+    line: f32,
+    pickers: f32,
+    start: f32,
+    wrapped: bool,
+}
+
+/// The row under the box: the model, effort and permission pickers on the
+/// box's text edge, then Start, the one primary action, with its right
+/// edge on the box's right text edge. A window too narrow for one row
+/// puts Start on a second row before anything is cut.
+fn control_row(
+    ui: &mut Ui,
+    styles: &Styles,
+    facts: &HomeFacts,
+    picks: &picker::Facts,
+    (open, focus): (&mut Option<Which>, &mut Option<Which>),
+    marks: &mut Vec<Mark>,
+    out: &mut HomeOut,
+) {
+    let in_row = LINE_IN_ROW && facts.show_line;
+    let widths = *ui.state::<RowWidths>(Id::new("row-widths"));
+    let needed = space::S12
+        + if in_row {
+            widths.line + space::S12
+        } else {
+            0.0
+        }
+        + widths.pickers
+        + space::S12
+        + widths.start
+        + space::S12;
+    let wrap = widths.pickers > 0.0
+        && ui
+            .rect(Id::new("controls"))
+            .is_some_and(|r| r.w + 0.5 < needed);
+    if wrap != widths.wrapped {
+        ui.state::<RowWidths>(Id::new("row-widths")).wrapped = wrap;
+        ui.request_frame();
+    }
+    let label = if facts.prep.is_some_and(|p| p.failed.is_none()) {
+        "Starting\u{2026}"
+    } else {
+        "Start"
+    };
+    let spec = Button::new(ButtonKind::Primary, label)
+        .icon_after(Icon::ArrowUp)
+        .enabled(facts.can_start);
+    let mut measured = widths;
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S8);
+    ui.container(Id::new("controls"), &column, |ui| {
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .padding(Edges {
+                left: if in_row { space::S4 } else { space::S12 },
+                right: space::S12,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("row"), &row, |ui| {
+            if in_row {
+                out.change = mentions::line(ui, styles, facts.line, false, !facts.locked);
+                measured.line = ui.rect(Id::new("context")).map_or(0.0, |r| r.w);
+                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            }
+            let fit = Style::row()
+                .size(Sizing::FIT, Sizing::FIT)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("pickers"), &fit, |ui| {
+                out.pick = picker::show(ui, styles, open, focus, picks, marks);
+            });
+            measured.pickers = ui.rect(Id::new("pickers")).map_or(0.0, |r| r.w);
+            if !in_row {
+                ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
+            }
+            if !wrap {
+                ui.spacer(Sizing::Fixed(space::S12), Sizing::Fixed(1.0));
+                out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
+                if let Some(r) = ui.rect(Id::new("start")) {
+                    measured.start = r.w;
+                }
+            }
+        });
+        if wrap {
+            let second = Style::row()
+                .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+                .padding(Edges {
+                    left: 0.0,
+                    right: space::S12,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .align(Align::End, Align::Center);
+            ui.container(Id::new("second"), &second, |ui| {
+                out.start = button(ui, styles, Some(marks), Id::new("start"), spec);
+                if let Some(r) = ui.rect(Id::new("start")) {
+                    measured.start = r.w;
+                }
+            });
+        }
+    });
+    let kept = ui.state::<RowWidths>(Id::new("row-widths"));
+    (kept.line, kept.pickers, kept.start) = (measured.line, measured.pickers, measured.start);
+}
+
+/// Under the box while a session is being made: where, in the second
+/// tone; once it failed, what failed and Retry. Returns whether Retry
+/// was clicked.
+fn prep_line(ui: &mut Ui, styles: &Styles, prep: &HomePrep) -> bool {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges {
+            left: space::S12,
+            right: space::S12,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .gap(space::S12)
+        .align(Align::Start, Align::Center);
+    let mut retry = false;
+    ui.container(Id::new("prep"), &row, |ui| {
+        let words = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        match prep.failed {
+            None => ui.container(Id::new("status-box"), &words, |ui| {
+                ui.label(Id::new("status"), prep.status, &styles.small, true);
+            }),
+            Some(why) => {
+                ui.container(Id::new("failed-box"), &words, |ui| {
+                    ui.label(Id::new("failed"), why, &styles.error, true);
+                });
+                retry = button(
+                    ui,
+                    styles,
+                    None,
+                    Id::new("retry"),
+                    Button::new(ButtonKind::Secondary, "Retry"),
+                );
+            }
+        }
+    });
+    retry
 }
 
 /// The box: the composer's field (its edge, radius, padding and caret),

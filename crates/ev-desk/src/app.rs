@@ -228,6 +228,8 @@ pub struct Desk {
     pub(crate) side_projects: Vec<Choice>,
     /// The generation of the project catalog last given to the menus.
     pub(crate) projects_taken: u64,
+    /// The generation of the servers' defaults Home last drew.
+    pub(crate) defaults_taken: u64,
     /// What was typed on Home and on the directory page when the page was
     /// put away, for the page that opens next.
     pub(crate) start_kept: (String, String),
@@ -530,6 +532,7 @@ impl Desk {
             side_machines: Vec::new(),
             side_projects: vec![(String::new(), crate::sidebar::PROJECT.to_owned())],
             projects_taken: 0,
+            defaults_taken: 0,
             start_kept: (String::new(), String::new()),
             start_context_kept: (Vec::new(), None),
             unknown_views: Vec::new(),
@@ -878,6 +881,7 @@ impl Desk {
         // that equals the old world's would never be taken
         self.dir_taken = 0;
         self.projects_taken = 0;
+        self.defaults_taken = 0;
         self.hub_rows.sent = None;
         self.settings_open = false;
         self.archives = None;
@@ -1506,6 +1510,12 @@ impl App for Desk {
         note(
             self.wiring.hub().projects().generation() != self.projects_taken,
             "projects",
+        );
+        // only Home shows the servers' defaults
+        note(
+            self.start.is_some()
+                && self.wiring.hub().server_defaults().generation() != self.defaults_taken,
+            "defaults",
         );
         note(self.requests_want_frame(), "requests");
         note(self.archives_want_frame(), "archives");
