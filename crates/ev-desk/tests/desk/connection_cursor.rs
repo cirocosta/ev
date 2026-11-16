@@ -459,3 +459,109 @@ fn a_refused_cursor_keeps_old_paint_until_the_gated_zero_replay_replaces_it() {
         server.open_streams()
     );
 }
+
+#[test]
+fn an_undecodable_message_paints_its_error_and_later_rows_without_reconnecting() {
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    let mut lines = journals().1;
+    let n = lines.len() as u64;
+    // the original journal was admitted; corrupt only an optional answer,
+    // keeping the turn structure and the contiguous sequence intact.
+    let mut message: Value = serde_json::from_str(&lines[4]).expect("original message");
+    assert_eq!(message["seq"], 5);
+    assert_eq!(message["type"], "message");
+    assert_eq!(message["message"]["role"], "assistant");
+    assert_eq!(message["message"]["text"], MARKERS[1]);
+    message["message"]["text"] = json!(7);
+    lines[4] = message.to_string();
+    assert!(serde_json::from_str::<ev_protocol::Event>(&lines[4]).is_err());
+    eprintln!("synthetic unreadable event: {}", lines[4]);
+    server.set_journal(ID, lines);
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Cursor proof",
+        "idle",
+        "2026-10-18T10:00:03Z",
+    )]);
+    let (mut rig, _notifications) = window(address, n);
+    assert_eq!(
+        painted_markers(&mut rig, &MARKERS),
+        [MARKERS[0], MARKERS[2], MARKERS[3]],
+        "{}",
+        screen::dump(&mut rig)
+    );
+    let shown = screen::shown(&mut rig);
+    let notes: Vec<_> = shown
+        .iter()
+        .filter(|row| row.has("Could not read event "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{}", screen::dump(&mut rig));
+    let note = notes[0];
+    let body = note
+        .text("Could not read event 5:")
+        .expect("correct sequence");
+    assert!(body.text.contains("integer `7`"), "{}", body.text);
+    assert!(body.text.contains("expected a string"), "{}", body.text);
+    for text in &note.texts {
+        assert_eq!(text.ink, Some(ev_desk::theme::slots::FAILED), "{text:?}");
+    }
+    let snapshot = rig.desk().feed().expect("feed").snapshot().clone();
+    assert_eq!(
+        (snapshot.seq, &snapshot.status, snapshot.reset_epoch),
+        (n, &Status::Live, 0)
+    );
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .map(|r| r.id)
+            .collect::<HashSet<_>>()
+            .len(),
+        snapshot.rows.len(),
+        "row identities are unique"
+    );
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .filter(|r| matches!(&*r.body,
+        ev_live::RowBody::Note(note) if note.kind == ev_live::row::NoteKind::Error))
+            .count(),
+        1
+    );
+    let viewport = rig
+        .desk()
+        .feed()
+        .expect("feed")
+        .view()
+        .surface()
+        .shown_viewport();
+    assert!(
+        note.rect.x >= viewport.x
+            && note.rect.y >= viewport.y
+            && note.rect.x + note.rect.w <= viewport.x + viewport.w
+            && note.rect.y + note.rect.h <= viewport.y + viewport.h,
+        "the entire error note must fit: {note:?}, {viewport:?}"
+    );
+    assert_rests(&mut rig, "unreadable note and later rows painted");
+    let path = format!("/v1/sessions/{ID}/events");
+    let requests: Vec<_> = server
+        .seen_where("GET", &path)
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(requests, [format!("{path}?after=0")]);
+    eprintln!(
+        "unreadable paint at seq{n}, no resume: {requests:?}; {}",
+        note.line()
+    );
+    assert_eq!(server.open_streams(), 1);
+    drop(rig);
+    observed(&server, &mut activity, || server.open_streams() == 0);
+    eprintln!(
+        "owned fixture streams drained after unreadable event: {}",
+        server.open_streams()
+    );
+}
