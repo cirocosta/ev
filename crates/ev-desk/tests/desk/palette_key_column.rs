@@ -34,10 +34,31 @@ fn an_actions_key_is_never_marked() {
         .find(|n| n.role() == Role::Label && n.label() == key)
         .map(|n| n.rect())
         .expect("the key's label");
+    // what the reader sees is painted over the palette's panel: the
+    // window under it (the feed's text, in the text ink, moving as live
+    // events arrive) is covered by the panel's fill and is not looked at
+    let panel = geometry
+        .iter()
+        .find(|n| n.role() == Role::Group && n.label() == "Palette")
+        .map(|n| n.rect())
+        .expect("the palette's panel");
+    let raised = Paint::indexed(ev_ui::slot::RAISED);
+    let drawn: Vec<_> = rig.script.handler().presenter().0.resolved().collect();
+    let over = drawn
+        .iter()
+        .position(|(i, slot)| {
+            let at = i.rect();
+            i.glyph_slot().is_none()
+                && i.fill_paint() == raised
+                && (at.x + slot.offset[0] - panel.x).abs() < 1.0
+                && (at.y + slot.offset[1] - panel.y).abs() < 1.0
+                && (at.w - panel.w).abs() < 1.0
+        })
+        .expect("the panel's fill");
     // every glyph of the key is in the faint ink: a mark is in the text ink
     let text = Paint::indexed(ev_ui::slot::TEXT);
     let mut glyphs = 0;
-    for (i, slot) in rig.script.handler().presenter().0.resolved() {
+    for (i, slot) in &drawn[over..] {
         if i.glyph_slot().is_none() {
             continue;
         }
