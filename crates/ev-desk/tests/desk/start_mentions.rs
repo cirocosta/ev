@@ -26,6 +26,15 @@ struct Ledger {
     refusals: Mutex<VecDeque<String>>,
     /// The catalog is not answered while this holds.
     hold_projects: AtomicBool,
+    /// The machines whose catalog is not answered while they are listed.
+    held: Mutex<Vec<&'static str>>,
+}
+
+impl Ledger {
+    fn holds(&self, machine: &str) -> bool {
+        self.hold_projects.load(Ordering::SeqCst)
+            || self.held.lock().expect("held").contains(&machine)
+    }
 }
 
 struct Server(Arc<Ledger>);
@@ -79,11 +88,11 @@ impl Source for Server {
 
     fn work_projects(
         &self,
-        _machine: Arc<str>,
+        machine: Arc<str>,
     ) -> ev_live::BoxFuture<'static, Result<Vec<WorkProject>, RequestError>> {
         let ledger = Arc::clone(&self.0);
         Box::pin(async move {
-            while ledger.hold_projects.load(Ordering::SeqCst) {
+            while ledger.holds(&machine) {
                 tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
             Ok(vec![project("p1", "Research"), project("p2", "Website")])
@@ -127,14 +136,24 @@ fn rig_with(ledger: &Arc<Ledger>) -> Rig {
     rig
 }
 
+/// Waits until `machines` machines answered for their catalogs, each
+/// answer one publish, and the window took the last. Both machines list
+/// the same projects, so the menu is whole after the first answer; while
+/// the other is still being asked the picker says `LOADING`, not
+/// `NO_MATCH`, as more could match.
+fn catalogs_answered(rig: &mut Rig, machines: u64) {
+    rig.settle("the machines answered for their catalogs", |desk| {
+        desk.hub().projects().generation() == machines && desk.project_choices().len() == 3
+    });
+    // the frame that takes the last publish
+    rig.pump();
+}
+
 /// A window on Home with the catalog in.
 fn rig() -> (Rig, Arc<Ledger>) {
     let ledger = Arc::new(Ledger::default());
     let mut rig = rig_with(&ledger);
-    rig.settle("the catalog is in", |desk| {
-        desk.project_choices().len() == 3
-    });
-    rig.pump();
+    catalogs_answered(&mut rig, 2);
     assert_eq!(rig.desk().start_page(), Some("home"));
     (rig, ledger)
 }
@@ -431,10 +450,27 @@ fn a_catalog_that_is_still_being_asked_for_says_so() {
     rig.pump();
     assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
     ledger.hold_projects.store(false, Ordering::SeqCst);
-    rig.settle("the catalog is in", |desk| {
-        desk.project_choices().len() == 3
-    });
-    rig.pump();
+    catalogs_answered(&mut rig, 2);
     assert_eq!(rows(&mut rig)[..2], ["Research", "Website"]);
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
+}
+
+#[test]
+fn nothing_matches_reads_loading_while_another_machine_is_still_asked() {
+    // the old viewer's picker said it was loading over its no-match line
+    // too: a catalog still on its way may hold a match
+    let ledger = Arc::new(Ledger::default());
+    ledger.held.lock().expect("held").push("beta");
+    let mut rig = rig_with(&ledger);
+    catalogs_answered(&mut rig, 1);
+    assert!(rig.desk().hub().projects_asking(), "beta is still asked");
+    rig.type_text("@zzz");
+    assert!(rows(&mut rig).is_empty(), "no row answers @zzz");
+    rig.pump();
+    assert!(rig.center_of(ev_desk::mention::LOADING).is_some());
+    assert!(rig.center_of(NO_MATCH).is_none());
+    ledger.held.lock().expect("held").clear();
+    catalogs_answered(&mut rig, 2);
+    assert!(rig.center_of(NO_MATCH).is_some());
     assert!(rig.center_of(ev_desk::mention::LOADING).is_none());
 }
