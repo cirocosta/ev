@@ -255,6 +255,7 @@ impl Desk {
 
     /// Declares the split of the active session: the divider, the header
     /// and the editor, between the feed and the box.
+    #[allow(clippy::too_many_lines)] // one declaration, top to bottom
     pub(crate) fn draft_page(&mut self, ui: &mut Ui) {
         let Some(tab) = self.tabs.active_tab_mut() else {
             return;
@@ -346,7 +347,10 @@ impl Desk {
                         return;
                     }
                     save_close |= save_and_close_pressed(ui, draft.host.editor().node());
-                    ended = draft.host.show(ui) == Step::Close;
+                    ended = draft
+                        .host
+                        .show_dressed(ui, &self.styles, &mut self.float_marks)
+                        == Step::Close;
                     // after the editor took this frame's keys and text: a
                     // save asked before them would send the text as it was
                     if save_close {

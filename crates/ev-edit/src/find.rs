@@ -204,6 +204,13 @@ impl Find {
         self.waker = Some(waker);
     }
 
+    /// Whether the query has matches in `revision`: Previous and Next
+    /// have somewhere to go.
+    pub fn has_matches(&self, revision: u64) -> bool {
+        matches!(&self.results, Some(r)
+            if r.query == self.query && r.revision == revision && !r.ranges.is_empty())
+    }
+
     /// The count for the footer and the bar: `searching`, `no match`,
     /// `3/12`, or nothing for an empty query.
     pub fn count(&self, revision: u64) -> String {

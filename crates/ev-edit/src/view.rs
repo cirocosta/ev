@@ -216,6 +216,9 @@ pub(crate) struct View {
     pub lh: f32,
     /// The widest line in view, in columns.
     pub widest: usize,
+    /// How much of the view's top a floating bar covers (the find bar):
+    /// a reveal shows the cursor below it.
+    pub top_inset: f32,
 }
 
 impl View {
@@ -375,9 +378,12 @@ impl View {
         };
         let row_top = row as f32 * self.lh;
         let height = self.rect.h;
+        // the rows a floating bar covers do not show the cursor
+        let inset = self.top_inset.min((height - self.lh).max(0.0));
         if line < self.top_line || (line == self.top_line && row_top < self.top_px) {
             self.top_line = line;
             self.top_px = row_top;
+            self.scroll_by(buf, -inset);
         } else {
             let mut y = -self.top_px;
             let mut l = self.top_line;
@@ -386,8 +392,11 @@ impl View {
                 l += 1;
             }
             if l == line {
-                let bottom = y + row_top + self.lh;
-                if bottom > height {
+                let top = y + row_top;
+                let bottom = top + self.lh;
+                if top < inset {
+                    self.scroll_by(buf, top - inset);
+                } else if bottom > height {
                     self.scroll_by(buf, bottom - height);
                 }
             } else {
@@ -543,5 +552,41 @@ impl LineMap {
     pub(crate) fn shift(&mut self, delta: isize) {
         self.start = self.start.saturating_add_signed(delta);
         self.end = self.end.saturating_add_signed(delta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reveal_under_a_floating_bar_shows_the_line_below_it() {
+        let text = "line\n".repeat(200);
+        let buf = Buffer::new(&text);
+        let m = Metrics { cw: 8.0, lh: 20.0 };
+        let rect = Rect::new(0.0, 0.0, 600.0, 400.0);
+        let mut view = View::default();
+        view.layout(&buf, rect, false, m);
+        view.top_inset = 52.0;
+        // a line above the view lands below the bar, not under it
+        view.scroll_to_line(100);
+        let offset = buf.line_start(90);
+        view.reveal(&buf, offset);
+        view.layout(&buf, rect, false, m);
+        let y = view.vis.iter().find(|v| v.line == 90).map(|v| v.y);
+        assert!(y.is_some_and(|y| y >= 52.0), "line 90 at {y:?}");
+        // a line in view but under the bar moves down below it
+        view.scroll_to_line(90);
+        let offset = buf.line_start(91);
+        view.reveal(&buf, offset);
+        view.layout(&buf, rect, false, m);
+        let y = view.vis.iter().find(|v| v.line == 91).map(|v| v.y);
+        assert!(y.is_some_and(|y| y >= 52.0), "line 91 at {y:?}");
+        // with no bar the line goes to the top edge
+        view.top_inset = 0.0;
+        view.scroll_to_line(100);
+        view.reveal(&buf, buf.line_start(90));
+        view.layout(&buf, rect, false, m);
+        assert_eq!(view.top_line, 90);
     }
 }

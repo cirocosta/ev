@@ -95,6 +95,26 @@ fn the_bar_floats_8_inside_the_feed_in_the_popup_look() {
     // 8 between the parts
     assert!(near(next.x - (previous.x + previous.w), 8.0));
     assert!(near(close.x - (next.x + next.w), 8.0));
+    // each button's 16-point icon is painted (in the float's layer, over
+    // its panel), centered in it
+    let glyph_in = |r: Rect| {
+        rig.script
+            .handler()
+            .presenter()
+            .0
+            .resolved()
+            .map(|(instance, _)| instance)
+            .filter(|i| i.glyph_slot().is_some())
+            .any(|i| {
+                let at = i.rect();
+                near(at.w, 16.0)
+                    && near(at.x + at.w / 2.0, r.x + r.w / 2.0)
+                    && near(at.y + at.h / 2.0, r.y + r.h / 2.0)
+            })
+    };
+    for (name, button) in [("Previous", previous), ("Next", next), ("Close", close)] {
+        assert!(glyph_in(button), "{name} has its icon");
+    }
 }
 
 #[test]

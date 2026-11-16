@@ -26,7 +26,7 @@ use ev_ui::{Align, Anchor, Direction, Edges, Id, Sizing, Style, TextFieldStyle, 
 use super::controls::{self, IconButton, icon_button};
 use super::popup::Popup;
 use crate::feed::search::Search;
-use crate::icons::{FloatMarks, Icon};
+use crate::icons::{FloatMarks, Icon, Mark};
 use crate::theme::{Styles, height, role, space};
 
 /// The bar's width when the column has the room.
@@ -73,6 +73,51 @@ fn field_style(ui: &Ui, styles: &Styles, popup: &Popup) -> TextFieldStyle {
         ..styles.ui
     };
     style
+}
+
+/// The file editor's find bar in the same look (`ev-edit` cannot name
+/// the desk's tokens): the popup panel, the field, the count in the
+/// label role's faint ink, and icon buttons whose icons the desk paints
+/// ([`editor_icons`]).
+pub fn editor_look(ui: &Ui, styles: &Styles) -> ev_edit::editor::FindLook {
+    let popup = Popup::MENU;
+    let button = IconButton::CONTROL;
+    ev_edit::editor::FindLook {
+        panel: popup.panel(),
+        width: WIDTH,
+        margin: MARGIN,
+        gap: space::S8,
+        field: field_style(ui, styles, &popup),
+        count: TextStyle {
+            paint: Paint::indexed(role::TEXT_3),
+            ..styles.label
+        },
+        button: button.size.0,
+        button_radius: button.radius,
+        icon: Some(button.icon),
+    }
+}
+
+/// Notes the icons of an editor's find bar, when it shows, in `marks`:
+/// they paint in the bar's float.
+pub fn editor_icons(editor: &ev_edit::editor::Editor, marks: &mut FloatMarks) {
+    let Some(icons) = editor.find_icons() else {
+        return;
+    };
+    let step = IconButton::CONTROL.enabled(icons.steps);
+    for (id, icon, look) in [
+        (icons.previous, Icon::ChevronUp, step),
+        (icons.next, Icon::ChevronDown, step),
+        (icons.close, Icon::X, IconButton::CONTROL),
+    ] {
+        marks.marks().push(Mark {
+            id,
+            icon,
+            size: look.icon,
+            slot: look.ink(),
+        });
+    }
+    marks.seal(icons.float);
 }
 
 /// Declares the bar as a float at the top right of `area` (the feed's

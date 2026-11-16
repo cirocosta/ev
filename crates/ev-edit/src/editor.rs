@@ -134,6 +134,79 @@ impl EditorStyle {
     }
 }
 
+/// How the find bar looks. It floats at the top right of the text
+/// area; the host fills this from its design tokens so that the bar has
+/// the look of its other floating surfaces ([`Editor::set_find_look`]).
+/// [`FindLook::from_theme`] is a plain look from the toolkit's theme.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FindLook {
+    /// The surface: fill, edge, corner, padding and shadow. The bar is a
+    /// row of it.
+    pub panel: Style,
+    /// The bar's width when the text area has the room.
+    pub width: f32,
+    /// From the text area's top and right edges.
+    pub margin: f32,
+    /// Between the bar's parts, and under the bar for a revealed line.
+    pub gap: f32,
+    /// The query's field.
+    pub field: TextFieldStyle,
+    /// The count beside the field.
+    pub count: TextStyle,
+    /// The side of the Previous, Next and Close buttons, and their
+    /// corner.
+    pub button: f32,
+    pub button_radius: f32,
+    /// The side of the icon node in each button. The host paints the
+    /// icons there ([`Editor::find_icons`]); `None` draws the buttons'
+    /// words in `count`'s style instead, for a host that paints none.
+    pub icon: Option<f32>,
+}
+
+impl FindLook {
+    /// A plain look from the toolkit's theme: a raised panel with a
+    /// hairline, a field with a border, and buttons that say their words.
+    pub fn from_theme(theme: &ev_ui::Theme) -> Self {
+        Self {
+            panel: Style::row()
+                .fill(theme.raised)
+                .border(1.0, theme.border)
+                .radius(theme.radius + 2.0)
+                .padding(Edges::all(4.0)),
+            width: 400.0,
+            margin: 8.0,
+            gap: 8.0,
+            field: TextFieldStyle::from_theme(theme).single_line(),
+            count: theme.caption,
+            button: 28.0,
+            button_radius: theme.radius,
+            icon: None,
+        }
+    }
+
+    /// The bar's height: a button and the panel's padding.
+    pub fn height(&self) -> f32 {
+        self.button + self.panel.padding.top + self.panel.padding.bottom
+    }
+}
+
+/// The nodes of the find bar's icons in the frame being built, for a host
+/// that paints them ([`FindLook::icon`]): they lie in the float `float`,
+/// above the window's own layer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FindIcons {
+    /// The bar's floating layer, as `Ui::scoped` names it.
+    pub float: Id,
+    /// The previous-match button's icon.
+    pub previous: Id,
+    /// The next-match button's icon.
+    pub next: Id,
+    /// The close button's icon.
+    pub close: Id,
+    /// There are matches to step through: Previous and Next do something.
+    pub steps: bool,
+}
+
 /// What the editor asks of the application.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
@@ -208,7 +281,8 @@ pub struct Editor {
     /// The state of the open file: notices, version, what is in flight.
     pub files: FileState,
     find_field: TextFieldState,
-    find_style: Option<TextFieldStyle>,
+    find_look: Option<FindLook>,
+    find_icons: Option<FindIcons>,
     path: String,
     /// The buffer revision the view, spans and markers are synced to.
     seen: u64,
@@ -274,7 +348,8 @@ impl Editor {
             changes,
             files: FileState::default(),
             find_field: TextFieldState::new(),
-            find_style: None,
+            find_look: None,
+            find_icons: None,
             path: String::new(),
             seen: 0,
             scratch: Vec::new(),
@@ -421,7 +496,18 @@ impl Editor {
         self.files.draft_words = true;
     }
 
+    /// Gives the find bar the host's look.
+    pub fn set_find_look(&mut self, look: FindLook) {
+        self.find_look = Some(look);
+    }
+
     // --- read ---
+
+    /// The nodes of the find bar's icons in the frame just declared, while
+    /// the bar shows and its look has icons.
+    pub fn find_icons(&self) -> Option<FindIcons> {
+        self.find_icons
+    }
 
     /// The node events for the editor target, as of the last frame: an
     /// application that handles a key of its own (the draft editor's
@@ -670,6 +756,13 @@ impl Editor {
         self.sync();
         self.input(ui, focused);
         self.sync();
+        // a reveal shows the cursor below the bar that floats over the top
+        self.view.top_inset = if self.doc.find().bar_open() {
+            let look = self.look(ui);
+            look.margin + look.height() + look.gap
+        } else {
+            0.0
+        };
         self.layout_and_reveal(rect, metrics);
         self.workers();
         self.footer_text_update();
@@ -1103,19 +1196,11 @@ impl Editor {
 
     #[allow(clippy::too_many_lines)] // one declaration, top to bottom
     fn declare(&mut self, ui: &mut Ui, focused: bool, metrics: Metrics) -> Response {
-        let (surface, border, caption, body) = {
+        let (surface, border, caption) = {
             let t = ui.theme();
-            (t.surface, t.border, t.caption, t.body)
+            (t.surface, t.border, t.caption)
         };
-        if self.find_style.is_none() {
-            let theme = ui.theme().clone();
-            let mut s = TextFieldStyle::from_theme(&theme).single_line();
-            s.text.font = self.style.font;
-            s.fill = None;
-            s.border = None;
-            s.padding = Edges::xy(4.0, 2.0);
-            self.find_style = Some(s);
-        }
+        self.find_icons = None;
         let root = Style {
             fill: Some(Paint::indexed(pslot::BODY)),
             ..Style::column().grow()
@@ -1139,7 +1224,7 @@ impl Editor {
                 self.inform_input_method(ui, metrics);
             }
             if self.doc.find().bar_open() {
-                self.declare_bar(ui, caption, body, border, surface);
+                self.declare_bar(ui);
             }
             self.declare_notice(ui, caption, border, surface);
             let bar = Style {
@@ -1169,60 +1254,91 @@ impl Editor {
         response
     }
 
-    fn declare_bar(
-        &mut self,
-        ui: &mut Ui,
-        caption: TextStyle,
-        body: TextStyle,
-        border: Paint,
-        fill: Paint,
-    ) {
-        let style = Style {
-            padding: Edges::xy(12.0, 4.0),
-            gap: 8.0,
-            // a 28-point control with 4 above and below
-            height: Sizing::Fixed(36.0),
+    /// The find bar's look: the host's, else one from the theme.
+    fn look(&self, ui: &Ui) -> FindLook {
+        self.find_look
+            .unwrap_or_else(|| FindLook::from_theme(ui.theme()))
+    }
+
+    /// The find bar: a float at the top right of the text area, 8 inside
+    /// its top and right edges, in the host's popup look.
+    fn declare_bar(&mut self, ui: &mut Ui) {
+        let look = self.look(ui);
+        let area = self.node_rect.or(self.laid);
+        let width = area.map_or(look.width, |a| {
+            (a.w - 2.0 * look.margin).clamp(1.0, look.width)
+        });
+        let panel = Style {
+            direction: ev_ui::Direction::Row,
+            width: Sizing::Fixed(width),
+            height: Sizing::Fixed(look.height()),
+            gap: look.gap,
             align_cross: Align::Center,
-            fill: Some(fill),
-            border: Some((1.0, border)),
-            ..Style::row().width(Sizing::GROW)
+            ..look.panel
+        };
+        let corner = ev_ui::Anchor::Inside {
+            id: self.id,
+            x: Align::End,
+            y: Align::Start,
+            offset: ev_draw::geom::Point::new(-look.margin, look.margin),
         };
         let count = self.doc.find().count(self.doc.buf.revision());
-        ui.container(BAR, &style, |ui| {
-            ui.label(Id::new("scope"), "SOURCE", &caption, false);
-            if self.want_find_focus {
-                self.want_find_focus = false;
-                ui.focus(FIND);
+        let steps = self.doc.find().has_matches(self.doc.buf.revision());
+        let float = ui.scoped(BAR);
+        let mut icons = [Id::new("none"); 3];
+        ui.floating(BAR, corner, &panel, |ui| {
+            let room = Style::row()
+                .width(Sizing::GROW)
+                .align(Align::Start, Align::Center);
+            ui.container(Id::new("query"), &room, |ui| {
+                if self.want_find_focus {
+                    self.want_find_focus = false;
+                    ui.focus(FIND);
+                }
+                let r = ui.text_field(FIND, &mut self.find_field, "Find", &look.field);
+                if r.changed {
+                    let q = self.find_field.text().to_owned();
+                    self.doc.set_find_query(&q);
+                }
+                if r.submitted {
+                    let shift = ui.input().modifiers.shift();
+                    self.doc.find_step(shift);
+                }
+                if r.escaped {
+                    // Esc in the bar returns to the document, the bar stays
+                    ui.focus(self.id);
+                }
+            });
+            ui.label(Id::new("count"), &count, &look.count, false);
+            let buttons = [
+                ("previous", "Previous match", "Prev", steps),
+                ("next", "Next match", "Next", steps),
+                ("close", "Close find", "Close", true),
+            ];
+            for (at, (id, name, words, enabled)) in buttons.into_iter().enumerate() {
+                let (clicked, icon) = find_button(ui, &look, Id::new(id), name, words, enabled);
+                icons[at] = icon;
+                if clicked {
+                    match at {
+                        0 => self.doc.find_step(true),
+                        1 => self.doc.find_step(false),
+                        _ => {
+                            self.doc.close_find_bar();
+                            ui.focus(self.id);
+                        }
+                    }
+                }
             }
-            let fs = self
-                .find_style
-                .unwrap_or_else(|| TextFieldStyle::from_theme(ui.theme()));
-            let r = ui.text_field(FIND, &mut self.find_field, "Find", &fs);
-            if r.changed {
-                let q = self.find_field.text().to_owned();
-                self.doc.set_find_query(&q);
-            }
-            if r.submitted {
-                let shift = ui.input().modifiers.shift();
-                self.doc.find_step(shift);
-            }
-            if r.escaped {
-                // Esc in the bar returns to the document, the bar stays
-                ui.focus(self.id);
-            }
-            ui.label(Id::new("count"), &count, &caption, false);
-            if notice_button(ui, Id::new("prev"), "Prev", false) {
-                self.doc.find_step(true);
-            }
-            if notice_button(ui, Id::new("next"), "Next", false) {
-                self.doc.find_step(false);
-            }
-            if notice_button(ui, Id::new("close"), "Close", true) {
-                self.doc.close_find_bar();
-                ui.focus(self.id);
-            }
-            let _ = body;
         });
+        if look.icon.is_some() {
+            self.find_icons = Some(FindIcons {
+                float,
+                previous: icons[0],
+                next: icons[1],
+                close: icons[2],
+                steps,
+            });
+        }
     }
 
     fn declare_notice(&mut self, ui: &mut Ui, caption: TextStyle, border: Paint, fill: Paint) {
@@ -1296,6 +1412,45 @@ fn notice_button(ui: &mut Ui, id: Id, label: &str, ghost: bool) -> bool {
         ui.label(Id::new("l"), label, &text, false);
     })
     .clicked()
+}
+
+/// A button of the find bar: the look's side and corner, a ghost (the
+/// toolkit's hover is its hover), with an icon node for the host to paint
+/// or its words. Returns whether it was clicked and its icon's node.
+fn find_button(
+    ui: &mut Ui,
+    look: &FindLook,
+    id: Id,
+    name: &str,
+    words: &str,
+    enabled: bool,
+) -> (bool, Id) {
+    let style = Style {
+        width: Sizing::Fixed(look.button),
+        height: Sizing::Fixed(look.button),
+        radius: look.button_radius,
+        align_main: Align::Center,
+        align_cross: Align::Center,
+        ..Style::row()
+    };
+    let mut icon = Id::new("none");
+    let mut body = |ui: &mut Ui| {
+        if let Some(side) = look.icon {
+            icon = ui.scoped(Id::new("i"));
+            let glyph = Style::row().size(Sizing::Fixed(side), Sizing::Fixed(side));
+            ui.container(Id::new("i"), &glyph, |_| {});
+        } else {
+            ui.label(Id::new("l"), words, &look.count, false);
+        }
+    };
+    let clicked = if enabled {
+        ui.clickable(id, Role::Button, name, &style, |ui, _| body(ui))
+            .clicked()
+    } else {
+        ui.group(id, Role::Button, name, &style, |ui| body(ui));
+        false
+    };
+    (clicked, icon)
 }
 
 /// Whether `cursor` is the I-beam's to set: the editor's text area.

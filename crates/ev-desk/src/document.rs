@@ -583,6 +583,21 @@ impl<A: Adapter> Host<A> {
         self.editor.show(ui);
         self.pump()
     }
+
+    /// [`Host::show`] with the find bar in the window's look, its icons
+    /// noted in `marks` for the bar's float.
+    pub fn show_dressed(
+        &mut self,
+        ui: &mut Ui,
+        styles: &crate::theme::Styles,
+        marks: &mut crate::icons::FloatMarks,
+    ) -> Step {
+        let look = crate::chrome::search::editor_look(ui, styles);
+        self.editor.set_find_look(look);
+        let step = self.show(ui);
+        crate::chrome::search::editor_icons(&self.editor, marks);
+        step
+    }
 }
 
 #[cfg(test)]

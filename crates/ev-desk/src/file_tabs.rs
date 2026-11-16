@@ -433,6 +433,7 @@ impl Desk {
         let mut closed = false;
         let mut retry = false;
         let styles = self.styles;
+        let marks = &mut self.float_marks;
         ui.scope(Id::new("file").with(serial), |ui| {
             let t = ui.theme();
             let (heading, caption) = (t.heading, t.caption);
@@ -442,7 +443,7 @@ impl Desk {
                     if focus {
                         tab.host.editor_mut().request_focus();
                     }
-                    closed = tab.host.show(ui) == Step::Close;
+                    closed = tab.host.show_dressed(ui, &styles, marks) == Step::Close;
                     return;
                 }
                 let style = Style::column()
