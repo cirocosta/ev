@@ -128,9 +128,9 @@ line limit:
 
 | Page | Rows | Implemented | Model only | In progress | Missing | Tested |
 | --- | --- | --- | --- | --- | --- | --- |
-| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 9 | 0 | 6 | 85 | 14 |
+| [Panels](parity-panels.md): machine, projects, memory, Settings, notifications, archives, Changes, inspector, timeline | 100 | 48 | 0 | 16 | 36 | 60 |
 | [Terminal](parity-terminal.md) | 42 | 19 | 0 | 6 | 17 | 22 |
-| [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 63 | 2 | 9 | 0 | 52 | 5 |
+| [Planning and forks](parity-planning.md): Plan mode, goals, separators, forks | 66 | 18 | 7 | 2 | 39 | 22 |
 | [Canvas and dictation](parity-canvas.md) | 53 | 0 | 1 | 0 | 52 | 1 |
 
 Read the counts as follows. The `Implemented` rows are services without
