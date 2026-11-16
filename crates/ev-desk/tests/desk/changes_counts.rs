@@ -115,3 +115,38 @@ fn a_change_that_only_removes_says_minus_and_no_plus_zero() {
     assert_eq!(painted(&mut rig, "old.rs"), "old.rs -4");
     assert_eq!(painted(&mut rig, "keep.rs"), "keep.rs +1 -1");
 }
+
+/// The narrow diff's back row: "‹ N files" starts on the text edge of the
+/// path under it, 24 in from the pane.
+#[test]
+fn the_back_row_of_a_narrow_diff_starts_on_the_paths_edge() {
+    let (mut rig, bus) = Rig::with_bus(&journal(&[("README.md", 3, 0), ("src/new.rs", 2, 0)]));
+    listed(&mut rig, &bus, 2);
+    bus.answer_changes(0, Ok(vec![common::changes::net("/w/README.md", "a", "b")]));
+    rig.desk().shown_changes_mut().expect("changes").detail = true;
+    rig.nudge();
+    rig.settle("the narrow diff shows", |desk| {
+        desk.views()
+            .shown_changes()
+            .is_some_and(|v| v.detail && !v.diff_rows().is_empty())
+    });
+    rig.pump();
+    // the words of a label or a button: the narrowest node so labeled
+    let words = |rig: &Rig, label: &str| {
+        let geometry = rig.script.handler().geometry();
+        (0..geometry.len())
+            .filter_map(|i| geometry.node(i))
+            .filter(|n| n.label() == label)
+            .map(|n| n.rect())
+            .min_by(|a, b| a.w.total_cmp(&b.w))
+            .unwrap_or_else(|| panic!("{label} is on screen"))
+    };
+    let back = words(&rig, "\u{2039} 2 files");
+    let path = words(&rig, "README.md");
+    assert!(
+        (back.x - path.x).abs() < 0.5,
+        "the back row's words at {}, the path at {}",
+        back.x,
+        path.x
+    );
+}
