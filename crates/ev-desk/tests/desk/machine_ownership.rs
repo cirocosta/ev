@@ -1,6 +1,6 @@
 //! New private protocol scaffold: these are not regressions of a product caller.
 
-mod support;
+pub(super) mod support;
 
 use std::thread;
 use support::{Descriptor, Event, Harness};
@@ -122,8 +122,13 @@ async fn empty_initial_credit_release_wakes_worker_after_page_close() {
     let (mut harness, mut page) = Harness::start().await;
     harness.submit(Descriptor::new(1));
     harness.result(1).await;
-    let mut acquired = page.take().unwrap();
-    acquired.adopt(&mut page, false); // candidate now lives in Page; R0 is empty
+    let acquired = page.take().unwrap();
+    let Ok(admitted) = page.admit(acquired, Descriptor::new(1)) else {
+        panic!("admit initial")
+    };
+    let Ok(returned) = page.commit_held(admitted, false) else {
+        panic!("commit initial")
+    }; // only a passive return guard retains R0
     drop(page);
     harness.trace.event(Event::WaitingReserved).await;
     assert!(
@@ -131,7 +136,7 @@ async fn empty_initial_credit_release_wakes_worker_after_page_close() {
         "R1 drained before empty credit release"
     );
     assert!(!harness.trace.has(Event::IndicesDrained));
-    drop(acquired); // this empty release is the only wake before IndicesDrained
+    drop(returned); // this empty release is the only wake before IndicesDrained
     harness.finish().await;
     assert_eq!(harness.trace.rows_dropped(1), 128);
     harness.trace.assert_off_ui(ui);
@@ -327,4 +332,179 @@ async fn matching_tags_from_another_owner_cannot_cross_pool_lifetimes() {
     second.finish().await;
     first.trace.assert_off_ui(ui);
     second.trace.assert_off_ui(ui);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failure_before_adoption_admission_rejects_an_acquired_candidate() {
+    let (mut harness, mut page) = Harness::start().await;
+    adopt(&harness, &mut page, Descriptor::new(1)).await;
+    harness.submit(Descriptor::new(2));
+    harness.result(2).await;
+    let acquired = page.take().unwrap();
+    harness.fail_service();
+    harness.trace.event(Event::Failed).await;
+    assert!(
+        !page.accept(acquired, Descriptor::new(2), false),
+        "failure won before adoption admission"
+    );
+    assert_eq!(page.tag(), Some(Descriptor::new(1)));
+    drop(page);
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_pending_return_drains_before_the_next_latest_descriptor() {
+    let (mut harness, mut page) = Harness::start().await;
+    adopt(&harness, &mut page, Descriptor::new(1)).await;
+    harness.submit(Descriptor::new(2));
+    harness.result(2).await;
+    harness.hold_build();
+    harness.submit(Descriptor::new(3));
+    harness.trace.event(Event::Started(3)).await;
+    harness.hold_retire();
+    assert!(page.accept(page.take().unwrap(), Descriptor::new(2), false));
+    harness.submit(Descriptor::new(4));
+    harness.submit(Descriptor::new(5));
+    harness.release_build();
+    harness
+        .trace
+        .until(|events| {
+            events.contains(&Event::Started(5)) || events.contains(&Event::RetireEntered)
+        })
+        .await;
+    assert!(
+        !harness.trace.has(Event::Started(5)),
+        "pending R0 must precede next latest build"
+    );
+    harness.release_retire();
+    harness.result(5).await;
+    drop(page);
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn admission_before_failure_can_commit_without_a_status_recheck() {
+    let (mut harness, mut page) = Harness::start().await;
+    adopt(&harness, &mut page, Descriptor::new(1)).await;
+    harness.submit(Descriptor::new(2));
+    harness.result(2).await;
+    let Ok(admitted) = page.admit(page.take().unwrap(), Descriptor::new(2)) else {
+        panic!("admission wins")
+    };
+    harness.fail_service();
+    harness.trace.event(Event::Failed).await;
+    assert!(page.commit(admitted, false));
+    assert_eq!(page.tag(), Some(Descriptor::new(2)));
+    assert!(page.notice().is_some());
+    drop(page);
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn admitted_candidate_cannot_commit_to_another_mailbox() {
+    let (mut first, first_page) = Harness::start().await;
+    let (mut second, mut second_page) = Harness::start().await;
+    first.submit(Descriptor::new(1));
+    first.result(1).await;
+    let Ok(admitted) = first_page.admit(first_page.take().unwrap(), Descriptor::new(1)) else {
+        panic!("admit own result")
+    };
+    assert!(!second_page.commit(admitted, false));
+    assert_eq!(second_page.tag(), None);
+    drop(first_page);
+    drop(second_page);
+    first.finish().await;
+    second.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn post_destruction_credit_wake_reaches_the_actual_app() {
+    use ev_draw::{
+        arena::{Arena, HeapBlocks},
+        atlas::Atlas,
+        render::NullRenderer,
+        text::FixedShaper,
+    };
+    use ev_host::{Script, WindowOptions};
+    use ev_ui::{App, Driver, EventCx, NullPresenter, Theme, Ui};
+    use std::sync::Arc;
+    struct WakeApp {
+        wake: support::WakeHandle,
+        wakes: usize,
+        builds: usize,
+    }
+    impl App for WakeApp {
+        fn start(&mut self, cx: &mut EventCx) {
+            self.wake.install(cx.host().waker());
+            self.wake.take_dirty();
+        }
+        fn build(&mut self, _: &mut Ui) {
+            self.builds += 1;
+        }
+        fn wake(&mut self) -> bool {
+            self.wakes += 1;
+            self.wake.take_dirty()
+        }
+    }
+    let (mut harness, mut page) = Harness::start().await;
+    adopt(&harness, &mut page, Descriptor::new(1)).await;
+    harness.submit(Descriptor::new(2));
+    harness.result(2).await;
+    harness.hold_build();
+    harness.submit(Descriptor::new(3));
+    harness.trace.event(Event::Started(3)).await;
+    harness.hold_retire();
+    assert!(page.accept(page.take().unwrap(), Descriptor::new(2), false));
+    harness.release_build();
+    harness.trace.event(Event::RetireEntered).await;
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 14);
+    let atlas = Atlas::default();
+    let shaper = Arc::new(FixedShaper);
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let driver = Driver::new(
+        WakeApp {
+            wake: harness.wake_handle(),
+            wakes: 0,
+            builds: 0,
+        },
+        NullPresenter(renderer),
+        shaper.clone(),
+        atlas,
+        arena,
+        WindowOptions::default(),
+        Theme::dark(&*shaper),
+    );
+    let mut script = Script::new(driver);
+    let id = script.windows()[0];
+    assert!(script.frame(id));
+    assert!(!script.window(id).unwrap().frame_requested());
+    harness.release_retire();
+    harness.trace.event(Event::WakePosted).await;
+    let events = harness.trace.events();
+    let last_index = events
+        .iter()
+        .rposition(|e| {
+            matches!(
+                e,
+                Event::Dropped {
+                    kind: Kind::Index,
+                    serial: 1,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let credit = events
+        .iter()
+        .position(|e| *e == Event::CreditAvailable)
+        .unwrap();
+    assert!(last_index < credit);
+    assert!(script.wake_pending());
+    assert_eq!(script.handler().app().wakes, 1);
+    assert!(script.window(id).unwrap().frame_requested());
+    assert!(script.frame(id));
+    assert_eq!(script.handler().app().builds, 2);
+    drop(page);
+    harness.finish().await;
 }

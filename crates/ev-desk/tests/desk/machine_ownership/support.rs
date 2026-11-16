@@ -1,6 +1,7 @@
 //! Private fixed-batch ownership proof, not an application executor.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -66,6 +67,8 @@ pub enum Event {
     Started(u64),
     Published(u64),
     RetireEntered,
+    CreditAvailable,
+    WakePosted,
     Failed,
     WaitingReserved,
     IndicesDrained,
@@ -370,10 +373,33 @@ struct Mailbox {
     state: Mutex<State>,
     changed: Condvar,
     trace: Arc<Trace>,
+    dirty: AtomicBool,
+    waker: Mutex<Option<ev_host::Waker>>,
 }
 impl Mailbox {
     fn notify(&self) {
         self.changed.notify_all();
+    }
+    fn wake_ui(&self) {
+        self.dirty.store(true, Ordering::Release);
+        let waker = lock(&self.waker).clone();
+        if let Some(waker) = waker
+            && catch_unwind(AssertUnwindSafe(|| waker.wake())).is_ok()
+        {
+            self.trace.record(Event::WakePosted);
+        }
+    }
+}
+#[derive(Clone)]
+pub struct WakeHandle {
+    shared: Arc<Mailbox>,
+}
+impl WakeHandle {
+    pub fn install(&self, waker: ev_host::Waker) {
+        *lock(&self.shared.waker) = Some(waker);
+    }
+    pub fn take_dirty(&self) -> bool {
+        self.shared.dirty.swap(false, Ordering::AcqRel)
     }
 }
 #[derive(Default)]
@@ -404,17 +430,48 @@ impl Page {
     pub fn tag(&self) -> Option<Descriptor> {
         self.live.as_ref().map(|b| b.tag)
     }
+    #[allow(clippy::result_large_err)] // return the fixed batch guard without allocating on UI
+    pub fn admit(&self, acquired: Acquired, expected: Descriptor) -> Result<Admitted, Acquired> {
+        if !Arc::ptr_eq(&self.shared, &acquired.shared) || acquired.tag() != expected {
+            return Err(acquired);
+        }
+        let allowed = {
+            let state = lock(&self.shared.state);
+            state.attached && !state.failed
+        };
+        if allowed {
+            Ok(Admitted { acquired })
+        } else {
+            Err(acquired)
+        }
+    }
+    #[allow(clippy::result_large_err)] // preserve the originating guard on a wrong-owner attempt
+    pub fn commit_held(
+        &mut self,
+        mut admitted: Admitted,
+        panic_after_first: bool,
+    ) -> Result<Returned, Admitted> {
+        if !Arc::ptr_eq(&self.shared, &admitted.acquired.shared) {
+            return Err(admitted);
+        }
+        admitted.acquired.adopt(self, panic_after_first);
+        Ok(Returned {
+            _acquired: admitted.acquired,
+        })
+    }
+    pub fn commit(&mut self, admitted: Admitted, panic_after_first: bool) -> bool {
+        self.commit_held(admitted, panic_after_first).is_ok()
+    }
     pub fn accept(
         &mut self,
-        mut acquired: Acquired,
+        acquired: Acquired,
         expected: Descriptor,
         panic_after_first: bool,
     ) -> bool {
-        if !Arc::ptr_eq(&self.shared, &acquired.shared) || acquired.tag() != expected {
-            return false;
+        match self.admit(acquired, expected) {
+            Ok(admitted) => self.commit(admitted, panic_after_first),
+            Err(_) => false,
         }
-        acquired.adopt(self, panic_after_first);
-        true
     }
     pub fn notice(&self) -> Option<&'static str> {
         lock(&self.shared.state)
@@ -439,6 +496,14 @@ impl Drop for Page {
     }
 }
 
+pub struct Returned {
+    _acquired: Acquired,
+}
+
+pub struct Admitted {
+    acquired: Acquired,
+}
+
 pub struct Acquired {
     shared: Arc<Mailbox>,
     batch: Option<Batch>,
@@ -447,7 +512,7 @@ impl Acquired {
     pub fn tag(&self) -> Descriptor {
         self.batch.as_ref().expect("candidate").tag
     }
-    pub fn adopt(&mut self, page: &mut Page, panic_after_first: bool) {
+    fn adopt(&mut self, page: &mut Page, panic_after_first: bool) {
         assert!(
             Arc::ptr_eq(&self.shared, &page.shared),
             "candidate belongs to this owner"
@@ -539,6 +604,12 @@ impl Owner {
             if !state.attached {
                 return;
             }
+            let returns = state.normal_return.is_some() || state.close_return.is_some();
+            if returns {
+                drop(state);
+                self.drain_returns();
+                continue;
+            }
             if let Some(desc) = state.latest.take() {
                 drop(state);
                 let built = Batch::build(
@@ -555,16 +626,11 @@ impl Owner {
                     drop(state);
                     drop(old);
                     self.shared.trace.record(Event::Published(desc.serial));
+                    self.shared.wake_ui();
                 } else {
                     drop(state);
                     drop(built);
                 }
-                continue;
-            }
-            let returns = state.normal_return.is_some() || state.close_return.is_some();
-            if returns {
-                drop(state);
-                self.drain_returns();
                 continue;
             }
             state = self
@@ -583,7 +649,9 @@ impl Owner {
             (state.normal_return.take(), state.close_return.take())
         };
         drop((normal, close));
+        self.shared.trace.record(Event::CreditAvailable);
         self.shared.notify();
+        self.shared.wake_ui();
     }
     fn finish(&mut self) {
         if self.closed {
@@ -685,6 +753,8 @@ impl Harness {
             }),
             changed: Condvar::new(),
             trace: Arc::clone(&trace),
+            dirty: AtomicBool::new(false),
+            waker: Mutex::new(None),
         });
         let controls = Arc::new(Controls::default());
         // the partial handle also owns startup unwind/cancellation cleanup
@@ -728,6 +798,7 @@ impl Harness {
                         }
                         drop(state);
                         owner.shared.trace.record(Event::Failed);
+                        owner.shared.wake_ui();
                     }
                     owner.finish();
                 })
@@ -755,6 +826,11 @@ impl Harness {
         );
         harness.issued_page = true;
         Ok((harness, Page { shared, live: None }))
+    }
+    pub fn wake_handle(&self) -> WakeHandle {
+        WakeHandle {
+            shared: Arc::clone(&self.shared),
+        }
     }
     pub fn submit(&self, descriptor: Descriptor) {
         let mut state = lock(&self.shared.state);
