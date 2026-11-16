@@ -70,7 +70,13 @@ impl Ui<'_> {
         self.core.input.keys = keys;
     }
 
-    fn spec<'a>(id: Id, role: Role, flags: u16, style: &'a Style, label: &'a str) -> Spec<'a> {
+    pub(crate) fn spec<'a>(
+        id: Id,
+        role: Role,
+        flags: u16,
+        style: &'a Style,
+        label: &'a str,
+    ) -> Spec<'a> {
         Spec {
             id,
             role,

@@ -94,6 +94,10 @@ pub trait App {
     /// `App::event` delivery still run even if this callback handles it.
     fn pre_input(&mut self, _cx: &mut EventCx, _target: Option<Id>, _event: &Event) {}
 
+    /// Resolves an opt-in logical page after measurement and before paint.
+    /// No call is made for ordinary chrome; existing applications need no hook.
+    fn logical_layout(&mut self, _cx: &mut crate::LogicalLayoutCx) {}
+
     /// Draws custom content (surfaces) into the rectangles `build`
     /// reserved. It runs after the toolkit's tree and before floating
     /// layers.
@@ -857,14 +861,35 @@ impl<A: App, P: Presenter> Driver<A, P> {
             scale: self.scale.0,
         };
         let core = &mut self.core;
-        let unchanged = layout::layout(
-            &mut core.table,
-            &mut core.prev,
-            &mut self.frozen,
-            &mut core.texts,
-            env,
-            &mut self.laid,
-        );
+        let unchanged = if core.table.flow.root == crate::node::NONE {
+            layout::layout(
+                &mut core.table,
+                &mut core.prev,
+                &mut self.frozen,
+                &mut core.texts,
+                env,
+                &mut self.laid,
+            )
+        } else {
+            layout::measure_flow(
+                &mut core.table,
+                &core.prev,
+                &mut self.frozen,
+                &mut core.texts,
+                env,
+                &mut self.laid,
+            );
+            self.app.logical_layout(&mut crate::LogicalLayoutCx {
+                table: &mut core.table,
+                prev: &core.prev,
+                env,
+            });
+            assert!(
+                core.table.flow.resolved,
+                "logical page must be resolved before painting"
+            );
+            false
+        };
         // hover follows the new layout before anything is painted
         let moved = core.inter.refresh(&core.table, &core.input);
         phases.layout = nanos(t);
@@ -1050,15 +1075,35 @@ impl<A: App, P: Presenter> Driver<A, P> {
         // the paste that read an image was handled in this frame or by
         // no one
         core.clipboard.image = None;
+        let local_rect = core
+            .prev
+            .text_claim
+            .filter(|c| Some(c.owner) == focus)
+            .and_then(|claim| {
+                crate::logical_flow::text_geometry(&core.prev, claim, self.scale.0, self.size)
+            });
         let hover = core.inter.hover;
         let cursor = override_cursor.unwrap_or_else(|| self.cursor_for(hover));
         self.set_cursor(host, cursor);
-        let wanted = published
+        let mut wanted = published
             .filter(|(id, _)| Some(*id) == focus)
             .map(|(_, input)| input);
         // a node that says its description did not change leaves the host's
         // copy alone: nothing is built or compared
-        let unchanged = wanted.is_none() && kept.is_some() && kept == focus;
+        let mut unchanged = wanted.is_none() && kept.is_some() && kept == focus;
+        if let Some(rect) = local_rect {
+            if let Some(input) = &mut wanted {
+                input.rect = rect;
+            } else if unchanged
+                && self.text_owner == focus
+                && let Some(input) = self.text_input.as_ref().filter(|input| input.rect != rect)
+            {
+                let mut input = input.clone();
+                input.rect = rect;
+                wanted = Some(input);
+                unchanged = false;
+            }
+        }
         let owner = if wanted.is_some() {
             focus
         } else if unchanged && self.text_input.is_some() {

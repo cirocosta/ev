@@ -502,7 +502,7 @@ impl Painter {
 /// pixels wide, at least one device pixel. At a line's start it ends at
 /// the insertion point, clear of the first glyph; elsewhere it starts
 /// there, clear of the glyph it follows (`text_field::caret_left`).
-fn snap_caret(c: Rect, origin: Point, scale: f32) -> Rect {
+pub(crate) fn snap_caret(c: Rect, origin: Point, scale: f32) -> Rect {
     let device = |v: f32| (v * scale).round() / scale;
     let at = device(origin.x + c.x) - origin.x;
     let top = device(origin.y + c.y) - origin.y;

@@ -260,7 +260,7 @@ fn place(t: &mut Table, frozen: &mut [bool], i: usize, a: usize) {
     let (ps, pe) = style.padding.axis(a);
     let gap = style.gap;
     let avail = (t.size[i][a] - ps - pe).max(0.0);
-    let scrolls = t.hot[i].flags & flag::SCROLL != 0;
+    let scrolls = t.hot[i].flags & (flag::SCROLL | flag::FLOW) != 0;
     let mut kids = Kids::of(t, i);
     if !main {
         while let Some(c) = kids.advance(t) {
@@ -501,6 +501,10 @@ fn position_tree(t: &mut Table, root: usize, scale: f32) {
     let end = t.hot[root].end as usize;
     let mut i = root;
     while i < end {
+        if t.hot[i].flags & flag::FLOW != 0 {
+            i = t.hot[i].end as usize;
+            continue;
+        }
         if i != root && t.hot[i].flags & flag::FLOAT != 0 {
             i = t.hot[i].end as usize;
             continue;
@@ -675,7 +679,20 @@ pub(crate) fn run(
     env: Env,
     prev: &Table,
 ) -> bool {
-    let used_prev = std::cell::Cell::new(false);
+    measure(table, frozen, texts, env, prev);
+    table.pos[0] = [0.0, 0.0];
+    table.clip[0] = Rect::new(0.0, 0.0, env.window.w, env.window.h);
+    position_tree(table, 0, env.scale);
+    finish(table, prev, env)
+}
+
+fn measure(
+    table: &mut Table,
+    frozen: &mut Vec<bool>,
+    texts: &mut TextCache,
+    env: Env,
+    prev: &Table,
+) {
     let window = [env.window.w, env.window.h];
     let n = table.len();
     table.intrinsic.resize(n, [0.0; 2]);
@@ -692,10 +709,98 @@ pub(crate) fn run(
     wrap(table, &spans, texts);
     fit(table, &spans, 1);
     size(table, &mut spans, prev, frozen, 1, window);
-    let full = Rect::new(0.0, 0.0, env.window.w, env.window.h);
+    table.spans = spans;
+}
+
+/// Reuses bounded measurements independently of the final logical offset.
+pub(crate) fn measure_flow(
+    table: &mut Table,
+    prev: &Table,
+    frozen: &mut Vec<bool>,
+    texts: &mut TextCache,
+    env: Env,
+    laid: &mut Laid,
+) {
+    let key = Some(([env.window.w, env.window.h], env.scale));
+    if laid.env == key && prev.flow.root != NONE && table.same_measure_inputs(prev) {
+        table.intrinsic.clone_from(&prev.intrinsic);
+        table.min.clone_from(&prev.min);
+        table.size.clone_from(&prev.xsize);
+        table.xsize.resize(table.len(), [0.0; 2]);
+        table.pos.resize(table.len(), [0.0; 2]);
+        table.clip.resize(table.len(), Rect::default());
+        for (a, b) in table.labels.iter_mut().zip(&prev.labels) {
+            a.h = b.h;
+        }
+        let mut spans = std::mem::take(&mut table.spans);
+        copied_ranges(table, prev, &mut spans);
+        for span in &mut spans {
+            span.same = true;
+            span.w_same = true;
+        }
+        table.spans = spans;
+    } else {
+        measure(table, frozen, texts, env, prev);
+    }
+    laid.env = key;
+    // measurement reuse is not a promise about paint hashes or final clips
+    laid.reusable = false;
+    for b in &table.flow.blocks {
+        if b.virtual_extent.is_some() {
+            table.size[b.node as usize][1] = 0.0;
+        }
+    }
     table.pos[0] = [0.0, 0.0];
-    table.clip[0] = full;
+    table.clip[0] = Rect::new(0.0, 0.0, env.window.w, env.window.h);
     position_tree(table, 0, env.scale);
+}
+
+/// Positions each bounded block once, then performs final chrome placement.
+pub(crate) fn finalize_flow(table: &mut Table, prev: &Table, env: Env) {
+    let root = table.flow.root as usize;
+    let clip = table.clip[root].intersect(table.rect(root));
+    for k in 0..table.flow.blocks.len() {
+        let b = table.flow.blocks[k];
+        let at = b.node as usize;
+        if let Some(extent) = b.virtual_extent {
+            let top = b.top.max(f64::from(clip.y));
+            let bottom = (b.top + extent).min(f64::from(clip.y + clip.h));
+            #[allow(clippy::cast_possible_truncation)] // intersected window-local coordinates
+            let rect = if bottom > top {
+                Rect::new(
+                    table.pos[root][0],
+                    top as f32,
+                    table.size[root][0],
+                    (bottom - top) as f32,
+                )
+            } else {
+                Rect::default()
+            };
+            table.pos[at] = [rect.x, rect.y];
+            table.size[at] = [rect.w, rect.h];
+            table.clip[at] = clip.intersect(rect);
+        } else {
+            let height = table.size[at][1];
+            assert!(
+                height.is_finite() && height <= 1.0e7,
+                "unbounded immediate flow block"
+            );
+            let visible =
+                b.top < f64::from(clip.y + clip.h) && b.top + f64::from(height) > f64::from(clip.y);
+            #[allow(clippy::cast_possible_truncation)] // visible block has bounded local dimensions
+            let y = if visible { b.top as f32 } else { 0.0 };
+            table.pos[at] = [table.pos[root][0], y];
+            table.clip[at] = if visible { clip } else { Rect::default() };
+            position_tree(table, at, env.scale);
+        }
+    }
+    finish(table, prev, env);
+    place_units(table);
+}
+
+fn finish(table: &mut Table, prev: &Table, env: Env) -> bool {
+    let used_prev = std::cell::Cell::new(false);
+    let full = Rect::new(0.0, 0.0, env.window.w, env.window.h);
     for k in 0..table.floats.len() {
         let (at, anchor) = (table.floats[k].node as usize, table.floats[k].anchor);
         let own = Size::new(table.size[at][0], table.size[at][1]);
@@ -710,6 +815,9 @@ pub(crate) fn run(
         // where it was; a node of no frame there is nothing to anchor to
         let lookup = |id: Id| {
             let j = table.find(id)?;
+            if table.flow.contains(table, j) && (!placed(table, j) || table.clip[j].is_empty()) {
+                return None;
+            }
             if placed(table, j) {
                 return Some(table.rect(j));
             }
@@ -741,6 +849,7 @@ pub(crate) fn run(
         r.exact = table.pos[r.start as usize];
     }
     snap(table, env.scale);
+    let spans = std::mem::take(&mut table.spans);
     keep_hashes(table, &spans, env.scale);
     table.spans = spans;
     used_prev.get()

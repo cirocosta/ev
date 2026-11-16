@@ -13,6 +13,7 @@
 // support modules
 mod common;
 mod grid_support;
+mod logical_flow_support;
 mod surface_support;
 
 // tests, alphabetical
@@ -29,6 +30,7 @@ mod latency;
 mod layers;
 mod layout;
 mod layout_random;
+mod logical_flow;
 mod menus;
 mod paint;
 mod paste_image;

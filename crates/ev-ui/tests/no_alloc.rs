@@ -12,6 +12,9 @@
 #[path = "ui/common/mod.rs"]
 mod common;
 
+#[path = "ui/logical_flow_support.rs"]
+mod logical_flow_support;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -193,6 +196,31 @@ fn a_steady_frame_allocates_nothing() {
         assert_eq!(
             (s.texts_shaped, s.texts_wrapped, s.layers_rebuilt),
             (0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn a_static_logical_page_allocates_nothing_and_stops_requesting_frames() {
+    let mut w = logical_flow_support::Window::new(16_777_216.5, 2.0);
+    w.script.handler_mut().app_mut().cache = true;
+    for _ in 0..5 {
+        w.frame();
+    }
+    for n in 0..30 {
+        assert_eq!(allocations(|| w.frame()).0, 0, "logical frame {n}");
+        let stats = w.script.handler().stats();
+        assert_eq!(
+            (
+                stats.texts_shaped,
+                stats.texts_wrapped,
+                stats.layers_rebuilt
+            ),
+            (0, 0, 0)
+        );
+        assert!(
+            !w.script.frame(w.id),
+            "an idle page must not request another frame"
         );
     }
 }

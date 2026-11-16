@@ -41,6 +41,7 @@ mod input;
 mod interact;
 mod latency;
 mod layout;
+mod logical_flow;
 #[cfg(target_os = "macos")]
 mod mac;
 mod node;
@@ -79,6 +80,7 @@ pub use guides::Guides;
 pub use id::Id;
 pub use input::{Drag, DropState, Input, KeyPress, Response, UiEvent};
 pub use latency::{Latency, SAMPLES as LATENCY_SAMPLES};
+pub use logical_flow::{FlowAnchor, LogicalFlow, LogicalLayoutCx, SpanViewport};
 #[cfg(target_os = "macos")]
 pub use mac::{MetalPresenter, run, run_with_fonts};
 pub use paint::PaintCx;

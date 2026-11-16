@@ -48,6 +48,8 @@ pub(crate) mod flag {
     pub const TEXT: u16 = 1 << 8;
     /// Draws no focus ring: the node shows focus itself.
     pub const NO_RING: u16 = 1 << 9;
+    /// An opt-in logical page; its children are positioned in f64.
+    pub const FLOW: u16 = 1 << 10;
 }
 
 /// What layout walks: a subtree's end, its flags and its style.
@@ -196,6 +198,10 @@ impl IdMap {
 /// The nodes of one frame as parallel arrays, the units and floats the
 /// frame is painted and placed with, and the labels' text.
 pub(crate) struct Table {
+    pub flow: crate::logical_flow::FrameFlow,
+    pub text_claim: Option<crate::logical_flow::TextClaim>,
+    pub flow_overlays: Vec<crate::text_field::FieldOverlay>,
+    pub flow_overlay_rects: Vec<Rect>,
     pub hot: Vec<Hot>,
     pub decl: Vec<Decl>,
     /// Each distinct style of the frame once.
@@ -226,6 +232,10 @@ pub(crate) struct Table {
 impl Table {
     pub fn new() -> Self {
         Self {
+            flow: crate::logical_flow::FrameFlow::new(),
+            text_claim: None,
+            flow_overlays: Vec::new(),
+            flow_overlay_rects: Vec::new(),
             hot: Vec::new(),
             decl: Vec::new(),
             styles: Vec::new(),
@@ -247,6 +257,10 @@ impl Table {
     }
 
     pub fn clear(&mut self) {
+        self.flow.clear();
+        self.text_claim = None;
+        self.flow_overlays.clear();
+        self.flow_overlay_rects.clear();
         self.hot.clear();
         self.decl.clear();
         self.styles.clear();
@@ -268,7 +282,22 @@ impl Table {
     /// `other`'s layout results hold for this table too. The declared
     /// scroll offsets of this table are what the other one applied.
     pub fn same_inputs(&self, other: &Table) -> bool {
+        self.same_measure_inputs(other)
+            && self.flow.offset.to_bits() == other.flow.offset.to_bits()
+            && self
+                .flow
+                .blocks
+                .iter()
+                .zip(&other.flow.blocks)
+                .all(|(a, b)| a.virtual_extent == b.virtual_extent)
+    }
+
+    pub fn same_measure_inputs(&self, other: &Table) -> bool {
         self.hot == other.hot
+            && self.flow.root == other.flow.root
+            && self.flow.blocks.len() == other.flow.blocks.len()
+            && self.flow.blocks.iter().zip(&other.flow.blocks)
+                .all(|(a, b)| (a.node, a.id, a.virtual_extent.is_some()) == (b.node, b.id, b.virtual_extent.is_some()))
             // ids matter (anchors, unit ids); the rest of a declaration
             // follows from the structure or does not reach layout or paint
             && self.decl.iter().zip(&other.decl).all(|(a, b)| a.id == b.id)

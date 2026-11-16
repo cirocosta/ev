@@ -1,0 +1,280 @@
+#![allow(dead_code)]
+
+//! Static logical-page proof: fixed spans, bounded real chrome, explicit frames.
+//! No asynchronous work, wall-clock waits or implicit settling is involved.
+
+use std::sync::Arc;
+
+use ev_draw::arena::{Arena, HeapBlocks};
+use ev_draw::atlas::Atlas;
+use ev_draw::geom::Rect;
+use ev_draw::render::NullRenderer;
+use ev_draw::text::FixedShaper;
+use ev_host::{Event, Script, WindowId, WindowOptions};
+use ev_ui::{
+    Anchor, App, Driver, EventCx, FlowAnchor, Id, LogicalFlow, LogicalLayoutCx, NullPresenter,
+    PaintCx, Role, Sizing, SpanViewport, Style, TextFieldState, Theme, Ui,
+};
+
+use crate::common::{events, field};
+
+pub(crate) const PAGE: Id = Id::new("page");
+pub(crate) const BEFORE: Id = Id::new("before");
+pub(crate) const FIRST: Id = Id::new("first");
+pub(crate) const MIDDLE: Id = Id::new("middle");
+pub(crate) const SECOND: Id = Id::new("second");
+pub(crate) const AFTER: Id = Id::new("after");
+pub(crate) const FIELD: Id = Id::new("field");
+pub(crate) const CACHE: Id = Id::new("cache");
+pub(crate) const POPUP: Id = Id::new("popup");
+pub(crate) const DETAILS: Id = Id::new("details");
+pub(crate) const OTHER: Id = Id::new("other");
+
+// independent scenario switches, not a product state machine
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct Page {
+    pub(crate) flow: LogicalFlow,
+    pub(crate) first: f64,
+    pub(crate) anchor: Option<FlowAnchor>,
+    pub(crate) input: TextFieldState,
+    pub(crate) other: TextFieldState,
+    pub(crate) spans: [Option<SpanViewport>; 2],
+    pub(crate) layouts: usize,
+    pub(crate) cache: bool,
+    pub(crate) cache_key: u64,
+    pub(crate) popup: bool,
+    pub(crate) field_visible: bool,
+    pub(crate) drawn_caret: Option<Rect>,
+    pub(crate) delivered_scrolls: usize,
+    pub(crate) focused: Option<Id>,
+    pub(crate) outside_height: f32,
+    pub(crate) immediate_height: f32,
+    pub(crate) logical: bool,
+}
+
+impl Page {
+    pub(crate) fn new(first: f64) -> Self {
+        Self {
+            flow: LogicalFlow::new(&[BEFORE, FIRST, MIDDLE, SECOND, AFTER]),
+            first,
+            anchor: Some(FlowAnchor {
+                block: MIDDLE,
+                within: 0.0,
+                viewport_y: 40.0,
+            }),
+            input: TextFieldState::default(),
+            other: TextFieldState::default(),
+            spans: [None, None],
+            layouts: 0,
+            cache: false,
+            cache_key: 0,
+            popup: false,
+            field_visible: true,
+            drawn_caret: None,
+            delivered_scrolls: 0,
+            focused: None,
+            outside_height: 0.0,
+            immediate_height: 96.0,
+            logical: true,
+        }
+    }
+}
+
+impl App for Page {
+    fn build(&mut self, ui: &mut Ui) {
+        self.focused = ui.focused();
+        if !self.logical {
+            ui.text_field(
+                FIELD,
+                &mut self.input,
+                "ordinary field",
+                &field::single_style(),
+            );
+            return;
+        }
+        if ui.events().next().is_some() {
+            self.cache_key += 1;
+        }
+        if self.outside_height > 0.0 {
+            ui.container(
+                Id::new("outside"),
+                &Style::column().size(Sizing::GROW, Sizing::Fixed(self.outside_height)),
+                |_| {},
+            );
+        }
+        ui.logical_flow(
+            PAGE,
+            &mut self.flow,
+            &Style::column().size(Sizing::GROW, Sizing::GROW),
+            |ui| {
+                ui.flow_block(
+                    BEFORE,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(32.0)),
+                    |_| {},
+                );
+                ui.virtual_span(FIRST, self.first, Role::None);
+                ui.flow_block(
+                    MIDDLE,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(self.immediate_height)),
+                    |ui| {
+                        let mut show = |ui: &mut Ui| {
+                            if self.field_visible {
+                                ui.text_field(
+                                    FIELD,
+                                    &mut self.input,
+                                    "actual field",
+                                    &field::single_style(),
+                                );
+                            }
+                        };
+                        if self.cache {
+                            ui.cached(CACHE, self.cache_key, show);
+                        } else {
+                            show(ui);
+                        }
+                        if self.popup {
+                            ui.floating(
+                                POPUP,
+                                Anchor::below(FIELD),
+                                &Style::column().size(Sizing::Fixed(80.0), Sizing::Fixed(20.0)),
+                                |ui| {
+                                    ui.button(Id::new("action"), "popup");
+                                },
+                            );
+                        }
+                        details(ui);
+                        ui.text_field(
+                            OTHER,
+                            &mut self.other,
+                            "other field",
+                            &field::single_style(),
+                        );
+                    },
+                );
+                ui.virtual_span(SECOND, 16_777_216.5, Role::None);
+                ui.flow_block(
+                    AFTER,
+                    &Style::column().size(Sizing::GROW, Sizing::Fixed(64.0)),
+                    |_| {},
+                );
+            },
+        );
+    }
+
+    fn logical_layout(&mut self, cx: &mut LogicalLayoutCx) {
+        self.layouts += 1;
+        assert!(
+            cx.span(FIRST).is_none(),
+            "provisional geometry must not escape"
+        );
+        cx.resolve(&mut self.flow, self.anchor.take());
+        self.spans = [cx.span(FIRST), cx.span(SECOND)];
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx) {
+        let frame = cx.frame();
+        self.drawn_caret = frame
+            .over_instances()
+            .iter()
+            .find(|(i, _)| i.fill_paint() == field::single_style().caret)
+            .map(|(i, s)| {
+                let offset = frame.slots()[s.0 as usize].offset;
+                Rect::new(
+                    i.rect[0] + offset[0],
+                    i.rect[1] + offset[1],
+                    i.rect[2],
+                    i.rect[3],
+                )
+            });
+    }
+
+    fn event(&mut self, _cx: &mut EventCx, _target: Option<Id>, event: &Event) {
+        if matches!(event, Event::Scroll(_)) {
+            self.delivered_scrolls += 1;
+        }
+    }
+}
+
+pub(crate) type PageDriver = Driver<Page, NullPresenter>;
+
+pub(crate) struct Window {
+    pub(crate) script: Script<PageDriver>,
+    pub(crate) id: WindowId,
+}
+
+impl Window {
+    pub(crate) fn new(first: f64, scale: f32) -> Self {
+        let heap = Arc::new(HeapBlocks::new());
+        let arena = Arena::new(heap.clone(), 1 << 14);
+        let atlas = Atlas::default();
+        let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+        let shaper = Arc::new(FixedShaper);
+        let driver = Driver::new(
+            Page::new(first),
+            NullPresenter(renderer),
+            shaper.clone(),
+            atlas,
+            arena,
+            WindowOptions {
+                size: (320.0, 240.0),
+                ..WindowOptions::default()
+            },
+            Theme::dark(&*shaper),
+        );
+        let mut script = Script::new(driver);
+        let id = script.windows()[0];
+        script.send(id, events::resized(320.0, 240.0, scale));
+        assert!(script.frame(id));
+        Self { script, id }
+    }
+
+    pub(crate) fn frame(&mut self) {
+        self.script.send(self.id, Event::Visibility(true));
+        assert!(self.script.frame(self.id));
+    }
+
+    pub(crate) fn rect(&self, id: Id) -> Rect {
+        self.script
+            .handler()
+            .geometry()
+            .rect(Id::within(PAGE, id))
+            .expect("block")
+    }
+
+    pub(crate) fn send(&mut self, event: Event) {
+        self.script.send(self.id, event);
+        assert!(self.script.frame(self.id));
+    }
+
+    pub(crate) fn focus(&mut self) {
+        self.send(events::pointer_down(16.0, 50.0));
+        self.send(events::pointer_up(16.0, 50.0));
+        assert!(self.script.window(self.id).unwrap().text_input().is_some());
+    }
+}
+
+fn details(ui: &mut Ui) {
+    ui.scroll(
+        DETAILS,
+        &Style::column().size(Sizing::Fixed(80.0), Sizing::Fixed(40.0)),
+        |ui| {
+            ui.container(
+                Id::new("long"),
+                &Style::column().size(Sizing::GROW, Sizing::Fixed(400.0)),
+                |ui| {
+                    ui.scroll(
+                        Id::new("horizontal"),
+                        &Style::row().size(Sizing::GROW, Sizing::Fixed(20.0)),
+                        |ui| {
+                            ui.container(
+                                Id::new("wide"),
+                                &Style::row().size(Sizing::Fixed(400.0), Sizing::Fixed(20.0)),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        },
+    );
+}

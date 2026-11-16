@@ -93,7 +93,7 @@ pub(crate) use view::FieldOverlay;
 use view::{Layout, Mask};
 
 /// How long the caret is on, and off.
-const BLINK: Duration = Duration::from_millis(500);
+pub(crate) const BLINK: Duration = Duration::from_millis(500);
 /// The caret's width as drawn. At a line's start the caret stands this
 /// far before its insertion point, in the field's padding, so it is clear
 /// of the first glyph (a placeholder's included); elsewhere it starts at
@@ -700,15 +700,29 @@ impl Ui<'_> {
                 self.core.inter.tabs_in = Some(full);
             }
             let frames = self.core.stats.frames;
-            if let Some(vp) = rect {
+            let local = self.core.in_flow();
+            if local || rect.is_some() {
                 let caret = state.caret_rect();
                 // where the caret is drawn
-                let at = Rect::new(
-                    vp.x + caret_left(caret.x) - if single { state.scroll } else { 0.0 },
-                    vp.y + caret.y - if single { 0.0 } else { state.scroll },
-                    CARET,
-                    caret.h,
-                );
+                let at = if local {
+                    self.core.table.text_claim = Some(crate::logical_flow::TextClaim {
+                        owner: full,
+                        viewport,
+                        caret,
+                        secret: state.secret,
+                        collapsed: state.buf.anchor == state.buf.head,
+                        epoch: state.epoch,
+                    });
+                    caret
+                } else {
+                    let vp = rect.expect("previous viewport");
+                    Rect::new(
+                        vp.x + caret_left(caret.x) - if single { state.scroll } else { 0.0 },
+                        vp.y + caret.y - if single { 0.0 } else { state.scroll },
+                        CARET,
+                        caret.h,
+                    )
+                };
                 match state.publish(at, frames) {
                     ime::Publish::Keep => self.core.text_input_keep = Some(full),
                     ime::Publish::New(input) => self.core.text_input = Some((full, input)),
@@ -954,6 +968,23 @@ impl Ui<'_> {
             wrapped_to,
             wraps: !single,
         });
+        if self.core.in_flow() {
+            let mut overlay = self
+                .core
+                .inter
+                .overlays
+                .last()
+                .expect("field overlay")
+                .clone();
+            let rects = &self.core.inter.overlay_rects
+                [overlay.rects.start as usize..overlay.rects.end as usize];
+            let from =
+                u32::try_from(self.core.table.flow_overlay_rects.len()).expect("overlay index");
+            self.core.table.flow_overlay_rects.extend_from_slice(rects);
+            overlay.rects = from..u32::try_from(self.core.table.flow_overlay_rects.len())
+                .expect("overlay index");
+            self.core.table.flow_overlays.push(overlay);
+        }
     }
 }
 

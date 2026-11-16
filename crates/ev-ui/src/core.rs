@@ -236,6 +236,14 @@ impl Core {
         Id::within(self.scope, id)
     }
 
+    pub fn parent(&self) -> u32 {
+        self.open.last().map_or(NONE, |o| o.index)
+    }
+
+    pub fn in_flow(&self) -> bool {
+        self.table.flow.root != NONE && self.open.iter().any(|o| o.index == self.table.flow.root)
+    }
+
     pub fn push_scope(&mut self, id: Id) -> Id {
         let saved = self.scope;
         self.scope = Id::within(self.scope, id);
@@ -252,6 +260,9 @@ impl Core {
     /// scope is applied to `spec.id`, and the node's id becomes the scope
     /// of its children until it closes.
     pub fn open(&mut self, spec: &Spec) -> usize {
+        if self.in_flow() {
+            crate::logical_flow::check_style(spec.style);
+        }
         let parent = self.open.last().map_or(NONE, |o| o.index);
         let id = self.scoped(spec.id);
         let mut flags = spec.flags;
@@ -366,6 +377,10 @@ impl Core {
             return false;
         };
         let (ps, pe) = (rec.start as usize, rec.end as usize);
+        // logical pages declare their frame metadata even when their blocks cache
+        if self.prev.flow.root != NONE && (ps..pe).contains(&(self.prev.flow.root as usize)) {
+            return false;
+        }
         let base = self.table.len();
         let parent_index = u32::try_from(parent).unwrap_or(NONE);
         let shift = |i: u32| i - rec.start + u32::try_from(base).unwrap_or(0);
@@ -446,6 +461,22 @@ impl Core {
         let prev = &self.prev;
         let (ps, pe) = (rec.start as usize, rec.end as usize);
         let shift = |i: u32| i - rec.start + u32::try_from(base).unwrap_or(0);
+        for block in &prev.flow.blocks {
+            if (rec.start..rec.end).contains(&block.node) {
+                assert_ne!(
+                    self.table.flow.root, NONE,
+                    "cached flow block needs its page"
+                );
+                self.table
+                    .flow
+                    .blocks
+                    .push(crate::logical_flow::FrameBlock {
+                        node: shift(block.node),
+                        top: 0.0,
+                        ..*block
+                    });
+            }
+        }
         for f in &prev.floats {
             if (rec.start..rec.end).contains(&f.node) {
                 self.table.floats.push(Float {
@@ -464,6 +495,50 @@ impl Core {
                     content: s.content,
                 });
             }
+        }
+        if let Some(claim) = prev.text_claim
+            && Some(claim.owner) == self.inter.focus
+            && prev
+                .find(claim.viewport)
+                .is_some_and(|at| (ps..pe).contains(&at))
+            && self.table.text_claim.is_none()
+        {
+            self.table.text_claim = Some(claim);
+            self.text_input_keep = Some(claim.owner);
+            self.secret_focus |= claim.secret;
+            if let (_, Some(next)) = claim.blink(self.input.time)
+                && self.wake_at.is_none_or(|(at, _)| next < at)
+            {
+                self.wake_at = Some((next, std::panic::Location::caller()));
+            }
+        }
+        for overlay in &prev.flow_overlays {
+            if !prev
+                .find(overlay.viewport)
+                .is_some_and(|at| (ps..pe).contains(&at))
+            {
+                continue;
+            }
+            let rects =
+                &prev.flow_overlay_rects[overlay.rects.start as usize..overlay.rects.end as usize];
+            let mut copied = overlay.clone();
+            if let Some(claim) = prev.text_claim.filter(|c| c.viewport == overlay.viewport) {
+                copied.caret = if Some(claim.owner) == self.inter.focus {
+                    claim.blink(self.input.time).0
+                } else {
+                    None
+                };
+            }
+            let from = u32::try_from(self.inter.overlay_rects.len()).expect("overlay index");
+            self.inter.overlay_rects.extend_from_slice(rects);
+            copied.rects =
+                from..u32::try_from(self.inter.overlay_rects.len()).expect("overlay index");
+            self.inter.overlays.push(copied.clone());
+            let from = u32::try_from(self.table.flow_overlay_rects.len()).expect("overlay index");
+            self.table.flow_overlay_rects.extend_from_slice(rects);
+            copied.rects =
+                from..u32::try_from(self.table.flow_overlay_rects.len()).expect("overlay index");
+            self.table.flow_overlays.push(copied);
         }
         // what lives under the copied roots stays alive
         let mut at = ps;
