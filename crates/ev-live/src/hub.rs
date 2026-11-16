@@ -1049,6 +1049,18 @@ impl Hub {
         self.inner.handle.spawn(async move { done(future.await) });
     }
 
+    /// Runs `work` on the runtime's blocking threads and calls `done` with
+    /// its result there. It returns at once. For work the window must not
+    /// do on its own thread, such as parsing a document it previews; the
+    /// caller ties the answer to what it asked for.
+    pub fn compute<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(T) + Send + 'static,
+    ) {
+        self.inner.handle.spawn_blocking(move || done(work()));
+    }
+
     /// Asks the memory store of `machine` and calls `done` with its
     /// answer, from a runtime thread. It returns at once. These are not
     /// commands: no control, no request id.

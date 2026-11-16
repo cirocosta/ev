@@ -24,6 +24,7 @@ mod blocks;
 mod candidates;
 mod derive;
 mod detail;
+pub mod document;
 mod dump;
 mod entries;
 mod groups;
