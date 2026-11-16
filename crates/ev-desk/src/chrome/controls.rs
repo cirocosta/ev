@@ -635,3 +635,55 @@ pub fn field_edge(style: &mut TextFieldStyle) {
     style.border = Some((EDGE, Paint::indexed(role::LINE_STRONG)));
     style.focus_border = Some((FOCUS_EDGE, Paint::indexed(role::TEXT_2)));
 }
+
+/// A segmented Ghost control: one segment per label, the one at `on`
+/// filled (`fill_2`), the others transparent with `fill_1` under the
+/// pointer, 2 apart, each a control's height with its padding bled.
+/// Returns the index of the segment clicked this frame. The segments'
+/// ids are their labels, under the group `id`.
+pub fn segmented(
+    ui: &mut Ui,
+    styles: &Styles,
+    id: Id,
+    labels: &[&str],
+    on: usize,
+) -> Option<usize> {
+    let group = Style::row()
+        .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+        .gap(space::S2)
+        .align(Align::Start, Align::Center);
+    let mut clicked = None;
+    ui.container(id, &group, |ui| {
+        for (at, label) in labels.iter().enumerate() {
+            let selected = at == on;
+            let node = ui.scoped(Id::new(label));
+            let hovered = ui.hovered() == Some(node);
+            let mut look = Style::row()
+                .size(Sizing::FIT, Sizing::Fixed(height::CONTROL))
+                .padding(Edges::xy(space::S12, 0.0))
+                .radius(radius::CONTROL)
+                .align(Align::Center, Align::Center);
+            if selected {
+                look = look.fill(Paint::indexed(role::FILL_2));
+            } else if hovered {
+                look = look.fill(Paint::indexed(role::FILL_1));
+            }
+            let text = TextStyle {
+                font: styles.fonts.regular,
+                size: Type::UI.size,
+                line_height: Type::UI.line,
+                paint: Paint::indexed(if selected { role::TEXT } else { role::TEXT_2 }),
+                ..styles.row_title
+            };
+            let pressed = ui
+                .control(Id::new(label), Role::Button, label, &look, |ui, _| {
+                    ui.label(Id::new("l"), label, &text, false);
+                })
+                .clicked();
+            if pressed {
+                clicked = Some(at);
+            }
+        }
+    });
+    clicked
+}
