@@ -1286,26 +1286,30 @@ fn memory(
     panel.put_count(count);
 }
 
-/// The bar of where the time went and its note.
+/// The bar of where the time went and its note: the neutral tones of the
+/// rest of the window, `fill_3` for the track, the model's time in
+/// `text_2` and the tools' in `text_3` (no hue: it is not news).
 fn activity(ui: &mut Ui, look: &Look, snap: &SessionSnap, rows: &Rows) {
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
         .padding(Edges {
-            top: 4.0,
+            top: crate::theme::space::S4,
             ..Edges::default()
         })
-        .gap(6.0);
+        .gap(crate::theme::space::S8);
     ui.container(Id::new("activity"), &column, |ui| {
+        // a thin bar: a pill as tall as the smallest step
+        let thin = crate::theme::space::S4;
         let bar = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(4.0))
-            .radius(2.0)
+            .size(Sizing::GROW, Sizing::Fixed(thin))
+            .radius(thin / 2.0)
             .clip()
-            .fill(Paint::indexed(slot::HOVER));
+            .fill(Paint::indexed(crate::theme::role::FILL_3));
         ui.container(Id::new("bar"), &bar, |ui| {
             for (at, (kind, share)) in snap.summary.bar.segments.iter().enumerate() {
                 let paint = match kind {
-                    Activity::Model => slots::MODEL,
-                    Activity::Tools => slots::TOOL,
+                    Activity::Model => crate::theme::role::TEXT_2,
+                    Activity::Tools => crate::theme::role::TEXT_3,
                 };
                 let part = Style::row()
                     .size(Sizing::grow(*share), Sizing::GROW)

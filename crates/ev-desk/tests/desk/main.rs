@@ -46,6 +46,7 @@ mod composer_narrow;
 mod composer_scale;
 mod desk;
 mod details;
+mod details_activity;
 mod draft_edit_flow;
 mod draft_failure;
 mod draft_open_close;
