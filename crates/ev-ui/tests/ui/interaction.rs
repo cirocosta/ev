@@ -579,6 +579,18 @@ fn the_wheel_over_a_reserved_node_goes_to_the_app() {
 }
 
 #[test]
+fn a_pinch_over_a_reserved_node_goes_to_the_app_with_it_as_target() {
+    let log: Log = Rc::default();
+    let mut rig = Rig::new(400.0, 300.0, 1.0, scroll_app(&log));
+    rig.send(Event::Magnify(ev_host::Magnify::new(0.2, (50.0, 150.0))));
+    assert!(rig.settle() >= 1, "a pinch asks for a frame");
+    let TestApp { events, .. } = rig.app();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, Some(SURFACE));
+    assert!(matches!(events[0].1, Event::Magnify(m) if (m.amount - 0.2).abs() < 1e-6));
+}
+
+#[test]
 fn the_wheel_over_nothing_goes_to_the_app_without_a_target() {
     let log: Log = Rc::default();
     let mut rig = Rig::new(400.0, 300.0, 1.0, scroll_app(&log));

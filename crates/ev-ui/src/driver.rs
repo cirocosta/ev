@@ -626,6 +626,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         }
     }
 
+    /// Queues a pinch for the node it goes to; it asks for a frame.
+    fn magnify(&mut self, event: &Event, m: &ev_host::Magnify) -> bool {
+        let target = magnify_target(&mut self.core, m);
+        self.queue(event, target, false);
+        true
+    }
+
     fn input(&mut self, host: &mut dyn Host, event: &Event) {
         let started = Instant::now();
         let core = &mut self.core;
@@ -710,6 +717,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     }
                 }
             }
+            Event::Magnify(m) => wanted = self.magnify(event, m),
             Event::Key(k) => {
                 // the host is out of reach while a frame is built, so a
                 // paste shortcut reads the clipboard now, for the field
@@ -1060,7 +1068,9 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
                 self.scale = scale;
                 self.want(host, Cause::of("resize"));
             }
-            Event::Pointer(_) | Event::Scroll(_) | Event::Key(_) => self.input(host, &event),
+            Event::Pointer(_) | Event::Scroll(_) | Event::Magnify(_) | Event::Key(_) => {
+                self.input(host, &event);
+            }
             Event::Focus(focused) => {
                 // losing key focus cancels a press: no click can follow
                 if !focused && self.core.inter.cancel_press() {
@@ -1117,4 +1127,17 @@ impl<A: App, P: Presenter> Handler for Driver<A, P> {
             });
         }
     }
+}
+
+/// Where a pinch goes: where the wheel would, the node under the pointer
+/// that wants the wheel, else what is under it. The pointer moves there.
+fn magnify_target(core: &mut Core, m: &ev_host::Magnify) -> Option<Id> {
+    let at = ev_draw::geom::Point::new(m.position.0, m.position.1);
+    core.input.pointer = Some(at);
+    core.input.modifiers = m.modifiers;
+    core.prev
+        .wheel_target(at)
+        .filter(|&i| core.prev.has(i, crate::node::flag::WHEEL))
+        .map(|i| core.prev.id(i))
+        .or_else(|| Interaction::target(&core.prev, at))
 }
