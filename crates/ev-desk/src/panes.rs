@@ -265,9 +265,7 @@ impl Arrangement {
         let next = self.index(target).expect("neighbor remains");
         self.panes[next].tabs.append(&mut source.tabs);
         self.panes[next].selected = source.selected.or(self.panes[next].selected);
-        if self.command == origin {
-            self.command = target;
-        }
+        self.command = target;
         Some(target)
     }
 
@@ -368,12 +366,14 @@ mod tests {
         assert_eq!(panes.pane(second).unwrap().tabs(), [b, terminal, file]);
         let c = Resource::Session(3);
         let last = panes.beside(second, c).unwrap();
+        panes.select(a);
         assert_eq!(
             panes.merge(last),
             Some(second),
             "last merges into previous, not first"
         );
         assert_eq!(panes.pane(second).unwrap().selected(), Some(c));
+        assert_eq!(panes.command(), second, "merge honors its captured origin");
         panes.select(file);
         panes.swap(second, Direction::Next);
         assert_eq!(panes.panes()[0].id(), second);
