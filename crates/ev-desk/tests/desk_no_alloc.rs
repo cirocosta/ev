@@ -1454,3 +1454,20 @@ fn a_completed_undo_waiting_for_verification_allocates_nothing() {
     rig.nudge();
     assert_eq!(steady(&mut rig, "completed Undo pending verification"), 0);
 }
+
+#[test]
+fn an_expanded_markdown_diagram_allocates_nothing_and_goes_idle() {
+    use common::preview_expand::{body, fixture, pointer};
+    use ev_host::{Button, PointerKind};
+    let mut rig = fixture();
+    let point = body(&mut rig);
+    pointer(&mut rig, PointerKind::Down, Button::Left, point);
+    pointer(&mut rig, PointerKind::Up, Button::Left, point);
+    rig.pump();
+    assert!(rig.images.wait_idle(std::time::Duration::from_secs(20)));
+    rig.pump();
+    assert!(rig.rect_of("Expanded diagram").is_some());
+    common::rest::assert_rests(&mut rig, "expanded diagram images ready");
+    assert_eq!(steady(&mut rig, "expanded Markdown diagram"), 0);
+    common::rest::assert_rests(&mut rig, "expanded diagram after measured frames");
+}

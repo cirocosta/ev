@@ -1,0 +1,164 @@
+//! A paused document fixture driven only by real cross-thread notifications.
+
+use crate::common::{Rig, journal_titled, timeline::TimelineRig};
+use ev_desk::feed::hit::Hit;
+use ev_draw::geom::Point;
+use ev_host::{Button, Event, Pointer, PointerKind};
+
+const SOURCE: &str = "```mermaid\nflowchart LR\nA-->B\n```\n\nAfter the diagram.\n";
+
+pub fn source_hit(desk: &ev_desk::app::Desk) -> Option<Point> {
+    hit(desk, Hit::Source)
+}
+
+pub fn hit(desk: &ev_desk::app::Desk, wanted: Hit) -> Option<Point> {
+    for row in desk.shown_preview()?.view.surface().shown_rows() {
+        let Some(chunk) = row.chunk else { continue };
+        let mut y = 1.0;
+        while y < chunk.size().h {
+            let mut x = 1.0;
+            while x < chunk.size().w {
+                if chunk.hit(Point::new(x, y)) == Some(wanted.id()) {
+                    return Some(Point::new(row.rect.x + x, row.rect.y + y));
+                }
+                x += 4.0;
+            }
+            y += 4.0;
+        }
+    }
+    None
+}
+
+pub fn fixture() -> TimelineRig {
+    fixture_source(SOURCE)
+}
+
+pub fn fixture_source(source: &str) -> TimelineRig {
+    let mut rig = TimelineRig::new(&journal_titled("Docs", &[("hi", "hello")]));
+    rig.desk()
+        .stage_file("README.md", source, ev_desk::file_tabs::Staged::Normal);
+    rig.desk().toggle_file_preview();
+    rig.send(Event::Visibility(true));
+    rig.wait("the ready diagram is presented", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| !p.asking() && p.drawn())
+            && source_hit(desk).is_some()
+            && desk.documents_consumed() > 0
+    });
+    rig
+}
+
+pub fn body(rig: &mut Rig) -> Point {
+    let header = source_hit(rig.desk()).expect("ready Source control");
+    let row = rig
+        .desk()
+        .shown_preview()
+        .expect("preview")
+        .view
+        .surface()
+        .shown_rows()
+        .next()
+        .expect("diagram")
+        .rect;
+    Point::new(row.x + row.w / 2.0, header.y + 40.0)
+}
+
+pub fn pointer(rig: &mut Rig, kind: PointerKind, button: Button, point: Point) {
+    rig.send(Event::Pointer(
+        Pointer::new(kind, (point.x, point.y))
+            .with_button(button)
+            .with_clicks(1),
+    ));
+}
+
+/// The app still owns its normal store, while this renderer has none. This is
+/// the existing renderer path, not a new app capability or disabled setting.
+pub fn no_store() -> (Rig, super::wakes::Notifications) {
+    use ev_draw::{
+        arena::{Arena, HeapBlocks},
+        atlas::Atlas,
+        render::NullRenderer,
+        text::{FixedShaper, ShapeCache, Shaper},
+    };
+    use ev_host::{Appearance, Script, WindowOptions};
+    use ev_ui::{Context, Driver, NullPresenter, surface::Pool};
+    use std::sync::Arc;
+    let (mut setup, firehose) = ev_desk::showcase::setup(
+        ev_live::Params {
+            sessions: 1,
+            replay_events: 10,
+            ..super::calm()
+        },
+        1,
+    );
+    firehose.pause_live();
+    let images = ev_draw::image::ImageStore::new();
+    setup.images = Some(images.clone());
+    let heap = Arc::new(HeapBlocks::new());
+    let arena = Arena::new(heap.clone(), 1 << 16);
+    let atlas = Atlas::default();
+    let shaper: Arc<dyn Shaper> = Arc::new(FixedShaper);
+    let pool = Arc::new(Pool::inline(
+        Arc::clone(&shaper),
+        atlas.clone(),
+        arena.clone(),
+    ));
+    let renderer = NullRenderer::new(arena.clone(), heap, atlas.clone());
+    let notifications = super::wakes::Notifications::new();
+    let mut script = Script::with_waker(|waker| {
+        let context = Context {
+            shaper: Arc::clone(&shaper),
+            shapes: Arc::new(ShapeCache::new(1 << 22)),
+            atlas: atlas.clone(),
+            arena: arena.clone(),
+            pool: Arc::clone(&pool),
+            scale: 2.0,
+            waker: notifications.observe(waker),
+            appearance: Appearance::Dark,
+        };
+        let desk = ev_desk::app::Desk::new(&context, setup);
+        let theme = desk.theme();
+        Driver::new(
+            desk,
+            NullPresenter(renderer),
+            shaper,
+            atlas,
+            arena,
+            WindowOptions {
+                size: (super::WIDTH, super::HEIGHT),
+                ..WindowOptions::default()
+            },
+            theme,
+        )
+    });
+    let window = script.windows()[0];
+    script.send(
+        window,
+        Event::Resized {
+            size: (super::WIDTH, super::HEIGHT),
+            scale: 2.0,
+        },
+    );
+    let mut rig = Rig {
+        script,
+        window,
+        firehose,
+        pool,
+        images,
+        links: Arc::default(),
+    };
+    notifications.until(&mut rig, "paused source has replayed", |desk| {
+        desk.feed()
+            .is_some_and(|feed| matches!(feed.snapshot().status, ev_live::Status::Live))
+    });
+    rig.desk()
+        .stage_file("README.md", SOURCE, ev_desk::file_tabs::Staged::Normal);
+    rig.desk().toggle_file_preview();
+    rig.send(Event::Visibility(true));
+    notifications.until(&mut rig, "ready canvas without a renderer store", |desk| {
+        desk.shown_preview()
+            .is_some_and(|p| !p.asking() && p.drawn())
+            && source_hit(desk).is_some()
+    });
+    (rig, notifications)
+}

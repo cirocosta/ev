@@ -34,6 +34,8 @@ use ev_ui::{Context, Driver, FrameStats, NullPresenter, Presenter};
 use crate::app::Desk;
 use crate::showcase;
 
+mod preview_expand;
+
 /// The window's cases, with p95 budgets in microseconds.
 pub const CASES: &[Case] = &[
     Case::new("desk.firehose", 1500, firehose),
@@ -75,6 +77,9 @@ pub const CASES: &[Case] = &[
     // A preview accepts 4000 lines, so the scroll case is at that limit
     Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k).zero_alloc(),
     Case::new("desk.preview_edit_200k", 8000, preview_edit_200k),
+    // existing open/resize budgets; no measured speed claim yet.
+    Case::new("desk.preview_expand_open", 8000, preview_expand::open),
+    Case::new("desk.preview_expand_resize", 500, preview_expand::resize),
     // the neighbours' budget, `desk.changes_scroll_10k`: a frame that
     // moves the chart lays out the spans in view, a few per point
     Case::new("desk.timeline_pan_50k", 150, timeline_pan_50k).zero_alloc(),

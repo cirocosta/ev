@@ -172,11 +172,42 @@ impl MdPreview {
         if self.declared_content {
             self.view.paint(cx);
         }
+        if self
+            .expanded
+            .as_ref()
+            .is_some_and(|view| view.declared.is_some())
+        {
+            self.deferred = Some(geometry);
+            return None;
+        }
+        self.finalize(cx, revision, geometry, hub, retirement);
+        Some(geometry)
+    }
+
+    pub(crate) fn finalize_expansion(
+        &mut self,
+        cx: &mut PaintCx,
+        revision: u64,
+        hub: &Hub,
+        retirement: &Retirement,
+    ) -> Option<Geometry> {
+        let geometry = self.deferred.take()?;
+        self.finalize(cx, revision, geometry, hub, retirement);
+        Some(geometry)
+    }
+
+    fn finalize(
+        &mut self,
+        cx: &mut PaintCx,
+        revision: u64,
+        geometry: Geometry,
+        hub: &Hub,
+        retirement: &Retirement,
+    ) {
         if let Some(candidate) = self.candidate.take() {
             self.accept(candidate, revision, geometry, hub, retirement);
             cx.request_frame();
         }
-        Some(geometry)
     }
 
     fn accept(
@@ -202,6 +233,9 @@ impl MdPreview {
         {
             answer.retire_taken(Some(built), hub, retirement);
             return;
+        }
+        if let Some(expanded) = self.expanded.take() {
+            retirement.expanded(hub, expanded);
         }
         let previous = Arc::clone(self.document());
         self.view

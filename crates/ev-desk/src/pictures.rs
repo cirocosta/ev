@@ -22,9 +22,9 @@
 //! chunk holds the draw, which shows the picture as soon as the renderer
 //! finds it ready.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use ev_draw::image::{ImageKey, ImageStore, Pixels};
@@ -77,6 +77,7 @@ pub enum Variant {
 /// The pictures of every feed of the window.
 pub struct Pictures {
     store: ImageStore,
+    expanded: Mutex<Weak<crate::md_preview::expanded::observe::Observer>>,
     fetch: Mutex<Fetch>,
     /// The rows that placed a key and must paint again when it changes.
     rows: Mutex<FxHashMap<ImageKey, Vec<(SessionKey, u64)>>>,
@@ -107,6 +108,7 @@ impl Pictures {
     pub fn new(store: ImageStore, fetch: Fetch) -> Self {
         Self {
             store,
+            expanded: Mutex::default(),
             fetch: Mutex::new(fetch),
             rows: Mutex::new(FxHashMap::default()),
             dark: AtomicBool::new(true),
@@ -225,6 +227,34 @@ impl Pictures {
         (key, state)
     }
 
+    // no source hashing, layout, or destruction under a UI lookup guard.
+    pub(crate) fn ready_layout(&self, key: ImageKey) -> Option<Arc<Diagram>> {
+        let layouts = self.layouts.try_lock()?;
+        layouts.get(&key)?.as_ref().ok().map(Arc::clone)
+    }
+
+    pub(crate) fn attach_expanded(
+        &self,
+        observer: &Arc<crate::md_preview::expanded::observe::Observer>,
+    ) {
+        *self.expanded.lock() = Arc::downgrade(observer);
+    }
+
+    pub(crate) fn clear_expanded(
+        &self,
+        observer: &Arc<crate::md_preview::expanded::observe::Observer>,
+    ) {
+        let mut current = self.expanded.lock();
+        if current.ptr_eq(&Arc::downgrade(observer)) {
+            *current = Weak::new();
+        }
+    }
+
+    pub(crate) fn sample_expanded(&self, waker: &ev_host::Waker) -> Option<u64> {
+        let observer = self.expanded.lock().upgrade()?;
+        observer.sample(&self.store, waker)
+    }
+
     /// The size of the Mermaid `source` in diagram units, when it is laid
     /// out already: for an estimate, which starts nothing.
     pub fn laid_out_size(&self, source: &str) -> Option<(f32, f32)> {
@@ -320,6 +350,11 @@ impl Pictures {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn noted_rows(&self) -> usize {
+        self.rows.lock().values().map(Vec::len).sum()
+    }
+
     /// The rows to paint again for the keys that changed since the last
     /// call, by session. `O(changed keys)`; nothing when nothing changed.
     pub fn changed(&self) -> Vec<(SessionKey, u64)> {
@@ -413,3 +448,7 @@ mod tests {
         assert_ne!(a, Pictures::key("abd", Variant::Thumb));
     }
 }
+
+#[cfg(test)]
+#[path = "pictures/expanded_tests.rs"]
+mod expanded_tests;

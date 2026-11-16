@@ -16,7 +16,9 @@ read-only source preview. The file editor is hosted in file tabs. A
 Markdown file tab also shows a preview (`ev-desk/src/md_preview.rs`):
 the data plane's document of the editor's text
 (`ev-live/src/row/document.rs`), derived on the hub's runtime, shown
-on the feed's surface with the feed's painter.
+on the feed's surface with the feed's painter. A ready Mermaid canvas
+in this file preview expands independently over the window; feed diagrams
+and SVG pictures keep their existing inline behavior.
 
 ## What Markdown shows
 
@@ -31,7 +33,7 @@ on the feed's surface with the feed's painter.
 | YAML front matter at the top of a file shows as a metadata block (preview only) | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev-live/src/row/document.rs` `fields`; `ev-desk/src/md_preview.rs` `PreviewPrepare`) | interaction: `ev-desk/tests/desk/md_preview.rs` `front_matter_is_a_block_of_fields_before_the_text`, `the_previews_own_rows_are_as_tall_as_their_estimate`; unit: `document.rs` `front_matter_is_fields_and_the_body_is_the_feeds_rows`, `a_front_matter_that_is_not_fields_shows_as_yaml_source`; regression: `ev-live/tests/live/document_preview_regressions.rs` `malformed_front_matter_keeps_fences_and_links_as_literal_yaml`, `malformed_front_matter_source_is_bounded_without_losing_the_body` | `312-preview-front-matter-light`, `314-preview-front-matter-dark` | Decided difference: a row per top-level key, its key in `label` `text_3`, its value in `ui` `text`, one line cut to the column, no box (the old viewer: a bordered panel with a YAML parser and a Properties/Source switch). A nested value's lines are joined with `, `; a front matter that is not `key: value` lines shows as literal `yaml` code rows, bounded to 8 KiB with an excerpt notice. Embedded fences and links stay inert |
 | `![alt](source)` shows the image in the file preview and its alt text in a feed message | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev-desk/src/feed/paint/text.rs` `image`) | `ev-desk/tests/paint.rs` `an_image_in_an_answer_shows_its_alt_text_and_never_fetches_its_source` | None | In a feed message: the alt text only, the source is neither shown nor fetched; the file preview does not exist |
 | A diagram or picture sits on a panel with a label (`mermaid` or `svg`) and a Source switch; Diagram switches back | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`visual.rs`, `feed/view/pictures.rs` `toggle_source`) | `ev-desk/tests/paint.rs` `the_source_switch_shows_the_fence_text_and_diagram_brings_the_drawing_back` | None | The switch reads Source, then Diagram for both kinds |
-| A click on a diagram expands it over the window; Esc or a click outside closes it | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Missing | None | None | |
+| A click on a diagram expands it over the window; Esc or a click outside closes it | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | In progress (`md_preview/expanded.rs`, `expand_ops.rs`) | `desk/md_preview_expand.rs`: `ready_canvas_opens_on_primary_down_and_escape_returns_to_preview`, `modal_focus_and_dismissal_return_to_the_surviving_preview`, `modal_paint_float_covers_the_underlying_find_float`, `renderer_without_a_store_keeps_a_static_dismissible_modal_without_tile_loads` | None (native verification pending) | Ready Mermaid in file previews only; primary Down, independent fit without upscaling, 72% scrim, panel/padding 64/16. Source/Pan, pending/failed/source/fallback and SVG stay separate. Feed expansion remains missing |
 | A picture shows at most 600 points tall | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`ev_raster::svg::display_size`) | `ev-desk/tests/paint.rs` `an_svg_fence_is_a_picture_with_its_label_and_a_source_switch` | None |  |
 | While an answer streams, a `mermaid` or `svg` fence stays a code block until its closing fence arrives | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Model only (`ev-live/src/row/stream.rs`) | data: `ev-live/src/row/stream.rs` `a_closed_or_long_fence_is_left_to_the_parser` | None | `svg` has no special case |
 | A Mermaid fence that does not parse shows its source with the reason | [Documents: What Markdown shows](../ev-view/documents.md#what-markdown-shows) | Implemented (`visual.rs`) | `ev-desk/tests/paint.rs` `a_diagram_that_does_not_parse_shows_its_source_with_the_reason_under_it`, `an_svg_that_cannot_be_drawn_shows_its_source_and_the_reason` | None | The reason reads `mermaid: <error>` or `svg: <reason>` |
@@ -88,6 +90,13 @@ fallback notices, scrolled starts, next/previous reveals and active highlights.
 Preview clicks require the presented row's ID to remain at its index.
 `md_preview_presented_input.rs` holds a press across one adoption frame and
 releases before repaint, covering removed/moved links and diagram Source/Pan.
+
+Expanded preview canvases check the presented stable ID and revision immediately
+on Down. Layout keys come from the document worker; one modal owns a finite tile
+observer. Closing invalidates publication; already-admitted preparation may finish
+only its finite registrations, without demands or inline notes. Previously selected
+frames retain ordinary image resolution. Whole-modal retirement shares the existing
+256-item cap and caller-drop fallback. Native expansion captures are still pending.
 
 ## Image sources
 

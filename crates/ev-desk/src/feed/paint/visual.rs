@@ -197,6 +197,12 @@ pub fn mermaid(c: &mut Canvas, b: &TextBlock, (x, y, w): (f32, f32, f32)) -> f32
             if wide {
                 arrows(c, panel, (pan > 0.5, pan < shown - inner - 0.5));
             }
+            if c.document {
+                c.cx.builder.hit(
+                    Rect::new(x + PAD, top + HEADER, inner, dh * fit),
+                    crate::feed::hit::EXPAND,
+                );
+            }
             tiles(
                 c,
                 (layout_key, &diagram),

@@ -45,6 +45,9 @@ pub enum Hit {
     Prompt,
 }
 
+// preview-only canvas press; it carries no source or row index.
+pub(crate) const EXPAND: u64 = LINK | (14 << 32);
+
 const KIND_SHIFT: u32 = 32;
 
 impl Hit {

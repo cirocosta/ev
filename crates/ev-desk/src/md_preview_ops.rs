@@ -120,7 +120,9 @@ pub(crate) fn page(
     let area = ui.rect(Id::new("md-preview-area"));
     let mut response = None;
     ui.container(Id::new("md-preview-area"), &Style::column().grow(), |ui| {
-        response = Some(preview.view.declare(ui));
+        let declared = preview.view.declare(ui);
+        preview.presented_node = Some(declared.response.id());
+        response = Some(declared);
     });
     // Cmd-F's bar floats over the preview's top, as over the feed
     if let (Some(area), Some(search)) = (area, preview.search()) {
@@ -208,6 +210,7 @@ impl Desk {
 
     /// Detaches the full retained view before its file tab goes away.
     pub(crate) fn retire_file_preview(&mut self, serial: u64) {
+        self.reconcile_expansion();
         if let Some(tab) = self.views.file_mut(serial) {
             tab.previewing = false;
             if let Some(preview) = tab.preview.take() {
@@ -345,7 +348,7 @@ impl Desk {
     /// Cmd-F with a preview on screen: its rows' search, in the feed's
     /// bar. Returns whether a preview took it.
     pub(crate) fn start_preview_search(&mut self) -> bool {
-        if self.covered() {
+        if self.covered() || self.expansion.blocked() {
             return false;
         }
         let waker = self.cx.waker.clone();

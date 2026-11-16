@@ -777,6 +777,7 @@ impl Desk {
             (true, _) => Some("sidebar-rows"),
             (false, true) => Some("feed-rows"),
             (false, false) if archives => Some("archives-rows"),
+            (false, false) if self.expansion_waiting() => Some("expanded-rows"),
             (false, false) if self.preview_rows_wait() => Some("preview-rows"),
             (false, false) => self.changes_rows_wait().then_some("changes-rows"),
         }

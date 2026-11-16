@@ -36,8 +36,18 @@ struct RetiredData {
 }
 
 enum Payload {
-    Preview { _preview: Box<MdPreview> },
-    Built { _built: Box<super::Built> },
+    Preview {
+        _preview: Box<MdPreview>,
+    },
+    Built {
+        _built: Box<super::Built>,
+    },
+    Expanded {
+        _view: Box<super::expanded::Expanded>,
+    },
+    Keys {
+        _keys: Arc<super::expanded::observe::Keys>,
+    },
 }
 
 #[derive(Default)]
@@ -56,12 +66,24 @@ impl Retirement {
         Some(Permit(Arc::clone(&self.shared)))
     }
 
-    pub(crate) fn retire(&self, hub: &Hub, preview: Box<MdPreview>) {
+    pub(crate) fn retire(&self, hub: &Hub, mut preview: Box<MdPreview>) {
+        if let Some(expanded) = &mut preview.expanded {
+            expanded.close();
+        }
         self.enqueue(hub, Payload::Preview { _preview: preview });
     }
 
     pub(super) fn built(&self, hub: &Hub, built: Box<super::Built>) {
         self.enqueue(hub, Payload::Built { _built: built });
+    }
+
+    pub(crate) fn expanded(&self, hub: &Hub, mut view: Box<super::expanded::Expanded>) {
+        view.close();
+        self.enqueue(hub, Payload::Expanded { _view: view });
+    }
+
+    pub(super) fn keys(&self, hub: &Hub, keys: Arc<super::expanded::observe::Keys>) {
+        self.enqueue(hub, Payload::Keys { _keys: keys });
     }
 
     fn enqueue(&self, hub: &Hub, payload: Payload) {

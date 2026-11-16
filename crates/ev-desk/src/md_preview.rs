@@ -40,7 +40,8 @@ use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
 
-mod adopt;
+pub(crate) mod adopt;
+pub(crate) mod expanded;
 mod keys;
 mod retire;
 #[cfg(feature = "probe")]
@@ -559,6 +560,8 @@ pub struct MdPreview {
     pub view: SurfaceView<PreviewList, PreviewPrepare>,
     list: PreviewList,
     diagram_keys: Arc<DiagramKeys>,
+    pub(crate) expanded: Option<Box<expanded::Expanded>>,
+    pub(crate) presented_node: Option<Id>,
     /// Names this preview's requests.
     generation: u64,
     /// The revision of the editor's text the rows show.
@@ -571,6 +574,7 @@ pub struct MdPreview {
     pool: Arc<ev_ui::surface::Pool>,
     area: Option<Id>,
     declared_content: bool,
+    deferred: Option<adopt::Geometry>,
     theme_epoch: u64,
     /// `Preview unavailable: <reason>. Use Edit.`, when the text cannot be
     /// previewed.
@@ -619,6 +623,8 @@ impl MdPreview {
             view,
             list,
             diagram_keys: Arc::default(),
+            expanded: None,
+            presented_node: None,
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             shown: None,
             asked: None,
@@ -628,6 +634,7 @@ impl MdPreview {
             pool: Arc::clone(&cx.pool),
             area: None,
             declared_content: false,
+            deferred: None,
             theme_epoch: 0,
             failed: None,
             limits: None,

@@ -1,0 +1,276 @@
+//! Early modal ownership and its primary-release fence are window-owned:
+//! neither disappearing tabs nor an opening/dismissal batch can leak input.
+
+use std::sync::Arc;
+
+use ev_draw::geom::Point;
+use ev_host::{Button, Event, Key, KeyState, PointerKind};
+use ev_ui::{EventCx, Id, PaintCx, Ui};
+
+use crate::app::Desk;
+use crate::md_preview::expanded::Expanded;
+
+#[derive(Default)]
+pub(crate) struct Input {
+    owner: Option<u64>,
+    release: bool,
+    barrier: bool,
+    restore: Option<u64>,
+    events_owned: bool,
+}
+
+impl Input {
+    pub(crate) fn accepted_close(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(crate) fn owns_queued_events(&self) -> bool {
+        self.blocked() || self.events_owned
+    }
+
+    pub(crate) fn begin_build(&mut self) -> bool {
+        self.events_owned = self.blocked();
+        self.events_owned
+    }
+
+    pub(crate) fn blocked(&self) -> bool {
+        self.owner.is_some() || self.release || self.barrier
+    }
+}
+
+impl Desk {
+    pub(crate) fn expansion_owns_event(&self, event: &Event) -> bool {
+        self.expansion.owns_queued_events()
+            && matches!(
+                event,
+                Event::Pointer(_)
+                    | Event::Scroll(_)
+                    | Event::Magnify(_)
+                    | Event::Key(_)
+                    | Event::Text(..)
+                    | Event::FilesDropped { .. }
+            )
+    }
+
+    pub(crate) fn dismiss_expansion(&mut self, restore: bool) {
+        let Some(serial) = self.expansion.owner.take() else {
+            return;
+        };
+        if let Some(view) = self
+            .views
+            .file_mut(serial)
+            .and_then(|tab| tab.preview.as_mut())
+            .and_then(|preview| preview.expanded.take())
+        {
+            self.md_retirement.expanded(self.wiring.hub(), view);
+        }
+        self.expansion.barrier = true;
+        self.expansion.restore = restore.then_some(serial);
+        self.again = true;
+    }
+
+    pub(crate) fn reconcile_expansion(&mut self) {
+        if let Some(owner) = self.expansion.owner
+            && (self.covered()
+                || !self.views.shown_file().is_some_and(|tab| {
+                    tab.serial == owner
+                        && tab.previewing
+                        && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
+                }))
+        {
+            self.dismiss_expansion(false);
+        }
+    }
+
+    pub(crate) fn expansion_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        if matches!(event, Event::Focus(false)) {
+            self.expansion.release = false;
+            return; // lifecycle still reaches driver cancellation and ordinary App::event
+        }
+        self.reconcile_expansion();
+        if self.expansion.blocked() {
+            self.owned_expansion_input(cx, event);
+            return;
+        }
+        let Event::Pointer(pointer) = event else {
+            return;
+        };
+        if pointer.kind != PointerKind::Down || !primary(pointer.button) || self.covered() {
+            return;
+        }
+        let Some(tab) = self.views.shown_file_mut().filter(|tab| tab.previewing) else {
+            return;
+        };
+        let Some(preview) = tab.preview.as_mut() else {
+            return;
+        };
+        if target != preview.presented_node || target.is_none() {
+            return;
+        }
+        let surface = preview.view.surface();
+        let Some(hit) = surface.hit(Point::new(pointer.position.0, pointer.position.1)) else {
+            return;
+        };
+        if !surface.hit_is_current(&hit)
+            || !hit.present
+            || hit.hit != Some(crate::feed::hit::EXPAND)
+            || preview.list().feed().sources().contains(&hit.id)
+        {
+            return;
+        }
+        let Some(key) = preview.expansion_key(hit.id) else {
+            return;
+        };
+        let Some(diagram) = self.pictures.ready_layout(key) else {
+            return;
+        };
+        let (width, height) = diagram.size();
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return;
+        }
+        preview.expanded = Some(Box::new(Expanded::new(
+            &self.cx,
+            &self.styles,
+            &self.pictures,
+            tab.serial,
+            key,
+            diagram,
+            Arc::clone(preview.document()),
+        )));
+        self.expansion.owner = Some(tab.serial);
+        self.expansion.release = true;
+        self.expansion.barrier = true;
+        cx.handled();
+        cx.request_frame();
+    }
+
+    fn owned_expansion_input(&mut self, cx: &mut EventCx, event: &Event) {
+        match event {
+            Event::Key(key) if key.key == Key::Escape && key.state == KeyState::Down => {
+                self.dismiss_expansion(true);
+                cx.request_frame();
+            }
+            Event::Pointer(pointer) if primary(pointer.button) => match pointer.kind {
+                PointerKind::Down => {
+                    self.expansion.release = true;
+                    let inside = self
+                        .shown_preview()
+                        .and_then(|p| p.expanded.as_ref())
+                        .and_then(|view| view.drawn)
+                        .is_some_and(|panel| {
+                            panel.contains(Point::new(pointer.position.0, pointer.position.1))
+                        });
+                    if !inside {
+                        self.dismiss_expansion(true);
+                    }
+                    cx.request_frame();
+                }
+                PointerKind::Up => {
+                    self.expansion.release = false;
+                    // commit the transition barrier even when its owner vanished.
+                    cx.request_frame();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        if matches!(
+            event,
+            Event::Pointer(_)
+                | Event::Scroll(_)
+                | Event::Magnify(_)
+                | Event::Key(_)
+                | Event::Text(..)
+        ) {
+            self.expansion.barrier = true;
+            cx.handled();
+        }
+    }
+
+    pub(crate) fn declare_expansion(&mut self, ui: &mut Ui) {
+        self.reconcile_expansion();
+        if let Some(serial) = self.expansion.owner
+            && let Some(preview) = self
+                .views
+                .file_mut(serial)
+                .and_then(|tab| tab.preview.as_mut())
+        {
+            preview.declare_expansion(ui, self.wiring.hub(), &self.md_retirement);
+        } else if let Some(serial) = self.expansion.restore.take()
+            && let Some(preview) = self
+                .views
+                .shown_file()
+                .filter(|tab| tab.serial == serial && tab.previewing)
+                .and_then(|tab| tab.preview.as_ref())
+            && let Some(id) = preview.presented_node
+        {
+            // this declaration omits the old modal, so pending focus wins
+            // over the toolkit's ordinary modal-close fallback.
+            ui.focus(id);
+        }
+        self.expansion.barrier = false;
+    }
+
+    pub(crate) fn observe_expansion(&mut self) -> bool {
+        if self.expansion.owner.is_none() {
+            return false;
+        }
+        let Some(serial) = self.pictures.sample_expanded(&self.cx.waker) else {
+            return false;
+        };
+        if self.expansion.owner != Some(serial) {
+            return false;
+        }
+        if let Some(view) = self
+            .views
+            .file_mut(serial)
+            .and_then(|tab| tab.preview.as_mut())
+            .and_then(|preview| preview.expanded.as_mut())
+        {
+            view.changed();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn paint_expansion(&mut self, cx: &mut PaintCx, float: Id) {
+        let Some(serial) = self.expansion.owner else {
+            return;
+        };
+        let Some(preview) = self
+            .views
+            .file_mut(serial)
+            .and_then(|tab| tab.preview.as_mut())
+        else {
+            return;
+        };
+        if !preview
+            .expanded
+            .as_mut()
+            .is_some_and(|view| view.paint(cx, float))
+        {
+            return;
+        }
+        self.finalize_expansion_file(cx, serial);
+        if self
+            .views
+            .file_mut(serial)
+            .and_then(|tab| tab.preview.as_ref())
+            .is_none_or(|p| p.expanded.is_none())
+        {
+            self.expansion.owner = None;
+            self.expansion.restore = Some(serial);
+            self.expansion.barrier = true;
+        }
+    }
+
+    pub(crate) fn expansion_waiting(&self) -> bool {
+        self.shown_preview()
+            .and_then(|p| p.expanded.as_ref())
+            .is_some_and(|v| v.waiting())
+    }
+}
+
+fn primary(button: Option<Button>) -> bool {
+    button.is_none_or(|button| button == Button::Left)
+}

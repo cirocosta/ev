@@ -370,6 +370,8 @@ pub struct Desk {
     pub(crate) changes_consumed: u64,
     /// How many answers of file previews were taken (a test's barrier).
     pub(crate) md_previews_consumed: u64,
+    /// The active modal and release fence; neither owns a document.
+    pub(crate) expansion: crate::expand_ops::Input,
     /// A bounded handoff for whole previews removed from file tabs.
     pub(crate) md_retirement: crate::md_preview::Retirement,
     /// The card of the shell reference under the pointer, as last made.
@@ -654,6 +656,7 @@ impl Desk {
             pending_jump: None,
             changes_consumed: 0,
             md_previews_consumed: 0,
+            expansion: crate::expand_ops::Input::default(),
             md_retirement: crate::md_preview::Retirement::default(),
             ref_card: None,
             #[cfg(feature = "probe")]
@@ -979,6 +982,20 @@ impl Desk {
     }
 
     // -- the frame ---------------------------------------------------------
+
+    fn build_underlay(&mut self, ui: &mut Ui) {
+        self.handle_mail(ui);
+        self.sync(ui);
+        self.declare(ui);
+        // what the reader typed in this frame is recorded in this frame:
+        // no later frame is promised
+        self.remember_draft();
+        // clicks and keys of this frame's widgets are applied after the
+        // tree is built, so the declaration did not change under them
+        self.apply_tab_actions();
+        self.apply_toolbar_acts();
+        self.apply_inbox();
+    }
 
     /// Brings every snapshot the window shows up to date.
     fn sync(&mut self, ui: &mut Ui) {
@@ -1597,17 +1614,15 @@ impl App for Desk {
         if let Some(dark) = self.switch_to.take() {
             self.set_dark(ui, dark);
         }
-        self.handle_mail(ui);
-        self.sync(ui);
-        self.declare(ui);
-        // what the reader typed in this frame is recorded in this frame:
-        // no later frame is promised
-        self.remember_draft();
-        // clicks and keys of this frame's widgets are applied after the
-        // tree is built, so the declaration did not change under them
-        self.apply_tab_actions();
-        self.apply_toolbar_acts();
-        self.apply_inbox();
+        self.reconcile_expansion();
+        self.observe_expansion();
+        let blocked = self.expansion.begin_build();
+        if blocked {
+            ui.without_input(|ui| self.build_underlay(ui));
+        } else {
+            self.build_underlay(ui);
+        }
+        self.declare_expansion(ui);
         if std::mem::take(&mut self.again) {
             ui.request_frame();
         }
@@ -1622,6 +1637,7 @@ impl App for Desk {
     }
 
     fn paint_float(&mut self, cx: &mut PaintCx, float: Id) {
+        self.paint_expansion(cx, float);
         for marks in self.float_marks.of(float) {
             self.icons.paint(cx, marks);
         }
@@ -1629,6 +1645,7 @@ impl App for Desk {
 
     fn wake(&mut self) -> bool {
         self.wiring.take_wake();
+        let expanded = self.observe_expansion();
         if self.inbox.waiting() {
             self.woke = "mail";
             return true;
@@ -1641,6 +1658,7 @@ impl App for Desk {
                 why = Some(name);
             }
         };
+        note(expanded, "expanded-diagram");
         note(self.directory_wants_frame(), "directory");
         note(self.notices.stale(), "notices");
         note(
@@ -1716,7 +1734,15 @@ impl App for Desk {
         }
     }
 
+    fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        self.expansion_input(cx, target, event);
+    }
+
     fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {
+        if self.expansion_owns_event(event) {
+            cx.handled();
+            return;
+        }
         self.reach_host(cx);
         match event {
             Event::Appearance(appearance) => {

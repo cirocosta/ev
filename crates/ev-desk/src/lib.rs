@@ -29,6 +29,7 @@ pub mod draft_doc;
 pub mod draft_editor;
 pub mod dump;
 pub mod entry;
+mod expand_ops;
 pub mod feed;
 mod feed_ops;
 pub mod file_doc;

@@ -116,6 +116,7 @@ mod machine_page;
 mod machine_refresh;
 mod md_preview;
 mod md_preview_adoption;
+mod md_preview_expand;
 mod md_preview_inbox_drop;
 mod md_preview_install_work;
 mod md_preview_limits;

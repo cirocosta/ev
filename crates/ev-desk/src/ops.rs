@@ -362,6 +362,9 @@ impl Desk {
 
     /// Runs what a key or a menu item asks for.
     pub fn run(&mut self, action: Action) {
+        if self.expansion.blocked() && action != Action::Quit {
+            return;
+        }
         match action {
             Action::Quit => self.quit(),
             Action::ToggleSidebar => self.toggle_sidebar(),
@@ -588,6 +591,8 @@ impl Desk {
     /// Writes the records and releases the instance: before the process
     /// ends.
     pub fn shutdown(&mut self) {
+        self.dismiss_expansion(false);
+        self.expansion.accepted_close();
         // the cursor lines of the open files, as they are now
         if let Some(persist) = &self.persist {
             persist.files(&self.open_files());

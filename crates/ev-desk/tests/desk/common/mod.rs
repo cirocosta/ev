@@ -21,6 +21,7 @@ pub mod machine;
 pub mod memory_cache;
 pub mod memory_retarget;
 pub mod plan;
+pub mod preview_expand;
 pub mod rest;
 pub mod screen;
 pub mod side_rows;

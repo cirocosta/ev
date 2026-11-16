@@ -573,36 +573,59 @@ impl Desk {
         let Some(tab) = self.views.shown_file_mut() else {
             return false;
         };
-        let tab_serial = tab.serial;
+        let serial = tab.serial;
+        let mut geometry = None;
         if *tab.host.phase() == Phase::Ready {
             if tab.previewing {
                 if let Some(preview) = tab.preview.as_mut() {
-                    let buffer = tab.host.editor().document().buffer();
-                    let revision = buffer.revision();
-                    if let Some(geometry) =
-                        preview.paint(cx, revision, self.wiring.hub(), &self.md_retirement)
-                    {
-                        let snapshot = buffer.snapshot();
-                        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-                        preview.sync(
-                            self.wiring.hub(),
-                            (&snapshot, revision),
-                            geometry,
-                            self.settings.files.settings.as_deref(),
-                            move |answer| {
-                                inbox.push(
-                                    crate::wiring::Mail::MdPreview(tab_serial, Box::new(answer)),
-                                    &waker,
-                                );
-                            },
-                        );
-                    }
+                    let revision = tab.host.editor().document().buffer().revision();
+                    geometry = preview.paint(cx, revision, self.wiring.hub(), &self.md_retirement);
                 }
             } else {
                 tab.host.editor_mut().paint(cx);
             }
         }
+        if let Some(geometry) = geometry {
+            self.schedule_file_preview(serial, geometry);
+        }
         true
+    }
+
+    pub(crate) fn finalize_expansion_file(&mut self, cx: &mut ev_ui::PaintCx, serial: u64) {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        let revision = tab.host.editor().document().buffer().revision();
+        let geometry = tab.preview.as_mut().and_then(|preview| {
+            preview.finalize_expansion(cx, revision, self.wiring.hub(), &self.md_retirement)
+        });
+        if let Some(geometry) = geometry {
+            self.schedule_file_preview(serial, geometry);
+        }
+    }
+
+    fn schedule_file_preview(&mut self, serial: u64, geometry: crate::md_preview::adopt::Geometry) {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        let Some(preview) = tab.preview.as_mut() else {
+            return;
+        };
+        let buffer = tab.host.editor().document().buffer();
+        let (snapshot, revision) = (buffer.snapshot(), buffer.revision());
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        preview.sync(
+            self.wiring.hub(),
+            (&snapshot, revision),
+            geometry,
+            self.settings.files.settings.as_deref(),
+            move |answer| {
+                inbox.push(
+                    crate::wiring::Mail::MdPreview(serial, Box::new(answer)),
+                    &waker,
+                );
+            },
+        );
     }
 }
 
