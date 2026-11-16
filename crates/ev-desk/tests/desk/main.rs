@@ -14,6 +14,7 @@
 mod archive_rig;
 mod common;
 mod inbox_rig;
+mod memory_rig;
 mod terminal_support;
 
 // tests, alphabetical
@@ -80,6 +81,7 @@ mod inbox_escape;
 mod inline;
 mod links;
 mod list_focus;
+mod memory_panel;
 mod menu_focus;
 mod message_chip;
 mod messages;

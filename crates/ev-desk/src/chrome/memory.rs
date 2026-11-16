@@ -1,0 +1,1155 @@
+//! The memory panel: the facts of one scope (a session in its Details
+//! view, a machine on its page, a project) as a calm list, as the old
+//! viewer's panel (`144c5067:crates/ev-view/src/memory.rs`) behaves.
+//!
+//! The rows come from the data plane ([`ev_live::MemoryListWatch`]),
+//! built and worded there: the panel reads them by index and formats
+//! nothing in a steady frame. What is the reader's own lives here: the
+//! field of a fact being written, the text an Escape put aside (kept
+//! until the reader leaves the panel), the menu of "Move to", the
+//! `Forgot` line and its 10 seconds, the changes on their way and what
+//! became of the last one.
+//!
+//! Layout: the panel is one column on its view's text edge. A row is a
+//! list item whose fill hangs [`bleed::CHROME`] beside the text: the fact
+//! in the `prose` role, which wraps, its second line in the `label` role
+//! and `text_3`, and three Ghost icon buttons (edit, move, forget) that
+//! show while the pointer is over the row or the keyboard is in it; their
+//! room is kept when they are hidden, so the text does not reflow.
+
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ev_draw::color::Paint;
+use ev_draw::text::TextStyle;
+use ev_host::Time;
+use ev_live::{
+    Fact, Gone, Hub, MemoryAct, MemoryDone, MemoryListWatch, MemoryRow, MemoryScope, MemorySnap,
+    Recover, RequestError, Suggestion,
+};
+use ev_protocol::{LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION};
+use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, TextFieldStyle, Ui};
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+
+use super::controls::{Button, Kind as ButtonKind, button, field_edge, ghost_icon};
+use super::viewmenu::{self, Item};
+use crate::icons::{Icon, Mark};
+use crate::theme::{Styles, bleed, height, radius, role, space};
+
+/// How many facts a panel draws before it offers to show the rest: a
+/// page of hundreds would cost the frame (the old panel's `SHOWN`).
+pub const SHOWN: usize = 40;
+
+/// How long a forgotten fact can be brought back with Undo.
+pub const UNDO_FOR: Duration = Duration::from_secs(10);
+
+/// What the field asks for.
+const PLACEHOLDER: &str = "A fact in one or two sentences";
+/// What the field says under it.
+pub const HINT: &str = "Enter to save \u{b7} Esc to cancel";
+
+/// The empty session panel's line.
+pub const EMPTY_SESSION: &str = "This session used no memory yet.";
+/// The empty line of a machine's or a project's panel.
+pub const EMPTY: &str = "Nothing remembered yet.";
+
+/// What a change was, for its answer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Remember,
+    Edit,
+    Forget,
+    /// Undo of a forget, from the `Forgot` line.
+    Undo,
+    Restore,
+    Move,
+    Accept,
+    Reject,
+    UndoMerge,
+}
+
+impl Kind {
+    /// The verb of a failure: "Could not forget".
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Remember => "remember",
+            Self::Edit => "save",
+            Self::Forget => "forget",
+            Self::Undo => "undo",
+            Self::Restore => "restore",
+            Self::Move => "move",
+            Self::Accept => "accept",
+            Self::Reject => "reject",
+            Self::UndoMerge => "undo the merge",
+        }
+    }
+
+    /// The noun of an uncertain end: "The forget may have been applied".
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Remember | Self::Edit => "fact",
+            Self::Forget => "forget",
+            Self::Undo => "undo",
+            Self::Restore => "restore",
+            Self::Move => "move",
+            Self::Accept | Self::Reject => "decision",
+            Self::UndoMerge => "undo of the merge",
+        }
+    }
+}
+
+/// A change the reader asked for, to send.
+pub struct Send {
+    pub kind: Kind,
+    pub act: MemoryAct,
+    /// The fact or the suggestion it is about; empty for a new fact.
+    pub id: Arc<str>,
+    /// The text sent, for a fact written.
+    pub text: String,
+    /// The field that sent it, for a fact written.
+    pub generation: u64,
+}
+
+/// A change on its way, as its answer finds it again.
+pub struct Sent {
+    kind: Kind,
+    id: Arc<str>,
+    text: String,
+    generation: u64,
+}
+
+/// The field of a fact being written in place.
+pub struct FactEdit {
+    /// The fact's id; empty for a new fact.
+    pub id: Arc<str>,
+    /// Which opening of a field this is: an answer acts on the field that
+    /// sent it and on no other.
+    pub generation: u64,
+    pub state: TextFieldState,
+    /// The text was sent and has not come back.
+    pub saving: bool,
+    /// Why the last save did not take, or that it may have.
+    pub note: Option<Told>,
+    focus: bool,
+}
+
+/// What became of a change that did not simply take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub text: String,
+    /// It may have been made: said in the second ink, not as a failure.
+    pub uncertain: bool,
+}
+
+/// The "Move to" menu of a fact.
+struct Moving {
+    id: Arc<str>,
+    items: Vec<Item>,
+    levels: Vec<&'static str>,
+    cursor: Cell<usize>,
+}
+
+/// A fact just forgotten, which Undo brings back while its line shows.
+struct Forgot {
+    fact: Arc<Fact>,
+    line: String,
+    /// When the line goes, set by the first frame that draws it.
+    until: Option<Time>,
+}
+
+/// The state of one panel, kept in memory only.
+#[derive(Default)]
+pub struct Panel {
+    watch: Option<MemoryListWatch>,
+    snap: Arc<MemorySnap>,
+    /// The slot generation `snap` came from.
+    taken: u64,
+    /// The header's count, written when the rows change.
+    count: String,
+    /// The uses last handed to the watch, by address.
+    uses: usize,
+    all: bool,
+    pub edit: Option<FactEdit>,
+    opened: u64,
+    /// The text of a field closed with Escape, by fact (empty for a new
+    /// one), until the reader leaves the panel.
+    drafts: FxHashMap<Arc<str>, String>,
+    moving: Option<Moving>,
+    forgot: Option<Forgot>,
+    /// The facts and suggestions with a change on its way.
+    busy: FxHashSet<Arc<str>>,
+    /// What became of the last change of a fact, a suggestion or the
+    /// `Forgot` line (by the forgotten fact's id), until the next one.
+    told: Option<(Arc<str>, Told)>,
+    next: u64,
+    sent: FxHashMap<u64, Sent>,
+    /// Changes of what the panel shows that a click made, for a frame.
+    moves: u64,
+}
+
+/// The key of a fact's row, from its id.
+fn key(id: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Panel {
+    /// Watches `scope` while the panel is on screen: the first call, or a
+    /// call for another scope, starts the watch.
+    pub fn show_scope(&mut self, hub: &Hub, scope: &MemoryScope) {
+        if self.watch.as_ref().is_some_and(|w| w.scope() == scope) {
+            return;
+        }
+        let other = self.watch.as_ref().is_some_and(|w| w.scope() != scope);
+        if other {
+            *self = Self::default();
+        }
+        self.watch = Some(hub.watch_memory_list(scope.clone()));
+        self.uses = 0;
+    }
+
+    /// The panel left the screen: the watch ends, and the text an Escape
+    /// put aside is dropped. A field still open keeps its text, and the
+    /// answers of changes on their way still arrive.
+    pub fn leave(&mut self) {
+        if self.watch.take().is_some() {
+            self.drafts.clear();
+            self.moving = None;
+        }
+    }
+
+    /// The watch, while the panel is on screen.
+    pub fn watch(&self) -> Option<&MemoryListWatch> {
+        self.watch.as_ref()
+    }
+
+    /// Hands what the session met to the watch, when it changed.
+    pub fn set_uses(&mut self, uses: &Arc<[ev_protocol::MemoryUse]>) {
+        let at = Arc::as_ptr(uses).cast::<()>() as usize;
+        if let Some(watch) = &self.watch
+            && self.uses != at
+        {
+            self.uses = at;
+            watch.set_uses(uses);
+        }
+    }
+
+    /// Whether the data plane published rows the panel has not taken.
+    pub fn stale(&self) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|w| w.slot().generation() != self.taken)
+    }
+
+    /// Takes the newest rows. Whether they changed.
+    pub fn sync(&mut self) -> bool {
+        let Some(watch) = &self.watch else {
+            return false;
+        };
+        let slot = watch.slot();
+        if slot.generation() == self.taken {
+            return false;
+        }
+        let (snap, generation) = slot.load_with_generation();
+        self.taken = generation;
+        if snap.rows.len() != self.snap.rows.len() || self.count.is_empty() {
+            self.count = if snap.rows.is_empty() {
+                String::new()
+            } else {
+                snap.rows.len().to_string()
+            };
+        }
+        self.snap = snap;
+        true
+    }
+
+    /// The rows the panel shows.
+    pub fn snap(&self) -> &MemorySnap {
+        &self.snap
+    }
+
+    /// The header's count, empty for none, taken out of the panel while a
+    /// header borrows it ([`Panel::put_count`] gives it back).
+    pub fn take_count(&mut self) -> String {
+        std::mem::take(&mut self.count)
+    }
+
+    /// Gives back the count [`Panel::take_count`] took.
+    pub fn put_count(&mut self, count: String) {
+        self.count = count;
+    }
+
+    /// Nothing to show but the way to remember something.
+    pub fn is_empty(&self) -> bool {
+        self.snap.rows.is_empty()
+            && self.snap.suggestions.is_empty()
+            && self.snap.error.is_none()
+            && self.edit.is_none()
+            && self.forgot.is_none()
+            && self.told.is_none()
+    }
+
+    /// Opens the field of a new fact, with the text an Escape kept.
+    pub fn start_remember(&mut self) {
+        self.start("".into(), "");
+    }
+
+    fn start(&mut self, id: Arc<str>, text: &str) {
+        self.opened += 1;
+        let mut state = TextFieldState::new();
+        match self.drafts.remove(&id) {
+            Some(kept) => state.set_text(&kept),
+            None => state.set_text(text),
+        }
+        self.moving = None;
+        self.told = None;
+        self.edit = Some(FactEdit {
+            id,
+            generation: self.opened,
+            state,
+            saving: false,
+            note: None,
+            focus: true,
+        });
+        self.moves += 1;
+    }
+
+    /// Closes the field and keeps its text for the next opening of the
+    /// same fact, until the reader leaves. Text that is on its way to the
+    /// server is not kept: its answer tells what became of it.
+    fn cancel(&mut self) {
+        if let Some(edit) = self.edit.take() {
+            let text = edit.state.text();
+            if !text.trim().is_empty() && !edit.saving {
+                self.drafts.insert(edit.id, text.to_owned());
+            }
+            self.moves += 1;
+        }
+    }
+
+    /// Notes a change that is sent, and gives the ticket its answer names.
+    pub fn track(&mut self, send: &Send) -> u64 {
+        self.next += 1;
+        if !send.id.is_empty() {
+            self.busy.insert(Arc::clone(&send.id));
+        }
+        if matches!(send.kind, Kind::Remember | Kind::Edit)
+            && let Some(edit) = self.edit.as_mut()
+            && edit.generation == send.generation
+        {
+            edit.saving = true;
+            edit.note = None;
+        }
+        self.told = None;
+        self.sent.insert(
+            self.next,
+            Sent {
+                kind: send.kind,
+                id: Arc::clone(&send.id),
+                text: send.text.clone(),
+                generation: send.generation,
+            },
+        );
+        self.moves += 1;
+        self.next
+    }
+
+    /// Takes the answer of the change `ticket`. An answer the panel does
+    /// not wait for (the panel was replaced since) is dropped. What the
+    /// window says elsewhere is returned: the end of a fact written from a
+    /// field that is gone, or an addition the list may not show yet.
+    pub fn answered(&mut self, ticket: u64, answer: MemoryDone, scope: &str) -> Option<String> {
+        let sent = self.sent.remove(&ticket)?;
+        self.moves += 1;
+        if !sent.id.is_empty() && !self.sent.values().any(|s| s.id == sent.id) {
+            self.busy.remove(&sent.id);
+        }
+        match sent.kind {
+            Kind::Remember | Kind::Edit => self.written(&sent, answer, scope),
+            kind => {
+                match (kind, answer) {
+                    (Kind::Forget, Ok(Some(fact))) => {
+                        let line = format!("Forgot \u{201c}{}\u{201d}", fact.text);
+                        self.forgot = Some(Forgot {
+                            fact,
+                            line,
+                            until: None,
+                        });
+                    }
+                    (Kind::Undo, Ok(_)) => self.forgot = None,
+                    (_, Ok(_)) => {}
+                    (kind, Err(error)) => self.told = Some((sent.id, told(kind, &error))),
+                }
+                None
+            }
+        }
+    }
+
+    /// The end of a fact written from a field: it closes the field that
+    /// sent it while the field still holds what was sent; text typed
+    /// since is never lost.
+    fn written(&mut self, sent: &Sent, answer: MemoryDone, scope: &str) -> Option<String> {
+        let edit = self
+            .edit
+            .as_mut()
+            .filter(|e| e.generation == sent.generation);
+        match (answer, edit) {
+            (Ok(_), Some(edit)) => {
+                if edit.state.text().trim() == sent.text {
+                    self.edit = None;
+                } else {
+                    edit.saving = false;
+                }
+                (sent.kind == Kind::Remember).then(|| format!("Remembered for {scope}"))
+            }
+            (Ok(_), None) => Some(match sent.kind {
+                Kind::Remember => format!("Remembered for {scope}"),
+                _ => format!("Saved {}", quoted(&sent.text)),
+            }),
+            (Err(error), Some(edit)) => {
+                edit.saving = false;
+                edit.note = Some(told(sent.kind, &error));
+                None
+            }
+            (Err(error), None) if error.is_uncertain() => Some(format!(
+                "{} may have been saved: {error}",
+                quoted(&sent.text)
+            )),
+            (Err(error), None) => Some(format!(
+                "Could not {} {}: {error}",
+                sent.kind.verb(),
+                quoted(&sent.text)
+            )),
+        }
+    }
+
+    /// Whether a change is on its way.
+    pub fn waiting(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    fn shape(&self) -> (u64, bool, usize) {
+        (self.moves, self.all, self.drafts.len())
+    }
+}
+
+/// What a person recognizes a fact by: the start of its text.
+fn quoted(text: &str) -> String {
+    const SHOWN: usize = 40;
+    let head: String = text.chars().take(SHOWN).collect();
+    let more = if text.chars().count() > SHOWN {
+        "\u{2026}"
+    } else {
+        ""
+    };
+    format!("\u{201c}{head}{more}\u{201d}")
+}
+
+/// What became of a change that did not take: a refusal in the server's
+/// words, or an end that may hide a change that was made.
+fn told(kind: Kind, error: &RequestError) -> Told {
+    if error.is_uncertain() {
+        let text = match kind {
+            Kind::Remember | Kind::Edit => format!(
+                "The fact may have been saved: {error}. Your text is kept; check the \
+                 list before saving again."
+            ),
+            kind => format!("The {} may have been applied: {error}", kind.noun()),
+        };
+        Told {
+            text,
+            uncertain: true,
+        }
+    } else {
+        Told {
+            text: format!("Could not {}: {error}", kind.verb()),
+            uncertain: false,
+        }
+    }
+}
+
+/// The text styles of the panel, from the window's.
+struct Look {
+    prose: TextStyle,
+    faint_prose: TextStyle,
+    note: TextStyle,
+    label: TextStyle,
+    danger: TextStyle,
+}
+
+impl Look {
+    fn new(styles: &Styles) -> Self {
+        let ink = |style: &TextStyle, slot: u8| TextStyle {
+            paint: Paint::indexed(slot),
+            ..*style
+        };
+        Self {
+            prose: styles.prose,
+            faint_prose: ink(&styles.prose, role::TEXT_3),
+            note: ink(&styles.label, role::TEXT_3),
+            label: styles.label,
+            danger: ink(&styles.label, role::DANGER),
+        }
+    }
+}
+
+/// Where the panel is.
+pub struct Place<'a> {
+    /// A session's panel, which can move a fact into its session.
+    pub session: bool,
+    /// "this session", "this machine", "this project".
+    pub scope: &'a str,
+}
+
+/// What the reader asked of the panel in a frame.
+#[derive(Default)]
+pub struct Out {
+    pub send: Option<Send>,
+}
+
+/// Declares the panel: suggestions, the rows, "Show N more", the
+/// `Forgot` line, the listing's error, and "Remember something" or its
+/// field.
+pub fn show(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    panel: &mut Panel,
+    place: &Place,
+) -> Out {
+    let look = Look::new(styles);
+    let mut out = Out::default();
+    let before = panel.shape();
+    expire(ui, panel);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
+    ui.container(Id::new("memory-panel"), &column, |ui| {
+        let snap = Arc::clone(&panel.snap);
+        for (at, suggestion) in snap.suggestions.iter().enumerate() {
+            suggest(ui, styles, &look, panel, at as u64, suggestion, &mut out);
+        }
+        let shown = if panel.all {
+            snap.rows.len()
+        } else {
+            snap.rows.len().min(SHOWN)
+        };
+        let rows = Style::column().size(Sizing::GROW, Sizing::FIT);
+        ui.container(Id::new("rows"), &rows, |ui| {
+            for row in &snap.rows[..shown] {
+                fact_row(ui, styles, &look, marks, panel, row, place, &mut out);
+            }
+        });
+        if snap.rows.len() > shown {
+            let more = format!("Show {} more", snap.rows.len() - shown);
+            let spec = Button::new(ButtonKind::Ghost, &more).chrome();
+            if button(ui, styles, None, Id::new("more"), spec) {
+                panel.all = true;
+            }
+        }
+        forgot_line(ui, styles, &look, panel, &mut out);
+        if let Some(error) = &snap.error {
+            padded(ui, Id::new("error"), |ui| {
+                ui.label(Id::new("t"), error, &look.label, true);
+            });
+        }
+        if panel.edit.as_ref().is_some_and(|e| e.id.is_empty()) {
+            field(ui, &look, panel, &mut out);
+        } else {
+            let spec = Button::new(ButtonKind::Ghost, "Remember something")
+                .icon(Icon::Plus)
+                .chrome();
+            if button(ui, styles, Some(marks), Id::new("remember"), spec) {
+                panel.start_remember();
+            }
+        }
+    });
+    if panel.shape() != before {
+        ui.request_frame();
+    }
+    out
+}
+
+/// Drops the `Forgot` line once its time is up, and asks for the one
+/// frame that does it: the time is asked again in every frame drawn
+/// meanwhile, since the driver keeps only the earliest time a frame asked
+/// for. It asks for no other frame.
+fn expire(ui: &mut Ui, panel: &mut Panel) {
+    let Some(forgot) = panel.forgot.as_mut() else {
+        return;
+    };
+    let now = ui.frame_time().now;
+    let until = *forgot.until.get_or_insert(now + UNDO_FOR);
+    if now >= until {
+        let id = Arc::from(forgot.fact.id.as_str());
+        panel.forgot = None;
+        panel.told.take_if(|(told, _)| *told == id);
+        panel.moves += 1;
+    } else {
+        ui.request_frame_at(until);
+    }
+}
+
+/// A container on the text edge: the rows' fill hangs out of it, text
+/// does not.
+fn padded(ui: &mut Ui, id: Id, children: impl FnOnce(&mut Ui)) {
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(bleed::CHROME, 0.0))
+        .align(Align::Start, Align::Center);
+    ui.container(id, &style, children);
+}
+
+/// A suggestion of consolidation as a quiet card: what it would do, the
+/// fact, why, and Accept or Reject.
+fn suggest(
+    ui: &mut Ui,
+    styles: &Styles,
+    look: &Look,
+    panel: &Panel,
+    at: u64,
+    s: &Suggestion,
+    out: &mut Out,
+) {
+    let busy = panel.busy.contains(&s.id);
+    let card = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::all(bleed::CHROME))
+        .gap(space::S4)
+        .radius(radius::BLOCK)
+        .fill(Paint::indexed(role::FILL_1));
+    ui.group(
+        Id::new("suggestion").with(at),
+        Role::Group,
+        &s.title,
+        &card,
+        |ui| {
+            ui.label(Id::new("title"), &s.title, &look.label, false);
+            ui.label(Id::new("text"), &s.text, &look.prose, true);
+            if !s.reason.is_empty() {
+                ui.label(Id::new("why"), &s.reason, &look.label, true);
+            }
+            let buttons = Style::row()
+                .size(Sizing::GROW, Sizing::FIT)
+                .gap(space::S8)
+                .padding(Edges {
+                    top: space::S4,
+                    ..Edges::default()
+                });
+            ui.container(Id::new("decide"), &buttons, |ui| {
+                let accept = Button::new(ButtonKind::Secondary, "Accept").enabled(!busy);
+                if button(ui, styles, None, Id::new("accept"), accept) {
+                    out.send = Some(decide(s, true));
+                }
+                let reject = Button::new(ButtonKind::Ghost, "Reject").enabled(!busy);
+                if button(ui, styles, None, Id::new("reject"), reject) {
+                    out.send = Some(decide(s, false));
+                }
+            });
+            if let Some((_, told)) = panel.told.as_ref().filter(|(id, _)| *id == s.id) {
+                told_line(ui, look, told, false);
+            }
+        },
+    );
+}
+
+fn decide(s: &Suggestion, accept: bool) -> Send {
+    Send {
+        kind: if accept { Kind::Accept } else { Kind::Reject },
+        act: MemoryAct::Decide {
+            id: Arc::clone(&s.id),
+            accept,
+        },
+        id: Arc::clone(&s.id),
+        text: String::new(),
+        generation: 0,
+    }
+}
+
+/// What became of a change, under what it was about.
+fn told_line(ui: &mut Ui, look: &Look, told: &Told, pad: bool) {
+    let style = if told.uncertain {
+        &look.label
+    } else {
+        &look.danger
+    };
+    if pad {
+        padded(ui, Id::new("told"), |ui| {
+            ui.label(Id::new("t"), &told.text, style, true);
+        });
+    } else {
+        ui.label(Id::new("told"), &told.text, style, true);
+    }
+}
+
+/// The levels a fact may move to from a panel: the project of the
+/// session or the page, the machine, and in a session's panel the
+/// session, less the fact's own.
+fn levels(fact: &Fact, project: bool, session: bool) -> Vec<&'static str> {
+    let mut levels = Vec::with_capacity(3);
+    if project {
+        levels.push(LEVEL_PROJECT);
+    }
+    levels.push(LEVEL_MACHINE);
+    if session {
+        levels.push(LEVEL_SESSION);
+    }
+    levels.retain(|l| *l != fact.level);
+    levels
+}
+
+fn level_label(level: &str) -> &'static str {
+    match level {
+        LEVEL_PROJECT => "Move to project",
+        LEVEL_SESSION => "Move to this session",
+        _ => "Move to machine",
+    }
+}
+
+/// One fact: its text, its second line, and its actions.
+#[allow(clippy::too_many_arguments)] // the pieces of one row
+#[allow(clippy::too_many_lines)] // one row, in order
+fn fact_row(
+    ui: &mut Ui,
+    styles: &Styles,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    panel: &mut Panel,
+    row: &MemoryRow,
+    place: &Place,
+    out: &mut Out,
+) {
+    let fact = &row.fact;
+    let id = Id::new("fact").with(key(&fact.id));
+    if panel.edit.as_ref().is_some_and(|e| *e.id == *fact.id) {
+        ui.scope(id, |ui| field(ui, look, panel, out));
+        return;
+    }
+    let gone = row.gone != Gone::No;
+    let busy = panel.busy.contains(fact.id.as_str());
+    let node = ui.scoped(id);
+    let menu_open = panel.moving.as_ref().is_some_and(|m| *m.id == *fact.id);
+    // the actions show under the pointer, with the keyboard on the row or
+    // one of its buttons, and while the row's menu is open
+    let within = ui
+        .rect(id)
+        .zip(ui.input().pointer)
+        .is_some_and(|(rect, at)| rect.contains(at));
+    let actionable = !gone && !busy;
+    let wanted = within || menu_open || ui.focused() == Some(node);
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(bleed::CHROME, space::S2))
+        .radius(radius::CONTROL)
+        .align(Align::Start, Align::Start)
+        .cursor(if gone || busy {
+            ev_host::Cursor::Arrow
+        } else {
+            ev_host::Cursor::IBeam
+        });
+    let mut pick = None;
+    let response = ui.control(id, Role::ListItem, &fact.text, &style, |ui, _| {
+        let text = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .padding(Edges {
+                top: 3.0,
+                bottom: 3.0,
+                ..Edges::default()
+            });
+        ui.container(Id::new("words"), &text, |ui| {
+            let ink = if gone || busy {
+                &look.faint_prose
+            } else {
+                &look.prose
+            };
+            ui.label(Id::new("t"), &fact.text, ink, true);
+            let recover = match &row.recover {
+                Recover::None => None,
+                Recover::Restore => Some("Restore"),
+                Recover::UndoMerge { .. } => Some("Undo"),
+            };
+            if !row.note.is_empty() || recover.is_some() {
+                let line = Style::row()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .gap(space::S8)
+                    .align(Align::Start, Align::Center);
+                ui.container(Id::new("note"), &line, |ui| {
+                    if !row.note.is_empty() {
+                        ui.label(Id::new("t"), &row.note, &look.note, true);
+                    }
+                    if let Some(label) = recover {
+                        let spec = Button::new(ButtonKind::Link, label)
+                            .flush(true)
+                            .enabled(!busy);
+                        if button(ui, styles, None, Id::new("recover"), spec) {
+                            pick = Some(Pick::Recover);
+                        }
+                    }
+                });
+            }
+            if let Some((_, told)) = panel.told.as_ref().filter(|(told, _)| **told == *fact.id) {
+                told_line(ui, look, told, false);
+            }
+        });
+        let room = Style::row()
+            .size(Sizing::Fixed(3.0 * height::CONTROL), Sizing::FIT)
+            .align(Align::End, Align::Start);
+        ui.container(Id::new("actions"), &room, |ui| {
+            let focused = ui.focused();
+            let in_row = ["edit", "move", "forget"]
+                .into_iter()
+                .any(|name| focused == Some(ui.scoped(Id::new(name))));
+            let visible = actionable && (wanted || in_row);
+            if !visible {
+                return;
+            }
+            if ghost_icon(ui, marks, Id::new("edit"), "Edit", Icon::Pencil, false) {
+                pick = Some(Pick::Edit);
+            }
+            if ghost_icon(
+                ui,
+                marks,
+                Id::new("move"),
+                "Move to",
+                Icon::ArrowRight,
+                menu_open,
+            ) {
+                pick = Some(Pick::Move);
+            }
+            if ghost_icon(ui, marks, Id::new("forget"), "Forget", Icon::X, false) {
+                pick = Some(Pick::Forget);
+            }
+        });
+    });
+    if response.clicked && pick.is_none() && !gone && !busy {
+        pick = Some(Pick::Edit);
+    }
+    if menu_open {
+        // in the scope the arrow was declared in, which places the menu
+        ui.scope(id, |ui| {
+            ui.scope(Id::new("actions"), |ui| {
+                move_menu(ui, styles, panel, row, out);
+            });
+        });
+    }
+    match pick {
+        Some(Pick::Edit) => panel.start(fact.id.as_str().into(), &fact.text),
+        Some(Pick::Move) => {
+            if menu_open {
+                panel.moving = None;
+            } else {
+                let levels = levels(fact, !panel.snap.project.is_empty(), place.session);
+                let items = levels
+                    .iter()
+                    .map(|level| Item {
+                        label: level_label(level),
+                        key: String::new(),
+                        enabled: true,
+                    })
+                    .collect();
+                panel.moving = Some(Moving {
+                    id: fact.id.as_str().into(),
+                    items,
+                    levels,
+                    cursor: Cell::new(0),
+                });
+            }
+            panel.moves += 1;
+        }
+        Some(Pick::Forget) => {
+            out.send = Some(Send {
+                kind: Kind::Forget,
+                act: MemoryAct::Forget {
+                    fact: Arc::clone(fact),
+                },
+                id: fact.id.as_str().into(),
+                text: String::new(),
+                generation: 0,
+            });
+        }
+        Some(Pick::Recover) => {
+            let (kind, act) = match &row.recover {
+                Recover::Restore => (
+                    Kind::Restore,
+                    MemoryAct::Restore {
+                        fact: Arc::clone(fact),
+                    },
+                ),
+                Recover::UndoMerge { fact: into, merged } => (
+                    Kind::UndoMerge,
+                    MemoryAct::UndoMerge {
+                        fact: Arc::clone(into),
+                        merged: Arc::clone(merged),
+                    },
+                ),
+                Recover::None => return,
+            };
+            out.send = Some(Send {
+                kind,
+                act,
+                id: fact.id.as_str().into(),
+                text: String::new(),
+                generation: 0,
+            });
+        }
+        None => {}
+    }
+}
+
+/// What a click in a row chose.
+#[derive(Copy, Clone)]
+enum Pick {
+    Edit,
+    Move,
+    Forget,
+    Recover,
+}
+
+/// The "Move to" menu under a row's arrow.
+fn move_menu(ui: &mut Ui, styles: &Styles, panel: &mut Panel, row: &MemoryRow, out: &mut Out) {
+    let Some(moving) = panel.moving.as_ref() else {
+        return;
+    };
+    let trigger = Id::new("move");
+    let menu = viewmenu::menu(ui, styles, trigger, &moving.items, &moving.cursor);
+    if let Some(level) = menu.pick.and_then(|at| moving.levels.get(at).copied()) {
+        out.send = Some(Send {
+            kind: Kind::Move,
+            act: MemoryAct::Move {
+                fact: Arc::clone(&row.fact),
+                level,
+                project: Arc::clone(&panel.snap.project),
+            },
+            id: row.fact.id.as_str().into(),
+            text: String::new(),
+            generation: 0,
+        });
+        panel.moving = None;
+        panel.moves += 1;
+    } else if menu.dismissed {
+        panel.moving = None;
+        panel.moves += 1;
+    }
+}
+
+/// The fact just forgotten, with Undo, for 10 seconds.
+fn forgot_line(ui: &mut Ui, styles: &Styles, look: &Look, panel: &Panel, out: &mut Out) {
+    let Some(forgot) = &panel.forgot else {
+        return;
+    };
+    let busy = panel.busy.contains(forgot.fact.id.as_str());
+    let line = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(bleed::CHROME, 0.0))
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new("forgot"), &line, |ui| {
+        let words = Style::row()
+            .size(Sizing::grow_between(0.0, f32::MAX), Sizing::FIT)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("words"), &words, |ui| {
+            ui.label_truncated(Id::new("t"), &forgot.line, &look.note);
+        });
+        let spec = Button::new(ButtonKind::Link, "Undo")
+            .flush(true)
+            .enabled(!busy);
+        if button(ui, styles, None, Id::new("undo"), spec) {
+            out.send = Some(Send {
+                kind: Kind::Undo,
+                act: MemoryAct::Restore {
+                    fact: Arc::clone(&forgot.fact),
+                },
+                id: forgot.fact.id.as_str().into(),
+                text: String::new(),
+                generation: 0,
+            });
+        }
+    });
+    let id: &str = &forgot.fact.id;
+    if let Some((_, told)) = panel.told.as_ref().filter(|(told, _)| **told == *id) {
+        told_line(ui, look, told, true);
+    }
+}
+
+/// The field of a fact, in place: Return saves, Escape closes it and
+/// keeps its text for the next opening.
+fn field(ui: &mut Ui, look: &Look, panel: &mut Panel, out: &mut Out) {
+    let Some(edit) = panel.edit.as_mut() else {
+        return;
+    };
+    let mut style = TextFieldStyle::from_theme(ui.theme());
+    style.text = look.prose;
+    style.placeholder = TextStyle {
+        paint: Paint::indexed(role::TEXT_2),
+        ..look.prose
+    };
+    style.fill = Some(Paint::indexed(role::BG));
+    field_edge(&mut style);
+    style.padding = Edges::xy(bleed::CHROME, 3.0);
+    style.radius = radius::CONTROL;
+    style.min_lines = 1;
+    style.max_lines = 6;
+    style.caret = Paint::indexed(role::TEXT);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
+    let mut done = None;
+    ui.container(Id::new("field-box"), &column, |ui| {
+        if std::mem::take(&mut edit.focus) {
+            ui.focus(Id::new("field"));
+        }
+        let response = ui.text_field(Id::new("field"), &mut edit.state, PLACEHOLDER, &style);
+        if response.submitted && !edit.saving {
+            done = Some(true);
+        } else if response.escaped {
+            done = Some(false);
+        }
+        let hint = if edit.saving { "Saving" } else { HINT };
+        padded(ui, Id::new("hint"), |ui| {
+            ui.label(Id::new("t"), hint, &look.label, false);
+        });
+        if let Some(note) = &edit.note {
+            told_line(ui, look, note, true);
+        }
+    });
+    match done {
+        Some(true) => {
+            let text = edit
+                .state
+                .text()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let id = Arc::clone(&edit.id);
+            let unchanged = panel
+                .snap
+                .rows
+                .iter()
+                .find(|r| *r.fact.id == *id)
+                .is_some_and(|r| r.fact.text == text);
+            if text.is_empty() || (unchanged && !id.is_empty()) {
+                panel.edit = None;
+                panel.moves += 1;
+                return;
+            }
+            let generation = edit.generation;
+            let send = if id.is_empty() {
+                Send {
+                    kind: Kind::Remember,
+                    act: MemoryAct::Remember { text: text.clone() },
+                    id,
+                    text,
+                    generation,
+                }
+            } else {
+                let Some(fact) = panel
+                    .snap
+                    .rows
+                    .iter()
+                    .find(|r| *r.fact.id == *id)
+                    .map(|r| Arc::clone(&r.fact))
+                else {
+                    return;
+                };
+                Send {
+                    kind: Kind::Edit,
+                    act: MemoryAct::Edit {
+                        fact,
+                        text: text.clone(),
+                    },
+                    id,
+                    text,
+                    generation,
+                }
+            };
+            out.send = Some(send);
+        }
+        Some(false) => panel.cancel(),
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fact(id: &str, text: &str) -> Arc<Fact> {
+        Arc::new(Fact {
+            id: id.into(),
+            level: LEVEL_SESSION.into(),
+            text: text.into(),
+            ..Fact::default()
+        })
+    }
+
+    fn send(kind: Kind, id: &str, text: &str, generation: u64) -> Send {
+        Send {
+            kind,
+            act: MemoryAct::Remember { text: text.into() },
+            id: id.into(),
+            text: text.into(),
+            generation,
+        }
+    }
+
+    #[test]
+    fn an_answer_acts_on_the_field_that_sent_it_and_keeps_newer_text() {
+        let mut panel = Panel::default();
+        panel.start_remember();
+        let first = panel.edit.as_ref().map_or(0, |e| e.generation);
+        if let Some(edit) = panel.edit.as_mut() {
+            edit.state.set_text("fact A");
+        }
+        let ticket = panel.track(&send(Kind::Remember, "", "fact A", first));
+        // the reader typed more while it was out
+        if let Some(edit) = panel.edit.as_mut() {
+            edit.state.set_text("fact A!");
+        }
+        let told = panel.answered(ticket, Ok(Some(fact("f1", "fact A"))), "this session");
+        assert_eq!(told.as_deref(), Some("Remembered for this session"));
+        let edit = panel.edit.as_ref().expect("the field stays open");
+        assert_eq!((edit.state.text(), edit.saving), ("fact A!", false));
+        // an answer nobody waits for is dropped
+        assert_eq!(panel.answered(ticket, Ok(None), "this session"), None);
+    }
+
+    #[test]
+    fn an_uncertain_end_keeps_the_text_and_says_it_may_have_been_saved() {
+        let mut panel = Panel::default();
+        panel.start_remember();
+        let generation = panel.edit.as_ref().map_or(0, |e| e.generation);
+        if let Some(edit) = panel.edit.as_mut() {
+            edit.state.set_text("fact A");
+        }
+        let ticket = panel.track(&send(Kind::Remember, "", "fact A", generation));
+        let lost = RequestError::Uncertain("connection reset".into());
+        assert_eq!(panel.answered(ticket, Err(lost), "this session"), None);
+        let edit = panel.edit.as_ref().expect("the field stays open");
+        assert_eq!(edit.state.text(), "fact A");
+        let note = edit.note.as_ref().expect("a note");
+        assert!(note.uncertain && note.text.contains("may have been saved"));
+    }
+
+    #[test]
+    fn escape_keeps_the_text_until_the_reader_leaves() {
+        let mut panel = Panel::default();
+        panel.start_remember();
+        if let Some(edit) = panel.edit.as_mut() {
+            edit.state.set_text("half a thought");
+        }
+        panel.cancel();
+        panel.start_remember();
+        assert_eq!(
+            panel.edit.as_ref().map(|e| e.state.text().to_owned()),
+            Some("half a thought".to_owned())
+        );
+        panel.cancel();
+        // the reader leaves: a watch would end here
+        panel.drafts.clear();
+        panel.start_remember();
+        assert_eq!(panel.edit.as_ref().map(|e| e.state.text()), Some(""));
+    }
+}

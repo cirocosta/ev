@@ -45,7 +45,7 @@ fn the_facts_say_where_the_session_stands() {
     for label in [
         "Automatic",
         "Permissions: ask",
-        "Memory",
+        "This session used no memory yet.",
         "Instructions",
         "Inspect loaded context and prompt",
     ] {
@@ -67,12 +67,12 @@ fn a_section_header_folds_and_opens_its_body() {
         "A named session",
         &[("hi", "hello")],
     )));
-    let body = "This session used no memory yet.";
-    assert!(labelled(&rig, body), "Memory starts open");
-    let header = node_from(&rig, "Memory", 272.0).expect("the header");
+    let body = "Inspect loaded context and prompt";
+    assert!(labelled(&rig, body), "Instructions starts open");
+    let header = node_from(&rig, "Instructions", 272.0).expect("the header");
     click_at(&mut rig, header);
     assert!(!labelled(&rig, body), "folded");
-    let header = node_from(&rig, "Memory", 272.0).expect("the header");
+    let header = node_from(&rig, "Instructions", 272.0).expect("the header");
     click_at(&mut rig, header);
     assert!(labelled(&rig, body), "open again");
 }

@@ -191,6 +191,10 @@ pub struct Desk {
     /// applied or refused as stale: a reader of the window that waits for
     /// an answer it expects to change nothing waits on these.
     pub(crate) files_consumed: (u64, u64),
+    /// The answers of memory changes the window has taken, applied or
+    /// dropped as stale: a test that expects an answer to change nothing
+    /// waits on this.
+    pub(crate) memory_answers: u64,
     /// The file tabs, listed after the session tabs.
     pub(crate) views: crate::views::Views,
     /// The answers of file adapters the window has consumed, applied or
@@ -519,6 +523,7 @@ impl Desk {
             plans: std::collections::HashMap::new(),
             files: rustc_hash::FxHashMap::default(),
             files_consumed: (0, 0),
+            memory_answers: 0,
             views: crate::views::Views::default(),
             documents_consumed: 0,
             draft_frames: 0,
@@ -750,6 +755,11 @@ impl Desk {
         self.sidebar_open
     }
 
+    /// How many answers of memory changes the window has taken.
+    pub fn memory_answers(&self) -> u64 {
+        self.memory_answers
+    }
+
     /// How many folder listings the Files tab has consumed, whether it
     /// applied them or refused them as older than a newer request.
     pub fn listings_consumed(&self) -> u64 {
@@ -921,6 +931,14 @@ impl Desk {
             if shown == Some(at) {
                 shown_key = Some(tab.key.clone());
                 tab.data.sync(hub, ui);
+                if self.views.details_shown_of(&tab.key) {
+                    // the memory panel is watched while it is on screen
+                    let details = self.details.entry(tab.key.clone()).or_default();
+                    let scope = ev_live::MemoryScope::Session(tab.key.clone());
+                    details.memory.show_scope(hub, &scope);
+                    details.memory.set_uses(&tab.data.facts().facts.memory);
+                    details.memory.sync();
+                }
                 if let Some(details) = self.details.get_mut(&tab.key) {
                     // the call index is watched, and the rows of the calls
                     // read, only while the Details view of the session is
@@ -933,6 +951,7 @@ impl Desk {
                         }
                     } else {
                         details.leave_calls();
+                        details.memory.leave();
                     }
                 }
                 // the matches a worker found, and the folds opening a
@@ -948,6 +967,7 @@ impl Desk {
         for (key, details) in &mut self.details {
             if shown_key.as_ref() != Some(key) {
                 details.leave_calls();
+                details.memory.leave();
             }
         }
         // the conversation shows first and the feed jumps in the frame
@@ -1528,6 +1548,8 @@ impl App for Desk {
                 .any(crate::chrome::details::Details::answers_waiting),
             "details",
         );
+        // a memory panel on screen has new rows
+        note(self.details.values().any(|d| d.memory.stale()), "memory");
         note(self.file_wants_frame(), "file");
         note(self.views.terms_want_frame(), "terminal");
         note(self.draft_wants_frame(), "draft");

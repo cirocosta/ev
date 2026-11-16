@@ -39,6 +39,7 @@ pub mod inbox;
 pub mod instance;
 pub mod keys;
 pub mod log;
+pub mod memory_ops;
 pub mod mention;
 pub mod meter;
 pub mod ops;

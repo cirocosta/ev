@@ -9,7 +9,8 @@ use ev_ui::Ui;
 
 use crate::app::Desk;
 use crate::chrome::details::{Details, Field, GoalAct, Out};
-use crate::wiring::{Mail, Remember};
+use crate::memory_ops::Owner;
+use crate::wiring::Mail;
 
 /// A save that was sent and has not come back.
 pub(crate) struct Save {
@@ -88,6 +89,9 @@ impl Desk {
         if let Some(child) = out.child.take() {
             self.open_child(&child.machine, &child.id);
         }
+        if let Some(send) = out.memory.take() {
+            self.memory_send(&Owner::Session(key.clone()), send);
+        }
         self.settle_saves();
         self.settle_goals();
     }
@@ -145,7 +149,7 @@ impl Desk {
     }
 
     /// Sends the text of an editor: a title or description to the
-    /// server's metadata, a goal's new objective, or a fact for memory.
+    /// server's metadata, or a goal's new objective.
     fn save_field(&mut self, key: &SessionKey, field: Field, text: String, generation: u64) {
         let hub = self.wiring.hub();
         let command = match field {
@@ -163,27 +167,6 @@ impl Desk {
                 objective: text.clone(),
                 budget: 0,
             }),
-            Field::Remember => {
-                let draft = ev_live::FactDraft {
-                    level: ev_protocol::LEVEL_SESSION.into(),
-                    scope: key.id.to_string(),
-                    text,
-                    pinned: false,
-                };
-                let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
-                let reply = Remember {
-                    key: key.clone(),
-                    generation,
-                    sent: draft.text.clone(),
-                };
-                hub.add_fact(&key.machine, draft, move |answer| {
-                    let answer = answer.map(drop).map_err(|e| e.to_string());
-                    inbox.push(Mail::Remembered(reply, answer), &waker);
-                });
-                // "Saving" shows on the next frame
-                self.again = true;
-                return;
-            }
         };
         let request = hub.request(key, command);
         self.details_saves.push(Save {
@@ -193,47 +176,6 @@ impl Desk {
             generation,
             sent: text,
         });
-        self.again = true;
-    }
-
-    /// The store's answer to a fact the reader asked to remember. It acts
-    /// on the editor that sent it and on no other: a later editor holds
-    /// text the answer knows nothing about. In the same editor, an
-    /// accepted fact closes it only when the text is still what was sent.
-    pub(crate) fn remembered(&mut self, asked: &Remember, answer: Result<(), String>) {
-        let Remember {
-            key,
-            generation,
-            sent,
-        } = asked;
-        let generation = *generation;
-        let edit = self
-            .details
-            .get_mut(key)
-            .and_then(|d| d.edit.open.as_mut())
-            .filter(|e| e.field == Field::Remember && e.generation == generation);
-        let told = match (answer, edit) {
-            (Ok(()), Some(edit)) => {
-                if edit.state.text().trim() == sent {
-                    if let Some(d) = self.details.get_mut(key) {
-                        d.edit.open = None;
-                    }
-                } else {
-                    edit.saving = false;
-                }
-                "Remembered for this session".to_owned()
-            }
-            (Ok(()), None) => "Remembered for this session".to_owned(),
-            (Err(why), Some(edit)) => {
-                edit.saving = false;
-                edit.error = Some(format!("Could not remember: {why}"));
-                String::new()
-            }
-            (Err(why), None) => format!("Could not remember {}: {why}", quoted(sent)),
-        };
-        if !told.is_empty() {
-            self.notify(told);
-        }
         self.again = true;
     }
 

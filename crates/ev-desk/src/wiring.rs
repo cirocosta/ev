@@ -75,15 +75,6 @@ impl Wiring {
     }
 }
 
-/// A fact the reader asked to remember, as its answer finds it again: the
-/// session, the generation of the editor that sent it and the text sent.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Remember {
-    pub key: SessionKey,
-    pub generation: u64,
-    pub sent: String,
-}
-
 /// Whose request an answer is, so that a stale one is told from the
 /// current: the session and the number the session's tree gave the
 /// request ([`Tree::ask`](crate::chrome::files::Tree::ask)). A folder
@@ -113,9 +104,9 @@ pub enum Mail {
     Copy(Result<String, String>),
     /// Where the session's journal file is, or why it cannot be said.
     Journal(Result<String, String>),
-    /// The memory store's answer to a fact added from the details panel: the
-    /// session, the generation of the editor that sent it, the text sent.
-    Remembered(Remember, Result<(), String>),
+    /// How a change of a memory panel ended: the panel, the ticket of the
+    /// change, and the end.
+    Memory(crate::memory_ops::Owner, u64, ev_live::MemoryDone),
     /// The server's answer to a refresh of the AI title and summary.
     Refreshed(SessionKey, Result<(), String>),
     /// The listing of a folder of a session's workspace, or why there

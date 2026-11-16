@@ -678,7 +678,9 @@ impl ev_live::Source for Fixture {
     }
 
     /// A fact added is kept as written; it waits while commands are held
-    /// and is refused with the next refusal, as a command is.
+    /// and is refused with the next refusal, as a command is. A listing
+    /// answers the kept facts as the session's, at once: it neither waits
+    /// nor takes a refusal meant for a write.
     fn memory(
         &self,
         _machine: Arc<str>,
@@ -687,6 +689,36 @@ impl ev_live::Source for Fixture {
         let (hold, refusals) = (Arc::clone(&self.hold), Arc::clone(&self.refusals));
         let facts = Arc::clone(&self.facts);
         Box::pin(async move {
+            let kept = |session: &str| {
+                let facts = facts.lock().expect("facts");
+                let facts = facts
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| ev_protocol::Fact {
+                        id: format!("f{}", at + 1),
+                        level: ev_protocol::LEVEL_SESSION.into(),
+                        scope: session.into(),
+                        text: text.clone(),
+                        ..ev_protocol::Fact::default()
+                    })
+                    .collect();
+                ev_live::MemoryList {
+                    facts,
+                    ..ev_live::MemoryList::default()
+                }
+            };
+            match &request {
+                ev_live::MemoryRequest::Session(session) => {
+                    return Ok(ev_live::MemoryAnswer::List(Arc::new(kept(session))));
+                }
+                ev_live::MemoryRequest::Scope { .. } => {
+                    return Ok(ev_live::MemoryAnswer::List(Arc::default()));
+                }
+                ev_live::MemoryRequest::Proposals => {
+                    return Ok(ev_live::MemoryAnswer::Proposals(Arc::from(Vec::new())));
+                }
+                _ => {}
+            }
             while hold.load(std::sync::atomic::Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
@@ -695,9 +727,13 @@ impl ev_live::Source for Fixture {
             }
             match request {
                 ev_live::MemoryRequest::Add(draft) => {
-                    facts.lock().expect("facts").push(draft.text.clone());
+                    let id = {
+                        let mut facts = facts.lock().expect("facts");
+                        facts.push(draft.text.clone());
+                        format!("f{}", facts.len())
+                    };
                     Ok(ev_live::MemoryAnswer::Fact(Arc::new(ev_protocol::Fact {
-                        id: "f1".into(),
+                        id,
                         level: draft.level,
                         scope: draft.scope,
                         text: draft.text,

@@ -44,8 +44,6 @@ pub enum Field {
     Description,
     /// The objective of the goal.
     Goal,
-    /// A fact for the session's memory.
-    Remember,
 }
 
 /// A change of the goal the reader chose.
@@ -91,6 +89,8 @@ pub struct Out {
     /// The first palette mark the tab declared and the node that clips
     /// the marks: icons are drawn outside the toolkit's clipping.
     pub marks: Option<(usize, Id)>,
+    /// A change of the session's memory to send.
+    pub memory: Option<super::memory::Send>,
 }
 
 /// The editor in the panel, if one is open, and how many were opened.
@@ -126,6 +126,8 @@ impl Editor {
 #[derive(Default)]
 pub struct Details {
     pub edit: Editor,
+    /// The Memory section: the session's memory panel.
+    pub memory: super::memory::Panel,
     texts: Texts,
     sections: super::sections::State,
     /// The directory listing's `cwd` of the session, and the listing it
@@ -135,11 +137,10 @@ pub struct Details {
 
 impl Details {
     /// What the tab's layout depends on besides the snapshot.
-    fn shape(&self) -> (Option<Field>, usize, bool, u64) {
+    fn shape(&self) -> (Option<Field>, usize, u64) {
         (
             self.edit.open.as_ref().map(|e| e.field),
             self.sections.closed.len(),
-            self.sections.all_memory(),
             self.sections.moves(),
         )
     }
@@ -664,10 +665,10 @@ pub fn show(
             let cwd = (details.texts.cwd.as_str(), address(&details.listed.1));
             super::sections::show(
                 ui,
-                &look,
+                (styles, &look),
                 marks,
                 &mut details.sections,
-                &mut details.edit,
+                (&mut details.edit, &mut details.memory),
                 snap,
                 (cwd.0, cwd.1, &cx.key.machine),
                 &mut out,

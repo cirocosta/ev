@@ -384,6 +384,27 @@ fn details_open() -> Rig {
     rig
 }
 
+/// The Details view with its memory panel listed: a dozen facts of the
+/// session that wrap, as the store lists them.
+fn details_memory() -> Rig {
+    let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
+    let mut rig = warmed(rig);
+    bus.facts.lock().expect("facts").extend((1..=12).map(|n| {
+        format!(
+            "Fact number {n}: the tests need the subprocess harness, and it wraps \
+             onto a second line when the column is narrow."
+        )
+    }));
+    rig.desk().show_details();
+    rig.nudge();
+    rig.settle("the memory panel is listed", |desk| desk.memory_listed());
+    rig.pump();
+    let first = "Fact number 1: the tests need the subprocess harness, and it wraps onto a \
+                 second line when the column is narrow.";
+    assert!(rig.rect_of(first).is_some(), "the facts are drawn");
+    rig
+}
+
 fn files_folder_open() -> Rig {
     let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
@@ -741,6 +762,7 @@ states! {
     pending_inputs_listed_allocate_nothing => pending_inputs();
     attachment_chips_allocate_nothing => chips();
     the_details_tab_with_sections_open_allocates_nothing => details_open();
+    the_details_memory_panel_with_facts_allocates_nothing => details_memory();
     the_files_tab_with_a_folder_open_allocates_nothing => files_folder_open();
     an_open_idle_file_tab_allocates_nothing => file_tab_open();
     an_open_idle_draft_editor_allocates_nothing => draft_editor_open();

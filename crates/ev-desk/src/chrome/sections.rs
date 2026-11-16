@@ -20,7 +20,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::controls::{Button, Kind, button_styled};
 use super::details::{Editor, Field, GoalAct, Look, Out, edit_box, glyph, ink, tilde};
 use crate::icons::{Icon, Mark};
-use crate::theme::slots;
+use crate::theme::{Styles, slots};
 
 /// The sections that start folded.
 pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
@@ -33,14 +33,9 @@ const SKILLS_SHOWN: usize = 50;
 const CALLS_SHOWN: usize = 40;
 const CALLS_MORE: usize = 400;
 
-/// The facts of memory listed before "Show more".
-const MEMORY_SHOWN: usize = 40;
-
 /// The fold state of the sections.
 pub struct State {
     pub closed: FxHashSet<&'static str>,
-    /// All the memory is listed, not the first 40.
-    all_memory: bool,
     /// A refresh of the label runs.
     pub refreshing: bool,
     /// How the last change of the goal stands.
@@ -61,11 +56,6 @@ pub struct State {
 }
 
 impl State {
-    /// All the memory is listed.
-    pub fn all_memory(&self) -> bool {
-        self.all_memory
-    }
-
     /// Opens the section titled `title`.
     pub fn unfold(&mut self, title: &str) {
         // `calls:NAME` lists the calls of the tool NAME: a screenshot's pose
@@ -222,7 +212,6 @@ impl Default for State {
     fn default() -> Self {
         Self {
             closed: FOLDED.into_iter().collect(),
-            all_memory: false,
             refreshing: false,
             goal: GoalChange::default(),
             calls: FxHashMap::default(),
@@ -339,11 +328,6 @@ struct CallRow {
     row: u64,
 }
 
-struct MemoryRow {
-    text: String,
-    action: &'static str,
-}
-
 /// Whether two optional shared values are the same allocation.
 fn same<T: ?Sized>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
@@ -371,8 +355,6 @@ struct Rows {
     next: String,
     plan_progress: String,
     instructions: String,
-    memory_count: String,
-    memory: Vec<MemoryRow>,
     percent: String,
     tools_count: String,
     tools: Vec<ToolRow>,
@@ -500,24 +482,6 @@ impl Rows {
         if facts_part(|o, n| o.instruction_sources != n.instruction_sources) {
             any = true;
             self.instructions = count(facts.instruction_sources as usize);
-        }
-        if facts_part(|o, n| !Arc::ptr_eq(&o.memory, &n.memory)) {
-            any = true;
-            self.memory_count = count(facts.memory.len());
-            self.memory = facts
-                .memory
-                .iter()
-                .map(|m| MemoryRow {
-                    text: m.fact.text.clone(),
-                    action: match m.action.as_str() {
-                        "add" => "added",
-                        "update" => "updated",
-                        "forget" => "forgot",
-                        _ if m.recalled.is_some() => "recalled",
-                        _ => "",
-                    },
-                })
-                .collect();
         }
         if summary_part(|o, n| o.bar.model_ms != n.bar.model_ms || o.bar.tools_ms != n.bar.tools_ms)
         {
@@ -710,10 +674,10 @@ fn skill_groups(root: &str, skills: &[ev_protocol::Skill]) -> Vec<SkillGroup> {
 #[allow(clippy::too_many_lines)] // one frame's sections, in order
 pub(super) fn show(
     ui: &mut Ui,
-    look: &Look,
+    (styles, look): (&Styles, &Look),
     marks: &mut Vec<Mark>,
     state: &mut State,
-    edit: &mut Editor,
+    (edit, panel): (&mut Editor, &mut super::memory::Panel),
     snap: &SessionSnap,
     place: (&str, usize, &Arc<str>),
     out: &mut Out,
@@ -729,7 +693,6 @@ pub(super) fn show(
     state.ask.seq = snap.seq;
     let State {
         closed,
-        all_memory,
         rows,
         refreshing,
         goal: change,
@@ -824,15 +787,7 @@ pub(super) fn show(
             );
         },
     );
-    section(
-        ui,
-        look,
-        marks,
-        closed,
-        "Memory",
-        &rows.memory_count,
-        |ui, marks| memory(ui, look, marks, rows, all_memory, edit, out),
-    );
+    memory(ui, (styles, look), marks, closed, panel, out);
     let State {
         closed,
         rows,
@@ -938,6 +893,20 @@ fn section(
     section_with(ui, look, marks, closed, (title, count), None, body);
 }
 
+/// A section whose body sits on the section's box rather than on its
+/// text edge: its rows carry the 8 points of padding themselves, so that
+/// their hover fill hangs out of the text as the header's does.
+fn section_flush(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    closed: &mut FxHashSet<&'static str>,
+    (title, count): (&'static str, &str),
+    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
+) {
+    section_inset(ui, look, marks, closed, (title, count), (None, 0.0), body);
+}
+
 /// A section with the refresh control Summary and Plan have: it shows
 /// while the pointer is over the header or a refresh runs.
 fn section_with(
@@ -946,7 +915,28 @@ fn section_with(
     marks: &mut Vec<Mark>,
     closed: &mut FxHashSet<&'static str>,
     (title, count): (&'static str, &str),
-    mut refresh: Option<&mut Refresh>,
+    refresh: Option<&mut Refresh>,
+    body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
+) {
+    section_inset(
+        ui,
+        look,
+        marks,
+        closed,
+        (title, count),
+        (refresh, 8.0),
+        body,
+    );
+}
+
+/// A section with its body `inset` from the sides.
+fn section_inset(
+    ui: &mut Ui,
+    look: &Look,
+    marks: &mut Vec<Mark>,
+    closed: &mut FxHashSet<&'static str>,
+    (title, count): (&'static str, &str),
+    (mut refresh, inset): (Option<&mut Refresh>, f32),
     body: impl FnOnce(&mut Ui, &mut Vec<Mark>),
 ) {
     let open = !closed.contains(title);
@@ -991,8 +981,8 @@ fn section_with(
             let inset = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
                 .padding(Edges {
-                    left: 8.0,
-                    right: 8.0,
+                    left: inset,
+                    right: inset,
                     top: 6.0,
                     bottom: 0.0,
                 })
@@ -1257,86 +1247,43 @@ fn plan_body(
     }
 }
 
-/// The facts the session used, and "Remember something": the old memory
-/// panel is one block with its own 4-point gap (`gap_1`), not the
-/// section's 6.
+/// The Memory section: the session's memory panel, or, with nothing in
+/// it, one faint line with "Remember something", as an empty Goal.
 fn memory(
     ui: &mut Ui,
-    look: &Look,
+    (styles, look): (&Styles, &Look),
     marks: &mut Vec<Mark>,
-    rows: &Rows,
-    all: &mut bool,
-    edit: &mut Editor,
+    closed: &mut FxHashSet<&'static str>,
+    panel: &mut super::memory::Panel,
     out: &mut Out,
 ) {
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
-    ui.container(Id::new("memory"), &column, |ui| {
-        memory_rows(ui, look, marks, rows, all, edit, out);
-    });
-}
-
-fn memory_rows(
-    ui: &mut Ui,
-    look: &Look,
-    marks: &mut Vec<Mark>,
-    rows: &Rows,
-    all: &mut bool,
-    edit: &mut Editor,
-    out: &mut Out,
-) {
-    if rows.memory.is_empty() {
-        ui.label(
-            Id::new("none"),
-            "This session used no memory yet.",
-            &look.note,
-            true,
-        );
-    }
-    let shown = if *all {
-        rows.memory.len()
-    } else {
-        rows.memory.len().min(MEMORY_SHOWN)
-    };
-    for (at, fact) in rows.memory.iter().take(shown).enumerate() {
-        let column = Style::column().size(Sizing::GROW, Sizing::FIT);
-        ui.container(Id::new("fact").with(at as u64), &column, |ui| {
-            ui.label(Id::new("t"), &fact.text, &look.text, true);
-            if !fact.action.is_empty() {
-                ui.label(Id::new("a"), fact.action, &look.note, false);
-            }
+    if panel.is_empty() {
+        // the Goal's empty line has the same ids: a scope of its own
+        ui.scope(Id::new("memory"), |ui| {
+            empty_line(
+                ui,
+                look,
+                super::memory::EMPTY_SESSION,
+                "Remember something",
+                || panel.start_remember(),
+            );
         });
-    }
-    if rows.memory.len() > shown {
-        let more = format!("Show {} more", rows.memory.len() - shown);
-        let row = Style::row().padding(Edges::xy(0.0, 2.0));
-        if ui
-            .clickable(Id::new("more"), Role::Button, &more, &row, |ui, _| {
-                ui.label(Id::new("l"), &more, &look.small, false);
-            })
-            .clicked()
-        {
-            *all = true;
+        if panel.edit.is_some() {
+            ui.request_frame();
         }
-    }
-    if edit.is(Field::Remember) {
-        edit_box(ui, look, edit, "What should be remembered?", out);
         return;
     }
-    let row = Style::row()
-        .size(Sizing::FIT, Sizing::Fixed(22.0))
-        .radius(4.0)
-        .gap(6.0)
-        .align(Align::Start, Align::Center);
-    let label = "Remember something";
-    if ui
-        .clickable(Id::new("remember"), Role::Button, label, &row, |ui, _| {
-            glyph(ui, marks, Id::new("i"), Icon::Plus, 11.0, slots::FAINT);
-            ui.label(Id::new("l"), label, &look.note, false);
-        })
-        .clicked()
-    {
-        edit.start(Field::Remember, "");
-    }
+    // the count moves out of the panel for the header and back: the body
+    // borrows the panel, and a copy would allocate every frame
+    let count = panel.take_count();
+    section_flush(ui, look, marks, closed, ("Memory", &count), |ui, marks| {
+        let place = super::memory::Place {
+            session: true,
+            scope: "this session",
+        };
+        out.memory = super::memory::show(ui, styles, marks, panel, &place).send;
+    });
+    panel.put_count(count);
 }
 
 /// The bar of where the time went and its note.

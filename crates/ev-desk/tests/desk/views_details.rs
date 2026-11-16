@@ -26,7 +26,7 @@ fn the_sections_start_their_text_where_the_feeds_text_starts() {
     // the window is 1200 wide with a sidebar of 272: the page is 928, and
     // the feed's text starts where its column says; a section's row has
     // 8 points of padding before its text
-    let header = rect_of(&rig, "Memory");
+    let header = rect_of(&rig, "Instructions");
     let (left, _) = ev_desk::feed::paint::column(928.0);
     assert!(
         (header.x + 8.0 - (272.0 + left)).abs() < 1.0,
@@ -76,12 +76,15 @@ fn a_hidden_details_view_declares_nothing() {
             .filter_map(|i| geometry.node(i))
             .any(|n| n.label() == label)
     };
-    assert!(geometry(&rig, "Memory"), "shown: its sections are declared");
+    assert!(
+        geometry(&rig, "Instructions"),
+        "shown: its sections are declared"
+    );
     rig.desk().activate_tab(0);
     rig.nudge();
     rig.pump();
     assert!(
-        !geometry(&rig, "Memory"),
+        !geometry(&rig, "Instructions"),
         "hidden: nothing of it is declared"
     );
     assert!(!rig.desk().views().is_empty(), "the view is still open");

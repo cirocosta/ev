@@ -74,7 +74,7 @@ pub use tree::{Change, MAX_REGIONS, Tree};
 
 pub use ev_client::{
     Act, Create, FactChange, FactDraft, Info, MemoryList, Models, Notification, NotifySignal,
-    Proposal, Provider,
+    Proposal, Provider, Tidy,
 };
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
 pub use ev_protocol::{Fact, Version, WorkProject};
