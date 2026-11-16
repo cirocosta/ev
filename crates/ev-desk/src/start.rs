@@ -381,6 +381,8 @@ impl Desk {
                 failed: failed.map(str::to_owned),
                 input: ev_client::new_input_id(),
             });
+            // as a refusal leaves it: nothing changed since
+            start.retry = failed.is_some();
         }
         self.again = true;
     }
