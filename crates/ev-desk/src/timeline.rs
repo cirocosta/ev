@@ -168,6 +168,18 @@ impl TimelineView {
         self.watch.slot().generation() != self.seen
     }
 
+    /// Whether a publish wakes the window, for lifecycle tests.
+    #[cfg(feature = "probe")]
+    pub fn is_watched(&self) -> bool {
+        self.watch.slot().is_watched()
+    }
+
+    /// The last publication whose wake was dispatched, for tests.
+    #[cfg(feature = "probe")]
+    pub fn published_generation(&self) -> u64 {
+        self.watch.published_generation()
+    }
+
     /// Takes the newest layout, keeping the picked span when it is still
     /// there.
     pub(crate) fn sync(&mut self, cx: &mut impl FrameRequest) {

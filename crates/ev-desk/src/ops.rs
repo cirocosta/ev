@@ -342,6 +342,12 @@ impl Desk {
                 .set_watched(shown == Some(at) || tab.data.untitled());
         }
         self.views.sync_term_watches();
+        let shown = self.views.shown.filter(|_| !self.covered());
+        for view in &mut self.views.list {
+            if let crate::views::Body::Timeline(timeline) = &mut view.body {
+                timeline.set_watched(shown == Some(view.serial));
+            }
+        }
     }
 
     /// The tab whose feed is on screen: the active one, unless the

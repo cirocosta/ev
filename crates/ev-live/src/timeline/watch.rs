@@ -28,6 +28,8 @@ pub struct TimelineWatch {
     slot: Slot<TimelineSnap>,
     asks: UnboundedSender<bool>,
     cancel: CancellationToken,
+    #[cfg(feature = "probe")]
+    published: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for TimelineWatch {
@@ -47,24 +49,39 @@ impl TimelineWatch {
     ) -> Self {
         let slot = Slot::new(Arc::new(TimelineSnap::default()), wakes);
         let (asks, asked) = mpsc::unbounded_channel();
+        #[cfg(feature = "probe")]
+        let published = Arc::new(std::sync::atomic::AtomicU64::new(0));
         tasks.spawn_on(
             run(
                 hub,
                 tasks.clone(),
-                handle.clone(),
                 root.clone(),
                 slot.clone(),
                 asked,
                 cancel.clone(),
+                #[cfg(feature = "probe")]
+                Arc::clone(&published),
             ),
             handle,
         );
-        Self { slot, asks, cancel }
+        Self {
+            slot,
+            asks,
+            cancel,
+            #[cfg(feature = "probe")]
+            published,
+        }
     }
 
     /// The newest layout.
     pub fn slot(&self) -> &Slot<TimelineSnap> {
         &self.slot
+    }
+
+    /// The last generation whose publication, including its wake, ended.
+    #[cfg(feature = "probe")]
+    pub fn published_generation(&self) -> u64 {
+        self.published.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Opens subagent calls into their sessions' work, or closes them: the
@@ -103,17 +120,17 @@ struct Task {
 async fn run(
     hub: TimelineHub,
     tasks: TaskTracker,
-    handle: Handle,
     root: SessionKey,
     slot: Slot<TimelineSnap>,
     mut asked: UnboundedReceiver<bool>,
     cancel: CancellationToken,
+    #[cfg(feature = "probe")] published: Arc<std::sync::atomic::AtomicU64>,
 ) {
     let (woke, mut wakes) = mpsc::unbounded_channel();
     let mut task = Task {
         hub,
         tasks,
-        handle,
+        handle: Handle::current(),
         cancel: cancel.clone(),
         followed: Vec::new(),
         changed: woke,
@@ -129,6 +146,8 @@ async fn run(
     loop {
         if let Some(snap) = task.sync() {
             slot.publish(Arc::new(snap));
+            #[cfg(feature = "probe")]
+            published.store(slot.generation(), std::sync::atomic::Ordering::Release);
         }
         tokio::select! {
             biased;

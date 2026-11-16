@@ -83,11 +83,6 @@ impl Desk {
         let grab = std::mem::take(&mut self.focus_view);
         let styles = self.styles;
         let now = (self.clock)();
-        for view in &mut self.views.list {
-            if let Body::Timeline(timeline) = &mut view.body {
-                timeline.set_watched(view.serial == serial);
-            }
-        }
         let Some(view) = self.views.timeline_mut(serial) else {
             return;
         };
