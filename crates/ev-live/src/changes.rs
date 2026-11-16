@@ -422,11 +422,16 @@ impl ChangesSnap {
         &self.steps[file.steps.start as usize..file.steps.end as usize]
     }
 
-    /// The file at `path` in group `group`.
+    /// The file at `path` in group `group`: a binary search, as the files
+    /// are sorted by group, directory and name.
     pub fn find(&self, group: u32, path: &str) -> Option<usize> {
+        let dir = self.groups.get(group as usize).map_or("", |g| &*g.dir);
+        let short = relative_at(path, dir);
+        let name = path[short..].rfind('/').map_or(short, |i| short + i + 1);
+        let key = (group, &path[short..name], &path[name..]);
         self.files
-            .iter()
-            .position(|f| f.group == group && *f.path == *path)
+            .binary_search_by(|f| (f.group, f.dir(), f.name()).cmp(&key))
+            .ok()
     }
 
     /// The row of the list that shows file `file`.

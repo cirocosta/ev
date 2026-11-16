@@ -286,6 +286,16 @@ impl<T> Tree<T> {
         self.len == 0
     }
 
+    /// Whether `other` is this very tree: the same root node, or both
+    /// empty. Cheap, and it never reads an item.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        match (&self.root, &other.root) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// The levels from the root to the leaves, zero for an empty tree.
     pub fn depth(&self) -> usize {
         self.root

@@ -77,7 +77,7 @@ pub use ev_client::{
     Proposal, Provider, Tidy,
 };
 pub use ev_protocol::{Attachment, DirectoryListing, DirectoryStatus, FileContent, FileEntry};
-pub use ev_protocol::{Fact, Version, WorkProject};
+pub use ev_protocol::{Fact, FileChange, Version, WorkProject};
 pub use providers::{ProviderError, ProviderRequest, Providers};
 pub use source::{ClientConfig, ClientSource};
 

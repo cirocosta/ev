@@ -38,6 +38,7 @@ pub const OWN: &str = "this session";
 
 /// The net diff of a file, or why there is none, for the revision of its
 /// source's edits it was computed at.
+#[derive(Clone, Debug)]
 pub struct NetAnswer {
     pub session: SessionKey,
     pub path: Arc<str>,
@@ -47,10 +48,36 @@ pub struct NetAnswer {
 
 /// The steps of a file, or why they could not be read, for the revision
 /// they were asked at.
+#[derive(Clone, Debug)]
 pub struct StepsAnswer {
     pub path: Arc<str>,
     pub revision: u64,
     pub file: Result<Arc<StepsFile>, RequestError>,
+}
+
+/// Equal answers: the same ticket and the same shared file, or the same
+/// error.
+impl PartialEq for NetAnswer {
+    fn eq(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.path == other.path
+            && self.revision == other.revision
+            && same(&self.file, &other.file)
+    }
+}
+
+impl PartialEq for StepsAnswer {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && self.revision == other.revision && same(&self.file, &other.file)
+    }
+}
+
+fn same<T>(a: &Result<Arc<T>, RequestError>, b: &Result<Arc<T>, RequestError>) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => Arc::ptr_eq(a, b),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    }
 }
 
 type NetDone = Box<dyn FnOnce(NetAnswer) + Send>;
@@ -369,7 +396,10 @@ impl Task {
         let (watch, stop, tx) = (slot.clone(), waiter.clone(), self.changed.clone());
         self.tasks.spawn_on(
             async move {
-                let mut seen = watch.generation();
+                // from the start: a publish between the open and this task
+                // (the watched edits' first) must wake the task, and a
+                // spare look at the slot costs a load
+                let mut seen = 0;
                 loop {
                     tokio::select! {
                         () = stop.cancelled() => return,
