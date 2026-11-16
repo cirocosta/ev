@@ -115,6 +115,9 @@ fn a_live_session_that_ticks_builds_no_archive_snapshot() {
     };
     wait("the first records", &|| slot.load().total == 1);
     let first = slot.load().built;
+    // lists collected so far: the task may have looked at an empty
+    // directory before the listing came, so the count is taken here
+    let collected = hub.archive_lists_built();
     // the live session ticks: every tick is a directory generation
     for n in 1..=30 {
         let seen = hub.directory().generation();
@@ -128,8 +131,8 @@ fn a_live_session_that_ticks_builds_no_archive_snapshot() {
     // nothing was built either: the ticks collected no list at all
     assert_eq!(
         hub.archive_lists_built(),
-        1,
-        "only the first list was collected, not one per tick"
+        collected,
+        "the ticks collected no list at all"
     );
     // an archived record arrives: its snapshot is the next one built
     at.store(100, std::sync::atomic::Ordering::SeqCst);
@@ -140,9 +143,10 @@ fn a_live_session_that_ticks_builds_no_archive_snapshot() {
         first + 1,
         "the ticks of a live session built no snapshot"
     );
-    assert_eq!(
-        hub.archive_lists_built(),
-        2,
-        "and the late record, one more"
+    // the late record is collected at least once (how many directory
+    // generations its listing spans is not what this test claims)
+    assert!(
+        hub.archive_lists_built() > collected,
+        "a changed record collects a list"
     );
 }
