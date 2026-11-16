@@ -36,18 +36,18 @@ specification the new viewer is built toward.
 
 ## What does not work yet
 
-The matrix has 751 rows: 410 implemented, 29 with data but no screen,
-66 in progress and 246 missing. One row is done by the matrix's own
+The matrix has 751 rows: 421 implemented, 29 with data but no screen,
+66 in progress and 235 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
 | Changes tab, file preview | Changes is built: a tab per session with the files it and its subagents changed, their net diff and steps, Show in transcript and Edit; not built there: comments on a diff line (the composer has no review comments). Markdown preview: the editor's draft through the feed's rows, front-matter fields, links and find, document/container/Mermaid budgets, local preview settings and bounded diagram source fallback. Not built: image sources and expanded diagrams |
-| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Cmd-E and `/files` show the Files tree, which opens a file in a tab. Edit in Changes opens a file tab too. Not built: a Markdown file as a preview, a recovery copy |
+| File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Cmd-E and `/files` show the Files tree, which opens a file in a tab. Edit in Changes opens a file tab too. Markdown files can switch between Edit and Preview. Not built: a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
 | Composer mentions | Not built |
-| Changes tab, file preview, file editor | See the rows above: Changes and the file editor are built, the file preview is not |
+| Changes tab, file preview, file editor | See the rows above: Changes, the file editor and Markdown preview are built. Image sources and expanded diagrams in file previews remain missing |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
 | Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting). An API key is typed in a masked field (`ev-ui` `TextFieldState::set_masked`) |
 | Columns and panes | Not built: one column with a tab strip |
@@ -63,6 +63,7 @@ sessions, search and filters; tabs; the feed with every row kind, folds,
 search, approvals and questions; the composer with send, steer, queue,
 stop, control takeover, drafts, the Ctrl-G draft editor, slash commands, and model and effort
 pickers; the command palette and shortcuts; the Details and Files tabs;
+Markdown file previews;
 terminal tabs that survive a restart; the notification
 inbox; starting a session; the second-launch handoff.
 
