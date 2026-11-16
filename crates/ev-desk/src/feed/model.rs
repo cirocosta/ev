@@ -424,6 +424,7 @@ fn edit_line(call: &LiveRow, after: Option<&LiveRow>) -> Option<u32> {
     if !matches!(&*tool.name, "edit_file" | "write_file")
         || tool.state != ToolState::Done
         || tool.hint.is_empty()
+        || names_a_line(&tool.hint)
     {
         return None;
     }
@@ -431,6 +432,13 @@ fn edit_line(call: &LiveRow, after: Option<&LiveRow>) -> Option<u32> {
         return None;
     };
     Some(first_changed_line(diff).unwrap_or(1))
+}
+
+/// Whether a hint ends in `:N`: the data plane names the line of a diff
+/// it numbered (`ev-live` `hints::hint`), and the line is said once.
+fn names_a_line(hint: &str) -> bool {
+    hint.rsplit_once(':')
+        .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn first_changed_line(diff: &DiffChunk) -> Option<u32> {

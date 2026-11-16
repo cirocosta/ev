@@ -17,6 +17,10 @@ pub struct Placed {
     pub y: f32,
     pub lines: usize,
     pub text: String,
+    /// The palette slot of its first glyph's ink, when it is indexed.
+    pub ink: Option<u8>,
+    /// Its lines as laid out (wrapped), each with its top from `y`.
+    pub rows: Vec<(f32, String)>,
 }
 
 /// A row the feed presented, with the texts its chunk holds.
@@ -71,6 +75,29 @@ pub fn shown(rig: &mut Rig) -> Vec<Shown> {
                             x: row.rect.x + t.origin.x,
                             y: row.rect.y + t.origin.y,
                             lines: t.lines.lines.len(),
+                            rows: t
+                                .lines
+                                .lines
+                                .iter()
+                                .map(|line| {
+                                    let glyphs = t.shaped.glyphs();
+                                    let range =
+                                        line.glyphs.start as usize..line.glyphs.end as usize;
+                                    (
+                                        line.top,
+                                        glyphs[range]
+                                            .iter()
+                                            .filter_map(|g| char::from_u32(g.glyph))
+                                            .collect(),
+                                    )
+                                })
+                                .collect(),
+                            ink: t.shaped.glyphs().first().and_then(|g| {
+                                match t.shaped.style(g.run).paint {
+                                    ev_draw::color::Paint::Indexed { index, .. } => Some(index.0),
+                                    ev_draw::color::Paint::Literal(_) => None,
+                                }
+                            }),
                             text: t
                                 .shaped
                                 .glyphs()
