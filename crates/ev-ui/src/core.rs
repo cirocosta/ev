@@ -509,7 +509,8 @@ impl Core {
             if claim.wants_tabs {
                 self.inter.tabs_in = Some(claim.owner);
             }
-            if let (_, Some(next)) = claim.blink(self.input.time)
+            if !self.input_suppressed
+                && let (_, Some(next)) = claim.blink(self.input.time)
                 && self.wake_at.is_none_or(|(at, _)| next < at)
             {
                 self.wake_at = Some((next, std::panic::Location::caller()));
@@ -526,7 +527,7 @@ impl Core {
                 &prev.flow_overlay_rects[overlay.rects.start as usize..overlay.rects.end as usize];
             let mut copied = overlay.clone();
             if let Some(claim) = prev.text_claim.filter(|c| c.viewport == overlay.viewport) {
-                copied.caret = if Some(claim.owner) == self.inter.focus {
+                copied.caret = if !self.input_suppressed && Some(claim.owner) == self.inter.focus {
                     claim.blink(self.input.time).0
                 } else {
                     None

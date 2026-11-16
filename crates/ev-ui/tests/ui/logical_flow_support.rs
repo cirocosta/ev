@@ -54,6 +54,7 @@ pub(crate) struct Page {
     pub(crate) ancestor_clip: Option<(f32, f32)>,
     pub(crate) flow_size: Option<(f32, f32)>,
     pub(crate) wants_tabs: bool,
+    pub(crate) suppress_field: bool,
 }
 
 impl Page {
@@ -83,6 +84,7 @@ impl Page {
             ancestor_clip: None,
             flow_size: None,
             wants_tabs: false,
+            suppress_field: false,
         }
     }
 }
@@ -273,10 +275,17 @@ impl Page {
                                 );
                             }
                         };
-                        if self.cache {
-                            ui.cached(CACHE, self.cache_key, show);
+                        let declare = |ui: &mut Ui| {
+                            if self.cache {
+                                ui.cached(CACHE, self.cache_key, show);
+                            } else {
+                                show(ui);
+                            }
+                        };
+                        if self.suppress_field {
+                            ui.without_input(declare);
                         } else {
-                            show(ui);
+                            declare(ui);
                         }
                         if self.popup {
                             ui.floating(
