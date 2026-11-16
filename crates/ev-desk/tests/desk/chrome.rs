@@ -386,3 +386,36 @@ fn sidebar_drag_reaches_geometry_in_the_input_frame() {
     rig.nudge();
     assert_eq!(node(&rig, label), Some(moved), "a delta applies only once");
 }
+
+#[test]
+fn a_collapsed_sidebar_can_be_reopened_and_dragged_again() {
+    let mut rig = rig_with_session();
+    let drag = |rig: &mut Rig, dx: f32| {
+        let rect = node(rig, "Resize Sidebar").expect("grip");
+        let from = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        for (kind, at) in [
+            (PointerKind::Moved, from),
+            (PointerKind::Down, from),
+            (PointerKind::Moved, (from.0 + dx, from.1)),
+            (PointerKind::Up, (from.0 + dx, from.1)),
+        ] {
+            rig.send(Event::Pointer(Pointer {
+                kind,
+                position: at,
+                button: Some(Button::Left),
+                clicks: 1,
+                modifiers: Modifiers::NONE,
+                time: ev_host::Time::default(),
+            }));
+            rig.pump();
+        }
+    };
+    let width = rig.desk().sidebar_width();
+    drag(&mut rig, -200.0);
+    assert!(!rig.desk().sidebar_open());
+    rig.desk().set_sidebar_open(true);
+    rig.nudge();
+    drag(&mut rig, 40.0);
+    assert!(rig.desk().sidebar_open(), "the old collapsed drag is over");
+    assert!(near(rig.desk().sidebar_width(), width + 40.0));
+}

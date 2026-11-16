@@ -301,21 +301,29 @@ impl Desk {
 
     /// apply drags before declaring the geometry that depends on them.
     fn resize_sidebar(&mut self, ui: &mut Ui) {
-        if self.sidebar_open {
-            ui.scope(Id::new("grip-float"), |ui| {
-                if let Some(drag) = ui.response(Id::new("grip")).drag() {
-                    let (from, wanted) = self
-                        .sidebar_drag
-                        .unwrap_or((self.sidebar_width, self.sidebar_width));
-                    let wanted = wanted + drag.delta.x;
-                    self.drag_sidebar_to(wanted, from);
-                    self.sidebar_drag = (!drag.ended).then_some((from, wanted));
-                    if drag.ended {
-                        self.remember_layout();
-                    }
-                }
-            });
+        if !self.sidebar_open {
+            self.sidebar_drag = None;
+            return;
         }
+        ui.scope(Id::new("grip-float"), |ui| {
+            let Some(drag) = ui.response(Id::new("grip")).drag() else {
+                if self.sidebar_drag.take().is_some() {
+                    self.remember_layout();
+                }
+                return;
+            };
+            let (from, wanted) = self
+                .sidebar_drag
+                .unwrap_or((self.sidebar_width, self.sidebar_width));
+            let wanted = wanted + drag.delta.x;
+            self.drag_sidebar_to(wanted, from);
+            // a collapsed grip leaves the tree, so no release will reach it.
+            let ended = drag.ended || !self.sidebar_open;
+            self.sidebar_drag = (!ended).then_some((from, wanted));
+            if ended {
+                self.remember_layout();
+            }
+        });
     }
 
     fn main_column(&mut self, ui: &mut Ui) {
