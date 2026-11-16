@@ -1336,6 +1336,10 @@ pub fn show(
     composer.form.hold(held);
     let caption = ui.theme().caption;
     let mut field_style = field_style(ui);
+    // the toolkit keeps a field's text its resting edge's width further
+    // in, so the edge never moves it: less that, the text is one reading
+    // bleed inside the box, on the feed's column
+    field_style.padding = Edges::all(bleed::READING - controls::EDGE);
     if let Some((_, slot)) = view.mode.typed(composer.field.text()).look() {
         // the mode stays recognizable without focus: 30 and 55 percent
         let tint = |alpha: u8| Paint::Indexed {
@@ -1926,9 +1930,9 @@ pub fn field_style(ui: &Ui) -> TextFieldStyle {
     let mut style = TextFieldStyle::from_theme(t);
     style.max_lines = MAX_LINES;
     style.radius = radius::FLOAT;
-    // the field keeps its text the edge's width further in: with it the
-    // text is one reading bleed inside the box
-    style.padding = Edges::all(bleed::READING - controls::EDGE);
+    // one reading bleed: the text of a row that draws the box's edge
+    // itself (Home's) lands on the box's text edge
+    style.padding = Edges::all(bleed::READING);
     style.fill = Some(Paint::indexed(role::BG_RAISED));
     controls::field_edge(&mut style);
     let prose = TextStyle {
