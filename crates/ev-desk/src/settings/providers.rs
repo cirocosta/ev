@@ -26,6 +26,9 @@ use ev_live::{ProviderError, Providers as Reply};
 use ev_protocol::providers::{AuthSource, Config, Connection, Defaults};
 use ev_ui::TextFieldState;
 
+#[cfg(test)]
+mod recovery_tests;
+
 /// The roles of the Defaults tab: the name shown and the capability a
 /// connection needs to serve it.
 pub const ROLES: [(&str, &str); 5] = [
@@ -166,9 +169,114 @@ pub struct Providers {
     pub overrides: String,
     asked: bool,
     ticket: u64,
+    recovery: Option<Recovery>,
+    recovery_notice: Option<&'static str>,
+}
+
+pub(crate) struct Recovery {
+    pub(crate) machine: Arc<str>,
+    pub(crate) connection: Arc<str>,
+    ticket: u64,
 }
 
 impl Providers {
+    pub(crate) fn cancel_recovery(&mut self) {
+        self.recovery = None;
+    }
+
+    pub(crate) fn recovery_notice(&self) -> Option<&str> {
+        self.recovery_notice
+    }
+
+    pub(crate) fn set_recovery_notice(&mut self, notice: Option<&'static str>) {
+        self.recovery_notice = notice;
+    }
+
+    pub(crate) fn recovery_pending(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    pub(crate) fn recovery_ticket(&self, machine: &str) -> Option<u64> {
+        self.recovery
+            .as_ref()
+            .filter(|r| {
+                self.busy
+                    && self.ticket == r.ticket
+                    && self.machine.as_deref() == Some(machine)
+                    && &*r.machine == machine
+            })
+            .map(|r| r.ticket)
+    }
+
+    pub(crate) fn recover_after_load(
+        &mut self,
+        machine: Arc<str>,
+        connection: Arc<str>,
+        ticket: u64,
+    ) {
+        self.recovery = Some(Recovery {
+            machine,
+            connection,
+            ticket,
+        });
+    }
+
+    pub(crate) fn take_recovery_load(&mut self, ticket: u64, kind: Kind) -> Option<Recovery> {
+        if kind == Kind::Load
+            && self.busy
+            && self.ticket == ticket
+            && self
+                .recovery
+                .as_ref()
+                .is_some_and(|r| r.ticket == ticket && self.machine.as_deref() == Some(&*r.machine))
+        {
+            self.recovery.take()
+        } else {
+            None
+        }
+    }
+
+    fn current_id(&self, index: usize) -> Option<&str> {
+        if self.connection == Some(index) {
+            Some(self.conn[3].text().trim())
+        } else {
+            self.draft.connections.get(index).map(|c| c.id.as_str())
+        }
+    }
+
+    pub(crate) fn guard_recovery(
+        &mut self,
+        machine: &str,
+        connection: &str,
+    ) -> Result<(), &'static str> {
+        if self.reply.is_some() {
+            self.recompute();
+        }
+        if self.invalid_budget {
+            return Err("Correct the invalid Defaults budget before opening connection settings.");
+        }
+        if self.dirty && self.machine.as_deref() != Some(machine) {
+            return Err("Save or discard provider changes before switching machines.");
+        }
+        if !self.key.is_empty()
+            && (self.machine.as_deref() != Some(machine)
+                || self.connection.and_then(|i| self.current_id(i)) != Some(connection)
+                || self.key_for.as_deref().is_some_and(|id| id != connection))
+        {
+            return Err("Keep or clear the typed key before selecting another connection.");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn select_recovery(&mut self, connection: &str) -> Result<(), &'static str> {
+        let index = (0..self.draft.connections.len())
+            .find(|&i| self.current_id(i) == Some(connection))
+            .ok_or("That connection is not in this machine's current settings.")?;
+        if self.connection != Some(index) {
+            self.select(index);
+        }
+        Ok(())
+    }
     /// Whether a machine was never asked.
     pub fn needs_load(&self) -> bool {
         !self.asked

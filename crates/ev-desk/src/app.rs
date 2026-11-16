@@ -710,7 +710,7 @@ impl Desk {
         }
         match launch {
             Launch::Activate => {}
-            Launch::Settings => self.settings_open = true,
+            Launch::Settings => self.set_settings_open(true),
             Launch::Cluster(id) => self.want(&id, false),
             Launch::Local(id) => self.want(&id, true),
         }
@@ -877,6 +877,7 @@ impl Desk {
 
     /// Shows or hides the Settings page.
     pub fn set_settings_open(&mut self, open: bool) {
+        self.settings.providers.cancel_recovery();
         self.settings_open = open;
     }
 
@@ -971,7 +972,7 @@ impl Desk {
         self.projects_taken = 0;
         self.defaults_taken = 0;
         self.hub_rows.sent = None;
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.archives = None;
         // the memory panels watched the old hub: a new world lists anew
         self.machine_page = None;
@@ -1508,7 +1509,7 @@ impl Desk {
             self.sidebar_filtered();
         }
         if out.more == Some(side::More::Settings) {
-            self.settings_open = true;
+            self.set_settings_open(true);
             self.tabs_changed();
         }
         if out.more == Some(side::More::Directory) {

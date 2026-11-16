@@ -48,7 +48,7 @@ impl Desk {
     /// Shows the Archives page (More > Archives, the sidebar's Archive
     /// row). A page that is open keeps its words and takes the focus.
     pub fn open_archives(&mut self) {
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.start = None;
         if let Some(page) = &mut self.archives {
             page.focus = true;

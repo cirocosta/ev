@@ -36,7 +36,7 @@ impl Desk {
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
             return;
         };
-        if matches!(hit, Hit::Decide(_) | Hit::Composer)
+        if matches!(hit, Hit::Decide(_) | Hit::Composer | Hit::OpenSettings)
             && !tab.data.view().surface().hit_is_current(&click.hit)
         {
             return;
@@ -100,7 +100,7 @@ impl Desk {
             Hit::Pan(right) => tab
                 .data
                 .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
-            Hit::OpenSettings => self.settings_open = true,
+            Hit::OpenSettings => self.recover_credential(click, &row),
             Hit::Decide(approved) => {
                 if click.hit.present
                     && tab.data.snapshot().approval_row == Some(row.id)
@@ -118,6 +118,30 @@ impl Desk {
             Hit::Composer => self.resume_question(click, &row),
         }
         self.again = true;
+    }
+
+    fn recover_credential(&mut self, click: &Click, row: &ev_live::Row) {
+        let Some(tab) = self.tabs.active_tab() else {
+            return;
+        };
+        let RowBody::TurnEnd(end) = &*row.body else {
+            return;
+        };
+        let Some(connection) = end.missing_key.clone() else {
+            return;
+        };
+        let latest = tab.data.slot().load();
+        if !click.hit.present
+            || latest.reset_epoch != tab.data.snapshot().reset_epoch
+            || !latest
+                .rows
+                .get(click.hit.index)
+                .is_some_and(|current| current.id == row.id && current.rev == row.rev)
+        {
+            return;
+        }
+        let machine = end.missing_key_machine.clone();
+        self.recover_connection(machine, connection);
     }
 
     fn resume_question(&mut self, click: &Click, row: &ev_live::Row) {

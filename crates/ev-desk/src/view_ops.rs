@@ -129,7 +129,7 @@ impl Desk {
             | Body::Changes(_)
             | Body::Timeline(_) => {}
         }
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         // the header, the watches and the sync follow the owner
         if let Some(at) = self.tabs.find(&owner) {

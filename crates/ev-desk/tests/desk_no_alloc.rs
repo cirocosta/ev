@@ -1148,6 +1148,8 @@ fn narrow_footer(running: bool) -> Rig {
 }
 
 states! {
+    recovered_credential_settings_allocates_nothing => common::settings_recovery::recovered();
+    refused_credential_settings_notice_allocates_nothing => common::settings_recovery::refused();
     a_details_connection_loss_reason_allocates_nothing => common::connection_display::lost_details();
     a_details_missing_reason_allocates_nothing => common::missing_reason::details();
     a_long_pending_mcp_approval_allocates_nothing => common::feed_mcp::steady(false);

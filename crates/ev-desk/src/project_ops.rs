@@ -22,7 +22,7 @@ impl Desk {
         }
         self.close_archives();
         self.close_machine_page();
-        self.settings_open = false;
+        self.set_settings_open(false);
         let name: Arc<str> = id.into();
         self.project_asks += 1;
         let ticket = self.project_asks;
@@ -46,7 +46,7 @@ impl Desk {
     pub fn pose_project_page(&mut self, name: &str, repos: &[ProjectRepo]) {
         self.close_archives();
         self.close_machine_page();
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.project_asks += 1;
         let count = repos.len();
         self.project_page = Some(ProjectPage {

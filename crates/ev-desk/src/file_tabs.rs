@@ -338,7 +338,7 @@ impl Desk {
         let Some(owner) = self.views.get(serial).map(|view| view.owner.clone()) else {
             return;
         };
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         if let Some(at) = self.tabs.find(&owner) {
             self.tabs.activate(at);

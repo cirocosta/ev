@@ -25,10 +25,12 @@ pub mod plan;
 pub mod preview_expand;
 pub mod rest;
 pub mod screen;
+pub mod settings_recovery;
 pub mod side_rows;
 pub mod size;
 pub mod timeline;
 pub mod views;
+pub mod wait_failure;
 pub mod wakes;
 
 use std::sync::Arc;

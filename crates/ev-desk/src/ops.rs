@@ -116,7 +116,7 @@ impl Desk {
         self.open_tab(key);
         #[cfg(feature = "probe")]
         mark(ev_live::trace::Hop::OpenTab, &key.id);
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         self.close_archives();
         self.tabs_changed();
@@ -248,7 +248,7 @@ impl Desk {
     /// Shows the tab at `index`.
     pub fn activate_tab(&mut self, index: usize) {
         self.tabs.activate(index);
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         self.tabs_changed();
     }
@@ -391,7 +391,7 @@ impl Desk {
             Action::NextTab => self.step_strip(true),
             Action::PreviousTab => self.step_strip(false),
             Action::GoTab(n) => self.go_strip(usize::from(n)),
-            Action::Settings => self.settings_open = true,
+            Action::Settings => self.set_settings_open(true),
             Action::NewSession => self.open_home(),
             Action::NewDirectory => self.open_directory_page(),
             Action::ToggleDetails => self.toggle_details(),
@@ -492,7 +492,7 @@ impl Desk {
     }
 
     pub(crate) fn activate_current(&mut self) {
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         self.tabs_changed();
     }
@@ -580,7 +580,7 @@ impl Desk {
         // unsaved Settings edits too: the page shows with its question,
         // as the old viewer's settings window did
         if self.settings.blocks_close() {
-            self.settings_open = true;
+            self.set_settings_open(true);
             self.settings.general.confirming = true;
             self.again = true;
             return true;
@@ -646,7 +646,7 @@ impl Desk {
             match mail {
                 Mail::Request(Request::Activate) => self.bring_forward(),
                 Mail::Request(Request::Settings) => {
-                    self.settings_open = true;
+                    self.set_settings_open(true);
                     self.bring_forward();
                 }
                 Mail::Request(Request::Open { session }) => {

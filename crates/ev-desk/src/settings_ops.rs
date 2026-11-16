@@ -17,6 +17,72 @@ use crate::shortcuts::{Chord, Keymap};
 use crate::wiring::Mail;
 
 impl Desk {
+    fn recovery_notice(&mut self, notice: &'static str) {
+        self.settings.providers.cancel_recovery();
+        self.settings.providers.set_recovery_notice(Some(notice));
+        self.settings.providers.scroll_to = Some(0.0);
+        self.again = true;
+    }
+
+    pub(crate) fn recover_connection(&mut self, machine: Option<Arc<str>>, connection: Arc<str>) {
+        let owned = machine
+            .as_deref()
+            .and_then(|m| self.settings.providers.recovery_ticket(m));
+        self.set_settings_open(true);
+        self.settings.providers.set_recovery_notice(None);
+        let Some(machine) = machine.filter(|m| !m.is_empty()) else {
+            self.recovery_notice(
+                "Cannot open connection settings: the originating machine is unknown.",
+            );
+            return;
+        };
+        if !self.side_machines.iter().any(|(name, _)| name == &*machine) {
+            self.recovery_notice("Cannot open connection settings: that machine is not available.");
+            return;
+        }
+        if let Err(notice) = self
+            .settings
+            .providers
+            .guard_recovery(&machine, &connection)
+        {
+            self.recovery_notice(notice);
+            return;
+        }
+        if self.settings.providers.busy && owned.is_none() {
+            self.recovery_notice("Provider settings are busy. Wait for the current request before opening another connection.");
+            return;
+        }
+        if self.settings.providers.machine.as_deref() == Some(&*machine)
+            && self.settings.providers.reply.is_some()
+            && !self.settings.providers.busy
+        {
+            if let Err(notice) = self.settings.providers.select_recovery(&connection) {
+                self.recovery_notice(notice);
+                return;
+            }
+            self.set_settings_tab(Tab::Providers);
+        } else {
+            self.set_settings_tab(Tab::Providers);
+            let ticket = if let Some(ticket) = owned {
+                ticket
+            } else if let Some(ticket) = self.settings.providers.begin_load(&machine) {
+                ticket
+            } else {
+                self.recovery_notice(
+                    "Cannot replace the current provider settings edits or request.",
+                );
+                return;
+            };
+            self.settings
+                .providers
+                .recover_after_load(Arc::clone(&machine), connection, ticket);
+            if owned.is_none() {
+                self.read_providers(&machine, ticket);
+            }
+        }
+        self.again = true;
+    }
+
     /// The tab of the Settings page.
     pub fn settings_tab(&self) -> Tab {
         self.settings.tab
@@ -24,6 +90,8 @@ impl Desk {
 
     /// Shows a tab of the Settings page.
     pub fn set_settings_tab(&mut self, tab: Tab) {
+        self.settings.providers.cancel_recovery();
+        self.settings.providers.set_recovery_notice(None);
         if self.settings.tab != tab {
             // a recording belongs to the Shortcuts tab
             self.settings.shortcuts.recording = None;
@@ -73,7 +141,7 @@ impl Desk {
     /// recorded that another command holds.
     #[cfg(target_os = "macos")]
     pub(crate) fn pose_settings(&mut self, tab: Tab, recording: bool) {
-        self.settings_open = true;
+        self.set_settings_open(true);
         self.settings.tab = tab;
         self.settings.general.workers_open = true;
         self.settings.providers.connection = Some(1);
@@ -193,6 +261,8 @@ impl Desk {
         let scroll_to = self.settings.providers.scroll_to.take();
         if matches!(tab, Tab::Providers | Tab::Defaults)
             && self.settings.providers.needs_load()
+            && !self.settings.providers.recovery_pending()
+            && self.settings.providers.recovery_notice().is_none()
             && let Some(machine) = self.settings_machine()
         {
             self.load_providers(&machine);
@@ -219,6 +289,9 @@ impl Desk {
                 scroll_to,
                 width,
                 body: |ui: &mut Ui, page: &mut Page| {
+                    if let Some(notice) = page.state.providers.recovery_notice() {
+                        settings::note(ui, styles, "recovery-notice", notice);
+                    }
                     if page.state.general.confirming {
                         page.banner = general::banner(
                             ui,
@@ -514,6 +587,10 @@ impl Desk {
         let Some(ticket) = self.settings.providers.begin_load(machine) else {
             return;
         };
+        self.read_providers(machine, ticket);
+    }
+
+    fn read_providers(&mut self, machine: &str, ticket: u64) {
         let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         self.wiring.hub().provider_settings(machine, move |answer| {
             inbox.push(
@@ -529,6 +606,8 @@ impl Desk {
             return;
         }
         self.again = true;
+        self.settings.providers.cancel_recovery();
+        self.settings.providers.set_recovery_notice(None);
         let state = &mut self.settings.providers;
         let editable = !state.busy;
         let Some(act) = act else {
@@ -741,8 +820,30 @@ impl Desk {
             Answer::Loaded(ticket, result) => self.settings.loaded(ticket, result),
             Answer::Saved(ticket, result) => self.settings.saved(ticket, result),
             Answer::Providers(ticket, kind, result) => {
+                let recovery = self.settings.providers.take_recovery_load(ticket, kind);
+                let success = result.is_ok();
                 self.settings.providers.answered(ticket, kind, result);
                 self.settings.consumed += 1;
+                if let Some(target) = recovery
+                    && self.settings_open
+                    && self.settings.tab == Tab::Providers
+                    && self.settings.providers.machine.as_deref() == Some(&*target.machine)
+                {
+                    if success {
+                        if let Err(notice) = self
+                            .settings
+                            .providers
+                            .guard_recovery(&target.machine, &target.connection)
+                            .and_then(|()| {
+                                self.settings.providers.select_recovery(&target.connection)
+                            })
+                        {
+                            self.recovery_notice(notice);
+                        }
+                    } else {
+                        self.recovery_notice("Could not read this machine's provider settings. No connection was selected.");
+                    }
+                }
             }
             Answer::Shortcuts(ticket, saved, result) => {
                 if let Some(keymap) = self.settings.shortcuts_done(ticket, saved, result) {
@@ -936,7 +1037,7 @@ impl Desk {
     pub(crate) fn close_settings(&mut self) {
         self.settings.shortcuts.recording = None;
         self.settings.providers.dismiss_key();
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.again = true;
     }
 }

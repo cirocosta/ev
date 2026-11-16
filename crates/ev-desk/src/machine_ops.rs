@@ -24,7 +24,7 @@ impl Desk {
         }
         self.close_archives();
         self.close_project_page();
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.machine_page = Some(MachinePage::new(machine));
         self.again = true;
     }

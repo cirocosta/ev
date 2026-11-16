@@ -44,13 +44,17 @@ impl Notifications {
     ) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            rig.pump();
+            let drawn = rig.pump();
             if done(rig.desk()) {
                 return;
             }
-            self.received
+            if let Err(error) = self
+                .received
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|e| panic!("waiting for {what}: {e}"));
+            {
+                super::wait_failure::report(rig, drawn);
+                panic!("waiting for {what}: {error}");
+            }
         }
     }
 }

@@ -415,7 +415,7 @@ impl Desk {
     }
 
     fn show_start(&mut self, kind: Kind) {
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.close_archives();
         // the page one is on keeps its words: a second press changes nothing
         if self.start.as_ref().is_none_or(|s| s.kind != kind) {

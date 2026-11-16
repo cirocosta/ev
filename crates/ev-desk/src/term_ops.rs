@@ -82,7 +82,7 @@ impl Desk {
         if self.tabs.active_tab().map(|tab| &tab.key) != Some(&session) {
             self.open_session(&session);
         }
-        self.settings_open = false;
+        self.set_settings_open(false);
         self.drop_start();
         // one page covers the session: a terminal replaces a file
         self.views.show_term(serial);
