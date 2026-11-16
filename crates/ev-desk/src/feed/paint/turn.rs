@@ -15,11 +15,11 @@
 
 use std::fmt::Write as _;
 
-use ev_draw::geom::Rect;
+use ev_draw::geom::{Point, Rect};
 use ev_live::row::{TurnEndRow, TurnHead, TurnState};
 use ev_ui::slot;
 
-use super::{Canvas, LABEL, LEVEL, fmt, tint};
+use super::{Canvas, LABEL, LEVEL, fmt, lined, lines_guess, tint};
 use crate::feed::hit::Hit;
 use crate::theme::slots;
 
@@ -27,8 +27,7 @@ use crate::theme::slots;
 pub const ESTIMATE_TURN: f32 = ROW;
 /// The header's row: one line.
 const ROW: f32 = LABEL;
-/// The end of a turn is one line (a connection without a key adds a
-/// button's height).
+/// An ordinary turn ends on one line; missing credentials show a recovery block.
 const END_LINE: f32 = LABEL;
 /// The old viewer's gap between two parts of the header.
 const GAP: f32 = 12.0;
@@ -94,19 +93,33 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
     let st = c.st;
     let top = 0.0;
     let (x, right) = (c.left, c.right());
-    // the old viewer sets the whole line in faint ink; a missing key's
-    // line is in the failure color, centered on the settings button
-    let missing = end.missing_key.is_some();
+    // recovery guidance wraps in full, with its action below it
+    // (`144c5067:crates/ev-view/src/session/credentials.rs:30-64`).
+    if end.missing_key.is_some() {
+        let label = lined(st.faint, LABEL);
+        let mut y = c.put(
+            &end.label,
+            tint(label, slots::FAILED),
+            Point::new(x, top),
+            Some(c.w),
+        ) + ADVICE_GAP;
+        y += c.put(ADVICE, label, Point::new(x, y), Some(c.w)) + ACTION_GAP;
+        let text = "Open connection settings";
+        let width = c.width(text, st.small) + 20.0;
+        let rect = Rect::new(x, y, width, crate::theme::height::CONTROL);
+        c.framed(rect, slot::SURFACE, slot::BORDER, 6.0);
+        c.label(
+            text,
+            tint(st.small, slots::LINK),
+            rect.x + 10.0,
+            rect.y + (rect.h - LABEL) / 2.0,
+        );
+        c.hit(rect, Hit::OpenSettings);
+        return rect.y + rect.h;
+    }
+    // the old viewer sets the whole end line in faint ink.
     let label_style = st.faint;
-    let (label_ink, label_top) = if missing {
-        (
-            tint(st.faint, slots::FAILED),
-            (crate::theme::height::CONTROL - LABEL) / 2.0,
-        )
-    } else {
-        (label_style, top)
-    };
-    let mut at = x + c.label(&end.label, label_ink, x, label_top) + 12.0;
+    let mut at = x + c.label(&end.label, label_style, x, top) + 12.0;
     let mut meta = String::new();
     if end.input_tokens > 0 || end.output_tokens > 0 {
         let _ = write!(
@@ -122,9 +135,7 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         }
         meta.push_str(&fmt::cost(cost));
     }
-    if !missing {
-        at += c.label(&meta, st.faint, at, top) + 12.0;
-    }
+    at += c.label(&meta, st.faint, at, top) + 12.0;
     // the error ends the line, one line cut to the room left
     // (`144c5067:crates/ev-view/src/cards.rs:285`)
     if let Some(error) = end.error.as_deref().filter(|e| !e.is_empty()) {
@@ -132,43 +143,23 @@ pub fn end(c: &mut Canvas, end: &TurnEndRow) -> f32 {
         let shown = c.fit(error, style, (right - at).max(0.0));
         c.label(&shown, style, at, top);
     }
-    let mut height = END_LINE;
-    if missing {
-        // the action: a pill that opens the connection's settings
-        let text = "Open connection settings";
-        let width = c.width(text, st.small) + 20.0;
-        let rect = Rect::new(
-            (right - width).max(x),
-            0.0,
-            width,
-            crate::theme::height::CONTROL,
-        );
-        c.framed(rect, slot::SURFACE, slot::BORDER, 6.0);
-        c.label(
-            text,
-            tint(st.small, slots::LINK),
-            rect.x + 10.0,
-            (rect.h - LABEL) / 2.0,
-        );
-        c.hit(rect, Hit::OpenSettings);
-        // what to do, under the line
-        // (`144c5067:crates/ev-view/src/session/credentials.rs:48`)
-        let advice = c.fit(ADVICE, st.faint, c.w);
-        c.label(&advice, st.faint, x, rect.h + ADVICE_GAP);
-        height = rect.h + ADVICE_GAP + LABEL;
-    }
-    height
+    END_LINE
 }
 
 /// What a turn that had no key for its connection tells the reader.
 const ADVICE: &str =
     "Nothing was sent. Save a key for the connection, then try again; this conversation is kept.";
 const ADVICE_GAP: f32 = crate::theme::space::S4;
+const ACTION_GAP: f32 = crate::theme::space::S8;
 
-/// The end's height: one line, or the settings button's and the advice.
-pub fn estimate_end(end: &TurnEndRow) -> f32 {
+/// The end's height: one line, or wrapped recovery guidance and its action.
+pub fn estimate_end(end: &TurnEndRow, width: f32) -> f32 {
     if end.missing_key.is_some() {
-        crate::theme::height::CONTROL + ADVICE_GAP + LABEL
+        lines_guess(&end.label, width, 7.2) * LABEL
+            + ADVICE_GAP
+            + lines_guess(ADVICE, width, 7.2) * LABEL
+            + ACTION_GAP
+            + crate::theme::height::CONTROL
     } else {
         END_LINE
     }

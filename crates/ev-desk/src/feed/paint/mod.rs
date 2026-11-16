@@ -663,7 +663,7 @@ impl FeedPrepare {
         let shown = !row.foldable() || row.open();
         match row.body() {
             RowBody::Turn(_) => turn::ESTIMATE_TURN,
-            RowBody::TurnEnd(end) => turn::estimate_end(end),
+            RowBody::TurnEnd(end) => turn::estimate_end(end, w),
             RowBody::Text(block) => text::estimate((st, &self.pictures), row, block, w),
             RowBody::Tool(_) | RowBody::Child(_) | RowBody::Group(_) => tool::height(row),
             RowBody::Output(chunk) => detail::estimate_output(chunk, w),

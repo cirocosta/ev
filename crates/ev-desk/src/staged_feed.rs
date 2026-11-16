@@ -135,6 +135,8 @@ pub enum FeedWorld {
     Shell,
     /// Activity groups and thoughts.
     Groups,
+    /// Missing credentials on a prompt and a compaction request.
+    Credentials,
 }
 
 /// The id of every staged feed's session.
@@ -148,6 +150,7 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Tools => tools(),
         FeedWorld::Shell => shell(),
         FeedWorld::Groups => groups(),
+        FeedWorld::Credentials => credentials(),
     }
 }
 
@@ -160,11 +163,16 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Tools => ("Tool calls", SessionStatus::Running),
         FeedWorld::Shell => ("Shell previews", SessionStatus::Idle),
         FeedWorld::Groups => ("Activity groups", SessionStatus::Running),
+        FeedWorld::Credentials => ("Connection key recovery", SessionStatus::Idle),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
         FeedWorld::Answers => (staged.streaming(STREAMING), key),
-        FeedWorld::Turns | FeedWorld::Tools | FeedWorld::Shell | FeedWorld::Groups => (staged, key),
+        FeedWorld::Turns
+        | FeedWorld::Tools
+        | FeedWorld::Shell
+        | FeedWorld::Groups
+        | FeedWorld::Credentials => (staged, key),
     }
 }
 
@@ -224,6 +232,32 @@ fn turns() -> Journal {
         json!({"summary": "The user checked the rollback path.", "start": 2}),
     );
     // no close: a session closed when opened shows every turn folded
+    j
+}
+
+fn credentials() -> Journal {
+    let mut j = Journal::new(json!({"title": "Connection key recovery"}));
+    j.turn(
+        1, (0, 1), "Deploy the staging build.", "",
+        json!({"status": "error", "error": "no key", "reason": "credentials", "connection": "anthropic-work"}),
+    );
+    j.push(
+        2,
+        "input",
+        json!({"id": "compact", "mode": "queue", "compact": true}),
+    );
+    j.push(2, "turn.start", json!({"id": "t2"}));
+    j.push(
+        2,
+        "discard",
+        json!({"input": "compact", "reason": "compaction requested"}),
+    );
+    j.push(
+        3,
+        "turn.end",
+        json!({"id": "t2", "status": "error", "error": "no key",
+        "reason": "credentials", "connection": "work-enterprise-connection-with-a-long-name"}),
+    );
     j
 }
 

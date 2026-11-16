@@ -389,6 +389,11 @@ const FEED_GROUPS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Groups),
     ..MESSAGES
 };
+/// The complete recovery guidance of a connection without a key.
+const FEED_CREDENTIALS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Credentials),
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -827,7 +832,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 223] = [
+static SHOTS: [Shot; 225] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1536,6 +1541,20 @@ static SHOTS: [Shot; 223] = [
     sized(
         "338-feed-shell-narrow-dark",
         FEED_SHELL,
+        true,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "339-feed-credentials-light",
+        FEED_CREDENTIALS,
+        false,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "340-feed-credentials-dark",
+        FEED_CREDENTIALS,
         true,
         Pose::Top,
         NARROW,
