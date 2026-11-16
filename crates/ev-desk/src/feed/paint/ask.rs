@@ -181,7 +181,9 @@ pub fn approval(c: &mut Canvas, a: &ApprovalRow) -> f32 {
     }
     let head = tint(st.small, ev_ui::slot::ACCENT);
     let used = c.label("Requested approval", head, first, top);
-    c.label(&a.tool, st.small, first + used + 6.0, top);
+    let at = first + used + 6.0;
+    let tool = c.fit(&a.tool, st.small, (c.right() - at).max(0.0));
+    c.label(&tool, st.small, at, top);
     let mut y = LINE;
     // what the reader is asked to allow, in the monospace font: a few
     // lines unless they ask for all

@@ -19,6 +19,7 @@ mod terminal_support;
 
 // tests, alphabetical
 mod approval;
+mod approval_mcp;
 mod approval_waits;
 mod archives_checks;
 mod archives_page;

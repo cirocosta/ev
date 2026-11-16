@@ -606,6 +606,8 @@ pub enum Decision {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ApprovalRow {
+    /// the originating call's display label; raw protocol identity stays
+    /// in the pending approval.
     pub tool: Arc<str>,
     /// What the server says the call does, whole.
     pub effect: Arc<str>,

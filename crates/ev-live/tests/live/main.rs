@@ -25,6 +25,7 @@ mod fake_server;
 mod fake_terminal;
 
 // tests, alphabetical
+mod approval_labels;
 mod archive_ops;
 mod archive_peers;
 mod archives;

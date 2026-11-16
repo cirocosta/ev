@@ -316,6 +316,16 @@ pub fn build(
             approval, decision, ..
         } => {
             let call = call_of(cx, at, &approval.call_id);
+            let tool = call
+                .as_ref()
+                .filter(|c| {
+                    let name = c.item.call.name.as_str();
+                    name == approval.tool
+                        && (name.starts_with("mcp__")
+                            || matches!(name, "mcp_search" | "mcp_select_tool"))
+                })
+                .map(|c| hints::hint(c.item, cx.cwd))
+                .map_or_else(|| approval.tool.as_str().into(), Arc::from);
             let (decision, reason) = match decision {
                 None => (Decision::Pending, ""),
                 Some(d) if d.approved => (Decision::Approved, d.reason.as_str()),
@@ -326,7 +336,7 @@ pub fn build(
                 0,
                 Fold::None,
                 RowBody::Approval(ApprovalRow {
-                    tool: approval.tool.as_str().into(),
+                    tool,
                     effect: approval.effect.as_str().into(),
                     call_id: approval.call_id.as_str().into(),
                     call: call.as_ref().and_then(|c| c.row),
@@ -722,3 +732,7 @@ fn inside(path: &str, cwd: &str) -> bool {
             .strip_prefix(cwd)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
+
+#[cfg(test)]
+#[path = "approval_label_tests.rs"]
+mod approval_label_tests;

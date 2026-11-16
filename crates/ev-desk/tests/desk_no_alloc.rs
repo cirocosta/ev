@@ -1144,6 +1144,8 @@ fn narrow_footer(running: bool) -> Rig {
 }
 
 states! {
+    a_long_pending_mcp_approval_allocates_nothing => common::feed_mcp::steady(false);
+    a_long_decided_mcp_approval_allocates_nothing => common::feed_mcp::steady(true);
     a_closed_answered_question_allocates_nothing => common::feed_wait_states::question(false, false);
     an_expanded_answered_question_allocates_nothing => common::feed_wait_states::question(false, true);
     a_closed_withdrawn_question_allocates_nothing => common::feed_wait_states::question(true, false);
