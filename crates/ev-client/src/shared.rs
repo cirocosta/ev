@@ -181,6 +181,13 @@ impl Transport {
         self.get_json("/v1/info").await
     }
 
+    /// `GET /v1/server/machine`: what runs under ev on the server's
+    /// machine, its sessions' background commands and the directories
+    /// they work in.
+    pub async fn machine(&self) -> Result<crate::MachineReport, Error> {
+        self.get_json("/v1/server/machine").await
+    }
+
     /// The machines of the tailnet, from the local server; `refresh` skips
     /// the server's cache. A server without a tailnet refuses with
     /// `not_found`.
