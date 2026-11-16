@@ -419,3 +419,82 @@ fn a_markdown_preview_rests_shown_and_hidden() {
     rig.nudge();
     assert_rests(&mut rig, "a conversation over a hidden preview");
 }
+
+/// The journal of `ev-protocol`'s fixture `name`.
+fn timeline_fixture(name: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("fixture")
+}
+
+/// Frames drawn while two seconds pass, in steps of 50 ms.
+fn two_seconds(rig: &mut Rig) -> u64 {
+    let before = rig.frames();
+    for _ in 0..40 {
+        rig.script.advance(std::time::Duration::from_millis(50));
+        rig.pump();
+    }
+    rig.frames() - before
+}
+
+/// A Timeline tab of a settled session rests: its spans and labels drawn,
+/// a span picked, a slice zoomed into, nothing arriving.
+#[test]
+fn a_timeline_tab_of_a_settled_session_rests() {
+    let (mut rig, _bus) = window_of(&timeline_fixture("timed"));
+    rig.desk().open_timeline_view();
+    rig.settle("the spans and their words are drawn", |desk| {
+        desk.shown_timeline_mut()
+            .is_some_and(|v| v.snapshot().spans > 0)
+            && desk.timeline_drawn()
+    });
+    pointer_away(&mut rig);
+    assert_rests(&mut rig, "a Timeline tab of a settled session");
+    // the turn, then a step of it under the turn's middle, zoomed into
+    rig.key(Key::Right, Modifiers::NONE, code::ARROW_RIGHT);
+    rig.key(Key::Down, Modifiers::NONE, code::ARROW_DOWN);
+    rig.key(Key::Enter, Modifiers::NONE, code::RETURN);
+    rig.settle("zoomed, every word drawn", |desk| {
+        desk.shown_timeline_mut().is_some_and(|v| v.zoomed()) && desk.timeline_drawn()
+    });
+    assert_rests(&mut rig, "a Timeline tab zoomed into a span");
+    // time passing draws at most the frame of a timer armed before it
+    // (the keys' own), not one at every refresh or at four a second
+    let drawn = two_seconds(&mut rig);
+    assert!(drawn <= 1, "{drawn} frames in two seconds");
+}
+
+/// A Timeline tab of a running turn draws its open spans four times a
+/// second, and no more often, while it is shown; hidden, it adds nothing
+/// to what the conversation draws.
+#[test]
+fn a_timeline_tab_of_a_running_turn_draws_four_frames_a_second() {
+    let journal = timeline_fixture("timed");
+    // the turn has not ended
+    let running: Vec<&str> = journal
+        .lines()
+        .filter(|l| !l.contains("turn.end"))
+        .collect();
+    let (mut rig, _bus) = window_of(&running.join("\n"));
+    pointer_away(&mut rig);
+    rig.pump();
+    let conversation = two_seconds(&mut rig);
+    rig.desk().open_timeline_view();
+    rig.settle("the spans and their words are drawn", |desk| {
+        desk.shown_timeline_mut()
+            .is_some_and(|v| v.snapshot().running && v.snapshot().spans > 0)
+            && desk.timeline_drawn()
+    });
+    rig.pump();
+    assert_eq!(two_seconds(&mut rig), 8, "four frames a second");
+    rig.desk().run(ev_desk::keys::Action::ToggleTimeline);
+    rig.pump();
+    // the timer the view armed last may still fire once
+    let hidden = two_seconds(&mut rig);
+    assert!(
+        hidden <= conversation + 1,
+        "{hidden} frames with the timeline hidden, {conversation} before it opened"
+    );
+}
