@@ -191,6 +191,9 @@ pub enum Retired {
     Session(Arc<SessionSnap>),
     Directory(Arc<DirectorySnap>),
     Archives(Arc<crate::archives::ArchiveSnap>),
+    /// A replaced or rejected preview document and the ids it was
+    /// compared with; either may own the last reference to its history.
+    Document(Arc<crate::row::document::Document>, Arc<[u64]>),
 }
 
 impl From<Arc<SessionSnap>> for Retired {
@@ -208,6 +211,12 @@ impl From<Arc<crate::archives::ArchiveSnap>> for Retired {
 impl From<Arc<DirectorySnap>> for Retired {
     fn from(snap: Arc<DirectorySnap>) -> Self {
         Self::Directory(snap)
+    }
+}
+
+impl From<(Arc<crate::row::document::Document>, Arc<[u64]>)> for Retired {
+    fn from((document, base): (Arc<crate::row::document::Document>, Arc<[u64]>)) -> Self {
+        Self::Document(document, base)
     }
 }
 

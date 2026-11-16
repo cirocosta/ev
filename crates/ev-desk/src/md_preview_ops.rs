@@ -191,11 +191,34 @@ impl Desk {
                 tab.host.editor_mut().scroll_to_line(line as usize);
             }
             tab.preview_line = line.unwrap_or(tab.preview_line);
-            tab.preview = None;
             tab.previewing = false;
             tab.focus = true;
+            if let Some(preview) = tab.preview.take() {
+                self.md_retirement.retire(self.wiring.hub(), preview);
+            }
         }
         self.again = true;
+    }
+
+    /// Detaches the full retained view before its file tab goes away.
+    pub(crate) fn retire_file_preview(&mut self, serial: u64) {
+        if let Some(tab) = self.views.file_mut(serial) {
+            tab.previewing = false;
+            if let Some(preview) = tab.preview.take() {
+                self.md_retirement.retire(self.wiring.hub(), preview);
+            }
+        }
+    }
+
+    /// Window shutdown and bulk replacement cannot leave a retained
+    /// preview to be destroyed with the file's editor on the UI thread.
+    pub(crate) fn retire_file_previews(&mut self) {
+        for tab in self.views.file_iter_mut() {
+            tab.previewing = false;
+            if let Some(preview) = tab.preview.take() {
+                self.md_retirement.retire(self.wiring.hub(), preview);
+            }
+        }
     }
 
     /// Makes the preview of the file tab `serial` when it shows one and
@@ -295,7 +318,9 @@ impl Desk {
             && let Some(preview) = tab.preview.as_mut()
         {
             let revision = tab.host.editor().document().buffer().revision();
-            preview.answer(answer, revision, ui);
+            preview.answer(answer, revision, self.wiring.hub(), ui);
+        } else {
+            answer.retire(self.wiring.hub());
         }
         self.md_previews_consumed += 1;
     }
@@ -311,6 +336,18 @@ impl Desk {
     /// that asserts what an answer did not change.
     pub fn md_previews_consumed(&self) -> u64 {
         self.md_previews_consumed
+    }
+
+    /// Holds whole-preview destruction on the worker, for lifetime tests.
+    #[cfg(feature = "probe")]
+    pub fn hold_preview_retirement(&self, on: bool) {
+        self.md_retirement.hold(on);
+    }
+
+    /// Which thread released whole previews, after all fields dropped.
+    #[cfg(feature = "probe")]
+    pub fn preview_retirement_stats(&self) -> crate::md_preview::CloseStats {
+        self.md_retirement.stats()
     }
 
     /// Cmd-F with a preview on screen: its rows' search, in the feed's

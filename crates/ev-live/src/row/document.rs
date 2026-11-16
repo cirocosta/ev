@@ -303,6 +303,28 @@ impl Build {
         self.ids.push(id);
         self.lines.push(line);
     }
+
+    /// Literal source rows, never re-entered into the Markdown parser:
+    /// metadata and diagram source may contain arbitrary fence text.
+    fn code(&mut self, lang: &str, source: &str, indent: u8, line: u32) {
+        let lines: Vec<_> = source.lines().collect();
+        for (at, chunk) in lines.chunks(super::blocks::MAX_LINES).enumerate() {
+            let offset = (at * super::blocks::MAX_LINES) as u32;
+            self.row(
+                super::blocks::block(
+                    Role::Answer,
+                    BlockKind::Code {
+                        lang: lang.into(),
+                        first_line: 1 + offset,
+                    },
+                    indent,
+                    &chunk.join("\n"),
+                    Vec::new(),
+                ),
+                line + offset,
+            );
+        }
+    }
 }
 
 /// What every row of a table paints from besides its own cells: the
@@ -437,15 +459,11 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
                 build.field(field, line + 1);
             }
         } else {
-            // not fields: the front matter as a `yaml` code block
-            let parsed = parse(&format!("```yaml\n{front}```\n"), Role::Answer);
-            for block in parsed.blocks {
-                let first = if let BlockKind::Code { first_line, .. } = block.kind {
-                    first_line
-                } else {
-                    1
-                };
-                build.row(block, first);
+            // metadata stays literal, even when it contains fences
+            let end = front.floor_char_boundary(8 * 1024);
+            build.code("yaml", &front[..end], 0, 1);
+            if end < front.len() {
+                build.notice("Source excerpt. Use Edit for the complete frontmatter.");
             }
         }
     }
@@ -478,22 +496,7 @@ fn derive_body(src: &str, limits: Option<Limits>) -> Document {
                     .flatten()
             }) {
                 let excerpt = diagram_source(&block.text);
-                let lines: Vec<_> = excerpt.lines().collect();
-                for (at, chunk) in lines.chunks(40).enumerate() {
-                    build.row(
-                        super::blocks::block(
-                            block.role,
-                            BlockKind::Code {
-                                lang: "mermaid".into(),
-                                first_line: 1 + (at * 40) as u32,
-                            },
-                            block.indent,
-                            &chunk.join("\n"),
-                            Vec::new(),
-                        ),
-                        line + (at * 40) as u32,
-                    );
-                }
+                build.code("mermaid", excerpt, block.indent, line);
                 build.notice(&reason);
                 if excerpt.len() < block.text.trim_end().len() {
                     build.notice(SOURCE_NOTICE);

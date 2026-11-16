@@ -619,7 +619,7 @@ impl Builder {
         }
         let text = text.strip_suffix('\n').unwrap_or(text);
         let lang: Arc<str> = code.lang.as_str().into();
-        if code.lang == "mermaid" {
+        if code.lang.eq_ignore_ascii_case("mermaid") {
             self.done.blocks.push(block(
                 self.role,
                 BlockKind::Diagram { lang },

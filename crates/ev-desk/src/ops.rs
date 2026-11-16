@@ -594,6 +594,7 @@ impl Desk {
         }
         // the socket and the lock go with the owner
         self.owner = None;
+        self.retire_file_previews();
     }
 
     // -- second launches -------------------------------------------------

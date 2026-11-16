@@ -340,6 +340,7 @@ impl Desk {
     /// showcase starts from the conversation alone.
     pub fn clear_views(&mut self) {
         self.view_menu = None;
+        self.retire_file_previews();
         self.views.list.clear();
         self.views.shown = None;
         self.again = true;

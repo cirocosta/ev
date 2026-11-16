@@ -370,6 +370,8 @@ pub struct Desk {
     pub(crate) changes_consumed: u64,
     /// How many answers of file previews were taken (a test's barrier).
     pub(crate) md_previews_consumed: u64,
+    /// A bounded handoff for whole previews removed from file tabs.
+    pub(crate) md_retirement: crate::md_preview::Retirement,
     /// The card of the shell reference under the pointer, as last made.
     pub(crate) ref_card: Option<crate::ref_card::RefCard>,
     /// What the previews' derivations wait on, for a test.
@@ -394,6 +396,16 @@ pub struct Desk {
     pub(crate) used: Vec<SessionKey>,
     /// Where the keyboard could be, as the last frame declared it.
     pub(crate) focused: crate::palette_ops::Focused,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // also cover a host that tears down without a quit callback;
+        // the hub and prepare pool still live while these are handed off
+        self.retire_file_previews();
+        #[cfg(feature = "probe")]
+        self.md_retirement.hold(false);
+    }
 }
 
 impl Desk {
@@ -636,6 +648,7 @@ impl Desk {
             pending_jump: None,
             changes_consumed: 0,
             md_previews_consumed: 0,
+            md_retirement: crate::md_preview::Retirement::default(),
             ref_card: None,
             #[cfg(feature = "probe")]
             md_gate: crate::md_preview::Gate::default(),

@@ -38,6 +38,11 @@ use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
 
+mod retire;
+#[cfg(feature = "probe")]
+pub use retire::CloseStats;
+pub(crate) use retire::Retirement;
+
 /// The width of a front-matter key, before its value.
 pub const KEY_WIDTH: f32 = 120.0;
 /// What the preview leaves above its first row: with the first row's own
@@ -271,6 +276,14 @@ pub struct Answer {
     pub limits: Result<document::Limits, String>,
 }
 
+impl Answer {
+    pub(crate) fn retire(self, hub: &Hub) {
+        if let Ok(derived) = self.result {
+            derived.retire(hub);
+        }
+    }
+}
+
 impl std::fmt::Debug for Answer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Answer")
@@ -306,6 +319,12 @@ pub struct Derived {
     pub change: Option<(Range<usize>, Range<usize>)>,
 }
 
+impl Derived {
+    fn retire(self, hub: &Hub) {
+        hub.retire((self.doc, self.base));
+    }
+}
+
 /// Makes the document of `text`: the limits first, then the rows.
 pub fn derive(text: &str, base: Arc<[u64]>) -> Result<Derived, String> {
     derive_with_limits(text, base, document::Limits::default())
@@ -330,10 +349,30 @@ fn derive_with_limits(
 /// the order the test needs, with no sleep.
 #[cfg(feature = "probe")]
 #[derive(Clone, Default)]
-pub struct Gate(Arc<(std::sync::Mutex<Option<usize>>, std::sync::Condvar)>);
+pub struct Gate {
+    permits: Arc<(std::sync::Mutex<Option<usize>>, std::sync::Condvar)>,
+    last: Arc<std::sync::Mutex<Option<std::sync::Weak<Document>>>>,
+}
 
 #[cfg(feature = "probe")]
 impl Gate {
+    /// The last document derived by this window, without retaining it:
+    /// a test observes its lifetime across the UI's answer handling.
+    pub fn last_document(&self) -> Option<std::sync::Weak<Document>> {
+        self.last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn record(&self, result: &Result<Derived, String>) {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            result.as_ref().ok().map(|d| Arc::downgrade(&d.doc));
+    }
+
     /// Closes (`true`) or opens the gate.
     pub fn hold(&self, on: bool) {
         self.set(|permits| *permits = on.then_some(0));
@@ -349,7 +388,7 @@ impl Gate {
     }
 
     fn set(&self, change: impl FnOnce(&mut Option<usize>)) {
-        let (permits, wake) = &*self.0;
+        let (permits, wake) = &*self.permits;
         change(
             &mut permits
                 .lock()
@@ -359,7 +398,7 @@ impl Gate {
     }
 
     fn wait(&self) {
-        let (permits, wake) = &*self.0;
+        let (permits, wake) = &*self.permits;
         let mut permits = permits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -518,6 +557,8 @@ impl MdPreview {
                 let result = limits
                     .clone()
                     .and_then(|limits| derive_with_limits(&text_of(&snapshot), base, limits));
+                #[cfg(feature = "probe")]
+                gate.record(&result);
                 (result, limits)
             },
             move |(result, limits)| {
@@ -538,36 +579,48 @@ impl MdPreview {
         &mut self,
         answer: Answer,
         revision: u64,
+        hub: &Hub,
         cx: &mut impl FrameRequest,
     ) -> bool {
         if answer.generation != self.generation || self.asked != Some(answer.revision) {
+            answer.retire(hub);
             return false;
         }
         self.asked = None;
         self.limits = Some(answer.limits);
         cx.request_frame();
         if answer.revision != revision {
+            if let Ok(derived) = answer.result {
+                derived.retire(hub);
+            }
             return false;
         }
         self.shown = Some(answer.revision);
         match answer.result {
             Ok(derived) => {
                 self.failed = None;
-                self.install(derived);
+                self.install(derived, hub);
             }
             Err(reason) => {
                 self.failed = Some(ev_edit::preview::markdown_unavailable(&reason).into());
-                self.install(Derived {
-                    doc: Arc::new(Document::default()),
-                    base: Arc::from(Vec::new()),
-                    change: None,
-                });
+                self.install(
+                    Derived {
+                        doc: Arc::new(Document::default()),
+                        base: Arc::from(Vec::new()),
+                        change: None,
+                    },
+                    hub,
+                );
             }
         }
         true
     }
 
-    fn install(&mut self, derived: Derived) {
+    fn install(&mut self, derived: Derived, hub: &Hub) {
+        // keep every old payload alive until both UI lists release it;
+        // the hub then releases the final keeper under its bounded
+        // retirement policy (including its existing overload fallback)
+        let previous = Arc::clone(self.document());
         let old = self.list.document().len();
         let same_base = Arc::ptr_eq(&derived.base, &self.document().ids);
         let doc = derived.doc;
@@ -587,6 +640,10 @@ impl MdPreview {
             Some(change) => surface.set_rows(self.list.clone(), &[change]),
             None => surface.set_rows(self.list.clone(), &[]),
         }
+        if let Some(search) = &mut self.search {
+            search.mark_stale();
+        }
+        hub.retire((previous, derived.base));
         if let Some(line) = self.want_line.take() {
             self.show_line(line);
         }

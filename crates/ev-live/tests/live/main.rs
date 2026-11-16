@@ -37,6 +37,7 @@ mod changeset;
 mod create_session;
 mod derive;
 mod details;
+mod document_preview_regressions;
 mod duplicate_text;
 mod facts;
 mod feed;

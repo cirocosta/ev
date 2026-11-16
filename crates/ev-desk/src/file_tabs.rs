@@ -440,6 +440,7 @@ impl Desk {
             }
             let was_shown = self.views.shown == Some(serial);
             let owner = self.views.get(serial).map(|view| view.owner.clone());
+            self.retire_file_preview(serial);
             self.views.list.retain(|view| view.serial != serial);
             self.again = true;
             if was_shown {
@@ -610,6 +611,7 @@ impl Desk {
             return;
         };
         // each pose starts from no file tabs: poses share one window
+        self.retire_file_previews();
         self.views
             .list
             .retain(|view| !matches!(view.body, Body::File(_)));
