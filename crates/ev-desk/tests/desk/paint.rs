@@ -470,6 +470,7 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
         )
     });
     assert!(!todo.has_text("\u{2713}"));
+    assert_task_colors(task, todo);
     let (_, quote) = by(&|k| matches!(k, BlockKind::Quote { .. }));
     assert!(
         quote.back.iter().any(|q| (q.rect().w - 2.0).abs() < 0.01),
@@ -499,6 +500,40 @@ fn headings_lists_quotes_tables_rules_and_images_paint_their_marks() {
     let (_, code) = by(&|k| matches!(k, BlockKind::Code { .. }));
     // the old viewer shows no language label in a feed
     assert!(code.has_text("fn main") && !code.has_text("rust"));
+}
+
+fn assert_task_colors(task: &Painted, todo: &Painted) {
+    use ev_desk::theme::role;
+    use ev_draw::color::Paint;
+
+    let checkbox = |painted: &Painted| {
+        painted
+            .back
+            .iter()
+            .find(|q| (q.rect().w - 13.0).abs() < 0.01 && (q.rect().h - 13.0).abs() < 0.01)
+            .copied()
+            .expect("the task checkbox")
+    };
+    assert_eq!(checkbox(task).fill_paint(), Paint::indexed(role::TEXT));
+    let tick = task
+        .chunk
+        .texts()
+        .iter()
+        .find_map(|text| {
+            let glyph = text
+                .shaped
+                .glyphs()
+                .iter()
+                .find(|g| g.glyph == u32::from('\u{2713}'))?;
+            Some(text.shaped.style(glyph.run).paint)
+        })
+        .expect("the checked task's tick");
+    assert_eq!(tick, Paint::indexed(role::BG));
+    assert_eq!(checkbox(todo).fill_paint(), Paint::indexed(role::BG));
+    assert_eq!(
+        checkbox(task).corner_radius(),
+        checkbox(todo).corner_radius()
+    );
 }
 
 #[test]

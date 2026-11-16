@@ -34,7 +34,7 @@ use crate::feed::model::FeedRow;
 use crate::feed::model::Next;
 use crate::feed::search::Found;
 use crate::text::run;
-use crate::theme::{CODE_LINE, Styles, slots, space};
+use crate::theme::{CODE_LINE, Styles, role, slots, space};
 
 /// Space inside a user's bubble, left and right: the reading bleed, so
 /// the text lands on the column's edge and the box reaches past it.
@@ -658,8 +658,8 @@ fn list_item(
     if let Some(done) = task {
         let rect = Rect::new(item_x + 1.0, marker_y + 4.0, 13.0, 13.0);
         if done {
-            c.quad(rect, slot::ACCENT, 3.0);
-            let tick = lined(tint(st.small, slots::ON_ACCENT), base.line_height);
+            c.quad(rect, role::TEXT, 3.0);
+            let tick = lined(tint(st.small, role::BG), base.line_height);
             c.put(
                 "\u{2713}",
                 tick,
