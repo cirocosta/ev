@@ -1,0 +1,298 @@
+//! Group boundaries, status marks and disclosure through the window.
+
+use crate::common;
+use common::Rig;
+use common::events::Journal;
+use common::screen::{self, click_on, painted, rows_where};
+use ev_desk::feed::hit::Hit;
+use ev_draw::color::Paint;
+use ev_live::RowBody;
+use serde_json::{Value, json};
+
+fn turn() -> Journal {
+    let mut j = Journal::new(json!({}));
+    j.push(
+        0,
+        "input",
+        json!({"id": "i", "text": "go", "mode": "queue"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": "go", "input": "i"}),
+    );
+    j
+}
+
+fn call(j: &mut Journal, id: &str, result: Value) {
+    j.call(
+        1,
+        id,
+        "read_file",
+        json!({"path": format!("/w/{id}")}),
+        result,
+    );
+}
+
+fn group(rig: &mut Rig) -> u64 {
+    rows_where(rig, |b| matches!(b, RowBody::Group(_)))[0].1
+}
+
+/// The status glyph submitted beside the group's label, with its atlas
+/// slot and ink. The disclosure stays alone in the gutter.
+fn marks(rig: &mut Rig, id: u64) -> Vec<(u32, Paint)> {
+    let row = painted(rig, id);
+    let left = row.texts[0].x;
+    rig.script
+        .handler_mut()
+        .presenter()
+        .0
+        .resolved()
+        .filter_map(|(instance, slot)| {
+            let rect = instance.rect();
+            let (x, y) = (rect.x + slot.offset[0], rect.y + slot.offset[1]);
+            ((rect.w - 16.0).abs() < 0.01
+                && x >= left
+                && x < row.rect.x + row.rect.w
+                && y >= row.rect.y
+                && y < row.rect.y + row.rect.h)
+                .then(|| (instance.glyph, instance.fill_paint()))
+        })
+        .collect()
+}
+
+#[test]
+fn a_folded_group_keeps_its_running_or_failure_mark_and_still_takes_a_click() {
+    for failed in [false, true] {
+        let mut j = turn();
+        call(&mut j, "a", json!({"text": "first"}));
+        call(
+            &mut j,
+            "b",
+            if failed {
+                json!({"text": "broken", "failed": true})
+            } else {
+                Value::Null
+            },
+        );
+        let mut rig = Rig::with_journal(&j.text());
+        let group = group(&mut rig);
+        let expected = Paint::indexed(if failed {
+            ev_desk::theme::slots::FAILED
+        } else {
+            ev_ui::slot::TEXT_DIM
+        });
+        let open = marks(&mut rig, group);
+        assert_eq!(open.len(), 1, "a status icon beside the label: {open:?}");
+        assert_eq!(open[0].1, expected);
+        click_on(&mut rig, group, Hit::Fold);
+        assert!(screen::shown(&mut rig).iter().all(|r| !r.has("./a")));
+        assert_eq!(marks(&mut rig, group), open, "folding keeps the status");
+        click_on(&mut rig, group, Hit::Fold);
+        assert!(screen::shown(&mut rig).iter().any(|r| r.has("./a")));
+    }
+}
+
+#[test]
+fn folding_a_group_preserves_the_call_result_opened_inside_it() {
+    let mut j = turn();
+    call(&mut j, "a", json!({"text": "opened result"}));
+    call(&mut j, "b", json!({"text": "closed result"}));
+    let mut rig = Rig::with_journal(&j.text());
+    let group = group(&mut rig);
+    let call = rows_where(&mut rig, |b| matches!(b, RowBody::Tool(_)))[0].1;
+    click_on(&mut rig, call, Hit::Fold);
+    assert!(
+        screen::shown(&mut rig)
+            .iter()
+            .any(|r| r.has("opened result"))
+    );
+    click_on(&mut rig, group, Hit::Fold);
+    assert!(
+        screen::shown(&mut rig)
+            .iter()
+            .all(|r| !r.has("opened result"))
+    );
+    click_on(&mut rig, group, Hit::Fold);
+    let shown = screen::shown(&mut rig);
+    assert!(shown.iter().any(|r| r.has("opened result")));
+    assert!(shown.iter().all(|r| !r.has("closed result")));
+}
+
+#[test]
+fn approvals_questions_recall_notes_and_user_messages_end_a_group_on_screen() {
+    for boundary in ["approval", "question", "recall", "note", "user"] {
+        let mut j = turn();
+        call(&mut j, "a", json!({"text": "one"}));
+        call(&mut j, "b", json!({"text": "two"}));
+        match boundary {
+            "approval" => {
+                j.push(
+                    2,
+                    "approval",
+                    json!({"id": "ap", "call_id": "b", "tool": "read_file", "effect": "read b"}),
+                );
+                j.push(2, "decision", json!({"approval": "ap", "approved": true}));
+            }
+            "question" => {
+                j.call(
+                    2,
+                    "q",
+                    "ask",
+                    json!({"questions": [{"question": "Which?"}]}),
+                    Value::Null,
+                );
+                j.push(
+                    2,
+                    "question",
+                    json!({"id": "qq", "call_id": "q", "questions": [{"question": "Which?"}]}),
+                );
+                j.push(
+                    2,
+                    "answer",
+                    json!({"question": "qq", "answers": [{"text": "yes"}]}),
+                );
+            }
+            "recall" => {
+                j.push(2, "message", json!({"role": "user", "text": "remember", "memory": {"facts": [{"id": "m", "level": "project", "scope": "p", "text": "remember this"}]}}));
+            }
+            "note" => {
+                j.push(2, "voice", json!({"action": "start", "by": "me"}));
+            }
+            "user" => {
+                j.push(
+                    2,
+                    "message",
+                    json!({"role": "user", "text": "another prompt"}),
+                );
+            }
+            _ => unreachable!(),
+        }
+        call(&mut j, "c", json!({"text": "three"}));
+        call(&mut j, "d", json!({"text": "four"}));
+        let mut rig = Rig::with_journal(&j.text());
+        let heads = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)));
+        let labels: Vec<_> = heads
+            .iter()
+            .map(|&(_, id)| painted(&mut rig, id).texts[0].text.clone())
+            .collect();
+        assert_eq!(labels, ["2 tool calls", "2 tool calls"], "{boundary}");
+        click_on(&mut rig, heads[0].1, Hit::Fold);
+        let shown = screen::shown(&mut rig);
+        assert!(
+            shown.iter().all(|r| !r.has("./a") && !r.has("./b")),
+            "{boundary}"
+        );
+        assert!(shown.iter().any(|r| r.has("./c")), "{boundary}");
+    }
+}
+
+#[test]
+fn test_results_and_a_child_session_do_not_turn_one_call_into_a_group() {
+    for name in ["tests", "subagent"] {
+        let path = format!(
+            "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let all = std::fs::read_to_string(path).expect("fixture");
+        if name == "tests" {
+            let mut rig = Rig::with_journal(&all);
+            let id = group(&mut rig);
+            let header = painted(&mut rig, id);
+            assert!(header.has("3 tests, 1 failed"), "{}", header.line());
+        }
+        // each fixture starts with a setup call before the call whose
+        // nested rows are at issue; remove that pair of events.
+        let journal = all
+            .lines()
+            .enumerate()
+            .filter(|(n, _)| ![4, 5].contains(n))
+            .enumerate()
+            .map(|(n, (_, line))| {
+                let mut event: Value = serde_json::from_str(line).expect("event");
+                event["seq"] = json!(n + 1);
+                event.to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut rig = Rig::with_journal(&journal);
+        assert!(
+            rows_where(&mut rig, |b| matches!(b, RowBody::Group(_))).is_empty(),
+            "{name}"
+        );
+        let details = rows_where(&mut rig, |b| {
+            matches!(b, RowBody::Tests(_) | RowBody::Child(_))
+        });
+        assert_eq!(details.len(), 1, "{name}");
+        let row = painted(&mut rig, details[0].1);
+        assert!(
+            row.has(if name == "tests" {
+                "Ran 3 tests"
+            } else {
+                "Run `nproc`"
+            }),
+            "{}",
+            row.line()
+        );
+    }
+}
+
+#[test]
+fn a_narrow_group_keeps_its_disclosure_status_and_summaries_apart() {
+    let j = ev_desk::staged_feed::journal(ev_desk::staged_feed::FeedWorld::Groups);
+    let mut rig = Rig::with_journal(&j.text());
+    rig.send(ev_host::Event::Resized {
+        size: (640.0, 800.0),
+        scale: 2.0,
+    });
+    let groups = rows_where(&mut rig, |b| matches!(b, RowBody::Group(_)));
+    for (_, id) in groups {
+        let row = painted(&mut rig, id);
+        let mut spans = {
+            let feed = rig.desk().feed().expect("feed");
+            let shown = feed
+                .view()
+                .surface()
+                .shown_rows()
+                .find(|r| r.id == id)
+                .expect("shown");
+            shown
+                .chunk
+                .expect("chunk")
+                .texts()
+                .iter()
+                .map(|t| {
+                    (
+                        shown.rect.x + t.origin.x,
+                        shown.rect.x + t.origin.x + t.lines.lines[0].width,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut icons = 0;
+        for (instance, slot) in rig.script.handler().presenter().0.resolved() {
+            let rect = instance.rect();
+            let (x, y) = (rect.x + slot.offset[0], rect.y + slot.offset[1]);
+            if instance.glyph_slot().is_some()
+                && rect.w >= 10.0
+                && y >= row.rect.y
+                && y < row.rect.y + row.rect.h
+                && x >= row.texts[0].x - 24.0
+                && x < row.rect.x + row.rect.w
+            {
+                icons += 1;
+                spans.push((x, x + rect.w));
+            }
+        }
+        assert_eq!(icons, 2, "disclosure and status: {}", row.line());
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in spans.windows(2) {
+            assert!(
+                pair[0].1 <= pair[1].0 + 0.01,
+                "overlap {pair:?}: {}",
+                row.line()
+            );
+        }
+    }
+}

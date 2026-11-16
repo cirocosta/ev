@@ -131,6 +131,10 @@ pub enum FeedWorld {
     /// Tool calls: verbs by outcome, a skip, a diff open in place, remote
     /// tools, and the plan of a running turn.
     Tools,
+    /// Shell calls whose lines preview their scripts.
+    Shell,
+    /// Activity groups and thoughts.
+    Groups,
 }
 
 /// The id of every staged feed's session.
@@ -142,6 +146,8 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Turns => turns(),
         FeedWorld::Answers => answers(),
         FeedWorld::Tools => tools(),
+        FeedWorld::Shell => shell(),
+        FeedWorld::Groups => groups(),
     }
 }
 
@@ -152,11 +158,13 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Turns => ("Turns and notes", SessionStatus::Idle),
         FeedWorld::Answers => ("Answers", SessionStatus::Running),
         FeedWorld::Tools => ("Tool calls", SessionStatus::Running),
+        FeedWorld::Shell => ("Shell previews", SessionStatus::Idle),
+        FeedWorld::Groups => ("Activity groups", SessionStatus::Running),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
         FeedWorld::Answers => (staged.streaming(STREAMING), key),
-        FeedWorld::Turns | FeedWorld::Tools => (staged, key),
+        FeedWorld::Turns | FeedWorld::Tools | FeedWorld::Shell | FeedWorld::Groups => (staged, key),
     }
 }
 
@@ -340,6 +348,137 @@ fn tools() -> Journal {
             "steps": [{"text": "pin the digest", "status": "done"},
                 {"text": "file the follow-up", "status": "done"},
                 {"text": "check staging", "status": "in_progress"}]}}}),
+    );
+    j
+}
+
+/// A turn's input, start and prompt.
+fn opened(j: &mut Journal, prompt: &str) {
+    j.push(
+        0,
+        "input",
+        json!({"id": "i1", "text": prompt, "mode": "queue"}),
+    );
+    j.push(0, "turn.start", json!({"id": "t1"}));
+    j.push(
+        0,
+        "message",
+        json!({"role": "user", "text": prompt, "input": "i1"}),
+    );
+}
+
+fn shell() -> Journal {
+    let mut j = Journal::new(json!({"title": "Shell previews"}));
+    opened(&mut j, "Check the deploy scripts.");
+    let scripts = [
+        "set -e\ncargo fmt --check\ncargo test -p ev-session",
+        "rg needle src | head -20 && echo found",
+        "sleep 1 &\ncargo test",
+        "for f in *.sh; do shellcheck \"$f\"; done\necho checked",
+        "cat <<'EOF' > notes.txt\nrollback pinned\nEOF\necho saved",
+        "python3 -u - <<'PY'\nprint('hi')\nPY",
+        "LONG_ENVIRONMENT=literal cargo test --all",
+        "echo a\necho b\necho c\necho d\necho e",
+        "for f in a b\ndo echo \"$f\"; done",
+    ];
+    for (n, script) in scripts.iter().enumerate() {
+        j.call(
+            1,
+            &format!("c{n}"),
+            "shell",
+            json!({"action": "run", "command": script}),
+            json!({"text": "{\"exit_code\":0,\"output\":\"ok\\n\"}",
+                "facts": {"shell": {"id": format!("sh{n}"), "exit_code": 0, "output_lines": 1}}}),
+        );
+    }
+    j.push(
+        3,
+        "message",
+        json!({"role": "assistant", "text": "Every script checks out."}),
+    );
+    j.push(4, "turn.end", json!({"id": "t1", "status": "done"}));
+    j
+}
+
+fn thought(j: &mut Journal, segment: &str, text: &str, end: Option<Value>) {
+    j.push(
+        1,
+        "thinking",
+        json!({"op": "delta", "turn": "t1", "segment": segment, "delta": text}),
+    );
+    if let Some(mut end) = end {
+        end["op"] = json!("end");
+        end["turn"] = json!("t1");
+        end["segment"] = json!(segment);
+        for flag in ["truncated", "interrupted"] {
+            if end.get(flag).is_none() {
+                end[flag] = json!(false);
+            }
+        }
+        j.push(2, "thinking", end);
+    }
+}
+
+fn groups() -> Journal {
+    let mut j = Journal::new(json!({"title": "Activity groups"}));
+    opened(&mut j, "Find why the nightly import fails.");
+    thought(
+        &mut j,
+        "s0",
+        "The import reads the ledger first.",
+        Some(json!({"duration_ms": 3200})),
+    );
+    j.call(
+        2,
+        "e1",
+        "edit_file",
+        json!({"path": "/elsewhere/import.rs"}),
+        json!({"text": "ok", "facts": {"edit": {"path": "/elsewhere/import.rs", "added": 5, "removed": 2}},
+            "run": {"start": "2026-10-18T10:00:02Z", "duration_ms": 1500}}),
+    );
+    j.call(
+        4,
+        "c1",
+        "shell",
+        json!({"command": "cargo test -p import"}),
+        json!({"text": "failed", "facts": {"shell": {"id": "", "exit_code": 1}},
+            "run": {"start": "2026-10-18T10:00:10Z", "duration_ms": 2500}}),
+    );
+    j.push(
+        14,
+        "message",
+        json!({"role": "assistant", "text": "The test fails on the ledger's time zone."}),
+    );
+    thought(
+        &mut j,
+        "s1",
+        "Check the zone.",
+        Some(json!({"duration_ms": 450})),
+    );
+    thought(
+        &mut j,
+        "s2",
+        "A long thought.",
+        Some(json!({"duration_ms": 5000, "truncated": true})),
+    );
+    j.push(
+        16,
+        "message",
+        json!({"role": "assistant", "text": "Now running it under UTC."}),
+    );
+    j.call(
+        18,
+        "c2",
+        "shell",
+        json!({"command": "TZ=UTC cargo test -p import"}),
+        json!({"text": "ok", "facts": {"shell": {"id": "", "exit_code": 0}}}),
+    );
+    j.call(
+        20,
+        "c3",
+        "shell",
+        json!({"command": "cargo test --all"}),
+        Value::Null,
     );
     j
 }
