@@ -407,6 +407,64 @@ pub fn plain_resize(env: &Env) {
     });
 }
 
+/// A hidden view has no display ticks; its resize still owes a frame.
+pub fn hidden_resize(env: &Env) {
+    env.view.setHidden(true);
+    let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(490.0, 345.0));
+    check(
+        since(mark)
+            .iter()
+            .any(|event| matches!(event, Event::Frame(_))),
+        || "hidden resize stranded the requested frame".into(),
+    );
+    env.view.setHidden(false);
+}
+
+/// Hiding after a visible resize must release the already deferred frame.
+pub fn pending_resize_then_hide(env: &Env) {
+    let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(495.0, 348.0));
+    check(
+        !since(mark).iter().any(|e| matches!(e, Event::Frame(_))),
+        || "visible resize did not defer before hiding".into(),
+    );
+    env.view.setHidden(true);
+    check(
+        since(mark).iter().any(|e| matches!(e, Event::Frame(_))),
+        || "hiding stranded an already deferred resize".into(),
+    );
+    env.view.setHidden(false);
+}
+
+/// Without a link, external resize retains its transactional fallback.
+pub fn no_clock_resize(env: &Env) {
+    check(ev_host::mac::remove_frame_clock(&env.window), || {
+        "no view whose clock can be removed".into()
+    });
+    let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(510.0, 355.0));
+    let transactions: Vec<bool> = LOG.with(|log| {
+        log.borrow()[mark..]
+            .iter()
+            .filter(|entry| matches!(&entry.event, Some(Event::Frame(f)) if f.kind == ev_host::FrameKind::Resize))
+            .map(|entry| entry.tx)
+            .collect()
+    });
+    check(transactions == [true], || {
+        format!("no-clock resize fallback transactions: {transactions:?}")
+    });
+    check(
+        !since(mark)
+            .iter()
+            .any(|event| matches!(event, Event::Frame(f) if f.kind == ev_host::FrameKind::Clock)),
+        || "removed clock delivered a frame".into(),
+    );
+}
+
 fn commits_of(events: &[Event]) -> Vec<String> {
     events
         .iter()

@@ -120,6 +120,7 @@ mod window_test {
         frames: u64,
         mark: u64,
         sizes_checked: bool,
+        last_resize: Option<((f32, f32), f32)>,
         /// Allocation count at the end of the last frame callback.
         alloc_end: Option<u64>,
         alloc_gaps: u32,
@@ -147,7 +148,7 @@ mod window_test {
         }
 
         /// Size, scale and the layer's drawable size must agree.
-        fn check_sizes(&mut self, host: &mut dyn Host, event_size: (f32, f32), event_scale: f32) {
+        fn check_sizes(&self, host: &mut dyn Host, event_size: (f32, f32), event_scale: f32) {
             let Some(window) = self.window.and_then(|id| host.window(id)) else {
                 return;
             };
@@ -161,9 +162,6 @@ mod window_test {
                     )
                 },
             );
-            check(size == (400.0, 300.0), || {
-                format!("content size {size:?}, wanted 400x300")
-            });
             let Some(layer) = layer else {
                 check(false, || "no metal layer".into());
                 return;
@@ -183,7 +181,6 @@ mod window_test {
                 (layer.contentsScale() - f64::from(scale)).abs() < 1e-6,
                 || format!("contentsScale {}, scale {scale}", layer.contentsScale()),
             );
-            self.sizes_checked = true;
         }
 
         fn finish(&mut self, host: &mut dyn Host) {
@@ -430,7 +427,11 @@ mod window_test {
                         || format!("external resize burst frame: {frames:?}"),
                     );
                     self.log_mark = log_len();
-                    Self::probe(host, probes::live_resize_start);
+                    Self::probe(host, |env| {
+                        probes::hidden_resize(env);
+                        probes::pending_resize_then_hide(env);
+                        probes::live_resize_start(env);
+                    });
                 }
                 6 => {
                     // a request during a live resize waits: ticks hold.
@@ -566,6 +567,7 @@ mod window_test {
                 27 => {
                     Self::probe(host, probes::terminate_later);
                 }
+                28 => Self::probe(host, probes::no_clock_resize),
                 _ => {
                     check(self.quit_requests == 1, || {
                         format!("{} QuitRequested commands, wanted 1", self.quit_requests)
@@ -677,10 +679,21 @@ mod window_test {
                     });
                 });
             }
+            if self.phase == Phase::Probing
+                && matches!(event, Event::Frame(_))
+                && let Some((size, scale)) = self.last_resize
+            {
+                self.check_sizes(host, size, scale);
+            }
             match event {
                 Event::Resized { size, scale } => {
+                    self.last_resize = Some((size, scale));
                     if !self.sizes_checked {
+                        check(size == (400.0, 300.0), || {
+                            format!("content size {size:?}, wanted 400x300")
+                        });
                         self.check_sizes(host, size, scale);
+                        self.sizes_checked = true;
                     }
                     if self.phase == Phase::Probing {
                         // The real UI requests a frame on every size event.
@@ -808,6 +821,7 @@ mod window_test {
             frames: 0,
             mark: 0,
             sizes_checked: false,
+            last_resize: None,
             alloc_end: None,
             alloc_gaps: 0,
             alloc_measured: 0,

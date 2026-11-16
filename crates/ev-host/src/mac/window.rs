@@ -109,6 +109,9 @@ impl WindowShared {
         if self.visible.replace(visible) != visible {
             self.post(Event::Visibility(visible));
         }
+        if !visible {
+            self.release_deferred_resize();
+        }
     }
 
     fn teardown(&self) {
@@ -170,6 +173,12 @@ define_class!(
                 let object = n.object();
                 let window = object.and_then(|o| o.downcast::<NSWindow>().ok());
                 self.with(|shared| shared.screen_changed(window.as_deref()));
+                if let Some(view) = window
+                    .and_then(|window| window.contentView())
+                    .and_then(|view| view.downcast::<EvView>().ok())
+                {
+                    view.sync_layer();
+                }
             });
         }
 

@@ -114,6 +114,7 @@ impl Clock {
     /// Stops the clock for good.
     pub(super) fn teardown(&self) {
         self.requested.set(false);
+        self.deferred_resize.set(false);
         self.running.set(false);
         self.armed.set(None);
         if let Some(link) = self.link.borrow_mut().take() {
@@ -247,9 +248,9 @@ impl WindowShared {
     /// Defers an external resize to the display clock unless it is a live
     /// drag or no clock is available. Pre-arm before sending `Resized`, so
     /// a handler's request cannot draw inside the `AppKit` callback.
-    pub(super) fn defer_resize_frame(&self) -> bool {
+    pub(super) fn defer_resize_frame(&self, displayed: bool) -> bool {
         let clock = &self.clock;
-        if clock.live_resize.get() || clock.link.borrow().is_none() {
+        if !displayed || clock.live_resize.get() || clock.link.borrow().is_none() {
             return false;
         }
         clock.deferred_resize.set(true);
@@ -261,7 +262,14 @@ impl WindowShared {
         true
     }
 
-    /// Queues the frame that follows a live size or scale change.
+    /// A hidden or detached view cannot deliver the tick this resize awaits.
+    pub(super) fn release_deferred_resize(&self) {
+        if self.clock.deferred_resize.replace(false) {
+            self.post_resize_frame();
+        }
+    }
+
+    /// Queues a transactional resize, including the unavailable-clock fallback.
     pub(super) fn post_resize_frame(&self) {
         self.post_frame(FrameKind::Resize);
     }

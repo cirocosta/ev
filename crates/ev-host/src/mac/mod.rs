@@ -83,7 +83,7 @@ mod window;
 pub use app::run;
 pub use present::on_presented;
 #[doc(hidden)]
-pub use probe::{accessibility, input_client, set_marked_text};
+pub use probe::{accessibility, input_client, remove_frame_clock, set_marked_text};
 pub use synth::ScrollInjector;
 pub use usage::{ProcessUsage, process_usage};
 pub use window::{MacWindow, metal_layer};
