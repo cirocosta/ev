@@ -410,6 +410,7 @@ pub struct Palette {
     /// The session the palette was opened over: the palette closes when
     /// another shows.
     pub context: Option<SessionKey>,
+    pub(crate) origin: Option<(crate::panes::PaneId, Option<crate::panes::Resource>)>,
     /// Where the workspace's files stand.
     pub files: Files,
     /// The first row in view.
@@ -513,6 +514,7 @@ impl Palette {
             footer: (None, String::new()),
             query: TextFieldState::new(),
             context: None,
+            origin: None,
             files: Files::NotRequested,
             top: 0,
             back: Return::Nowhere,

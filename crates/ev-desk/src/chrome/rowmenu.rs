@@ -35,6 +35,8 @@ pub enum Toggle {
 #[derive(Clone, Debug)]
 pub struct RowMenu {
     pub key: SessionKey,
+    pub(crate) origin: Option<(crate::panes::PaneId, Option<crate::panes::Resource>)>,
+    pub(crate) open: bool,
     /// The working directory the session lists; empty when none.
     pub cwd: Arc<str>,
     pub updated_ms: i64,
@@ -63,6 +65,8 @@ impl RowMenu {
         };
         Some(Self {
             key: summary.key.clone(),
+            origin: None,
+            open: false,
             cwd: Arc::clone(&summary.cwd),
             updated_ms: summary.updated_ms,
             toggle,
@@ -95,6 +99,7 @@ pub fn archive_label(summary: &ev_live::Summary) -> Option<&'static str> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
+    Beside,
     CopyId,
     CopyDirectory,
     Toggle(Toggle),
@@ -132,6 +137,19 @@ pub fn menu(ui: &mut Ui, styles: &Styles, state: &RowMenu, window: (f32, f32)) -
     ui.floating(float, Anchor::Point(state.at), &panel, |ui| {
         if item(ui, styles, 0, "Open", true) {
             out.pick = Some(Pick::Open);
+        }
+        if item(
+            ui,
+            styles,
+            5,
+            if state.open {
+                "Move Tab Beside"
+            } else {
+                "Open Beside"
+            },
+            state.origin.is_some(),
+        ) {
+            out.pick = Some(Pick::Beside);
         }
         if item(ui, styles, 1, "Copy Session ID", true) {
             out.pick = Some(Pick::CopyId);

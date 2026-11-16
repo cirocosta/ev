@@ -24,13 +24,20 @@ const PAN_STEP: f32 = 240.0;
 impl Desk {
     /// Carries out a click on the active feed.
     pub fn feed_click(&mut self, click: &Click) {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.feed_click_at(tab_index, click);
+    }
+
+    pub(crate) fn feed_click_at(&mut self, tab_index: usize, click: &Click) {
         let Some(hit) = click.hit.hit.and_then(Hit::decode) else {
             // a call that started a child session opens it in place
-            self.toggle_inline_child(click.hit.index, click.hit.id);
+            self.toggle_inline_child_at(tab_index, click.hit.index, click.hit.id);
             return;
         };
         let (index, id) = (click.hit.index, click.hit.id);
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
@@ -43,17 +50,17 @@ impl Desk {
         }
         match hit {
             Hit::Fold => {
-                self.toggle_fold(index);
+                self.toggle_fold_at(tab_index, index);
             }
             Hit::ShowMore => {
                 let head = tab.data.head_of_chunks(index);
-                self.toggle_fold(head);
+                self.toggle_fold_at(tab_index, head);
             }
             Hit::Clip => {
                 // the control sits on the cut row (closed) or on the last
                 // row (open): both answer for the message's cut row
                 if let Some(cut) = tab.data.cut_row(index) {
-                    self.toggle_fold(cut);
+                    self.toggle_fold_at(tab_index, cut);
                 }
             }
             Hit::Link(span) => {
@@ -62,7 +69,7 @@ impl Desk {
                 {
                     let machine = tab.key.machine.clone();
                     let (target, link) = (span.target.clone(), span.link.clone());
-                    self.follow_link(&machine, target.as_deref(), link.as_deref());
+                    self.follow_link_at(tab_index, &machine, target.as_deref(), link.as_deref());
                 }
             }
             Hit::OpenFile => {
@@ -100,13 +107,13 @@ impl Desk {
             Hit::Pan(right) => tab
                 .data
                 .pan(index, if right { PAN_STEP } else { -PAN_STEP }),
-            Hit::OpenSettings => self.recover_credential(click, &row),
+            Hit::OpenSettings => self.recover_credential_at(tab_index, click, &row),
             Hit::Decide(approved) => {
                 if click.hit.present
                     && tab.data.snapshot().approval_row == Some(row.id)
                     && matches!(&*row.body, RowBody::Approval(a) if a.decision == ev_live::row::Decision::Pending)
                 {
-                    self.decide(approved);
+                    self.decide_at(tab_index, approved);
                 }
             }
             Hit::Prompt => {
@@ -115,13 +122,13 @@ impl Desk {
                     self.open_prompt(&key, id);
                 }
             }
-            Hit::Composer => self.resume_question(click, &row),
+            Hit::Composer => self.resume_question_at(tab_index, click, &row),
         }
         self.again = true;
     }
 
-    fn recover_credential(&mut self, click: &Click, row: &ev_live::Row) {
-        let Some(tab) = self.tabs.active_tab() else {
+    fn recover_credential_at(&mut self, tab_index: usize, click: &Click, row: &ev_live::Row) {
+        let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
         let RowBody::TurnEnd(end) = &*row.body else {
@@ -144,8 +151,8 @@ impl Desk {
         self.recover_connection(machine, connection);
     }
 
-    fn resume_question(&mut self, click: &Click, row: &ev_live::Row) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+    fn resume_question_at(&mut self, tab_index: usize, click: &Click, row: &ev_live::Row) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         if !click.hit.present
@@ -167,12 +174,20 @@ impl Desk {
     /// what a link is: a file of the workspace, another session, or a
     /// shell run the answer cites. A link with no mark is a URL, except
     /// the `ev:` references the server did not resolve, which open nothing.
-    fn follow_link(&mut self, machine: &str, target: Option<&LinkTarget>, link: Option<&str>) {
+    fn follow_link_at(
+        &mut self,
+        tab_index: usize,
+        machine: &str,
+        target: Option<&LinkTarget>,
+        link: Option<&str>,
+    ) {
         match target {
-            Some(LinkTarget::File { path, line, .. }) => self.open_file_as(path, *line, true),
+            Some(LinkTarget::File { path, line, .. }) => {
+                self.open_file_as_at(tab_index, path, *line, true);
+            }
             Some(LinkTarget::Session { id }) => self.open_child(machine, id),
             Some(LinkTarget::Shell { row: Some(row), .. }) => {
-                if let Some(tab) = self.tabs.active_tab_mut() {
+                if let Some(tab) = self.tabs.get_mut(tab_index) {
                     tab.data.show_row(row.0);
                 }
             }
@@ -194,7 +209,7 @@ impl Desk {
                         .and_then(|n| n.parse().ok())
                         .unwrap_or(0);
                     if !path.is_empty() {
-                        self.open_file_as(path, at_line, true);
+                        self.open_file_as_at(tab_index, path, at_line, true);
                     }
                 }
             },
@@ -210,8 +225,25 @@ impl Desk {
     /// [`Desk::open_file`], as a preview when `followed` (a link was
     /// followed) and the file is Markdown.
     pub fn open_file_as(&mut self, path: &str, line: u32, followed: bool) {
-        let Some(tab) = self.tabs.active_tab() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.open_file_as_at(tab_index, path, line, followed);
+    }
+
+    pub(crate) fn open_file_as_at(
+        &mut self,
+        tab_index: usize,
+        path: &str,
+        line: u32,
+        followed: bool,
+    ) {
+        let Some(tab) = self.tabs.get(tab_index) else {
             self.notify(format!("Cannot open {path}: no session is open"));
+            return;
+        };
+        let resource = crate::panes::Resource::Session(tab.serial);
+        let Some(origin) = self.panes.placement(resource) else {
             return;
         };
         let session = tab.key.clone();
@@ -223,7 +255,7 @@ impl Desk {
             .filter(|_| !cwd.is_empty())
             .unwrap_or(path);
         let root = self.session_root(&session);
-        self.open_workspace_file_as(&session, &root, relative, line, followed);
+        self.open_workspace_file_as_in(origin, &session, &root, relative, line, followed);
     }
 
     /// Shows `text` in the status bar for a few seconds.
@@ -247,10 +279,21 @@ impl Desk {
 
     /// Carries out what the composer reported in a frame.
     pub fn composer_outcome(&mut self, out: &Outcome) {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.composer_outcome_at(tab_index, out);
+    }
+
+    #[allow(clippy::too_many_lines)] // one rendered composer's outcomes
+    pub(crate) fn composer_outcome_at(&mut self, tab_index: usize, out: &Outcome) {
         if let Some(act) = out.plan {
-            self.plan_act(act);
+            self.plan_act_at(tab_index, act);
         }
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let command = self.tabs.get(tab_index).is_some_and(|tab| {
+            self.command_resource() == Some(crate::panes::Resource::Session(tab.serial))
+        });
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let hub = self.wiring.hub();
@@ -316,7 +359,7 @@ impl Desk {
             // Esc stops the turn that runs; with none it returns to the feed
             if snap.running {
                 action = Some(Action::Stop);
-            } else {
+            } else if command {
                 self.focus_feed = true;
             }
         }
@@ -336,18 +379,18 @@ impl Desk {
         if sent {
             tab.data.follow_latest();
         }
-        if out.leave {
+        if out.leave && command {
             self.focus_feed = true;
         }
         if out.edit {
-            self.open_draft();
+            self.open_draft_at(tab_index);
         }
         if out.canvas {
             self.notify("Drawing a canvas is not built yet".to_owned());
         }
-        self.chips_outcome(out);
+        self.chips_outcome_at(tab_index, out);
         if let Some((command, value)) = out.command.clone() {
-            self.run_slash(command, value);
+            self.run_slash_at(tab_index, command, value);
         }
         self.again = true;
     }
@@ -356,7 +399,14 @@ impl Desk {
     /// (whose id is `id`), inside the parent's own feed: the data plane
     /// follows the child and splices its rows in below the row.
     pub fn toggle_inline_child(&mut self, index: usize, id: u64) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.toggle_inline_child_at(tab_index, index, id);
+    }
+
+    pub(crate) fn toggle_inline_child_at(&mut self, tab_index: usize, index: usize, id: u64) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let Some(row) = tab.data.row(index).filter(|r| r.id.0 == id) else {
@@ -383,8 +433,15 @@ impl Desk {
     /// the rows cut. The data plane builds it; it reaches the clipboard
     /// when it arrives. Returns whether the row is a shell call.
     pub fn copy_shell(&mut self, index: usize) -> bool {
+        let Some(tab_index) = self.tabs.active() else {
+            return false;
+        };
+        self.copy_shell_at(tab_index, index)
+    }
+
+    pub(crate) fn copy_shell_at(&mut self, tab_index: usize, index: usize) -> bool {
         use std::sync::Arc;
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return false;
         };
         let Some(row) = tab.data.row(index) else {
@@ -453,9 +510,23 @@ impl Desk {
         }
     }
 
+    pub(crate) fn start_search_at(&mut self, tab_index: usize) {
+        let waker = self.cx.waker.clone();
+        if let Some(tab) = self.tabs.get_mut(tab_index) {
+            tab.data.composer.cancel_focus();
+            tab.data.start_search(&waker, Back::Composer);
+            self.again = true;
+        }
+    }
+
     /// What the reader did in the find bar.
-    pub(crate) fn search_outcome(&mut self, out: crate::chrome::search::Outcome, ui: &mut Ui) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+    pub(crate) fn search_outcome_at(
+        &mut self,
+        tab_index: usize,
+        out: crate::chrome::search::Outcome,
+        ui: &mut Ui,
+    ) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let mut opened = false;
@@ -469,7 +540,7 @@ impl Desk {
             self.remember_folds();
         }
         if out.close {
-            self.close_search(ui);
+            self.close_search_at(tab_index, ui);
         }
         self.again = true;
     }
@@ -477,10 +548,10 @@ impl Desk {
     /// Closes the search of the active feed: the keyboard goes back to
     /// where it was when the search began, or to the composer when that
     /// is gone.
-    pub(crate) fn close_search(&mut self, ui: &mut Ui) {
+    pub(crate) fn close_search_at(&mut self, tab_index: usize, ui: &mut Ui) {
         let Some(back) = self
             .tabs
-            .active_tab_mut()
+            .get_mut(tab_index)
             .and_then(|tab| tab.data.leave_search(ui))
         else {
             return;
@@ -491,7 +562,11 @@ impl Desk {
                 self.restore_to = Some(node);
                 self.restore_focus = true;
             }
-            Back::View(_) | Back::Composer => self.focus_composer(),
+            Back::View(_) | Back::Composer => {
+                if let Some(tab) = self.tabs.get_mut(tab_index) {
+                    tab.data.composer.focus();
+                }
+            }
         }
         self.again = true;
     }
@@ -499,10 +574,15 @@ impl Desk {
     /// What the reader did with the keys while the feed had them: `/`
     /// starts a search or selects its query, `n` and `N` move between
     /// matches, Esc closes it.
-    pub(crate) fn feed_keys(&mut self, keys: crate::page::FeedKeys, ui: &mut Ui) {
+    pub(crate) fn feed_keys_at(
+        &mut self,
+        tab_index: usize,
+        keys: crate::page::FeedKeys,
+        feed: Option<ev_ui::Id>,
+        ui: &mut Ui,
+    ) {
         let waker = self.cx.waker.clone();
-        let feed = self.focused.feed;
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let mut opened = false;
@@ -521,7 +601,7 @@ impl Desk {
             self.remember_folds();
         }
         if close {
-            self.close_search(ui);
+            self.close_search_at(tab_index, ui);
         }
         if keys != crate::page::FeedKeys::default() {
             self.again = true;

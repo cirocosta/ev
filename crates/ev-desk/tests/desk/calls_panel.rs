@@ -131,7 +131,7 @@ fn rig(filler: usize, directory: Vec<DirectoryUpdate>) -> Rig {
     rig.settle("the journal is in view", |desk| {
         desk.feed().is_some_and(|f| {
             // the counts are always there; the calls only once a tool is open
-            f.snapshot()
+            f.facts()
                 .summary
                 .tools
                 .iter()
@@ -204,7 +204,7 @@ fn open_tool(rig: &mut Rig, tool: &str) {
     click(rig, &ev_live::row::tool_label(tool));
     rig.settle("the call index is built", |desk| {
         desk.feed().is_some_and(|f| {
-            f.snapshot().summary.calls_watched && f.snapshot().summary.calls_of(tool).is_some()
+            f.facts().summary.calls_watched && f.facts().summary.calls_of(tool).is_some()
         })
     });
 }
@@ -212,7 +212,7 @@ fn open_tool(rig: &mut Rig, tool: &str) {
 /// The index in the feed of the first call of `tool` and its row id.
 fn first_call_row(rig: &mut Rig, tool: &str) -> (usize, u64) {
     let feed = rig.desk().feed().expect("feed");
-    let snap = Arc::clone(feed.snapshot());
+    let snap = Arc::clone(feed.facts());
     let id = snap
         .summary
         .calls_of(tool)

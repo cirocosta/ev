@@ -34,6 +34,8 @@ use crate::chrome::titlebar::{self as tabs, MenuButton};
 use crate::chrome::{empty, gallery, side, toolbar};
 use crate::feed::copy::row_text;
 use crate::icons::{FloatMarks, Icon, Mark};
+use crate::pane_ops::{pane_scope, resource_scope};
+use crate::panes::{PaneId, Resource};
 use crate::theme::{size, slots};
 
 /// The jump-to-latest button's side, how far above the feed's end it
@@ -115,7 +117,6 @@ impl Desk {
         self.mark_clips.clear();
         self.float_marks.clear();
         self.draft_frames += 1;
-        self.find_bar(ui);
         let column = Style::column().grow();
         ui.container(Id::new("root"), &column, |ui| {
             let body = Style::row().grow();
@@ -158,7 +159,7 @@ impl Desk {
                     .take()
                     .is_some_and(|node| ui.focus_node(node))
             {
-                self.focus_composer();
+                self.focus_selected();
                 self.again = true;
             }
             let now = ui.focused();
@@ -327,140 +328,266 @@ impl Desk {
     }
 
     fn main_column(&mut self, ui: &mut Ui) {
-        let background = ui.theme().background;
-        let style = Style::column().grow().fill(background);
-        // the conversation behind a view or a page keeps its state too
-        let active = self.tabs.active().filter(|_| self.conversation_shown());
-        for (at, tab) in self.tabs.iter().enumerate() {
-            if active != Some(at) {
-                // a hidden tab keeps its retained state: scroll offset,
-                // the surface's widget state
-                ui.retain_scope(Id::new("tab").with(tab.serial));
+        for tab in self.tabs.iter() {
+            if !self.resource_visible(Resource::Session(tab.serial)) {
+                ui.retain_absolute_scope(resource_scope(Resource::Session(tab.serial)));
+            }
+        }
+        for view in self.views.iter() {
+            if !self.resource_visible(Resource::View(view.serial)) {
+                ui.retain_absolute_scope(resource_scope(Resource::View(view.serial)));
             }
         }
         let window = ui.input().size;
         let machine = self.only_machine();
-        self.retain_file_tabs(ui);
-        self.retain_views(ui);
+        let style = Style::column().grow().fill(ui.theme().background);
         ui.container(Id::new("main"), &style, |ui| {
-            // content sits under the strip while the feed is scrolled
-            let edge = self.conversation_shown()
-                && self
-                    .tabs
-                    .active_tab_mut()
-                    .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.scroll > 0.5));
-            let edge = edge || self.page_scrolled();
-            let enabled = self.can_open_view();
-            let facts = tabs::Facts {
-                sidebar_open: self.sidebar_open,
-                covered: self.covered(),
-                edge,
-                menu: MenuButton {
-                    enabled,
-                    items: self.view_menu.as_deref().filter(|_| enabled),
-                    cursor: &self.view_menu_cursor,
-                },
-            };
-            let shaper = std::sync::Arc::clone(&self.cx.shaper);
-            let picked = tabs::strip(
-                ui,
-                &self.styles,
-                (&*shaper, &mut self.strip_widths),
-                &self.tabs,
-                &self.views,
-                &facts,
-                &mut self.marks,
-                &mut self.mark_clips,
-                &mut self.actions,
-            );
-            self.view_menu_out(picked);
-            self.tab_menu_frame(ui);
-            if self.archives.is_some() {
-                self.declare_archives(ui);
-                return;
-            }
-            if self.machine_page.is_some() {
-                self.declare_machine_page(ui);
-                return;
-            }
-            if self.project_page.is_some() {
-                self.declare_project_page(ui);
-                return;
-            }
-            if self.buttons_gallery {
-                gallery::buttons(ui, &self.styles, &mut self.marks);
-                return;
-            }
-            if self.settings_open {
-                self.declare_settings(ui);
-                return;
-            }
             self.sync_menus(ui);
-            if self.start.is_some() {
-                self.declare_start(ui);
-                return;
-            }
-            if self.tabs.active().is_none() && self.views.shown.is_none() {
-                if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
-                    // a window with nothing to open starts on Home
-                    self.open_home();
+            if self.covered() || self.command_resource().is_none() {
+                let pane = self.panes.command();
+                ui.absolute_scope(pane_scope(pane), |ui| self.pane_strip(ui, pane, true));
+                if self.archives.is_some() {
+                    self.declare_archives(ui);
+                    return;
+                }
+                if self.machine_page.is_some() {
+                    self.declare_machine_page(ui);
+                    return;
+                }
+                if self.project_page.is_some() {
+                    self.declare_project_page(ui);
+                    return;
+                }
+                if self.buttons_gallery {
+                    gallery::buttons(ui, &self.styles, &mut self.marks);
+                    return;
+                }
+                if self.settings_open {
+                    self.declare_settings(ui);
+                    return;
+                }
+                if self.start.is_some() {
                     self.declare_start(ui);
                     return;
                 }
-                let page = empty::Facts {
-                    height: window.h,
-                    any_sessions: self.sidebar.snapshot().total > 0,
-                    machine: machine.as_deref(),
-                };
-                let out = empty::ready(ui, &self.styles, &page, &mut self.marks);
-                if out.directory {
-                    self.open_directory_page();
-                } else if out.general {
-                    self.start_general();
+                if self.tabs.active().is_none() && self.views.shown.is_none() {
+                    if empty::is_home(self.ever_opened, !self.pending.is_empty()) {
+                        // a window with nothing to open starts on Home
+                        self.open_home();
+                        self.declare_start(ui);
+                        return;
+                    }
+                    let facts = empty::Facts {
+                        height: window.h,
+                        any_sessions: self.sidebar.snapshot().total > 0,
+                        machine: machine.as_deref(),
+                    };
+                    let out = empty::ready(ui, &self.styles, &facts, &mut self.marks);
+                    if out.directory {
+                        self.open_directory_page();
+                    } else if out.general {
+                        self.start_general();
+                    }
+                    return;
                 }
-                return;
-            }
-            if self.views.file_shown() {
-                self.file_page(ui);
-            } else if self.views.term_shown() {
-                self.term_page(ui);
-            } else if self.views.shown.is_some() {
-                self.view_page(ui);
             } else {
-                self.feed_page(ui);
+                ui.container(Id::new("panes"), &Style::row().grow(), |ui| {
+                    let count = self.panes.panes().len();
+                    for index in 0..count {
+                        let Some(pane) = self.panes.panes().get(index).map(crate::panes::Pane::id)
+                        else {
+                            break;
+                        };
+                        ui.absolute_scope(pane_scope(pane), |ui| {
+                            let width = self
+                                .panes
+                                .pane(pane)
+                                .map_or(crate::panes::DEFAULT_WIDTH, crate::panes::Pane::width);
+                            let mut style = Style::column().grow().width(Sizing::grow(width));
+                            if count > 1 {
+                                style = style.clip();
+                            }
+                            ui.control(Id::new("pane-root"), Role::None, "", &style, |ui, _| {
+                                self.pane_strip(ui, pane, index == 0);
+                                let Some(resource) =
+                                    self.panes.pane(pane).and_then(crate::panes::Pane::selected)
+                                else {
+                                    return;
+                                };
+                                if self.panes.command() == pane {
+                                    self.resource_page(ui, resource);
+                                } else {
+                                    ui.without_focus_requests(|ui| {
+                                        self.resource_page(ui, resource);
+                                    });
+                                }
+                            });
+                        });
+                    }
+                });
             }
+            self.declare_view_menu(ui);
+            self.tab_menu_frame(ui);
+        });
+    }
+
+    fn pane_strip(&mut self, ui: &mut Ui, id: PaneId, leading: bool) {
+        let selected = self.panes.pane(id).and_then(crate::panes::Pane::selected);
+        let edge = if self.covered() {
+            self.page_scrolled()
+        } else {
+            match selected {
+                Some(Resource::Session(serial)) => self
+                    .tabs
+                    .find_serial(serial)
+                    .and_then(|at| self.tabs.get_mut(at))
+                    .is_some_and(|tab| {
+                        tab.data
+                            .view()
+                            .layout()
+                            .is_some_and(|layout| layout.scroll > 0.5)
+                    }),
+                _ => self.panes.command() == id && self.page_scrolled(),
+            }
+        };
+        let enabled = !self.covered()
+            && selected
+                .and_then(|resource| self.resource_owner(resource))
+                .is_some();
+        let facts = tabs::Facts {
+            sidebar_open: self.sidebar_open,
+            leading,
+            focused: self.panes.command() == id,
+            covered: self.covered(),
+            edge,
+            menu: MenuButton {
+                enabled,
+                items: self.view_menu.as_deref().filter(|_| {
+                    enabled
+                        && self
+                            .view_menu_origin
+                            .is_some_and(|(origin, _)| origin == id)
+                }),
+            },
+        };
+        let shaper = std::sync::Arc::clone(&self.cx.shaper);
+        let pane = self.panes.pane(id).expect("declared pane");
+        tabs::strip(
+            ui,
+            &self.styles,
+            (&*shaper, &mut self.strip_widths),
+            &self.tabs,
+            &self.views,
+            pane,
+            &facts,
+            &mut self.marks,
+            &mut self.mark_clips,
+            &mut self.actions,
+        );
+    }
+
+    fn declare_view_menu(&mut self, ui: &mut Ui) {
+        let Some((pane, _)) = self.view_menu_origin else {
+            return;
+        };
+        let Some(items) = self.view_menu.as_deref() else {
+            return;
+        };
+        if self.covered() {
+            return;
+        }
+        let mut picked = crate::chrome::viewmenu::Out::default();
+        ui.absolute_scope(pane_scope(pane), |ui| {
+            ui.scope(Id::new("pane-root"), |ui| {
+                ui.scope(Id::new("tabs-bar"), |ui| {
+                    picked = crate::chrome::viewmenu::menu(
+                        ui,
+                        &self.styles,
+                        Id::new("view-menu"),
+                        items,
+                        &self.view_menu_cursor,
+                    );
+                });
+            });
+        });
+        self.view_menu_out(picked);
+    }
+
+    fn resource_page(&mut self, ui: &mut Ui, resource: Resource) {
+        ui.absolute_scope(resource_scope(resource), |ui| {
+            ui.control(
+                Id::new("resource-root"),
+                Role::None,
+                "",
+                &Style::column().grow(),
+                |ui, _| match resource {
+                    Resource::Session(serial) => {
+                        if let Some(index) = self.tabs.find_serial(serial) {
+                            self.find_bar(ui, index);
+                            self.feed_page(ui, index);
+                        }
+                    }
+                    Resource::View(serial) => match self.views.get(serial).map(|view| &view.body) {
+                        Some(crate::views::Body::File(_)) => self.file_page(ui, serial),
+                        Some(crate::views::Body::Terminal(_)) => self.term_page(ui, serial),
+                        Some(_) => self.view_page(ui, serial),
+                        None => {}
+                    },
+                },
+            );
         });
     }
 
     /// The active tab: the feed and the composer.
-    fn feed_page(&mut self, ui: &mut Ui) {
+    #[allow(clippy::too_many_lines)] // one resource declaration
+    fn feed_page(&mut self, ui: &mut Ui, index: usize) {
+        let Some(serial) = self.tabs.get(index).map(|tab| tab.serial) else {
+            return;
+        };
         let (mut click, mut jump, mut copy) = (None, false, None);
+        let mut feed_node = None;
         let mut shell_copy = None;
         let mut keys = FeedKeys::default();
-        let focus_feed = std::mem::take(&mut self.focus_feed);
-        if let Some(tab) = self.tabs.active_tab_mut() {
+        let command = self
+            .tabs
+            .get(index)
+            .is_some_and(|tab| self.command_resource() == Some(Resource::Session(tab.serial)));
+        let focus_feed = command && std::mem::take(&mut self.focus_feed);
+        if let Some(tab) = self.tabs.get_mut(index) {
             let below = tab.data.end_below();
             ui.scope(Id::new("tab").with(tab.serial), |ui| {
                 if focus_feed {
                     ui.focus(Id::new("feed"));
                 }
                 let response = tab.data.view().declare(ui);
+                feed_node = Some(response.response.id());
                 // a shell reference under the pointer shows its call's card
                 let cited = response
                     .hover
                     .as_ref()
                     .filter(|h| h.present)
                     .and_then(|h| crate::ref_card::cited(&tab.data, h));
-                self.ref_card = cited.and_then(|call| {
-                    crate::ref_card::card(&tab.data, call, self.ref_card.as_ref())
-                });
-                if let Some(card) = &self.ref_card {
-                    crate::ref_card::show(ui, &self.styles, card);
+                if response.response.hovered() {
+                    let previous = self
+                        .ref_card
+                        .as_ref()
+                        .filter(|_| self.ref_card_owner == Some(tab.serial));
+                    self.ref_card =
+                        cited.and_then(|call| crate::ref_card::card(&tab.data, call, previous));
+                    self.ref_card_owner = Some(tab.serial);
+                    if let Some(card) = &self.ref_card {
+                        crate::ref_card::show(ui, &self.styles, card);
+                    }
+                } else if self.ref_card_owner == Some(tab.serial) {
+                    self.ref_card = None;
+                    self.ref_card_owner = None;
                 }
                 if let Some((_, id)) = self.pending_jump.take_if(|(key, _)| *key == tab.key) {
                     tab.data.jump_to_row(id, ui);
                 }
-                self.focused.feed = Some(response.response.id());
+                if command {
+                    self.focused.feed = Some(response.response.id());
+                }
                 click.clone_from(&response.click);
                 keys = feed_input(ui, response.response.id());
                 if keys.moved {
@@ -510,37 +637,40 @@ impl Desk {
                     jump = jump_to_latest(ui, area, &mut self.float_marks);
                 }
                 // where the find bar floats in the next frame
-                self.find_area = ui.rect(Id::new("feed"));
+                if let Some(area) = ui.rect(Id::new("feed")) {
+                    tab.data.find_area = Some(area);
+                }
             });
         }
         if let Some(text) = copy {
             ui.clipboard_set(&text);
         }
-        if let Some(index) = shell_copy {
-            self.copy_shell(index);
+        if let Some(row) = shell_copy {
+            self.copy_shell_at(index, row);
         }
-        if jump && let Some(tab) = self.tabs.active_tab_mut() {
+        if jump && let Some(tab) = self.tabs.get_mut(index) {
             tab.data.jump_to_latest(ui);
         }
         if let Some(click) = click {
-            self.feed_click(&click);
+            self.feed_click_at(index, &click);
         }
-        self.feed_keys(keys, ui);
-        self.take_edit_key(ui);
-        self.draft_page(ui);
-        self.composer_page(ui);
+        // opening a linked session can evict an earlier registry entry.
+        let Some(index) = self.tabs.find_serial(serial) else {
+            return;
+        };
+        self.feed_keys_at(index, keys, feed_node, ui);
+        self.take_edit_key_at(index, ui);
+        self.draft_page(ui, index);
+        self.composer_page(ui, index);
     }
 
     /// The find bar of the active conversation, over the feed as the
     /// frame on screen laid it out. It is the first float declared:
     /// floats stack in the order they are declared, so every menu and
     /// panel the window opens draws above it and takes the pointer first.
-    fn find_bar(&mut self, ui: &mut Ui) {
-        let area = self.find_area.take();
-        if !self.conversation_shown() {
-            return;
-        }
-        let Some(tab) = self.tabs.active_tab_mut() else {
+    fn find_bar(&mut self, ui: &mut Ui, index: usize) {
+        let area = self.tabs.get(index).and_then(|tab| tab.data.find_area);
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let Some(search) = tab.data.search() else {
@@ -577,20 +707,20 @@ impl Desk {
             out = search_bar::bar(ui, styles, search, marks, area);
         });
         if out != search_bar::Outcome::default() {
-            self.search_outcome(out, ui);
+            self.search_outcome_at(index, out, ui);
         }
     }
 
     /// The composer of the active tab, declared in the tab's scope so its
     /// state belongs to the session.
-    fn composer_page(&mut self, ui: &mut Ui) {
+    fn composer_page(&mut self, ui: &mut Ui, index: usize) {
         let requests = std::sync::Arc::clone(&self.requests);
-        if self.tabs.active_tab().is_none() {
+        if self.tabs.get(index).is_none() {
             return;
         }
-        self.plan_sync();
+        self.plan_sync(index);
         self.settle_plans();
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let snap = std::sync::Arc::clone(tab.data.facts());
@@ -641,9 +771,9 @@ impl Desk {
             out = show(ui, styles, composer, &view, marks);
         });
         // a picker that opened asks for its lists in this frame
-        self.fetch_models(ui);
+        self.fetch_models_at(index, ui);
         if out != Outcome::default() {
-            self.composer_outcome(&out);
+            self.composer_outcome_at(index, &out);
         }
     }
 
@@ -662,29 +792,39 @@ impl Desk {
         }
         self.paint_archives(cx);
         self.paint_marks(cx);
-        if !self.covered() && self.paint_file(cx) {
-            // a file is on screen, not the feed
-        } else if !self.covered() && self.views.paint_term(cx) {
-            // a terminal is on screen, not the feed
-        } else if !self.covered() && self.paint_changes(cx) {
-            // a Changes view is on screen, not the feed
-        } else if !self.covered() && self.paint_timeline(cx) {
-            // a Timeline view is on screen, not the feed
-        } else if self.conversation_shown()
-            && let Some(tab) = self.tabs.active_tab_mut()
-        {
-            tab.data.view().paint(cx);
-            if let Some(draft) = tab.data.composer.draft.as_mut() {
-                draft.paint(cx);
-            }
-            if let Some(rect) = tab.data.view().rect(cx)
-                && tab.data.after_paint(rect)
-            {
-                // the pill "Jump to latest" shows or hides
-                cx.request_frame();
+        if !self.covered() {
+            for at in 0..self.panes.panes().len() {
+                let Some(resource) = self.panes.panes()[at].selected() else {
+                    continue;
+                };
+                match resource {
+                    Resource::Session(serial) => {
+                        if let Some(index) = self.tabs.find_serial(serial) {
+                            if let Some(tab) = self.tabs.get_mut(index) {
+                                tab.data.view().paint(cx);
+                                if let Some(draft) = tab.data.composer.draft.as_mut() {
+                                    draft.paint(cx);
+                                }
+                                if let Some(rect) = tab.data.view().rect(cx)
+                                    && tab.data.after_paint(rect)
+                                {
+                                    cx.request_frame();
+                                }
+                            }
+                            self.paint_chips_at(cx, index);
+                        }
+                    }
+                    Resource::View(serial) => {
+                        if !self.paint_file(cx, serial)
+                            && !self.views.paint_term(cx, serial)
+                            && !self.paint_changes(cx, serial)
+                        {
+                            self.paint_timeline(cx, serial);
+                        }
+                    }
+                }
             }
         }
-        self.paint_chips(cx);
         // last: the preview's layers lie over the surfaces
         self.paint_preview(cx);
     }
@@ -781,11 +921,18 @@ impl Desk {
     /// Which surface on screen has rows waiting for the pool, if one has.
     pub(crate) fn surfaces_need_frame(&mut self) -> Option<&'static str> {
         let side = self.sidebar_open && self.sidebar.view().layout().is_some_and(|l| l.needs_frame);
-        let feed = self.conversation_shown()
-            && self
-                .tabs
-                .active_tab_mut()
-                .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.needs_frame));
+        let panes = &self.panes;
+        let feed = !self.covered()
+            && self.tabs.iter_mut().any(|tab| {
+                panes
+                    .selected()
+                    .any(|resource| resource == Resource::Session(tab.serial))
+                    && tab
+                        .data
+                        .view()
+                        .layout()
+                        .is_some_and(|layout| layout.needs_frame)
+            });
         let archives = self
             .archives
             .as_mut()

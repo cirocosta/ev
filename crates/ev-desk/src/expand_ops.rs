@@ -72,7 +72,8 @@ impl Desk {
     pub(crate) fn reconcile_expansion(&mut self) {
         if let Some(owner) = self.expansion.owner
             && (self.covered()
-                || !self.views.shown_file().is_some_and(|tab| {
+                || !self.resource_visible(crate::panes::Resource::View(owner))
+                || !self.views.file(owner).is_some_and(|tab| {
                     tab.serial == owner
                         && tab.previewing
                         && tab.preview.as_ref().is_some_and(|p| p.expanded.is_some())
@@ -98,7 +99,19 @@ impl Desk {
         if pointer.kind != PointerKind::Down || !primary(pointer.button) || self.covered() {
             return;
         }
-        let Some(tab) = self.views.shown_file_mut().filter(|tab| tab.previewing) else {
+        let serial = self.views.iter().find_map(|view| {
+            self.resource_visible(crate::panes::Resource::View(view.serial))
+                .then_some(view.serial)
+                .filter(|serial| {
+                    self.views.file(*serial).is_some_and(|tab| {
+                        tab.previewing
+                            && tab.preview.as_ref().is_some_and(|preview| {
+                                target.is_some() && target == preview.presented_node
+                            })
+                    })
+                })
+        });
+        let Some(tab) = serial.and_then(|serial| self.views.file_mut(serial)) else {
             return;
         };
         let Some(preview) = tab.preview.as_mut() else {
@@ -131,8 +144,8 @@ impl Desk {
     pub(crate) fn open_ready_expansion(&mut self, serial: u64, row: u64) -> bool {
         let Some(preview) = self
             .views
-            .shown_file_mut()
-            .filter(|tab| tab.serial == serial && tab.previewing)
+            .file_mut(serial)
+            .filter(|tab| tab.previewing)
             .and_then(|tab| tab.preview.as_mut())
         else {
             return false;
@@ -186,7 +199,10 @@ impl Desk {
                 PointerKind::Down => {
                     self.expansion.release = true;
                     let inside = self
-                        .shown_preview()
+                        .expansion
+                        .owner
+                        .and_then(|serial| self.views.file(serial))
+                        .and_then(|tab| tab.preview.as_ref())
                         .and_then(|p| p.expanded.as_ref())
                         .and_then(|view| view.drawn)
                         .is_some_and(|panel| {
@@ -231,8 +247,8 @@ impl Desk {
         } else if let Some(serial) = self.expansion.restore.take()
             && let Some(preview) = self
                 .views
-                .shown_file()
-                .filter(|tab| tab.serial == serial && tab.previewing)
+                .file(serial)
+                .filter(|tab| tab.previewing)
                 .and_then(|tab| tab.preview.as_ref())
             && let Some(id) = preview.presented_node
         {
@@ -297,7 +313,10 @@ impl Desk {
     }
 
     pub(crate) fn expansion_waiting(&self) -> bool {
-        self.shown_preview()
+        self.expansion
+            .owner
+            .and_then(|serial| self.views.file(serial))
+            .and_then(|tab| tab.preview.as_ref())
             .and_then(|p| p.expanded.as_ref())
             .is_some_and(|v| v.waiting())
     }

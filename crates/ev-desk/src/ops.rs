@@ -102,7 +102,10 @@ impl Desk {
             |tab| {
                 panes
                     .selected()
-                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+                    .any(|resource| match resource {
+                        crate::panes::Resource::Session(serial) => serial == tab.serial,
+                        crate::panes::Resource::View(serial) => views.get(serial).is_some_and(|view| view.owner == tab.key || matches!(&view.body, crate::views::Body::Files(files) if files.session == tab.key)),
+                    })
                     || tab.data.composer.has_local_work()
                     || views.live_terminal_of(&tab.key).is_some()
             },
@@ -328,31 +331,36 @@ impl Desk {
         self.tabs_dirty = true;
     }
 
-    /// Watches the active tab's slot, and the slot of a background tab
-    /// until its title is known: those are the slots whose snapshots show.
+    /// Watches every selected feed or secondary-view fact source, and
+    /// background titles until they are known. Each slot has one watch.
     pub(crate) fn sync_watches(&mut self) {
-        let shown = self.shown_tab();
-        for (at, tab) in self.tabs.iter_mut().enumerate() {
-            tab.data
-                .set_watched(shown == Some(at) || tab.data.untitled());
+        let covered = self.covered();
+        let (panes, views) = (&self.panes, &self.views);
+        for tab in self.tabs.iter_mut() {
+            let feed = !covered
+                && panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial));
+            let facts = !covered && crate::pane_ops::facts_visible(panes, views, &tab.key);
+            tab.data.set_watched(feed || facts || tab.data.untitled());
         }
-        self.views.sync_term_watches();
-        let shown = self.views.shown.filter(|_| !self.covered());
+        self.views.sync_term_watches(|serial| {
+            !covered
+                && panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::View(serial))
+        });
         for view in &mut self.views.list {
-            if let crate::views::Body::Timeline(timeline) = &mut view.body {
-                timeline.set_watched(shown == Some(view.serial));
+            let visible = !covered
+                && panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::View(view.serial));
+            match &mut view.body {
+                crate::views::Body::Timeline(timeline) => timeline.set_watched(visible),
+                crate::views::Body::Changes(changes) => changes.set_watched(visible),
+                _ => {}
             }
         }
-    }
-
-    /// The tab whose feed is on screen: the active one, unless the
-    /// Settings page covers it.
-    pub(crate) fn shown_tab(&self) -> Option<usize> {
-        // a terminal on screen covers the session under it: that feed is
-        // not watched, synced or woken for until it shows again
-        self.tabs
-            .active()
-            .filter(|_| !self.settings_open && !self.views.term_shown())
     }
 
     /// Runs what a key or a menu item asks for.
@@ -361,6 +369,7 @@ impl Desk {
             return;
         }
         match action {
+            Action::Pane(action) => self.run_pane(action),
             Action::Quit => self.quit(),
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::CloseTab => {
@@ -440,12 +449,6 @@ impl Desk {
         } else {
             self.open_files_view();
         }
-    }
-
-    /// Shows the Files view (`/files`): unlike Toggle Files it never
-    /// leaves it.
-    pub(crate) fn open_files_panel(&mut self) {
-        self.open_files_view();
     }
 
     /// Next Session Needing You: the session after the open one among
@@ -604,6 +607,7 @@ impl Desk {
         }
         self.dismiss_expansion(false);
         self.expansion.accepted_close();
+        self.remember();
         // the cursor lines of the open files, as they are now
         if let Some(persist) = &self.persist {
             persist.files(&self.open_files());
@@ -812,10 +816,10 @@ impl Desk {
     /// pickers list, when a picker is open and the composer has none: the hub keeps an answer
     /// for a while, so this asks the server once for all tabs. A failed
     /// ask is tried again after a while.
-    pub(crate) fn fetch_models(&mut self, ui: &Ui) {
+    pub(crate) fn fetch_models_at(&mut self, tab_index: usize, ui: &Ui) {
         const RETRY: Duration = Duration::from_secs(30);
         let now = ui.frame_time().now;
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let composer = &mut tab.data.composer;

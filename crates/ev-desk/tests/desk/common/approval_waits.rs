@@ -291,7 +291,12 @@ impl Harness {
 
     /// publish a persisted event and await its fold, leaving the UI unpumped.
     pub fn publish(&mut self, kind: &str, body: Value) -> u64 {
-        let slot = self.slot();
+        let desk = self.rig.desk();
+        let at = desk
+            .tabs()
+            .find(&SessionKey::new("alpha", ID))
+            .expect("parent tab");
+        let slot = desk.tabs().get(at).expect("parent").data.slot().clone();
         let (seq, sent) = self.updates.get_mut(ID).expect("parent publisher");
         *seq += 1;
         let seq = *seq;

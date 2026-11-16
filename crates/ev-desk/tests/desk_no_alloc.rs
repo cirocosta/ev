@@ -1478,3 +1478,32 @@ fn an_expanded_markdown_diagram_allocates_nothing_and_goes_idle() {
     assert_eq!(steady(&mut rig, "expanded Markdown diagram"), 0);
     common::rest::assert_rests(&mut rig, "expanded diagram after measured frames");
 }
+
+#[test]
+fn split_panes_steady_frames_allocate_nothing() {
+    let mut rig = rig();
+    let current = rig.desk().active_key().cloned().unwrap();
+    let other = (0..3)
+        .map(|at| common::key_of(&rig, at))
+        .find(|key| *key != current)
+        .unwrap();
+    let origin = rig.desk().panes().command();
+    rig.desk().open_session_beside(origin, &other);
+    rig.nudge();
+    rig.ready();
+    catalogs_in(&mut rig);
+    for _ in 0..40 {
+        rig.nudge();
+    }
+    assert_eq!(rig.desk().panes().panes().len(), 2);
+    let window = rig.window;
+    for _ in 0..100 {
+        rig.script.send(window, Event::Visibility(true));
+        let mut drew = false;
+        let made = allocations(|| {
+            drew = rig.script.frame(window);
+        });
+        assert!(drew, "a real two-pane frame was measured");
+        assert_eq!(made, 0, "two panes allocated:\n{}", where_it_was());
+    }
+}

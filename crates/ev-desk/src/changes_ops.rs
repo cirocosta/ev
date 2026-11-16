@@ -62,13 +62,9 @@ impl Desk {
             0.0
         };
         let fallback = ui.input().size.w - side;
-        let grab = std::mem::take(&mut self.focus_view);
+        let grab = self.command_resource() == Some(crate::panes::Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
         let styles = self.styles;
-        for view in &mut self.views.list {
-            if let Body::Changes(changes) = &mut view.body {
-                changes.set_watched(view.serial == serial);
-            }
-        }
         let Some(view) = self.views.changes_mut(serial) else {
             return;
         };
@@ -98,14 +94,20 @@ impl Desk {
         } else if out.leave {
             self.show_owner(Some(&owner));
         }
-        if let Some((session, path)) = out.edit {
-            self.open_workspace_file(&session, &path, 1);
+        if let Some((session, path)) = out.edit
+            && let Some(origin) = self.panes.placement(crate::panes::Resource::View(serial))
+        {
+            let root = self.session_root(&session);
+            self.open_workspace_file_as_in(origin, &session, &root, &path, 1, false);
         }
     }
 
     /// Whether the Changes view on screen has a newer list to take.
     pub(crate) fn changes_want_frame(&self) -> bool {
-        !self.covered() && self.views.shown_changes().is_some_and(ChangesView::stale)
+        self.views.iter().any(|view| {
+            self.resource_visible(crate::panes::Resource::View(view.serial))
+                && matches!(&view.body, Body::Changes(changes) if changes.stale())
+        })
     }
 
     /// Whether the Changes view on screen has rows in view that wait for
@@ -114,19 +116,31 @@ impl Desk {
         if self.covered() {
             return false;
         }
-        let Some(view) = self.shown_changes_mut() else {
-            return false;
-        };
-        view.list.layout().is_some_and(|l| l.needs_frame)
-            || view.diff.view.layout().is_some_and(|l| l.needs_frame)
+        let panes = &self.panes;
+        self.views.list.iter_mut().any(|view| {
+            panes
+                .selected()
+                .any(|resource| resource == crate::panes::Resource::View(view.serial))
+                && match &mut view.body {
+                    Body::Changes(changes) => {
+                        changes
+                            .list
+                            .layout()
+                            .is_some_and(|layout| layout.needs_frame)
+                            || changes
+                                .diff
+                                .view
+                                .layout()
+                                .is_some_and(|layout| layout.needs_frame)
+                    }
+                    _ => false,
+                }
+        })
     }
 
     /// Paints the surfaces of the Changes view on screen and the fill of
     /// its picked file; returns whether one is.
-    pub(crate) fn paint_changes(&mut self, cx: &mut PaintCx) -> bool {
-        let Some(serial) = self.views.shown else {
-            return false;
-        };
+    pub(crate) fn paint_changes(&mut self, cx: &mut PaintCx, serial: u64) -> bool {
         let Some(view) = self.views.changes_mut(serial) else {
             return false;
         };

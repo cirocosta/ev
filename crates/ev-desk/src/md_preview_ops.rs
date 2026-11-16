@@ -362,7 +362,16 @@ impl Desk {
 
     /// Whether the preview on screen has a finished scan to take.
     pub(crate) fn preview_search_ready(&self) -> bool {
-        !self.covered() && self.shown_preview().is_some_and(MdPreview::search_ready)
+        self.views.iter().any(|view| {
+            self.resource_visible(crate::panes::Resource::View(view.serial))
+                && self.views.file(view.serial).is_some_and(|tab| {
+                    tab.previewing
+                        && tab
+                            .preview
+                            .as_ref()
+                            .is_some_and(|preview| preview.search_ready())
+                })
+        })
     }
 
     /// Whether the preview on screen has rows in view that wait for the
@@ -371,11 +380,19 @@ impl Desk {
         if self.covered() {
             return false;
         }
-        self.views
-            .shown_file_mut()
-            .filter(|tab| tab.previewing)
-            .and_then(|tab| tab.preview.as_mut())
-            .is_some_and(|p| p.view.layout().is_some_and(|l| l.needs_frame))
+        let panes = &self.panes;
+        self.views.file_iter_mut().any(|tab| {
+            panes
+                .selected()
+                .any(|resource| resource == crate::panes::Resource::View(tab.serial))
+                && tab.previewing
+                && tab.preview.as_mut().is_some_and(|preview| {
+                    preview
+                        .view
+                        .layout()
+                        .is_some_and(|layout| layout.needs_frame)
+                })
+        })
     }
 
     /// The previews' rows whose pictures the store reported prepare

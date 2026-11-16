@@ -103,7 +103,8 @@ impl Desk {
             0.0
         };
         let fallback = ui.input().size.w - side;
-        let grab = std::mem::take(&mut self.focus_view);
+        let grab = self.command_resource() == Some(crate::panes::Resource::View(serial))
+            && std::mem::take(&mut self.focus_view);
         let styles = self.styles;
         let now = (self.clock)();
         let Some(view) = self.views.timeline_mut(serial) else {
@@ -154,19 +155,14 @@ impl Desk {
 
     /// Whether the Timeline view on screen has a newer layout to take.
     pub(crate) fn timeline_wants_frame(&self) -> bool {
-        !self.covered()
-            && self
-                .views
-                .shown
-                .and_then(|serial| self.views.timeline(serial))
-                .is_some_and(TimelineView::stale)
+        self.views.iter().any(|view| {
+            self.resource_visible(crate::panes::Resource::View(view.serial))
+                && matches!(&view.body, Body::Timeline(timeline) if timeline.stale())
+        })
     }
 
     /// Paints the Timeline view on screen; returns whether one is.
-    pub(crate) fn paint_timeline(&mut self, cx: &mut PaintCx) -> bool {
-        let Some(serial) = self.views.shown else {
-            return false;
-        };
+    pub(crate) fn paint_timeline(&mut self, cx: &mut PaintCx, serial: u64) -> bool {
         let Some(view) = self.views.timeline_mut(serial) else {
             return false;
         };

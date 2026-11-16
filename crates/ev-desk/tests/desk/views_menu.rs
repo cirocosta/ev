@@ -135,3 +135,35 @@ fn a_right_click_on_a_tab_names_it_in_full_and_offers_close() {
     rig.pump();
     assert!(rig.desk().tabs().is_empty(), "the tab closed");
 }
+
+#[test]
+fn a_queued_tab_menu_close_keeps_its_resource_after_an_earlier_tab_vanishes() {
+    let mut rig = Rig::new_paused(common::calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..3).map(|at| common::key_of(&rig, at)).collect();
+    for key in &keys {
+        rig.desk().open_session(key);
+    }
+    rig.nudge();
+    rig.ready();
+    let label = {
+        let desk = rig.desk();
+        desk.tabs()
+            .get(desk.tabs().find(&keys[1]).unwrap())
+            .unwrap()
+            .data
+            .label()
+            .to_owned()
+    };
+    let at = rig.center_of(&label).expect("the middle tab");
+    right_click(&mut rig, at.x, at.y);
+    rig.pump();
+    let at = rig.desk().tabs().find(&keys[0]).unwrap();
+    rig.desk().close_tab(at);
+    rig.nudge();
+    rig.pump();
+    let close = common::views::tree_node(&rig, "Close Tab").expect("the menu row");
+    rig.click(close.x + close.w / 2.0, close.y + close.h / 2.0);
+    assert!(rig.desk().tabs().find(&keys[1]).is_none());
+    assert!(rig.desk().tabs().find(&keys[2]).is_some());
+}

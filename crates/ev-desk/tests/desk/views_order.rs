@@ -140,3 +140,44 @@ fn a_view_tab_carries_the_icon_of_its_kind() {
     rig.nudge();
     assert_eq!(count(&mut rig, Icon::FileText), files + 1, "a file's icon");
 }
+
+#[test]
+fn split_panes_keep_a_selected_details_owner_while_other_tabs_are_evicted() {
+    use ev_desk::panes::Resource;
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let keys: Vec<_> = (0..16).map(|at| key_of(&rig, at)).collect();
+    rig.desk().open_session(&keys[0]);
+    rig.nudge();
+    rig.ready();
+    let owner = rig.desk().tabs().get(0).unwrap().serial;
+    rig.desk().open_details_view();
+    rig.nudge();
+    let details = rig.desk().views().shown.unwrap();
+    let origin = rig.desk().panes().command();
+    rig.desk().open_session_beside(origin, &keys[1]);
+    rig.nudge();
+    rig.ready();
+    for key in &keys[2..] {
+        rig.desk().open_session(key);
+        rig.nudge();
+    }
+    let desk = rig.desk();
+    let at = desk
+        .tabs()
+        .find(&keys[0])
+        .expect("the selected Details owner stays followed");
+    let tab = desk.tabs().get(at).unwrap();
+    assert_eq!(tab.serial, owner);
+    assert!(tab.data.watched());
+    assert!(
+        desk.panes()
+            .selected()
+            .any(|resource| resource == Resource::View(details))
+    );
+    assert!(
+        desk.tabs().find(&keys[1]).is_none(),
+        "an unselected owner was evicted instead"
+    );
+    assert_eq!(desk.tabs().len(), 12);
+}

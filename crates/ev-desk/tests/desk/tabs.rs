@@ -43,3 +43,106 @@ fn reopening_remembers_the_last_twelve_closed_tabs_and_no_more() {
     rig.key(Key::char('t'), reopen, code::T);
     assert_eq!(rig.desk().tabs().len(), 12);
 }
+
+#[test]
+fn split_panes_keep_independent_drafts_and_the_first_click_places_the_caret() {
+    let mut rig = Rig::new_paused(calm(), 0);
+    rig.ready();
+    let (a, b) = (key_of(&rig, 0), key_of(&rig, 1));
+    rig.desk().open_session(&a);
+    rig.nudge();
+    rig.ready();
+    rig.type_text("alpha");
+    rig.desk().open_session(&b);
+    rig.nudge();
+    rig.ready();
+    rig.type_text("bravo");
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    assert_eq!(
+        rig.desk().panes().panes().len(),
+        2,
+        "Move Beside creates the second pane"
+    );
+    let field = |rig: &mut Rig, key: &SessionKey| {
+        let desk = rig.desk();
+        let at = desk.tabs().find(key).unwrap();
+        desk.tabs().get(at).unwrap().data.composer.field_id.unwrap()
+    };
+    let (a_field, b_field) = (field(&mut rig, &a), field(&mut rig, &b));
+    let geometry = rig.script.handler().geometry();
+    let left = geometry.rect(a_field).expect("left composer is visible");
+    let right = geometry.rect(b_field).expect("right composer is visible");
+    assert!(left.x + left.w <= right.x);
+    // scrolling the other pane does not move the keyboard or command target.
+    rig.send(ev_host::Event::Scroll(
+        ev_host::Scroll::new((0.0, -120.0), ev_host::ScrollUnit::Pixels)
+            .with_position((left.x + 20.0, left.y - 100.0)),
+    ));
+    rig.pump();
+    rig.type_text("Z");
+    assert_eq!(rig.desk().active_key(), Some(&b));
+    rig.send(ev_host::Event::Text(
+        ev_host::TextEvent::Compose {
+            text: " marked".to_owned(),
+            selection: (7, 7),
+            replacement: None,
+        },
+        ev_host::Time::default(),
+    ));
+    rig.pump();
+    rig.click(left.x + 20.0, left.y + left.h / 2.0);
+    assert_eq!(rig.desk().active_key(), Some(&a));
+    let selection = rig.desk().feed().unwrap().composer.field.selection();
+    assert_eq!(selection.0, selection.1);
+    assert!(
+        selection.1 < 5,
+        "the first click places a caret inside the draft"
+    );
+    rig.type_text("X");
+    let mut expected = "alpha".to_owned();
+    expected.insert(selection.1, 'X');
+    let desk = rig.desk();
+    assert_eq!(
+        desk.tabs()
+            .get(desk.tabs().find(&a).unwrap())
+            .unwrap()
+            .data
+            .composer
+            .field
+            .text(),
+        expected
+    );
+    assert_eq!(
+        desk.tabs()
+            .get(desk.tabs().find(&b).unwrap())
+            .unwrap()
+            .data
+            .composer
+            .field
+            .text(),
+        "bravoZ marked"
+    );
+    // moving the focused owner changes its real parent, not its text identity.
+    let serial = desk
+        .tabs()
+        .get(desk.tabs().find(&a).unwrap())
+        .unwrap()
+        .serial;
+    rig.key(
+        Key::Right,
+        Modifiers::META | Modifiers::ALT,
+        code::ARROW_RIGHT,
+    );
+    rig.type_text("Y");
+    expected.insert(selection.1 + 1, 'Y');
+    let desk = rig.desk();
+    let tab = desk.tabs().get(desk.tabs().find(&a).unwrap()).unwrap();
+    assert_eq!(tab.serial, serial);
+    assert_eq!(tab.data.composer.field_id, Some(a_field));
+    assert_eq!(tab.data.composer.field.text(), expected);
+    assert_eq!(desk.panes().panes().len(), 1, "the empty source is removed");
+}

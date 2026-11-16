@@ -57,7 +57,7 @@ fn rig() -> Rig {
     let mut rig = Rig::with_setup(setup, firehose);
     rig.settle("the journal is in view", |desk| {
         desk.feed().is_some_and(|f| {
-            f.snapshot()
+            f.facts()
                 .summary
                 .tools
                 .iter()
@@ -104,7 +104,7 @@ fn the_index_is_watched_while_a_tool_is_open_in_the_visible_tab() {
     assert!(
         rig.desk()
             .feed()
-            .is_some_and(|f| f.snapshot().summary.tools.iter().any(|(_, n)| *n == 4)),
+            .is_some_and(|f| f.facts().summary.tools.iter().any(|(_, n)| *n == 4)),
         "the counts are shown without the index"
     );
 
@@ -112,7 +112,7 @@ fn the_index_is_watched_while_a_tool_is_open_in_the_visible_tab() {
     click(&mut rig, &label);
     rig.settle("the summary holds the calls", |desk| {
         desk.feed().is_some_and(|f| {
-            f.snapshot()
+            f.facts()
                 .summary
                 .calls_of("read_file")
                 .is_some_and(|c| c.len() == 4)
@@ -123,7 +123,7 @@ fn the_index_is_watched_while_a_tool_is_open_in_the_visible_tab() {
     click(&mut rig, &label);
     rig.settle("the index is dropped", |desk| {
         desk.feed()
-            .is_some_and(|f| !f.snapshot().summary.calls_watched)
+            .is_some_and(|f| !f.facts().summary.calls_watched)
     });
 }
 
@@ -133,15 +133,14 @@ fn showing_the_conversation_leaves_the_index() {
     click(&mut rig, "Tools");
     click(&mut rig, &ev_live::row::tool_label("read_file"));
     rig.settle("watched", |desk| {
-        desk.feed()
-            .is_some_and(|f| f.snapshot().summary.calls_watched)
+        desk.feed().is_some_and(|f| f.facts().summary.calls_watched)
     });
     // Cmd-R on the Details view shows the conversation again
     rig.desk().toggle_details();
     rig.nudge();
     rig.settle("the index is dropped", |desk| {
         desk.feed()
-            .is_some_and(|f| !f.snapshot().summary.calls_watched)
+            .is_some_and(|f| !f.facts().summary.calls_watched)
     });
 }
 
@@ -151,8 +150,7 @@ fn closing_the_tab_leaves_the_index() {
     click(&mut rig, "Tools");
     click(&mut rig, &ev_live::row::tool_label("read_file"));
     rig.settle("watched", |desk| {
-        desk.feed()
-            .is_some_and(|f| f.snapshot().summary.calls_watched)
+        desk.feed().is_some_and(|f| f.facts().summary.calls_watched)
     });
     rig.desk().close_tab(0);
     rig.nudge();

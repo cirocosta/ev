@@ -60,6 +60,30 @@ impl Desk {
     }
 
     fn start_terminal(&mut self, owner: &SessionKey) {
+        self.open_terminal_in(self.panes.command(), owner, true);
+    }
+
+    pub(crate) fn open_terminal_in(
+        &mut self,
+        origin: crate::panes::PaneId,
+        owner: &SessionKey,
+        new: bool,
+    ) {
+        if self.panes.pane(origin).is_none() {
+            return;
+        }
+        let live = (!new)
+            .then(|| {
+                self.views
+                    .term_iter()
+                    .find(|tab| tab.session == *owner && tab.snapshot().status.is_live())
+                    .map(|tab| tab.serial)
+            })
+            .flatten();
+        if let Some(serial) = live {
+            self.show_terminal(serial);
+            return;
+        }
         if self.session_closed(owner) {
             self.notify("A closed session takes no new terminal".to_owned());
             return;
@@ -67,6 +91,7 @@ impl Desk {
         let serial = self
             .views
             .open_term(self.wiring.hub(), &self.cx, owner, None, self.dark);
+        self.register_view_in(origin, serial);
         self.show_terminal(serial);
         self.terminals_changed();
     }
@@ -193,14 +218,21 @@ impl Desk {
         if changed.ids {
             self.terminals_changed();
         }
-        self.views.sync_term_watches();
+        let covered = self.covered();
+        let panes = &self.panes;
+        self.views.sync_term_watches(|serial| {
+            !covered
+                && panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::View(serial))
+        });
     }
 
     /// Declares the page of the terminal on screen.
-    pub(crate) fn term_page(&mut self, ui: &mut Ui) {
-        let page = self.views.declare_term(ui, &self.styles);
+    pub(crate) fn term_page(&mut self, ui: &mut Ui, serial: u64) {
+        let page = self.views.declare_term(ui, &self.styles, serial);
         if page.reconnect {
-            self.views.reconnect_term();
+            self.views.reconnect_term(serial);
             self.again = true;
         }
     }

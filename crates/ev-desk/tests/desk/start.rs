@@ -288,3 +288,30 @@ fn what_was_typed_on_home_survives_closing_the_page() {
             .any(|(_, c)| matches!(c, Command::Submit { text, .. } if text == "half a thought"))
     });
 }
+
+#[test]
+fn split_panes_keep_the_home_message_when_its_async_origin_pane_closes() {
+    use ev_desk::keys::{Action, PaneAction};
+    let (mut rig, ledger) = rig();
+    let first = SessionKey::new("alpha", "first");
+    let second = SessionKey::new("alpha", "second");
+    rig.desk().open_session(&first);
+    rig.desk().open_session(&second);
+    rig.desk().run(Action::Pane(PaneAction::Beside));
+    rig.nudge();
+    ledger.hold.store(true, Ordering::SeqCst);
+    rig.cmd('n', code::N);
+    rig.type_text("keep this first message");
+    rig.enter(false);
+    assert_eq!(page(&mut rig), Some("starting"));
+    let at = rig.desk().tabs().find(&second).unwrap();
+    rig.desk().close_tab(at);
+    ledger.hold.store(false, Ordering::SeqCst);
+    rig.settle("the completion rejects the vanished pane", |desk| {
+        !created(&ledger).is_empty() && desk.start_page().is_none()
+    });
+    assert_eq!(rig.desk().active_key(), Some(&first));
+    assert!(ledger.sent.lock().unwrap().is_empty());
+    rig.cmd('n', code::N);
+    assert_eq!(rig.desk().start_message(), Some("keep this first message"));
+}

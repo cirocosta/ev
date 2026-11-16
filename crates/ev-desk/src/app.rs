@@ -258,9 +258,6 @@ pub struct Desk {
     /// The icons of controls that float (the jump button, the find bar):
     /// they draw in their float's layer (`App::paint_float`).
     pub(crate) float_marks: crate::icons::FloatMarks,
-    /// The feed's rectangle in the frame on screen, while the
-    /// conversation shows: where the find bar floats.
-    pub(crate) find_area: Option<ev_draw::geom::Rect>,
     /// What the reader did in the toolbar this frame.
     pub(crate) toolbar_acts: Vec<Act>,
     /// The tabs visited, for Back and Forward.
@@ -304,6 +301,8 @@ pub struct Desk {
     pub(crate) focus_view: bool,
     /// The row of the view menu the keyboard is on.
     pub(crate) view_menu_cursor: std::cell::Cell<usize>,
+    pub(crate) view_menu_origin: Option<(crate::panes::PaneId, crate::panes::Resource)>,
+    pub(crate) content_focus: Vec<(crate::panes::Resource, Id)>,
     /// Where the keyboard was before the view menu took it.
     pub(crate) focus_was: crate::view_ops::Was,
     /// The context menu of a tab, while it is open.
@@ -353,8 +352,6 @@ pub struct Desk {
     pub(crate) sidebar_held: bool,
     /// The window is the one the reader is in.
     pub(crate) window_active: bool,
-    /// The session last marked as seen, and when.
-    pub(crate) seen_at: Option<(SessionKey, i64)>,
     /// A click changed state after the tree was declared: one more frame.
     pub(crate) again: bool,
     /// Shared by every ordered mail drain in this frame.
@@ -385,6 +382,7 @@ pub struct Desk {
     pub(crate) md_retirement: crate::md_preview::Retirement,
     /// The card of the shell reference under the pointer, as last made.
     pub(crate) ref_card: Option<crate::ref_card::RefCard>,
+    pub(crate) ref_card_owner: Option<u64>,
     /// What the previews' derivations wait on, for a test.
     #[cfg(feature = "probe")]
     pub(crate) md_gate: crate::md_preview::Gate,
@@ -600,7 +598,6 @@ impl Desk {
             icons: Icons::new(cx.atlas.clone()),
             marks: Vec::with_capacity(32),
             float_marks: crate::icons::FloatMarks::with_capacity(8),
-            find_area: None,
             toolbar_acts: Vec::with_capacity(4),
             history: History::default(),
             ever_opened: false,
@@ -623,6 +620,8 @@ impl Desk {
             view_menu: None,
             focus_view: false,
             view_menu_cursor: std::cell::Cell::new(0),
+            view_menu_origin: None,
+            content_focus: Vec::new(),
             focus_was: crate::view_ops::Was::None,
             styles,
             palettes: Palettes::default(),
@@ -658,7 +657,6 @@ impl Desk {
             minimize: false,
             sidebar_held: false,
             window_active: true,
-            seen_at: None,
             again: false,
             labels_mail_remaining: 32,
             #[cfg(feature = "probe")]
@@ -674,6 +672,7 @@ impl Desk {
             expansion: crate::expand_ops::Input::default(),
             md_retirement: crate::md_preview::Retirement::default(),
             ref_card: None,
+            ref_card_owner: None,
             #[cfg(feature = "probe")]
             md_gate: crate::md_preview::Gate::default(),
             notice: None,
@@ -694,7 +693,6 @@ impl Desk {
     /// screenshots start it at a date before their sessions.
     pub fn set_seen_record(&mut self, seen: crate::record::Seen) {
         self.restored.seen = seen;
-        self.seen_at = None;
         self.apply_seen();
     }
 
@@ -1034,66 +1032,59 @@ impl Desk {
             self.forget_icons();
         }
         let hub = self.wiring.hub();
-        let shown = self.shown_tab();
+        let covered = self.covered();
+        let (panes, views) = (&self.panes, &self.views);
         let mut opened = false;
         let mut memory_notices = Vec::new();
-        let mut shown_key = None;
         let mut jump = None;
-        for (at, tab) in self.tabs.iter_mut().enumerate() {
+        for tab in self.tabs.iter_mut() {
+            let feed = !covered
+                && panes
+                    .selected()
+                    .any(|resource| resource == crate::panes::Resource::Session(tab.serial));
+            let facts = !covered && crate::pane_ops::facts_visible(panes, views, &tab.key);
+            let details_shown =
+                !covered && crate::pane_ops::details_visible(panes, views, &tab.key);
             if tab.data.composer.is_deciding() {
                 let slot = tab.data.slot().clone();
                 tab.data
                     .composer
                     .observe_decision(hub, &self.requests, &tab.key, Some(&slot));
             }
-            if shown == Some(at) {
-                shown_key = Some(tab.key.clone());
+            if feed {
                 tab.data.sync(hub, ui);
-                if self.views.details_shown_of(&tab.key) {
-                    // the memory panel is watched while it is on screen
-                    let details = self.details.entry(tab.key.clone()).or_default();
-                    let scope = ev_live::MemoryScope::Session(tab.key.clone());
-                    details.memory.show_scope(hub, &scope);
-                    details.memory.set_uses(&tab.data.facts().facts.memory);
-                    details.memory.sync();
-                    memory_notices.extend(details.memory.take_answers());
-                }
-                if let Some(details) = self.details.get_mut(&tab.key) {
-                    // the call index is watched, and the rows of the calls
-                    // read, only while the Details view of the session is
-                    // on screen and one of its tools is open
-                    if self.views.details_shown_of(&tab.key) {
-                        details.poll_calls(hub, &tab.key, &self.cx.waker, true);
-                        // a call the view listed was clicked
-                        if let Some(id) = details.take_jump() {
-                            jump = Some((tab.key.clone(), id));
-                        }
-                    } else {
-                        details.leave_calls();
-                        details.memory.leave();
-                    }
-                }
-                // the matches a worker found, and the folds opening a
-                // match changed
                 opened |= tab.data.frame_search(ui);
                 opened |= tab.data.frame_reveal(ui);
-            } else {
+            }
+            if facts {
+                tab.data.sync_facts(hub);
+            } else if !feed {
                 tab.data.glance(hub);
             }
+            if details_shown {
+                let details = self.details.entry(tab.key.clone()).or_default();
+                let scope = ev_live::MemoryScope::Session(tab.key.clone());
+                details.memory.show_scope(hub, &scope);
+                details.memory.set_uses(&tab.data.facts().facts.memory);
+                details.memory.sync();
+                memory_notices.extend(details.memory.take_answers());
+                details.poll_calls(hub, &tab.key, &self.cx.waker, true);
+                if let Some(id) = details.take_jump() {
+                    jump = Some((tab.key.clone(), id));
+                }
+            }
         }
-        // a tab that is not shown, and a session whose tab closed, leave
-        // the call index
         for (key, details) in &mut self.details {
-            if shown_key.as_ref() != Some(key) {
+            if covered || !crate::pane_ops::details_visible(panes, views, key) {
                 details.leave_calls();
                 details.memory.leave();
             }
         }
         // the conversation shows first and the feed jumps in the frame
         // that declares it: its surface may not have been laid out yet
-        if jump.is_some() {
-            self.pending_jump = jump;
-            self.show_conversation();
+        if let Some((key, row)) = jump {
+            self.pending_jump = Some((key.clone(), row));
+            self.open_session(&key);
         }
         if opened {
             self.remember_folds();
@@ -1105,30 +1096,37 @@ impl Desk {
         self.sync_terminals();
         self.see_active();
         self.keep_time(ui);
-        self.remember(ui);
+        self.remember();
         self.remember_draft();
     }
 
-    /// Notes the latency marks of a painted frame (`ev_live::trace`): the
-    /// snapshot the shown tab presents, and that its rows are in view.
+    /// Notes the latency marks of each painted feed (`ev_live::trace`):
+    /// the snapshot it presents, and that its rows are in view.
     #[cfg(feature = "probe")]
     fn trace_paint(&mut self) {
         use ev_live::trace::{Hop, mark, on, session};
         if !on() {
             return;
         }
-        let Some(tab) = self.shown_tab().and_then(|at| self.tabs.get_mut(at)) else {
+        if self.covered() {
             return;
-        };
-        let (key, now) = (session(&tab.key.id), std::time::Instant::now());
-        mark(Hop::Presented, key, tab.data.snapshot().generation, 0, now);
-        if tab
-            .data
-            .view()
-            .layout()
-            .is_some_and(|l| !l.rows_in_view.is_empty())
-        {
-            mark(Hop::OpenContent, key, 0, 0, now);
+        }
+        let panes = &self.panes;
+        for tab in self.tabs.iter_mut().filter(|tab| {
+            panes
+                .selected()
+                .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+        }) {
+            let (key, now) = (session(&tab.key.id), std::time::Instant::now());
+            mark(Hop::Presented, key, tab.data.snapshot().generation, 0, now);
+            if tab
+                .data
+                .view()
+                .layout()
+                .is_some_and(|layout| !layout.rows_in_view.is_empty())
+            {
+                mark(Hop::OpenContent, key, 0, 0, now);
+            }
         }
     }
 
@@ -1161,34 +1159,36 @@ impl Desk {
         self.sidebar_held && !self.sidebar.is_empty()
     }
 
-    /// Marks the session on screen as seen, at most every two seconds: its
+    /// Marks each session on screen as seen, at most every two seconds: its
     /// row in the sidebar loses a new result. The mark is a few seconds
     /// ahead of the clock, so what the session does while the reader
     /// watches is not a new result when it ends.
     fn see_active(&mut self) {
-        let Some(key) = self
-            .shown_tab()
-            .and_then(|at| self.tabs.get(at))
-            .map(|t| t.key.clone())
-        else {
-            return;
-        };
-        let now = (self.clock)();
-        if self
-            .seen_at
-            .as_ref()
-            .is_some_and(|(seen, at)| *seen == key && now - at < SEEN_EVERY_MS)
-        {
+        if self.covered() {
             return;
         }
-        self.seen_at = Some((key.clone(), now));
+        let now = (self.clock)();
         let at = now + SEEN_AHEAD_MS;
-        let index = self.sidebar.seen_index().with(&key, at);
-        self.sidebar.set_seen(index);
-        if let (Some(persist), Some(time)) =
-            (&self.persist, chrono::DateTime::from_timestamp_millis(at))
-        {
-            persist.see(&key, time.fixed_offset());
+        for tab in self.tabs.iter_mut().filter(|tab| {
+            self.panes
+                .selected()
+                .any(|resource| resource == crate::panes::Resource::Session(tab.serial))
+        }) {
+            if tab
+                .data
+                .seen_at
+                .is_some_and(|seen| now - seen < SEEN_EVERY_MS)
+            {
+                continue;
+            }
+            tab.data.seen_at = Some(now);
+            let index = self.sidebar.seen_index().with(&tab.key, at);
+            self.sidebar.set_seen(index);
+            if let (Some(persist), Some(time)) =
+                (&self.persist, chrono::DateTime::from_timestamp_millis(at))
+            {
+                persist.see(&tab.key, time.fixed_offset());
+            }
         }
     }
 
@@ -1208,7 +1208,7 @@ impl Desk {
 
     /// Hands the records what changed: the tabs, the active feed's
     /// anchor. Nothing here waits or allocates unless something changed.
-    fn remember(&mut self, _ui: &Ui) {
+    pub(crate) fn remember(&mut self) {
         let Some(persist) = &self.persist else {
             return;
         };
@@ -1222,13 +1222,15 @@ impl Desk {
             );
             self.tabs_dirty = false;
         }
-        if let Some(tab) = self.tabs.active_tab().filter(|_| !self.covered()) {
+        for tab in self
+            .tabs
+            .iter()
+            .filter(|tab| self.resource_visible(crate::panes::Resource::Session(tab.serial)))
+        {
             let anchor = match tab.data.anchor() {
                 Anchor::Tail => None,
                 Anchor::Row { id, offset } => Some((id, offset)),
             };
-            // `false` means the writer holds the model: the next frame
-            // tries again, because nothing was recorded
             persist.anchor(&tab.key, anchor);
         }
     }
@@ -1255,12 +1257,17 @@ impl Desk {
     /// Compact is on turns Compact off and leaves every other group
     /// collapsed.
     pub fn toggle_fold(&mut self, index: usize) -> Option<(u64, bool)> {
+        let tab_index = self.tabs.active()?;
+        self.toggle_fold_at(tab_index, index)
+    }
+
+    pub(crate) fn toggle_fold_at(&mut self, tab_index: usize, index: usize) -> Option<(u64, bool)> {
         self.again = true;
         let compact = self.compact.on();
-        let tab = self.tabs.active_tab_mut()?;
+        let tab = self.tabs.get_mut(tab_index)?;
         if compact && tab.data.is_closed_group(index) {
             let id = tab.data.row(index)?.id.0;
-            self.release_compact(id);
+            self.release_compact_at(tab_index, id);
             return Some((id, true));
         }
         let toggled = tab.data.toggle(index)?;
@@ -1291,9 +1298,9 @@ impl Desk {
     /// The reader opened the group `opened` of the active feed while
     /// Compact was on: Compact is off from now, and the groups that were
     /// collapsed stay so; those that come later start open.
-    fn release_compact(&mut self, opened: u64) {
+    fn release_compact_at(&mut self, tab_index: usize, opened: u64) {
         self.compact = Compact::Released;
-        let active = self.tabs.active();
+        let active = Some(tab_index);
         for (at, tab) in self.tabs.iter_mut().enumerate() {
             tab.data
                 .release_compact((active == Some(at)).then_some(opened));
@@ -1315,7 +1322,14 @@ impl Desk {
 
     /// Sends the decision of the approval that waits.
     pub(crate) fn decide(&mut self, approved: bool) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.decide_at(tab_index, approved);
+    }
+
+    pub(crate) fn decide_at(&mut self, tab_index: usize, approved: bool) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let shown = tab.data.snapshot();
@@ -1346,16 +1360,10 @@ impl Desk {
         let actions = std::mem::take(&mut self.actions);
         for action in &actions {
             match *action {
-                TabAction::Activate(at) => self.activate_tab(at),
-                TabAction::Close(at) => self.close_tab(at),
-                TabAction::ActivateFile(serial) => self.show_file(serial),
-                TabAction::CloseFile(serial) => self.close_file(serial),
-                TabAction::ActivateTerm(serial) => self.show_terminal(serial),
-                TabAction::CloseTerm(serial) => self.close_terminal(serial),
-                TabAction::ActivateView(serial) => self.show_view(serial),
-                TabAction::CloseView(serial) => self.close_view(serial),
+                TabAction::Activate(resource) => self.show_resource(resource),
+                TabAction::Close(resource) => self.close_resource(resource),
                 TabAction::ToggleSidebar => self.toggle_sidebar(),
-                TabAction::ViewMenu => self.toggle_view_menu(),
+                TabAction::ViewMenu(origin) => self.toggle_view_menu_at(origin),
                 // taken where the pointer is known, in the declaration
                 TabAction::Context(_) => {}
             }
@@ -1574,7 +1582,7 @@ impl Desk {
     /// A press on the toolbar's own background moves the window, and a
     /// double click on it zooms, as on a title bar. The toolbar's controls
     /// take their presses before they get here.
-    fn press_on_bar(cx: &mut EventCx, p: &ev_host::Pointer) {
+    pub(crate) fn press_on_bar(cx: &mut EventCx, p: &ev_host::Pointer) {
         let primary = matches!(p.button, Some(ev_host::Button::Left) | None);
         if p.kind != ev_host::PointerKind::Down || !primary || p.position.1 >= height::STRIP {
             return;
@@ -1757,13 +1765,9 @@ impl App for Desk {
         note(self.preview_search_ready(), "preview-search");
         note(self.timeline_wants_frame(), "timeline");
         note(self.draft_wants_frame(), "draft");
-        let shown = self.shown_tab();
-        for (at, tab) in self.tabs.iter().enumerate() {
-            if shown == Some(at) {
-                note(tab.data.stale(), "feed");
-                note(tab.data.search_ready(), "search");
-            } else {
-                note(tab.data.watched() && tab.data.glance_stale(), "glance");
+        for tab in self.tabs.iter() {
+            if let Some(why) = self.session_wake(tab) {
+                note(true, why);
             }
         }
         // results from the pool for rows in view: the layout the view
@@ -1804,10 +1808,11 @@ impl App for Desk {
     }
 
     fn pre_input(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
+        self.pane_input(cx, target, event);
         self.expansion_input(cx, target, event);
     }
 
-    fn event(&mut self, cx: &mut EventCx, _target: Option<Id>, event: &Event) {
+    fn event(&mut self, cx: &mut EventCx, target: Option<Id>, event: &Event) {
         if self.expansion_owns_event(event) {
             cx.handled();
             return;
@@ -1898,7 +1903,13 @@ impl App for Desk {
             Event::Pointer(p) => Self::press_on_bar(cx, p),
             Event::CloseRequested => self.close_window(cx),
             Event::FilesDropped { paths, .. } => {
-                self.attach_files(paths);
+                if let Some(resource) = self.presented_resource(cx, target)
+                    && let Some(index) = self
+                        .resource_owner(resource)
+                        .and_then(|key| self.tabs.find(key))
+                {
+                    self.attach_files_at(index, paths);
+                }
                 cx.request_frame();
             }
             _ => {}

@@ -138,8 +138,8 @@ fn spawn_worker() -> Option<mpsc::Sender<Job>> {
 
 impl Desk {
     /// An image was pasted into the box of the active session.
-    pub(crate) fn attach_paste(&mut self, image: ev_host::ClipboardImage) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+    pub(crate) fn attach_paste_at(&mut self, tab_index: usize, image: ev_host::ClipboardImage) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let work = tab.data.composer.attach.paste(image);
@@ -151,12 +151,12 @@ impl Desk {
 
     /// Files were dropped on the window: the images among them attach to
     /// the active session; the rest are skipped, and the box says so.
-    pub(crate) fn attach_files(&mut self, paths: &[PathBuf]) {
+    pub(crate) fn attach_files_at(&mut self, tab_index: usize, paths: &[PathBuf]) {
         // Home, a new-session page or Settings hides the session's box
         if self.covered() {
             return;
         }
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         if tab.data.facts().closed {
@@ -176,21 +176,32 @@ impl Desk {
     }
 
     /// Carries out what the reader did with images in a frame.
-    pub(crate) fn chips_outcome(&mut self, out: &crate::chrome::composer::Outcome) {
+    pub(crate) fn chips_outcome_at(
+        &mut self,
+        tab_index: usize,
+        out: &crate::chrome::composer::Outcome,
+    ) {
         if let Some(image) = out.pasted.clone() {
-            self.attach_paste(image);
+            self.attach_paste_at(tab_index, image);
         }
         if let Some(chip) = out.chips.retry {
-            self.retry_attachment(chip);
+            self.retry_attachment_at(tab_index, chip);
         }
         if let Some(chip) = out.chips.remove {
-            self.remove_attachment(chip);
+            self.remove_attachment_at(tab_index, chip);
         }
     }
 
     /// Tries a failed image of the active session again.
     pub fn retry_attachment(&mut self, chip: u64) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.retry_attachment_at(tab_index, chip);
+    }
+
+    pub(crate) fn retry_attachment_at(&mut self, tab_index: usize, chip: u64) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         let key = tab.key.clone();
@@ -203,7 +214,14 @@ impl Desk {
 
     /// Removes an image of the active session from above the box.
     pub fn remove_attachment(&mut self, chip: u64) {
-        let Some(tab) = self.tabs.active_tab_mut() else {
+        let Some(tab_index) = self.tabs.active() else {
+            return;
+        };
+        self.remove_attachment_at(tab_index, chip);
+    }
+
+    pub(crate) fn remove_attachment_at(&mut self, tab_index: usize, chip: u64) {
+        let Some(tab) = self.tabs.get_mut(tab_index) else {
             return;
         };
         tab.data.composer.remove_chip(chip);
@@ -433,14 +451,14 @@ impl Desk {
 impl Desk {
     /// Draws the thumbnails of the active session's chips into the
     /// nodes the frame reserved, dimmed while a chip prepares or uploads.
-    pub(crate) fn paint_chips(&mut self, cx: &mut ev_ui::PaintCx) {
+    pub(crate) fn paint_chips_at(&mut self, cx: &mut ev_ui::PaintCx, tab_index: usize) {
         use ev_draw::frame::Slot;
         use ev_draw::geom::{Point, Rect};
         use ev_draw::image::ImageDraw;
         if self.covered() {
             return;
         }
-        let Some(tab) = self.tabs.active_tab() else {
+        let Some(tab) = self.tabs.get(tab_index) else {
             return;
         };
         let thumbs = &tab.data.composer.thumbs;

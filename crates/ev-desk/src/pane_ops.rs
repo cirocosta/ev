@@ -5,6 +5,54 @@ use ev_live::SessionKey;
 use crate::app::Desk;
 use crate::panes::{Arrangement, Pane, PaneId, Resource};
 use crate::views::Body;
+use ev_ui::{EventCx, Id};
+
+pub(crate) fn pane_scope(pane: PaneId) -> Id {
+    Id::new("pane").with(pane.serial())
+}
+pub(crate) fn pane_node(pane: PaneId) -> Id {
+    Id::within(pane_scope(pane), Id::new("pane-root"))
+}
+pub(crate) fn resource_node(resource: Resource) -> Id {
+    Id::within(resource_scope(resource), Id::new("resource-root"))
+}
+pub(crate) fn resource_scope(resource: Resource) -> Id {
+    match resource {
+        Resource::Session(serial) => Id::new("tab").with(serial),
+        Resource::View(serial) => Id::new("view").with(serial),
+    }
+}
+
+pub(crate) fn details_visible(
+    panes: &Arrangement,
+    views: &crate::views::Views,
+    owner: &SessionKey,
+) -> bool {
+    views.iter().any(|view| {
+        view.owner == *owner
+            && matches!(view.body, Body::Details)
+            && panes
+                .selected()
+                .any(|resource| resource == Resource::View(view.serial))
+    })
+}
+
+pub(crate) fn facts_visible(
+    panes: &Arrangement,
+    views: &crate::views::Views,
+    owner: &SessionKey,
+) -> bool {
+    views.iter().any(|view| {
+        panes
+            .selected()
+            .any(|resource| resource == Resource::View(view.serial))
+            && match &view.body {
+                Body::Details => view.owner == *owner,
+                Body::Files(files) => files.session == *owner,
+                _ => false,
+            }
+    })
+}
 
 impl Desk {
     pub fn panes(&self) -> &Arrangement {
@@ -43,6 +91,10 @@ impl Desk {
 
     /// Registers a new view after its owner's last tab in the originating pane.
     pub(crate) fn register_view(&mut self, serial: u64) {
+        self.register_view_in(self.panes.command(), serial);
+    }
+
+    pub(crate) fn register_view_in(&mut self, pane: PaneId, serial: u64) {
         let resource = Resource::View(serial);
         if self.panes.placement(resource).is_some() {
             return;
@@ -50,7 +102,6 @@ impl Desk {
         let Some(view) = self.views.get(serial) else {
             return;
         };
-        let pane = self.panes.command();
         let after = self.panes.pane(pane).and_then(|pane| {
             pane.tabs()
                 .iter()
@@ -82,6 +133,11 @@ impl Desk {
         for serial in unplaced {
             self.register_view(serial);
         }
+        let (tabs, views) = (&self.tabs, &self.views);
+        self.content_focus.retain(|(resource, _)| match resource {
+            Resource::Session(serial) => tabs.find_serial(*serial).is_some(),
+            Resource::View(serial) => views.get(*serial).is_some(),
+        });
         self.derive_selection();
     }
 
@@ -126,6 +182,194 @@ impl Desk {
         }
         self.derive_selection();
         if command {
+            self.focus_selected();
+        }
+    }
+
+    pub(crate) fn run_pane(&mut self, action: crate::keys::PaneAction) {
+        use crate::keys::PaneAction;
+        use crate::panes::Direction;
+        if self.covered()
+            || self.preview.is_some()
+            || self.palette.is_some()
+            || self.expansion.blocked()
+        {
+            return;
+        }
+        let origin = self.panes.command();
+        let selected = self.command_resource();
+        match action {
+            PaneAction::Beside => {
+                if let Some(resource) = selected {
+                    self.panes.beside(origin, resource);
+                }
+            }
+            PaneAction::Next => self.panes.focus_step(Direction::Next),
+            PaneAction::Previous => self.panes.focus_step(Direction::Previous),
+            PaneAction::MoveNext => {
+                if let Some(resource) = selected {
+                    self.panes.move_tab(resource, Direction::Next);
+                }
+            }
+            PaneAction::MovePrevious => {
+                if let Some(resource) = selected {
+                    self.panes.move_tab(resource, Direction::Previous);
+                }
+            }
+            PaneAction::Merge => {
+                self.panes.merge(origin);
+            }
+            PaneAction::Swap => {
+                self.panes.swap(origin, Direction::Next);
+            }
+            PaneAction::Widen | PaneAction::Narrow => {
+                if let Some(pane) = self.panes.pane(origin) {
+                    self.panes.set_width(
+                        origin,
+                        pane.width()
+                            + if action == PaneAction::Widen {
+                                40.0
+                            } else {
+                                -40.0
+                            },
+                    );
+                }
+            }
+        }
+        self.tabs_changed();
+        self.restore_selected_focus();
+    }
+
+    pub(crate) fn close_resource(&mut self, resource: Resource) {
+        match resource {
+            Resource::Session(serial) => {
+                if let Some(at) = self.tabs.find_serial(serial) {
+                    self.close_tab(at);
+                }
+            }
+            Resource::View(serial) => self.close_view(serial),
+        }
+    }
+
+    pub(crate) fn session_wake(
+        &self,
+        tab: &crate::tabs::Tab<crate::feed::FeedTab>,
+    ) -> Option<&'static str> {
+        if self.resource_visible(Resource::Session(tab.serial)) {
+            if tab.data.stale() {
+                return Some("feed");
+            }
+            if tab.data.search_ready() {
+                return Some("search");
+            }
+        } else if !self.covered() && facts_visible(&self.panes, &self.views, &tab.key) {
+            if tab
+                .data
+                .facts_stale(details_visible(&self.panes, &self.views, &tab.key))
+            {
+                return Some("facts");
+            }
+        } else if tab.data.watched() && tab.data.glance_stale() {
+            return Some("glance");
+        }
+        None
+    }
+
+    pub(crate) fn resource_visible(&self, resource: Resource) -> bool {
+        !self.covered() && self.panes.selected().any(|selected| selected == resource)
+    }
+
+    pub(crate) fn presented_pane(&self, cx: &EventCx, target: Option<Id>) -> Option<PaneId> {
+        let geometry = cx.geometry();
+        let mut node = geometry.get(target?)?;
+        loop {
+            if let Some(pane) = self
+                .panes
+                .panes()
+                .iter()
+                .find(|pane| pane_node(pane.id()) == node.id())
+            {
+                return Some(pane.id());
+            }
+            node = geometry.node(node.parent()?)?;
+        }
+    }
+
+    pub(crate) fn pane_input(
+        &mut self,
+        cx: &mut EventCx,
+        target: Option<Id>,
+        event: &ev_host::Event,
+    ) {
+        if self.covered() || self.expansion.blocked() {
+            return;
+        }
+        let pointer = matches!(event, ev_host::Event::Pointer(pointer) if pointer.kind == ev_host::PointerKind::Down);
+        let keyboard = matches!(event, ev_host::Event::Key(_) | ev_host::Event::Text(..));
+        if !(pointer || keyboard) {
+            return;
+        }
+        let Some(pane) = self.presented_pane(cx, target) else {
+            return;
+        };
+        let remember = keyboard
+            || matches!(event, ev_host::Event::Pointer(pointer)
+                if pointer.kind == ev_host::PointerKind::Down
+                    && pointer.button.is_none_or(|button| button == ev_host::Button::Left)
+                    && target.and_then(|id| cx.geometry().get(id)).is_some_and(|node| node.focusable()));
+        if remember
+            && let (Some(resource), Some(target)) = (self.presented_resource(cx, target), target)
+        {
+            if let Some((_, node)) = self
+                .content_focus
+                .iter_mut()
+                .find(|(id, _)| *id == resource)
+            {
+                *node = target;
+            } else {
+                self.content_focus.push((resource, target));
+            }
+        }
+        if pointer
+            && target == Some(pane_node(pane))
+            && let ev_host::Event::Pointer(pointer) = event
+            && pointer.position.1 < crate::theme::height::STRIP
+            && pointer
+                .button
+                .is_none_or(|button| button == ev_host::Button::Left)
+        {
+            Self::press_on_bar(cx, pointer);
+            cx.handled();
+        }
+        if pointer && self.panes.command() != pane {
+            self.panes.focus(pane);
+            self.tabs_changed();
+            cx.request_frame();
+        }
+    }
+
+    pub(crate) fn presented_resource(&self, cx: &EventCx, target: Option<Id>) -> Option<Resource> {
+        let geometry = cx.geometry();
+        let mut node = geometry.get(target?)?;
+        loop {
+            let resource = self
+                .panes
+                .selected()
+                .find(|resource| resource_node(*resource) == node.id());
+            if resource.is_some() {
+                return resource;
+            }
+            node = geometry.node(node.parent()?)?;
+        }
+    }
+
+    fn restore_selected_focus(&mut self) {
+        if let Some(resource) = self.command_resource()
+            && let Some((_, node)) = self.content_focus.iter().find(|(id, _)| *id == resource)
+        {
+            self.restore_to = Some(*node);
+            self.restore_focus = true;
+        } else {
             self.focus_selected();
         }
     }

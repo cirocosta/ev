@@ -205,7 +205,7 @@ impl Harness {
             "the UI consumed the exact signal publication",
             |desk| {
                 desk.feed()
-                    .is_some_and(|f| f.snapshot().generation >= generation)
+                    .is_some_and(|f| f.facts().generation >= generation)
             },
         );
     }

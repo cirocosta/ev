@@ -305,8 +305,8 @@ impl Views {
     /// Whether a slot the window watches has a snapshot to take: the
     /// shown terminal, or one whose close is in flight.
     pub fn terms_want_frame(&self) -> bool {
-        self.shown_term()
-            .is_some_and(|tab| tab.handle.slot().generation() != tab.seen)
+        self.term_iter()
+            .any(|tab| tab.watched() && tab.handle.slot().generation() != tab.seen)
             || self
                 .term_closing
                 .iter()
@@ -315,11 +315,11 @@ impl Views {
 
     /// Watches the slot of the terminal on screen and of closing ones,
     /// and no other: a hidden terminal costs the window nothing.
-    pub fn sync_term_watches(&self) {
+    pub fn sync_term_watches(&self, visible: impl Fn(u64) -> bool) {
         for tab in self.term_iter() {
             // `Slot::watch(true)` wakes the window each time: only a change
             // is told, or an idle shown terminal wakes it every frame
-            let want = self.shown == Some(tab.serial);
+            let want = visible(tab.serial);
             if tab.handle.slot().is_watched() != want {
                 tab.handle.slot().watch(want);
             }
@@ -415,9 +415,9 @@ impl Views {
 
     /// Declares the page of the terminal on screen: the grid, then the
     /// status line. Returns what the reader did: `reconnect` was clicked.
-    pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles) -> Page {
+    pub fn declare_term(&mut self, ui: &mut Ui, styles: &Styles, serial: u64) -> Page {
         let mut page = Page::default();
-        let Some(tab) = self.shown_term_mut() else {
+        let Some(tab) = self.term_mut(serial) else {
             return page;
         };
         // the pane is the server's background, which follows the viewer's
@@ -442,8 +442,8 @@ impl Views {
     }
 
     /// Paints the grid of the terminal on screen.
-    pub fn paint_term(&mut self, cx: &mut PaintCx) -> bool {
-        let Some(tab) = self.shown_term_mut() else {
+    pub fn paint_term(&mut self, cx: &mut PaintCx, serial: u64) -> bool {
+        let Some(tab) = self.term_mut(serial) else {
             return false;
         };
         let lines = TermLines(&tab.snap);
@@ -452,8 +452,8 @@ impl Views {
     }
 
     /// The terminal on screen asks to attach again.
-    pub fn reconnect_term(&mut self) {
-        if let Some(tab) = self.shown_term_mut() {
+    pub fn reconnect_term(&mut self, serial: u64) {
+        if let Some(tab) = self.term_mut(serial) {
             // the click took the keyboard from the grid: it goes back
             tab.focus = true;
             let _ = tab.handle.reconnect();

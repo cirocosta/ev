@@ -117,7 +117,7 @@ fn turn(n: usize) -> String {
 /// Appends one turn, then draws frames until the window shows it and
 /// asks for no more. Returns the allocations of those frames.
 fn take_in(rig: &mut Rig, bus: &common::Bus, done: usize) -> u64 {
-    let events = rig.desk().feed().expect("feed").snapshot().events;
+    let events = rig.desk().feed().expect("feed").facts().events;
     bus.append(&turn(done));
     let window = rig.window;
     let started = Instant::now();
@@ -128,7 +128,7 @@ fn take_in(rig: &mut Rig, bus: &common::Bus, done: usize) -> u64 {
         rig.pool.run_pending(usize::MAX);
         let mut drew = false;
         total += allocations(|| drew = rig.script.frame(window));
-        seen |= rig.desk().feed().expect("feed").snapshot().events > events;
+        seen |= rig.desk().feed().expect("feed").facts().events > events;
         if seen && !drew {
             return total;
         }
@@ -150,6 +150,7 @@ fn a_frame_that_takes_in_a_turn_allocates_within_its_bound() {
     rig.pump();
     rig.desk().show_details();
     rig.pump();
+    // Details consumes current owner facts while hidden feed rows stay retained.
     // the first turns build what later ones reuse
     for done in 0..5 {
         take_in(&mut rig, &bus, done);
