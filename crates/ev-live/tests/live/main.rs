@@ -47,6 +47,7 @@ mod golden;
 mod inline;
 mod inline_hub;
 mod latest_user;
+mod machine_watch;
 mod markdown;
 mod memory;
 mod memory_list;

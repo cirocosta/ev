@@ -151,6 +151,18 @@ pub trait Source: Send + Sync + 'static {
         Box::pin(async { Err(RequestError::new("this source has no server information")) })
     }
 
+    /// What runs on `machine`'s server's machine
+    /// (`/v1/server/machine`): its sessions' background commands and the
+    /// directories they work in. A source that has no servers keeps this
+    /// default, which refuses.
+    fn machine_report(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_client::MachineReport, RequestError>> {
+        let _ = machine;
+        Box::pin(async { Err(RequestError::new("this source has no machine reports")) })
+    }
+
     /// Asks the provider configuration of `machine`'s server: reads it, or
     /// writes defaults, connections or a login with the revision the
     /// caller read. A source with no providers keeps this default, which

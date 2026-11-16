@@ -205,6 +205,13 @@ impl Source for ClientSource {
         Box::pin(requests::info(Arc::clone(&self.inner), machine))
     }
 
+    fn machine_report(
+        &self,
+        machine: Arc<str>,
+    ) -> BoxFuture<'static, Result<ev_client::MachineReport, RequestError>> {
+        Box::pin(requests::machine_report(Arc::clone(&self.inner), machine))
+    }
+
     fn create_session(
         &self,
         machine: Arc<str>,

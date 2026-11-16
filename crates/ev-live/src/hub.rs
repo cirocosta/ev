@@ -34,6 +34,7 @@ use crate::directory::{
     Directory, DirectorySnap, DirectoryUpdate, FILTERED_EVERY, Filter, SessionKey,
 };
 use crate::file::{FileReadError, SaveError};
+use crate::machine::MachineWatch;
 use crate::pace::Pace;
 use crate::providers::{ProviderError, ProviderRequest, Providers};
 use crate::query::{ShellTranscript, TurnPrompt};
@@ -1217,6 +1218,19 @@ impl Hub {
             &self.inner.wakes,
             self.inner.cancel.child_token(),
             scope,
+        )
+    }
+
+    /// Polls `machine`'s server for what its machine is doing while the
+    /// watch lives: see [`crate::machine`]. Dropping the watch ends the
+    /// poll.
+    pub fn watch_machine(&self, machine: &str) -> MachineWatch {
+        MachineWatch::start(
+            Arc::clone(&self.inner.source),
+            (&self.inner.tasks, &self.inner.handle, &self.inner.wakes),
+            self.directory(),
+            self.inner.cancel.child_token(),
+            machine.into(),
         )
     }
 

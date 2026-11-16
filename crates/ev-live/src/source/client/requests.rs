@@ -253,6 +253,18 @@ pub(super) async fn info(
         .map_err(|error| RequestError::new(&message(&error)))
 }
 
+/// What runs on `machine`'s server's machine.
+pub(super) async fn machine_report(
+    inner: Arc<Inner>,
+    machine: Arc<str>,
+) -> Result<ev_client::MachineReport, RequestError> {
+    transport_of(&inner, &machine)
+        .await?
+        .machine()
+        .await
+        .map_err(|error| RequestError::new(&message(&error)))
+}
+
 /// One question or change for the provider configuration of `machine`'s
 /// server. A refusal says whether it was a conflict of revisions.
 pub(super) async fn providers(

@@ -11,6 +11,7 @@ mod facts;
 pub mod file;
 pub mod firehose;
 pub mod hub;
+pub mod machine;
 pub mod memory;
 pub mod notifications;
 mod pace;
@@ -54,6 +55,7 @@ pub use hub::{
     Blobs, CallsWatch, Config, FILE_REQUESTS, FILE_WAITING, FileRequests, Hub, MemoryWatch,
     NotificationsWatch, Retired, UPLOADS,
 };
+pub use machine::{Chart, MachineHealth, MachineWatch};
 pub use memory::{
     Gone, MemoryAct, MemoryDone, MemoryListWatch, MemoryRow, MemoryScope, MemorySnap, Recover,
     Suggestion,
