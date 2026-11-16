@@ -827,7 +827,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 221] = [
+static SHOTS: [Shot; 223] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1522,6 +1522,20 @@ static SHOTS: [Shot; 221] = [
     sized(
         "336-feed-groups-narrow-dark",
         FEED_GROUPS,
+        true,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "337-feed-shell-narrow-light",
+        FEED_SHELL,
+        false,
+        Pose::Top,
+        NARROW,
+    ),
+    sized(
+        "338-feed-shell-narrow-dark",
+        FEED_SHELL,
         true,
         Pose::Top,
         NARROW,

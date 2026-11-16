@@ -63,6 +63,7 @@ mod feed_groups;
 mod feed_place_replay;
 mod feed_scale;
 mod feed_shell;
+mod feed_shell_bounds;
 mod feed_tools;
 mod feed_turn_rows;
 mod file_close_button;

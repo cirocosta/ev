@@ -137,14 +137,6 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         ),
         (None, None) => (String::new(), slots::FAINT),
     };
-    let edge = right_side(
-        c,
-        (&status, tone),
-        &timing,
-        (line.added, line.removed),
-        (right, text),
-    );
-
     // the verb in muted ink (the failure color when it failed), then the
     // hint, one space after it: a path in monospace, the rest in sans
     let verb_style = tint(
@@ -164,17 +156,51 @@ pub fn tool(c: &mut Canvas, line: &ToolLine) -> f32 {
         Some(at) => Cow::Owned(format!("{}:{at}", line.hint)),
         None => Cow::Borrowed(&*line.hint),
     };
-    let room = (edge - hint_at - GAP).max(20.0);
+    let suffix = count_suffix(&named);
+    // the preview's count has priority when metadata would leave less
+    // room than the count alone needs.
+    let keep_meta = match suffix {
+        Some(at) => {
+            let mut width = 0.0;
+            if !status.is_empty() {
+                width += c.width(&status, st.faint) + GAP;
+            }
+            if !timing.is_empty() {
+                width += c.width(&timing, st.faint) + 8.0;
+            }
+            if line.added > 0 {
+                width += c.width(&format!("+{}", line.added), st.faint) + GAP;
+            }
+            if line.removed > 0 {
+                width += c.width(&format!("-{}", line.removed), st.faint) + 4.0;
+            }
+            width + c.width(&named[at..], hint_style) <= right - hint_at - GAP
+        }
+        None => true,
+    };
+    let edge = right_side(
+        c,
+        (if keep_meta { &status } else { "" }, tone),
+        if keep_meta { &timing } else { "" },
+        if keep_meta {
+            (line.added, line.removed)
+        } else {
+            (0, 0)
+        },
+        (right, text),
+    );
+    let room = (edge - hint_at - GAP).max(0.0);
     // a preview's count of what it leaves out (" · +2 more") is never
     // cut: the body before it gives way
-    let hint = match count_suffix(&named) {
+    let hint = match suffix {
         Some(at) if c.width(&named, hint_style) > room => {
             let (body, count) = named.split_at(at);
-            let body = c.fit(
-                body,
-                hint_style,
-                (room - c.width(count, hint_style)).max(20.0),
-            );
+            let body_room = (room - c.width(count, hint_style)).max(0.0);
+            let body = if body_room >= c.width(crate::text::ELLIPSIS, hint_style) {
+                c.fit(body, hint_style, body_room)
+            } else {
+                Cow::Borrowed("")
+            };
             Cow::Owned(format!("{body}{count}"))
         }
         _ => c.fit(&named, hint_style, room),
