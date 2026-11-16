@@ -1,0 +1,323 @@
+//! What the window does with a file tab's Markdown preview: switching
+//! between the editor and the preview (Toggle File Preview, its key, the
+//! palette, "Edit | Preview" in the tab's header), keeping the reader at
+//! the same place across the switch, asking the runtime for the document
+//! of the editor's text, and declaring and painting the page. The
+//! preview's state is in [`md_preview`](crate::md_preview).
+//!
+//! The place maps through the lines of the file: the editor's first line
+//! in view becomes the piece the preview shows at its top, and the piece
+//! the preview is anchored on becomes the editor's first line. A piece
+//! knows its line exactly at the start of each block; inside a list, a
+//! table or a quote the lines are spread over its rows.
+
+use std::sync::Arc;
+
+use ev_ui::{Align, Edges, Id, Sizing, Style, Ui};
+
+use crate::app::Desk;
+use crate::chrome::controls::{Button, Kind, button, segmented};
+use crate::document::Phase;
+use crate::feed::hit::Hit;
+use crate::icons::Mark;
+use crate::md_preview::{MdPreview, TOP, is_markdown};
+use crate::theme::{Styles, Type, height, role, space};
+use crate::wiring::Mail;
+
+/// How far one click of an arrow scrolls a wide diagram, in points: the
+/// feed's step.
+const PAN_STEP: f32 = 240.0;
+
+/// What the reader did in the preview's page this frame.
+#[derive(Clone, Copy, Default)]
+pub struct PageOut {
+    /// Edit was pressed on a refusal.
+    pub edit: bool,
+}
+
+/// The header row of a Markdown file tab: "Edit | Preview" at its right.
+/// Returns whether the reader asked for the preview (`true`) or the
+/// editor (`false`).
+pub(crate) fn head(ui: &mut Ui, styles: &Styles, previewing: bool) -> Option<bool> {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges {
+            left: space::S12,
+            // the last segment's words end 24 before the edge
+            right: space::S12,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .align(Align::End, Align::Center);
+    let mut picked = None;
+    ui.container(Id::new("file-head"), &row, |ui| {
+        let on = usize::from(previewing);
+        picked = segmented(
+            ui,
+            styles,
+            Id::new("edit-preview"),
+            &["Edit", "Preview"],
+            on,
+        )
+        .map(|at| at == 1);
+    });
+    picked
+}
+
+/// Declares the preview's page: its rows, or what stands in their place
+/// (that it is being read, that it is empty, or why it cannot be shown,
+/// with Edit). `focus` gives the rows the keyboard.
+pub(crate) fn page(
+    ui: &mut Ui,
+    styles: &Styles,
+    marks: &mut Vec<Mark>,
+    preview: &mut MdPreview,
+    focus: bool,
+) -> PageOut {
+    let mut out = PageOut::default();
+    if let Some(words) = preview.words() {
+        let failed = preview.failed().is_some();
+        let words: Arc<str> = words.into();
+        let column = Style::column()
+            .grow()
+            .gap(space::S12)
+            .padding(Edges::xy(space::S24, 0.0))
+            .align(Align::Center, Align::Center);
+        ui.container(Id::new("md-preview-words"), &column, |ui| {
+            let slot = if failed { role::TEXT_2 } else { role::TEXT_3 };
+            let style = ev_draw::text::TextStyle {
+                font: styles.fonts.regular,
+                size: Type::UI.size,
+                line_height: Type::UI.line,
+                paint: ev_draw::color::Paint::indexed(slot),
+                ..styles.row_title
+            };
+            ui.label(Id::new("words"), &words, &style, true);
+            if failed
+                && button(
+                    ui,
+                    styles,
+                    Some(marks),
+                    Id::new("edit"),
+                    Button::new(Kind::Secondary, "Edit"),
+                )
+            {
+                out.edit = true;
+            }
+        });
+        return out;
+    }
+    ui.spacer(Sizing::GROW, Sizing::Fixed(TOP));
+    if focus {
+        ui.focus(Id::new("md-preview"));
+    }
+    let response = preview.view.declare(ui);
+    if let Some(click) = response.click
+        && let Some(hit) = click.hit.hit.and_then(Hit::decode)
+    {
+        let index = click.hit.index;
+        match hit {
+            Hit::Source => preview.toggle_source(index),
+            Hit::Pan(right) => preview.pan(index, if right { PAN_STEP } else { -PAN_STEP }),
+            _ => {}
+        }
+        ui.request_frame();
+    }
+    out
+}
+
+impl Desk {
+    /// Toggle File Preview: the Markdown file on screen switches between
+    /// the editor and its preview. Any other file stays as it is.
+    pub fn toggle_file_preview(&mut self) {
+        if let Some(serial) = self.views.shown_file().map(|tab| tab.serial) {
+            self.set_file_preview(serial, None);
+        }
+    }
+
+    /// Shows the file tab `serial` as its preview (`Some(true)`), in the
+    /// editor (`Some(false)`), or the other one (`None`). Only a Markdown
+    /// file has a preview. The reader stays near the same line.
+    pub(crate) fn set_file_preview(&mut self, serial: u64, on: Option<bool>) {
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        if !is_markdown(&tab.identity.path) {
+            return;
+        }
+        let on = on.unwrap_or(!tab.previewing);
+        if on == tab.previewing {
+            return;
+        }
+        let ready = *tab.host.phase() == Phase::Ready;
+        if on {
+            if ready {
+                let first = tab.host.editor().visible_lines().start;
+                tab.preview_line = u32::try_from(first).unwrap_or(u32::MAX);
+            }
+            tab.previewing = true;
+        } else {
+            let line = tab.preview.as_ref().and_then(|p| p.top_line());
+            if ready && let Some(line) = line {
+                tab.host.editor_mut().scroll_to_line(line as usize);
+            }
+            tab.preview_line = line.unwrap_or(tab.preview_line);
+            tab.preview = None;
+            tab.previewing = false;
+            tab.focus = true;
+        }
+        self.again = true;
+    }
+
+    /// Makes the preview of the file tab `serial` when it shows one and
+    /// has its text, and asks for the document of the text as it is now
+    /// when the rows show another revision.
+    pub(crate) fn sync_file_preview(&mut self, serial: u64) {
+        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+        let Some(tab) = self.views.file_mut(serial) else {
+            return;
+        };
+        if !tab.previewing || *tab.host.phase() != Phase::Ready {
+            return;
+        }
+        if tab.preview.is_none() {
+            let key = ev_live::SessionKey::new(&tab.session.machine, &format!("preview-{serial}"));
+            #[allow(unused_mut)] // a probe build hands it the window's gate
+            let mut preview = MdPreview::new(
+                &self.cx,
+                &self.styles,
+                &self.pictures,
+                key,
+                tab.preview_line,
+            );
+            #[cfg(feature = "probe")]
+            {
+                preview.gate = self.md_gate.clone();
+            }
+            tab.preview = Some(Box::new(preview));
+        }
+        let buffer = tab.host.editor().document().buffer();
+        let (snapshot, revision) = (buffer.snapshot(), buffer.revision());
+        if let Some(preview) = tab.preview.as_mut() {
+            preview.sync(self.wiring.hub(), (&snapshot, revision), move |answer| {
+                inbox.push(Mail::MdPreview(serial, Box::new(answer)), &waker);
+            });
+        }
+    }
+
+    /// Takes the key of Toggle File Preview from this frame's events, as
+    /// bound now, before the editor reads them: a focused editor would
+    /// take Cmd-Shift-V for a paste and the window would never see it.
+    /// Returns whether it was pressed.
+    pub(crate) fn take_preview_key(&self, ui: &Ui) -> bool {
+        let mut pressed = false;
+        for e in ui.events() {
+            let ev_host::Event::Key(key) = &e.event else {
+                continue;
+            };
+            if e.consumed() {
+                continue;
+            }
+            let focus = crate::shortcuts::Focus::default();
+            if self.keys.action(key, focus) == Some(crate::keys::Action::ToggleFilePreview) {
+                e.consume();
+                pressed = true;
+            }
+        }
+        pressed
+    }
+
+    /// Carries out what the reader did in a preview's page.
+    pub(crate) fn file_preview_out(&mut self, serial: u64, out: PageOut) {
+        if out.edit {
+            self.set_file_preview(serial, Some(false));
+        }
+    }
+
+    /// Takes the document a preview asked for.
+    pub(crate) fn md_preview_answer(
+        &mut self,
+        serial: u64,
+        answer: crate::md_preview::Answer,
+        ui: &mut Ui,
+    ) {
+        if let Some(tab) = self.views.file_mut(serial)
+            && let Some(preview) = tab.preview.as_mut()
+        {
+            let revision = tab.host.editor().document().buffer().revision();
+            preview.answer(answer, revision, ui);
+        }
+        self.md_previews_consumed += 1;
+    }
+
+    /// The gate the derivations of this window's previews wait on: a
+    /// test closes it to order an edit before an answer.
+    #[cfg(feature = "probe")]
+    pub fn md_gate(&self) -> &crate::md_preview::Gate {
+        &self.md_gate
+    }
+
+    /// How many answers of previews the window took: a barrier for a test
+    /// that asserts what an answer did not change.
+    pub fn md_previews_consumed(&self) -> u64 {
+        self.md_previews_consumed
+    }
+
+    /// Whether the preview on screen has rows in view that wait for the
+    /// prepare pool.
+    pub(crate) fn preview_rows_wait(&mut self) -> bool {
+        if self.covered() {
+            return false;
+        }
+        self.views
+            .shown_file_mut()
+            .filter(|tab| tab.previewing)
+            .and_then(|tab| tab.preview.as_mut())
+            .is_some_and(|p| p.view.layout().is_some_and(|l| l.needs_frame))
+    }
+
+    /// The previews' rows whose pictures the store reported prepare
+    /// again; returns whether any did.
+    pub(crate) fn previews_pictures_changed(
+        &mut self,
+        changed: &[(ev_live::SessionKey, u64)],
+    ) -> bool {
+        let mut any = false;
+        for tab in self.views.file_iter_mut() {
+            if let Some(preview) = tab.preview.as_mut() {
+                any |= preview.pictures_changed(changed);
+            }
+        }
+        any
+    }
+
+    /// The previews' diagrams draw again in the theme now shown.
+    pub(crate) fn previews_theme_changed(&mut self) {
+        for tab in self.views.file_iter_mut() {
+            if let Some(preview) = tab.preview.as_mut() {
+                preview.theme_changed();
+            }
+        }
+    }
+
+    /// The file tab on screen, to change: a test types into its editor.
+    pub fn shown_file_tab_mut(&mut self) -> Option<&mut crate::file_tabs::FileTab> {
+        self.views.shown_file_mut()
+    }
+
+    /// The preview of the file on screen, when it shows one.
+    pub fn shown_preview(&self) -> Option<&MdPreview> {
+        self.views
+            .shown_file()
+            .filter(|tab| tab.previewing)
+            .and_then(|tab| tab.preview.as_deref())
+    }
+
+    /// The preview of the file on screen, to change: a test or a pose.
+    pub fn shown_preview_mut(&mut self) -> Option<&mut MdPreview> {
+        self.views
+            .shown_file_mut()
+            .filter(|tab| tab.previewing)
+            .and_then(|tab| tab.preview.as_deref_mut())
+    }
+}

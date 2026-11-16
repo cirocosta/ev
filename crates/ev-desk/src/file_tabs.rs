@@ -59,12 +59,20 @@ pub struct FileTab {
     /// What the page says while the editor is not on screen.
     page: String,
     /// The editor takes the keyboard when the tab is next declared.
-    focus: bool,
+    pub(crate) focus: bool,
     /// The line the file opens on or was last seen on, from 1 (0: none).
     line: u32,
     /// Restored from the records and not shown since: nothing was asked of
     /// the server yet. The first time it is shown it reads the file.
     unstarted: bool,
+    /// The tab shows its Markdown preview instead of the editor.
+    pub previewing: bool,
+    /// The preview, made the first frame it shows with the text loaded
+    /// and dropped when the editor shows again (the next one reads the
+    /// preview settings again).
+    pub preview: Option<Box<crate::md_preview::MdPreview>>,
+    /// The line of the file (from 0) the next preview shows at its top.
+    pub(crate) preview_line: u32,
 }
 
 impl FileTab {
@@ -99,6 +107,14 @@ impl Views {
             .find(|tab| tab.dirty() || tab.host.saving())
             .map(|tab| tab.serial)
     }
+}
+
+/// The path of the file tab `serial`, or nothing.
+fn path_of(views: &Views, serial: u64) -> String {
+    views
+        .file(serial)
+        .map(|tab| tab.identity.path.clone())
+        .unwrap_or_default()
 }
 
 /// Which file `path` is on `machine`, for a session whose workspace is
@@ -156,6 +172,20 @@ impl Desk {
         path: &str,
         line: u32,
     ) {
+        self.open_workspace_file_as(session, cwd, path, line, false);
+    }
+
+    /// Opens `path` under `cwd` as [`Desk::open_workspace_file_in`] does,
+    /// as a preview when `preview` and the file is Markdown (a link was
+    /// followed), in the editor otherwise: the way it opens decides.
+    pub(crate) fn open_workspace_file_as(
+        &mut self,
+        session: &SessionKey,
+        cwd: &Arc<str>,
+        path: &str,
+        line: u32,
+        preview: bool,
+    ) {
         let path = normalized(path);
         if path.is_empty() {
             return;
@@ -176,10 +206,16 @@ impl Desk {
             }
             None => self.make_file_tab(session, identity, line, true),
         };
+        let markdown = crate::md_preview::is_markdown(&path_of(&self.views, serial));
+        self.set_file_preview(serial, Some(preview && markdown));
         if line > 0
             && let Some(tab) = self.views.file_mut(serial)
         {
             tab.line = line;
+            tab.preview_line = line - 1;
+            if let Some(preview) = tab.preview.as_mut() {
+                preview.show_line(line - 1);
+            }
             if *tab.host.phase() == Phase::Ready {
                 tab.host
                     .editor_mut()
@@ -234,6 +270,9 @@ impl Desk {
             focus: true,
             line,
             unstarted: !start,
+            previewing: false,
+            preview: None,
+            preview_line: line.saturating_sub(1),
         };
         tab.describe();
         self.views.list.push(View {
@@ -416,12 +455,19 @@ impl Desk {
         }
     }
 
-    /// Declares the file on screen: its editor, or what stands in place
-    /// of it.
+    /// Declares the file on screen: its editor or its preview, or what
+    /// stands in place of them. A Markdown file has a header row with
+    /// "Edit | Preview".
+    #[allow(clippy::too_many_lines)] // one declaration of the page, top to bottom
     pub(crate) fn file_page(&mut self, ui: &mut Ui) {
         let Some(serial) = self.views.shown else {
             return;
         };
+        // the key is the window's even while the editor has the keyboard
+        if self.take_preview_key(ui) {
+            self.set_file_preview(serial, None);
+        }
+        self.sync_file_preview(serial);
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
@@ -430,20 +476,33 @@ impl Desk {
         if focus {
             tab.focus = false;
         }
+        let markdown = crate::md_preview::is_markdown(&tab.identity.path);
         let mut closed = false;
         let mut retry = false;
+        let mut toggle = None;
+        let mut preview_out = crate::md_preview_ops::PageOut::default();
         let styles = self.styles;
-        let marks = &mut self.float_marks;
+        let (marks, float) = (&mut self.marks, &mut self.float_marks);
         ui.scope(Id::new("file").with(serial), |ui| {
             let t = ui.theme();
             let (heading, caption) = (t.heading, t.caption);
             let column = Style::column().grow();
             ui.container(Id::new("file-page"), &column, |ui| {
+                if markdown {
+                    toggle = crate::md_preview_ops::head(ui, &styles, tab.previewing);
+                }
                 if *tab.host.phase() == Phase::Ready {
+                    if tab.previewing {
+                        if let Some(preview) = tab.preview.as_mut() {
+                            preview_out =
+                                crate::md_preview_ops::page(ui, &styles, marks, preview, focus);
+                        }
+                        return;
+                    }
                     if focus {
                         tab.host.editor_mut().request_focus();
                     }
-                    closed = tab.host.show_dressed(ui, &styles, marks) == Step::Close;
+                    closed = tab.host.show_dressed(ui, &styles, float) == Step::Close;
                     return;
                 }
                 let style = Style::column()
@@ -481,6 +540,10 @@ impl Desk {
             self.views.file_closing.push((serial, false));
             self.again = true;
         }
+        if let Some(on) = toggle {
+            self.set_file_preview(serial, Some(on));
+        }
+        self.file_preview_out(serial, preview_out);
     }
 
     /// Keeps the state of the file tabs that are not on screen.
@@ -505,7 +568,13 @@ impl Desk {
             return false;
         };
         if *tab.host.phase() == Phase::Ready {
-            tab.host.editor_mut().paint(cx);
+            if tab.previewing {
+                if let Some(preview) = tab.preview.as_mut() {
+                    preview.view.paint(cx);
+                }
+            } else {
+                tab.host.editor_mut().paint(cx);
+            }
         }
         true
     }

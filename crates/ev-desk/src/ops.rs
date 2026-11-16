@@ -392,8 +392,7 @@ impl Desk {
             Action::Minimize => self.minimize = true,
             Action::NextNeeding => self.open_next_needing(),
             Action::ToggleFiles => self.toggle_files(),
-            // the file tabs have no Markdown preview yet
-            Action::ToggleFilePreview => self.unbuilt("app.file_preview"),
+            Action::ToggleFilePreview => self.toggle_file_preview(),
             Action::FocusComposer => {
                 if self.show_conversation_first() {
                     self.focus_composer();
@@ -664,6 +663,7 @@ impl Desk {
                 Mail::Plan(key, generation, draft) => self.plan_answer(&key, generation, draft),
                 Mail::ChangesNet(serial, answer) => self.changes_net(serial, answer, ui),
                 Mail::ChangesSteps(serial, answer) => self.changes_steps(serial, answer, ui),
+                Mail::MdPreview(serial, answer) => self.md_preview_answer(serial, *answer, ui),
                 Mail::Listing(key, path, answer) => {
                     self.listing(&key, &path, answer);
                     self.files_consumed.0 += 1;

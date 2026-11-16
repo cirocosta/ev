@@ -101,6 +101,7 @@ mod links;
 mod list_focus;
 mod machine_host;
 mod machine_page;
+mod md_preview;
 mod memory_panel;
 mod memory_rows;
 mod menu_focus;

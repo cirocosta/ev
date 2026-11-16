@@ -1,0 +1,732 @@
+//! The Markdown preview of a file tab: a read-only rendering of the
+//! editor's text as it stands, unsaved edits included, for `.md` and
+//! `.markdown` files.
+//!
+//! The rows are the feed's own: the data plane derives the document
+//! ([`ev_live::row::document`]) with the parser that makes an answer's
+//! rows, and this view shows them on the feed's surface with the feed's
+//! painter, in the reading column, so a README reads as an answer does.
+//! Two kinds of rows are the preview's own and are painted here: a field
+//! of the front matter (its key in `label` `text_3`, its value in `ui`
+//! `text`, no box) and a note under a block, one `caption` line. Both are
+//! one line tall, so their estimate is their height.
+//!
+//! The derivation runs on the hub's runtime, never on the UI thread: a
+//! frame that finds the editor's text at a revision the preview has not
+//! asked for asks for it, one request at a time, tied to the preview (its
+//! generation) and to the revision. An answer for another generation or
+//! revision is dropped; the frame after asks again. The answer carries
+//! the one region where the pieces changed, found on the runtime, so the
+//! UI thread hands the surface only what changed.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ev_draw::chunk::Chunk;
+use ev_draw::geom::{Point, Size};
+use ev_draw::text::TextStyle;
+use ev_live::row::document::{self, Document, Field, Piece};
+use ev_live::{Hub, SessionKey, Tree};
+use ev_ui::surface::{Anchor, Change, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
+use ev_ui::{Context, FrameRequest, Id, SurfaceView};
+
+use crate::feed::FeedPrepare;
+use crate::feed::model::{FeedList, FeedRow, Folds};
+use crate::pictures::Pictures;
+use crate::text::{ellipsize, run};
+use crate::theme::{Styles, Type, role, space};
+
+/// The width of a front-matter key, before its value.
+pub const KEY_WIDTH: f32 = 120.0;
+/// What the preview leaves above its first row: with the first row's own
+/// gap of 16, the text starts 24 below the header.
+pub const TOP: f32 = space::S8;
+/// The words of a document that is still being read.
+pub const PREPARING: &str = "Preparing preview...";
+/// The words of a document with nothing to show.
+pub const EMPTY: &str = "Empty Markdown document";
+
+/// Whether `path` is a file the preview shows: `.md` or `.markdown`.
+pub fn is_markdown(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+    })
+}
+
+/// The text of a snapshot of the editor's buffer, chunk by chunk.
+pub fn text_of(snapshot: &ev_edit::buffer::Snapshot) -> String {
+    let mut out = String::with_capacity(snapshot.len());
+    let mut at = 0;
+    // the rope may hand its last chunk for the end itself: stop there
+    while at < snapshot.len() {
+        let Some((chunk, start)) = snapshot.chunk_at(at) else {
+            break;
+        };
+        out.push_str(&chunk[at - start..]);
+        at = start + chunk.len();
+    }
+    out
+}
+
+/// A row of the preview's surface.
+#[derive(Clone)]
+pub enum PreviewRow {
+    /// A row of the feed's Markdown.
+    Feed(FeedRow),
+    /// A field of the front matter; `first` when no field is above it.
+    Field {
+        id: u64,
+        field: Arc<Field>,
+        first: bool,
+    },
+    /// A note under the block above it.
+    Notice { id: u64, text: Arc<str> },
+}
+
+impl Row for PreviewRow {
+    fn id(&self) -> u64 {
+        match self {
+            PreviewRow::Feed(row) => row.id(),
+            PreviewRow::Field { id, .. } | PreviewRow::Notice { id, .. } => *id,
+        }
+    }
+
+    fn rev(&self) -> u32 {
+        match self {
+            PreviewRow::Feed(row) => row.rev(),
+            // the id is made from the content; the gap is all that moves
+            PreviewRow::Field { first, .. } => 1 + u32::from(*first),
+            PreviewRow::Notice { .. } => 1,
+        }
+    }
+
+    fn depth(&self) -> u8 {
+        match self {
+            PreviewRow::Feed(row) => row.depth(),
+            _ => 0,
+        }
+    }
+}
+
+/// The pieces of a document over the feed's list of its rows.
+#[derive(Clone)]
+pub struct PreviewList {
+    doc: Arc<Document>,
+    feed: FeedList,
+}
+
+impl PreviewList {
+    fn new(doc: Arc<Document>, feed: FeedList) -> Self {
+        Self { doc, feed }
+    }
+
+    /// The feed's list of the rows.
+    pub fn feed(&self) -> &FeedList {
+        &self.feed
+    }
+
+    /// The document shown.
+    pub fn document(&self) -> &Arc<Document> {
+        &self.doc
+    }
+
+    /// The feed row index of the piece at `index`, when it is a row.
+    pub fn feed_index(&self, index: usize) -> Option<usize> {
+        match self.doc.pieces.get(index)? {
+            Piece::Row(at) => Some(*at as usize),
+            _ => None,
+        }
+    }
+
+    /// The piece index of the feed row at `row`.
+    pub fn piece_of_row(&self, row: usize) -> Option<usize> {
+        self.doc
+            .pieces
+            .iter()
+            .position(|p| matches!(p, Piece::Row(at) if *at as usize == row))
+    }
+}
+
+impl RowList for PreviewList {
+    type Row = PreviewRow;
+
+    const READS_ABOVE: bool = true;
+
+    fn len(&self) -> usize {
+        self.doc.pieces.len()
+    }
+
+    fn get(&self, index: usize) -> Option<PreviewRow> {
+        self.get_at(index, index.checked_sub(1))
+    }
+
+    fn get_at(&self, index: usize, above: Option<usize>) -> Option<PreviewRow> {
+        let id = *self.doc.ids.get(index)?;
+        Some(match self.doc.pieces.get(index)? {
+            // a preview folds nothing: the row above a row is the one
+            // before it in the document
+            Piece::Row(at) => {
+                let at = *at as usize;
+                PreviewRow::Feed(self.feed.get_at(at, at.checked_sub(1))?)
+            }
+            Piece::Field(field) => PreviewRow::Field {
+                id,
+                field: Arc::clone(field),
+                first: !above
+                    .and_then(|a| self.doc.pieces.get(a))
+                    .is_some_and(|p| matches!(p, Piece::Field(_))),
+            },
+            Piece::Notice(text) => PreviewRow::Notice {
+                id,
+                text: Arc::clone(text),
+            },
+        })
+    }
+}
+
+/// Paints the preview's rows: the feed's through the feed's painter, the
+/// fields and notes here.
+pub struct PreviewPrepare {
+    pub feed: FeedPrepare,
+}
+
+impl PreviewPrepare {
+    fn put(&self, cx: &mut PrepareCx<'_>, text: &str, style: TextStyle, at: Point) {
+        if text.is_empty() {
+            return;
+        }
+        let shaped = self.feed.shapes.shape(cx.shaper, text, &[run(text, style)]);
+        let mut lines = ev_draw::text::Lines::default();
+        shaped.wrap(None, &mut lines);
+        cx.builder
+            .text(at, &shaped, &Arc::new(lines), cx.shaper, cx.atlas, cx.scale);
+    }
+
+    fn finish(cx: &mut PrepareCx<'_>, height: f32) -> Prepared {
+        let chunk: Chunk = cx.builder.finish(Size::new(cx.width, height), cx.arena);
+        Prepared { height, chunk }
+    }
+
+    /// The gap above a field: 16 over the first, 4 between fields.
+    fn field_gap(first: bool) -> f32 {
+        if first { space::S16 } else { space::S4 }
+    }
+}
+
+impl Prepare for PreviewPrepare {
+    type Row = PreviewRow;
+
+    fn estimate(&self, row: &PreviewRow, width: f32) -> f32 {
+        match row {
+            PreviewRow::Feed(row) => self.feed.estimate(row, width),
+            PreviewRow::Field { first, .. } => Self::field_gap(*first) + Type::UI.line,
+            PreviewRow::Notice { .. } => space::S4 + Type::CAPTION.line,
+        }
+    }
+
+    fn prepare(&self, row: &PreviewRow, cx: &mut PrepareCx<'_>) -> Prepared {
+        let (left, w) = self.feed.column(cx.width);
+        let shapes = &self.feed.shapes;
+        match row {
+            PreviewRow::Feed(row) => self.feed.prepare(row, cx),
+            PreviewRow::Field { field, first, .. } => {
+                let top = Self::field_gap(*first);
+                // one line: the key in the label role on the ui role's line,
+                // so the two share a line box; the value after the key's
+                // column, cut to the column
+                let key = TextStyle {
+                    line_height: Type::UI.line,
+                    ..Type::LABEL.style(cx.shaper, role::TEXT_3)
+                };
+                let value = Type::UI.style(cx.shaper, role::TEXT);
+                let shown = ellipsize(shapes, cx.shaper, &field.key, key, KEY_WIDTH - space::S8);
+                self.put(cx, &shown, key, Point::new(left, top));
+                let room = (w - KEY_WIDTH).max(0.0);
+                let shown = ellipsize(shapes, cx.shaper, &field.value, value, room);
+                self.put(cx, &shown, value, Point::new(left + KEY_WIDTH, top));
+                Self::finish(cx, top + Type::UI.line)
+            }
+            PreviewRow::Notice { text, .. } => {
+                let style = Type::CAPTION.style(cx.shaper, role::TEXT_3);
+                let shown = ellipsize(shapes, cx.shaper, text, style, w);
+                self.put(cx, &shown, style, Point::new(left, space::S4));
+                Self::finish(cx, space::S4 + Type::CAPTION.line)
+            }
+        }
+    }
+}
+
+/// What the runtime answers a preview: the document of the text at a
+/// revision, or why there is none.
+#[derive(Clone)]
+pub struct Answer {
+    /// The preview that asked.
+    pub generation: u64,
+    /// The revision of the editor's text it is of.
+    pub revision: u64,
+    pub result: Result<Derived, String>,
+}
+
+impl std::fmt::Debug for Answer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Answer")
+            .field("generation", &self.generation)
+            .field("revision", &self.revision)
+            .field("pieces", &self.result.as_ref().map(|d| d.doc.len()))
+            .finish()
+    }
+}
+
+impl PartialEq for Answer {
+    /// The same answer: for the same preview and revision, with the same
+    /// document.
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.revision == other.revision
+            && match (&self.result, &other.result) {
+                (Ok(a), Ok(b)) => Arc::ptr_eq(&a.doc, &b.doc),
+                (Err(a), Err(b)) => a == b,
+                _ => false,
+            }
+    }
+}
+
+/// A document and how it differs from the one shown when it was asked.
+#[derive(Clone)]
+pub struct Derived {
+    pub doc: Arc<Document>,
+    /// The ids it was compared with, and the region that differs.
+    pub base: Arc<[u64]>,
+    pub change: Option<(Range<usize>, Range<usize>)>,
+}
+
+/// Makes the document of `text`: the limits first, then the rows.
+pub fn derive(text: &str, base: Arc<[u64]>) -> Result<Derived, String> {
+    ev_edit::preview::markdown_preflight(text)?;
+    let doc = document::derive(text);
+    let change = document::changed(&base, &doc.ids);
+    Ok(Derived {
+        doc: Arc::new(doc),
+        base,
+        change,
+    })
+}
+
+/// A gate a test closes to hold the derivations of a window's previews
+/// on the runtime, and lets through one at a time: answers then arrive in
+/// the order the test needs, with no sleep.
+#[cfg(feature = "probe")]
+#[derive(Clone, Default)]
+pub struct Gate(Arc<(std::sync::Mutex<Option<usize>>, std::sync::Condvar)>);
+
+#[cfg(feature = "probe")]
+impl Gate {
+    /// Closes (`true`) or opens the gate.
+    pub fn hold(&self, on: bool) {
+        self.set(|permits| *permits = on.then_some(0));
+    }
+
+    /// Lets `n` more derivations through a closed gate.
+    pub fn pass(&self, n: usize) {
+        self.set(|permits| {
+            if let Some(k) = permits {
+                *k += n;
+            }
+        });
+    }
+
+    fn set(&self, change: impl FnOnce(&mut Option<usize>)) {
+        let (permits, wake) = &*self.0;
+        change(
+            &mut permits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        wake.notify_all();
+    }
+
+    fn wait(&self) {
+        let (permits, wake) = &*self.0;
+        let mut permits = permits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match &mut *permits {
+                None => return,
+                Some(k) if *k > 0 => {
+                    *k -= 1;
+                    return;
+                }
+                Some(_) => {
+                    permits = wake
+                        .wait(permits)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
+        }
+    }
+}
+
+/// Every preview's generation is its own.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// One file tab's preview.
+pub struct MdPreview {
+    pub view: SurfaceView<PreviewList, PreviewPrepare>,
+    list: PreviewList,
+    /// Names this preview's requests.
+    generation: u64,
+    /// The revision of the editor's text the rows show.
+    shown: Option<u64>,
+    /// The revision asked for and not answered.
+    asked: Option<u64>,
+    /// `Preview unavailable: <reason>. Use Edit.`, when the text cannot be
+    /// previewed.
+    failed: Option<Arc<str>>,
+    /// The line of the file to show at the top once rows arrive.
+    want_line: Option<u32>,
+    /// The key its rows' pictures are noted under.
+    pub(crate) key: SessionKey,
+    /// The window's gate, which a derivation waits on.
+    #[cfg(feature = "probe")]
+    pub(crate) gate: Gate,
+}
+
+impl MdPreview {
+    /// A preview whose rows' pictures come from `pictures`, noted under
+    /// `key`; it shows `line` at the top when its rows arrive.
+    pub fn new(
+        cx: &Context,
+        styles: &Styles,
+        pictures: &Arc<Pictures>,
+        key: SessionKey,
+        line: u32,
+    ) -> Self {
+        let prepare = Arc::new(PreviewPrepare {
+            feed: FeedPrepare {
+                pictures: Arc::clone(pictures),
+                session: key.clone(),
+                ..FeedPrepare::new(*styles, Arc::clone(&cx.shapes))
+            },
+        });
+        let doc = Arc::new(Document::default());
+        let list = PreviewList::new(
+            Arc::clone(&doc),
+            FeedList::new(Tree::new(), Arc::new(Folds::default())),
+        );
+        let mut surface = Surface::new(prepare, &cx.pool);
+        surface.set_rows(list.clone(), &[]);
+        let mut view = SurfaceView::new(Id::new("md-preview"), surface);
+        view.set_line_height(40.0);
+        Self {
+            view,
+            list,
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            shown: None,
+            asked: None,
+            failed: None,
+            want_line: Some(line),
+            key,
+            #[cfg(feature = "probe")]
+            gate: Gate::default(),
+        }
+    }
+
+    /// The document shown.
+    pub fn document(&self) -> &Arc<Document> {
+        self.list.document()
+    }
+
+    /// The list the surface shows.
+    pub fn list(&self) -> &PreviewList {
+        &self.list
+    }
+
+    /// The revision of the editor's text the rows show, once one does.
+    pub fn shown(&self) -> Option<u64> {
+        self.shown
+    }
+
+    /// Whether a derivation is out.
+    pub fn asking(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Why the text is not previewed, as the page says it.
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    /// Whether the rows in view are prepared.
+    pub fn drawn(&self) -> bool {
+        self.view
+            .layout()
+            .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+    }
+
+    /// Asks for the document of the editor's text at `revision` when the
+    /// rows show another and nothing is asked. `post` takes the answer
+    /// to the UI thread.
+    pub(crate) fn sync(
+        &mut self,
+        hub: &Hub,
+        (snapshot, revision): (&ev_edit::buffer::Snapshot, u64),
+        post: impl FnOnce(Answer) + Send + 'static,
+    ) {
+        if self.asked.is_some() || self.shown == Some(revision) {
+            return;
+        }
+        self.asked = Some(revision);
+        let generation = self.generation;
+        let snapshot = snapshot.clone();
+        let base = Arc::clone(&self.document().ids);
+        #[cfg(feature = "probe")]
+        let gate = self.gate.clone();
+        hub.compute(
+            move || {
+                #[cfg(feature = "probe")]
+                gate.wait();
+                derive(&text_of(&snapshot), base)
+            },
+            move |result| {
+                post(Answer {
+                    generation,
+                    revision,
+                    result,
+                });
+            },
+        );
+    }
+
+    /// Takes an answer when it is the one asked for and of the text as
+    /// it is now (`revision`); returns whether it was applied. Any other
+    /// is dropped, and the next frame asks again.
+    pub(crate) fn answer(
+        &mut self,
+        answer: Answer,
+        revision: u64,
+        cx: &mut impl FrameRequest,
+    ) -> bool {
+        if answer.generation != self.generation || self.asked != Some(answer.revision) {
+            return false;
+        }
+        self.asked = None;
+        cx.request_frame();
+        if answer.revision != revision {
+            return false;
+        }
+        self.shown = Some(answer.revision);
+        match answer.result {
+            Ok(derived) => {
+                self.failed = None;
+                self.install(derived);
+            }
+            Err(reason) => {
+                self.failed = Some(ev_edit::preview::markdown_unavailable(&reason).into());
+                self.install(Derived {
+                    doc: Arc::new(Document::default()),
+                    base: Arc::from(Vec::new()),
+                    change: None,
+                });
+            }
+        }
+        true
+    }
+
+    fn install(&mut self, derived: Derived) {
+        let old = self.list.document().len();
+        let same_base = Arc::ptr_eq(&derived.base, &self.document().ids);
+        let doc = derived.doc;
+        let new = doc.len();
+        let feed = self.list.feed().with_rows(doc.rows.clone());
+        self.list = PreviewList::new(Arc::clone(&doc), feed);
+        let change = match derived.change {
+            Some((old, new)) if same_base => Some(Change { old, new }),
+            None if same_base => None,
+            _ => Some(Change {
+                old: 0..old,
+                new: 0..new,
+            }),
+        };
+        let surface = self.view.surface_mut();
+        match change {
+            Some(change) => surface.set_rows(self.list.clone(), &[change]),
+            None => surface.set_rows(self.list.clone(), &[]),
+        }
+        if let Some(line) = self.want_line.take() {
+            self.show_line(line);
+        }
+    }
+
+    /// Puts the piece that holds `line` of the file at the top.
+    pub fn show_line(&mut self, line: u32) {
+        let doc = Arc::clone(self.document());
+        if doc.is_empty() {
+            return;
+        }
+        let at = doc.piece_at_line(line);
+        let surface = self.view.surface_mut();
+        if at == 0 {
+            surface.scroll_to_top();
+        } else {
+            surface.scroll_to(Anchor::Row {
+                id: doc.ids[at],
+                offset: 0.0,
+            });
+        }
+    }
+
+    /// The line of the file at the top of the view: the piece the view is
+    /// anchored on.
+    pub fn top_line(&self) -> Option<u32> {
+        let doc = self.document();
+        let surface = self.view.surface();
+        match surface.anchor() {
+            Anchor::Row { id, .. } => surface
+                .row_index(id)
+                .and_then(|at| doc.lines.get(at).copied()),
+            Anchor::Tail => doc.lines.last().copied(),
+        }
+    }
+
+    /// Switches the diagram of the piece at `index` between its drawing
+    /// and its source.
+    pub(crate) fn toggle_source(&mut self, index: usize) {
+        let Some(row) = self
+            .list
+            .feed_index(index)
+            .and_then(|at| self.list.feed().rows().get(at))
+        else {
+            return;
+        };
+        let id = row.id.0;
+        let mut sources = (**self.list.feed().sources()).clone();
+        if !sources.remove(&id) {
+            sources.insert(id);
+        }
+        let feed = self.list.feed().with_sources(Arc::new(sources));
+        self.refresh(feed, &[index]);
+    }
+
+    /// Scrolls the wide diagram of the piece at `index` sideways by `by`.
+    pub(crate) fn pan(&mut self, index: usize, by: f32) {
+        let Some(row) = self
+            .list
+            .feed_index(index)
+            .and_then(|at| self.list.feed().rows().get(at))
+        else {
+            return;
+        };
+        let id = row.id.0;
+        let mut pans = (**self.list.feed().pans()).clone();
+        let now = pans.get(&id).copied().unwrap_or(0.0);
+        pans.insert(id, (now + by).max(0.0));
+        let feed = self.list.feed().with_pans(Arc::new(pans));
+        self.refresh(feed, &[index]);
+    }
+
+    /// The store reported pictures of rows: the preview's rows among them
+    /// prepare again. Returns whether any did.
+    pub(crate) fn pictures_changed(&mut self, reported: &[(SessionKey, u64)]) -> bool {
+        let ids: Vec<u64> = reported
+            .iter()
+            .filter(|(key, _)| *key == self.key)
+            .map(|(_, id)| *id)
+            .collect();
+        self.bump(&ids)
+    }
+
+    /// Prepares every diagram again, in the theme now shown.
+    pub(crate) fn theme_changed(&mut self) {
+        use ev_live::RowBody;
+        use ev_live::row::model::BlockKind;
+        let ids: Vec<u64> = self
+            .list
+            .feed()
+            .rows()
+            .iter()
+            .filter(|row| match &*row.body {
+                RowBody::Text(t) => match &t.kind {
+                    BlockKind::Diagram { .. } => true,
+                    BlockKind::Code { lang, .. } => &**lang == "svg",
+                    _ => false,
+                },
+                _ => false,
+            })
+            .map(|row| row.id.0)
+            .collect();
+        self.bump(&ids);
+    }
+
+    fn bump(&mut self, ids: &[u64]) -> bool {
+        let surface = self.view.surface();
+        let indices: Vec<usize> = ids.iter().filter_map(|id| surface.row_index(*id)).collect();
+        if indices.is_empty() {
+            return false;
+        }
+        let feed = self.list.feed().with_bumped(ids);
+        self.refresh(feed, &indices);
+        true
+    }
+
+    /// Shows the same pieces over `feed`, with the pieces at `indices`
+    /// prepared again.
+    fn refresh(&mut self, feed: FeedList, indices: &[usize]) {
+        self.list = PreviewList::new(Arc::clone(self.list.document()), feed);
+        let mut changes: Vec<Change> = indices
+            .iter()
+            .map(|&at| Change {
+                old: at..at + 1,
+                new: at..at + 1,
+            })
+            .collect();
+        changes.sort_by_key(|c| c.old.start);
+        changes.dedup();
+        self.view
+            .surface_mut()
+            .set_rows(self.list.clone(), &changes);
+    }
+
+    /// What the page says in place of rows, when it says something: why
+    /// the text is not previewed, that it is being read, or that it is
+    /// empty.
+    pub fn words(&self) -> Option<&str> {
+        if let Some(failed) = &self.failed {
+            return Some(failed);
+        }
+        match self.shown {
+            None => Some(PREPARING),
+            Some(_) if self.document().is_empty() => Some(EMPTY),
+            Some(_) => None,
+        }
+    }
+
+    /// Scrolls by `dy` points, for a test or a perf case.
+    pub fn scroll_by(&mut self, dy: f32) {
+        self.view.surface_mut().scroll_by(dy);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_md_and_markdown_files_preview() {
+        for yes in ["README.md", "docs/a.MD", "x.markdown", "a.b.Markdown"] {
+            assert!(is_markdown(yes), "{yes}");
+        }
+        for no in ["README", "a.mdx", "md", "notes.txt", "a.md.txt"] {
+            assert!(!is_markdown(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_reads_back_as_its_text() {
+        let text = "# a\n".repeat(5000);
+        let snap = ev_edit::buffer::Snapshot::from_text(&text);
+        assert_eq!(text_of(&snap), text);
+        assert_eq!(text_of(&ev_edit::buffer::Snapshot::from_text("")), "");
+    }
+}
