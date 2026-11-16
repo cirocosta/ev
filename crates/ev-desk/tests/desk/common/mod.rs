@@ -7,6 +7,7 @@
 pub mod barrier;
 pub mod changes;
 pub mod details_view;
+pub mod ink;
 pub mod listed;
 pub mod plan;
 pub mod rest;

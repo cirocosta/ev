@@ -927,7 +927,9 @@ fn fact_row(
                             .size(Sizing::FIT, Sizing::FIT)
                             .align(Align::Start, Align::Start);
                         ui.container(Id::new("met-run"), &run, |ui| {
-                            if link(ui, look, Id::new("met"), row.link, true) {
+                            // quiet at rest: the link's ink only shows
+                            // where the reader points or the keyboard is
+                            if link(ui, look, Id::new("met"), row.link, (true, true)) {
                                 pick = Some(Pick::Jump);
                             }
                             let rest = row.note.get(row.link.len()..).unwrap_or_default();
@@ -939,7 +941,7 @@ fn fact_row(
                         ui.label(Id::new("t"), &row.note, &look.note, true);
                     }
                     if let Some(label) = recover
-                        && link(ui, look, Id::new("recover"), label, !busy)
+                        && link(ui, look, Id::new("recover"), label, (!busy, false))
                     {
                         pick = Some(Pick::Recover);
                     }
@@ -1095,9 +1097,11 @@ fn move_menu(ui: &mut Ui, styles: &Styles, panel: &mut Panel, row: &MemoryRow, o
 
 /// A word of a note line that acts when clicked (Restore, Undo): the
 /// label role in the link's ink, underlined under the pointer, as tall
-/// as the line. A word that cannot act now is in the faint ink. Whether
-/// it was clicked.
-fn link(ui: &mut Ui, look: &Look, id: Id, label: &str, enabled: bool) -> bool {
+/// as the line. A word that cannot act now is in the faint ink. A
+/// `quiet` one (where the session met the fact, which every such row
+/// says) is in the faint ink too until the pointer or the keyboard is
+/// on it. Whether it was clicked.
+fn link(ui: &mut Ui, look: &Look, id: Id, label: &str, (enabled, quiet): (bool, bool)) -> bool {
     if !enabled {
         ui.label(id, label, &look.note, false);
         return false;
@@ -1106,6 +1110,8 @@ fn link(ui: &mut Ui, look: &Look, id: Id, label: &str, enabled: bool) -> bool {
     ui.control(id, Role::Button, label, &style, |ui, response| {
         let ink = if response.hovered {
             &look.link_hover
+        } else if quiet && !response.focused {
+            &look.note
         } else {
             &look.link
         };
@@ -1134,7 +1140,7 @@ fn forgot_line(ui: &mut Ui, look: &Look, panel: &Panel, out: &mut Out) {
         ui.container(Id::new("words"), &words, |ui| {
             ui.label_truncated(Id::new("t"), &forgot.line, &look.note);
         });
-        if link(ui, look, Id::new("undo"), "Undo", !busy) {
+        if link(ui, look, Id::new("undo"), "Undo", (!busy, false)) {
             out.send = Some(Send {
                 kind: Kind::Undo,
                 act: MemoryAct::Restore {
