@@ -133,10 +133,13 @@ fn row(
         Id::new("clear").with(base),
         Id::new("reset").with(base),
     ];
-    // the row or one of its buttons under the pointer or holding the keys
+    // the row or one of its buttons under the pointer or holding the keys:
+    // the buttons are declared in the row's "actions" container, in its
+    // scope
     let full = ui.scoped(id);
+    let actions = Id::within(full, Id::new("actions"));
     let mine = |node: Option<Id>| {
-        node.is_some_and(|n| n == full || buttons.iter().any(|&b| Id::within(full, b) == n))
+        node.is_some_and(|n| n == full || buttons.iter().any(|&b| Id::within(actions, b) == n))
     };
     let shown = mine(ui.hovered()) || mine(ui.focused());
     let line = Style::row()
