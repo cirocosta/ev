@@ -139,7 +139,11 @@ fn the_one_line_rows_are_estimated_to_the_point() {
             let Some(row) = list.get(at) else { continue };
             if !matches!(
                 row.body(),
-                RowBody::Tool(_) | RowBody::Group(_) | RowBody::Turn(_) | RowBody::Thinking(_)
+                RowBody::Tool(_)
+                    | RowBody::Group(_)
+                    | RowBody::Turn(_)
+                    | RowBody::TurnEnd(_)
+                    | RowBody::Thinking(_)
             ) {
                 continue;
             }
