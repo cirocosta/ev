@@ -122,6 +122,11 @@ pub enum Recover {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemoryRow {
     pub fact: Arc<Fact>,
+    /// The fact's text as it shows: its inline Markdown without the
+    /// marks; the text as written when it has none.
+    pub words: Arc<str>,
+    /// The spans of code and emphasis over `words`.
+    pub spans: Arc<[crate::row::Span]>,
     pub gone: Gone,
     /// The row's second line: how the session met the fact, what became
     /// of it, who wrote it, consolidation's reason; empty for none.
@@ -772,9 +777,12 @@ impl Builder {
                 words.push(&reason);
                 recover = undo;
             }
+            let (shown, spans) = inline(&fact);
             rows.push(MemoryRow {
                 note: words.join(" \u{b7} ").into(),
                 fact,
+                words: shown,
+                spans,
                 gone,
                 recover,
             });
@@ -822,13 +830,23 @@ impl Builder {
             words.push(format!("Tidied: {}", tidy.reason));
             recover = undo;
         }
+        let (shown, spans) = inline(f);
         MemoryRow {
             fact: Arc::clone(f),
+            words: shown,
+            spans,
             gone: Gone::No,
             note: words.join(" \u{b7} ").into(),
             recover,
         }
     }
+}
+
+/// What a fact's row shows of its text: its inline Markdown read by the
+/// feed's parser, built with the rows, so the window shapes it as it is.
+fn inline(fact: &Fact) -> (Arc<str>, Arc<[crate::row::Span]>) {
+    crate::row::inline_paragraph(&fact.text)
+        .unwrap_or_else(|| (fact.text.as_str().into(), Arc::from(Vec::new())))
 }
 
 /// The store's facts of the scope and the open proposals; a failure of

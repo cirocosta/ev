@@ -16,6 +16,7 @@
 //! `derive` is the one function that reads the transcript.
 
 use std::hash::Hasher;
+use std::sync::Arc;
 
 use rustc_hash::FxHasher;
 
@@ -45,6 +46,38 @@ pub use dump::dump;
 pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
+
+/// `src` read as one paragraph of inline Markdown, by the feed's parser:
+/// its text without the marks and the spans of code and emphasis over
+/// it. A link shows as its text. `None` when `src` is not one paragraph
+/// (a list, a heading, several paragraphs), which shows as it is
+/// written, or when it has no span at all.
+pub(crate) fn inline_paragraph(src: &str) -> Option<(Arc<str>, Arc<[Span]>)> {
+    let parsed = markdown::parse(src, Role::Answer);
+    let [block] = parsed.blocks.as_slice() else {
+        return None;
+    };
+    if block.kind != BlockKind::Paragraph {
+        return None;
+    }
+    let spans: Vec<Span> = block
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let style = SpanStyle(span.style.0 & !SpanStyle::LINK);
+            (style.0 != 0).then(|| Span {
+                range: span.range.clone(),
+                style,
+                link: None,
+                target: None,
+            })
+        })
+        .collect();
+    if spans.is_empty() && *block.text == *src {
+        return None;
+    }
+    Some((Arc::clone(&block.text), spans.into()))
+}
 
 #[doc(hidden)]
 pub mod internals {
