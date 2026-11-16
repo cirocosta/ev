@@ -10,12 +10,11 @@
 //!   and resumes the link only if the handler asks again.
 //! - A request while the link runs waits for its tick. With a frame lead
 //!   the tick arms a timer and the frame comes at `target - lead`.
-//! - A size change delivers a `Resize` frame at once, in the same turn,
-//!   with `presentsWithTransaction` set. A size change that `Window::set_size`
-//!   made does not: its `Resized` event asks for an ordinary frame, because
-//!   transaction frames sent in one turn use up the layer's two drawables. During a live resize the link's
-//!   ticks deliver nothing, because every frame must go through the
-//!   transaction and the resize frames already do.
+//! - A live size change delivers a `Resize` frame at once, in the same
+//!   transaction as the window edge. Other external size changes wait for
+//!   the display link, so bursts cannot exhaust transaction drawables or
+//!   block the window manager inside a resize callback. During a live resize
+//!   the link's ticks deliver nothing; resize frames drive the window.
 //! - An immediate frame that came less than half an interval before a tick,
 //!   with no request since, makes that tick skip: both would be for the
 //!   same refresh.
@@ -66,6 +65,9 @@ pub(super) struct Clock {
     running: Cell<bool>,
     link: RefCell<Option<Link>>,
     live_resize: Cell<bool>,
+    /// A non-live resize waits for a clock frame, even if an older
+    /// immediate frame is already queued.
+    deferred_resize: Cell<bool>,
     in_frame: Cell<bool>,
     /// A request came after the last frame ended.
     fresh_request: Cell<bool>,
@@ -85,6 +87,7 @@ impl Clock {
             running: Cell::new(false),
             link: RefCell::new(None),
             live_resize: Cell::new(false),
+            deferred_resize: Cell::new(false),
             in_frame: Cell::new(false),
             fresh_request: Cell::new(false),
             last_immediate: Cell::new(None),
@@ -241,7 +244,24 @@ impl WindowShared {
         post(Queued::Event(self.id, Event::Frame(frame)));
     }
 
-    /// Queues the frame that follows a size or scale change.
+    /// Defers an external resize to the display clock unless it is a live
+    /// drag or no clock is available. Pre-arm before sending `Resized`, so
+    /// a handler's request cannot draw inside the `AppKit` callback.
+    pub(super) fn defer_resize_frame(&self) -> bool {
+        let clock = &self.clock;
+        if clock.live_resize.get() || clock.link.borrow().is_none() {
+            return false;
+        }
+        clock.deferred_resize.set(true);
+        clock.requested.set(true);
+        clock.fresh_request.set(true);
+        if !clock.running.get() && !clock.in_frame.get() {
+            self.resume();
+        }
+        true
+    }
+
+    /// Queues the frame that follows a live size or scale change.
     pub(super) fn post_resize_frame(&self) {
         self.post_frame(FrameKind::Resize);
     }
@@ -253,13 +273,16 @@ impl WindowShared {
         let clock = &self.clock;
         match kind {
             FrameKind::Resize => {
+                clock.deferred_resize.set(false);
                 clock.requested.set(false);
                 self.layer.setPresentsWithTransaction(true);
             }
+            FrameKind::Immediate if clock.deferred_resize.get() => return false,
             FrameKind::Immediate | FrameKind::Clock => {
                 if !clock.requested.replace(false) {
                     return false;
                 }
+                clock.deferred_resize.set(false);
             }
         }
         clock

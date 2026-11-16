@@ -344,10 +344,12 @@ pub fn terminate_later(env: &Env) {
     check(seen, || "the handler never saw QuitRequested".into());
 }
 
-/// Live resize: the layer presents with the transaction, size changes
-/// deliver `Resized` then a `Resize` frame at once, and it ends clean.
+/// A pending external resize yields to live resize: the live frame uses
+/// the transaction and no deferred frame runs inside either callback.
 pub fn live_resize_start(env: &Env) {
     let mark = log_len();
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(500.0, 350.0));
     env.view.viewWillStartLiveResize();
     env.window
         .setContentSize(objc2_foundation::NSSize::new(520.0, 360.0));
@@ -361,8 +363,18 @@ pub fn live_resize_start(env: &Env) {
             _ => None,
         })
         .collect();
-    check(shape == ["resized", "resize-frame"], || {
+    check(shape == ["resized", "resized", "resize-frame"], || {
         format!("live resize step: {shape:?}")
+    });
+    let transactions: Vec<bool> = LOG.with(|log| {
+        log.borrow()[mark..]
+            .iter()
+            .filter(|entry| matches!(&entry.event, Some(Event::Frame(f)) if f.kind == ev_host::FrameKind::Resize))
+            .map(|entry| entry.tx)
+            .collect()
+    });
+    check(transactions == [true], || {
+        format!("live resize transaction: {transactions:?}")
     });
 }
 
@@ -371,22 +383,27 @@ pub fn live_resize_end(env: &Env) {
     env.view.viewDidEndLiveResize();
 }
 
-/// Resizing outside a live resize: the same sequence, with the
-/// transaction on for the frame only.
+/// External size changes must return before drawing, so a burst cannot
+/// exhaust transaction drawables before the run loop can commit them.
 pub fn plain_resize(env: &Env) {
     let mark = log_len();
     env.window
         .setContentSize(objc2_foundation::NSSize::new(460.0, 320.0));
+    env.window
+        .setContentSize(objc2_foundation::NSSize::new(480.0, 340.0));
     let events = since(mark);
-    let frames: Vec<bool> = LOG.with(|log| {
-        log.borrow()[mark..]
-            .iter()
-            .filter(|l| matches!(&l.event, Some(Event::Frame(f)) if f.kind == ev_host::FrameKind::Resize))
-            .map(|l| l.tx)
-            .collect()
+    let sizes: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Resized { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect();
+    check(sizes == [(460.0, 320.0), (480.0, 340.0)], || {
+        format!("external resize sizes: {sizes:?}")
     });
-    check(frames == [true], || {
-        format!("resize frame with transaction: {frames:?}, events {events:?}")
+    check(!events.iter().any(|e| matches!(e, Event::Frame(_))), || {
+        format!("external resize drew before returning: {events:?}")
     });
 }
 

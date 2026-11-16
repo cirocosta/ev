@@ -418,8 +418,8 @@ impl EvView {
     }
 
     /// Makes the layer match the view: frame, scale and drawable size, then
-    /// tells the handler and delivers a `FrameKind::Resize` frame. Called
-    /// on every resize and scale change, also during a live resize.
+    /// tells the handler. Live drags get a transactional resize frame;
+    /// other external changes wait for the display clock.
     pub(super) fn sync_layer(&self) {
         self.keep_traffic_lights();
         let shared = self.ivars();
@@ -443,20 +443,16 @@ impl EvView {
         let size = (to_f32(bounds.size.width), to_f32(bounds.size.height));
         let reported = (size, to_f32(scale));
         if shared.reported.replace(reported) != reported {
+            // Arm the clock before reporting the size: the handler may ask
+            // for a frame while processing the event.
+            let deferred = !shared.programmatic.get() && shared.defer_resize_frame();
             shared.post(Event::Resized {
                 size,
                 scale: reported.1,
             });
-            // the frame follows the size at once, inside this callback
-            // (or right after the handler that is running returns), so
-            // the new content and the new window edge arrive together.
-            // A program that sizes its own window gets an ordinary frame
-            // from the `Resized` event instead: a frame presented in the
-            // transaction holds its drawable until the transaction
-            // commits, which waits for the run loop, so a sweep of sizes
-            // delivered in one turn ran out of the layer's two drawables
-            // and each further frame waited one second for one.
-            if !shared.programmatic.get() {
+            // A live drag presents with the window edge. The program's own
+            // set_size uses the frame requested by its Resized event instead.
+            if !deferred && !shared.programmatic.get() {
                 shared.post_resize_frame();
             }
         }

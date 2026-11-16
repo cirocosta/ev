@@ -1,7 +1,8 @@
 //! Opens a real window and checks what only a real window shows: layer
 //! sizes agree with the view, frames come only on request and of the right
 //! kind, a late latch lands near its lead, the frame path allocates
-//! nothing, resizes arrive as `Resized` then a `Resize` frame, and
+//! nothing, live resizes arrive as `Resized` then a `Resize` frame, external
+//! resize bursts wait for the clock, and
 //! synthesized key, text and pointer events reach the handler as the
 //! contract says. It has its own `main` because a window needs the process
 //! main thread, which the default test harness does not give. It skips,
@@ -365,8 +366,10 @@ mod window_test {
                     check(layers == [true, true], || {
                         format!("display sync: {layers:?}")
                     });
-                    // a resize while the handler runs waits for it to return.
+                    // Queue an immediate frame before the resize. The size
+                    // change must defer that old frame as well.
                     self.log_mark = log_len();
+                    self.request(host);
                     if let Some(mtm) = MainThreadMarker::new() {
                         let app = NSApplication::sharedApplication(mtm);
                         if let Some(window) = app.windows().firstObject() {
@@ -383,7 +386,7 @@ mod window_test {
                     let events = since(self.log_mark);
                     let frame_seen = events
                         .iter()
-                        .any(|e| matches!(e, Event::Frame(f) if f.kind == FrameKind::Resize));
+                        .any(|e| matches!(e, Event::Frame(f) if f.kind == FrameKind::Clock));
                     if !frame_seen && self.poll(host) {
                         return;
                     }
@@ -391,27 +394,41 @@ mod window_test {
                         .iter()
                         .filter_map(|e| match e {
                             Event::Resized { .. } => Some("resized"),
-                            Event::Frame(f) if f.kind == FrameKind::Resize => Some("resize"),
+                            Event::Frame(f) if f.kind == FrameKind::Clock => Some("clock"),
                             _ => None,
                         })
                         .collect();
-                    check(shape == ["resized", "resize"], || {
+                    check(shape == ["resized", "clock"], || {
                         format!("queued resize: {shape:?}")
                     });
+                    let frames = frames_since(self.log_mark);
+                    check(
+                        frames.len() == 1 && frames[0].kind == FrameKind::Clock,
+                        || format!("queued resize frames: {frames:?}"),
+                    );
                     let tx = LOG.with(|l| {
                         l.borrow()[self.log_mark..]
                             .iter()
                             .any(|x| matches!(x.event, Some(Event::Frame(_))) && x.tx)
                     });
-                    check(tx, || "resize frame without presentsWithTransaction".into());
+                    check(!tx, || "non-live resize used a transaction frame".into());
                     let off = self
                         .window_of(host)
                         .and_then(metal_layer)
                         .is_some_and(|l| !l.presentsWithTransaction());
                     check(off, || "presentsWithTransaction stayed on".into());
+                    self.log_mark = log_len();
                     Self::probe(host, probes::plain_resize);
                 }
                 5 => {
+                    let frames = frames_since(self.log_mark);
+                    if frames.is_empty() && self.poll(host) {
+                        return;
+                    }
+                    check(
+                        frames.len() == 1 && frames[0].kind == FrameKind::Clock,
+                        || format!("external resize burst frame: {frames:?}"),
+                    );
                     self.log_mark = log_len();
                     Self::probe(host, probes::live_resize_start);
                 }
@@ -661,8 +678,14 @@ mod window_test {
                 });
             }
             match event {
-                Event::Resized { size, scale } if !self.sizes_checked => {
-                    self.check_sizes(host, size, scale);
+                Event::Resized { size, scale } => {
+                    if !self.sizes_checked {
+                        self.check_sizes(host, size, scale);
+                    }
+                    if self.phase == Phase::Probing {
+                        // The real UI requests a frame on every size event.
+                        self.request(host);
+                    }
                 }
                 Event::Frame(_) if self.sweep > 0 => {
                     self.sweep -= 1;
