@@ -141,6 +141,8 @@ pub enum FeedWorld {
     Approvals,
     /// synthetic completed disclosures and a historical waiting question.
     Questions,
+    /// synthetic MCP display labels and a colliding relayed approval.
+    McpApprovals,
 }
 
 /// The id of every staged feed's session.
@@ -157,6 +159,7 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Credentials => credentials(),
         FeedWorld::Approvals => approvals(),
         FeedWorld::Questions => questions(),
+        FeedWorld::McpApprovals => mcp_approvals(),
     }
 }
 
@@ -172,6 +175,7 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Credentials => ("Connection key recovery", SessionStatus::Idle),
         FeedWorld::Approvals => ("Approval states (synthetic)", SessionStatus::Running),
         FeedWorld::Questions => ("Question states (synthetic)", SessionStatus::Idle),
+        FeedWorld::McpApprovals => ("Remote approvals (synthetic)", SessionStatus::Running),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
@@ -182,7 +186,8 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         | FeedWorld::Shell
         | FeedWorld::Groups
         | FeedWorld::Credentials
-        | FeedWorld::Questions => (staged, key),
+        | FeedWorld::Questions
+        | FeedWorld::McpApprovals => (staged, key),
     }
 }
 
@@ -664,5 +669,52 @@ fn questions() -> Journal {
         );
     }
     j.push(18, "turn.end", json!({"id":"current", "status":"done"}));
+    j
+}
+
+/// all commands remain refused; the last approval is genuinely pending.
+fn mcp_approvals() -> Journal {
+    let mut j = Journal::new(json!({"title":"Remote approvals (synthetic)"}));
+    j.push(0, "turn.start", json!({"id":"old-mcp"}));
+    j.call(
+        1,
+        "encoded",
+        "mcp__warehouse__lookup",
+        json!({}),
+        Value::Null,
+    );
+    j.push(2, "approval", json!({"id":"encoded","call_id":"encoded","tool":"mcp__warehouse__lookup","effect":"MCP call"}));
+    j.push(
+        3,
+        "turn.end",
+        json!({"id":"old-mcp","status":"interrupted"}),
+    );
+    j.push(4, "turn.start", json!({"id":"current-mcp"}));
+    j.call(
+        5,
+        "X",
+        "mcp_select_tool",
+        json!({"tool":"lookup","server":"warehouse"}),
+        Value::Null,
+    );
+    j.push(
+        6,
+        "approval",
+        json!({"id":"selection","call_id":"X","tool":"mcp_select_tool","effect":"MCP call"}),
+    );
+    j.push(
+        7,
+        "decision",
+        json!({"approval":"selection","approved":true}),
+    );
+    j.push(
+        8,
+        "message",
+        json!({"role":"tool","tool_call_id":"X","text":"selected"}),
+    );
+    j.push(9, "approval", json!({"id":"relay","delegation":"child","call_id":"X","tool":"mcp_select_tool","effect":"child MCP call"}));
+    j.push(10, "decision", json!({"approval":"relay","approved":false}));
+    j.call(11, "search", "mcp_search", json!({"query":"Find a remote tool that reviews every release regression and keeps the complete catalog search query available for inspection"}), Value::Null);
+    j.push(12, "approval", json!({"id":"mcp-search","call_id":"search","tool":"mcp_search","effect":"MCP call: search the remote catalog"}));
     j
 }

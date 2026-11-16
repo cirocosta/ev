@@ -67,6 +67,7 @@ mod feed_follow;
 mod feed_group_edges;
 mod feed_group_failure;
 mod feed_groups;
+mod feed_mcp_scenes;
 mod feed_place_replay;
 mod feed_questions;
 mod feed_scale;
