@@ -210,34 +210,60 @@ pub(crate) fn highlights_into(
         }
     }
     let normalized: &str = normalized;
+    // a range of the normalized text as a range of the original
+    let original = |start: usize, end: usize| {
+        if ascii {
+            start..end
+        } else {
+            let first = mapping
+                .binary_search_by_key(&start, |(r, _)| r.start)
+                .expect("a match starts at a normalized character");
+            let last = mapping.partition_point(|(r, _)| r.start < end);
+            mapping[first].1.start..mapping[last - 1].1.end
+        }
+    };
     for token in &query.tokens {
         let Some(found) = score(normalized, token) else {
             continue;
         };
         if found.class != 4 {
-            if ascii {
-                ranges.push(found.start..found.end);
-            } else {
-                let start = mapping
-                    .binary_search_by_key(&found.start, |(r, _)| r.start)
-                    .expect("match starts at a normalized character");
-                let end = mapping.partition_point(|(r, _)| r.start < found.end);
-                ranges.push(mapping[start].1.start..mapping[end - 1].1.end);
-            }
+            ranges.push(original(found.start, found.end));
             continue;
         }
+        // a subsequence: its runs of two characters or more are marked,
+        // and a lone letter only where it starts a word (the initials of
+        // an abbreviation); single scattered letters are noise
+        let starts_word = |at: usize| {
+            normalized[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+        };
         let mut wanted = token.chars();
         let mut next = wanted.next();
+        let mut run: Option<(usize, usize, usize)> = None;
         for (at, c) in normalized[found.start..found.end].char_indices() {
-            if next == Some(c) {
-                let at = at + found.start;
-                if ascii {
-                    ranges.push(at..at + 1);
-                } else if let Ok(index) = mapping.binary_search_by_key(&at, |(r, _)| r.start) {
-                    ranges.push(mapping[index].1.clone());
-                }
-                next = wanted.next();
+            if next != Some(c) {
+                continue;
             }
+            let at = at + found.start;
+            let end = at + c.len_utf8();
+            run = match run {
+                Some((start, last, n)) if last == at => Some((start, end, n + 1)),
+                Some((start, last, n)) => {
+                    if n >= 2 || starts_word(start) {
+                        ranges.push(original(start, last));
+                    }
+                    Some((at, end, 1))
+                }
+                None => Some((at, end, 1)),
+            };
+            next = wanted.next();
+        }
+        if let Some((start, end, n)) = run
+            && (n >= 2 || starts_word(start))
+        {
+            ranges.push(original(start, end));
         }
     }
     ranges.sort_unstable_by_key(|r| (r.start, r.end));
@@ -324,6 +350,14 @@ mod tests {
         );
         assert_eq!(highlights("palette", &Query::new("pal palette")), [0..7]);
         assert_eq!(ranked("ÉTAT", &[("État", "")]), [0]);
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_subsequence_marks_runs_and_initials_not_scattered_letters() {
+        // "op" is a run, "f" starts a word, "l" is a lone letter inside one
+        assert_eq!(highlights("Open File", &Query::new("opfl")), [0..2, 5..6]);
+        assert_eq!(highlights("palette", &Query::new("plt")), [0..1]);
     }
 
     #[test]
