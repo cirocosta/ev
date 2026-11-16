@@ -111,6 +111,7 @@ mod inbox_escape;
 mod inline;
 mod links;
 mod list_focus;
+mod machine_embedding;
 mod machine_host;
 mod machine_ownership;
 mod machine_page;

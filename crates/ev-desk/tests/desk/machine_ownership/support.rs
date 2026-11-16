@@ -6,12 +6,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
-use ev_draw::arena::{Arena, HeapBlocks};
-use ev_draw::atlas::Atlas;
 use ev_draw::geom::{Rect, Scale, Size};
-use ev_draw::text::FixedShaper;
 use ev_ui::surface::{Change, Pool, Prepare, PrepareCx, Prepared, Row, RowList, Surface};
 use tokio::sync::Notify;
+
+#[path = "render.rs"]
+mod render;
+pub use render::{CommandChunk, RenderResources};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -36,6 +37,10 @@ pub struct Descriptor {
     pub scale: u32,
     pub disclosed: bool,
     pub rows: u32,
+    pub height: u32,
+    pub measured_last_extra: u32,
+    pub command_revision: u32,
+    pub atlas: u64,
     pub fault: Fault,
 }
 impl Descriptor {
@@ -48,6 +53,10 @@ impl Descriptor {
             scale: 2.0_f32.to_bits(),
             disclosed: false,
             rows: 64,
+            height: 32.0_f32.to_bits(),
+            measured_last_extra: 0.0_f32.to_bits(),
+            command_revision: 1,
+            atlas: 0,
             fault: Fault::None,
         }
     }
@@ -59,6 +68,7 @@ pub enum Kind {
     Root,
     Index,
     Pool,
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +83,13 @@ pub enum Event {
     WaitingReserved,
     IndicesDrained,
     PrepareEntered(u64),
+    Prepared {
+        serial: u64,
+        row: u64,
+        width: u32,
+    },
+    PrepareHeld(u64, u64),
+    PoolReady,
     Dropped {
         kind: Kind,
         serial: u64,
@@ -87,10 +104,16 @@ pub enum Event {
     EmergencyCleanup,
 }
 
+struct RootWitness {
+    serial: u64,
+    inventory: usize,
+    rows: usize,
+    root: Weak<Root>,
+}
 #[derive(Default)]
 pub struct Trace {
     events: Mutex<Vec<Event>>,
-    roots: Mutex<Vec<(u64, usize, Weak<Root>)>>,
+    roots: Mutex<Vec<RootWitness>>,
     pool: Mutex<Weak<Pool>>,
     changed: Notify,
 }
@@ -124,13 +147,33 @@ impl Trace {
         self.until(|events| events.contains(&event)).await;
     }
     pub fn roots_gone(&self) -> bool {
-        lock(&self.roots).iter().all(|(_, _, root)| {
+        lock(&self.roots).iter().all(|w| {
+            let root = &w.root;
             // never create a temporary strong UI owner of a live root
             root.strong_count() == 0 && root.upgrade().is_none()
         })
     }
     pub fn rows_dropped(&self, serial: u64) -> usize {
         lock(&self.events).iter().filter(|event| matches!(event, Event::Dropped { kind: Kind::Row, serial: got, .. } if *got == serial)).count()
+    }
+    pub async fn all_rows_drained(&self) {
+        let expected: usize = lock(&self.roots).iter().map(|w| w.rows).sum();
+        self.until(|events| {
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::Dropped {
+                            kind: Kind::Row,
+                            ..
+                        }
+                    )
+                })
+                .count()
+                == expected
+        })
+        .await;
     }
     pub fn assert_off_ui(&self, ui: ThreadId) {
         let events = self.events();
@@ -141,7 +184,9 @@ impl Trace {
                 _ => None,
             })
             .expect("owner ready");
-        for (serial, inventory, _) in lock(&self.roots).iter() {
+        for w in lock(&self.roots).iter() {
+            let serial = &w.serial;
+            let inventory = &w.inventory;
             for expected in [Kind::Root, Kind::Index] {
                 assert_eq!(events.iter().filter(|event| matches!(event, Event::Dropped { kind, serial: got, inventory: at, .. } if *kind == expected && got == serial && at == inventory)).count(), 1, "every real root/index has one final-field witness");
             }
@@ -238,6 +283,10 @@ struct Payload {
     id: u64,
     serial: u64,
     bytes: Vec<u8>,
+    label: String,
+    revision: u32,
+    height: f32,
+    extra: f32,
     _tail: Witness,
 }
 #[derive(Clone)]
@@ -247,7 +296,7 @@ impl Row for R {
         self.0.id
     }
     fn rev(&self) -> u32 {
-        1
+        self.0.revision
     }
     fn depth(&self) -> u8 {
         0
@@ -255,10 +304,11 @@ impl Row for R {
 }
 struct Root {
     rows: Vec<R>,
+    reads: std::sync::atomic::AtomicU64,
     _tail: Witness,
 }
 #[derive(Clone)]
-struct Rows {
+pub struct Rows {
     root: Arc<Root>,
     fail_at: Option<usize>,
 }
@@ -268,32 +318,44 @@ impl RowList for Rows {
         self.root.rows.len()
     }
     fn get(&self, index: usize) -> Option<R> {
+        self.root.reads.fetch_add(1, Ordering::Relaxed);
         assert_ne!(self.fail_at, Some(index), "injected partial fill failure");
         self.root.rows.get(index).cloned()
     }
 }
-struct Prep {
+pub struct Prep {
     trace: Arc<Trace>,
     gate: Arc<Gate>,
+    selected: Arc<SelectedPrepare>,
+    ticks: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Prepare for Prep {
     type Row = R;
-    fn estimate(&self, _: &R, _: f32) -> f32 {
-        32.0
+    fn estimate(&self, row: &R, _: f32) -> f32 {
+        row.0.height
     }
     fn prepare(&self, row: &R, cx: &mut PrepareCx<'_>) -> Prepared {
         self.trace.record(Event::PrepareEntered(row.0.serial));
         self.gate.pass();
+        self.selected.pass(row.0.serial, row.id(), &self.trace);
         assert_eq!(row.0.bytes.len(), 1024);
+        self.ticks.fetch_add(1_000_000, Ordering::SeqCst);
+        let height = row.0.height + row.0.extra;
+        let _ = render::text(cx, &row.0.label, true);
         cx.builder
-            .hit(Rect::new(0.0, 0.0, cx.width, 32.0), row.id());
+            .hit(Rect::new(0.0, 0.0, cx.width, height), row.id());
+        self.trace.record(Event::Prepared {
+            serial: row.0.serial,
+            row: row.id(),
+            width: cx.width.to_bits(),
+        });
         Prepared {
-            height: 32.0,
-            chunk: cx.builder.finish(Size::new(cx.width, 32.0), cx.arena),
+            height,
+            chunk: cx.builder.finish(Size::new(cx.width, height), cx.arena),
         }
     }
 }
-type InventorySurface = Surface<Rows, Prep>;
+pub type InventorySurface = Surface<Rows, Prep>;
 struct Inventory {
     surface: InventorySurface,
     owner: Rows,
@@ -302,6 +364,7 @@ struct Inventory {
 pub struct Batch {
     tag: Descriptor,
     inventories: [Inventory; 2],
+    command: Option<CommandChunk>,
 }
 impl Batch {
     fn build(
@@ -310,6 +373,7 @@ impl Batch {
         prepare: &Arc<Prep>,
         controls: &Controls,
         trace: &Arc<Trace>,
+        resources: &RenderResources,
     ) -> Self {
         let mut batch = Self {
             tag: desc,
@@ -320,15 +384,34 @@ impl Batch {
                             id: u64::from(id) + 1,
                             serial: desc.serial,
                             bytes: vec![b'x'; 1024],
+                            label: format!(
+                                "inventory {inventory} row {} revision {}",
+                                id + 1,
+                                desc.serial
+                            ),
+                            revision: u32::try_from(desc.serial)
+                                .expect("bounded fixture revisions"),
+                            height: f32::from_bits(desc.height),
+                            extra: if id + 1 == desc.rows {
+                                f32::from_bits(desc.measured_last_extra)
+                            } else {
+                                0.0
+                            },
                             _tail: Witness::new(trace, Kind::Row, desc.serial, inventory),
                         }))
                     })
                     .collect();
                 let root = Arc::new(Root {
                     rows,
+                    reads: std::sync::atomic::AtomicU64::new(0),
                     _tail: Witness::new(trace, Kind::Root, desc.serial, inventory),
                 });
-                lock(&trace.roots).push((desc.serial, inventory, Arc::downgrade(&root)));
+                lock(&trace.roots).push(RootWitness {
+                    serial: desc.serial,
+                    inventory,
+                    rows: root.rows.len(),
+                    root: Arc::downgrade(&root),
+                });
                 let owner = Rows {
                     root,
                     fail_at: (desc.fault == Fault::During && inventory == 1)
@@ -340,16 +423,22 @@ impl Batch {
                     tail: Witness::new(trace, Kind::Index, desc.serial, inventory),
                 }
             }),
+            command: None,
         };
         trace.record(Event::Started(desc.serial));
         controls.build.pass();
         assert_ne!(desc.fault, Fault::Before, "injected before fill failure");
         for inventory in &mut batch.inventories {
+            let ticks = Arc::clone(&prepare.ticks);
+            inventory.surface.set_clock(Arc::new(move || {
+                Duration::from_nanos(ticks.load(Ordering::SeqCst))
+            }));
             inventory
                 .surface
                 .fill(inventory.owner.clone(), [], f32::from_bits(desc.width));
         }
         assert_ne!(desc.fault, Fault::After, "injected after fill failure");
+        batch.command = Some(CommandChunk::build(desc, resources, trace));
         batch
     }
 }
@@ -362,12 +451,13 @@ struct State {
     failed: bool,
     service_fault: bool,
     latest: Option<Descriptor>,
+    last_submitted: u64,
     result: Option<Batch>,
     normal_return: Option<Batch>,
     normal_reserved: bool,
     close_return: Option<Batch>,
     pool_release: bool,
-    bootstrap: Option<Arc<Pool>>,
+    bootstrap: Option<(Arc<Pool>, RenderResources)>,
 }
 struct Mailbox {
     state: Mutex<State>,
@@ -395,11 +485,49 @@ pub struct WakeHandle {
     shared: Arc<Mailbox>,
 }
 impl WakeHandle {
+    pub fn wake(&self) {
+        self.shared.wake_ui();
+    }
     pub fn install(&self, waker: ev_host::Waker) {
         *lock(&self.shared.waker) = Some(waker);
     }
     pub fn take_dirty(&self) -> bool {
         self.shared.dirty.swap(false, Ordering::AcqRel)
+    }
+    pub async fn dirty(&self) {
+        self.shared
+            .trace
+            .until(|_| self.shared.dirty.load(Ordering::Acquire))
+            .await;
+    }
+    pub fn submit(&self, descriptor: Descriptor) {
+        let mut state = lock(&self.shared.state);
+        if state.attached && !state.failed && descriptor.serial > state.last_submitted {
+            state.last_submitted = descriptor.serial;
+            state.latest = Some(descriptor);
+        }
+        drop(state);
+        self.shared.notify();
+    }
+}
+
+#[derive(Default)]
+struct SelectedPrepare {
+    selected: Mutex<Option<(u64, u64)>>,
+    forbidden: Mutex<Option<ThreadId>>,
+    gate: Gate,
+}
+impl SelectedPrepare {
+    fn pass(&self, serial: u64, row: u64, trace: &Trace) {
+        if *lock(&self.selected) == Some((serial, row)) {
+            assert_ne!(
+                *lock(&self.forbidden),
+                Some(thread::current().id()),
+                "selected prepare must run on the owned Pool worker"
+            );
+            trace.record(Event::PrepareHeld(serial, row));
+            self.gate.pass();
+        }
     }
 }
 #[derive(Default)]
@@ -407,13 +535,42 @@ struct Controls {
     build: Arc<Gate>,
     retire: Arc<Gate>,
     prepare: Arc<Gate>,
+    selected: Arc<SelectedPrepare>,
 }
 
 pub struct Page {
     shared: Arc<Mailbox>,
     live: Option<Batch>,
+    retired_probes: (u64, u64),
 }
 impl Page {
+    pub fn reset_probes(&mut self) {
+        self.retired_probes = (0, 0);
+        if let Some(batch) = self.live.as_ref() {
+            for i in &batch.inventories {
+                i.surface.reset_index_steps();
+                i.owner.root.reads.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+    pub fn probes(&self) -> (u64, u64) {
+        self.live.as_ref().map_or(self.retired_probes, |b| {
+            b.inventories
+                .iter()
+                .fold(self.retired_probes, |(steps, reads), i| {
+                    (
+                        steps + i.surface.index_steps(),
+                        reads + i.owner.root.reads.load(Ordering::Relaxed),
+                    )
+                })
+        })
+    }
+    pub fn surface(&mut self, at: usize) -> Option<&mut InventorySurface> {
+        self.live.as_mut().map(|b| &mut b.inventories[at].surface)
+    }
+    pub fn command(&self) -> Option<&CommandChunk> {
+        self.live.as_ref().and_then(|b| b.command.as_ref())
+    }
     pub fn take(&self) -> Option<Acquired> {
         let mut state = lock(&self.shared.state);
         if !state.attached || state.failed || state.normal_reserved || state.normal_return.is_some()
@@ -517,6 +674,10 @@ impl Acquired {
             Arc::ptr_eq(&self.shared, &page.shared),
             "candidate belongs to this owner"
         );
+        for i in &self.batch.as_ref().expect("candidate").inventories {
+            i.surface.reset_index_steps();
+            i.owner.root.reads.store(0, Ordering::Relaxed);
+        }
         if let Some(live) = &mut page.live {
             let next = self.batch.as_mut().expect("candidate");
             let old_tag = live.tag;
@@ -533,6 +694,9 @@ impl Acquired {
                         new: 0..next.owner.len(),
                     }],
                 );
+                // queries on the old index leave with R0; count them too.
+                page.retired_probes.0 += next.surface.index_steps();
+                page.retired_probes.1 += live.owner.root.reads.load(Ordering::Relaxed);
                 std::mem::swap(&mut live.owner, &mut next.owner);
                 std::mem::swap(&mut live.tail, &mut next.tail);
                 assert!(
@@ -542,6 +706,7 @@ impl Acquired {
             }
             live.tag = next.tag;
             next.tag = old_tag;
+            std::mem::swap(&mut live.command, &mut next.command);
         } else {
             page.live = self.batch.take();
         }
@@ -572,27 +737,34 @@ struct Owner {
 }
 impl Owner {
     fn run(&mut self) {
-        let heap = Arc::new(HeapBlocks::new());
-        let arena = Arena::new(heap, 1 << 14);
+        let resources = RenderResources::new();
+        let ready = Arc::downgrade(&self.shared);
         let pool = Arc::new(Pool::new(
             1,
-            Arc::new(FixedShaper),
-            Atlas::default(),
-            arena,
-            Arc::new(|| {}),
+            resources.shaper.clone(),
+            resources.atlas.clone(),
+            resources.arena.clone(),
+            Arc::new(move || {
+                if let Some(shared) = ready.upgrade() {
+                    shared.wake_ui();
+                    shared.trace.record(Event::PoolReady);
+                }
+            }),
         ));
         *lock(&self.shared.trace.pool) = Arc::downgrade(&pool);
         self.pool = Some(PoolLease {
             pool: Arc::clone(&pool),
             _tail: Witness::new(&self.shared.trace, Kind::Pool, 0, 0),
         });
-        lock(&self.shared.state).bootstrap = Some(pool);
+        lock(&self.shared.state).bootstrap = Some((pool, resources.clone()));
         self.shared
             .trace
             .record(Event::Ready(thread::current().id()));
         let prepare = Arc::new(Prep {
             trace: Arc::clone(&self.shared.trace),
             gate: Arc::clone(&self.controls.prepare),
+            selected: Arc::clone(&self.controls.selected),
+            ticks: Arc::clone(&resources.ticks),
         });
         loop {
             let mut state = lock(&self.shared.state);
@@ -618,6 +790,7 @@ impl Owner {
                     &prepare,
                     &self.controls,
                     &self.shared.trace,
+                    &resources,
                 );
                 self.base = Some(built.inventories.each_ref().map(|i| i.owner.clone()));
                 let mut state = lock(&self.shared.state);
@@ -728,6 +901,7 @@ pub struct Harness {
     controls: Arc<Controls>,
     pub trace: Arc<Trace>,
     pool: Option<Arc<Pool>>,
+    resources: Option<RenderResources>,
     finished: bool,
     issued_page: bool,
 }
@@ -763,6 +937,7 @@ impl Harness {
             controls: Arc::clone(&controls),
             trace: Arc::clone(&trace),
             pool: None,
+            resources: None,
             finished: false,
             issued_page: false,
         };
@@ -818,14 +993,21 @@ impl Harness {
             trace.event(Event::Closed).await;
             return Err(trace);
         }
-        harness.pool = Some(
-            lock(&shared.state)
-                .bootstrap
-                .take()
-                .expect("ready pool lease"),
-        );
+        let (pool, resources) = lock(&shared.state)
+            .bootstrap
+            .take()
+            .expect("ready pool lease");
+        harness.pool = Some(pool);
+        harness.resources = Some(resources);
         harness.issued_page = true;
-        Ok((harness, Page { shared, live: None }))
+        Ok((
+            harness,
+            Page {
+                shared,
+                live: None,
+                retired_probes: (0, 0),
+            },
+        ))
     }
     pub fn wake_handle(&self) -> WakeHandle {
         WakeHandle {
@@ -833,12 +1015,22 @@ impl Harness {
         }
     }
     pub fn submit(&self, descriptor: Descriptor) {
-        let mut state = lock(&self.shared.state);
-        if state.attached && !state.failed {
-            state.latest = Some(descriptor);
-        }
-        drop(state);
-        self.shared.notify();
+        self.wake_handle().submit(descriptor);
+    }
+    pub fn resources(&self) -> RenderResources {
+        self.resources.as_ref().expect("renderer resources").clone()
+    }
+    pub fn normal_slot_available(&self) -> bool {
+        let state = lock(&self.shared.state);
+        !state.normal_reserved && state.normal_return.is_none()
+    }
+    pub fn hold_selected(&self, serial: u64, row: u64) {
+        self.controls.selected.gate.hold();
+        *lock(&self.controls.selected.selected) = Some((serial, row));
+        *lock(&self.controls.selected.forbidden) = Some(thread::current().id());
+    }
+    pub fn release_selected(&self) {
+        self.controls.selected.gate.release();
     }
     pub fn hold_build(&self) {
         self.controls.build.hold();
@@ -889,6 +1081,7 @@ impl Drop for Harness {
             self.controls.build.release();
             self.controls.retire.release();
             self.controls.prepare.release();
+            self.controls.selected.gate.release();
             drop(self.pool.take());
             let mut state = lock(&self.shared.state);
             state.pool_release = true;
