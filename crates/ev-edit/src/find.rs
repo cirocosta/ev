@@ -12,7 +12,7 @@
 //! slices, and publishes the matches with the revision and query they
 //! answer. The view draws matches only for the current revision. The count
 //! reads `searching` until the first answer, `no match` for none, and
-//! `3/12` otherwise. At most [`MAX_MATCHES`] matches are kept.
+//! `3 of 12` otherwise. At most [`MAX_MATCHES`] matches are kept.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -212,7 +212,7 @@ impl Find {
     }
 
     /// The count for the footer and the bar: `searching`, `no match`,
-    /// `3/12`, or nothing for an empty query.
+    /// `3 of 12`, or nothing for an empty query.
     pub fn count(&self, revision: u64) -> String {
         if self.query.is_empty() {
             return String::new();
@@ -228,7 +228,7 @@ impl Find {
                         ""
                     };
                     format!(
-                        "{}/{}{more}",
+                        "{} of {}{more}",
                         self.active.map_or(0, |i| i + 1),
                         r.ranges.len()
                     )
@@ -263,7 +263,7 @@ impl Find {
         &self.query
     }
 
-    /// The text of the footer's search status: `/query  3/12`.
+    /// The text of the footer's search status: `/query  3 of 12`.
     pub fn status(&self, revision: u64) -> String {
         if self.query.is_empty() || !self.visible {
             String::new()

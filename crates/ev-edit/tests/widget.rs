@@ -281,7 +281,7 @@ fn find_highlights_matches_and_the_footer_counts() {
     }
     rig.nudge();
     assert!(
-        rig.editor().footer_text().0.contains("/two  1/3"),
+        rig.editor().footer_text().0.contains("/two  1 of 3"),
         "{:?}",
         rig.editor().footer_text()
     );

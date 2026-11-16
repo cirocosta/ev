@@ -66,7 +66,7 @@ fn matching_is_exact_and_case_sensitive_over_messages_and_answers() {
         rig.desk().feed().expect("feed").found(),
         Some(("needle", 2))
     );
-    assert_eq!(count(&mut rig), "1/2");
+    assert_eq!(count(&mut rig), "1 of 2");
     search_for(&mut rig, "needleX");
     assert_eq!(count(&mut rig), "no match");
 }
@@ -79,23 +79,23 @@ fn enter_and_shift_enter_move_n_and_shift_n_move_in_the_feed_and_escape_closes()
     rig.type_text("my draft");
     search_for(&mut rig, "a");
     // "a" is in every word that has it: 4 prompts and answers, plus "answer"
-    assert_eq!(count(&mut rig), "1/4");
+    assert_eq!(count(&mut rig), "1 of 4");
     // Enter in the field goes on, Shift-Enter goes back, both wrapping
     rig.enter(false);
-    assert_eq!(count(&mut rig), "2/4");
+    assert_eq!(count(&mut rig), "2 of 4");
     rig.enter(false);
     rig.enter(false);
     rig.enter(false);
-    assert_eq!(count(&mut rig), "1/4", "it wraps");
+    assert_eq!(count(&mut rig), "1 of 4", "it wraps");
     rig.enter(true);
-    assert_eq!(count(&mut rig), "4/4", "Shift-Enter goes back, wrapping");
+    assert_eq!(count(&mut rig), "4 of 4", "Shift-Enter goes back, wrapping");
     // with the feed's keyboard, n and N do the same
     rig.desk().focus_feed();
     rig.nudge();
     press(&mut rig, 'n', false);
-    assert_eq!(count(&mut rig), "1/4");
+    assert_eq!(count(&mut rig), "1 of 4");
     press(&mut rig, 'n', true);
-    assert_eq!(count(&mut rig), "4/4");
+    assert_eq!(count(&mut rig), "4 of 4");
     // `/` in the feed takes the field again, its query selected
     rig.key(
         Key::Char {
@@ -163,7 +163,7 @@ fn a_match_inside_a_folded_tool_result_opens_it() {
     assert!(hidden(&mut rig), "the output starts folded under its call");
     search_for(&mut rig, "Files excluding");
     // the command that printed it holds the text too
-    assert_eq!(count(&mut rig), "1/2");
+    assert_eq!(count(&mut rig), "1 of 2");
     assert!(!hidden(&mut rig), "the match opened what hid it");
     let _ = id;
 }
@@ -303,7 +303,7 @@ fn a_query_over_fifty_thousand_rows_is_scanned_on_a_worker() {
     let rows = rig.desk().feed().expect("feed").snapshot().rows.len();
     assert!(rows >= 50_000, "{rows} rows");
     search_for(&mut rig, "answer 12345");
-    assert_eq!(count(&mut rig), "1/1");
+    assert_eq!(count(&mut rig), "1 of 1");
     let search = rig.desk().feed().expect("feed").search().expect("search");
     // the worker read the rows; the UI thread read a window around the view
     assert!(
@@ -332,7 +332,7 @@ fn the_count_ends_with_a_plus_at_one_hundred_thousand() {
     search_for(&mut rig, "x");
     let found = rig.desk().feed().expect("feed").found().expect("done").1;
     assert_eq!(found, 100_000, "the scan stops at the cap");
-    assert_eq!(count(&mut rig), "1/100,000+");
+    assert_eq!(count(&mut rig), "1 of 100,000+");
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
     let (mut rig, bus) = Rig::with_bus(&journal(&turns));
     search_for(&mut rig, "needle");
     rig.enter(false);
-    assert_eq!(count(&mut rig), "2/2");
+    assert_eq!(count(&mut rig), "2 of 2");
     rig.pump();
     let epoch = |rig: &mut Rig| {
         rig.desk()
@@ -396,7 +396,11 @@ fn unrelated_output_does_not_move_the_match_the_reader_selected_or_the_view() {
         })
     });
     rig.pump();
-    assert_eq!(count(&mut rig), "2/2", "the second match is still selected");
+    assert_eq!(
+        count(&mut rig),
+        "2 of 2",
+        "the second match is still selected"
+    );
     assert_eq!(
         rig.desk().feed().expect("feed").view().surface().anchor(),
         anchor,

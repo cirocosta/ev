@@ -479,7 +479,7 @@ impl Search {
         self.current.and_then(|at| self.set.get(at))
     }
 
-    /// What the field shows beside the query: `3/12`, `no match`, or a
+    /// What the field shows beside the query: `3 of 12`, `no match`, or a
     /// count that ends in `+` at the cap.
     pub fn count(&self) -> &str {
         &self.count
@@ -508,7 +508,7 @@ impl Search {
             Some(at) => {
                 let mut number = String::new();
                 crate::chrome::thousands(at as u64 + 1, &mut number);
-                let _ = write!(self.count, "{number}/{total}{plus}");
+                let _ = write!(self.count, "{number} of {total}{plus}");
             }
             None => {
                 let _ = write!(self.count, "{total}{plus}");
@@ -652,7 +652,7 @@ mod tests {
             "a refresh does not take the reader anywhere"
         );
         assert_eq!(selected(&search), Some((1, 8..11)));
-        assert_eq!(search.count(), "2/2");
+        assert_eq!(search.count(), "2 of 2");
     }
 
     #[test]
@@ -672,7 +672,7 @@ mod tests {
             "the same match, found by its row and bytes"
         );
         assert_eq!(search.current(), Some(1), "its number moved");
-        assert_eq!(search.count(), "2/2");
+        assert_eq!(search.count(), "2 of 2");
     }
 
     #[test]

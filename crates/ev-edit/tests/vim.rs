@@ -450,7 +450,7 @@ fn search_prompt_previews_cancels_and_steps() {
     d.find_wait();
     // the cursor previews the first match from where it was
     assert_eq!(d.cursor(), 6);
-    assert_eq!(d.find().count(d.buffer().revision()), "1/3");
+    assert_eq!(d.find().count(d.buffer().revision()), "1 of 3");
     d.vim_keys("<esc>");
     assert_eq!(d.cursor(), 0);
     d.vim_keys("/beta<cr>");
