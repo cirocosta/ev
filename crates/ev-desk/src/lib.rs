@@ -77,6 +77,10 @@ pub mod start_words {
 pub mod archives_words {
     pub use crate::archives_ops::{CONTROL, QUIT_DELETING};
 }
+/// The Archives page's rows, for a test that measures them.
+pub mod archives_rows {
+    pub use crate::archives::{ArchivePrepare, ArchiveRow, CHECK};
+}
 pub mod staged;
 pub mod tabs;
 pub mod term_lines;

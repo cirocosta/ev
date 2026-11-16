@@ -745,7 +745,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 186] = [
+static SHOTS: [Shot; 189] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1293,6 +1293,18 @@ static SHOTS: [Shot; 186] = [
         true,
         Pose::SettingsTab(Tab::Shortcuts, false),
     ),
+    shot(
+        "241-archives-delete-dark",
+        ARCHIVED,
+        true,
+        Pose::ArchivesDelete,
+    ),
+    shot(
+        "242-archives-checked-dark",
+        ARCHIVED,
+        true,
+        Pose::ArchivesChecked,
+    ),
     // a sized pose leaves the window at its size: the narrow ones last
     sized(
         "236-settings-providers-narrow-light",
@@ -1306,6 +1318,13 @@ static SHOTS: [Shot; 186] = [
         CALM,
         false,
         Pose::SettingsTab(Tab::General, false),
+        NARROW,
+    ),
+    sized(
+        "240-archives-narrow-light",
+        ARCHIVED,
+        false,
+        Pose::Archives,
         NARROW,
     ),
     sized(

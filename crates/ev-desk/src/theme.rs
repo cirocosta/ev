@@ -512,6 +512,9 @@ pub mod page {
     /// The same beside a page too narrow for its navigation: its words
     /// stay one step of 24 in.
     pub const GUTTER_NARROW: f32 = space::S24 - bleed::READING;
+    /// A dialog's panel over a page (the delete dialog): the old
+    /// viewer's width.
+    pub const DIALOG: f32 = 440.0;
     /// A switch's track, `(width, height)`: an inline control's height,
     /// as wide as two of its 16-point knobs and their 2-point insets.
     pub const SWITCH: (f32, f32) = (

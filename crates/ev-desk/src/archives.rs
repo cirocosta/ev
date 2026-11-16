@@ -27,19 +27,21 @@ use rustc_hash::FxHashSet;
 
 use crate::sidebar::row_id;
 use crate::text::{clip, put, run};
-use crate::theme::{Styles, height, icon, radius, role, scale, space};
+use crate::theme::{Styles, Type, height, icon, radius, role, side, space};
 
 /// The hit id of a row's checkbox, apart from the row's own.
 pub const CHECK: u64 = LINK | 1;
-/// The checkbox's side and how far in from the row's left edge it sits.
+/// The checkbox's side and how far in from the row's left edge it sits:
+/// on the list's text edge, the sidebar's (a row's card hangs one chrome
+/// bleed outside it).
 pub const BOX: f32 = icon::ROW;
-pub const BOX_LEFT: f32 = space::S16;
-/// How far in from the row's edge the text starts and ends.
-const TEXT_LEFT: f32 = BOX_LEFT + BOX + space::S12;
-const TEXT_RIGHT: f32 = space::S16;
+pub const BOX_LEFT: f32 = side::TEXT;
+/// How far in from the row's edge the text starts (after the 16-point
+/// box and its 8) and ends.
+const TEXT_LEFT: f32 = BOX_LEFT + BOX + space::S8;
+const TEXT_RIGHT: f32 = side::TEXT;
+/// The sidebar's row: 8, a `ui` line, a `caption` line, 8.
 const TOP: f32 = space::S8;
-const TITLE_LINE: f32 = 20.0;
-const LINES: f32 = space::S2;
 
 /// Which records are checked for a bulk action: the keys the reader
 /// checked, and for Select all the keys of the snapshot it was pressed
@@ -257,7 +259,7 @@ impl Prepare for ArchivePrepare {
             _ => style,
         };
         let title = title_of(&row.record);
-        let title_style = dim(styles.row_title);
+        let title_style = dim(styles.ui);
         let shown = clip(&self.shapes, cx.shaper, title, title_style, room);
         put(
             cx,
@@ -268,24 +270,20 @@ impl Prepare for ArchivePrepare {
         );
         let mut line = String::with_capacity(48);
         meta(row, &mut line);
+        // the date and the state show nowhere else for a row that is not
+        // selected: the second ink, which also reads on the card. Cleanup
+        // pending waits for the reader: amber
         let pending = row.record.state() == ArchiveState::CleanupPending;
-        let meta_style = dim(if pending {
-            TextStyle {
-                paint: Paint::indexed(role::ACCENT),
-                ..styles.row_meta
-            }
-        } else {
-            styles.row_meta
+        let meta_style = dim(TextStyle {
+            paint: Paint::indexed(if pending { role::ACCENT } else { role::TEXT_2 }),
+            ..styles.row_meta
         });
         let shown = clip(&self.shapes, cx.shaper, &line, meta_style, room);
         put(
             cx,
             &self.shapes,
             (&shown, &[run(&shown, meta_style)]),
-            Point::new(
-                TEXT_LEFT,
-                TOP + TITLE_LINE + LINES - (scale::line(11.0) - 11.0).max(0.0),
-            ),
+            Point::new(TEXT_LEFT, TOP + Type::UI.line),
             None,
         );
         let chunk = cx

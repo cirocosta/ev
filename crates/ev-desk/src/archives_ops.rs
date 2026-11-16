@@ -92,6 +92,12 @@ impl Desk {
         Some((crate::archives::title_of(&row.record).to_owned(), line))
     }
 
+    /// The row at `index` as the list gives it to its surface: what a
+    /// test prepares to measure the row.
+    pub fn archive_list_row(&mut self, index: usize) -> Option<crate::archives::ArchiveRow> {
+        self.archives.as_mut()?.row(index)
+    }
+
     /// Where the row at `index` is drawn, as the window's points `(x, y,
     /// w, h)`, when it is in view.
     pub fn archive_rect(&mut self, index: usize) -> Option<(f32, f32, f32, f32)> {

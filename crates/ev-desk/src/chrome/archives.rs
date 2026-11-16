@@ -1,6 +1,13 @@
-//! The Archives page: a left pane with the search and the records, a
-//! right pane with the selected record, and the delete dialog over both
-//! (`144c5067:crates/ev-view/src/archives.rs`, `root/delete.rs`).
+//! The Archives page: a list column with the page's title, the search
+//! and the records, the selected record beside it, and the delete dialog
+//! over both (`144c5067:crates/ev-view/src/archives.rs`,
+//! `root/delete.rs`).
+//!
+//! The old page had a header row of its own under the toolbar and its
+//! list on the panel tone behind a hairline. Here the whole page is on
+//! the background: the title and "Back to app" head the list column, the
+//! list keeps the sidebar's edges (words 16 in, fills 8 in) and rows,
+//! and the record is a title and prose on the page, not a card.
 //!
 //! The records are a surface the page only reserves a node for; its rows
 //! are the data plane's. Everything else is declared each frame from
@@ -13,9 +20,9 @@ use ev_draw::text::TextStyle;
 use ev_host::{Event, Key, KeyState, Modifiers};
 use ev_ui::{Align, Anchor, Edges, Id, Role, Sizing, Style, TextFieldStyle, Ui};
 
-use super::controls::{Button, Kind, button};
+use super::controls::{self, Button, Kind, button};
 use crate::archives::{Library, Stage, describe};
-use crate::theme::{Styles, height, radius, role, size, space};
+use crate::theme::{Styles, Type, bleed, height, page, radius, role, side, space};
 
 /// What the reader did in the page in one frame.
 #[derive(Debug, Default)]
@@ -74,77 +81,106 @@ fn record_action(
     )
 }
 
+/// The text style of a type role in `slot`, from the window's fonts.
+fn typed(styles: &Styles, kind: Type, slot: u8) -> TextStyle {
+    let font = match kind.weight {
+        600 => styles.fonts.bold,
+        500 => styles.ui_medium.font,
+        _ => styles.fonts.regular,
+    };
+    TextStyle {
+        font,
+        size: kind.size,
+        line_height: kind.line,
+        paint: Paint::indexed(slot),
+        ..styles.ui
+    }
+}
+
+/// Words in a row padded `pad` on either side: on the list's text edge
+/// (a chrome bleed in from a fill's box) or the record's (a reading
+/// bleed).
+fn words(ui: &mut Ui, id: Id, text: &str, style: &TextStyle, (pad, wrap): (f32, bool)) {
+    let row = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .padding(Edges::xy(pad, 0.0));
+    ui.container(id, &row, |ui| ui.label(Id::new("l"), text, style, wrap));
+}
+
 /// Declares the page for one frame.
-#[allow(clippy::too_many_lines)]
 pub fn declare(ui: &mut Ui, styles: &Styles, lib: &mut Library) -> Out {
     let mut out = Out::default();
-    let t = ui.theme();
-    let (surface, border, background) = (t.surface, t.border, t.background);
     lib.texts();
     let window = ui.input().size;
-    let row = Style::column().grow().fill(background);
+    let row = Style::row().grow().fill(Paint::indexed(role::BG));
     ui.container(Id::new("archives"), &row, |ui| {
-        bar(ui, styles, &mut out);
-        let body = Style::row().grow();
-        ui.container(Id::new("archives-body"), &body, |ui| {
-            let width = (window.w * 0.30).clamp(220.0, 340.0);
-            let left = Style::column()
-                .size(Sizing::Fixed(width), Sizing::GROW)
-                .fill(surface);
-            ui.container(Id::new("archives-left"), &left, |ui| {
-                list_pane(ui, styles, lib, &mut out);
-            });
-            let edge = Style::row()
-                .size(Sizing::Fixed(1.0), Sizing::GROW)
-                .fill(border);
-            ui.container(Id::new("archives-edge"), &edge, |_| {});
-            detail_pane(ui, styles, lib, &mut out);
+        let width = (window.w * 0.30).clamp(220.0, 340.0);
+        let left = Style::column().size(Sizing::Fixed(width), Sizing::GROW);
+        ui.container(Id::new("archives-left"), &left, |ui| {
+            list_pane(ui, styles, lib, &mut out);
         });
+        detail_pane(ui, styles, lib, &mut out);
     });
     dialog(ui, styles, lib, &mut out);
     out
 }
 
-/// "Archives" and "Back to app", under the window's toolbar.
-fn bar(ui: &mut Ui, styles: &Styles, out: &mut Out) {
-    let border = ui.theme().border;
-    let outer = Style::column().size(Sizing::GROW, Sizing::FIT);
-    ui.container(Id::new("archives-bar"), &outer, |ui| {
-        let line = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
-            .padding(Edges::xy(space::S24, 0.0))
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("line"), &line, |ui| {
-            ui.label(Id::new("title"), "Archives", &styles.control_muted, false);
-            ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
-            out.back = action(ui, styles, "archive-back", "Back to app", Kind::Ghost);
-        });
-        let hairline = Style::row()
-            .size(Sizing::GROW, Sizing::Fixed(1.0))
-            .fill(border);
-        ui.container(Id::new("rule"), &hairline, |_| {});
-    });
+/// The list's field: [`height::CONTROL`] tall, its box on the list's
+/// fill edge and its words on the text edge, the field's edges.
+fn search_style(ui: &Ui, styles: &Styles) -> TextFieldStyle {
+    let mut style = TextFieldStyle::from_theme(ui.theme()).single_line();
+    style.max_lines = 1;
+    style.text = typed(styles, Type::UI, role::TEXT);
+    // the placeholder says what the field is for: the second ink
+    style.placeholder = typed(styles, Type::UI, role::TEXT_2);
+    style.radius = radius::CONTROL;
+    style.fill = None;
+    controls::field_edge(&mut style);
+    // the toolkit puts the padding inside the resting edge
+    let edge = style.border.map_or(0.0, |(width, _)| width);
+    style.padding = Edges::xy(
+        bleed::CHROME - edge,
+        (height::CONTROL - Type::UI.line) / 2.0 - edge,
+    );
+    style
 }
 
-// one declaration of the left pane: search, count, list, hint
-#[allow(clippy::too_many_lines)]
-fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
+/// The head of the list column: the page's title (the title role) and
+/// "Back to app" on one line, the search and the selection bar, 8 apart,
+/// the column's fills [`side::FILL`] in and its words [`side::TEXT`].
+fn head(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
     let head = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(space::S16, space::S12))
+        .padding(Edges {
+            left: side::FILL,
+            right: side::FILL,
+            top: space::S24,
+            bottom: space::S8,
+        })
         .gap(space::S8);
-    let t = ui.theme();
-    let body = t.body;
-    let mut field_style = TextFieldStyle::from_theme(t);
-    field_style.single_line = true;
-    field_style.max_lines = 1;
-    field_style.radius = radius::CONTROL;
-    field_style.placeholder = TextStyle {
-        paint: Paint::indexed(role::TEXT_3),
-        ..body
-    };
     ui.container(Id::new("archives-head"), &head, |ui| {
-        ui.label(Id::new("t"), "Archived sessions", &styles.bold, false);
+        let line = Style::row()
+            .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+            .padding(Edges {
+                left: side::TEXT - side::FILL,
+                right: 0.0,
+                top: 0.0,
+                bottom: 0.0,
+            })
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("title-line"), &line, |ui| {
+            let title = Style::row().size(Sizing::GROW, Sizing::FIT);
+            ui.container(Id::new("title"), &title, |ui| {
+                ui.label(
+                    Id::new("t"),
+                    "Archives",
+                    &typed(styles, Type::TITLE, role::TEXT),
+                    false,
+                );
+            });
+            let back = Button::new(Kind::Ghost, "Back to app").chrome();
+            out.back = button(ui, styles, None, Id::new("archive-back"), back);
+        });
         if std::mem::take(&mut lib.focus) {
             ui.focus(Id::new("archive-search"));
         }
@@ -172,11 +208,16 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
             Id::new("archive-search"),
             &mut lib.search,
             "Search records",
-            &field_style,
+            &search_style(ui, styles),
         );
         out.changed = field.changed;
         selection_bar(ui, styles, lib, out);
     });
+}
+
+// one declaration of the left pane: head, list, hint
+fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
+    head(ui, styles, lib, out);
     let list = ui.scoped(Id::new("archive-list"));
     let response = lib.view.declare(ui);
     lib.list_focus = response.response.focused();
@@ -209,81 +250,136 @@ fn list_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
         }
         e.consume();
     }
+    let edge = (side::TEXT, true);
     if lib.snap.rows.is_empty() {
-        let none = Style::row()
+        let none = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S16, space::S12));
+            .padding(Edges::xy(0.0, space::S12));
         ui.container(Id::new("archives-none"), &none, |ui| {
-            let words = if lib.snap.total == 0 {
+            let text = if lib.snap.total == 0 {
                 "No archived sessions yet"
             } else {
                 "No matching sessions"
             };
-            ui.label(Id::new("l"), words, &styles.control_muted, false);
+            words(
+                ui,
+                Id::new("l"),
+                text,
+                &typed(styles, Type::UI, role::TEXT_2),
+                edge,
+            );
         });
     }
-    let foot = Style::row()
+    // the keys are said nowhere else: the second ink
+    let foot = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(space::S16, space::S12));
+        .padding(Edges::xy(0.0, space::S12));
     ui.container(Id::new("archives-hint"), &foot, |ui| {
-        ui.label(
+        words(
+            ui,
             Id::new("l"),
             "Up / Down to browse \u{b7} Enter to open",
-            &styles.faint,
-            false,
+            &typed(styles, Type::CAPTION, role::TEXT_2),
+            edge,
         );
     });
 }
 
-/// The record count, or the bulk actions once any record is checked.
+/// The record count, or the bulk actions once any record is checked: the
+/// count on the text edge, ghost buttons 8 after it, 4 apart.
 fn selection_bar(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(height::SMALL))
-        .gap(space::S8)
+        .size(Sizing::GROW, Sizing::Fixed(height::CONTROL))
+        .padding(Edges {
+            left: side::TEXT - side::FILL,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .gap(space::S4)
         .align(Align::Start, Align::Center);
     let checked = lib.checked.count();
     ui.container(Id::new("archives-selection"), &row, |ui| {
         let ink = if checked > 0 {
-            &styles.control
+            role::TEXT
         } else {
-            &styles.faint
+            role::TEXT_2
         };
-        ui.label(Id::new("count"), &lib.texts.count, ink, false);
+        let count = Style::row().size(Sizing::FIT, Sizing::FIT).padding(Edges {
+            left: 0.0,
+            right: space::S4,
+            top: 0.0,
+            bottom: 0.0,
+        });
+        ui.container(Id::new("count-row"), &count, |ui| {
+            ui.label(
+                Id::new("count"),
+                &lib.texts.count,
+                &typed(styles, Type::LABEL, ink),
+                false,
+            );
+        });
         if lib.snap.rows.is_empty() {
             return;
         }
-        out.select_all |= action(ui, styles, "archive-select-all", "Select all", Kind::Ghost);
+        let ghost = |label| Button::new(Kind::Ghost, label).chrome();
+        out.select_all |= button(
+            ui,
+            styles,
+            None,
+            Id::new("archive-select-all"),
+            ghost("Select all"),
+        );
         if checked > 0 {
-            out.clear |= action(ui, styles, "archive-clear", "Clear", Kind::Ghost);
-            let delete = Button::new(Kind::Danger, "Delete").enabled(lib.deletion.is_none());
+            out.clear |= button(ui, styles, None, Id::new("archive-clear"), ghost("Clear"));
+            let delete = Button::new(Kind::Danger, "Delete")
+                .chrome()
+                .enabled(lib.deletion.is_none());
             out.delete |= button(ui, styles, None, Id::new("archive-delete"), delete);
         }
     });
 }
 
+/// The record's column: words one reading bleed inside its box, which
+/// stands [`space::S32`] less that bleed from the list.
 #[allow(clippy::too_many_lines)]
 fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
     let pane = Style::column().size(Sizing::GROW, Sizing::GROW);
+    let text = (bleed::READING, true);
     ui.container(Id::new("archives-right"), &pane, |ui| {
         if let Some(banner) = &lib.banner {
-            let style = Style::column()
+            let outer = Style::column()
                 .size(Sizing::GROW, Sizing::FIT)
-                .padding(Edges::xy(space::S24, space::S8))
-                .gap(space::S4)
-                .fill(raised);
-            ui.container(Id::new("archives-banner"), &style, |ui| {
-                let ink = if banner.failed {
-                    &styles.error
-                } else {
-                    &styles.bold
-                };
-                ui.label(Id::new("t"), &banner.title, ink, true);
-                if !banner.detail.is_empty() {
-                    ui.label(Id::new("d"), &banner.detail, &styles.small, true);
-                }
-                out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
+                .padding(Edges {
+                    left: space::S32 - bleed::READING,
+                    right: space::S32 - bleed::READING,
+                    top: space::S24,
+                    bottom: 0.0,
+                });
+            ui.container(Id::new("archives-banner-outer"), &outer, |ui| {
+                let style = Style::column()
+                    .size(Sizing::grow_between(0.0, page::COLUMN), Sizing::FIT)
+                    .padding(Edges::xy(bleed::READING, space::S12))
+                    .gap(space::S4)
+                    .fill(Paint::indexed(role::FILL_1))
+                    .radius(radius::BLOCK);
+                ui.container(Id::new("archives-banner"), &style, |ui| {
+                    let ink = if banner.failed {
+                        styles.error
+                    } else {
+                        typed(styles, Type::UI.weight(500), role::TEXT)
+                    };
+                    ui.label(Id::new("t"), &banner.title, &ink, true);
+                    if !banner.detail.is_empty() {
+                        ui.label(
+                            Id::new("d"),
+                            &banner.detail,
+                            &typed(styles, Type::LABEL, role::TEXT_2),
+                            true,
+                        );
+                    }
+                    out.dismiss |= action(ui, styles, "archive-dismiss", "Dismiss", Kind::Ghost);
+                });
             });
         }
         let Some(record) = lib.selected_record().cloned() else {
@@ -292,38 +388,54 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
         };
         let body = Style::column()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S32, space::S24))
-            .gap(space::S24)
+            .padding(Edges {
+                left: space::S32 - bleed::READING,
+                right: space::S32 - bleed::READING,
+                top: space::S24,
+                bottom: space::S48,
+            })
             .align(Align::Start, Align::Start);
         // every control of the pane is scoped by the record: a press made
         // on one record cannot release on the next
         let scope = crate::sidebar::row_id(&record.summary.key);
         ui.scroll(Id::new("archive-detail").with(scope), &body, |ui| {
             let column = Style::column()
-                .size(Sizing::grow_between(0.0, size::MEASURE + 64.0), Sizing::FIT)
+                .size(Sizing::grow_between(0.0, page::COLUMN), Sizing::FIT)
                 .gap(space::S24);
             ui.container(Id::new("archive-column"), &column, |ui| {
                 let detail = &lib.texts.detail;
                 let head = Style::column()
                     .size(Sizing::GROW, Sizing::FIT)
-                    .gap(space::S8);
+                    .gap(space::S4);
                 ui.container(Id::new("head"), &head, |ui| {
-                    ui.label(Id::new("state"), &detail.state, &styles.small, false);
-                    ui.label(Id::new("title"), &detail.title, &styles.bold, true);
-                    ui.label(Id::new("place"), &detail.place, &styles.small, false);
+                    let meta = typed(styles, Type::LABEL, role::TEXT_2);
+                    words(ui, Id::new("state"), &detail.state, &meta, text);
+                    words(
+                        ui,
+                        Id::new("title"),
+                        &detail.title,
+                        &typed(styles, Type::TITLE, role::TEXT),
+                        text,
+                    );
+                    words(ui, Id::new("place"), &detail.place, &meta, text);
                     if !detail.labels.is_empty() {
+                        // tags sit in the words' line, their box on the
+                        // text edge like inline code: they are not a row
                         let chips = Style::row()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .gap(space::S8)
+                            .padding(Edges::xy(bleed::READING, space::S4))
+                            .gap(space::S4)
                             .align(Align::Start, Align::Center);
                         ui.container(Id::new("labels"), &chips, |ui| {
                             for (at, label) in detail.labels.iter().enumerate() {
                                 let chip = Style::row()
-                                    .padding(Edges::xy(space::S8, space::S4))
-                                    .radius(radius::CONTROL)
-                                    .fill(raised);
+                                    .size(Sizing::FIT, Sizing::Fixed(height::INLINE))
+                                    .padding(Edges::xy(space::S8, 0.0))
+                                    .radius(radius::SMALL)
+                                    .fill(Paint::indexed(role::FILL_1))
+                                    .align(Align::Center, Align::Center);
                                 ui.container(Id::new("label").with(at as u64), &chip, |ui| {
-                                    ui.label(Id::new("l"), label, &styles.small, false);
+                                    ui.label(Id::new("l"), label, &meta, false);
                                 });
                             }
                         });
@@ -334,14 +446,13 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     .gap(space::S8)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("record-actions"), &actions, |ui| {
-                    out.full_record |=
-                        record_action(
-                            ui,
-                            styles,
-                            (scope, "archive-full-record"),
-                            "Full record",
-                            Kind::Secondary,
-                        );
+                    out.full_record |= record_action(
+                        ui,
+                        styles,
+                        (scope, "archive-full-record"),
+                        "Full record",
+                        Kind::Secondary,
+                    );
                     out.timeline |= record_action(
                         ui,
                         styles,
@@ -351,54 +462,58 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
                     );
                 });
                 notices(ui, styles, &record);
-                summary_card(ui, styles, &record, out);
-                let toggle = Style::row()
-                    .padding(Edges::xy(0.0, space::S4))
-                    .align(Align::Start, Align::Center);
-                let marker = if lib.details_open { "\u{25be}" } else { "\u{25b8}" };
-                let toggled = ui
-                    .clickable(
-                        Id::new("archive-record-details").with(scope),
-                        Role::Button,
-                        "Record details",
-                        &toggle,
-                        |ui, _| {
-                            ui.label(Id::new("a"), marker, &styles.small, false);
-                            ui.label(Id::new("b"), " Record details", &styles.control, false);
-                        },
-                    )
-                    .clicked();
-                out.details |= toggled;
-                if lib.details_open {
-                    let card = Style::column()
-                        .size(Sizing::GROW, Sizing::FIT)
-                        .padding(Edges::xy(space::S16, space::S12))
-                        .gap(space::S12)
-                        .border(1.0, border)
-                        .radius(radius::BLOCK);
-                    ui.container(Id::new("archive-details-body"), &card, |ui| {
-                        if let Some(line) = record.line()
-                            && !line.repo.is_empty()
-                        {
-                            ui.label(Id::new("repo"), &line.repo, &styles.small, true);
-                        }
-                        ui.label(Id::new("source"), &detail.source, &styles.small, true);
-                        if record.line().is_some_and(|l| l.workspace_removed) {
-                            ui.label(
-                                Id::new("removed"),
-                                "Workspace removed \u{b7} Full session record retained",
-                                &styles.small,
-                                true,
-                            );
-                        }
-                        ui.label(
-                            Id::new("kept"),
-                            "The record is kept independently of its workspace. Permanently deleting its history also removes this library entry.",
-                            &styles.small,
-                            true,
+                summary(ui, styles, &record, out);
+                let marker = if lib.details_open {
+                    "Record details \u{25be}"
+                } else {
+                    "Record details \u{25b8}"
+                };
+                let column = Style::column()
+                    .size(Sizing::GROW, Sizing::FIT)
+                    .gap(space::S8);
+                ui.container(Id::new("record-details"), &column, |ui| {
+                    let row = Style::row().size(Sizing::GROW, Sizing::FIT);
+                    ui.container(Id::new("toggle-row"), &row, |ui| {
+                        let toggle = Button::new(Kind::Ghost, marker).named("Record details");
+                        out.details |= button(
+                            ui,
+                            styles,
+                            None,
+                            Id::new("archive-record-details").with(scope),
+                            toggle,
                         );
                     });
-                }
+                    if lib.details_open {
+                        let body = Style::column()
+                            .size(Sizing::GROW, Sizing::FIT)
+                            .gap(space::S8);
+                        ui.container(Id::new("archive-details-body"), &body, |ui| {
+                            let meta = typed(styles, Type::LABEL, role::TEXT_2);
+                            if let Some(line) = record.line()
+                                && !line.repo.is_empty()
+                            {
+                                words(ui, Id::new("repo"), &line.repo, &meta, text);
+                            }
+                            words(ui, Id::new("source"), &detail.source, &meta, text);
+                            if record.line().is_some_and(|l| l.workspace_removed) {
+                                words(
+                                    ui,
+                                    Id::new("removed"),
+                                    "Workspace removed \u{b7} Full session record retained",
+                                    &meta,
+                                    text,
+                                );
+                            }
+                            words(
+                                ui,
+                                Id::new("kept"),
+                                "The record is kept independently of its workspace. Permanently deleting its history also removes this library entry.",
+                                &meta,
+                                text,
+                            );
+                        });
+                    }
+                });
             });
         });
     });
@@ -408,7 +523,7 @@ fn detail_pane(ui: &mut Ui, styles: &Styles, lib: &mut Library, out: &mut Out) {
 fn nothing(ui: &mut Ui, styles: &Styles, empty: bool) {
     let column = Style::column()
         .size(Sizing::GROW, Sizing::GROW)
-        .gap(space::S8)
+        .gap(space::S4)
         .align(Align::Center, Align::Center);
     ui.container(Id::new("archives-nothing"), &column, |ui| {
         let (head, hint) = if empty {
@@ -422,14 +537,24 @@ fn nothing(ui: &mut Ui, styles: &Styles, empty: bool) {
                 "Try fewer search terms, a label, or a repository name.",
             )
         };
-        ui.label(Id::new("a"), head, &styles.bold, false);
-        ui.label(Id::new("b"), hint, &styles.small, false);
+        ui.label(
+            Id::new("a"),
+            head,
+            &typed(styles, Type::TITLE, role::TEXT),
+            false,
+        );
+        ui.label(
+            Id::new("b"),
+            hint,
+            &typed(styles, Type::UI, role::TEXT_2),
+            false,
+        );
     });
 }
 
-/// What stays visible about a record's cleanup and its machine.
+/// What stays visible about a record's cleanup and its machine: blocks on
+/// `fill_1`, one bleed outside the words, with no edge.
 fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
-    let border = ui.theme().border;
     let line = record.line();
     let pending = line.is_some_and(|l| l.cleanup_pending);
     let retained = line.is_some_and(|l| l.retained);
@@ -438,11 +563,16 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
         at += 1;
         let style = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
-            .padding(Edges::xy(space::S12, space::S8))
-            .border(1.0, border)
+            .padding(Edges::xy(bleed::READING, space::S8))
+            .fill(Paint::indexed(role::FILL_1))
             .radius(radius::BLOCK);
         ui.container(Id::new("notice").with(at), &style, |ui| {
-            ui.label(Id::new("l"), text, &styles.small, true);
+            ui.label(
+                Id::new("l"),
+                text,
+                &typed(styles, Type::UI, role::TEXT),
+                true,
+            );
         });
     };
     if pending {
@@ -465,47 +595,61 @@ fn notices(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord) {
     }
 }
 
-fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, out: &mut Out) {
+/// The summary: its title (the title role), what it is (label, the
+/// second ink), its actions and the summary in prose, on the page.
+fn summary(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, out: &mut Out) {
     let scope = crate::sidebar::row_id(&record.summary.key);
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
     let approved = record.reviewed();
-    let card = Style::column()
+    let text = (bleed::READING, true);
+    let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(space::S24, space::S24))
-        .gap(space::S12)
-        .fill(raised)
-        .border(1.0, border)
-        .radius(radius::BLOCK);
-    ui.container(Id::new("archive-summary-card"), &card, |ui| {
-        ui.label(
-            Id::new("head"),
-            if approved {
-                "Approved summary"
-            } else {
-                "No summary yet"
-            },
-            &styles.bold,
-            false,
-        );
-        ui.label(
-            Id::new("note"),
-            if approved {
-                "Approved by you. Background refreshes do not change this summary."
-            } else {
-                "This session\u{2019}s full conversation is preserved. Review it to keep a useful summary and labels for next time."
-            },
-            &styles.small,
-            true,
-        );
+        .gap(space::S12);
+    ui.container(Id::new("archive-summary"), &column, |ui| {
+        let head = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4);
+        ui.container(Id::new("summary-head"), &head, |ui| {
+            words(
+                ui,
+                Id::new("head"),
+                if approved {
+                    "Approved summary"
+                } else {
+                    "No summary yet"
+                },
+                &typed(styles, Type::TITLE, role::TEXT),
+                text,
+            );
+            words(
+                ui,
+                Id::new("note"),
+                if approved {
+                    "Approved by you. Background refreshes do not change this summary."
+                } else {
+                    "This session\u{2019}s full conversation is preserved. Review it to keep a useful summary and labels for next time."
+                },
+                &typed(styles, Type::LABEL, role::TEXT_2),
+                text,
+            );
+        });
+        if let Some(line) = record.line()
+            && approved
+        {
+            words(
+                ui,
+                Id::new("summary"),
+                &line.summary,
+                &typed(styles, Type::PROSE, role::TEXT),
+                text,
+            );
+        }
         let actions = Style::row()
             .size(Sizing::GROW, Sizing::FIT)
             .gap(space::S8)
             .align(Align::Start, Align::Center);
         ui.container(Id::new("summary-actions"), &actions, |ui| {
             if approved {
-                out.context |=
-                    record_action(
+                out.context |= record_action(
                     ui,
                     styles,
                     (scope, "archive-context"),
@@ -533,15 +677,14 @@ fn summary_card(ui: &mut Ui, styles: &Styles, record: &ev_live::ArchiveRecord, o
                 );
             }
         });
-        if let Some(line) = record.line()
-            && approved
-        {
-            ui.label(Id::new("summary"), &line.summary, &styles.body, true);
-        }
     });
 }
 
-/// The delete dialog, over the page.
+/// The delete dialog, over the page: the popup look (`bg_raised`, the
+/// `line` edge, [`radius::FLOAT`], 24 in), its title in the title role,
+/// what it removes in the `ui` role's second ink, Cancel (secondary) and
+/// the confirm (danger) right-aligned 8 apart, on the panel, with no band
+/// of their own.
 #[allow(clippy::too_many_lines)]
 fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     let Some(deletion) = &lib.deletion else {
@@ -556,8 +699,6 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
     };
     let name = deletion.name.as_str();
     let drafts = matches!(&deletion.stage, Stage::Asking { drafts: true, .. });
-    let t = ui.theme();
-    let (raised, border, surface) = (t.raised, t.border, t.surface);
     let window = ui.input().size;
     let root = Style::column().size(Sizing::Fixed(window.w), Sizing::Fixed(window.h));
     let covering = root.align(Align::Center, Align::Center);
@@ -576,35 +717,51 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
         },
         &root,
         |ui| {
-            // a click outside the dialog leaves everything as it was
-            let scrim = ui.clickable(
+            // a click outside the dialog leaves everything as it was. The
+            // scrim draws no hover: its overlay covered the whole window,
+            // the panel's fill too
+            let scrim = ui.control(
                 Id::new("scrim"),
                 Role::Button,
                 "Close dialog",
                 &covering,
                 |ui, _| {
                     let panel = Style::column()
-                        .size(Sizing::Fixed(440.0), Sizing::FIT)
-                        .fill(raised)
-                        .border(1.0, border)
+                        .size(Sizing::Fixed(page::DIALOG), Sizing::FIT)
+                        .padding(Edges::all(space::S24))
+                        .gap(space::S24)
+                        .fill(Paint::indexed(role::BG_RAISED))
+                        .border(1.0, Paint::indexed(role::LINE))
                         .radius(radius::FLOAT);
-                    ui.clickable(Id::new("panel"), Role::Group, "Delete", &panel, |ui, _| {
+                    // it takes the press so the scrim does not, and draws
+                    // no hover: a panel is not a button
+                    ui.control(Id::new("panel"), Role::Group, "Delete", &panel, |ui, _| {
                         let body = Style::column()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(space::S24, space::S24))
                             .gap(space::S8);
+                        let quiet = typed(styles, Type::UI, role::TEXT_2);
                         ui.container(Id::new("body"), &body, |ui| {
-                            ui.label(Id::new("title"), &title, &styles.bold, true);
+                            ui.label(
+                                Id::new("title"),
+                                &title,
+                                &typed(styles, Type::TITLE, role::TEXT),
+                                true,
+                            );
                             if !name.is_empty() {
-                                ui.label(Id::new("name"), name, &styles.control, true);
+                                ui.label(
+                                    Id::new("name"),
+                                    name,
+                                    &typed(styles, Type::UI, role::TEXT),
+                                    true,
+                                );
                             }
                             if let Some(plan) = plan {
-                                ui.label(Id::new("what"), &describe(plan), &styles.small, true);
+                                ui.label(Id::new("what"), &describe(plan), &quiet, true);
                             } else {
                                 ui.label(
                                     Id::new("what"),
                                     "Checking what would be deleted...",
-                                    &styles.small,
+                                    &quiet,
                                     true,
                                 );
                             }
@@ -612,52 +769,41 @@ fn dialog(ui: &mut Ui, styles: &Styles, lib: &Library, out: &mut Out) {
                                 ui.label(
                                     Id::new("drafts"),
                                     "Unsaved changes and unsent messages in these sessions will also be discarded.",
-                                    &styles.small,
+                                    &quiet,
                                     true,
                                 );
                             }
                         });
-                        // the footer is a tray inset from the panel's edge, so
-                        // its radius follows the panel's: 12 minus the border
-                        // and the 8 point inset leaves 3, drawn as the 4 of
-                        // the scale
-                        let tray = Style::column()
-                            .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::all(space::S8));
                         let foot = Style::row()
                             .size(Sizing::GROW, Sizing::FIT)
-                            .padding(Edges::xy(space::S16, space::S8))
                             .gap(space::S8)
-                            .radius(radius::SMALL)
-                            .fill(surface)
                             .align(Align::End, Align::Center);
-                        ui.container(Id::new("tray"), &tray, |ui| {
-                            ui.container(Id::new("foot"), &foot, |ui| {
-                                if !running {
-                                    out.cancel |= action(
-                                        ui,
-                                        styles,
-                                        "archive-delete-cancel",
-                                        "Cancel",
-                                        Kind::Secondary,
-                                    );
-                                }
-                                let label = if !running {
-                                    "Delete permanently"
-                                } else if deletion.progress.is_empty() {
-                                    "Deleting..."
-                                } else {
-                                    deletion.progress.as_str()
-                                };
-                                let confirm = Button::new(Kind::Danger, label).enabled(!running && plan.is_some());
-                                out.confirm |= button(
+                        ui.container(Id::new("foot"), &foot, |ui| {
+                            if !running {
+                                out.cancel |= action(
                                     ui,
                                     styles,
-                                    None,
-                                    Id::new("archive-delete-confirm"),
-                                    confirm,
+                                    "archive-delete-cancel",
+                                    "Cancel",
+                                    Kind::Secondary,
                                 );
-                            });
+                            }
+                            let label = if !running {
+                                "Delete permanently"
+                            } else if deletion.progress.is_empty() {
+                                "Deleting..."
+                            } else {
+                                deletion.progress.as_str()
+                            };
+                            let confirm = Button::new(Kind::Danger, label)
+                                .enabled(!running && plan.is_some());
+                            out.confirm |= button(
+                                ui,
+                                styles,
+                                None,
+                                Id::new("archive-delete-confirm"),
+                                confirm,
+                            );
                         });
                     });
                 },

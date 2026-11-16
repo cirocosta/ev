@@ -22,6 +22,7 @@ mod approval;
 mod archives_checks;
 mod archives_page;
 mod archives_running;
+mod archives_scale;
 mod attachments;
 mod bubble_inset;
 mod button_states;
