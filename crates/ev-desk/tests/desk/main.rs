@@ -109,6 +109,7 @@ mod md_preview_limits;
 mod md_preview_links;
 mod md_preview_retirement;
 mod md_preview_search_edits;
+mod md_preview_search_frontmatter;
 mod md_preview_settings;
 mod memory_panel;
 mod memory_rows;

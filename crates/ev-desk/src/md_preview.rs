@@ -905,6 +905,14 @@ impl MdPreview {
             self.show_look();
             cx.request_frame();
             let top = self.view.layout().map_or(0, |l| l.rows_in_view.start);
+            // search indices omit fields and notices; every feed row's
+            // stable ID names its piece in the installed surface
+            let top = self.list.feed().rows().partition_point(|row| {
+                self.view
+                    .surface()
+                    .row_index(row.id.0)
+                    .is_some_and(|piece| piece < top)
+            });
             if jump
                 && let Some(search) = &mut self.search
                 && let Some(first) = search.set().first_from(top).or(Some(0))

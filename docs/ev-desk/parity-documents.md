@@ -80,6 +80,11 @@ that observe the closed Inbox do not wake it; an admitted post can race
 close and send a harmless platform wake. Surface and whole-view retirement
 share the existing 256-item in-flight cap and caller-drop overload fallback.
 
+Search translates the visible piece position into feed-row coordinates before
+choosing its first match; reveals keep their shared stable IDs. The regressions
+in `md_preview_search_frontmatter.rs` cover multiple metadata fields, own
+fallback notices, scrolled starts, next/previous reveals and active highlights.
+
 ## Image sources
 
 | Scenario | Old behavior | New | Test | Capture | Notes |
