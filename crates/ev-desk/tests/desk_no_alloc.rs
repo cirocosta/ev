@@ -27,6 +27,7 @@ fn rig() -> Rig {
     };
     let mut rig = Rig::new_paused(params, 1);
     rig.ready();
+    catalogs_in(&mut rig);
     for _ in 0..30 {
         rig.nudge();
     }
@@ -620,8 +621,27 @@ fn home() -> Rig {
     let mut rig = Rig::new_paused(calm(), 0);
     rig.ready();
     rig.pump();
+    catalogs_in(&mut rig);
+    rig.settle("Home has its machine's lists", |desk| desk.start_lists_in());
+    rig.pump();
     assert_eq!(rig.desk().start_page(), Some("home"));
     rig
+}
+
+/// Waits until each of the firehose's three machines answered for its
+/// catalog and the window took the last publish. The window asks every
+/// machine it sees, Home or not; the firehose refuses, and a refusal is
+/// published like an answer, one per machine, on the hub's runtime: a
+/// frame that takes one is the world changing, not a steady frame.
+fn catalogs_in(rig: &mut Rig) {
+    rig.settle("every machine answered for its catalog", |desk| {
+        let machines = desk.sidebar().snapshot().machines.len() as u64;
+        machines == 3
+            && desk.hub().projects().generation() == machines
+            && !desk.hub().projects_asking()
+    });
+    // the frame that takes the last publish
+    rig.pump();
 }
 
 /// Home with a mention taken (a chip in the box, the line naming its
@@ -668,6 +688,7 @@ fn terminal(program: &str, marker: &str) -> (Rig, std::sync::Arc<ev_live::Synthe
     firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
     rig.ready();
+    catalogs_in(&mut rig);
     rig.key(
         ev_host::Key::char('`'),
         ev_host::Modifiers::CTRL,
@@ -735,6 +756,7 @@ fn settings(tab: &str) -> Rig {
     firehose.pause_live();
     let mut rig = Rig::with_setup(setup, firehose);
     rig.ready();
+    catalogs_in(&mut rig);
     let before = rig.desk().settings_consumed();
     rig.cmd(',', ev_host::code::COMMA);
     let reads = if matches!(tab, "Providers" | "Defaults") {
@@ -856,6 +878,7 @@ fn archives_page() -> Rig {
     let mut rig = Rig::new(params, 0);
     rig.firehose.pause_live();
     rig.ready();
+    catalogs_in(&mut rig);
     rig.desk().open_archives();
     rig.settle("the records", |desk| {
         desk.archive_records().is_some_and(|n| n > 5) && desk.archive_ready()
