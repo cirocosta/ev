@@ -58,6 +58,21 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The lines a change added and removed as the product writes them,
+/// `+24` and `-3`: a count of zero is not drawn, so its text is empty
+/// (`+24`, not `+24 -0`). Every place that shows a change's counts (a
+/// file call in the feed, the Changes list and tab) writes them here.
+pub fn counts(added: u64, removed: u64) -> (String, String) {
+    let one = |sign: char, n: u64| {
+        if n == 0 {
+            String::new()
+        } else {
+            format!("{sign}{n}")
+        }
+    };
+    (one('+', added), one('-', removed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +97,13 @@ mod tests {
         assert_eq!(bytes(512), "512 B");
         assert_eq!(bytes(20_480), "20 KB");
         assert_eq!(bytes(1_572_864), "1.5 MB");
+    }
+
+    #[test]
+    fn a_count_of_zero_is_not_written() {
+        assert_eq!(counts(24, 0), ("+24".to_owned(), String::new()));
+        assert_eq!(counts(0, 3), (String::new(), "-3".to_owned()));
+        assert_eq!(counts(2, 11), ("+2".to_owned(), "-11".to_owned()));
+        assert_eq!(counts(0, 0), (String::new(), String::new()));
     }
 }
