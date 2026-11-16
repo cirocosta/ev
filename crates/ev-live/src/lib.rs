@@ -2,6 +2,7 @@
 //! model, the session directory, and published snapshots. Nothing here
 //! draws. See docs/ev-desk/README.md.
 
+pub mod changes;
 pub mod directory;
 mod facts;
 pub mod file;
@@ -28,6 +29,7 @@ pub mod terminal;
 pub mod trace;
 pub mod tree;
 
+pub use changes::{ChangesSnap, ChangesWatch, NetAnswer, NetFile, StepsAnswer, StepsFile};
 pub use directory::{
     ApprovalLine, Attention, Directory, DirectorySnap, DirectoryUpdate, Extra, FILTERED_EVERY,
     Filter, Hidden, Interner, LabelLine, LastTurn, MachineSnap, MachineStatus, PREVIEW, PlanLine,

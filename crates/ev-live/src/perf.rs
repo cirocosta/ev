@@ -18,6 +18,7 @@ use crate::session::SessionSnap;
 use crate::slot::{Slot, Wakes};
 use crate::tree::Tree;
 
+mod changes;
 mod child;
 mod client;
 mod derive;
@@ -74,6 +75,15 @@ pub const CASES: &[Case] = &[
         summary::publish_watched_100k,
     ),
     Case::new("live.child.update", 60, child::child_update),
+    // report-only until their numbers are known; see `perf::changes`
+    Case::new("live.changes.watch_100k", 10_000, changes::watch_100k).report_only(),
+    Case::new(
+        "live.changes.publish_watched_100k",
+        300,
+        changes::publish_watched_100k,
+    )
+    .report_only(),
+    Case::new("live.changes.build_2000", 5_000, changes::build_2000).report_only(),
     Case::new("live.hub.firehose", 100, stream::hub_firehose).zero_alloc(),
     // the last resort has a price too: a retire the caller must free
     // itself (a snapshot of about half a megabyte) stays under this.

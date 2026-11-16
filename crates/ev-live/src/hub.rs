@@ -287,6 +287,9 @@ struct Entry {
     /// How many [`CallsWatch`]es are alive; the call index is kept while
     /// there is one.
     watchers: u32,
+    /// How many changes watches watch the session's edits; they are kept
+    /// while there is one.
+    edit_watchers: u32,
     /// Tells this follow from a later one of the same session, so a guard
     /// of a follow that ended does not unwatch the next.
     incarnation: u64,
@@ -1267,29 +1270,27 @@ impl Hub {
         query: impl FnOnce(&Folder) -> Result<T, RequestError> + Send + 'static,
         done: impl FnOnce(Result<T, RequestError>) + Send + 'static,
     ) {
-        let inner = &self.inner;
-        let locals = inner
-            .follows
-            .lock()
-            .by_key
-            .get(session)
-            .filter(|entry| entry.opened > 0)
-            .map(|entry| entry.locals.clone());
-        let Some(locals) = locals else {
-            inner.handle.spawn(async move {
-                done(Err(RequestError::new("the session is not open")));
-            });
-            return;
-        };
-        let reply = Reply {
-            done: Some(Box::new(done)),
-            handle: inner.handle.clone(),
-        };
-        // a question the follow never runs (it ended, or the channel was
-        // closed) is dropped, and the reply answers `Err` from the runtime.
-        let _ = locals.send(Local::Ask(Box::new(move |folder| {
-            reply.finish(query(folder));
-        })));
+        ask_in(&self.inner, session, query, done);
+    }
+
+    /// Watches the changes of `session` and of its direct subagent
+    /// sessions: the files they changed, grouped and sorted on the
+    /// runtime and published in the watch's slot, which wakes the UI when
+    /// watched. It returns at once; the watch follows the session and its
+    /// children itself (the session need not be open) and asks their
+    /// follows to keep their edits. The follows' net diffs and steps are
+    /// asked through the watch. Dropping it stops all of that.
+    pub fn watch_changes(&self, session: &SessionKey) -> crate::changes::ChangesWatch {
+        crate::changes::ChangesWatch::start(
+            ChangesHub {
+                inner: Arc::downgrade(&self.inner),
+            },
+            &self.inner.tasks,
+            &self.inner.handle,
+            &self.inner.wakes,
+            self.inner.cancel.child_token(),
+            session,
+        )
     }
 
     /// Drops the outcome of command `id` of `session` from
@@ -1548,6 +1549,109 @@ impl ChildHandle {
     }
 }
 
+/// [`Hub::ask`], also for a changes watch: runs `query` in the follow
+/// task of `session` and gives its answer to `done`, both on the runtime.
+fn ask_in<T: Send + 'static>(
+    inner: &Arc<Inner>,
+    session: &SessionKey,
+    query: impl FnOnce(&Folder) -> Result<T, RequestError> + Send + 'static,
+    done: impl FnOnce(Result<T, RequestError>) + Send + 'static,
+) {
+    let locals = inner
+        .follows
+        .lock()
+        .by_key
+        .get(session)
+        .filter(|entry| entry.opened > 0)
+        .map(|entry| entry.locals.clone());
+    let Some(locals) = locals else {
+        inner.handle.spawn(async move {
+            done(Err(RequestError::new("the session is not open")));
+        });
+        return;
+    };
+    let reply = Reply {
+        done: Some(Box::new(done)),
+        handle: inner.handle.clone(),
+    };
+    // a question the follow never runs (it ended, or the channel was
+    // closed) is dropped, and the reply answers `Err` from the runtime.
+    let _ = locals.send(Local::Ask(Box::new(move |folder| {
+        reply.finish(query(folder));
+    })));
+}
+
+/// What a changes watch's task takes from the hub: the follows of the
+/// sessions whose edits it lists, their questions, and the server's
+/// changes under the bound of the file requests. It holds the hub
+/// weakly, so a task that outlives the hub does nothing.
+#[derive(Clone)]
+pub(crate) struct ChangesHub {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl ChangesHub {
+    /// Follows `key`, as [`Hub::open`] does, and watches its edits.
+    pub(crate) fn open_watched(&self, key: &SessionKey) -> Option<Slot<SessionSnap>> {
+        let inner = self.inner.upgrade()?;
+        let slot = open_session(&inner, key.clone());
+        let mut follows = inner.follows.lock();
+        if let Some(entry) = follows.by_key.get_mut(key) {
+            entry.edit_watchers += 1;
+            if entry.edit_watchers == 1 {
+                let _ = entry.locals.send(Local::WatchEdits(true));
+            }
+        }
+        Some(slot)
+    }
+
+    /// Stops watching the edits of `key` and releases its follow: the
+    /// undoing of [`ChangesHub::open_watched`].
+    pub(crate) fn close_watched(&self, key: &SessionKey) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        {
+            let mut follows = inner.follows.lock();
+            if let Some(entry) = follows.by_key.get_mut(key)
+                && entry.edit_watchers > 0
+            {
+                entry.edit_watchers -= 1;
+                if entry.edit_watchers == 0 {
+                    let _ = entry.locals.send(Local::WatchEdits(false));
+                }
+            }
+        }
+        close_session(&inner, key);
+    }
+
+    /// The changes `key`'s server reports now, under the bound of the
+    /// file requests: the server reads every file the session changed.
+    pub(crate) fn changes(
+        &self,
+        key: &SessionKey,
+        done: impl FnOnce(Result<Arc<Vec<ev_protocol::FileChange>>, RequestError>) + Send + 'static,
+    ) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let future = inner.source.changes(key.clone());
+        run_files(&inner, future, done);
+    }
+
+    /// [`Hub::ask`] of `key`'s follow.
+    pub(crate) fn ask<T: Send + 'static>(
+        &self,
+        key: &SessionKey,
+        query: impl FnOnce(&Folder) -> Result<T, RequestError> + Send + 'static,
+        done: impl FnOnce(Result<T, RequestError>) + Send + 'static,
+    ) {
+        if let Some(inner) = self.inner.upgrade() {
+            ask_in(&inner, key, query, done);
+        }
+    }
+}
+
 /// [`Hub::open`], also for the follows a follow holds for its children.
 fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
     let mut follows = inner.follows.lock();
@@ -1601,6 +1705,7 @@ fn open_session(inner: &Arc<Inner>, session: SessionKey) -> Slot<SessionSnap> {
             locals,
             opened: 1,
             watchers: 0,
+            edit_watchers: 0,
             incarnation: inner.next_incarnation.fetch_add(1, Ordering::Relaxed),
         },
     );

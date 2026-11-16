@@ -163,6 +163,22 @@ impl EntryIndex {
             .find_map(|at| rows.get(at).filter(|row| row.id == call.row).cloned())
     }
 
+    /// Where the rows of item `item` of entry `entry` are, or those of
+    /// the whole entry when `item` is none (a note that is an entry of
+    /// its own): O(1), no search. None when the entry or the item has no
+    /// rows yet.
+    pub(crate) fn rows_of(&self, entry: usize, item: Option<usize>) -> Option<Range<usize>> {
+        let rows = self.entries.get(entry)?;
+        match item {
+            None => Some(rows.start..rows.start + rows.len),
+            Some(item) => {
+                let item = rows.turn.items.get(item)?;
+                let start = rows.start + item.off as usize;
+                Some(start..start + item.len as usize)
+            }
+        }
+    }
+
     /// One past the last entry's last row.
     pub(super) fn rows_end(&self) -> usize {
         self.entries.last().map_or(0, |e| e.start + e.len)

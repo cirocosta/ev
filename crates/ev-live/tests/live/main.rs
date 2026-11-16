@@ -29,6 +29,7 @@ mod blob;
 mod calls;
 mod calls_watch;
 mod changes;
+mod changeset;
 mod create_session;
 mod derive;
 mod details;

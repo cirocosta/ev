@@ -50,6 +50,7 @@ use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::changes::{EditLog, Edits};
 use crate::directory::SessionKey;
 use crate::facts::SessionFacts;
 use crate::hub::ChildHandle;
@@ -166,6 +167,8 @@ pub(crate) enum Local {
     Inline { call: RowId, open: bool },
     /// The call index got its first watcher (`true`) or lost its last.
     WatchCalls(bool),
+    /// The edits got their first watcher (`true`) or lost their last.
+    WatchEdits(bool),
     /// The session's last tab closed: its children are released.
     Release,
     /// A child the follow watches published a snapshot.
@@ -217,6 +220,11 @@ pub struct SessionSnap {
     /// children: see [`crate::summary`]. Shared until a new one is
     /// computed, which a long open turn lags behind.
     pub summary: Arc<SessionSummary>,
+    /// The session's file edits and subagent calls while someone watches
+    /// them ([`Hub::watch_changes`](crate::Hub::watch_changes)), shared
+    /// with the last snapshot while they do not change; unwatched, none
+    /// (`watched` false).
+    pub edits: Arc<Edits>,
     pub controller: Controller,
     /// The inputs that have not run yet, the server's queue first (oldest
     /// first), then this client's inputs the server has not recorded.
@@ -307,6 +315,7 @@ impl SessionSnap {
             totals: Totals::default(),
             facts: Arc::default(),
             summary: Arc::default(),
+            edits: crate::changes::unwatched(),
             controller: Controller {
                 client: Arc::clone(&empty),
                 ours: false,
@@ -380,6 +389,8 @@ pub struct Folder {
     summarizer: Summarizer,
     /// The lowest entry the fold changed since the summary was asked for.
     summary_touch: Option<usize>,
+    /// The session's edits, while watched.
+    edits: EditLog,
     /// When the newest persisted event happened: an open turn counts up
     /// to it.
     last_time: Option<ev_protocol::Time>,
@@ -454,6 +465,7 @@ impl Folder {
             facts_at: None,
             summarizer: Summarizer::default(),
             summary_touch: None,
+            edits: EditLog::default(),
             last_time: None,
             inlines: inline::Inlines::default(),
             own: Vec::new(),
@@ -522,6 +534,15 @@ impl Folder {
         if let Some(lowest) = self.touched.iter().map(|touched| touched.entry).min() {
             self.summary_touch = Some(self.summary_touch.map_or(lowest, |old| old.min(lowest)));
         }
+        if self.edits.watching() {
+            for touched in &self.touched {
+                if touched.is_all() {
+                    self.edits.reset();
+                } else {
+                    self.edits.touched(touched.entry, touched.item);
+                }
+            }
+        }
         if self.stale {
             // the index describes the previous session: the replay's rows
             // are derived whole when it first shows.
@@ -545,6 +566,7 @@ impl Folder {
         self.title = None;
         self.summarizer.reset();
         self.summary_touch = None;
+        self.edits.reset();
         self.last_time = None;
         self.reset_epoch += 1;
         self.controller = "".into();
@@ -692,6 +714,7 @@ impl Folder {
             Local::Ask(question) => question(self),
             Local::Inline { call, open } => self.inline_child(call, open),
             Local::WatchCalls(on) => self.watch_calls(on),
+            Local::WatchEdits(on) => self.watch_edits(on),
             Local::Release => self.release_children(),
             // the follow task reads the child's slot itself.
             Local::ChildChanged(_) => {}
@@ -737,6 +760,47 @@ impl Folder {
         self.summarizer.watch(on);
         self.pending.news = true;
         self.pending.urgent = true;
+    }
+
+    /// Starts or stops keeping the session's edits (see
+    /// [`SessionSnap::edits`]). Starting walks the transcript once, with
+    /// the next snapshot, which comes at once; from then on each fold
+    /// walks only what it touched. Stopping drops them.
+    pub fn watch_edits(&mut self, on: bool) {
+        if self.edits.watching() == on {
+            return;
+        }
+        self.edits.watch(on);
+        self.pending.news = true;
+        self.pending.urgent = true;
+    }
+
+    /// The rows of each edit `edits` names, by its entry and item (an
+    /// entry of its own when the item is none): the edit's own rows as
+    /// the feed has them, the call's line and its detail rows, with no
+    /// group head; an empty list for one that has no rows.
+    ///
+    /// # Errors
+    /// When the rows are those of a session being replayed after a reset.
+    pub fn edit_rows(&self, edits: &[(u32, Option<u32>)]) -> Result<Vec<Vec<Row>>, RequestError> {
+        if self.stale {
+            return Err(RequestError::new("the session is replaying"));
+        }
+        Ok(edits
+            .iter()
+            .map(|&(entry, item)| {
+                self.index
+                    .rows_of(entry as usize, item.map(|i| i as usize))
+                    .map(|range| {
+                        self.rows
+                            .range(range)
+                            .filter(|row| !matches!(*row.body, crate::row::RowBody::Group(_)))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect())
     }
 
     /// How many calls the summary recorded, counting a rebuild: it does
@@ -905,6 +969,7 @@ impl Folder {
     /// Derives the rows of what changed and returns a snapshot. `lag` is
     /// how long the oldest event in it waited, as the caller measured it:
     /// a publisher builds with zero and sets `lag` and `derive` after.
+    #[allow(clippy::too_many_lines)] // one literal of the snapshot's fields
     pub fn snapshot(&mut self, lag: Duration) -> SessionSnap {
         #[cfg(feature = "probe")]
         if !self.slow.is_zero() {
@@ -959,6 +1024,9 @@ impl Folder {
         let pending = self.pending_inputs(shown_pending.as_ref());
         let facts = self.facts();
         let summary = self.summary(running);
+        let edits = self
+            .edits
+            .current(&self.transcript, &self.index, &self.rows);
         let prev = self.shown.as_ref();
         let state = &self.transcript.state;
         let settings = &state.session.settings;
@@ -991,6 +1059,7 @@ impl Folder {
             },
             facts,
             summary,
+            edits,
             controller: Controller {
                 client: Arc::clone(&self.controller),
                 ours: !self.client.is_empty() && *self.controller == *self.client,
