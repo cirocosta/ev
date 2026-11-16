@@ -259,6 +259,74 @@ fn a_scroll_frame_in_a_long_markdown_preview_allocates_nothing() {
     );
 }
 
+/// Frames that each move the Timeline on screen by `step` (a pan of a
+/// fraction of the window, or a zoom factor about its middle) allocate
+/// nothing once the path was walked and its words built: the spans are
+/// laid out from the snapshot each frame, and the words are kept.
+fn timeline_frames_allocate_nothing(
+    what: &str,
+    step: fn(&mut ev_desk::timeline::TimelineView, bool),
+) {
+    let mut rig = timeline_open();
+    let window = rig.window;
+    // zoomed in, so that a pan has room and a zoom out stays zoomed
+    rig.desk()
+        .shown_timeline_mut()
+        .expect("timeline")
+        .zoom_about(6.0, 0.3);
+    rig.nudge();
+    let walk = |rig: &mut Rig| {
+        for forth in [true, false] {
+            for _ in 0..40 {
+                step(rig.desk().shown_timeline_mut().expect("timeline"), forth);
+                rig.nudge();
+            }
+        }
+    };
+    walk(&mut rig);
+    rig.settle(
+        "the path's words are built",
+        ev_desk::app::Desk::timeline_drawn,
+    );
+    walk(&mut rig);
+    rig.settle("still built", ev_desk::app::Desk::timeline_drawn);
+    let mut worst = 0;
+    let mut total = 0;
+    for forth in [true, false] {
+        for n in 0..40 {
+            step(rig.desk().shown_timeline_mut().expect("timeline"), forth);
+            rig.script.send(window, Event::Visibility(true));
+            let mut drew = false;
+            let allocs = allocations(|| {
+                drew = rig.script.frame(window);
+            });
+            assert!(drew, "{what} frame {n} was not drawn: nothing was measured");
+            worst = worst.max(allocs);
+            total += allocs;
+        }
+    }
+    assert_eq!(
+        worst,
+        0,
+        "a {what} frame of the timeline allocated ({total} in all), first at:\n{}",
+        where_it_was()
+    );
+}
+
+#[test]
+fn a_pan_frame_of_the_timeline_allocates_nothing() {
+    timeline_frames_allocate_nothing("pan", |view, forth| {
+        view.pan(if forth { 0.02 } else { -0.02 });
+    });
+}
+
+#[test]
+fn a_zoom_frame_of_the_timeline_allocates_nothing() {
+    timeline_frames_allocate_nothing("zoom", |view, forth| {
+        view.zoom_about(if forth { 1.05 } else { 1.0 / 1.05 }, 0.5);
+    });
+}
+
 // ---- the states of the window, one frame each, unchanged ----
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
@@ -1004,6 +1072,33 @@ fn md_preview_text(text: &str) -> Rig {
     rig
 }
 
+/// The Timeline view of a finished session with three shell commands and
+/// a subagent, wide (no sidebar), every word drawn and a span picked.
+fn timeline_open() -> Rig {
+    let journal = std::fs::read_to_string(format!("{FIXTURES}/timed.jsonl")).expect("fixture");
+    let (rig, _bus) = Rig::with_bus_at(&journal, NOW_MS);
+    let mut rig = warmed(rig);
+    rig.desk().run(ev_desk::keys::Action::ToggleSidebar);
+    rig.desk().open_timeline_view();
+    rig.settle("the spans are laid out", |desk| {
+        desk.shown_timeline_mut()
+            .is_some_and(|v| v.snapshot().spans > 0)
+    });
+    rig.key(
+        ev_host::Key::Right,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ARROW_RIGHT,
+    );
+    rig.key(
+        ev_host::Key::Down,
+        ev_host::Modifiers::NONE,
+        ev_host::code::ARROW_DOWN,
+    );
+    rig.settle("every word is drawn", ev_desk::app::Desk::timeline_drawn);
+    rig.pump();
+    rig
+}
+
 fn archives_page() -> Rig {
     let params = ev_live::Params {
         sessions: 600,
@@ -1097,6 +1192,7 @@ states! {
     an_idle_markdown_preview_allocates_nothing => md_preview_open(200);
     a_refused_markdown_preview_allocates_nothing => md_preview_text(&"- item\n".repeat(129));
     a_diagram_source_fallback_allocates_nothing => md_preview_text(&format!("```mermaid\n{}\n```\n\nAfter.\n", "A-->B;".repeat(300)));
+    an_idle_timeline_tab_with_a_span_picked_allocates_nothing => timeline_open();
 }
 
 #[test]

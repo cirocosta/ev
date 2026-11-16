@@ -318,7 +318,7 @@ impl TimelineView {
     }
 
     /// Moves a zoomed window by `fraction` of its width, within the axis.
-    pub(crate) fn pan(&mut self, fraction: f64) {
+    pub fn pan(&mut self, fraction: f64) {
         let full = self.full();
         let Some(window) = self.zoom.last_mut() else {
             return;
@@ -330,7 +330,7 @@ impl TimelineView {
 
     /// Zooms by `factor` (above 1, in) about the point `at` of the window
     /// (0 its left end, 1 its right): the time under the pointer stays.
-    pub(crate) fn zoom_about(&mut self, factor: f64, at: f64) {
+    pub fn zoom_about(&mut self, factor: f64, at: f64) {
         if !factor.is_finite() || factor <= 0.0 {
             return;
         }
