@@ -178,7 +178,10 @@ mod tap {
             if log::debug_enabled() {
                 log::write(&format!("gesture {gesture:?}"));
             }
-            let _ = self.outbox.send(Msg::Hotkey(gesture));
+            let _ = self.outbox.send(Msg::Hotkey {
+                gesture,
+                epoch: self.seen_epoch.get(),
+            });
         }
 
         /// Forgets key state when the setting flips: a hold the user
@@ -340,11 +343,14 @@ mod tap {
     }
 
     #[cfg(test)]
+    mod cancellation_tests;
+
+    #[cfg(test)]
     mod tests {
         use super::*;
         use crate::hotkey::tests::started;
 
-        fn a_tap() -> (
+        pub(super) fn a_tap() -> (
             Tap,
             &'static AtomicBool,
             &'static AtomicU64,

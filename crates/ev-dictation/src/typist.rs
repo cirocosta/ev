@@ -98,6 +98,29 @@ fn apply(edit: &Edit<'_>, mut post: impl FnMut(u16, &[u16]) -> bool) -> bool {
     true
 }
 
+fn apply_while(
+    edit: &Edit<'_>,
+    mut permitted: impl FnMut() -> bool,
+    mut post: impl FnMut(u16, &[u16]) -> bool,
+) -> bool {
+    apply(edit, |key, text| permitted() && post(key, text))
+}
+
+fn revise(
+    on_screen: &mut String,
+    transcript: &str,
+    permitted: impl FnMut() -> bool,
+    post: impl FnMut(u16, &[u16]) -> bool,
+) -> bool {
+    let wanted = single_line(transcript);
+    let edit = diff(on_screen, &wanted);
+    if !apply_while(&edit, permitted, post) {
+        return false;
+    }
+    *on_screen = wanted;
+    true
+}
+
 pub struct Typist {
     source: sys::CGEventSourceRef,
     /// What this dictation has typed so far, as the field now shows it.
@@ -113,30 +136,37 @@ impl Typist {
     }
 
     /// Makes the dictated span read `transcript`.
-    pub fn show(&mut self, transcript: &str, target_pid: Option<i32>) -> bool {
-        let wanted = single_line(transcript);
-        let edit = diff(&self.on_screen, &wanted);
-        if !apply(&edit, |keycode, text| {
-            if target_pid.is_none() || sys::focused_pid() != target_pid {
-                return false;
-            }
-            self.post(target_pid.expect("verified target"), keycode, text);
-            true
-        }) {
-            return false;
-        }
-        self.on_screen = wanted;
-        true
-    }
-
-    fn post(&self, target_pid: i32, keycode: u16, text: &[u16]) {
-        sys::post_key(self.source, target_pid, keycode, text, EVENT_MARK);
-        thread::sleep(KEY_INTERVAL);
+    pub fn show(
+        &mut self,
+        transcript: &str,
+        target_pid: Option<i32>,
+        permitted: impl FnMut() -> bool,
+    ) -> bool {
+        let source = self.source;
+        revise(
+            &mut self.on_screen,
+            transcript,
+            permitted,
+            |keycode, text| {
+                if target_pid.is_none() || sys::focused_pid() != target_pid {
+                    return false;
+                }
+                sys::post_key(
+                    source,
+                    target_pid.expect("verified target"),
+                    keycode,
+                    text,
+                    EVENT_MARK,
+                );
+                thread::sleep(KEY_INTERVAL);
+                true
+            },
+        )
     }
 
     /// Removes everything this dictation typed.
-    pub fn erase(&mut self, target_pid: Option<i32>) -> bool {
-        self.show("", target_pid)
+    pub fn erase(&mut self, target_pid: Option<i32>, permitted: impl FnMut() -> bool) -> bool {
+        self.show("", target_pid, permitted)
     }
 
     /// Forgets the span; the next dictation starts fresh at the caret.
@@ -230,10 +260,16 @@ mod tests {
     fn a_fresh_typist_has_typed_nothing() {
         let mut typist = Typist::new();
         assert_eq!(typist.on_screen(), "");
-        assert!(!typist.show("hello", None), "unknown focus posts nothing");
+        assert!(
+            !typist.show("hello", None, || true),
+            "unknown focus posts nothing"
+        );
         assert_eq!(typist.on_screen(), "");
         typist.on_screen = "previous capture".into();
         typist.reset();
         assert_eq!(typist.on_screen(), "");
     }
 }
+
+#[cfg(test)]
+mod cancellation_tests;
