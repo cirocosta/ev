@@ -320,7 +320,9 @@ pub fn build(
                 .as_ref()
                 .filter(|c| {
                     let name = c.item.call.name.as_str();
-                    name == approval.tool
+                    // relayed call ids belong to the child, even if a local call collides.
+                    approval.delegation.is_empty()
+                        && name == approval.tool
                         && (name.starts_with("mcp__")
                             || matches!(name, "mcp_search" | "mcp_select_tool"))
                 })
