@@ -260,11 +260,7 @@ fn window(address: SocketAddr, n: u64) -> (Rig, Notifications) {
     })
 }
 
-fn window_when(
-    address: SocketAddr,
-    n: u64,
-    ready: impl Fn(&mut ev_desk::app::Desk) -> bool,
-) -> (Rig, Notifications) {
+fn unready_window(address: SocketAddr) -> (Rig, Notifications) {
     let mut config = ClientConfig::new("ev-desk-cursor-test");
     config.local = Endpoint::Tcp(address.to_string());
     let mut setup = Setup::new(Arc::new(ClientSource::new(config)));
@@ -276,7 +272,16 @@ fn window_when(
     }));
     firehose.pause_live();
     let notifications = Notifications::new();
-    let mut rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
+    let rig = Rig::with_setup_wakes(setup, firehose, Some(&notifications));
+    (rig, notifications)
+}
+
+fn window_when(
+    address: SocketAddr,
+    n: u64,
+    ready: impl Fn(&mut ev_desk::app::Desk) -> bool,
+) -> (Rig, Notifications) {
+    let (mut rig, notifications) = unready_window(address);
     notifications.until(&mut rig, "old journal and catalogs prepared", |desk| {
         desk.hub().projects().generation() == 1
             && !desk.hub().projects_asking()
@@ -791,6 +796,180 @@ fn loss_before_a_closed_replays_live_frame_is_painted_and_recovery_keeps_it_clos
     observed(&server, &mut activity, || server.open_streams() == 0);
     eprintln!(
         "owned fixture streams drained after closed recovery: {}",
+        server.open_streams()
+    );
+}
+
+fn empty_ready(desk: &mut ev_desk::app::Desk) -> bool {
+    !desk.sidebar().is_empty()
+        && desk.hub().projects().generation() == 1
+        && !desk.hub().projects_asking()
+        && desk.feed().is_some_and(|f| {
+            f.snapshot().seq == 0
+                && f.snapshot().rows.is_empty()
+                && f.view()
+                    .layout()
+                    .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
+        })
+}
+
+fn assert_ordinary_composer(rig: &mut Rig, draft: &str) {
+    let feed = rig.desk().feed().expect("feed");
+    assert!(!feed.snapshot().closed);
+    assert_eq!(feed.composer.field.text(), draft);
+    assert_chrome_painted(rig, "Send");
+    assert!(rig.center_of(ev_desk::chrome::composer::CLOSED).is_none());
+}
+
+#[test]
+fn a_session_available_on_the_retry_paints_without_a_missing_state() {
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    let lines = journals().1;
+    let n = lines.len() as u64;
+    server.set_journal(ID, lines);
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Pending session",
+        "idle",
+        "2026-10-18T10:00:00Z",
+    )]);
+    // availability is an actual 404 followed by 200, not journal creation.
+    server.script(ID, [Attempt::NotFound]);
+    let response = server.hold_next_events(ID);
+    let (mut rig, notifications) = unready_window(address);
+    wait(&server, response.entered)
+        .expect("first miss consumed, successful retry held before headers");
+    notifications.until(&mut rig, "empty connecting view and catalogs", empty_ready);
+    rig.nudge();
+    let slot = rig.desk().feed().expect("feed").slot().clone();
+    assert_eq!(slot.load().status, Status::Connecting);
+    assert_eq!(
+        rig.desk().feed().expect("feed").snapshot().status,
+        Status::Connecting
+    );
+    let path = format!("/v1/sessions/{ID}/events");
+    let requests: Vec<_> = server
+        .seen_where("GET", &path)
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    assert_eq!(
+        requests,
+        [format!("{path}?after=0"), format!("{path}?after=0")]
+    );
+    rig.desk().show_details();
+    rig.nudge();
+    assert_chrome_painted(&rig, "Connecting");
+    assert!(rig.center_of("Closed").is_none());
+    rig.desk().toggle_details();
+    rig.nudge();
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("grace draft");
+    assert_ordinary_composer(&mut rig, "grace draft");
+    let before = slot.generation();
+    response
+        .release
+        .send(())
+        .expect("release available session");
+    let live = published(&server, &slot, before, |s| {
+        s.status == Status::Live && s.seq == n
+    });
+    consumed(&mut rig, &notifications, live);
+    assert_eq!(slot.load().reset_epoch, 0);
+    assert_eq!(
+        painted_markers(&mut rig, &MARKERS),
+        MARKERS,
+        "{}",
+        screen::dump(&mut rig)
+    );
+    assert_ordinary_composer(&mut rig, "grace draft");
+    assert_rests(&mut rig, "session available during grace");
+    eprintln!(
+        "availability 404 -> held200 stayed Connecting; {requests:?}; Live seq{n}/epoch0, draft retained"
+    );
+    assert_eq!(server.open_streams(), 1);
+    drop(rig);
+    observed(&server, &mut activity, || server.open_streams() == 0);
+    eprintln!(
+        "owned fixture streams drained after availability: {}",
+        server.open_streams()
+    );
+}
+
+#[test]
+fn a_persistently_unknown_session_reaches_missing_via_the_normal_grace() {
+    let server = FakeServer::start("alpha");
+    let mut activity = server.observe_activity();
+    let address = server.listen_loopback_read_only();
+    // the catalog can name a pending session whose event journal does not exist.
+    server.set_sessions(&[fake_server::session(
+        ID,
+        "Pending session",
+        "idle",
+        "2026-10-18T10:00:00Z",
+    )]);
+    let (mut rig, notifications) = unready_window(address);
+    notifications.until(&mut rig, "empty view and catalogs", empty_ready);
+    rig.nudge();
+    rig.cmd('l', ev_host::code::L);
+    rig.type_text("unknown session draft");
+    assert_ordinary_composer(&mut rig, "unknown session draft");
+    let slot = rig.desk().feed().expect("feed").slot().clone();
+    let path = format!("/v1/sessions/{ID}/events");
+    observed(&server, &mut activity, || {
+        server.seen_where("GET", &path).len() > 1
+    });
+    // request count proves retry, not an unexpired grace period. Missing
+    // may already be current if the test thread was delayed.
+    let missing = server.block_on(async {
+        tokio::time::timeout(Duration::from_secs(90), async {
+            loop {
+                let (snapshot, generation) = slot.load_with_generation();
+                if snapshot.status == Status::Missing {
+                    return snapshot.generation;
+                }
+                slot.changed(generation).await;
+            }
+        })
+        .await
+        .expect("normal missing grace publication")
+    });
+    notifications.until(&mut rig, "actual Missing publication consumed", |desk| {
+        desk.feed()
+            .is_some_and(|f| f.snapshot().generation >= missing)
+            && empty_ready(desk)
+    });
+    let snapshot = rig.desk().feed().expect("feed").snapshot();
+    assert_eq!(
+        (
+            &snapshot.status,
+            snapshot.seq,
+            snapshot.reset_epoch,
+            snapshot.closed
+        ),
+        (&Status::Missing, 0, 0, false)
+    );
+    rig.desk().show_details();
+    rig.nudge();
+    // current presentation only: pinned144c instead uses Stopped plus why.
+    assert_chrome_painted(&rig, "Closed");
+    rig.desk().toggle_details();
+    rig.nudge();
+    assert_ordinary_composer(&mut rig, "unknown session draft");
+    let requests = server.seen_where("GET", &path);
+    assert!(requests.len() > 1);
+    assert!(requests.iter().all(|r| r.path == format!("{path}?after=0")));
+    assert_rests(&mut rig, "normal grace reached Missing");
+    eprintln!(
+        "normal404 grace -> Missing, seq0/epoch0/closed=false after {} requests; current declared Closed + glyph ink, ordinary draft retained",
+        requests.len()
+    );
+    drop(rig);
+    observed(&server, &mut activity, || server.open_streams() == 0);
+    eprintln!(
+        "owned fixture streams drained after persistent absence: {}",
         server.open_streams()
     );
 }
