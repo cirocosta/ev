@@ -350,10 +350,10 @@ fn breaks(view: &mut TimelineView, cx: &mut PaintCx, map: &Map) {
 
 /// A drag's slice: a light fill between two strong edges.
 fn brush(view: &TimelineView, cx: &mut PaintCx, map: &Map, clip: SlotId) {
-    let Some(brush) = view.brush.filter(|b| b.moved) else {
+    let Some((from, to)) = view.brush_window() else {
         return;
     };
-    let (a, b) = (map.x(brush.anchor), map.x(brush.current));
+    let (a, b) = (map.x(from), map.x(to));
     let (x0, x1) = (a.min(b), a.max(b));
     let rect = map.rect;
     cx.frame().over(

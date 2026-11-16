@@ -21,7 +21,7 @@ use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Truncate, Ui};
 use super::controls::{Button, Kind, button};
 use crate::icons::Mark;
 use crate::theme::{Styles, Type, height, radius, role, space};
-use crate::timeline::{Brush, DRAG, EDGE, Mode, TimelineView};
+use crate::timeline::{DRAG, EDGE, Mode, TimelineView};
 
 /// A content width below this puts the header's controls on a row of
 /// their own, under the range.
@@ -232,7 +232,7 @@ fn segments(ui: &mut Ui, styles: &Styles, view: &mut TimelineView) {
                 .clicked();
             if clicked {
                 view.mode = mode;
-                view.brush = None;
+                view.clear_brush();
             }
         }
     });
@@ -365,29 +365,18 @@ fn pointer(
     response: &ev_ui::Response,
     rect: ev_draw::geom::Rect,
 ) {
-    let (from, to) = view.window();
-    let per_point = (to - from) / f64::from(rect.w.max(1.0));
-    let axis_at = |x: f32| from + f64::from(x - rect.x) * per_point;
-    match response.drag {
-        Some(drag) if !drag.ended => {
-            let moved = (drag.current.x - drag.start.x).abs() >= DRAG;
-            let brush = view.brush.get_or_insert(Brush {
-                anchor: axis_at(drag.start.x),
-                current: axis_at(drag.current.x),
-                moved: false,
-            });
-            brush.current = axis_at(drag.current.x);
-            brush.moved |= moved;
-        }
-        Some(drag) => {
-            if let Some(b) = view.brush.take().filter(|b| b.moved) {
-                view.zoom_to(b.anchor, axis_at(drag.current.x));
-            }
-        }
-        None => {}
+    if let Some(drag) = response.drag {
+        view.drag(
+            drag.start.x,
+            drag.current.x,
+            rect.x,
+            rect.w,
+            (drag.current.x - drag.start.x).abs() >= DRAG,
+            drag.ended,
+        );
     }
     if (response.clicked || response.double_clicked) && view.brush.is_none_or(|b| !b.moved) {
-        view.brush = None;
+        view.clear_brush();
         if let Some(p) = ui.input().pointer {
             let at = view.hit(p.x - rect.x, p.y - rect.y, rect.w);
             view.pick(at);

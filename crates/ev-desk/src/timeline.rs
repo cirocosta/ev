@@ -3,9 +3,9 @@
 //! out), the slice of the axis on screen, the zoom history, and the
 //! picked span.
 //!
-//! The window is a slice of the axis (`ev_live::timeline::Axis`), in its
-//! units: busy time at one unit a millisecond, idle gaps folded. Unzoomed,
-//! it is the whole axis, which grows with a running turn. A drag, a
+//! Zoom history keeps real timestamps, projected onto the current axis
+//! (`ev_live::timeline::Axis`): busy time at one unit a millisecond, idle
+//! gaps folded. Unzoomed, the whole axis grows with a running turn. A drag, a
 //! double-click, Zoom, the wheel with Cmd or a pinch push or change a
 //! zoomed window; Back pops one, Reset all.
 //!
@@ -74,6 +74,15 @@ pub struct Brush {
     pub moved: bool,
 }
 
+/// A drag keeps the mapping the pointer first saw, even when a publish
+/// rescales idle gaps before the button comes up.
+struct DragBasis {
+    snap: Arc<TimelineSnap>,
+    from: f64,
+    per_point: f64,
+    left: f32,
+}
+
 /// One open Timeline view.
 pub struct TimelineView {
     /// The session whose time it shows.
@@ -86,12 +95,13 @@ pub struct TimelineView {
     /// Subagent calls open into their sessions' work.
     pub details: bool,
     /// Zoomed windows, the newest last; empty: the whole axis.
-    zoom: Vec<(f64, f64)>,
+    zoom: Vec<(i64, i64)>,
     /// How far the rows are scrolled, in points.
     pub scroll: f32,
     pub selected: Option<At>,
     picked: Option<Picked>,
     pub brush: Option<Brush>,
+    drag_basis: Option<DragBasis>,
     pub(crate) labels: Labels,
     /// The keyboard goes to the chart at the next frame.
     pub(crate) grab: bool,
@@ -114,6 +124,7 @@ pub struct TimelineView {
 
 impl Drop for TimelineView {
     fn drop(&mut self) {
+        self.clear_brush();
         let old = std::mem::replace(&mut self.snap, Arc::new(TimelineSnap::default()));
         self.watch.retire(old);
     }
@@ -143,6 +154,7 @@ impl TimelineView {
             selected: None,
             picked: None,
             brush: None,
+            drag_basis: None,
             labels: Labels::new(cx, styles, session.clone(), inbox),
             grab: true,
             chart: None,
@@ -278,7 +290,14 @@ impl TimelineView {
 
     /// The slice of the axis on screen.
     pub fn window(&self) -> (f64, f64) {
-        self.zoom.last().copied().unwrap_or((0.0, self.full()))
+        let Some(&(from, to)) = self.zoom.last() else {
+            return (0.0, self.full());
+        };
+        let mut hint = 0;
+        (
+            self.snap.axis.at(from, &mut hint),
+            self.snap.axis.at(to, &mut hint),
+        )
     }
 
     /// Whether a slice is zoomed into.
@@ -296,9 +315,85 @@ impl TimelineView {
     /// middle, and one that covers everything is no zoom at all.
     pub(crate) fn zoom_to(&mut self, from: f64, to: f64) {
         let window = self.clamped(from.min(to), from.max(to));
-        if Some(window) != self.zoom.last().copied() && !self.covers_all(window) {
-            self.zoom.push(window);
+        let times = self.times(window);
+        if Some(times) != self.zoom.last().copied() && !self.covers_all(window) {
+            self.zoom.push(times);
         }
+    }
+
+    fn times(&self, (from, to): (f64, f64)) -> (i64, i64) {
+        (self.snap.axis.time_at(from), self.snap.axis.time_at(to))
+    }
+
+    /// Updates a drag against its initiating axis and viewport.
+    pub(crate) fn drag(
+        &mut self,
+        start: f32,
+        current: f32,
+        left: f32,
+        width: f32,
+        moved: bool,
+        ended: bool,
+    ) {
+        if self.drag_basis.is_none() {
+            let (from, to) = self.window();
+            self.drag_basis = Some(DragBasis {
+                snap: Arc::clone(&self.snap),
+                from,
+                per_point: (to - from) / f64::from(width.max(1.0)),
+                left,
+            });
+        }
+        let basis = self
+            .drag_basis
+            .as_ref()
+            .expect("the drag's initiating mapping");
+        let axis_at = |x| basis.from + f64::from(x - basis.left) * basis.per_point;
+        let brush = self.brush.get_or_insert(Brush {
+            anchor: axis_at(start),
+            current: axis_at(current),
+            moved: false,
+        });
+        brush.current = axis_at(current);
+        brush.moved |= moved;
+        if ended {
+            let times = (
+                basis.snap.axis.time_at(brush.anchor),
+                basis.snap.axis.time_at(brush.current),
+            );
+            let moved = brush.moved;
+            self.clear_brush();
+            if moved {
+                let mut hint = 0;
+                self.zoom_to(
+                    self.snap.axis.at(times.0, &mut hint),
+                    self.snap.axis.at(times.1, &mut hint),
+                );
+            }
+        }
+    }
+
+    /// Releases the retained initiating layout through retirement.
+    pub(crate) fn clear_brush(&mut self) {
+        self.brush = None;
+        if let Some(basis) = self.drag_basis.take() {
+            self.watch.retire(basis.snap);
+        }
+    }
+
+    /// A drag's endpoints on the current axis, for its preview.
+    pub(crate) fn brush_window(&self) -> Option<(f64, f64)> {
+        let brush = self.brush.filter(|b| b.moved)?;
+        let basis = self.drag_basis.as_ref()?;
+        let mut hint = 0;
+        Some((
+            self.snap
+                .axis
+                .at(basis.snap.axis.time_at(brush.anchor), &mut hint),
+            self.snap
+                .axis
+                .at(basis.snap.axis.time_at(brush.current), &mut hint),
+        ))
     }
 
     fn covers_all(&self, (from, to): (f64, f64)) -> bool {
@@ -327,24 +422,28 @@ impl TimelineView {
     /// One zoom back.
     pub(crate) fn back(&mut self) {
         self.zoom.pop();
-        self.brush = None;
+        self.clear_brush();
     }
 
     /// Every zoom back: the whole axis.
     pub(crate) fn reset(&mut self) {
         self.zoom.clear();
-        self.brush = None;
+        self.clear_brush();
     }
 
     /// Moves a zoomed window by `fraction` of its width, within the axis.
     pub fn pan(&mut self, fraction: f64) {
         let full = self.full();
-        let Some(window) = self.zoom.last_mut() else {
+        if !self.zoomed() {
             return;
-        };
+        }
+        let window = self.window();
         let width = window.1 - window.0;
         let start = (window.0 + fraction * width).clamp(0.0, (full - width).max(0.0));
-        *window = (start, start + width);
+        let times = self.times((start, start + width));
+        if let Some(window) = self.zoom.last_mut() {
+            *window = times;
+        }
     }
 
     /// Zooms by `factor` (above 1, in) about the point `at` of the window
@@ -361,10 +460,13 @@ impl TimelineView {
         let window = (start, start + width);
         if self.covers_all(window) {
             self.zoom.clear();
-        } else if let Some(top) = self.zoom.last_mut() {
-            *top = window;
         } else {
-            self.zoom.push(window);
+            let times = self.times(window);
+            if let Some(top) = self.zoom.last_mut() {
+                *top = times;
+            } else {
+                self.zoom.push(times);
+            }
         }
     }
 
