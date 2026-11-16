@@ -51,9 +51,16 @@ fn open(rig: &mut Rig) {
 
 /// Scrolls the page until the node labelled `label` is in the window.
 fn bring(rig: &mut Rig, label: &str) {
-    let height = Rig::window_size().1;
     for _ in 0..30 {
+        // the footer stays over the page's bottom: what lies under its
+        // row (12 above its buttons) is out of view, and what is on its
+        // row is always in view
+        let footer = rig.rect_of("Discard edits").map(|(_, y, _, _)| y);
         let (_, y, _, h) = rig.rect_of(label).expect(label);
+        if footer.is_some_and(|f| (f - y).abs() < 1.0) {
+            return;
+        }
+        let height = footer.map_or(Rig::window_size().1, |f| f - 12.0);
         let step = if y + h > height - 8.0 {
             SCROLL
         } else if y < 160.0 && label != "Back to app" {

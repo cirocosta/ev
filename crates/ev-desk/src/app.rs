@@ -1513,6 +1513,7 @@ impl App for Desk {
 
     fn paint(&mut self, cx: &mut PaintCx) {
         self.paint_surfaces(cx);
+        self.check_settings_edge(cx);
         #[cfg(feature = "probe")]
         self.trace_paint();
     }

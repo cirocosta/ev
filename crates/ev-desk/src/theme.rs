@@ -489,6 +489,31 @@ pub mod icon {
     pub const DOT: f32 = 6.0;
 }
 
+/// The full-window pages (Settings, Archives): a quiet navigation or list
+/// column beside one reading column, all on the page background. Text
+/// sits one reading bleed inside a column's box, so a field, a filled
+/// button or a selected row (which start at the box) hang past it.
+pub mod page {
+    use super::{bleed, space};
+
+    /// The reading column's measure: the prose measure.
+    pub const MEASURE: f32 = 640.0;
+    /// The reading column's box: the measure and a bleed on either side.
+    pub const COLUMN: f32 = MEASURE + 2.0 * bleed::READING;
+    /// The navigation's box: its rows' fills; the words one bleed inside.
+    pub const NAV: f32 = 160.0;
+    /// Between the navigation's box and the column's.
+    pub const GAP: f32 = space::S32;
+    /// Above a page's title.
+    pub const TOP: f32 = space::S48;
+    /// Beside the page's columns: the reading gutter less the bleed, so
+    /// the words of a page in a narrow window stay a gutter in.
+    pub const GUTTER: f32 = space::S48 - bleed::READING;
+    /// The same beside a page too narrow for its navigation: its words
+    /// stay one step of 24 in.
+    pub const GUTTER_NARROW: f32 = space::S24 - bleed::READING;
+}
+
 /// One of the eight type roles: IBM Plex, weights 400, 500 and 600, whole
 /// sizes and lines. Emphasis is color first, weight second.
 #[derive(Copy, Clone, Debug, PartialEq)]

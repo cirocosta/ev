@@ -6,14 +6,15 @@
 //! Reload.
 
 use ev_draw::color::Paint;
-use ev_draw::text::TextStyle;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, TextFieldState, Ui};
 
-use super::{action, dim, note, section_title, sized};
+use super::{
+    action, dim, field_label, field_style, footer_row, note, section, sized, typed, value_box,
+};
 use crate::chrome::controls::{Button, Kind, button};
 use crate::chrome::side::Choice;
 use crate::settings::providers::{Act, Providers, ROLES, VOICES};
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, Type, bleed, radius, role as ink, slots, space};
 
 /// The words under the machines.
 const NOTICE: &str = "Changes apply to new work. Existing sessions keep their model.";
@@ -63,7 +64,8 @@ fn chips(ui: &mut Ui, id: &'static str, body: impl FnOnce(&mut Ui)) {
     ui.container(Id::new(id), &style, body);
 }
 
-/// A labeled field; one that cannot be edited shows its value.
+/// A labeled field, [`space::S4`] under its label; one that cannot be
+/// edited shows its value.
 fn field(
     ui: &mut Ui,
     styles: &Styles,
@@ -73,35 +75,17 @@ fn field(
     enabled: bool,
     out: &mut Out,
 ) {
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
     ui.container(id, &column, |ui| {
-        ui.label(
-            Id::new("label"),
-            label,
-            &dim(sized(styles.body, 12.5, None)),
-            false,
-        );
+        field_label(ui, styles, label);
         if enabled {
-            let style = super::super::start::field_style(ui, styles);
+            let style = field_style(ui, styles);
             let response = ui.text_field(Id::new("input"), state, "Use default", &style);
             out.changed |= response.changed;
         } else {
-            let (background, border) = (ui.theme().background, ui.theme().border);
-            let boxed = Style::row()
-                .size(Sizing::GROW, Sizing::Fixed(34.0))
-                .padding(Edges::xy(10.0, 0.0))
-                .radius(6.0)
-                .fill(background)
-                .border(1.0, border)
-                .align(Align::Start, Align::Center);
-            ui.container(Id::new("input"), &boxed, |ui| {
-                ui.label(
-                    Id::new("value"),
-                    state.text(),
-                    &dim(sized(styles.body, 13.0, None)),
-                    false,
-                );
-            });
+            value_box(ui, styles, Id::new("input"), state.text());
         }
     });
 }
@@ -114,18 +98,15 @@ fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> 
     s.key.set_secret(true);
     s.key.set_revealed(s.reveal);
     let mut submitted = false;
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(4.0);
+    let column = Style::column()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S4);
     ui.container(Id::new("f-key"), &column, |ui| {
-        ui.label(
-            Id::new("label"),
-            KEY_LABEL,
-            &dim(sized(styles.body, 12.5, None)),
-            false,
-        );
+        field_label(ui, styles, KEY_LABEL);
         if std::mem::take(&mut s.focus_key) {
             ui.focus(Id::new("input"));
         }
-        let style = super::super::start::field_style(ui, styles);
+        let style = field_style(ui, styles);
         let response = ui.text_field(Id::new("input"), &mut s.key, "Paste a key", &style);
         out.changed |= response.changed;
         // the connection the key is being typed for, noted once
@@ -136,6 +117,7 @@ fn key_field(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) -> 
                 .map(|c| c.id.clone());
         }
         submitted = response.submitted;
+        note(ui, styles, "key-note", KEY_NOTE);
     });
     submitted
 }
@@ -152,98 +134,88 @@ fn boxed(ui: &mut Ui, id: Id, gap: f32, body: impl FnOnce(&mut Ui)) {
     ui.container(id, &style, body);
 }
 
+/// The machine whose providers the tabs show: a label and the machines
+/// as a row of ghost buttons, the chosen one on `fill_2`; what a change
+/// applies to under them.
 fn machines(ui: &mut Ui, styles: &Styles, list: &[Choice], s: &Providers, out: &mut Out) {
-    let row = Style::row()
+    let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(12.0)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("machines"), &row, |ui| {
-        ui.label(
-            Id::new("caption"),
-            "Machine",
-            &dim(sized(styles.body, 12.0, None)),
-            false,
-        );
-        chips(ui, "machine-chips", |ui| {
+        .gap(space::S4);
+    ui.container(Id::new("machines"), &column, |ui| {
+        field_label(ui, styles, "Machine");
+        let row = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("machine-chips"), &row, |ui| {
             for (at, (name, label)) in list.iter().enumerate() {
                 let on = s.machine.as_deref() == Some(name.as_str());
-                if chip(
-                    ui,
-                    styles,
-                    Id::new("machine").with(at as u64),
-                    label,
-                    on,
-                    !s.busy,
-                ) {
+                let spec = Button::new(Kind::Ghost, label).on(on).enabled(!s.busy);
+                if button(ui, styles, None, Id::new("machine").with(at as u64), spec) {
                     out.act = Some(Act::Machine(at));
                 }
             }
         });
+        note(ui, styles, "notice", NOTICE);
+        if !s.overrides.is_empty() {
+            note(ui, styles, "overrides", &s.overrides);
+        }
     });
 }
 
+/// A connection: a list row with its name and, on the right, whether it
+/// is configured; what it serves under them. The selected one is on
+/// `fill_2`, one reading bleed outside its words; the toolkit draws the
+/// hover and the keyboard's fill.
 fn card(ui: &mut Ui, styles: &Styles, at: usize, s: &Providers, out: &mut Out) {
     let card = &s.cards[at];
-    let (raised, border, accent) = (ui.theme().raised, ui.theme().border, ui.theme().accent);
     let chosen = s.connection == Some(at);
-    let style = Style::column()
+    let mut style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(16.0, 14.0))
-        .gap(4.0)
-        .fill(raised)
-        .radius(8.0)
-        .border(1.0, if chosen { accent } else { border });
+        .padding(Edges::xy(bleed::READING, space::S8))
+        .gap(space::S2)
+        .radius(radius::CONTROL);
+    if chosen {
+        style = style.fill(Paint::indexed(ink::FILL_2));
+    }
     let clicked = ui
         .clickable(
             Id::new("card").with(at as u64),
-            Role::Button,
+            Role::ListItem,
             &card.name,
             &style,
             |ui, _| {
                 let head = Style::row()
                     .size(Sizing::GROW, Sizing::FIT)
-                    .gap(12.0)
+                    .gap(space::S12)
                     .align(Align::Start, Align::Center);
                 ui.container(Id::new("head"), &head, |ui| {
                     let name = Style::row().size(Sizing::GROW, Sizing::FIT);
                     ui.container(Id::new("name"), &name, |ui| {
-                        let font = styles.crumb_title.font;
                         ui.label(
                             Id::new("l"),
                             &card.name,
-                            &sized(styles.body, 13.0, Some(font)),
+                            &typed(styles, Type::UI, ink::TEXT),
                             false,
                         );
                     });
-                    let state = sized(styles.body, 11.0, None);
-                    let state = if card.configured {
-                        TextStyle {
-                            paint: Paint::indexed(ev_ui::slot::ACCENT),
-                            ..state
-                        }
+                    // configured is a fact, not something waiting: no amber
+                    let (word, slot) = if card.configured {
+                        ("Configured", ink::TEXT_2)
                     } else {
-                        dim(state)
+                        ("Not configured", ink::TEXT_3)
                     };
-                    let word = if card.configured {
-                        "Configured"
-                    } else {
-                        "Not configured"
-                    };
-                    ui.label(Id::new("state"), word, &state, false);
-                });
-                ui.label(
-                    Id::new("detail"),
-                    &card.detail,
-                    &dim(sized(styles.body, 12.0, None)),
-                    true,
-                );
-                if !card.problem.is_empty() {
                     ui.label(
-                        Id::new("problem"),
-                        &card.problem,
-                        &dim(sized(styles.body, 12.0, None)),
-                        true,
+                        Id::new("state"),
+                        word,
+                        &typed(styles, Type::LABEL, slot),
+                        false,
                     );
+                });
+                let meta = typed(styles, Type::LABEL, ink::TEXT_2);
+                ui.label(Id::new("detail"), &card.detail, &meta, true);
+                if !card.problem.is_empty() {
+                    ui.label(Id::new("problem"), &card.problem, &meta, true);
                 }
             },
         )
@@ -253,20 +225,33 @@ fn card(ui: &mut Ui, styles: &Styles, at: usize, s: &Providers, out: &mut Out) {
     }
 }
 
-// the cards, the editor and the adds, in the order they show
+/// A row of buttons, [`space::S8`] apart, the first one's box on the
+/// column's box.
+fn buttons(ui: &mut Ui, id: &'static str, body: impl FnOnce(&mut Ui)) {
+    let style = Style::row()
+        .size(Sizing::GROW, Sizing::FIT)
+        .gap(space::S8)
+        .align(Align::Start, Align::Center);
+    ui.container(Id::new(id), &style, body);
+}
+
+// the rows, the editor and the adds, in the order they show
 #[allow(clippy::too_many_lines)]
 fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
     let manage = s.manage();
     let busy = s.busy;
-    if !manage {
-        note(ui, styles, "read-only", READ_ONLY);
-    }
-    section_title(ui, styles, "connections-title", "Connections");
-    let column = Style::column().size(Sizing::GROW, Sizing::FIT).gap(8.0);
-    ui.container(Id::new("cards"), &column, |ui| {
-        for at in 0..s.cards.len() {
-            card(ui, styles, at, s, out);
+    section(ui, styles, "connections", "Connections", |ui| {
+        if !manage {
+            note(ui, styles, "read-only", READ_ONLY);
         }
+        let column = Style::column()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(space::S4);
+        ui.container(Id::new("cards"), &column, |ui| {
+            for at in 0..s.cards.len() {
+                card(ui, styles, at, s, out);
+            }
+        });
     });
     // what the editor needs of the selected connection, as booleans: a
     // steady frame copies no text
@@ -289,8 +274,7 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
         });
     if let Some((fixed_adapter, chat, saved)) = selected {
         let editable = manage && !busy;
-        boxed(ui, Id::new("editor"), 12.0, |ui| {
-            section_title(ui, styles, "editor-title", "Connection details");
+        section(ui, styles, "editor", "Connection details", |ui| {
             field(
                 ui,
                 styles,
@@ -341,11 +325,10 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
                     );
                 } else {
                     let submitted = key_field(ui, styles, s, out);
-                    note(ui, styles, "key-note", KEY_NOTE);
                     let typed = !s.key.is_empty();
                     let ready = !busy && typed;
                     let reveal = if s.reveal { "Hide" } else { "Reveal" };
-                    chips(ui, "key-actions", |ui| {
+                    buttons(ui, "key-actions", |ui| {
                         if action(ui, styles, Id::new("set-key"), "Set key", ready, false)
                             || (submitted && ready)
                         {
@@ -372,7 +355,7 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
                         }
                     });
                 }
-                chips(ui, "login", |ui| {
+                buttons(ui, "login", |ui| {
                     if action(ui, styles, Id::new("auto"), "Automatic", !busy, false) {
                         out.act = Some(Act::Auth(ev_protocol::providers::AuthSource::Auto));
                     }
@@ -394,22 +377,23 @@ fn connections(ui: &mut Ui, styles: &Styles, s: &mut Providers, out: &mut Out) {
         });
     }
     if manage && let Some(reply) = &s.reply {
-        section_title(ui, styles, "add-title", "Add a connection");
-        chips(ui, "adds", |ui| {
-            for (at, adapter) in reply.snapshot.adapters.iter().enumerate() {
-                let taken = matches!(adapter.id.as_str(), "codex" | "claude")
-                    && s.draft.connections.iter().any(|c| c.adapter == adapter.id);
-                if action(
-                    ui,
-                    styles,
-                    Id::new("add").with(at as u64),
-                    &s.adds[at],
-                    !busy && !taken,
-                    false,
-                ) {
-                    out.act = Some(Act::Add(at));
+        section(ui, styles, "adds", "Add a connection", |ui| {
+            buttons(ui, "add-buttons", |ui| {
+                for (at, adapter) in reply.snapshot.adapters.iter().enumerate() {
+                    let taken = matches!(adapter.id.as_str(), "codex" | "claude")
+                        && s.draft.connections.iter().any(|c| c.adapter == adapter.id);
+                    if action(
+                        ui,
+                        styles,
+                        Id::new("add").with(at as u64),
+                        &s.adds[at],
+                        !busy && !taken,
+                        false,
+                    ) {
+                        out.act = Some(Act::Add(at));
+                    }
                 }
-            }
+            });
         });
     }
 }
@@ -600,10 +584,6 @@ pub fn body(
 ) -> Out {
     let mut out = Out::default();
     machines(ui, styles, list, s, &mut out);
-    note(ui, styles, "notice", NOTICE);
-    if !s.overrides.is_empty() {
-        note(ui, styles, "overrides", &s.overrides);
-    }
     if s.reply.is_none() {
         return out;
     }
@@ -617,33 +597,16 @@ pub fn body(
     out
 }
 
-/// The footer: the status, Save, Discard edits, Reload.
-pub fn footer(ui: &mut Ui, styles: &Styles, s: &Providers) -> Option<Act> {
+/// The footer: the status, then Discard edits and Reload (secondary) and
+/// Save, the ink one, last.
+pub fn footer(ui: &mut Ui, styles: &Styles, s: &Providers, stacked: bool) -> Option<Act> {
     let mut act = None;
-    let line = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(0.0, 12.0))
-        .gap(8.0)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("footer"), &line, |ui| {
-        let words = Style::row().size(Sizing::GROW, Sizing::FIT);
-        ui.container(Id::new("status"), &words, |ui| {
-            let text = if s.status.is_empty() && s.dirty {
-                "Unsaved changes"
-            } else {
-                &s.status
-            };
-            ui.label(
-                Id::new("l"),
-                text,
-                &dim(sized(styles.body, 12.0, None)),
-                true,
-            );
-        });
-        let save = if s.busy { "Working..." } else { "Save" };
-        if action(ui, styles, Id::new("save"), save, !s.busy && s.dirty, true) {
-            act = Some(Act::Save);
-        }
+    let status = if s.status.is_empty() && s.dirty {
+        "Unsaved changes"
+    } else {
+        &s.status
+    };
+    footer_row(ui, styles, status, stacked, |ui| {
         if action(
             ui,
             styles,
@@ -661,6 +624,10 @@ pub fn footer(ui: &mut Ui, styles: &Styles, s: &Providers) -> Option<Act> {
         };
         if action(ui, styles, Id::new("reload"), reload, !s.busy, false) {
             act = Some(Act::Reload);
+        }
+        let save = if s.busy { "Working..." } else { "Save" };
+        if action(ui, styles, Id::new("save"), save, !s.busy && s.dirty, true) {
+            act = Some(Act::Save);
         }
     });
     act

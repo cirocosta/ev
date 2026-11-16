@@ -122,6 +122,12 @@ pub struct State {
     /// Answers taken from the mail, applied or dropped as stale: a reader
     /// that waits for an answer it expects to change nothing waits on it.
     pub consumed: u64,
+    /// What the page's last frame decided its footer's hairline from: the
+    /// paint checks it against the new layout. Layout only.
+    pub edge: Option<crate::chrome::settings::Edge>,
+    /// The page was scrolled in its last frame: the strip, declared
+    /// before it, shows its scroll edge. Layout only.
+    pub scrolled: bool,
 }
 
 impl State {
@@ -139,6 +145,8 @@ impl State {
             asked: false,
             ticket: 0,
             consumed: 0,
+            edge: None,
+            scrolled: false,
         }
     }
 

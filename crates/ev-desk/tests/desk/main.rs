@@ -121,6 +121,7 @@ mod settings_providers_guard;
 mod settings_providers_key;
 mod settings_quit;
 mod settings_recording;
+mod settings_scale;
 mod settings_shortcuts;
 mod shortcut_catalog;
 mod sidebar;

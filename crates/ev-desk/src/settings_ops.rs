@@ -197,6 +197,13 @@ impl Desk {
         {
             self.load_providers(&machine);
         }
+        let side = if self.sidebar_open {
+            self.sidebar_width
+        } else {
+            0.0
+        };
+        let width = ui.input().size.w - side;
+        let stacked = !settings::roomy(width);
         let styles = &self.styles;
         let machines = &self.side_machines;
         let mut page = Page {
@@ -215,7 +222,8 @@ impl Desk {
             &mut page,
             settings::Parts {
                 scroll_to,
-                top: |ui: &mut Ui, page: &mut Page| {
+                width,
+                body: |ui: &mut Ui, page: &mut Page| {
                     if page.state.general.confirming {
                         page.banner = general::banner(
                             ui,
@@ -223,54 +231,54 @@ impl Desk {
                             page.state.busy || page.state.shortcuts.writing,
                         );
                     }
-                },
-                body: |ui: &mut Ui, page: &mut Page| match tab {
-                    Tab::General => {
-                        let state = &mut *page.state;
-                        let facts = general::Facts {
-                            editable: state.editable(),
-                            busy: state.busy,
-                            status: status_of(&state.status, state.general.dirty),
-                            confirming: state.general.confirming,
-                            dirty: state.general.dirty,
-                            conflict: state.general.conflict,
-                        };
-                        if state.snapshot.is_none() {
-                            settings::note(ui, styles, "status", facts.status);
+                    match tab {
+                        Tab::General => {
+                            let state = &mut *page.state;
+                            let facts = general::Facts {
+                                editable: state.editable(),
+                                busy: state.busy,
+                                status: status_of(&state.status, state.general.dirty),
+                                confirming: state.general.confirming,
+                                dirty: state.general.dirty,
+                                conflict: state.general.conflict,
+                            };
+                            if state.snapshot.is_none() {
+                                settings::note(ui, styles, "status", facts.status);
+                            }
+                            page.general = general::body(ui, styles, &facts, &mut state.general);
                         }
-                        page.general = general::body(ui, styles, &facts, &mut state.general);
-                    }
-                    Tab::Shortcuts => {
-                        let tab = &mut page.state.shortcuts;
-                        tab.refresh();
-                        let (editable, busy) = (tab.editable(), tab.busy);
-                        let facts = view::Facts {
-                            table: &tab.table,
-                            visible: &tab.visible,
-                            recording: tab.recording.as_ref(),
-                            error: tab.error.as_deref(),
-                            busy,
-                            editable,
-                        };
-                        page.keys = Some(view::body(ui, styles, &facts, &mut tab.search));
-                    }
-                    Tab::Providers | Tab::Defaults => {
-                        page.providers = Some(providers::body(
-                            ui,
-                            styles,
-                            machines,
-                            tab == Tab::Defaults,
-                            &mut page.state.providers,
-                        ));
+                        Tab::Shortcuts => {
+                            let tab = &mut page.state.shortcuts;
+                            tab.refresh();
+                            let (editable, busy) = (tab.editable(), tab.busy);
+                            let facts = view::Facts {
+                                table: &tab.table,
+                                visible: &tab.visible,
+                                recording: tab.recording.as_ref(),
+                                error: tab.error.as_deref(),
+                                busy,
+                                editable,
+                            };
+                            page.keys = Some(view::body(ui, styles, &facts, &mut tab.search));
+                        }
+                        Tab::Providers | Tab::Defaults => {
+                            page.providers = Some(providers::body(
+                                ui,
+                                styles,
+                                machines,
+                                tab == Tab::Defaults,
+                                &mut page.state.providers,
+                            ));
+                        }
                     }
                 },
                 footer: |ui: &mut Ui, page: &mut Page| match tab {
                     Tab::General => {
                         let facts = general_facts(page.state);
-                        general::footer(ui, styles, &facts, &mut page.footer);
+                        general::footer(ui, styles, &facts, stacked, &mut page.footer);
                     }
                     Tab::Providers | Tab::Defaults => {
-                        page.act = providers::footer(ui, styles, &page.state.providers);
+                        page.act = providers::footer(ui, styles, &page.state.providers, stacked);
                     }
                     Tab::Shortcuts => {}
                 },
@@ -285,6 +293,12 @@ impl Desk {
             act,
             ..
         } = page;
+        self.settings.edge = out.edge;
+        // the strip was declared with the last frame's answer
+        if out.scrolled != self.settings.scrolled {
+            self.settings.scrolled = out.scrolled;
+            self.again = true;
+        }
         if let Some(tab) = out.tab {
             self.set_settings_tab(tab);
         }
@@ -305,6 +319,27 @@ impl Desk {
             self.request_close_settings();
         }
         self.sync_menus(ui);
+    }
+
+    /// Whether the Settings page shows, scrolled: content sits under the
+    /// strip.
+    pub(crate) fn settings_scrolled(&self) -> bool {
+        self.settings_open && self.archives.is_none() && self.settings.scrolled
+    }
+
+    /// In the paint, which sees the frame's layout: asks for one more
+    /// frame when the page's footer hairline was decided from a layout
+    /// that no longer holds (the content grew or shrank in this frame).
+    pub(crate) fn check_settings_edge(&self, cx: &mut ev_ui::PaintCx) {
+        if self.settings_open
+            && self.archives.is_none()
+            && self
+                .settings
+                .edge
+                .is_some_and(|e| e.stale(|id| cx.rect(id)))
+        {
+            cx.request_frame();
+        }
     }
 
     /// What the reader did in the General tab.

@@ -252,41 +252,44 @@ fn recorder(ui: &mut Ui, styles: &Styles, rec: &Recording, out: &mut Out) {
 /// The tab.
 pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, search: &mut TextFieldState) -> Out {
     let mut out = Out::default();
-    note(
-        ui,
-        styles,
-        "hint",
-        "Record a single shortcut, then Save or Cancel. Escape can also be recorded.",
-    );
-    let bar = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .gap(12.0)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("bar"), &bar, |ui| {
-        let style = super::super::start::field_style(ui, styles);
-        let field = ui.text_field(Id::new("search"), search, "Search shortcuts", &style);
-        out.escaped = field.escaped;
-        out.searched = field.changed;
-        let reload = Button::new(Kind::Secondary, "Retry / Reload");
-        if button(ui, styles, None, Id::new("reload"), reload) && !facts.busy {
-            out.reload = true;
+    let head = Style::column().size(Sizing::GROW, Sizing::FIT).gap(12.0);
+    ui.container(Id::new("head"), &head, |ui| {
+        note(
+            ui,
+            styles,
+            "hint",
+            "Record a single shortcut, then Save or Cancel. Escape can also be recorded.",
+        );
+        let bar = Style::row()
+            .size(Sizing::GROW, Sizing::FIT)
+            .gap(12.0)
+            .align(Align::Start, Align::Center);
+        ui.container(Id::new("bar"), &bar, |ui| {
+            let style = super::super::start::field_style(ui, styles);
+            let field = ui.text_field(Id::new("search"), search, "Search shortcuts", &style);
+            out.escaped = field.escaped;
+            out.searched = field.changed;
+            let reload = Button::new(Kind::Secondary, "Retry / Reload");
+            if button(ui, styles, None, Id::new("reload"), reload) && !facts.busy {
+                out.reload = true;
+            }
+            let reset_all = Button::new(Kind::Secondary, "Reset all");
+            if button(ui, styles, None, Id::new("reset-all"), reset_all)
+                && facts.editable
+                && facts.recording.is_none()
+            {
+                out.reset_all = true;
+            }
+        });
+        if facts.busy {
+            note(ui, styles, "busy", "Loading or saving shortcuts...");
+        } else if let Some(error) = facts.error {
+            ui.label(Id::new("error"), error, &styles.error, true);
         }
-        let reset_all = Button::new(Kind::Secondary, "Reset all");
-        if button(ui, styles, None, Id::new("reset-all"), reset_all)
-            && facts.editable
-            && facts.recording.is_none()
-        {
-            out.reset_all = true;
+        if let Some(rec) = facts.recording {
+            recorder(ui, styles, rec, &mut out);
         }
     });
-    if facts.busy {
-        note(ui, styles, "busy", "Loading or saving shortcuts...");
-    } else if let Some(error) = facts.error {
-        ui.label(Id::new("error"), error, &styles.error, true);
-    }
-    if let Some(rec) = facts.recording {
-        recorder(ui, styles, rec, &mut out);
-    }
     let on = facts.editable && facts.recording.is_none();
     let mut matched = false;
     for composer in [false, true] {

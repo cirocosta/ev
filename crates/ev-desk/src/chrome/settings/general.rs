@@ -7,7 +7,7 @@
 use ev_draw::color::Paint;
 use ev_ui::{Align, Edges, Id, Role, Sizing, Style, Ui};
 
-use super::{action, dim, note, section_title, sized};
+use super::{action, dim, footer_row, note, section_title, sized};
 use crate::settings::general::{General, MOST_WORKERS, WorkerRow};
 use crate::theme::Styles;
 
@@ -379,23 +379,9 @@ pub fn body(ui: &mut Ui, styles: &Styles, facts: &Facts, edits: &mut General) ->
     out
 }
 
-/// The footer: the status, Reload and Save changes.
-pub fn footer(ui: &mut Ui, styles: &Styles, facts: &Facts, out: &mut Out) {
-    let line = Style::row()
-        .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(0.0, 12.0))
-        .gap(8.0)
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("footer"), &line, |ui| {
-        let words = Style::row().size(Sizing::GROW, Sizing::FIT);
-        ui.container(Id::new("status"), &words, |ui| {
-            ui.label(
-                Id::new("l"),
-                facts.status,
-                &dim(sized(styles.body, 12.0, None)),
-                true,
-            );
-        });
+/// The footer: the status, Reload, and Save changes, the ink one, last.
+pub fn footer(ui: &mut Ui, styles: &Styles, facts: &Facts, stacked: bool, out: &mut Out) {
+    footer_row(ui, styles, facts.status, stacked, |ui| {
         let reload = if facts.conflict {
             "Reload (conflict)"
         } else {

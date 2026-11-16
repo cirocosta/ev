@@ -334,6 +334,7 @@ impl Desk {
                     .tabs
                     .active_tab_mut()
                     .is_some_and(|t| t.data.view().layout().is_some_and(|l| l.scroll > 0.5));
+            let edge = edge || self.settings_scrolled();
             let enabled = self.can_open_view();
             let facts = tabs::Facts {
                 sidebar_open: self.sidebar_open,
