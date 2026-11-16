@@ -194,6 +194,14 @@ pub enum Retired {
     /// A replaced or rejected preview document and the ids it was
     /// compared with; either may own the last reference to its history.
     Document(Arc<crate::row::document::Document>, Arc<[u64]>),
+    Timeline(Arc<crate::timeline::TimelineSnap>),
+    TimelineSlot(Slot<crate::timeline::TimelineSnap>),
+}
+
+impl From<Arc<crate::timeline::TimelineSnap>> for Retired {
+    fn from(snap: Arc<crate::timeline::TimelineSnap>) -> Self {
+        Self::Timeline(snap)
+    }
 }
 
 impl From<Arc<SessionSnap>> for Retired {
@@ -1742,32 +1750,7 @@ impl Hub {
     /// when that many do (the runtime has taken none of them), the
     /// caller releases this one, the only case it pays.
     pub fn retire(&self, old: impl Into<Retired>) {
-        let old = old.into();
-        let rejected = {
-            let mut items = self.inner.garbage.items.lock();
-            if items.len() < RETIRE_BACKLOG {
-                items.push(old);
-                #[cfg(feature = "probe")]
-                self.inner
-                    .garbage
-                    .stats
-                    .peak
-                    .fetch_max(items.len(), Ordering::Relaxed);
-                None
-            } else {
-                Some(old)
-            }
-        };
-        #[cfg(feature = "probe")]
-        if rejected.is_some() {
-            self.inner
-                .garbage
-                .stats
-                .caller_frees
-                .fetch_add(1, Ordering::Relaxed);
-        }
-        drop(rejected);
-        self.inner.garbage.wake.notify_one();
+        retire(&self.inner, old.into());
     }
 
     /// Cancels everything and waits for the tasks to end, at most
@@ -1783,6 +1766,34 @@ impl Hub {
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
     }
+}
+
+fn retire(inner: &Inner, old: Retired) {
+    let rejected = {
+        let mut items = inner.garbage.items.lock();
+        if items.len() < RETIRE_BACKLOG {
+            items.push(old);
+            #[cfg(feature = "probe")]
+            inner
+                .garbage
+                .stats
+                .peak
+                .fetch_max(items.len(), Ordering::Relaxed);
+            None
+        } else {
+            Some(old)
+        }
+    };
+    #[cfg(feature = "probe")]
+    if rejected.is_some() {
+        inner
+            .garbage
+            .stats
+            .caller_frees
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    drop(rejected);
+    inner.garbage.wake.notify_one();
 }
 
 /// Runs a file request under the bound on how many run and wait.
@@ -2526,6 +2537,12 @@ pub(crate) struct TimelineHub {
 }
 
 impl TimelineHub {
+    pub(crate) fn retire(&self, old: Retired) {
+        if let Some(inner) = self.inner.upgrade() {
+            retire(&inner, old);
+        }
+    }
+
     /// Follows `key`, as [`Hub::open`] does, and keeps its spans.
     pub(crate) fn open_timeline(&self, key: &SessionKey) -> Option<Slot<SessionSnap>> {
         let inner = self.inner.upgrade()?;

@@ -112,6 +112,13 @@ pub struct TimelineView {
     pub(crate) posing: Option<crate::auto::TimelinePose>,
 }
 
+impl Drop for TimelineView {
+    fn drop(&mut self) {
+        let old = std::mem::replace(&mut self.snap, Arc::new(TimelineSnap::default()));
+        self.watch.retire(old);
+    }
+}
+
 impl TimelineView {
     /// A view of `session`'s timeline: the watch starts at once.
     pub fn new(
@@ -187,7 +194,7 @@ impl TimelineView {
             return;
         }
         let (snap, seen) = self.watch.slot().load_with_generation();
-        self.snap = snap;
+        self.watch.retire(std::mem::replace(&mut self.snap, snap));
         self.seen = seen;
         self.selected = self.picked.as_ref().and_then(|p| find(&self.snap, p));
         if self.selected.is_none() {

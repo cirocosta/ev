@@ -25,7 +25,8 @@ use crate::slot::{Slot, Wakes};
 /// crate::Hub::watch_timeline). Dropping it ends its task, which releases
 /// the follows it held.
 pub struct TimelineWatch {
-    slot: Slot<TimelineSnap>,
+    slot: Option<Slot<TimelineSnap>>,
+    hub: TimelineHub,
     asks: UnboundedSender<bool>,
     cancel: CancellationToken,
     #[cfg(feature = "probe")]
@@ -35,6 +36,9 @@ pub struct TimelineWatch {
 impl Drop for TimelineWatch {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(slot) = self.slot.take() {
+            self.hub.retire(crate::hub::Retired::TimelineSlot(slot));
+        }
     }
 }
 
@@ -53,7 +57,7 @@ impl TimelineWatch {
         let published = Arc::new(std::sync::atomic::AtomicU64::new(0));
         tasks.spawn_on(
             run(
-                hub,
+                hub.clone(),
                 tasks.clone(),
                 root.clone(),
                 slot.clone(),
@@ -65,7 +69,8 @@ impl TimelineWatch {
             handle,
         );
         Self {
-            slot,
+            slot: Some(slot),
+            hub,
             asks,
             cancel,
             #[cfg(feature = "probe")]
@@ -75,7 +80,15 @@ impl TimelineWatch {
 
     /// The newest layout.
     pub fn slot(&self) -> &Slot<TimelineSnap> {
-        &self.slot
+        self.slot
+            .as_ref()
+            .expect("a watch retains its slot until drop")
+    }
+
+    /// Hands a replaced layout to the hub's bounded retirement queue.
+    /// The same overload rule as [`crate::Hub::retire`] applies.
+    pub fn retire(&self, old: Arc<TimelineSnap>) {
+        self.hub.retire(old.into());
     }
 
     /// The last generation whose publication, including its wake, ended.
