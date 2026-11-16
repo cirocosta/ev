@@ -22,7 +22,6 @@ use crate::feed::hit::Hit;
 use crate::icons::Mark;
 use crate::md_preview::{MdPreview, TOP, is_markdown};
 use crate::theme::{Styles, Type, height, role, space};
-use crate::wiring::Mail;
 
 /// How far one click of an arrow scrolls a wide diagram, in points: the
 /// feed's step.
@@ -78,6 +77,8 @@ pub(crate) fn page(
     focus: bool,
 ) -> PageOut {
     let mut out = PageOut::default();
+    preview.declare_area(ui);
+    ui.spacer(Sizing::GROW, Sizing::Fixed(TOP));
     if let Some(words) = preview.words() {
         // borrowed: a frame that shows the same words makes no text
         let failed = preview.failed().is_some();
@@ -86,32 +87,33 @@ pub(crate) fn page(
             .gap(space::S12)
             .padding(Edges::xy(space::S24, 0.0))
             .align(Align::Center, Align::Center);
-        ui.container(Id::new("md-preview-words"), &column, |ui| {
-            let slot = if failed { role::TEXT_2 } else { role::TEXT_3 };
-            let style = ev_draw::text::TextStyle {
-                font: styles.fonts.regular,
-                size: Type::UI.size,
-                line_height: Type::UI.line,
-                paint: ev_draw::color::Paint::indexed(slot),
-                ..styles.row_title
-            };
-            ui.label(Id::new("words"), words, &style, true);
-            if failed
-                && button(
-                    ui,
-                    styles,
-                    Some(marks),
-                    Id::new("edit"),
-                    Button::new(Kind::Secondary, "Edit"),
-                )
-            {
-                out.edit = true;
-            }
+        ui.container(Id::new("md-preview-area"), &Style::column().grow(), |ui| {
+            ui.container(Id::new("md-preview-words"), &column, |ui| {
+                let slot = if failed { role::TEXT_2 } else { role::TEXT_3 };
+                let style = ev_draw::text::TextStyle {
+                    font: styles.fonts.regular,
+                    size: Type::UI.size,
+                    line_height: Type::UI.line,
+                    paint: ev_draw::color::Paint::indexed(slot),
+                    ..styles.row_title
+                };
+                ui.label(Id::new("words"), words, &style, true);
+                if failed
+                    && button(
+                        ui,
+                        styles,
+                        Some(marks),
+                        Id::new("edit"),
+                        Button::new(Kind::Secondary, "Edit"),
+                    )
+                {
+                    out.edit = true;
+                }
+            });
         });
         return out;
     }
     preview.frame_search(ui);
-    ui.spacer(Sizing::GROW, Sizing::Fixed(TOP));
     if focus {
         ui.focus(Id::new("md-preview"));
     }
@@ -221,11 +223,9 @@ impl Desk {
         }
     }
 
-    /// Makes the preview of the file tab `serial` when it shows one and
-    /// has its text, and asks for the document of the text as it is now
-    /// when the rows show another revision.
+    /// Makes the preview before declaration. Its post-layout paint asks
+    /// for rows only once the actual preview area is known.
     pub(crate) fn sync_file_preview(&mut self, serial: u64) {
-        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
         let Some(tab) = self.views.file_mut(serial) else {
             return;
         };
@@ -247,18 +247,6 @@ impl Desk {
                 preview.gate = self.md_gate.clone();
             }
             tab.preview = Some(Box::new(preview));
-        }
-        let buffer = tab.host.editor().document().buffer();
-        let (snapshot, revision) = (buffer.snapshot(), buffer.revision());
-        if let Some(preview) = tab.preview.as_mut() {
-            preview.sync(
-                self.wiring.hub(),
-                (&snapshot, revision),
-                self.settings.files.settings.as_deref(),
-                move |answer| {
-                    inbox.push(Mail::MdPreview(serial, Box::new(answer)), &waker);
-                },
-            );
         }
     }
 
@@ -317,10 +305,10 @@ impl Desk {
         if let Some(tab) = self.views.file_mut(serial)
             && let Some(preview) = tab.preview.as_mut()
         {
-            let revision = tab.host.editor().document().buffer().revision();
-            preview.answer(answer, revision, self.wiring.hub(), ui);
+            preview.answer(answer, self.wiring.hub(), &self.md_retirement);
+            ui.request_frame();
         } else {
-            answer.retire(self.wiring.hub());
+            answer.retire(self.wiring.hub(), &self.md_retirement);
         }
         self.md_previews_consumed += 1;
     }

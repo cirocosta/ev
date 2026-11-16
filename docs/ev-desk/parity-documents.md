@@ -65,8 +65,20 @@ on the feed's surface with the feed's painter.
 | Limits: a list of 128 items; a table of 128 rows and 16 columns; one other block of 16 KiB; 8 images loaded | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | In progress (`ev-live/src/row/document/limits.rs`) | `md_preview_limits.rs` `oversized_containers_are_refused_before_the_feed_splits_them`; unit: `document/limits/tests.rs` `containers_keep_nested_totals_and_code_excludes_its_closing_newline`, `spans_count_toward_container_complexity` | None | List, table and block budgets apply to the original containers before row splitting, including nested totals and inline spans. Images are not loaded yet |
 | A diagram over its byte or mark limit shows its source; the rest of the document stays | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`ev-live/src/row/document.rs`) | `md_preview_limits.rs` `a_large_diagram_keeps_bounded_source_and_the_following_paragraph`, `a_diagram_fallback_and_accepted_neighbor_are_painted` | `352-preview-source-fallback-narrow-dark` | Bounded code rows with the reason under them; an oversized diagram never reaches the raster worker |
 | Diagram source views show at most 8 KiB and 128 lines with an excerpt notice; Edit gives the full source | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`document.rs`, `feed/paint/visual.rs`) | `md_preview_limits.rs` `an_accepted_diagrams_source_switch_also_bounds_the_excerpt`; unit: `document/limits/tests.rs` `diagram_excerpts_keep_unicode_whole_and_at_most_128_lines` | None | The bound applies to source fallback and the Source switch of an accepted diagram |
-| `preview.max_mermaid_diagrams`, `max_mermaid_bytes` and `max_mermaid_marks` in `$EV_HOME/settings.json` override the limits; zero count refuses Mermaid documents; values are read each time a preview is created | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`settings/store.rs` `preview_limits`, `md_preview.rs` `sync`) | `md_preview_settings.rs` `preview_settings_keep_partial_defaults_and_reject_invalid_values`, `zero_count_refuses_and_a_new_preview_reloads_settings` | None | Read once on the derivation worker per preview; absent fields keep the defaults; zero bytes or marks uses source fallback |
+| `preview.max_mermaid_diagrams`, `max_mermaid_bytes` and `max_mermaid_marks` in `$EV_HOME/settings.json` override the limits; zero count refuses Mermaid documents; values are read each time a preview is created | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`settings/store.rs` `preview_limits`, `md_preview/adopt.rs` `sync`) | `md_preview_settings.rs` `preview_settings_keep_partial_defaults_and_reject_invalid_values`, `zero_count_refuses_and_a_new_preview_reloads_settings` | None | Read once on the derivation worker per preview; absent fields keep the defaults; zero bytes or marks uses source fallback |
 | Invalid preview settings show a preview error | [Documents: The file preview](../ev-view/documents.md#the-file-preview) | Implemented (`settings/store.rs` `preview_limits`) | `md_preview_settings.rs` `invalid_settings_are_a_preview_error` | None | Other server-owned settings do not affect decoding the preview policy |
+
+The preview fills its row index on a worker and adopts it after layout,
+when the actual preview area and reader state are known. The fixed-view
+64/1800-paragraph regressions in `md_preview_install_work.rs` cover initial
+acceptance and broad replacement. `md_preview_adoption.rs` covers queued
+sidebar and geometry changes, reader state, anchor/chunk retention and
+full-index worker retirement. Teardown also closes the Inbox before the
+Hub shuts down (`md_preview_inbox_drop.rs`): queued answers transfer to a
+worker, and later producers release rejected payloads themselves. Posts
+that observe the closed Inbox do not wake it; an admitted post can race
+close and send a harmless platform wake. Surface and whole-view retirement
+share the existing 256-item in-flight cap and caller-drop overload fallback.
 
 ## Image sources
 

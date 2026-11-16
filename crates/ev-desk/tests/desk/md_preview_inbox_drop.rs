@@ -12,6 +12,7 @@ fn a_queued_preview_answer_is_destroyed_off_thread_when_the_desk_drops() {
     let gate = rig.desk().md_gate().clone();
     let owners = Arc::strong_count(rig.desk().inbox());
     let dropped = gate.document_drops();
+    let built_dropped = gate.build_drops();
     gate.hold(true);
     toggle(&mut rig);
     let preview = rig.desk().shown_preview().expect("preview");
@@ -33,6 +34,12 @@ fn a_queued_preview_answer_is_destroyed_off_thread_when_the_desk_drops() {
         released, caller,
         "the queued document was destroyed on the UI thread"
     );
+    assert_ne!(
+        built_dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("queued surface index destruction"),
+        caller
+    );
 }
 
 #[test]
@@ -40,6 +47,7 @@ fn an_answer_posted_after_desk_teardown_is_rejected_on_the_worker() {
     let (mut rig, _bus) = with_file("README.md", &"paragraph\n\n".repeat(700));
     let gate = rig.desk().md_gate().clone();
     let dropped = gate.document_drops();
+    let built_dropped = gate.build_drops();
     gate.hold(true);
     let entered = gate.entered();
     toggle(&mut rig);
@@ -66,4 +74,10 @@ fn an_answer_posted_after_desk_teardown_is_rejected_on_the_worker() {
         .recv_timeout(Duration::from_secs(10))
         .expect("late document destruction");
     assert_ne!(released, caller);
+    assert_ne!(
+        built_dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("late surface index destruction"),
+        caller
+    );
 }

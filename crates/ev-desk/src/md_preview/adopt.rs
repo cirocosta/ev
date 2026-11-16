@@ -1,0 +1,312 @@
+//! Fill the document's index on the worker; accept only after this
+//! frame's actual preview area is known, and retire displaced indices.
+
+use std::sync::{Arc, Mutex};
+
+use ev_live::Hub;
+use ev_live::row::document::{self, Document};
+use ev_ui::surface::{Change, RowList, Surface};
+use ev_ui::{Id, PaintCx};
+
+use super::{
+    Answer, Derived, MdPreview, PreviewList, PreviewPrepare, Retirement, derive_with_limits,
+    text_of,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Geometry {
+    width: u32,
+    height: u32,
+    scale: u32,
+    theme: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Request {
+    ticket: u64,
+    revision: u64,
+    geometry: Geometry,
+}
+
+/// The one outstanding build's identity, for ordered probe assertions.
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preparation {
+    pub ticket: u64,
+    pub revision: u64,
+    pub width: f32,
+    pub height: f32,
+    pub scale: f32,
+    pub theme: u64,
+}
+
+#[cfg(feature = "probe")]
+struct BuildDrop(Option<std::sync::mpsc::Sender<std::thread::ThreadId>>);
+
+#[cfg(feature = "probe")]
+impl Drop for BuildDrop {
+    fn drop(&mut self) {
+        if let Some(sender) = &self.0 {
+            let _ = sender.send(std::thread::current().id());
+        }
+    }
+}
+
+pub(super) struct Built {
+    surface: Surface<PreviewList, PreviewPrepare>,
+    list: PreviewList,
+    base: PreviewList,
+    changes: Vec<Change>,
+    #[cfg(feature = "probe")]
+    alive: Arc<()>,
+    // both witnesses follow every data owner, including the index
+    #[cfg(feature = "probe")]
+    drop_probe: BuildDrop,
+}
+
+impl Built {
+    fn new(
+        result: &Result<Derived, String>,
+        base: PreviewList,
+        prepare: Arc<PreviewPrepare>,
+        pool: &ev_ui::surface::Pool,
+        width: f32,
+    ) -> Self {
+        let doc = result.as_ref().map_or_else(
+            |_| Arc::new(Document::default()),
+            |derived| Arc::clone(&derived.doc),
+        );
+        let changes = match result {
+            Ok(derived) => derived
+                .change
+                .as_ref()
+                .map(|(old, new)| Change {
+                    old: old.clone(),
+                    new: new.clone(),
+                })
+                .into_iter()
+                .collect(),
+            Err(_) => vec![Change {
+                old: 0..base.len(),
+                new: 0..0,
+            }],
+        };
+        let list = PreviewList::new(Arc::clone(&doc), base.feed.with_rows(doc.rows.clone()));
+        let mut surface = Surface::new(prepare, pool);
+        surface.fill(list.clone(), [], width);
+        Self {
+            surface,
+            list,
+            base,
+            changes,
+            #[cfg(feature = "probe")]
+            alive: Arc::new(()),
+            #[cfg(feature = "probe")]
+            drop_probe: BuildDrop(None),
+        }
+    }
+}
+
+pub(super) struct Candidate {
+    answer: Answer,
+    built: Box<Built>,
+}
+
+impl MdPreview {
+    /// The outstanding request remains occupied through candidate layout.
+    #[cfg(feature = "probe")]
+    pub fn preparation(&self) -> Option<Preparation> {
+        self.asked.map(|asked| Preparation {
+            ticket: asked.ticket,
+            revision: asked.revision,
+            width: f32::from_bits(asked.geometry.width),
+            height: f32::from_bits(asked.geometry.height),
+            scale: f32::from_bits(asked.geometry.scale),
+            theme: asked.geometry.theme,
+        })
+    }
+    pub(crate) fn declare_area(&mut self, ui: &ev_ui::Ui) {
+        self.area = Some(ui.scoped(Id::new("md-preview-area")));
+        self.declared_content = self.words().is_none();
+    }
+
+    /// A complete answer waits for layout, with the asked slot occupied.
+    pub(crate) fn answer(&mut self, answer: Answer, hub: &Hub, retirement: &Retirement) {
+        // take once before branching; never destroy a payload under its lock
+        let built = answer.take_built();
+        let matching = answer.generation == self.generation
+            && self.asked.is_some_and(|asked| {
+                asked.ticket == answer.ticket && asked.revision == answer.revision
+            });
+        if matching
+            && self.candidate.is_none()
+            && let Some(built) = built
+        {
+            self.candidate = Some(Candidate { answer, built });
+            return;
+        }
+        answer.retire_taken(built, hub, retirement);
+    }
+
+    /// Paint the state build declared, then adopt against its actual area.
+    pub(crate) fn paint(
+        &mut self,
+        cx: &mut PaintCx,
+        revision: u64,
+        hub: &Hub,
+        retirement: &Retirement,
+    ) -> Option<Geometry> {
+        let area = cx.rect(self.area?)?;
+        if area.w <= 0.0 || area.h <= 0.0 {
+            return None;
+        }
+        let geometry = Geometry {
+            width: area.w.to_bits(),
+            height: area.h.to_bits(),
+            scale: cx.scale().0.to_bits(),
+            theme: self.theme_epoch,
+        };
+        if self.declared_content {
+            self.view.paint(cx);
+        }
+        if let Some(candidate) = self.candidate.take() {
+            self.accept(candidate, revision, geometry, hub, retirement);
+            cx.request_frame();
+        }
+        Some(geometry)
+    }
+
+    fn accept(
+        &mut self,
+        candidate: Candidate,
+        revision: u64,
+        geometry: Geometry,
+        hub: &Hub,
+        retirement: &Retirement,
+    ) {
+        let Candidate { answer, mut built } = candidate;
+        let Some(asked) = self.asked.filter(|asked| asked.ticket == answer.ticket) else {
+            answer.retire_taken(Some(built), hub, retirement);
+            return;
+        };
+        self.asked = None;
+        self.limits = Some(answer.limits.clone());
+        if answer.generation != self.generation
+            || asked.revision != revision
+            || asked.geometry != geometry
+            || !Arc::ptr_eq(&built.base.doc.ids, &self.list.doc.ids)
+            || !built.base.feed.same_reader_state(&self.list.feed)
+        {
+            answer.retire_taken(Some(built), hub, retirement);
+            return;
+        }
+        let previous = Arc::clone(self.document());
+        self.view
+            .surface_mut()
+            .adopt(&mut built.surface, &built.changes);
+        std::mem::swap(&mut self.list, &mut built.list);
+        self.shown = Some(answer.revision);
+        self.failed = answer
+            .result
+            .as_ref()
+            .err()
+            .map(|reason| ev_edit::preview::markdown_unavailable(reason).into());
+        if let Some(search) = &mut self.search {
+            search.mark_stale();
+        }
+        retirement.built(hub, built);
+        let base = match answer.result {
+            Ok(derived) => derived.base,
+            Err(_) => Arc::from([]),
+        };
+        hub.retire((previous, base));
+        if !self.document().is_empty()
+            && let Some(line) = self.want_line.take()
+        {
+            self.show_line(line);
+        }
+    }
+
+    /// Start the sole next job from post-layout geometry and reader state.
+    pub(crate) fn sync(
+        &mut self,
+        hub: &Hub,
+        (snapshot, revision): (&ev_edit::buffer::Snapshot, u64),
+        geometry: Geometry,
+        settings: Option<&std::path::Path>,
+        post: impl FnOnce(Answer) + Send + 'static,
+    ) {
+        if self.asked.is_some() || self.shown == Some(revision) {
+            return;
+        }
+        self.ticket = self.ticket.wrapping_add(1);
+        self.asked = Some(Request {
+            ticket: self.ticket,
+            revision,
+            geometry,
+        });
+        let (generation, ticket) = (self.generation, self.ticket);
+        let snapshot = snapshot.clone();
+        let base = self.list.clone();
+        let limits = self.limits.clone();
+        let settings = settings.map(std::path::Path::to_path_buf);
+        let (prepare, pool) = (Arc::clone(&self.prepare), Arc::clone(&self.pool));
+        #[cfg(feature = "probe")]
+        let gate = self.gate.clone();
+        #[cfg(feature = "probe")]
+        let posted = self.gate.clone();
+        hub.compute(
+            move || {
+                #[cfg(feature = "probe")]
+                gate.wait();
+                let limits = limits.unwrap_or_else(|| {
+                    settings.as_deref().map_or_else(
+                        || Ok(document::Limits::default()),
+                        crate::settings::store::preview_limits,
+                    )
+                });
+                #[allow(unused_mut)] // the probe installs a witness before sharing
+                let mut result = limits.clone().and_then(|limits| {
+                    derive_with_limits(&text_of(&snapshot), Arc::clone(&base.doc.ids), limits)
+                });
+                #[cfg(feature = "probe")]
+                gate.record(&mut result);
+                #[allow(unused_mut)] // the probe records the built owner's lifetime
+                let mut built = Built::new(
+                    &result,
+                    base,
+                    prepare,
+                    &pool,
+                    f32::from_bits(geometry.width),
+                );
+                #[cfg(feature = "probe")]
+                {
+                    *gate
+                        .build_last
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(Arc::downgrade(&built.alive));
+                    built.drop_probe = BuildDrop(
+                        gate.build_drops
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone(),
+                    );
+                }
+                (result, limits, built)
+            },
+            move |(result, limits, built)| {
+                post(Answer {
+                    generation,
+                    revision,
+                    ticket,
+                    result,
+                    limits,
+                    built: Arc::new(Mutex::new(Some(Box::new(built)))),
+                });
+                #[cfg(feature = "probe")]
+                posted.did_post();
+            },
+        );
+    }
+}

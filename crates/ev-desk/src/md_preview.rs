@@ -14,10 +14,12 @@
 //! The derivation runs on the hub's runtime, never on the UI thread: a
 //! frame that finds the editor's text at a revision the preview has not
 //! asked for asks for it, one request at a time, tied to the preview (its
-//! generation) and to the revision. An answer for another generation or
-//! revision is dropped; the frame after asks again. The answer carries
-//! the one region where the pieces changed, found on the runtime, so the
-//! UI thread hands the surface only what changed.
+//! generation) and to the revision. The worker fills the entire surface
+//! index. A completed candidate waits until paint knows the current
+//! preview area; matching geometry and reader state let the UI adopt
+//! that index while keeping the anchor and chunks near the view. Stale
+//! candidates and displaced indices retire on the runtime, under the
+//! same bounded policy as whole-preview teardown.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -38,7 +40,11 @@ use crate::pictures::Pictures;
 use crate::text::{ellipsize, run};
 use crate::theme::{Styles, Type, role, space};
 
+mod adopt;
 mod retire;
+#[cfg(feature = "probe")]
+pub use adopt::Preparation;
+use adopt::{Built, Candidate, Request};
 #[cfg(feature = "probe")]
 pub use retire::CloseStats;
 pub(crate) use retire::Retirement;
@@ -274,10 +280,27 @@ pub struct Answer {
     pub result: Result<Derived, String>,
     /// The policy read for this preview, including a settings error.
     pub limits: Result<document::Limits, String>,
+    ticket: u64,
+    built: Arc<std::sync::Mutex<Option<Box<Built>>>>,
 }
 
 impl Answer {
-    pub(crate) fn retire(self, hub: &Hub) {
+    fn take_built(&self) -> Option<Box<Built>> {
+        self.built
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    pub(crate) fn retire(self, hub: &Hub, retirement: &Retirement) {
+        let built = self.take_built();
+        self.retire_taken(built, hub, retirement);
+    }
+
+    fn retire_taken(self, built: Option<Box<Built>>, hub: &Hub, retirement: &Retirement) {
+        if let Some(built) = built {
+            retirement.built(hub, built);
+        }
         if let Ok(derived) = self.result {
             derived.retire(hub);
         }
@@ -289,9 +312,10 @@ impl std::fmt::Debug for Answer {
         f.debug_struct("Answer")
             .field("generation", &self.generation)
             .field("revision", &self.revision)
+            .field("ticket", &self.ticket)
             .field("limits", &self.limits)
             .field("pieces", &self.result.as_ref().map(|d| d.doc.len()))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -301,6 +325,7 @@ impl PartialEq for Answer {
     fn eq(&self, other: &Self) -> bool {
         self.generation == other.generation
             && self.revision == other.revision
+            && self.ticket == other.ticket
             && self.limits == other.limits
             && match (&self.result, &other.result) {
                 (Ok(a), Ok(b)) => Arc::ptr_eq(&a.doc, &b.doc),
@@ -355,10 +380,30 @@ pub struct Gate {
     posted: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
     entered: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
     drops: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<std::thread::ThreadId>>>>,
+    build_last: Arc<std::sync::Mutex<Option<std::sync::Weak<()>>>>,
+    build_drops: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<std::thread::ThreadId>>>>,
 }
 
 #[cfg(feature = "probe")]
 impl Gate {
+    /// Observes destruction after a built surface's index and lists.
+    pub fn build_drops(&self) -> std::sync::mpsc::Receiver<std::thread::ThreadId> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        *self
+            .build_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sender);
+        receiver
+    }
+
+    /// The last filled surface's lifetime, without retaining it.
+    pub fn last_build(&self) -> Option<std::sync::Weak<()>> {
+        self.build_last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Watches document destruction after all its data fields dropped.
     pub fn document_drops(&self) -> std::sync::mpsc::Receiver<std::thread::ThreadId> {
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -515,8 +560,15 @@ pub struct MdPreview {
     generation: u64,
     /// The revision of the editor's text the rows show.
     shown: Option<u64>,
-    /// The revision asked for and not answered.
-    asked: Option<u64>,
+    /// The sole request, through its candidate's post-layout resolution.
+    asked: Option<Request>,
+    ticket: u64,
+    candidate: Option<Candidate>,
+    prepare: Arc<PreviewPrepare>,
+    pool: Arc<ev_ui::surface::Pool>,
+    area: Option<Id>,
+    declared_content: bool,
+    theme_epoch: u64,
     /// `Preview unavailable: <reason>. Use Edit.`, when the text cannot be
     /// previewed.
     failed: Option<Arc<str>>,
@@ -556,7 +608,7 @@ impl MdPreview {
             Arc::clone(&doc),
             FeedList::new(Tree::new(), Arc::new(Folds::default())),
         );
-        let mut surface = Surface::new(prepare, &cx.pool);
+        let mut surface = Surface::new(Arc::clone(&prepare), &cx.pool);
         surface.set_rows(list.clone(), &[]);
         let mut view = SurfaceView::new(Id::new("md-preview"), surface);
         view.set_line_height(40.0);
@@ -566,6 +618,13 @@ impl MdPreview {
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             shown: None,
             asked: None,
+            ticket: 0,
+            candidate: None,
+            prepare,
+            pool: Arc::clone(&cx.pool),
+            area: None,
+            declared_content: false,
+            theme_epoch: 0,
             failed: None,
             limits: None,
             want_line: Some(line),
@@ -606,137 +665,6 @@ impl MdPreview {
         self.view
             .layout()
             .is_some_and(|l| !l.needs_frame && l.placeholders == 0)
-    }
-
-    /// Asks for the document of the editor's text at `revision` when the
-    /// rows show another and nothing is asked. `post` takes the answer
-    /// to the UI thread.
-    pub(crate) fn sync(
-        &mut self,
-        hub: &Hub,
-        (snapshot, revision): (&ev_edit::buffer::Snapshot, u64),
-        settings: Option<&std::path::Path>,
-        post: impl FnOnce(Answer) + Send + 'static,
-    ) {
-        if self.asked.is_some() || self.shown == Some(revision) {
-            return;
-        }
-        self.asked = Some(revision);
-        let generation = self.generation;
-        let snapshot = snapshot.clone();
-        let base = Arc::clone(&self.document().ids);
-        let limits = self.limits.clone();
-        let settings = settings.map(std::path::Path::to_path_buf);
-        #[cfg(feature = "probe")]
-        let gate = self.gate.clone();
-        #[cfg(feature = "probe")]
-        let posted = self.gate.clone();
-        hub.compute(
-            move || {
-                #[cfg(feature = "probe")]
-                gate.wait();
-                let limits = limits.unwrap_or_else(|| {
-                    settings.as_deref().map_or_else(
-                        || Ok(document::Limits::default()),
-                        crate::settings::store::preview_limits,
-                    )
-                });
-                #[allow(unused_mut)] // a probe may install a drop witness
-                let mut result = limits
-                    .clone()
-                    .and_then(|limits| derive_with_limits(&text_of(&snapshot), base, limits));
-                #[cfg(feature = "probe")]
-                gate.record(&mut result);
-                (result, limits)
-            },
-            move |(result, limits)| {
-                post(Answer {
-                    generation,
-                    revision,
-                    result,
-                    limits,
-                });
-                #[cfg(feature = "probe")]
-                posted.did_post();
-            },
-        );
-    }
-
-    /// Takes an answer when it is the one asked for and of the text as
-    /// it is now (`revision`); returns whether it was applied. Any other
-    /// is dropped, and the next frame asks again.
-    pub(crate) fn answer(
-        &mut self,
-        answer: Answer,
-        revision: u64,
-        hub: &Hub,
-        cx: &mut impl FrameRequest,
-    ) -> bool {
-        if answer.generation != self.generation || self.asked != Some(answer.revision) {
-            answer.retire(hub);
-            return false;
-        }
-        self.asked = None;
-        self.limits = Some(answer.limits);
-        cx.request_frame();
-        if answer.revision != revision {
-            if let Ok(derived) = answer.result {
-                derived.retire(hub);
-            }
-            return false;
-        }
-        self.shown = Some(answer.revision);
-        match answer.result {
-            Ok(derived) => {
-                self.failed = None;
-                self.install(derived, hub);
-            }
-            Err(reason) => {
-                self.failed = Some(ev_edit::preview::markdown_unavailable(&reason).into());
-                self.install(
-                    Derived {
-                        doc: Arc::new(Document::default()),
-                        base: Arc::from(Vec::new()),
-                        change: None,
-                    },
-                    hub,
-                );
-            }
-        }
-        true
-    }
-
-    fn install(&mut self, derived: Derived, hub: &Hub) {
-        // keep every old payload alive until both UI lists release it;
-        // the hub then releases the final keeper under its bounded
-        // retirement policy (including its existing overload fallback)
-        let previous = Arc::clone(self.document());
-        let old = self.list.document().len();
-        let same_base = Arc::ptr_eq(&derived.base, &self.document().ids);
-        let doc = derived.doc;
-        let new = doc.len();
-        let feed = self.list.feed().with_rows(doc.rows.clone());
-        self.list = PreviewList::new(Arc::clone(&doc), feed);
-        let change = match derived.change {
-            Some((old, new)) if same_base => Some(Change { old, new }),
-            None if same_base => None,
-            _ => Some(Change {
-                old: 0..old,
-                new: 0..new,
-            }),
-        };
-        let surface = self.view.surface_mut();
-        match change {
-            Some(change) => surface.set_rows(self.list.clone(), &[change]),
-            None => surface.set_rows(self.list.clone(), &[]),
-        }
-        if let Some(search) = &mut self.search {
-            search.mark_stale();
-        }
-        hub.retire((previous, derived.base));
-        if let Some(line) = self.want_line.take() {
-            self.show_line(line);
-        }
     }
 
     /// Puts the piece that holds `line` of the file at the top.
@@ -852,6 +780,7 @@ impl MdPreview {
     pub(crate) fn theme_changed(&mut self) {
         use ev_live::RowBody;
         use ev_live::row::model::BlockKind;
+        self.theme_epoch = self.theme_epoch.wrapping_add(1);
         let ids: Vec<u64> = self
             .list
             .feed()

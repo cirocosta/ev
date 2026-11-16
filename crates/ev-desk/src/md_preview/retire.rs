@@ -1,6 +1,6 @@
-//! Whole previews own an index, prepared rows and find state. Move their
-//! destruction to the existing hub worker pool, with a fixed in-flight
-//! cap and the same nonblocking caller fallback as snapshot retirement.
+//! Whole previews and displaced built surfaces own indices and lists.
+//! Move their destruction to the existing hub worker pool, with one
+//! fixed in-flight cap and snapshot retirement's nonblocking fallback.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,9 +30,14 @@ impl Drop for Permit {
     }
 }
 
-struct RetiredPreview {
-    _preview: Box<MdPreview>,
+struct RetiredData {
+    _payload: Payload,
     _permit: Permit,
+}
+
+enum Payload {
+    Preview { _preview: Box<MdPreview> },
+    Built { _built: Box<super::Built> },
 }
 
 #[derive(Default)]
@@ -52,14 +57,22 @@ impl Retirement {
     }
 
     pub(crate) fn retire(&self, hub: &Hub, preview: Box<MdPreview>) {
+        self.enqueue(hub, Payload::Preview { _preview: preview });
+    }
+
+    pub(super) fn built(&self, hub: &Hub, built: Box<super::Built>) {
+        self.enqueue(hub, Payload::Built { _built: built });
+    }
+
+    fn enqueue(&self, hub: &Hub, payload: Payload) {
         let Some(permit) = self.reserve() else {
             #[cfg(feature = "probe")]
             self.shared.caller_drops.fetch_add(1, Ordering::Release);
-            drop(preview);
+            drop(payload);
             return;
         };
-        let retired = RetiredPreview {
-            _preview: preview,
+        let retired = RetiredData {
+            _payload: payload,
             _permit: permit,
         };
         #[cfg(feature = "probe")]
@@ -95,8 +108,8 @@ impl Retirement {
     }
 }
 
-/// Whole-preview destruction, measured only in probe builds. Worker
-/// drops count after the view, index and search fields were destroyed.
+/// Preview-owned data destruction, measured only in probe builds. Worker
+/// drops count after the view or built surface's fields were destroyed.
 #[cfg(feature = "probe")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CloseStats {

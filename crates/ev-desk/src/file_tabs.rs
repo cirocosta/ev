@@ -573,10 +573,30 @@ impl Desk {
         let Some(tab) = self.views.shown_file_mut() else {
             return false;
         };
+        let tab_serial = tab.serial;
         if *tab.host.phase() == Phase::Ready {
             if tab.previewing {
                 if let Some(preview) = tab.preview.as_mut() {
-                    preview.view.paint(cx);
+                    let buffer = tab.host.editor().document().buffer();
+                    let revision = buffer.revision();
+                    if let Some(geometry) =
+                        preview.paint(cx, revision, self.wiring.hub(), &self.md_retirement)
+                    {
+                        let snapshot = buffer.snapshot();
+                        let (inbox, waker) = (Arc::clone(&self.inbox), self.cx.waker.clone());
+                        preview.sync(
+                            self.wiring.hub(),
+                            (&snapshot, revision),
+                            geometry,
+                            self.settings.files.settings.as_deref(),
+                            move |answer| {
+                                inbox.push(
+                                    crate::wiring::Mail::MdPreview(tab_serial, Box::new(answer)),
+                                    &waker,
+                                );
+                            },
+                        );
+                    }
                 }
             } else {
                 tab.host.editor_mut().paint(cx);
