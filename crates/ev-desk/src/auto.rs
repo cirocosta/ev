@@ -34,6 +34,7 @@ use ev_ui::{Guides, Ui};
 
 mod expanded_preview;
 mod mcp;
+mod missing;
 mod waits;
 
 use crate::app::{Desk, Setup};
@@ -67,6 +68,8 @@ struct World {
 enum Staging {
     /// The firehose's sessions.
     No,
+    /// a synthetic absent session, through the normal Missing grace.
+    Missing,
     /// One session with a long prompt and a tall older answer.
     Messages,
     /// The sidebar's marks.
@@ -150,6 +153,7 @@ impl World {
                 ..self.params()
             }));
             return match self.staged {
+                Staging::Missing => one(missing::source(), idle),
                 Staging::Messages => {
                     let (source, key) = crate::staged::messages();
                     (Arc::new(source), idle, vec![key])
@@ -439,6 +443,10 @@ const FEED_MCP: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::McpApprovals),
     ..MESSAGES
 };
+const MISSING: World = World {
+    staged: Staging::Missing,
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -661,6 +669,8 @@ pub enum TimelinePose {
 /// How a screenshot is arranged.
 #[derive(Copy, Clone)]
 enum Pose {
+    /// synthetic Missing reason in the Details view.
+    MissingDetails,
     /// The Timeline view, as [`TimelinePose`] says.
     Timeline(TimelinePose),
     /// The Changes view, as [`ChangesPose`] says.
@@ -954,7 +964,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 269] = [
+static SHOTS: [Shot; 271] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1963,6 +1973,20 @@ static SHOTS: [Shot; 269] = [
         NARROW,
     ),
     sized(
+        "385-missing-details-light",
+        MISSING,
+        false,
+        Pose::MissingDetails,
+        NARROW,
+    ),
+    sized(
+        "386-missing-details-dark",
+        MISSING,
+        true,
+        Pose::MissingDetails,
+        NARROW,
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2204,6 +2228,9 @@ impl Auto {
     /// The feed and the sidebar have their rows prepared, and the active
     /// session is caught up with its source.
     fn ready(desk: &mut Desk, pose: Option<Pose>) -> bool {
+        if matches!(pose, Some(Pose::MissingDetails)) {
+            return missing::world_ready(desk);
+        }
         // the notification stream has delivered its first snapshot
         if matches!(pose, Some(Pose::InboxOpen | Pose::InboxBell)) && !desk.inbox_ready() {
             return false;
@@ -2443,6 +2470,7 @@ impl Auto {
     /// Poses the window for a screenshot.
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
+            Pose::MissingDetails => missing::pose(desk),
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
             Pose::FeedMcp => mcp::pose(desk),
             Pose::FeedApprovals => waits::pose(desk, false),
@@ -3324,6 +3352,7 @@ impl Script for Auto {
                     Pose::Changes(pose) => desk.changes_posed(pose),
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::ExpandedPreview => expanded_preview::ready(desk),
+                    Pose::MissingDetails => missing::ready(desk),
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     Pose::FeedMcp => {
@@ -3345,6 +3374,14 @@ impl Script for Auto {
                     && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
+                    if matches!(shot.pose, Pose::MissingDetails)
+                        && let Err(error) = missing::check(desk, ui)
+                    {
+                        self.failures.push(format!("{}: {error}", shot.name));
+                        self.late = None;
+                        self.stage = Stage::ShotWorld(n + 1);
+                        return;
+                    }
                     if matches!(
                         shot.pose,
                         Pose::FeedApprovals | Pose::FeedQuestions | Pose::FeedMcp
@@ -3381,7 +3418,10 @@ impl Script for Auto {
                     && (posed.is_none()
                         || matches!(
                             shot.pose,
-                            Pose::FeedApprovals | Pose::FeedQuestions | Pose::FeedMcp
+                            Pose::FeedApprovals
+                                | Pose::FeedQuestions
+                                | Pose::FeedMcp
+                                | Pose::MissingDetails
                         ))
                 {
                     self.failures.push(format!("{} never settled", shot.name));

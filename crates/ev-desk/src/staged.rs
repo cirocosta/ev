@@ -45,6 +45,8 @@ pub struct Staged {
     machine_refresh: Option<bool>,
     /// the dedicated approvals world accepts requests without a journal update.
     approval_requests: bool,
+    /// a dedicated missing-session world returns this on every attempt.
+    missing_reason: Option<Arc<str>>,
 }
 
 /// What a staged server answers when asked for a session's changes.
@@ -91,12 +93,19 @@ impl Staged {
             streaming: String::new(),
             machine_refresh: None,
             approval_requests: false,
+            missing_reason: None,
         }
     }
 
     /// accept only control/decision requests, leaving their journal unsettled.
     pub(crate) fn accepting_approvals(mut self) -> Self {
         self.approval_requests = true;
+        self
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn missing_reason(mut self, why: &str) -> Self {
+        self.missing_reason = Some(why.into());
         self
     }
 
@@ -233,6 +242,13 @@ impl Source for Staged {
         cancel: CancellationToken,
         out: Sender<ev_live::Batch>,
     ) -> BoxFuture<'static, ()> {
+        if let Some(why) = self.missing_reason.clone() {
+            return Box::pin(async move {
+                let _ = out
+                    .send(ev_live::Batch::now(vec![Signal::MissingReason(why)]))
+                    .await;
+            });
+        }
         let events = self.journals.get(&*session.id).cloned();
         let controller = self.controller.clone();
         let streaming = self.streaming.clone();
@@ -1925,4 +1941,114 @@ pub fn timeline(world: TimelineWorld) -> (Staged, SessionKey) {
     let (mut staged, key) = single((TIMELINE_ID.to_owned(), Vec::new()), title, status);
     staged.journals = journals;
     (staged, key)
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::*;
+    use std::task::{Context, Poll, Waker};
+
+    fn session() -> ev_protocol::Event {
+        let event: ev_protocol::Event = serde_json::from_value(json!({
+            "seq":1,"time":"2026-10-18T10:00:00Z","type":"session",
+            "session":{"id":MESSAGES_ID,"settings":{"model":"m","permissions":"ask"}}
+        }))
+        .expect("session");
+        ev_protocol::State::default()
+            .apply(&event)
+            .expect("valid journal");
+        event
+    }
+
+    #[test]
+    fn the_missing_world_returns_only_its_reason_on_each_attempt_and_refuses_effects() {
+        let (staged, key) = single(
+            (MESSAGES_ID.to_owned(), vec![session()]),
+            "synthetic",
+            SessionStatus::Idle,
+        );
+        let source = staged.missing_reason("synthetic refusal (404)");
+        let mut cx = Context::from_waker(Waker::noop());
+        for after in [0, 17] {
+            let (out, mut received) = tokio::sync::mpsc::channel(1);
+            let mut run = source.follow(key.clone(), after, CancellationToken::new(), out);
+            assert_eq!(
+                run.as_mut().poll(&mut cx),
+                Poll::Ready(()),
+                "return lets the normal supervisor retry"
+            );
+            let batch = received.try_recv().expect("one reason batch");
+            let [Signal::MissingReason(why)] = batch.signals.as_slice() else {
+                panic!("unexpected signals: {:?}", batch.signals);
+            };
+            assert!(Arc::ptr_eq(
+                why,
+                source.missing_reason.as_ref().expect("original reason")
+            ));
+            assert_eq!(&**why, "synthetic refusal (404)");
+            assert_eq!(
+                received.try_recv().expect_err("no journal/Connected/Live"),
+                tokio::sync::mpsc::error::TryRecvError::Disconnected
+            );
+        }
+        for command in [
+            ev_live::Command::Claim,
+            ev_live::Command::Decide {
+                approval: "synthetic".into(),
+                approved: true,
+                reason: String::new(),
+            },
+            ev_live::Command::Submit {
+                id: "synthetic".into(),
+                text: "must not send".into(),
+                mode: ev_live::SubmitMode::Steer,
+                attachments: Vec::new(),
+            },
+        ] {
+            let mut request = source.request(key.clone(), command);
+            let Poll::Ready(answer) = request.as_mut().poll(&mut cx) else {
+                panic!("default refusal pending");
+            };
+            assert_eq!(
+                answer.expect_err("effects refused").to_string(),
+                "this source sends no commands"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_journal_and_unknown_session_worlds_keep_their_original_follow_paths() {
+        for known in [false, true] {
+            let (source, key) = single(
+                (MESSAGES_ID.to_owned(), vec![session()]),
+                "ordinary",
+                SessionStatus::Idle,
+            );
+            let key = if known {
+                key
+            } else {
+                SessionKey::new("alpha", "missing")
+            };
+            let cancel = CancellationToken::new();
+            let (out, mut received) = tokio::sync::mpsc::channel(1);
+            let mut run = source.follow(key, 0, cancel.clone(), out);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(run.as_mut().poll(&mut cx).is_pending());
+            let batch = received.try_recv().expect("initial batch");
+            if known {
+                assert_eq!(batch.signals.len(), 3);
+                assert_eq!(batch.signals[0], Signal::Connected);
+                assert!(
+                    matches!(&batch.signals[1], Signal::Event(e) if e.kind == "session" && e.seq == 1)
+                );
+                assert!(
+                    matches!(&batch.signals[2], Signal::Event(e) if e.kind == "live" && e.live.is_some())
+                );
+            } else {
+                assert_eq!(batch.signals, [Signal::Missing]);
+            }
+            cancel.cancel();
+            assert_eq!(run.as_mut().poll(&mut cx), Poll::Ready(()));
+        }
+    }
 }
