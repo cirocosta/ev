@@ -89,6 +89,9 @@ pub struct View {
     pub more: usize,
     /// "N unread".
     pub header: String,
+    /// "N older notifications are not listed", when `more` is not zero:
+    /// formatted with the cards, not in a frame.
+    pub more_text: String,
 }
 
 /// What the reader did in the panel in one frame.
@@ -211,6 +214,10 @@ impl Notices {
         let shown = self.snap.len().min(SHOWN);
         self.view.today = self.snap.since(midnight).min(shown);
         self.view.more = self.snap.len() - shown;
+        self.view.more_text.clear();
+        if self.view.more > 0 {
+            self.view.more_text = format!("{} older notifications are not listed", self.view.more);
+        }
         self.view.header.clear();
         if !self.snap.is_empty() {
             self.view.header = format!("{} unread", self.snap.len());

@@ -3,7 +3,10 @@
 //! the header and `All caught up` when there is nothing.
 //!
 //! It floats under the bell, 380 points wide, and is declared in the
-//! bell's scope, as a menu is under its trigger. The cards are built by
+//! bell's scope, as a menu is under its trigger, in the popup look
+//! (`chrome::popup`). A card: the title in the ui role at 500, the body
+//! in the label role's second ink, where and when in the caption role,
+//! the actions right-aligned, 8 apart. The cards are built by
 //! `crate::inbox::Notices::build`; this only declares them.
 
 use ev_draw::color::Paint;
@@ -11,11 +14,16 @@ use ev_draw::text::TextStyle;
 use ev_ui::{Align, Anchor, Edges, Id, Role, Side, Sizing, Style, Ui};
 
 use super::controls::{Button, Kind, button};
+use super::popup::Popup;
 use crate::inbox::{Card, Out, View};
-use crate::theme::{Styles, slots};
+use crate::theme::{Styles, height, role, space};
 
 /// The panel's width.
 const WIDTH: f32 = 380.0;
+/// The tallest the panel gets.
+const HEIGHT: f32 = 700.0;
+/// The least the panel keeps, in a short window.
+const LEAST: f32 = 120.0;
 
 /// Declares the panel under `bell`. `window` is the window's size.
 pub fn panel(
@@ -30,20 +38,18 @@ pub fn panel(
         out.close = true;
         return;
     }
-    let t = ui.theme();
-    let (raised, border) = (t.raised, t.border);
-    let width = (window.0 - 16.0).clamp(1.0, WIDTH);
-    let height = (window.1 - 70.0).clamp(120.0, 700.0);
-    let style = Style::column()
-        .size(Sizing::Fixed(width), Sizing::fit(0.0, height))
-        .fill(raised)
-        .border(1.0, border)
-        .radius(10.0);
+    let popup = Popup::MENU;
+    // within the window: the strip above and a margin below
+    let width = (window.0 - 2.0 * space::S16).clamp(1.0, WIDTH);
+    let height = (window.1 - height::STRIP - space::S32).clamp(LEAST, HEIGHT);
+    let style = popup
+        .panel()
+        .size(Sizing::Fixed(width), Sizing::fit(0.0, height));
     let at = Anchor::Node {
         id: bell,
         side: Side::Below,
         align: Align::End,
-        offset: ev_draw::geom::Point::new(0.0, 6.0),
+        offset: ev_draw::geom::Point::new(0.0, space::S4),
     };
     ui.floating(Id::new("inbox"), at, &style, |ui| {
         header(ui, styles, view, out);
@@ -52,8 +58,8 @@ pub fn panel(
             return;
         }
         let body = Style::column()
-            .size(Sizing::GROW, Sizing::fit(0.0, height - 44.0))
-            .padding(Edges::xy(6.0, 4.0));
+            .size(Sizing::GROW, Sizing::fit(0.0, height - height::STRIP))
+            .gap(space::S4);
         ui.scroll(Id::new("inbox-list"), &body, |ui| {
             if view.today > 0 {
                 day(ui, styles, "Today", 0);
@@ -65,14 +71,9 @@ pub fn panel(
                 self::card(ui, styles, card, at, out);
             }
             if view.more > 0 {
-                let faint = Style::row().padding(Edges::xy(8.0, 6.0));
+                let faint = Style::row().padding(Edges::xy(popup.inset, space::S8));
                 ui.container(Id::new("more"), &faint, |ui| {
-                    ui.label(
-                        Id::new("l"),
-                        &format!("{} older notifications are not listed", view.more),
-                        &styles.faint,
-                        false,
-                    );
+                    ui.label(Id::new("l"), &view.more_text, &styles.caption, false);
                 });
             }
         });
@@ -80,15 +81,22 @@ pub fn panel(
 }
 
 fn header(ui: &mut Ui, styles: &Styles, view: &View, out: &mut Out) {
+    // the heading on the cards' text edge; Mark all read's box ends on
+    // the panel's padding
     let row = Style::row()
-        .size(Sizing::GROW, Sizing::Fixed(40.0))
-        .padding(Edges::xy(14.0, 0.0))
-        .gap(8.0)
+        .size(Sizing::GROW, Sizing::Fixed(height::STRIP))
+        .padding(Edges {
+            left: Popup::MENU.inset,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+        })
+        .gap(space::S8)
         .align(Align::Start, Align::Center);
     ui.container(Id::new("inbox-head"), &row, |ui| {
-        ui.label(Id::new("title"), "Notifications", &styles.bold, false);
+        ui.label(Id::new("title"), "Notifications", &styles.ui_strong, false);
         if !view.header.is_empty() {
-            ui.label(Id::new("count"), &view.header, &styles.faint, false);
+            ui.label(Id::new("count"), &view.header, &styles.caption, false);
         }
         ui.spacer(Sizing::GROW, Sizing::Fixed(1.0));
         if !view.cards.is_empty()
@@ -97,7 +105,7 @@ fn header(ui: &mut Ui, styles: &Styles, view: &View, out: &mut Out) {
                 styles,
                 None,
                 Id::new("read-all"),
-                Button::new(Kind::Ghost, "Mark all read"),
+                Button::new(Kind::Ghost, "Mark all read").chrome(),
             )
         {
             out.read_all = true;
@@ -108,34 +116,32 @@ fn header(ui: &mut Ui, styles: &Styles, view: &View, out: &mut Out) {
 fn nothing(ui: &mut Ui, styles: &Styles) {
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(0.0, 36.0))
-        .gap(6.0)
+        .padding(Edges::xy(0.0, space::S32))
+        .gap(space::S4)
         .align(Align::Center, Align::Center);
     ui.container(Id::new("caught-up"), &column, |ui| {
-        ui.label(Id::new("a"), "All caught up", &styles.control_muted, false);
+        ui.label(Id::new("a"), "All caught up", &styles.ui, false);
         ui.label(
             Id::new("b"),
             "New notifications will appear here",
-            &styles.faint,
+            &styles.label,
             false,
         );
     });
 }
 
 fn day(ui: &mut Ui, styles: &Styles, label: &str, at: u64) {
-    let row = Style::row().padding(Edges::xy(8.0, 4.0));
-    ui.container(Id::new("day").with(at), &row, |ui| {
-        ui.label(Id::new("l"), label, &styles.faint, false);
-    });
+    Popup::MENU.section(ui, styles, Id::new("day").with(at), label);
 }
 
 fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
     let note = &card.entry.notification;
+    let popup = Popup::MENU;
     let style = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .padding(Edges::xy(8.0, 8.0))
-        .gap(2.0)
-        .radius(6.0);
+        .padding(Edges::xy(popup.inset, space::S8))
+        .gap(space::S2)
+        .radius(popup.row_radius());
     let response = ui.clickable(
         Id::new("card").with(at as u64),
         Role::Button,
@@ -144,19 +150,20 @@ fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
         |ui, _| {
             let top = Style::row()
                 .size(Sizing::GROW, Sizing::FIT)
-                .gap(8.0)
+                .gap(space::S8)
                 .align(Align::Start, Align::Center);
             ui.container(Id::new("top"), &top, |ui| {
+                // unread: the accent, which means "this waits for you"
                 let dot = TextStyle {
-                    paint: Paint::indexed(slots::QUESTION),
-                    ..styles.faint
+                    paint: Paint::indexed(role::ACCENT),
+                    ..styles.caption
                 };
                 ui.label(Id::new("dot"), "\u{25cf}", &dot, false);
                 let name = Style::row().size(Sizing::grow_between(0.0, f32::INFINITY), Sizing::FIT);
                 ui.container(Id::new("name"), &name, |ui| {
-                    ui.label_truncated(Id::new("l"), &note.title, &styles.bold);
+                    ui.label_truncated(Id::new("l"), &note.title, &styles.ui_medium);
                 });
-                ui.label(Id::new("ago"), &card.ago, &styles.faint, false);
+                ui.label(Id::new("ago"), &card.ago, &styles.caption, false);
             });
             if !note.detail.is_empty() && note.question.is_none() {
                 let detail = if note.kind == "approval" {
@@ -164,11 +171,11 @@ fn card(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) {
                 } else {
                     &note.detail
                 };
-                ui.label_truncated(Id::new("detail"), detail, &styles.small);
+                ui.label_truncated(Id::new("detail"), detail, &styles.label);
             }
-            ui.label_truncated(Id::new("place"), &card.place, &styles.faint);
+            ui.label_truncated(Id::new("place"), &card.place, &styles.caption);
             if !note.done.is_empty() {
-                ui.label(Id::new("done"), &note.done, &styles.small, false);
+                ui.label(Id::new("done"), &note.done, &styles.label, false);
             } else if note.question.is_none() {
                 actions(ui, styles, card, at, out);
             }
@@ -189,23 +196,23 @@ fn actions(ui: &mut Ui, styles: &Styles, card: &Card, at: usize, out: &mut Out) 
     }
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(4.0)
+        .gap(space::S4)
         .padding(Edges {
             left: 0.0,
             right: 0.0,
-            top: 6.0,
+            top: space::S8,
             bottom: 0.0,
         });
     let row = Style::row()
         .size(Sizing::GROW, Sizing::FIT)
-        .gap(6.0)
+        .gap(space::S8)
         .align(Align::End, Align::Center);
     ui.container(Id::new("actions"), &column, |ui| {
         if card.armed.is_some() {
             ui.label(
                 Id::new("armed"),
                 "Another client has control; click again to take it",
-                &styles.faint,
+                &styles.label,
                 true,
             );
         }
