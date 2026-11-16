@@ -73,7 +73,7 @@ impl SessionKey {
 }
 
 /// What a tab shows.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Tab {
     /// A session's conversation.
@@ -110,6 +110,66 @@ pub enum Tab {
     },
     /// A tab of a kind this version does not know, kept as it was.
     Other(Value),
+}
+
+impl<'de> Deserialize<'de> for Tab {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(input)?;
+        if value.get("file").is_some() || value.get("view").is_some() {
+            let extra = |field: &str| {
+                value
+                    .as_object()
+                    .expect("reference envelope")
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != field)
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            };
+            // reserved envelopes never fall back to a legacy owner marker,
+            // including unknown kinds and ambiguous file/view envelopes.
+            let reference = match (value.get("file"), value.get("view")) {
+                (Some(file), None) => {
+                    serde_json::from_value(file.clone())
+                        .ok()
+                        .map(|file| Self::FileReference {
+                            file,
+                            extra: extra("file"),
+                        })
+                }
+                (None, Some(view)) => {
+                    serde_json::from_value(view.clone())
+                        .ok()
+                        .map(|view| Self::ViewReference {
+                            view,
+                            extra: extra("view"),
+                        })
+                }
+                _ => None,
+            };
+            return Ok(reference.unwrap_or(Self::Other(value)));
+        }
+        if let Ok(session) = serde_json::from_value::<SessionKey>(value.clone()) {
+            return Ok(Self::Session(session));
+        }
+        let key = |field: &str| {
+            value
+                .get(field)
+                .and_then(|key| serde_json::from_value::<SessionKey>(key.clone()).ok())
+        };
+        if let Some(owner) = key("owner") {
+            return Ok(match value.get("id").and_then(Value::as_str) {
+                Some(id) => Self::Terminal {
+                    owner,
+                    id: id.to_owned(),
+                },
+                None => Self::File { owner },
+            });
+        }
+        Ok(match key("changes") {
+            Some(changes) => Self::Changes { changes },
+            None => Self::Other(value),
+        })
+    }
 }
 
 /// The current file-tab identity. Paths have empty and `.` segments removed;

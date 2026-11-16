@@ -68,9 +68,9 @@ fn the_old_viewers_file_reads() {
 #[test]
 fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
     let references = [
-        json!({"file":{"machine":"mac","root":"/work","path":"src/../a.rs", "future":7}, "tab_color":"blue"}),
-        json!({"view":{"kind":"details","session":["mac","a"],"future":7}, "tab_color":"blue"}),
-        json!({"view":{"kind":"timeline","session":["mac","a"]}}),
+        json!({"file":{"machine":"mac","root":"/work","path":"src/../a.rs", "future":7}, "tab_color":"blue", "owner":["mac","a"], "changes":["mac","b"]}),
+        json!({"view":{"kind":"details","session":["mac","a"],"future":7}, "tab_color":"blue", "owner":["mac","a"]}),
+        json!({"view":{"kind":"timeline","session":["mac","a"]}, "changes":["mac","a"]}),
         json!({"view":{"kind":"files","machine":"mac","root":"/work"}}),
     ];
     for value in references {
@@ -82,8 +82,8 @@ fn canonical_references_do_not_parse_as_legacy_files_and_keep_unknown_fields() {
         assert_eq!(serde_json::to_value(tab).unwrap(), value);
     }
     for value in [
-        json!({"view":{"kind":"future","session":["mac","a"],"config":[1,2]}}),
-        json!({"file":{"machine":"mac","future_path":{"inode":8}}}),
+        json!({"view":{"kind":"future","session":["mac","a"],"config":[1,2]}, "owner":["mac","a"]}),
+        json!({"file":{"machine":"mac","future_path":{"inode":8}}, "changes":["mac","a"]}),
     ] {
         let tab: Tab = serde_json::from_value(value.clone()).unwrap();
         assert!(matches!(tab, Tab::Other(_)));
