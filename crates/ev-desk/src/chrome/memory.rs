@@ -196,21 +196,36 @@ pub struct Panel {
     posed: Option<Arc<str>>,
     /// The styles of the rows' inline Markdown, for the rows of `taken`.
     inline: Inline,
+    /// How many rows "Show N more" counts, and its words.
+    more: (usize, String),
 }
 
-/// The spans of each row's words in the text styles they draw in, built
-/// once per snapshot of rows: a steady frame hands them to the labels as
-/// they are, and the labels shape nothing.
+/// The spans of each row's words in the text styles they draw in, for
+/// the rows the panel shows: a steady frame hands them to the labels as
+/// they are, and the labels shape nothing. The data plane parsed the
+/// spans; this only gives each its two text styles. A new snapshot keeps
+/// the buffers of every row whose fact is the same (by id and text, the
+/// spans' only input) wherever it moved, and builds the others; rows
+/// past the shown ones are built when "Show N more" shows them.
 #[derive(Default)]
 struct Inline {
     /// The watch and the slot generation the spans were built for;
     /// zeros for none.
     taken: (u64, u64),
+    /// The spans of the snapshot's first rows, in its order.
     rows: Vec<RowSpans>,
+    /// The last snapshot's rows while a new one takes them, and where
+    /// each is by its fact's key: kept for their capacity.
+    spare: Vec<Option<RowSpans>>,
+    index: rustc_hash::FxHashMap<u64, usize>,
+    /// How many rows' spans were built, in all.
+    #[cfg(feature = "probe")]
+    prepared: u64,
 }
 
-#[derive(Default)]
 struct RowSpans {
+    /// The fact they were built for.
+    fact: Arc<Fact>,
     ranges: Vec<std::ops::Range<usize>>,
     /// In the prose ink, and in the faint one of a row that is gone or
     /// busy.
@@ -219,29 +234,71 @@ struct RowSpans {
 }
 
 impl Inline {
-    /// Builds the spans of `snap`'s rows when they are new.
-    fn update(&mut self, snap: &MemorySnap, taken: (u64, u64), styles: &Styles, look: &Look) {
-        if self.taken == taken && self.rows.len() == snap.rows.len() {
+    /// Builds the spans of `snap`'s first `shown` rows that are new.
+    fn update(
+        &mut self,
+        snap: &MemorySnap,
+        (taken, shown): ((u64, u64), usize),
+        styles: &Styles,
+        look: &Look,
+    ) {
+        let shown = shown.min(snap.rows.len());
+        if self.taken == taken && self.rows.len() >= shown {
             return;
         }
-        self.taken = taken;
-        self.rows.clear();
+        if self.taken != taken {
+            self.taken = taken;
+            self.index.clear();
+            self.spare.clear();
+            for (at, old) in self.rows.drain(..).enumerate() {
+                self.index.insert(key(&old.fact.id), at);
+                self.spare.push(Some(old));
+            }
+        }
+        for row in &snap.rows[self.rows.len()..shown] {
+            let kept = self
+                .index
+                .get(&key(&row.fact.id))
+                .and_then(|&at| self.spare.get_mut(at))
+                .filter(|old| {
+                    old.as_ref().is_some_and(|old| {
+                        old.fact.id == row.fact.id
+                            && (Arc::ptr_eq(&old.fact, &row.fact) || old.fact.text == row.fact.text)
+                    })
+                })
+                .and_then(Option::take);
+            let spans = if let Some(mut old) = kept {
+                old.fact = Arc::clone(&row.fact);
+                old
+            } else {
+                #[cfg(feature = "probe")]
+                {
+                    self.prepared += 1;
+                }
+                RowSpans::new(row, styles, look)
+            };
+            self.rows.push(spans);
+        }
+    }
+}
+
+impl RowSpans {
+    fn new(row: &MemoryRow, styles: &Styles, look: &Look) -> Self {
         let style = |base: TextStyle, span: &ev_live::row::Span| {
             crate::feed::paint::text::span_style(styles, base, span.style)
         };
-        for row in snap.rows.iter() {
-            let spans = row.spans.iter().filter(|span| {
-                let range = span.range.start as usize..span.range.end as usize;
-                range.start < range.end && row.words.get(range).is_some()
-            });
-            self.rows.push(RowSpans {
-                ranges: spans
-                    .clone()
-                    .map(|span| span.range.start as usize..span.range.end as usize)
-                    .collect(),
-                styles: spans.clone().map(|span| style(look.prose, span)).collect(),
-                faint: spans.map(|span| style(look.faint_prose, span)).collect(),
-            });
+        let spans = row.spans.iter().filter(|span| {
+            let range = span.range.start as usize..span.range.end as usize;
+            range.start < range.end && row.words.get(range).is_some()
+        });
+        Self {
+            fact: Arc::clone(&row.fact),
+            ranges: spans
+                .clone()
+                .map(|span| span.range.start as usize..span.range.end as usize)
+                .collect(),
+            styles: spans.clone().map(|span| style(look.prose, span)).collect(),
+            faint: spans.map(|span| style(look.faint_prose, span)).collect(),
         }
     }
 }
@@ -339,6 +396,12 @@ impl Panel {
         }
         self.snap = snap;
         true
+    }
+
+    /// How many rows' spans the panel prepared since its watch started.
+    #[cfg(feature = "probe")]
+    pub fn prepared(&self) -> u64 {
+        self.inline.prepared
     }
 
     /// The rows the panel shows.
@@ -661,7 +724,14 @@ pub fn show(
     let look = Look::new(styles);
     let mut out = Out::default();
     let before = panel.shape();
-    panel.inline.update(&panel.snap, panel.taken, styles, &look);
+    let shown = if panel.all {
+        panel.snap.rows.len()
+    } else {
+        panel.snap.rows.len().min(SHOWN)
+    };
+    panel
+        .inline
+        .update(&panel.snap, (panel.taken, shown), styles, &look);
     expire(ui, panel);
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
@@ -671,11 +741,6 @@ pub fn show(
         for (at, suggestion) in snap.suggestions.iter().enumerate() {
             suggest(ui, styles, &look, panel, at as u64, suggestion, &mut out);
         }
-        let shown = if panel.all {
-            snap.rows.len()
-        } else {
-            snap.rows.len().min(SHOWN)
-        };
         let rows = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("rows"), &rows, |ui| {
             for (at, row) in snap.rows[..shown].iter().enumerate() {
@@ -683,8 +748,12 @@ pub fn show(
             }
         });
         if snap.rows.len() > shown {
-            let more = format!("Show {} more", snap.rows.len() - shown);
-            let spec = Button::new(ButtonKind::Ghost, &more).chrome();
+            // worded when the count changes, not every frame
+            let hidden = snap.rows.len() - shown;
+            if panel.more.0 != hidden {
+                panel.more = (hidden, format!("Show {hidden} more"));
+            }
+            let spec = Button::new(ButtonKind::Ghost, &panel.more.1).chrome();
             if button(ui, styles, None, Id::new("more"), spec) {
                 panel.all = true;
             }
