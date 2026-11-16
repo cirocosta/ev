@@ -16,9 +16,9 @@ use crate::types::{Appearance, Time};
 pub enum Event {
     /// Draw now.
     Frame(FrameTime),
-    /// The content size or the scale changed. Delivered synchronously, also
-    /// during a live resize, and followed at once by a
-    /// [`FrameKind::Resize`] frame.
+    /// The content size or the scale changed. During a live resize it is
+    /// followed at once by a [`FrameKind::Resize`] frame. Other external
+    /// size changes are drawn on the display clock when it is available.
     Resized {
         /// Content size in logical pixels.
         size: (f32, f32),
@@ -88,7 +88,7 @@ pub enum FrameKind {
     /// it are done. `target` is an estimate of the next refresh. Present it
     /// normally.
     Immediate,
-    /// The window changed size or scale, and the host delivers the frame
+    /// During a live resize, the host delivers the frame
     /// from inside the `AppKit` resize callback with the layer's
     /// `presentsWithTransaction` set. The renderer must draw at the size of
     /// the latest `Resized`, `commit` the command buffer, call
