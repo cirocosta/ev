@@ -618,7 +618,13 @@ impl Ui<'_> {
                     state.text_event(t, &cx);
                     e.consume();
                 }
-                Event::Pointer(p) => state.pointer(p, mine, rect, &cx),
+                Event::Pointer(p) => {
+                    if e.pointer_press != Some(full) {
+                        state.drag = None;
+                        state.edge_at = None;
+                    }
+                    state.pointer(p, mine, rect, &cx);
+                }
                 Event::Scroll(s) if e.target == Some(viewport) && !e.consumed() => {
                     let line = self.core.theme.scroll_line;
                     if state.wheel(s, line, rect, &cx) {

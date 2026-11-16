@@ -94,3 +94,53 @@ fn a_suppressed_focused_field_retains_its_host_publication_without_allocating() 
         assert!(!rig.wants_frame());
     }
 }
+
+#[test]
+fn warm_queued_pointer_ownership_allocates_nothing() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    let mut initial = ev_ui::TextFieldState::new();
+    initial.set_text("abcdefghijklmnopqrstuvwxyz");
+    let state = Rc::new(RefCell::new(initial));
+    let field = Rc::clone(&state);
+    let owner = Rc::new(Cell::new(false));
+    let capture = Rc::clone(&owner);
+    let mut rig = Rig::new(
+        move |ui| {
+            ui.scope(Id::new("panel"), |ui| {
+                ui.text_field(
+                    Id::new("field"),
+                    &mut field.borrow_mut(),
+                    "",
+                    &common::field::single_style(),
+                );
+            });
+        },
+        Box::new(move |cx, _, _| {
+            if capture.get() {
+                cx.handled();
+            }
+        }),
+    );
+    for round in 0..12 {
+        let before = thread_counts().0;
+        rig.send(pointer_down(10.0, 10.0));
+        rig.send(pointer_move(34.0, 10.0));
+        owner.set(true);
+        rig.send(pointer_up(34.0, 10.0));
+        owner.set(false);
+        rig.send(pointer_move(500.0, 10.0));
+        rig.send(pointer_down(34.0, 10.0));
+        rig.send(pointer_move(52.0, 10.0));
+        rig.send(pointer_up(70.0, 10.0));
+        let count = thread_counts().0 - before;
+        if round >= 3 {
+            assert_eq!(count, 0, "queued ownership batch {round}");
+        }
+        // selection/IME publication has its own existing allocation budget.
+        rig.settle();
+        assert_eq!(state.borrow().selection(), (5, 11));
+        assert!(!rig.wants_frame());
+    }
+}

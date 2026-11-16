@@ -443,6 +443,7 @@ fn an_unbuilt_down_cannot_restart_drag_after_an_owned_release() {
     field.owner.set(true);
     field.rig.send(pointer_up(34.0, 10.0));
     field.owner.set(false);
+    field.rig.send(pointer_move(500.0, 10.0));
     field.rig.settle();
     // the ordinary Down can place the caret; the owned Up cannot click it.
     assert_eq!(field.state.borrow().selection(), (1, 1));

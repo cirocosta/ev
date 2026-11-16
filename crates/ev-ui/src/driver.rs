@@ -598,12 +598,13 @@ impl<A: App, P: Presenter> Driver<A, P> {
         self.core.events = events;
     }
 
-    fn queue(&mut self, event: &Event, target: Option<Id>, consumed: bool) {
+    fn queue(&mut self, event: &Event, target: Option<Id>, consumed: bool) -> &mut UiEvent {
         let events = &mut self.core.events;
         if events.len() >= EVENT_LIMIT {
             events.remove(0);
         }
         events.push(UiEvent::new(event.clone(), target, consumed));
+        events.last_mut().expect("queued event")
     }
 
     /// The cursor for the node under the pointer, from the frame on
@@ -682,19 +683,17 @@ impl<A: App, P: Presenter> Driver<A, P> {
                     ev_host::PointerKind::Down | ev_host::PointerKind::Up
                 );
                 let primary = matches!(p.button, Some(ev_host::Button::Left) | None);
+                let press_owner = if primary && p.kind == ev_host::PointerKind::Up {
+                    pressed_before
+                } else {
+                    core.inter.pressed
+                };
                 // the primary press or release an interactive node took
                 // is in its response already
                 // a modal float swallows what lands outside it
                 let blocked = core.prev.modal_root().is_some()
                     && at.is_some_and(|at| core.prev.hit(at).is_none());
-                let used = edge
-                    && (blocked
-                        || primary
-                            && if p.kind == ev_host::PointerKind::Down {
-                                core.inter.pressed.is_some()
-                            } else {
-                                pressed_before.is_some()
-                            });
+                let used = edge && (blocked || primary && press_owner.is_some());
                 // a primary press or release on nothing is queued for the
                 // next frame without asking for one (an idle window stays
                 // idle); the other buttons have no response to wait for
@@ -702,7 +701,7 @@ impl<A: App, P: Presenter> Driver<A, P> {
                 let urgent = changed || outside || tracked || (edge && !primary);
                 if edge || urgent {
                     // moves that change nothing are not worth queueing
-                    self.queue(event, target, used);
+                    self.queue(event, target, used).pointer_press = press_owner;
                     wanted |= urgent;
                 }
                 if hover_changed {
