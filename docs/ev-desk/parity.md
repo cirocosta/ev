@@ -118,10 +118,10 @@ capture and rows that meet the rule above.
 | [Composer](parity-composer.md) | 72 | 47 | 2 | 8 | 15 | 53 | 47 | 21 | 0 |
 | [Workspace](parity-workspace.md) | 88 | 43 | 7 | 21 | 17 | 61 | 18 | 13 | 0 |
 | [Commands](parity-commands.md) | 79 | 62 | 0 | 4 | 13 | 66 | 47 | 25 | 0 |
-| [Documents](parity-documents.md) | 70 | 49 | 1 | 5 | 15 | 55 | 23 | 7 | 0 |
+| [Documents](parity-documents.md) | 70 | 49 | 1 | 6 | 14 | 56 | 24 | 8 | 0 |
 | Panels (four pages, below) | 261 | 88 | 8 | 25 | 140 | 109 | 91 | 44 | 0 |
 | [Launch](parity-launch.md) | 63 | 46 | 3 | 1 | 13 | 48 | 3 | 0 | 0 |
-| Total | 751 | 433 | 22 | 67 | 229 | 494 | 255 | 161 | 1 |
+| Total | 751 | 433 | 22 | 68 | 228 | 495 | 256 | 162 | 1 |
 
 The panels area is split over four pages because one page would pass the
 line limit:

@@ -37,17 +37,17 @@ specification the new viewer is built toward.
 ## What does not work yet
 
 The matrix has 751 rows: 433 implemented, 22 with data but no screen,
-67 in progress and 229 missing. One row is done by the matrix's own
+68 in progress and 228 missing. One row is done by the matrix's own
 rule (implemented, driven by an interaction test, and captured beside
 the old viewer). These workflows are missing as a whole:
 
 | Workflow | State in the new viewer |
 | --- | --- |
-| Changes tab, file preview | Changes is built: a tab per session with the files it and its subagents changed, their net diff and steps, Show in transcript and Edit; not built there: comments on a diff line (the composer has no review comments). Markdown preview: the editor's draft through the feed's rows, front-matter fields, links and find, document/container/Mermaid budgets, local preview settings, bounded diagram source fallback and ready Mermaid expansion with independent fit. Native expansion verification is pending. Not built: image sources and feed/SVG expansion |
+| Changes tab, file preview | Changes is built: a tab per session with the files it and its subagents changed, their net diff and steps, Show in transcript and Edit; not built there: comments on a diff line (the composer has no review comments). Markdown preview: the editor's draft through the feed's rows, front-matter fields, links and find, document/container/Mermaid budgets, local preview settings, bounded diagram source fallback and ready Mermaid expansion with independent fit. Synthetic native expansion poses were checked in both themes at 640x800. Not built: image sources and feed/SVG expansion |
 | File editor | Partly built. A file opens in a tab from the Files tree, Cmd-P and a file link; edits with the Vim keys; saves with the server's version check; takes control from the tab and saves again; asks before closing unsaved edits and refuses to quit, or to close the window, with them; file tabs come back at the next launch and read their file when first shown. Cmd-E and `/files` show the Files tree, which opens a file in a tab. Edit in Changes opens a file tab too. Markdown files can switch between Edit and Preview. Not built: a recovery copy |
 | Composer attachments | Paste and drop images, chips with progress, retry and remove, sent with the message. A click on a chip opens no preview |
 | Composer mentions | Not built |
-| Changes tab, file preview, file editor | See the rows above: Changes, the file editor and Markdown preview are built. Ready Mermaid diagrams expand in file previews; native verification is pending. Image sources and feed/SVG expansion remain missing |
+| Changes tab, file preview, file editor | See the rows above: Changes, the file editor and Markdown preview are built. Ready Mermaid diagrams expand in file previews; both themes have synthetic native appearance checks. Image sources and feed/SVG expansion remain missing |
 | Composer attachments and mentions | Not built. Uploads exist in the data plane |
 | Settings pages, live shortcut rebinding | Built: General, Providers, Defaults and Shortcuts, and a rebinding applies at once. Missing inside them: sound and dictation themselves (their switches only read and write the setting). An API key is typed in a masked field (`ev-ui` `TextFieldState::set_masked`) |
 | Columns and panes | Not built: one column with a tab strip |
