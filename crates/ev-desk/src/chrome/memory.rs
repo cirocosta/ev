@@ -190,6 +190,55 @@ pub struct Panel {
     /// The row whose actions show as under the pointer: a screenshot's
     /// pose, which has no pointer.
     posed: Option<Arc<str>>,
+    /// The styles of the rows' inline Markdown, for the rows of `taken`.
+    inline: Inline,
+}
+
+/// The spans of each row's words in the text styles they draw in, built
+/// once per snapshot of rows: a steady frame hands them to the labels as
+/// they are, and the labels shape nothing.
+#[derive(Default)]
+struct Inline {
+    /// The slot generation the spans were built for; 0 for none.
+    taken: u64,
+    rows: Vec<RowSpans>,
+}
+
+#[derive(Default)]
+struct RowSpans {
+    ranges: Vec<std::ops::Range<usize>>,
+    /// In the prose ink, and in the faint one of a row that is gone or
+    /// busy.
+    styles: Vec<TextStyle>,
+    faint: Vec<TextStyle>,
+}
+
+impl Inline {
+    /// Builds the spans of `snap`'s rows when they are new.
+    fn update(&mut self, snap: &MemorySnap, taken: u64, styles: &Styles, look: &Look) {
+        if self.taken == taken && self.rows.len() == snap.rows.len() {
+            return;
+        }
+        self.taken = taken;
+        self.rows.clear();
+        let style = |base: TextStyle, span: &ev_live::row::Span| {
+            crate::feed::paint::text::span_style(styles, base, span.style)
+        };
+        for row in snap.rows.iter() {
+            let spans = row.spans.iter().filter(|span| {
+                let range = span.range.start as usize..span.range.end as usize;
+                range.start < range.end && row.words.get(range).is_some()
+            });
+            self.rows.push(RowSpans {
+                ranges: spans
+                    .clone()
+                    .map(|span| span.range.start as usize..span.range.end as usize)
+                    .collect(),
+                styles: spans.clone().map(|span| style(look.prose, span)).collect(),
+                faint: spans.map(|span| style(look.faint_prose, span)).collect(),
+            });
+        }
+    }
 }
 
 /// What a screenshot shows of a listed panel.
@@ -591,6 +640,7 @@ pub fn show(
     let look = Look::new(styles);
     let mut out = Out::default();
     let before = panel.shape();
+    panel.inline.update(&panel.snap, panel.taken, styles, &look);
     expire(ui, panel);
     let column = Style::column()
         .size(Sizing::GROW, Sizing::FIT)
@@ -607,8 +657,8 @@ pub fn show(
         };
         let rows = Style::column().size(Sizing::GROW, Sizing::FIT);
         ui.container(Id::new("rows"), &rows, |ui| {
-            for row in &snap.rows[..shown] {
-                fact_row(ui, styles, &look, marks, panel, row, place, &mut out);
+            for (at, row) in snap.rows[..shown].iter().enumerate() {
+                fact_row(ui, styles, &look, marks, panel, (at, row), place, &mut out);
             }
         });
         if snap.rows.len() > shown {
@@ -786,7 +836,7 @@ fn fact_row(
     look: &Look,
     marks: &mut Vec<Mark>,
     panel: &mut Panel,
-    row: &MemoryRow,
+    (at, row): (usize, &MemoryRow),
     place: &Place,
     out: &mut Out,
 ) {
@@ -831,12 +881,19 @@ fn fact_row(
                 ..Edges::default()
             });
         ui.container(Id::new("words"), &text, |ui| {
-            let ink = if gone || busy {
+            let faint = gone || busy;
+            let ink = if faint {
                 &look.faint_prose
             } else {
                 &look.prose
             };
-            ui.label(Id::new("t"), &fact.text, ink, true);
+            match panel.inline.rows.get(at) {
+                Some(spans) if !spans.ranges.is_empty() => {
+                    let styles = if faint { &spans.faint } else { &spans.styles };
+                    ui.label_styled(Id::new("t"), &row.words, ink, (&spans.ranges, styles), true);
+                }
+                _ => ui.label(Id::new("t"), &row.words, ink, true),
+            }
             let recover = match &row.recover {
                 Recover::None => None,
                 Recover::Restore => Some("Restore"),

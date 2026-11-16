@@ -88,6 +88,7 @@ mod links;
 mod list_focus;
 mod machine_page;
 mod memory_panel;
+mod memory_rows;
 mod menu_focus;
 mod message_chip;
 mod messages;

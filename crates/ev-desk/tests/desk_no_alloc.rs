@@ -440,13 +440,13 @@ fn details_open() -> Rig {
 }
 
 /// The Details view with its memory panel listed: a dozen facts of the
-/// session that wrap, as the store lists them.
+/// session that wrap, with a code span, as the store lists them.
 fn details_memory() -> Rig {
     let (rig, bus) = Rig::with_bus_at(&calm_session(), NOW_MS);
     let mut rig = warmed(rig);
     bus.facts.lock().expect("facts").extend((1..=12).map(|n| {
         format!(
-            "Fact number {n}: the tests need the subprocess harness, and it wraps \
+            "Fact number {n}: the tests need the `subprocess` harness, and it wraps \
              onto a second line when the column is narrow."
         )
     }));
@@ -456,6 +456,7 @@ fn details_memory() -> Rig {
     rig.pump();
     let first = "Fact number 1: the tests need the subprocess harness, and it wraps onto a \
                  second line when the column is narrow.";
+    // the words show without the code span's backticks
     assert!(rig.rect_of(first).is_some(), "the facts are drawn");
     rig
 }
