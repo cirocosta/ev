@@ -68,12 +68,13 @@ pub const CASES: &[Case] = &[
     // are those of the neighbours, `desk.scroll` and `desk.open_300k`
     Case::new("desk.changes_scroll_10k", 150, changes_scroll_10k).zero_alloc(),
     Case::new("desk.changes_open_2000", 8000, changes_open_2000),
-    // report-only until measured: the preview is held to the 4000 lines a
-    // preview accepts, so its scroll case is at that limit
-    Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k)
-        .zero_alloc()
-        .report_only(),
-    Case::new("desk.preview_edit_200k", 8000, preview_edit_200k).report_only(),
+    // first measured report-only (load 6.9, M4 Pro): scrolling a preview
+    // of 3405 lines at 46 us p95 with no allocation, an edit of a 205 KB
+    // document shown at 2.7 ms p95; the budgets are those of the
+    // neighbours, `desk.changes_scroll_10k` and `desk.changes_open_2000`.
+    // A preview accepts 4000 lines, so the scroll case is at that limit
+    Case::new("desk.preview_scroll_4k", 150, preview_scroll_4k).zero_alloc(),
+    Case::new("desk.preview_edit_200k", 8000, preview_edit_200k),
     Case::new(
         "desk.archives_10k_scroll",
         ARCHIVES_BUDGET,
@@ -1690,9 +1691,18 @@ pub fn markdown_document(bytes: usize) -> String {
             out,
             "## Section {n}\n\nSome *prose* with `code` and a [link](https://example.com/{n}), \
              long enough to wrap in the reading column at least once, and then some more \
-             words so that a line holds about what a written paragraph holds.\n\n\
-             - first item {n}\n- second item\n\n```rust\nfn f{n}() -> u32 {{ {n} }}\n```\n\n"
+             words so that a line holds about what a written paragraph holds. A second \
+             sentence says what the section is about, with **bold** words in it, and a \
+             third one closes the paragraph with a few more words of plain prose so that \
+             the paragraph wraps over several lines of the column.\n\n"
         );
+        // a list and a code block every third section
+        if n % 3 == 0 {
+            let _ = write!(
+                out,
+                "- first item {n}\n- second item\n\n```rust\nfn f{n}() -> u32 {{ {n} }}\n```\n\n"
+            );
+        }
         n += 1;
     }
     out
@@ -1732,9 +1742,13 @@ fn preview_scroll_4k(run: &mut Run) {
         ..CALM
     };
     with_world(spec, run, |bench, run| {
-        let text = markdown_document(150 * 1024);
+        let text = markdown_document(240 * 1024);
         let lines = text.lines().count();
-        assert!(lines < 4000, "{lines} lines: the preview would refuse it");
+        assert!(
+            lines < 4000 && text.len() < 256 * 1024,
+            "{lines} lines, {} bytes: the preview would refuse it",
+            text.len()
+        );
         preview_world(bench, &text);
         let mut sums = Sums::default();
         let step = |bench: &mut dyn Bench, dy: f32| {
