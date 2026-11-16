@@ -556,11 +556,49 @@ pub enum ChangesPose {
     Last,
 }
 
+/// How a Markdown file tab is posed.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PreviewPose {
+    /// A README as its preview: headings, prose, a list, a table, code
+    /// and a diagram.
+    Readme,
+    /// A plan document with a front matter, as its preview.
+    Plan,
+    /// The README in the editor, under its "Edit | Preview" header.
+    Editor,
+}
+
+/// The README of the preview poses.
+pub const PREVIEW_README: &str = "# ev\n\n\
+ev runs coding-agent sessions on servers you own. The viewer shows a \
+session's *conversation*, its **changes** and its files, and this \
+README in a preview drawn by the same code as an answer.\n\n\
+## Install\n\n\
+1. Build the workspace with `make install`.\n\
+2. Start a server with `ev serve`.\n\
+3. Open the viewer and pick a machine.\n\n\
+| Command | What it does |\n| --- | --- |\n\
+| `ev serve` | Runs the server |\n| `ev-view` | Opens the viewer |\n| `ev ls` | Lists sessions |\n\n\
+## How it fits\n\n\
+```mermaid\nflowchart LR\n    V[Viewer] --> S[Server]\n    S --> A[Agent]\n```\n\n\
+```sh\nmake install BINDIR=/tmp/ev/bin\n```\n\n\
+> The server owns each session's journal; the viewer derives what it shows.\n\n\
+See [the guide](https://example.com/guide) or jump back to [Install](#install).\n";
+
+/// The plan document of the preview poses.
+pub const PREVIEW_PLAN: &str = "---\ntitle: Release 0.9\nowner: platform\nstatus: in review\n\
+tags:\n  - viewer\n  - preview\n---\n# Release 0.9\n\n\
+The preview lands in three steps, each behind its own review.\n\n\
+- [x] Render the editor's text with the feed's rows\n\
+- [ ] Links and headings\n- [ ] Limits and images\n";
+
 /// How a screenshot is arranged.
 #[derive(Copy, Clone)]
 enum Pose {
     /// The Changes view, as [`ChangesPose`] says.
     Changes(ChangesPose),
+    /// A Markdown file tab, as [`PreviewPose`] says.
+    MdPreview(PreviewPose),
     /// As the world opens: the view is at the latest message.
     Plain,
     /// An answer with a list and a code block.
@@ -836,7 +874,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 233] = [
+static SHOTS: [Shot; 239] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1375,6 +1413,43 @@ static SHOTS: [Shot; 233] = [
         true,
         Pose::Changes(ChangesPose::NarrowDiff),
         NARROW,
+    ),
+    shot(
+        "310-preview-readme-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Readme),
+    ),
+    shot(
+        "311-preview-readme-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::Readme),
+    ),
+    shot(
+        "312-preview-front-matter-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Plan),
+    ),
+    shot(
+        "313-preview-editor-header-light",
+        DETAILED,
+        false,
+        Pose::MdPreview(PreviewPose::Editor),
+    ),
+    shot(
+        "314-preview-front-matter-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::Plan),
+    ),
+    sized(
+        "315-preview-wide-dark",
+        DETAILED,
+        true,
+        Pose::MdPreview(PreviewPose::Readme),
+        WIDE,
     ),
     // Home leaves its page open: it comes last, with the poses after it none
     shot(
@@ -2190,6 +2265,7 @@ impl Auto {
                     machine: "alpha".into(),
                 }],
             ),
+            Pose::MdPreview(pose) => desk.pose_preview(pose),
             Pose::Files => desk.show_files(&["crates", "app"]),
             Pose::FileNormal => {
                 desk.show_files(&["crates", "app"]);
@@ -2924,6 +3000,7 @@ impl Script for Auto {
                     | Pose::Project
                     | Pose::FindStep => self.late.is_some_and(|at| posed >= Some(at + 8)),
                     Pose::Changes(pose) => desk.changes_posed(pose),
+                    Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::SettingsTab(..) => desk.settings_ready(),
                     _ => true,
                 };
