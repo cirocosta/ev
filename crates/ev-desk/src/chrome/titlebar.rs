@@ -361,20 +361,22 @@ pub fn strip(
         if let Some(items) = facts.menu.items {
             chosen = viewmenu::menu(ui, styles, Id::new("view-menu"), items, facts.menu.cursor);
         }
-        if facts.edge {
-            let width = ui.rect(Id::new("tabs-bar")).map_or(0.0, |r| r.w);
-            let at = Anchor::Inside {
-                id: Id::new("tabs-bar"),
-                x: Align::Start,
-                y: Align::End,
-                offset: ev_draw::geom::Point::new(0.0, -1.0),
-            };
-            let line = Style::row()
-                .size(Sizing::Fixed(width), Sizing::Fixed(1.0))
-                .fill(border);
-            ui.floating(Id::new("strip-edge"), at, &line, |_| {});
-        }
     });
+    // declared beside the bar, not in it: a node's id is scoped by its
+    // parent, so the bar's own rectangle is found from here
+    if facts.edge {
+        let width = ui.rect(Id::new("tabs-bar")).map_or(0.0, |r| r.w);
+        let at = Anchor::Inside {
+            id: Id::new("tabs-bar"),
+            x: Align::Start,
+            y: Align::End,
+            offset: ev_draw::geom::Point::new(0.0, -1.0),
+        };
+        let line = Style::row()
+            .size(Sizing::Fixed(width), Sizing::Fixed(1.0))
+            .fill(border);
+        ui.floating(Id::new("strip-edge"), at, &line, |_| {});
+    }
     chosen
 }
 
