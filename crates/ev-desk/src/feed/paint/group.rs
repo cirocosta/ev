@@ -82,7 +82,14 @@ pub fn group(c: &mut Canvas, head: &GroupHead) -> f32 {
         }
     }
     let (icon, ink) = if head.running {
-        (Icon::Loader, slot::TEXT_DIM)
+        (
+            Icon::Loader,
+            if head.failed > 0 && !show_failed {
+                slots::FAILED
+            } else {
+                slot::TEXT_DIM
+            },
+        )
     } else if head.failed > 0 {
         (Icon::ChartGantt, slots::FAILED)
     } else {
