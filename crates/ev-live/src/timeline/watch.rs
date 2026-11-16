@@ -178,9 +178,18 @@ impl Task {
         };
         let waiter = self.cancel.child_token();
         let (watch, stop, tx) = (slot.clone(), waiter.clone(), self.changed.clone());
+        // the generation before the task's first read of the slot: a
+        // publish after it wakes the task, even one that comes before the
+        // waiter first runs
+        let mut seen = slot.generation();
+        #[cfg(feature = "probe")]
+        let gate = held(&key.id);
         self.tasks.spawn_on(
             async move {
-                let mut seen = watch.generation();
+                #[cfg(feature = "probe")]
+                if let Some(gate) = gate {
+                    let _ = gate.acquire().await;
+                }
                 loop {
                     tokio::select! {
                         () = stop.cancelled() => return,
@@ -270,4 +279,34 @@ impl Task {
         let kids = Kids(&self.followed);
         Some(self.layout.build(&spans, &kids, self.details, ready))
     }
+}
+
+#[cfg(feature = "probe")]
+type Gates = std::sync::Mutex<Vec<(Arc<str>, Arc<tokio::sync::Semaphore>)>>;
+
+/// The sessions whose waiters wait at a gate before their first look at
+/// the slot, for a test.
+#[cfg(feature = "probe")]
+static GATES: Gates = std::sync::Mutex::new(Vec::new());
+
+/// Makes the waiter of the next follow of session `id` wait, before its
+/// first look at the slot, until the returned semaphore gets a permit:
+/// a test puts a publish between the task's first read and that look.
+#[cfg(feature = "probe")]
+pub fn hold_first_look(id: &str) -> Arc<tokio::sync::Semaphore> {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    GATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id.into(), Arc::clone(&gate)));
+    gate
+}
+
+#[cfg(feature = "probe")]
+fn held(id: &str) -> Option<Arc<tokio::sync::Semaphore>> {
+    let mut gates = GATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = gates.iter().position(|(held, _)| **held == *id)?;
+    Some(gates.remove(at).1)
 }

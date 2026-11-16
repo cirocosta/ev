@@ -42,6 +42,8 @@ mod watch;
 
 pub use layout::{Axis, Break, TimelineSnap, idle_label};
 pub use watch::TimelineWatch;
+#[cfg(feature = "probe")]
+pub use watch::hold_first_look;
 
 /// Gaps between busy stretches longer than this fold into a break.
 pub const IDLE_MS: i64 = 60_000;
