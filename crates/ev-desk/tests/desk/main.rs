@@ -74,6 +74,7 @@ mod feed_shell_bounds;
 mod feed_tools;
 mod feed_turn_rows;
 mod feed_wait_context;
+mod feed_wait_scenes;
 mod file_close_button;
 mod file_conflict_keeps;
 mod file_conflict_notice;

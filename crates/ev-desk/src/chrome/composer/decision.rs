@@ -302,6 +302,12 @@ impl Composer {
             .and_then(|p| p.target.as_ref().map(|t| t.row))
     }
 
+    pub(crate) fn decision_waits_for_journal(&self) -> bool {
+        self.deciding
+            .as_ref()
+            .is_some_and(|p| matches!(p.phase, Phase::Journal))
+    }
+
     pub(crate) fn decision_note(&self) -> Option<&'static str> {
         self.deciding.as_ref().map(Pending::note)
     }

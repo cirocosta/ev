@@ -32,6 +32,8 @@ use ev_live::{Firehose, Params, SessionKey, Source, Status};
 use ev_ui::surface::Anchor;
 use ev_ui::{Guides, Ui};
 
+mod waits;
+
 use crate::app::{Desk, Setup};
 use crate::chrome::attach::State;
 use crate::chrome::composer::Outcome;
@@ -422,6 +424,14 @@ const FEED_CREDENTIALS: World = World {
     staged: Staging::Feed(crate::staged_feed::FeedWorld::Credentials),
     ..MESSAGES
 };
+const FEED_APPROVALS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Approvals),
+    ..MESSAGES
+};
+const FEED_QUESTIONS: World = World {
+    staged: Staging::Feed(crate::staged_feed::FeedWorld::Questions),
+    ..MESSAGES
+};
 /// An answer with tables.
 const TABLED: World = World {
     staged: Staging::Tabled,
@@ -664,6 +674,10 @@ enum Pose {
     Approval,
     /// The question that waits.
     Question,
+    /// synthetic history and an accepted approval awaiting its journal.
+    FeedApprovals,
+    /// synthetic completed disclosures and historical read-only waiting.
+    FeedQuestions,
     /// The sidebar hidden.
     NoSidebar,
     /// The notification panel open.
@@ -929,7 +943,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 261] = [
+static SHOTS: [Shot; 265] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1894,6 +1908,34 @@ static SHOTS: [Shot; 261] = [
         Pose::Timeline(TimelinePose::DenseZoom),
     ),
     sized(
+        "379-feed-approvals-light",
+        FEED_APPROVALS,
+        false,
+        Pose::FeedApprovals,
+        (640.0, 1000.0),
+    ),
+    sized(
+        "380-feed-approvals-dark",
+        FEED_APPROVALS,
+        true,
+        Pose::FeedApprovals,
+        (640.0, 1000.0),
+    ),
+    sized(
+        "381-feed-questions-light",
+        FEED_QUESTIONS,
+        false,
+        Pose::FeedQuestions,
+        (640.0, 1000.0),
+    ),
+    sized(
+        "382-feed-questions-dark",
+        FEED_QUESTIONS,
+        true,
+        Pose::FeedQuestions,
+        (640.0, 1000.0),
+    ),
+    sized(
         "195-home-empty-light",
         CALM,
         false,
@@ -2164,6 +2206,16 @@ impl Auto {
         let snap = feed.snapshot();
         let asked = match pose {
             Some(Pose::Approval) => snap.approval.is_some(),
+            Some(Pose::FeedApprovals) => snap.approval.as_ref().is_some_and(|a| a.id == "pending"),
+            Some(Pose::FeedQuestions) => {
+                snap.question.is_none()
+                    && snap
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(&*r.body, RowBody::Question(_)))
+                        .count()
+                        == 4
+            }
             Some(Pose::Question | Pose::QuestionFirst | Pose::QuestionSecond) => {
                 snap.question.is_some()
             }
@@ -2363,6 +2415,8 @@ impl Auto {
     fn pose(desk: &mut Desk, pose: Pose) {
         match pose {
             Pose::Plain | Pose::Waiting | Pose::InboxBell => {}
+            Pose::FeedApprovals => waits::pose(desk, false),
+            Pose::FeedQuestions => waits::pose(desk, true),
             Pose::Terminal(scene) => match scene {
                 Scene::Gone => desk.attach_terminal("0123456789abcdef0123456789abcdef"),
                 Scene::Two => {
@@ -3209,6 +3263,16 @@ impl Script for Auto {
                 {
                     self.late = Some(frames);
                 }
+                // align the overview once the accepted action / disclosure
+                // has reached its final prepared height.
+                if matches!(shot.pose, Pose::FeedApprovals | Pose::FeedQuestions)
+                    && let Some(frames) = posed
+                    && self.late.is_none()
+                    && waits::ready(desk, matches!(shot.pose, Pose::FeedQuestions))
+                {
+                    waits::align(desk);
+                    self.late = Some(frames);
+                }
                 let read = match shot.pose {
                     Pose::SettingsKey(_)
                     | Pose::Memory(_)
@@ -3224,6 +3288,14 @@ impl Script for Auto {
                     Pose::MdPreview(pose) => desk.preview_posed(pose),
                     Pose::Timeline(_) => desk.timeline_drawn(),
                     Pose::SettingsTab(..) => desk.settings_ready(),
+                    Pose::FeedApprovals => {
+                        self.late.is_some_and(|at| posed >= Some(at + 8))
+                            && waits::ready(desk, false)
+                    }
+                    Pose::FeedQuestions => {
+                        self.late.is_some_and(|at| posed >= Some(at + 8))
+                            && waits::ready(desk, true)
+                    }
                     _ => true,
                 };
                 let settled = posed >= Some(12)
@@ -3232,6 +3304,15 @@ impl Script for Auto {
                     && read
                     && (desk.pictures_pending() == 0 || posed >= Some(240));
                 if settled {
+                    if matches!(shot.pose, Pose::FeedApprovals | Pose::FeedQuestions)
+                        && let Err(error) =
+                            waits::check(desk, matches!(shot.pose, Pose::FeedQuestions))
+                    {
+                        self.failures.push(format!("{}: {error}", shot.name));
+                        self.late = None;
+                        self.stage = Stage::ShotWorld(n + 1);
+                        return;
+                    }
                     if let Some(dir) = &self.layout {
                         // the frame before this one: the pose has settled
                         let path = dir.join(format!("{}.json", shot.name));
@@ -3244,7 +3325,10 @@ impl Script for Auto {
                     }
                     self.late = None;
                     self.stage = Stage::ShotWorld(n + 1);
-                } else if ft.now.since(self.started) > SETTLE && posed.is_none() {
+                } else if ft.now.since(self.started) > SETTLE
+                    && (posed.is_none()
+                        || matches!(shot.pose, Pose::FeedApprovals | Pose::FeedQuestions))
+                {
                     self.failures.push(format!("{} never settled", shot.name));
                     self.late = None;
                     self.stage = Stage::ShotWorld(n + 1);

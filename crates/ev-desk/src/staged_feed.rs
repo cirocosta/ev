@@ -137,6 +137,10 @@ pub enum FeedWorld {
     Groups,
     /// Missing credentials on a prompt and a compaction request.
     Credentials,
+    /// synthetic approval history and a current journal-waiting decision.
+    Approvals,
+    /// synthetic completed disclosures and a historical waiting question.
+    Questions,
 }
 
 /// The id of every staged feed's session.
@@ -151,6 +155,8 @@ pub fn journal(world: FeedWorld) -> Journal {
         FeedWorld::Shell => shell(),
         FeedWorld::Groups => groups(),
         FeedWorld::Credentials => credentials(),
+        FeedWorld::Approvals => approvals(),
+        FeedWorld::Questions => questions(),
     }
 }
 
@@ -164,15 +170,19 @@ pub fn staged(world: FeedWorld) -> (Staged, SessionKey) {
         FeedWorld::Shell => ("Shell previews", SessionStatus::Idle),
         FeedWorld::Groups => ("Activity groups", SessionStatus::Running),
         FeedWorld::Credentials => ("Connection key recovery", SessionStatus::Idle),
+        FeedWorld::Approvals => ("Approval states (synthetic)", SessionStatus::Running),
+        FeedWorld::Questions => ("Question states (synthetic)", SessionStatus::Idle),
     };
     let (staged, key) = crate::staged::single(crate::staged::read(&text), title, status);
     match world {
         FeedWorld::Answers => (staged.streaming(STREAMING), key),
+        FeedWorld::Approvals => (staged.controlled_by("terminal").accepting_approvals(), key),
         FeedWorld::Turns
         | FeedWorld::Tools
         | FeedWorld::Shell
         | FeedWorld::Groups
-        | FeedWorld::Credentials => (staged, key),
+        | FeedWorld::Credentials
+        | FeedWorld::Questions => (staged, key),
     }
 }
 
@@ -514,5 +524,145 @@ fn groups() -> Journal {
         json!({"command": "cargo test --all"}),
         Value::Null,
     );
+    j
+}
+
+/// known synthetic history; no command is executed by this source.
+fn approvals() -> Journal {
+    let mut j = Journal::new(json!({"title":"Approval states (synthetic)"}));
+    j.push(0, "turn.start", json!({"id":"old"}));
+    j.push(
+        0,
+        "message",
+        json!({"role":"user", "text":"Earlier approval."}),
+    );
+    j.call(
+        1,
+        "old-call",
+        "shell",
+        json!({"action":"run", "command":"echo old"}),
+        Value::Null,
+    );
+    j.push(
+        2,
+        "approval",
+        json!({"id":"old", "call_id":"old-call", "tool":"shell", "effect":"echo old in /w"}),
+    );
+    j.push(3, "turn.end", json!({"id":"old", "status":"interrupted"}));
+    j.push(4, "turn.start", json!({"id":"current"}));
+    j.push(
+        4,
+        "message",
+        json!({"role":"user", "text":"Review pending work."}),
+    );
+    for (n, approved, reason) in [(0, true, ""), (1, false, ""), (2, false, "policy denied")] {
+        let call = format!("finished-{n}");
+        let command = format!("echo check-{n}");
+        j.call(
+            5 + n * 4,
+            &call,
+            "shell",
+            json!({"action":"run", "command":command}),
+            Value::Null,
+        );
+        j.push(
+            6 + n * 4,
+            "approval",
+            json!({"id":call, "call_id":call, "tool":"shell", "effect":format!("{command} in /w")}),
+        );
+        j.push(
+            7 + n * 4,
+            "decision",
+            json!({"approval":call, "approved":approved, "reason":reason}),
+        );
+        j.push(8 + n * 4, "message", json!({"role":"tool", "tool_call_id":call, "text":if approved { "done" } else { "not run" }, "skipped":!approved}));
+    }
+    j.call(
+        18,
+        "pending-call",
+        "shell",
+        json!({"action":"run", "command":"cargo test -p ev-desk"}),
+        Value::Null,
+    );
+    j.push(19, "approval", json!({"id":"pending", "call_id":"pending-call", "tool":"shell",
+        "effect":"cargo test -p ev-desk in /w\ncheck the composer behavior\ncheck stale approval targets\ncheck question disclosures\ninspect the resulting changes\nwait for review before publication"}));
+    j
+}
+
+fn questions() -> Journal {
+    let mut j = Journal::new(json!({"title":"Question states (synthetic)"}));
+    j.push(0, "turn.start", json!({"id":"old"}));
+    j.push(
+        0,
+        "message",
+        json!({"role":"user", "text":"Earlier request."}),
+    );
+    let waiting = json!([{"question":"Should the earlier request continue?"}]);
+    j.call(
+        1,
+        "old-question",
+        "ask",
+        json!({"questions":waiting}),
+        Value::Null,
+    );
+    j.push(
+        2,
+        "question",
+        json!({"id":"waiting", "call_id":"old-question", "questions":waiting}),
+    );
+    j.push(3, "turn.end", json!({"id":"old", "status":"interrupted"}));
+    j.push(4, "turn.start", json!({"id":"current"}));
+    j.push(
+        4,
+        "message",
+        json!({"role":"user", "text":"Review the recorded answers."}),
+    );
+    for (n, id, queries, answers, reason) in [
+        (
+            0,
+            "answered",
+            json!([{"question":"Which implementation keeps the complete recovery guidance visible in the reading column?"}, {"question":"What else?"}]),
+            json!([{"text":"Keep the existing implementation and preserve every part of this answer as it wraps within the narrow reading column."}, {}]),
+            "",
+        ),
+        (
+            1,
+            "withdrawn",
+            json!([{"question":"Should another run begin before these checks are reviewed?"}]),
+            json!([]),
+            "changed direction",
+        ),
+        (
+            2,
+            "empty",
+            json!([{"question":"Should the final check run?"}]),
+            json!([]),
+            "",
+        ),
+    ] {
+        j.call(
+            5 + n * 4,
+            id,
+            "ask",
+            json!({"questions":queries}),
+            Value::Null,
+        );
+        j.push(
+            6 + n * 4,
+            "question",
+            json!({"id":id, "call_id":id, "questions":queries}),
+        );
+        j.push(
+            7 + n * 4,
+            "answer",
+            json!({"question":id, "answers":answers, "reason":reason}),
+        );
+        j.push(
+            8 + n * 4,
+            "message",
+            json!({"role":"tool", "tool_call_id":id, "text":"recorded"}),
+        );
+    }
+    j.push(18, "turn.end", json!({"id":"current", "status":"done"}));
     j
 }

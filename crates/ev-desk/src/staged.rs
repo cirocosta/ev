@@ -43,6 +43,8 @@ pub struct Staged {
     /// After the chart's first dozen reports, the explicit check is
     /// held or refused for the Refresh showcase poses.
     machine_refresh: Option<bool>,
+    /// the dedicated approvals world accepts requests without a journal update.
+    approval_requests: bool,
 }
 
 /// What a staged server answers when asked for a session's changes.
@@ -88,7 +90,14 @@ impl Staged {
             infos: Arc::default(),
             streaming: String::new(),
             machine_refresh: None,
+            approval_requests: false,
         }
+    }
+
+    /// accept only control/decision requests, leaving their journal unsettled.
+    pub(crate) fn accepting_approvals(mut self) -> Self {
+        self.approval_requests = true;
+        self
     }
 
     /// The same source whose sessions' running turns stream `text`.
@@ -144,6 +153,25 @@ impl Staged {
 }
 
 impl Source for Staged {
+    fn request(
+        &self,
+        _: SessionKey,
+        command: ev_live::Command,
+    ) -> BoxFuture<'static, Result<(), ev_live::RequestError>> {
+        let accepted = self.approval_requests
+            && matches!(
+                command,
+                ev_live::Command::Claim | ev_live::Command::Decide { .. }
+            );
+        Box::pin(async move {
+            if accepted {
+                Ok(())
+            } else {
+                Err(ev_live::RequestError::new("this source sends no commands"))
+            }
+        })
+    }
+
     fn refresh_machine(
         &self,
         _: Arc<str>,
