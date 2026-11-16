@@ -71,6 +71,10 @@ pub struct SessionFacts {
     pub companion_usage: Option<Arc<CompanionUsage>>,
     /// The facts the session met, in the order it met them.
     pub memory: Arc<[MemoryUse]>,
+    /// For each of `memory`, the feed row where the session last wrote
+    /// the fact, else where it first met it: where its memory panel's
+    /// "in this session" jumps.
+    pub memory_rows: Arc<[Option<crate::RowId>]>,
     /// How many instruction files were loaded.
     pub instruction_sources: u32,
     pub skills: Arc<SkillCatalog>,
@@ -131,6 +135,18 @@ impl SessionFacts {
                 Some(&state.companion_usage).filter(|usage| usage.calls > 0),
                 prev.and_then(|p| p.companion_usage.as_ref()),
             ),
+            memory_rows: match prev {
+                Some(p) if *p.memory == *transcript.memory => Arc::clone(&p.memory_rows),
+                _ => transcript
+                    .memory
+                    .iter()
+                    .map(|u| {
+                        u.written
+                            .or(u.recalled)
+                            .and_then(|at| crate::row::memory_place(transcript, at))
+                    })
+                    .collect(),
+            },
             memory: shared_slice(&transcript.memory, prev.map(|p| &p.memory)),
             instruction_sources: u32::try_from(sources.len()).unwrap_or(u32::MAX),
             skills: shared_skills(root, skills, prev.map(|p| &p.skills)),

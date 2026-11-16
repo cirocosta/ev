@@ -131,6 +131,10 @@ pub struct MemoryRow {
     /// The row's second line: how the session met the fact, what became
     /// of it, who wrote it, consolidation's reason; empty for none.
     pub note: Arc<str>,
+    /// The words at the start of `note` that name where the session met
+    /// the fact ("Recalled in this session"), which jump there; empty for
+    /// none.
+    pub link: &'static str,
     pub recover: Recover,
 }
 
@@ -780,6 +784,7 @@ impl Builder {
             let (shown, spans) = inline(&fact);
             rows.push(MemoryRow {
                 note: words.join(" \u{b7} ").into(),
+                link: link.unwrap_or_default(),
                 fact,
                 words: shown,
                 spans,
@@ -837,6 +842,7 @@ impl Builder {
             spans,
             gone: Gone::No,
             note: words.join(" \u{b7} ").into(),
+            link: "",
             recover,
         }
     }

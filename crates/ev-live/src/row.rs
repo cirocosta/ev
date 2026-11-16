@@ -47,6 +47,24 @@ pub use hints::{scoped_hint, tool_label};
 pub(crate) use items::tool_id;
 pub use model::*;
 
+/// The feed row of item `item` of entry `entry`, when it is a tool call or
+/// a recall of memory: where a memory panel's "in this session" names.
+/// The ids are those `items::build` gives the two kinds.
+pub(crate) fn memory_place(
+    transcript: &ev_protocol::Transcript,
+    (entry, item): (usize, usize),
+) -> Option<RowId> {
+    let ev_protocol::Entry::Turn(turn) = transcript.entries.get(entry)? else {
+        return None;
+    };
+    let key = turn_key(&turn.id, entry);
+    match turn.items.get(item)? {
+        ev_protocol::Item::Tool(tool) => Some(tool_id(key, &tool.call.id)),
+        ev_protocol::Item::Memory { .. } => Some(RowId::of(Kind::Note, mix(key, item as u64 + 1))),
+        _ => None,
+    }
+}
+
 /// `src` read as one paragraph of inline Markdown, by the feed's parser:
 /// its text without the marks and the spans of code and emphasis over
 /// it. A link shows as its text. `None` when `src` is not one paragraph
