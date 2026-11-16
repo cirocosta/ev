@@ -180,9 +180,8 @@ fn the_host_is_told_the_caret_rectangle_and_utf16_offsets() {
     let input = f.text_input().expect("a focused field describes itself");
     assert_eq!(input.text, "a\u{1f600}b");
     assert_eq!(input.selection, (3, 3));
-    // the caret stands before its insertion point: its rectangle ends there
     assert!(
-        (input.rect.x + input.rect.width - (PAD + CHAR + 2.0 * CHAR)).abs() < 1e-3,
+        (input.rect.x - (PAD + CHAR + 2.0 * CHAR)).abs() < 1e-3,
         "{:?}",
         input.rect
     );
@@ -192,8 +191,8 @@ fn the_host_is_told_the_caret_rectangle_and_utf16_offsets() {
     f.set("a\u{1f600}b", 5, 1);
     let input = f.text_input().expect("described");
     assert_eq!(input.selection, (3, 1));
-    // the rectangle is the caret's at the selection's start
-    assert!((input.rect.x + input.rect.width - (PAD + CHAR)).abs() < 1e-3);
+    // the rectangle is the selection's start
+    assert!((input.rect.x - (PAD + CHAR)).abs() < 1e-3);
 }
 
 #[test]

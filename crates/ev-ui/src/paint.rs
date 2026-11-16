@@ -447,9 +447,9 @@ impl Painter {
                 self.emitted += 1;
             }
             if let Some(c) = o.caret {
-                // the caret stands just before its insertion point, so at a
-                // line's start it reaches into the field's padding: its slot
-                // is the viewport's with the clip widened to take it
+                // at a line's start the caret stands before its insertion
+                // point, in the field's padding: its slot is the viewport's
+                // with the clip widened to take it
                 let u = &table.units[unit];
                 let caret = snap_caret(c, u.origin, env.scale);
                 let clip = u.clip;
@@ -486,15 +486,21 @@ impl Painter {
 
 /// The caret of the insertion point `c` (in a unit whose origin is
 /// `origin` in the window) with its edges on device pixels: 1.5 logical
-/// pixels wide, at least one device pixel, and ending at the insertion
-/// point, so it stands before the glyph that follows.
+/// pixels wide, at least one device pixel. At a line's start it ends at
+/// the insertion point, clear of the first glyph; elsewhere it starts
+/// there, clear of the glyph it follows (`text_field::caret_left`).
 fn snap_caret(c: Rect, origin: Point, scale: f32) -> Rect {
     let device = |v: f32| (v * scale).round() / scale;
-    let right = device(origin.x + c.x) - origin.x;
+    let at = device(origin.x + c.x) - origin.x;
     let top = device(origin.y + c.y) - origin.y;
     let bottom = device(origin.y + c.y + c.h) - origin.y;
     let width = device(CARET).max(1.0 / scale);
-    Rect::new(right - width, top, width, (bottom - top).max(1.0 / scale))
+    let x = if crate::text_field::starts_line(c.x) {
+        at - width
+    } else {
+        at
+    };
+    Rect::new(x, top, width, (bottom - top).max(1.0 / scale))
 }
 
 /// What the application's `paint` can use: this frame's rectangles and

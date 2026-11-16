@@ -94,10 +94,22 @@ use view::{Layout, Mask};
 
 /// How long the caret is on, and off.
 const BLINK: Duration = Duration::from_millis(500);
-/// The caret's width as drawn. The caret stands this far before its
-/// insertion point, so at a line's start it is clear of the first glyph
-/// (a placeholder's included), in the field's padding.
+/// The caret's width as drawn. At a line's start the caret stands this
+/// far before its insertion point, in the field's padding, so it is clear
+/// of the first glyph (a placeholder's included); elsewhere it starts at
+/// the insertion point, clear of the glyph it follows.
 pub(crate) const CARET: f32 = 1.5;
+
+/// Whether a caret at `x` (in the text's coordinates) is at a line's
+/// start, where it stands before its insertion point.
+pub(crate) fn starts_line(x: f32) -> bool {
+    x < 0.5
+}
+
+/// The left of the caret drawn for an insertion point at `x`.
+pub(crate) fn caret_left(x: f32) -> f32 {
+    if starts_line(x) { x - CARET } else { x }
+}
 /// The room after the text of a single-line field, for the caret.
 const CARET_ROOM: f32 = 2.0;
 
@@ -673,9 +685,9 @@ impl Ui<'_> {
             let frames = self.core.stats.frames;
             if let Some(vp) = rect {
                 let caret = state.caret_rect();
-                // where the caret is drawn: just before its insertion point
+                // where the caret is drawn
                 let at = Rect::new(
-                    vp.x + caret.x - CARET - if single { state.scroll } else { 0.0 },
+                    vp.x + caret_left(caret.x) - if single { state.scroll } else { 0.0 },
                     vp.y + caret.y - if single { 0.0 } else { state.scroll },
                     CARET,
                     caret.h,

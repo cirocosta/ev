@@ -1,6 +1,7 @@
-//! Where the caret stands: just before its insertion point, so at a
-//! line's start it is clear of the first glyph (a placeholder's too) and
-//! in the field's padding, not clipped by the viewport; a press in the
+//! Where the caret stands: at a line's start just before its insertion
+//! point, clear of the first glyph (a placeholder's too) and in the
+//! field's padding, not clipped by the viewport; elsewhere from its
+//! insertion point on, clear of the glyph it follows. A press in the
 //! padding still puts it at the start, and the input method is told the
 //! rectangle that is drawn.
 
@@ -67,5 +68,17 @@ fn the_input_method_is_told_the_rectangle_that_is_drawn() {
         (input.rect.x + input.rect.width - (caret[0] + caret[2])).abs() < 1e-3,
         "{:?} vs {caret:?}",
         input.rect
+    );
+}
+
+#[test]
+fn after_text_the_caret_starts_at_its_insertion_point() {
+    let mut f = Field::new();
+    f.focus();
+    f.set("hello", 2, 2);
+    let caret = f.drawn.borrow().caret[0];
+    assert!(
+        (caret[0] - Field::x_of(2)).abs() < 1e-3,
+        "clear of the glyph it follows: {caret:?}"
     );
 }
