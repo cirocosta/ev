@@ -329,6 +329,7 @@ struct Inner {
     /// Set when the first opening of the library starts its task.
     archive_task: std::sync::Once,
     /// How many archive lists the task collected.
+    #[cfg(feature = "probe")]
     archive_lists: Arc<std::sync::atomic::AtomicU64>,
     /// Where the follows of notifications send what their servers
     /// stream: the task that folds it starts with the first follow.
@@ -398,6 +399,7 @@ impl Hub {
             archives: Slot::new(Arc::default(), &wakes),
             archive_control,
             archive_task: std::sync::Once::new(),
+            #[cfg(feature = "probe")]
             archive_lists: Arc::default(),
             notice_messages: std::sync::OnceLock::new(),
             notes,
@@ -487,6 +489,7 @@ impl Hub {
                     self.inner.archive_control.subscribe(),
                     self.inner.cancel.clone(),
                     self.inner.config.publish_interval,
+                    #[cfg(feature = "probe")]
                     Arc::clone(&self.inner.archive_lists),
                 );
                 self.inner.tasks.spawn_on(task, &self.inner.handle);
