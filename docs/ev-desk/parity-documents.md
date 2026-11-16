@@ -85,6 +85,10 @@ choosing its first match; reveals keep their shared stable IDs. The regressions
 in `md_preview_search_frontmatter.rs` cover multiple metadata fields, own
 fallback notices, scrolled starts, next/previous reveals and active highlights.
 
+Preview clicks require the presented row's ID to remain at its index.
+`md_preview_presented_input.rs` holds a press across one adoption frame and
+releases before repaint, covering removed/moved links and diagram Source/Pan.
+
 ## Image sources
 
 | Scenario | Old behavior | New | Test | Capture | Notes |

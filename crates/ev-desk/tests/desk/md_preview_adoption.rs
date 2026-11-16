@@ -137,6 +137,48 @@ fn queued_answers_wait_for_actual_sidebar_resize_scale_and_theme_geometry() {
     }
 }
 
+#[test]
+fn initial_queued_answer_uses_preparing_area_after_sidebar_changes() {
+    for hide in [true, false] {
+        let (mut rig, _bus) = with_file("README.md", &text("initial"));
+        rig.desk().md_gate().hold(true);
+        toggle(&mut rig);
+        let first = preparing(&mut rig);
+        assert_eq!(rig.desk().shown_preview().expect("preview").shown(), None);
+        posted(&mut rig);
+        if hide {
+            rig.desk().set_sidebar_open(false);
+        } else {
+            rig.desk().set_sidebar_width(390.0);
+        }
+        rig.nudge();
+        let next = preparing(&mut rig);
+        let preview = rig.desk().shown_preview().expect("preview");
+        assert_eq!(
+            preview.shown(),
+            None,
+            "the old-area initial answer was rejected"
+        );
+        assert_eq!(preview.words(), Some(ev_desk::md_preview::PREPARING));
+        assert!(preview.document().is_empty());
+        assert!(next.ticket > first.ticket);
+        assert_ne!(next.width, first.width);
+        assert_eq!(next.height, first.height);
+        rig.desk().md_gate().hold(false);
+        shown(&mut rig);
+        assert_eq!(
+            rig.desk()
+                .shown_preview()
+                .expect("preview")
+                .view
+                .surface()
+                .estimate_width(),
+            next.width,
+            "first content uses the measured Preparing area"
+        );
+    }
+}
+
 fn post_again(rig: &mut Rig, mail: Mail) {
     let waker = Waker::new(Arc::new(AtomicBool::new(false)), Arc::new(|| {}));
     rig.desk().inbox().push(mail, &waker);

@@ -143,6 +143,10 @@ pub(crate) fn page(
         return out;
     };
     if let Some(click) = response.click
+        // a worker adoption may follow the last paint: the hit still
+        // belongs to that presented row, not its replacement at index
+        && click.hit.present
+        && preview.document().ids.get(click.hit.index) == Some(&click.hit.id)
         && let Some(hit) = click.hit.hit.and_then(Hit::decode)
     {
         let index = click.hit.index;
