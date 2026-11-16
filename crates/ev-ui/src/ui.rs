@@ -467,6 +467,14 @@ impl Ui<'_> {
         self.core.prev.rect_of(self.core.scoped(id))
     }
 
+    /// The scoped node's natural width in the last frame, before it was
+    /// fitted to its parent. Explicit sizing limits still apply. This
+    /// reads the retained layout and does not shape or lay out text.
+    pub fn intrinsic_width(&self, id: Id) -> Option<f32> {
+        let at = self.core.prev.find(self.core.scoped(id))?;
+        self.core.prev.intrinsic.get(at).map(|size| size[0])
+    }
+
     /// Pointer, modifiers, keys pressed since the last frame, time.
     pub fn input(&self) -> &Input {
         &self.core.input

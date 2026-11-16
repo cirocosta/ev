@@ -626,6 +626,8 @@ enum Pose {
     Svg,
     /// Text in the field of the composer.
     Typed,
+    /// Long selected picker names in a narrow composer footer.
+    Footer,
     /// Enter pressed once while another client controls the session.
     Takeover,
     /// Images above the box in every state: ready, uploading, preparing,
@@ -832,7 +834,7 @@ const fn shot(name: &'static str, world: World, dark: bool, pose: Pose) -> Shot 
     }
 }
 
-static SHOTS: [Shot; 225] = [
+static SHOTS: [Shot; 229] = [
     shot("01-feed-light", CALM, false, Pose::Plain),
     shot("02-feed-dark", CALM, true, Pose::Plain),
     shot("03-markdown-light", CALM, false, Pose::Markdown),
@@ -1559,6 +1561,28 @@ static SHOTS: [Shot; 225] = [
         Pose::Top,
         NARROW,
     ),
+    sized(
+        "371-footer-running-light",
+        RUNNING,
+        false,
+        Pose::Footer,
+        NARROW,
+    ),
+    sized(
+        "372-footer-running-dark",
+        RUNNING,
+        true,
+        Pose::Footer,
+        NARROW,
+    ),
+    sized(
+        "373-footer-idle-light",
+        MESSAGES,
+        false,
+        Pose::Footer,
+        NARROW,
+    ),
+    sized("374-footer-idle-dark", MESSAGES, true, Pose::Footer, NARROW),
     sized(
         "305-home-picker-failed-light",
         CALM,
@@ -2439,6 +2463,15 @@ impl Auto {
                 );
                 if let Some(at) = target {
                     Self::show(desk, |_| Some((at, at.saturating_sub(2))));
+                }
+            }
+            Pose::Footer => {
+                desk.focus_composer();
+                if let Some(feed) = desk.feed() {
+                    feed.composer.set_box("Check the retry path too");
+                    feed.composer.staged.model =
+                        "research-model-with-an-extended-context-window".into();
+                    feed.composer.staged.effort = "extended-reasoning-for-complex-problems".into();
                 }
             }
             Pose::Typed => {

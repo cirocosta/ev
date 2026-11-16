@@ -54,6 +54,8 @@
 //! Not built: the comment, fork and plan modes, mentions, review comments,
 //! the draft editor, and voice.
 
+mod footer;
+
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -1588,7 +1590,7 @@ pub fn show(
                 }
             }
             out.edit = asked.edit;
-            controls(ui, styles, composer, view, marks, &mut out);
+            footer::show(ui, styles, composer, view, marks, &mut out);
             if composer.slash.items.is_some()
                 && (out.submitted.take().is_some() || out.take_control)
             {
@@ -1611,117 +1613,6 @@ pub fn show(
         });
     });
     out
-}
-
-/// The row under the box: the pickers, who controls the session, the
-/// pencil, Stop (when a turn can be stopped) and Send. Stop sits to the
-/// left of Send; it never takes Send's place.
-fn controls(
-    ui: &mut Ui,
-    styles: &Styles,
-    composer: &mut Composer,
-    view: &View,
-    marks: &mut Vec<Mark>,
-    out: &mut Outcome,
-) {
-    // what the status says is read: the label role in the second ink
-    let caption = ui.theme().caption;
-    let row = Style::row()
-        .size(Sizing::GROW, Sizing::fit(metrics::CONTROLS, f32::INFINITY))
-        .padding(Edges {
-            left: 0.0,
-            top: metrics::CONTROLS_GAP,
-            right: 0.0,
-            bottom: 0.0,
-        })
-        .align(Align::Start, Align::Center);
-    ui.container(Id::new("controls"), &row, |ui| {
-        let facts = picker::Facts {
-            models: composer.models.as_deref(),
-            staged: &composer.staged,
-            model: &composer.now.0,
-            effort: &composer.now.1,
-            blocked: &[],
-            permission: None,
-            below: false,
-            disabled: false,
-        };
-        out.pick = picker::show(
-            ui,
-            styles,
-            &mut composer.open,
-            &mut composer.focus_picker,
-            &facts,
-            marks,
-        );
-        ui.spacer(Sizing::Fixed(metrics::PICKER_GAP), Sizing::Fixed(1.0));
-        // the status takes the room between the pickers and the buttons
-        let status = Style::row()
-            .size(Sizing::GROW, Sizing::FIT)
-            .align(Align::Start, Align::Center);
-        ui.container(Id::new("status"), &status, |ui| {
-            // the mode is always named, as the old indicator did, and
-            // what else the footer says follows it
-            let mode = view.mode.typed(composer.field.text()).look();
-            if let Some((words, slot)) = mode {
-                let ink = TextStyle {
-                    paint: Paint::indexed(slot),
-                    ..caption
-                };
-                ui.label(Id::new("mode"), words, &ink, false);
-            }
-            let aside = if let Some(items) = &composer.slash.items {
-                // the highlighted command's line, or how to clear the box
-                Some(
-                    items
-                        .get(composer.slash.at)
-                        .map_or_else(|| clear_hint(view.keys), |s| s.detail.as_str()),
-                )
-            } else if !composer.control_text.is_empty() {
-                Some(composer.control_text.as_str())
-            } else {
-                None
-            };
-            if let Some(text) = aside {
-                if mode.is_some() {
-                    ui.spacer(Sizing::Fixed(space::S12), Sizing::Fixed(1.0));
-                }
-                ui.label_truncated(Id::new("aside"), text, &caption);
-            }
-        });
-        let other = composer.other.is_some();
-        if pencil(ui, marks) {
-            out.canvas = true;
-        }
-        ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-        if view.running {
-            let label = if composer.stopping.is_some() {
-                "Stopping\u{2026}"
-            } else if other {
-                "Take control and stop"
-            } else {
-                "Stop"
-            };
-            if stop(ui, styles, label, composer.stopping.is_none(), marks) {
-                out.action = Some(Action::Stop);
-            }
-            ui.spacer(Sizing::Fixed(space::S8), Sizing::Fixed(1.0));
-        }
-        let has_text = !composer.field.text().trim().is_empty() || !composer.attach.is_empty();
-        let enabled = has_text && !composer.sending();
-        let label = if other {
-            "Take control and send"
-        } else {
-            "Send"
-        };
-        if send(ui, styles, label, enabled, marks) {
-            if other {
-                out.take_control = true;
-            } else {
-                out.submitted = Some(false);
-            }
-        }
-    });
 }
 
 /// How the box says to clear it while commands show.
@@ -1883,6 +1774,7 @@ fn pencil(ui: &mut Ui, marks: &mut Vec<Mark>) -> bool {
 fn stop(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
     let spec = Button::new(Kind::Danger, label)
         .icon(Icon::Square)
+        .truncate()
         .enabled(enabled);
     button(ui, styles, Some(marks), Id::new("stop"), spec)
 }
@@ -1892,6 +1784,7 @@ fn stop(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Ve
 fn send(ui: &mut Ui, styles: &Styles, label: &str, enabled: bool, marks: &mut Vec<Mark>) -> bool {
     let spec = Button::new(Kind::Primary, label)
         .icon_after(Icon::ArrowUp)
+        .truncate()
         .enabled(enabled);
     button(ui, styles, Some(marks), Id::new("send"), spec)
 }

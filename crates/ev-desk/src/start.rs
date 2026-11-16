@@ -1007,6 +1007,7 @@ impl Desk {
             below: true,
             // inert while the server prepares the session they went into
             disabled: locked,
+            truncate: false,
         };
         let picker = start.picker.as_ref().map(|p| PickerView {
             entries: &p.entries,

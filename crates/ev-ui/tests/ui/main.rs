@@ -24,6 +24,7 @@ mod frame_cause;
 mod grid_view;
 mod guides;
 mod interaction;
+mod intrinsic_width;
 mod latency;
 mod layers;
 mod layout;

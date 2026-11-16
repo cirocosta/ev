@@ -166,10 +166,12 @@ pub struct Facts<'a> {
     /// The triggers take no input (Home while the server prepares the
     /// session its picks went into).
     pub disabled: bool,
+    /// Trigger labels may shrink while their complete names remain accessible.
+    pub truncate: bool,
 }
 
 impl Facts<'_> {
-    fn model_label(&self) -> &str {
+    pub(crate) fn model_label(&self) -> &str {
         let m = if self.staged.model.is_empty() {
             self.model
         } else {
@@ -182,7 +184,7 @@ impl Facts<'_> {
         }
     }
 
-    fn effort_label(&self) -> &str {
+    pub(crate) fn effort_label(&self) -> &str {
         let e = if self.staged.effort.is_empty() {
             self.effort
         } else {
@@ -243,7 +245,7 @@ pub fn show(
             Which::Effort => facts.effort_label(),
             Which::Permission => facts.permission_label(),
         };
-        trigger(ui, styles, open, which, label, !facts.disabled, marks);
+        trigger(ui, styles, open, which, label, facts, marks);
         if *focus == Some(which) {
             *focus = None;
             ui.focus(trigger_id(which));
@@ -263,16 +265,19 @@ fn trigger(
     open: &mut Option<Which>,
     which: Which,
     label: &str,
-    enabled: bool,
+    facts: &Facts,
     marks: &mut Vec<Mark>,
 ) {
     let is_open = *open == Some(which);
     let id = trigger_id(which);
     let scoped = ui.scoped(id);
-    let spec = Button::new(Kind::Ghost, label)
+    let mut spec = Button::new(Kind::Ghost, label)
         .menu()
         .on(is_open)
-        .enabled(enabled);
+        .enabled(!facts.disabled);
+    if facts.truncate {
+        spec = spec.truncate();
+    }
     if button(ui, styles, Some(marks), id, spec) {
         *open = if is_open { None } else { Some(which) };
     }
@@ -557,6 +562,7 @@ mod tests {
             permission: None,
             below: false,
             disabled: false,
+            truncate: false,
         };
         assert_eq!(f.model_label(), "Server default model");
         assert_eq!(f.effort_label(), "Default effort");

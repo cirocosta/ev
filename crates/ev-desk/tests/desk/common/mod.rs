@@ -8,6 +8,7 @@ pub mod barrier;
 pub mod changes;
 pub mod details_view;
 pub mod events;
+pub mod footer;
 pub mod held_catalog;
 pub mod listed;
 pub mod plan;

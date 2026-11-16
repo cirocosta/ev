@@ -40,6 +40,7 @@ mod composer_attach;
 mod composer_attach_check;
 mod composer_attach_restore;
 mod composer_focus;
+mod composer_footer_narrow;
 mod composer_mode_footer;
 mod composer_modes;
 mod composer_narrow;
