@@ -1,5 +1,5 @@
 //! The palette as a modal layer, in the popup look (`chrome::popup`,
-//! `Popup::PALETTE`): 700 points wide at most, 24 below the top, its
+//! `Popup::PALETTE`): 700 points wide at most, 8 below the strip, its
 //! query field (the field's edges, no fill of its own), the scopes as
 //! ghost buttons (the one on in the pressed fill), the count line, ten
 //! rows of 32 (the kind in a fixed column, the label, the detail in a
@@ -28,8 +28,9 @@ const KIND: f32 = space::S48 + space::S8;
 
 /// The panel's widest.
 const WIDTH: f32 = 700.0;
-/// The window's room above the panel.
-const TOP: f32 = 24.0;
+/// The window's room above the panel: it opens below the strip, never
+/// over it.
+const TOP: f32 = height::STRIP + space::S8;
 /// The fewest window heights that show the details of the row.
 const DETAILS_FROM: f32 = 320.0;
 
