@@ -555,7 +555,13 @@ mod tests {
         assert!((second.load.points[0][1] - 0.25).abs() < 1e-6);
         assert!((second.load.points[1][1] - 0.375).abs() < 1e-6);
         // the memory in use does not move: its line is at mid-height
-        assert!(second.memory.points.iter().all(|p| (p[1] - 0.5).abs() < 1e-6));
+        assert!(
+            second
+                .memory
+                .points
+                .iter()
+                .all(|p| (p[1] - 0.5).abs() < 1e-6)
+        );
         let started = tokio::time::Instant::now();
         // 46 polls in all, 6 more than the ring keeps
         for _ in 0..44 {
